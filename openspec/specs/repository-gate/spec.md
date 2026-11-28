@@ -231,21 +231,6 @@ changes, and Claude Code's `plugin validate` of each plugin.
   `site:prose` or `site:rules`, and lists `root:specs`, `root:changes`,
   `root:toolchain` and `root:format`
 
-### Requirement: The site's rules page is made at build
-
-The site's build SHALL make its rules page from
-`docs/architecture/core.md`, as it makes its decision pages from
-`docs/adr`, and the tree SHALL NOT track the page (record 0127).
-
-#### Scenario: Building the site
-
-- **WHEN** the site's build runs, or its dev server starts
-- **THEN** `site/scripts/rules.mjs` writes
-  `site/src/content/docs/architecture/rules.md` from
-  `docs/architecture/core.md` before Astro reads the pages, and
-  `git ls-files site/src/content/docs/architecture/rules.md` prints
-  nothing
-
 ### Requirement: Each open change is validated as it would archive
 
 `root:changes` SHALL fail where an open change under `openspec/changes`
