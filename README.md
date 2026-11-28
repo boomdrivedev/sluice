@@ -366,9 +366,7 @@ sandbox or none, local refs or a forge.
 The design is a statement of invariants in
 [agentplot/blueprints](https://github.com/agentplot/blueprints)
 (`design/sluice/requirements.md`). This repository cites its clauses by
-number, keeps the rules a change must respect in
-[docs/architecture](docs/architecture/core.md), and records each decision
-in [docs/adr](docs/adr).
+number.
 
 sluice lands its own changes: `main` here moves only through sluice,
 gated on every test tier in a sandbox.

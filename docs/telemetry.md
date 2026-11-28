@@ -2,17 +2,13 @@
 
 A brief for the repositories that set up the hosts sluice runs on (crew's
 EC2 host, swancloud and its crews, a developer's Mac). sluice sends; the
-host decides where it goes. Nothing here changes sluice. The decision is
-[ADR 0014](adr/0014-telemetry-is-opt-in-otlp-and-decides-nothing.md),
-for logs [ADR 0022](adr/0022-telemetry-sends-a-failures-output-scrubbed-and-only-as-asked.md),
-and for where it goes, the host's own `[telemetry]`,
-[record 0106](adr/0106-sluices-telemetry-is-a-setting-of-the-hosts-own-settings-file.md)
-(the statement's clause 151; rule core.53). A command's span in its
-caller's trace, and a round's links to the trace its work was submitted
-under, are record 0014 as amended 2026-11-18 (the statement's clause
-153); a submission's life, its end measured by outcome, and the host's
-room measured by branch are its amendment of that day for clause 154
-(rules core.53, core.66).
+host decides where it goes. Nothing here changes sluice. What sluice
+sends, and when, is the spec `openspec/specs/telemetry/spec.md` and
+these claims in Boom: `sluices-telemetry-is-the-hosts-own-setting`,
+`a-command-nests-its-span-under-its-callers-trace-context`,
+`each-entrys-life-is-one-span`, `metrics-grow-with-branches-not-submissions`
+and `a-runs-checks-get-traces-and-logs-and-never-metrics` (the
+statement's clauses 151, 153 and 154).
 
 ## What sluice sends
 

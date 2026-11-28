@@ -31,8 +31,6 @@ tasks:
       - '!/site/node_modules/**'
       - '!/site/dist/**'
       - '!/site/.astro/**'
-      - '!/site/src/content/docs/decisions/**'
-      - '!/site/src/content/docs/architecture/rules.md'
       - '!/site/src/generated/**'
       - '!/site/public/screenshots/**'
       - '!/.mcp.json'

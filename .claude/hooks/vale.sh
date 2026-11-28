@@ -11,10 +11,9 @@ file="$(printf '%s' "$input" | jq -r '.tool_input.file_path // empty')"
 case "$file" in *.md | *.mdx) ;; *) exit 0 ;; esac
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 case "$file" in "$root"/site/src/content/docs/* | "$root"/docs/*) ;; *) exit 0 ;; esac
-case "$file" in "$root"/site/src/content/docs/decisions/*) exit 0 ;; esac
 cd "$root" || exit 0
 # Relative to the root, as .vale.ini's sections name their files: an
-# absolute path matches none, and decision records lose their exemptions.
+# absolute path matches none of them.
 rel="${file#"$root"/}"
 if [ -x .devenv/profile/bin/vale ]; then
   out="$(.devenv/profile/bin/vale --minAlertLevel=warning --output=line "$rel" 2>&1)"
