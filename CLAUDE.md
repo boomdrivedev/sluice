@@ -26,15 +26,18 @@ the spec reconciles. This holds for a fix or a chore too. Where the work
 changes a requirement, it carries that change in the same branch. Never
 edit a spec file directly.
 
-## Rules
+## Rules and decisions
 
-The rules a change here must keep are in `docs/architecture/`. A design
-or a commit that relies on a rule cites its id; one that departs from a
-rule says which and why. Where `docs/architecture/` and any narrative
-document disagree, `docs/architecture/` wins. The decisions behind the
-rules are in `docs/adr/`, one record each.
+sluice's rules and decisions are claims in Boom, and nowhere else. Read
+the claims that stand with `boom query --repository sluice`, and the
+claims that bind a file with `boom query --path sluice:<file>`. Only an
+accepted version binds work. A design or a commit that relies on a claim
+names it. One that departs from a claim says which claim and why. Where
+a claim and any other document disagree, the claim wins.
 
-@docs/architecture/core.md
+A new rule or decision is proposed to Boom as a claim, with
+`boom propose` and its provenance, or as a new version of the claim that
+covers it. This repository keeps no decision records and no rule pages.
 
 ## Running checks
 

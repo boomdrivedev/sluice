@@ -44,7 +44,7 @@ trust = ["confined", "sandbox"]
 | `runner` | `"moon"` | Run moon tasks. sluice asks moon which tasks the combination affects and runs only those; a task whose inputs did not change replays its earlier result instead of running. |
 | | `"command"` | Run one command; exit 0 passes. Every test runs every time. For a repository without moon. |
 | `command` | a command | With `runner = "command"`, the command to run, e.g. `"tests/suite"`. |
-| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it ([ADR 0016](/sluice/decisions/0016/)). In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
+| `release` | a command | The release command: what removes what the tests handed to another process to keep, a container above all. It runs once a checkout is released, under the same executor, toolchain and environment as the tests, ports included. It runs for a worktree too when `sluice release` runs in it, whether or not sluice holds anything for it. In a worktree sluice holds nothing for, the default branch's command runs, with no ports. One that fails holds the checkout; see [`release_retries`](#release_retries). A list, the command first, or a string run by `sh -c`. |
 | `toolchain` | a command | Prints the shell the tests run in, e.g. `["devenv", "print-dev-env"]`. It is the first step of [equipping](#equipping-a-checkout) the checkout: it runs there, outside the sandbox, and every later step and the tests run inside it with what it printed. sluice reads nothing from it. A toolchain that fails runs nothing: no result is recorded, the checkout is released, and the combination is tested again, blaming nobody. After three runs in a row whose tests could not run, the combination is not passed, and each test is named with the toolchain's exit and what it printed. |
 | `not_run` | an exit or a list of them | Exits by which a test says it could not run here, e.g. `[77]`. A test that exits with one has no result. Unset, every exit but `0` is a fail. A test that needs a container engine, a database or a stack starts it, waits for it within the branch's [`timeout`](#timeout), and exits with one of these when it could not set up. |
 | `cold` | a list of tests | Tests that run with none of the host's [caches](#caches), e.g. `["#bench"]` for timings a warm cache would skew. Each is named as `required` names it: a moon target or a `#tag`, or the command with `runner = "command"`. A run that holds one gets no cache directory, no cache socket and none of the caches' variables, and its other tests lose only speed. |
@@ -153,21 +153,21 @@ it runs goes in the toolchain or in a task the test depends on.
 
 There is one way to make a checkout, so no key names it. An older
 `method = "git-worktree"` is still read; any other `method` is refused
-with the reason ([ADR 0013](/sluice/decisions/0013/)).
+with the reason.
 
 A checkout holds its combination and nothing restored from another
 checkout, and saves nothing when it is released. What its tests build is
 shared through the host's [`[[caches]]`](#caches), which every run on
 the host is given. A policy whose `[checkout]` still declares a
 `[[checkout.cache]]` is refused when sluice reads it, saying what
-replaced it ([ADR 0049](/sluice/decisions/0049/)): remove it from
+replaced it: remove it from
 `.config/sluice.toml`, and have the host declare the caches its builds
 share as [`[[caches]]`](#caches). The caches an earlier sluice saved in
 `.git/sluice/.caches/` are removed when the next checkout is made.
 
 | key | values | meaning |
 |---|---|---|
-| `ports` | e.g. `["web", "db"]` | A port for each name, held for the checkout on this host and checked free, given to the tests as `SLUICE_PORT_WEB`, `SLUICE_PORT_DB` ([ADR 0016](/sluice/decisions/0016/)). An agent's worktree gets its ports on its first `sluice exec` and keeps them until `sluice release`. A preview gets a name for each as well, `SLUICE_NAME_WEB`. |
+| `ports` | e.g. `["web", "db"]` | A port for each name, held for the checkout on this host and checked free, given to the tests as `SLUICE_PORT_WEB`, `SLUICE_PORT_DB`. An agent's worktree gets its ports on its first `sluice exec` and keeps them until `sluice release`. A preview gets a name for each as well, `SLUICE_NAME_WEB`. |
 | `ports_from` | a port, default `20000` | Where a checkout's ports are taken from: the lowest run of as many ports as `ports` names from here in which no port is held by another checkout on the host and each is free. A checkout keeps the ports it was given; a change here counts for checkouts made after it. |
 
 ## `[executor]`: what the tests may touch
@@ -210,8 +210,7 @@ Some executors cannot hold every limit: the open executor holds no `memory`
 limit and cannot keep a run off the network, and the sandbox on macOS
 holds no `memory` limit. A host whose
 executor cannot hold the policy's limits runs none of the branch's tests
-and makes no checkout for them. It leaves them for a host that can
-([ADR 0012](/sluice/decisions/0012/)). `sluice status` and `sluice wait`
+and makes no checkout for them. It leaves them for a host that can. `sluice status` and `sluice wait`
 say a combination is waiting for a host that can run its tests as its
 policy asks, naming each host that turned it down and why. Where no host
 takes it within the branch's [`timeout`](#timeout), the combination is
@@ -483,8 +482,7 @@ author names them.
 On a branch whose state is on this host, `trust` lists `"confined"` (no
 agent could reach the run) and executors (`"open"`, `"sandbox"`,
 `"container"`), and the results sluice starts here count unsigned. A
-branch without `trust` accepts every run sluice starts
-([ADR 0015](/sluice/decisions/0015/)); one whose executor can never
+branch without `trust` accepts every run sluice starts; one whose executor can never
 satisfy it starts nothing and says why.
 
 A result moon replays from its cache counts only when a run the branch
@@ -792,8 +790,7 @@ up.
 whatever repository or branch each is for. It counts submissions' runs,
 the runs agents start in their own worktrees with `sluice exec` and
 previews' commands together, across every repository on the host. Every
-sluice on the host reads that one count from the host's state
-([ADR 0047](/sluice/decisions/0047/)), and a run waits while the bound is
+sluice on the host reads that one count from the host's state, and a run waits while the bound is
 full. sluice reads nothing of how busy the host is: what runs beside it,
 the agents' sessions among it, is yours to leave room for when you set
 `max` and `cores`.

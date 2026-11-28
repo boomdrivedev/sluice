@@ -29,5 +29,4 @@ host, gated on every test tier in a sandbox.
 - **Rounds run on GitHub Actions**: a job that runs a branch's rounds,
   so a submission lands with every host off.
 - **Sandboxed checks on Linux**, with bubblewrap and Landlock, and memory
-  and core limits by cgroup
-  ([ADR 0012](/sluice/decisions/0012/)).
+  and core limits by cgroup.

@@ -25,8 +25,8 @@ fails names the one submission that broke it and tells only that agent.
    statement, and the operator's rulings on its 25 questions. Use the model's
    structure (records, lifecycles, one step function, outbox, landing intent)
    unless a ruling or the walkthrough says otherwise.
-4. `CLAUDE.md`, `docs/architecture/core.md` (rules core.1 to core.16) and
-   `docs/adr/0001` to `0010`. The rules bind every diff.
+4. `CLAUDE.md`, and sluice's claims in Boom:
+   `boom query --repository sluice`. The claims bind every diff.
 
 The statement's vocabulary is for design (entry, place, candidate,
 culprit, seam). Everything a user sees, config keys, CLI output,

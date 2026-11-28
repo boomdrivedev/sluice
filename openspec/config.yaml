@@ -11,10 +11,12 @@ context: |
   it by bare number, (71); one that rests on an unratified proposal names
   the proposal file and the clause.
 
-  Rules that bind every diff are docs/architecture/core.md (core.1 to
-  core.21); decisions are docs/adr/ (MADR, numbered, adrs.toml). A change
-  that departs from a rule says which and why; a clause that no longer
-  holds is changed in the statement first, never worked around here.
+  Rules and decisions are claims in Boom, and nowhere else: read them
+  with `boom query --repository sluice`. A change that departs from a
+  claim says which claim and why. A new rule or decision is proposed to
+  Boom as a claim; the repository keeps no decision records and no rule
+  pages. A clause that no longer holds is changed in the statement
+  first, never worked around here.
 
   Two vocabularies. Design words (entry, place, candidate, culprit,
   verdict, seam, executor) are for specs, design and code. Everything a
@@ -37,7 +39,7 @@ rules:
   specs:
     - Requirements use the user words; a scenario is checkable by the conformance suite or an e2e test
   tasks:
-    - "Each task says what must be true and names the narrowest check that shows that task done, one the gate runs (core.21): one test by name, run as `cargo test -p <crate> <test>` with the features and test target its crate's moon task gives, directly where it is quick and through `sluice exec <base> --` where it is slow, as CLAUDE.md's Running checks has it; else one project's task, its tests or the lint of what the task touched, run as `sluice exec <base> -- moon run <project>:<task>` (flume record 0054). Site pages and ADRs land with the group that changes the behaviour they describe."
+    - "Each task says what must be true and names the narrowest check that shows that task done, one the gate runs (core.21): one test by name, run as `cargo test -p <crate> <test>` with the features and test target its crate's moon task gives, directly where it is quick and through `sluice exec <base> --` where it is slow, as CLAUDE.md's Running checks has it; else one project's task, its tests or the lint of what the task touched, run as `sluice exec <base> -- moon run <project>:<task>` (flume record 0054). Site pages land with the group that changes the behaviour they describe. A rule or decision the change makes is proposed to Boom as a claim."
     - A change that adds a language, a file type or a directory under plugins/ or site/ has a task that puts it under treefmt, its linter and a check-fast moon task (core.21); that task's check is the moon task it adds, which the gate runs, or the task says why it can only be run by hand
     - A directory under plugins/ or site/ is a moon project of its own in .moon/workspace.yml, with its language declared and a task per check; none of its checks is a task of the root or another project (core.21)
     - "No task runs the repository's whole checks, `sluice exec <base>` or a tier of them, and no task checks a task group or the projects the change touches: a group is a heading, for reading, and the change's verify runs the repository's whole checks once, before sluice runs its gate at the merge (flume record 0054)."

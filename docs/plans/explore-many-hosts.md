@@ -42,8 +42,7 @@ All under `~/Code/github_agentplot/`:
    a central queue, and hosted queues compared.
 5. `blueprints/main/design/sluice/research/2026-10-11-test-services.md`:
    why sluice starts no services, and what it owes a test run.
-6. `sluice/main/docs/adr/0003`, `0005`, `0008`, `0009`, `0010`, and
-   `docs/architecture/core.md`.
+6. sluice's claims in Boom: `boom query --repository sluice`.
 7. `blueprints/main/design/requirements-style.md`: the form drafted clauses
    must take (mechanism-free invariants in Parts A and B, tools only in
    Part C).
