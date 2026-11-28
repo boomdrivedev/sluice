@@ -1008,7 +1008,6 @@ revision it landed on: the revision of the branch that result landed
 as, in full, and that landing's own words. A tool that reads a
 branch's head as passed reads the first word.
 
-The landing commit carries exactly the tree that was tested
-([ADR 0006](/sluice/decisions/0006/)), so when the submissions ahead of a
+The landing commit carries exactly the tree that was tested, so when the submissions ahead of a
 combination land as they were tested, the combination is the same one on
 the new revision and is not tested again.

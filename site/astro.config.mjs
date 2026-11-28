@@ -1,7 +1,6 @@
 // The developer documentation, built by Astro with Starlight and published
 // to GitHub Pages at https://boomdrivedev.github.io/sluice by
-// .github/workflows/pages.yml. The decisions section is generated from
-// docs/adr by scripts/adrs.mjs before every build.
+// .github/workflows/pages.yml.
 
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
@@ -76,11 +75,6 @@ export default defineConfig({
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
         { label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
         { label: "Architecture", items: [{ autogenerate: { directory: "architecture" } }] },
-        {
-          label: "Decisions",
-          collapsed: true,
-          items: [{ autogenerate: { directory: "decisions" } }],
-        },
         { label: "Roadmap", link: "/roadmap/" },
       ],
     }),

@@ -547,7 +547,7 @@ exec` on the host, or the next round, releases it from what sluice
 holds for it. The release command its last run stored runs once, in its
 scratch directory, with its ports and the environment its runs had.
 Neither the toolchain nor the policy is read again, since the directory
-they would run in is gone ([ADR 0055](/sluice/decisions/0055/)).
+they would run in is gone.
 Whatever that command does, the worktree's runs end, its ports are free,
 and it is never tried again. A release that tears a stack down by name
 or port still does. One that reads files from the worktree finds none
@@ -1966,8 +1966,7 @@ branch.
 - **On one machine**, sluice's own host process runs them. The first
   command that needs the host's queues moved, a submit among them,
   starts it, and it ends once no repository it holds has work in play
-  and nothing follows it: nothing needs to be installed or kept running
-  ([ADR 0093](/sluice/decisions/0093/)). A machine may keep
+  and nothing follows it: nothing needs to be installed or kept running. A machine may keep
   [`sluice daemon`](#sluice-daemon) running instead, the same host
   process, which never ends for being idle. It holds every repository on
   the host that has sluice, each in a task of its own, so a branch one

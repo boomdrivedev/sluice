@@ -6,8 +6,7 @@ sidebar:
 ---
 
 sluice sends; the host decides where it goes. Nothing reads telemetry
-back: the queue never depends on it
-([ADR 0014](/sluice/decisions/0014/)).
+back: the queue never depends on it.
 
 ## What sluice sends
 
