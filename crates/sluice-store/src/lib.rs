@@ -4,6 +4,8 @@
 //! the events of each write of a branch's records.
 
 pub mod events;
+pub mod open;
+pub mod tables;
 pub mod written;
 
 pub use written::Event;
