@@ -1,13 +1,15 @@
 //! The events of one write of a branch's records (design D3 of the change
 //! `sluice-keeps-a-store-for-each-drive-its-host-serves`): one for each
 //! line the write appends to the branch's log of a kind the schema names,
-//! in the log's order, read from the write and nothing else.
+//! in the log's order, read from the write and nothing else, each beside
+//! the numbers of the submissions it names, whose drives it goes to
+//! (design decision 3 of the change `sluices-store-syncs-a-landing-live`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
 use serde::Deserialize;
 use sluice_core::records::{
-    finished_file, submission_file, Event as Line, LogLine, Submission, LOG_FILE,
+    finished_file, submission_file, Event as Line, LogLine, Submission, BRANCH_FILE, LOG_FILE,
 };
 use sluice_seams::{Changes, Rev};
 
@@ -61,12 +63,19 @@ const KINDS: [&str; 6] = [
 
 /// The events of the write `changes` of `branch`'s records in
 /// `repository`: one for each line it appends to the log of a kind the
-/// schema names, in the log's order. A `submitted` line's fields are read
-/// from the submission's document that the same write puts, under
-/// `submissions/` or, for one done with in that write, among the finished
-/// records; a `submitted` line whose document the write puts nowhere is
-/// an error naming the branch and the number. Any other line gives none.
-pub fn events(repository: &str, branch: &str, changes: &Changes) -> Result<Vec<Event>> {
+/// schema names, in the log's order, each beside the numbers of the
+/// submissions it names. A `submitted` line's fields are read from the
+/// submission's document that the same write puts, under `submissions/`
+/// or, for one done with in that write, among the finished records; a
+/// `submitted` line whose document the write puts nowhere is an error
+/// naming the branch and the number. Any other line gives none.
+///
+/// A `v1.Submitted` or a `v1.Blamed` names its own submission, and a
+/// `v1.Combined` or a `v1.Landed` its combination's. A `v1.Judged` names
+/// the submissions of the candidate whose revision is its combination, in
+/// the `branch.json` that the write puts, and none where the write puts no
+/// such candidate: its reader looks for it among the records held.
+pub fn events(repository: &str, branch: &str, changes: &Changes) -> Result<Vec<(Event, Vec<u64>)>> {
     let Some(appended) = changes.append.get(LOG_FILE) else {
         return Ok(Vec::new());
     };
@@ -90,8 +99,14 @@ pub fn events(repository: &str, branch: &str, changes: &Changes) -> Result<Vec<E
     Ok(events)
 }
 
-/// The event of `line`, one of the kinds of [`KINDS`].
-fn event(repository: &str, branch: &str, changes: &Changes, line: LogLine) -> Result<Event> {
+/// The event of `line`, one of the kinds of [`KINDS`], and the numbers
+/// of the submissions it names.
+fn event(
+    repository: &str,
+    branch: &str,
+    changes: &Changes,
+    line: LogLine,
+) -> Result<(Event, Vec<u64>)> {
     let repository = v1::Repository(repository.to_owned());
     let branch_name = branch;
     let branch = v1::Branch(branch.to_owned());
@@ -99,7 +114,7 @@ fn event(repository: &str, branch: &str, changes: &Changes, line: LogLine) -> Re
     Ok(match line.event {
         Line::Submitted { id, .. } => {
             let s = submission(branch_name, changes, id)?;
-            Event::Submitted(v1::Submitted {
+            let event = Event::Submitted(v1::Submitted {
                 repository,
                 branch,
                 submission: number(id)?,
@@ -111,24 +126,33 @@ fn event(repository: &str, branch: &str, changes: &Changes, line: LogLine) -> Re
                 priority: s.priority,
                 attempt: i64::from(s.attempt),
                 submitted_at: at,
-            })
+            });
+            (event, vec![id])
         }
         Line::Testing {
             combination,
             submissions,
             ..
-        } => Event::Combined(v1::Combined {
-            repository,
-            branch,
-            combination: revision(&combination),
-            submissions: numbers(&submissions)?,
-            combined_at: at,
-        }),
+        } => {
+            let event = Event::Combined(v1::Combined {
+                repository,
+                branch,
+                combination: revision(&combination),
+                submissions: numbers(&submissions)?,
+                combined_at: at,
+            });
+            (event, submissions)
+        }
         Line::Result {
             combination,
             result,
             failed,
-        } => Event::Judged(v1::Judged {
+        } => {
+            let named = match changes.put.get(BRANCH_FILE) {
+                Some(doc) => candidate(branch_name, doc, &combination)?.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let event = Event::Judged(v1::Judged {
             repository,
             branch,
             combination: revision(&combination),
@@ -141,35 +165,69 @@ fn event(repository: &str, branch: &str, changes: &Changes, line: LogLine) -> Re
             },
             failed,
             judged_at: at,
-        }),
-        Line::Blamed { id, combination } => Event::Blamed(v1::Blamed {
-            repository,
-            branch,
-            submission: number(id)?,
-            combination: revision(&combination),
-            blamed_at: at,
-        }),
-        Line::Landed { ids, to, beside } => Event::Landed(v1::Landed {
-            repository,
-            branch,
-            submissions: numbers(&ids)?,
-            revision: revision(&to),
-            how: match beside {
-                true => v1::LandedHow::Beside,
-                false => v1::LandedHow::Tested,
-            },
-            landed_at: at,
-        }),
-        Line::FoundLanded { ids, to } => Event::Landed(v1::Landed {
-            repository,
-            branch,
-            submissions: numbers(&ids)?,
-            revision: revision(&to),
-            how: v1::LandedHow::Elsewhere,
-            landed_at: at,
-        }),
+        });
+            (event, named)
+        }
+        Line::Blamed { id, combination } => {
+            let event = Event::Blamed(v1::Blamed {
+                repository,
+                branch,
+                submission: number(id)?,
+                combination: revision(&combination),
+                blamed_at: at,
+            });
+            (event, vec![id])
+        }
+        Line::Landed { ids, to, beside } => {
+            let event = Event::Landed(v1::Landed {
+                repository,
+                branch,
+                submissions: numbers(&ids)?,
+                revision: revision(&to),
+                how: match beside {
+                    true => v1::LandedHow::Beside,
+                    false => v1::LandedHow::Tested,
+                },
+                landed_at: at,
+            });
+            (event, ids)
+        }
+        Line::FoundLanded { ids, to } => {
+            let event = Event::Landed(v1::Landed {
+                repository,
+                branch,
+                submissions: numbers(&ids)?,
+                revision: revision(&to),
+                how: v1::LandedHow::Elsewhere,
+                landed_at: at,
+            });
+            (event, ids)
+        }
         other => bail!("{branch_name}'s log line {other:?} gives no event"),
     })
+}
+
+/// The submissions of the candidate whose revision is `combination`, in
+/// `doc`, a `branch.json` of `branch`, or none where it holds no such
+/// candidate.
+pub(crate) fn candidate(branch: &str, doc: &[u8], combination: &Rev) -> Result<Option<Vec<u64>>> {
+    #[derive(Deserialize)]
+    struct Doc {
+        #[serde(default)]
+        candidates: Vec<Candidate>,
+    }
+    #[derive(Deserialize)]
+    struct Candidate {
+        revision: Rev,
+        submissions: Vec<u64>,
+    }
+    let doc: Doc =
+        serde_json::from_slice(doc).with_context(|| format!("{branch}'s {BRANCH_FILE}"))?;
+    Ok(doc
+        .candidates
+        .into_iter()
+        .find(|c| c.revision == *combination)
+        .map(|c| c.submissions))
 }
 
 /// Submission `id`'s document as the write puts it, live or finished.
@@ -267,7 +325,7 @@ mod tests {
     fn one(changes: &Changes) -> Value {
         let events = events("o/r", "main", changes).unwrap();
         assert_eq!(events.len(), 1, "{events:?}");
-        let input: EventInput = events[0].clone().into();
+        let input: EventInput = events[0].0.clone().into();
         let (name, args) = input.into_parts();
         json!({ "name": name, "args": args })
     }
@@ -547,8 +605,116 @@ mod tests {
         let names: Vec<&str> = events("o/r", "main", &changes)
             .unwrap()
             .iter()
-            .map(Event::name)
+            .map(|(event, _)| event.name())
             .collect();
         assert_eq!(names, ["v1.Submitted", "v1.Combined", "v1.Blamed"]);
+    }
+
+    /// The names of each event of `changes`, beside the numbers of the
+    /// submissions it names.
+    fn named(changes: &Changes) -> Vec<(&'static str, Vec<u64>)> {
+        events("o/r", "main", changes)
+            .unwrap()
+            .into_iter()
+            .map(|(event, submissions)| (event.name(), submissions))
+            .collect()
+    }
+
+    /// A `branch.json` whose candidates are each a revision and its
+    /// submissions.
+    fn branch(candidates: &[(&str, &[u64])]) -> (String, Value) {
+        let candidates: Vec<Value> = candidates
+            .iter()
+            .enumerate()
+            .map(|(i, (revision, submissions))| {
+                json!({
+                    "id": format!("c{i}"),
+                    "on": TO,
+                    "submissions": submissions,
+                    "revision": revision,
+                    "state": "testing",
+                })
+            })
+            .collect();
+        (
+            BRANCH_FILE.to_string(),
+            json!({
+                "schema": "sluice/branch@1",
+                "branch": "main",
+                "log": LOG_FILE,
+                "candidates": candidates,
+            }),
+        )
+    }
+
+    /// Design decision 3 of `sluices-store-syncs-a-landing-live`: a
+    /// submission's own events name it, a combination's and a landing's
+    /// name each submission of it, and a result names its candidate's.
+    #[test]
+    fn each_event_names_its_submissions() {
+        let changes = write(
+            &[
+                submitted(4),
+                Line::Testing {
+                    combination: Rev::new(COMBINATION),
+                    submissions: vec![4, 5],
+                    place: "p".into(),
+                },
+                Line::Result {
+                    combination: Rev::new(COMBINATION),
+                    result: "passed".into(),
+                    failed: vec![],
+                },
+                Line::Blamed {
+                    id: 6,
+                    combination: Rev::new(COMBINATION),
+                },
+                Line::Landed {
+                    ids: vec![4, 5],
+                    to: Rev::new(TO),
+                    beside: false,
+                },
+                Line::FoundLanded {
+                    ids: vec![7],
+                    to: Rev::new(TO),
+                },
+            ],
+            &[
+                (submission_file(4), document(4, "feature")),
+                branch(&[(COMBINATION, &[4, 5])]),
+            ],
+        );
+        assert_eq!(
+            named(&changes),
+            [
+                ("v1.Submitted", vec![4]),
+                ("v1.Combined", vec![4, 5]),
+                ("v1.Judged", vec![4, 5]),
+                ("v1.Blamed", vec![6]),
+                ("v1.Landed", vec![4, 5]),
+                ("v1.Landed", vec![7]),
+            ]
+        );
+    }
+
+    /// A result names the submissions of the candidate, in the
+    /// `branch.json` the write puts, whose revision is its combination;
+    /// and none where the write puts no `branch.json`, or one with no
+    /// such candidate.
+    #[test]
+    fn a_result_names_its_candidates_submissions() {
+        const OTHER: &str = "1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f";
+        let result = Line::Result {
+            combination: Rev::new(COMBINATION),
+            result: "failed".into(),
+            failed: vec!["a:test".into()],
+        };
+        let judged = |put: &[(String, Value)]| named(&write(std::slice::from_ref(&result), put));
+        assert_eq!(
+            judged(&[branch(&[(OTHER, &[3]), (COMBINATION, &[8, 9])])]),
+            [("v1.Judged", vec![8, 9])]
+        );
+        assert_eq!(judged(&[]), [("v1.Judged", vec![])]);
+        assert_eq!(judged(&[branch(&[(OTHER, &[3])])]), [("v1.Judged", vec![])]);
     }
 }

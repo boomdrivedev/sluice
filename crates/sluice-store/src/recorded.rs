@@ -234,7 +234,10 @@ impl<R: State> State for Recorded<R> {
         };
         let events = match changes.is_empty() {
             true => None,
-            false => Some(written::events(&store.repository, branch, &changes)),
+            false => Some(
+                written::events(&store.repository, branch, &changes)
+                    .map(|events| events.into_iter().map(|(event, _)| event).collect()),
+            ),
         };
         let written = self.records.write(branch, read_at, changes)?;
         if let (Written::Written(_), Some(events)) = (written, events) {
