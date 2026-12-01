@@ -308,7 +308,7 @@ impl Ask<'_> {
         if json {
             let mut doc = preview_json(&view);
             doc["exit"] = code.into();
-            writeln!(out, "{doc}")?;
+            writeln!(out, "{}", crate::json::line(&doc))?;
         } else {
             write_preview(&view, out)?;
         }
@@ -334,7 +334,11 @@ pub fn list(s: &Sluice<'_>, host: &dyn Host, json: bool, out: &mut dyn Write) ->
     }
     if json {
         let docs: Vec<serde_json::Value> = views.iter().map(preview_json).collect();
-        writeln!(out, "{}", serde_json::to_string_pretty(&docs)?)?;
+        writeln!(
+            out,
+            "{}",
+            crate::json::pretty(&serde_json::Value::from(docs))?
+        )?;
     } else if views.is_empty() {
         writeln!(out, "no previews")?;
     } else {
@@ -409,7 +413,7 @@ pub fn release(
         if let Some(f) = &failed {
             doc["failed"] = f.clone().into();
         }
-        writeln!(out, "{doc}")?;
+        writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         writeln!(out, "{text}")?;
     }

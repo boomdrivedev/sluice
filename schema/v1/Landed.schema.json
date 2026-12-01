@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A landing",
+  "description": "Submissions landed on a branch, which now stands at the revision named.",
+  "x-permission": "sluice.land",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "branch", "submissions", "revision", "how", "landed_at"],
+  "properties": {
+    "repository": { "$ref": "shared.schema.json#/$defs/repository" },
+    "branch": { "$ref": "shared.schema.json#/$defs/branch" },
+    "submissions": {
+      "description": "The submissions that landed.",
+      "type": "array",
+      "items": { "$ref": "shared.schema.json#/$defs/submission" },
+      "minItems": 1
+    },
+    "revision": {
+      "description": "The branch's commit once they landed.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "how": {
+      "description": "How they landed: tested, as a combination that passed; beside, work that no required check reads, landed with no check run; or elsewhere, work that the branch already held, landed by a landing sluice did not make.",
+      "type": "string",
+      "enum": ["tested", "beside", "elsewhere"]
+    },
+    "landed_at": {
+      "description": "When they landed, or when sluice found them landed.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submissions": [4, 5],
+      "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+      "how": "tested",
+      "landed_at": "2026-11-30T09:25:07Z"
+    },
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submissions": [8],
+      "revision": "5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d",
+      "how": "beside",
+      "landed_at": "2026-11-30T09:31:44Z"
+    },
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submissions": [7],
+      "revision": "e6d5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7",
+      "how": "elsewhere",
+      "landed_at": "2026-11-30T09:33:02Z"
+    }
+  ]
+}

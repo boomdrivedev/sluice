@@ -46,7 +46,7 @@ pub fn tell(
     next: &[String],
 ) -> Result<()> {
     if json {
-        writeln!(out, "{}", document(kind, text, next))?;
+        writeln!(out, "{}", crate::json::line(&document(kind, text, next)))?;
     } else {
         writeln!(out, "{text}")?;
     }

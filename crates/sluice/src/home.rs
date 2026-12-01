@@ -108,7 +108,7 @@ pub fn run(
             })),
             "next": next,
         });
-        writeln!(out, "{doc}")?;
+        writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         write_home(
             from.as_ref(),

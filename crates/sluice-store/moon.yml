@@ -1,0 +1,13 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+language: 'rust'
+
+dependsOn: [seams, core]
+
+tasks:
+  # The store's tests read the schema, which the generated Rust is held to.
+  test:
+    command: 'cargo nextest run -p sluice-store'
+    inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-fakes/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
+    tags: [cargo-test, check-fast]
+    options: {runFromWorkspaceRoot: true}

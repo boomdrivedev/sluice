@@ -165,6 +165,7 @@ pub fn in_play(
     repository: &Path,
     instance: crate::instance::Instance,
     tokens: &crate::profiles::Tokens,
+    stores: &std::sync::Arc<crate::profiles::Stores>,
     asks: bool,
 ) -> Result<super::tasks::Looked> {
     if crate::profiles::repository_gone(repository) {
@@ -179,6 +180,7 @@ pub fn in_play(
         instance,
         Rc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
+        Some(stores),
     )?;
     // A refusal leaves the branches as last fetched, as a pass's ask does,
     // and is the reading's words (D16). A look that asks nothing reads

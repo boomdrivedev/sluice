@@ -17,6 +17,7 @@ projects:
   core: 'crates/sluice-core'
   fakes: 'crates/sluice-fakes'
   conformance: 'crates/sluice-conformance'
+  store: 'crates/sluice-store'
   cli: 'crates/sluice'
   site: 'site'
   plugin-sluice: 'plugins/sluice'

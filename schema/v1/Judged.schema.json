@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A combination's result",
+  "description": "A combination under test has its result, from the checks that the branch's gate requires.",
+  "x-permission": "sluice.judge",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "branch", "combination", "result", "failed", "judged_at"],
+  "properties": {
+    "repository": { "$ref": "shared.schema.json#/$defs/repository" },
+    "branch": { "$ref": "shared.schema.json#/$defs/branch" },
+    "combination": {
+      "description": "The commit of the combination that has the result.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "result": {
+      "description": "The combination's result: passed, failed, timed out, or not passed where its checks did not all pass and none failed.",
+      "type": "string",
+      "enum": ["passed", "failed", "timed out", "not passed"]
+    },
+    "failed": {
+      "description": "The checks that failed, by the names that the branch's gate gives them; none for a combination that passed.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "judged_at": {
+      "description": "When the combination had its result.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "combination": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+      "result": "passed",
+      "failed": [],
+      "judged_at": "2026-11-30T09:24:51Z"
+    },
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+      "result": "failed",
+      "failed": ["cli:test"],
+      "judged_at": "2026-11-30T09:40:12Z"
+    }
+  ]
+}

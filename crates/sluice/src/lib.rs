@@ -19,6 +19,7 @@ pub mod identity;
 pub mod init;
 pub mod instance;
 pub mod job;
+pub mod json;
 pub mod overview;
 pub mod own_steps;
 pub mod pool;
@@ -1923,7 +1924,7 @@ pub fn say_step(stepped: &serde_json::Value, json: bool, out: &mut dyn Write) ->
         }
     }
     if json {
-        writeln!(out, "{}", stepped["document"])?;
+        writeln!(out, "{}", crate::json::line(&stepped["document"]))?;
     } else {
         writeln!(out, "{}", stepped["line"].as_str().unwrap_or_default())?;
     }
@@ -2242,7 +2243,7 @@ fn dispatch(
                 writeln!(
                     out,
                     "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
+                    crate::json::pretty(&serde_json::json!({
                         "worktrees": sessions_json(&places, &held),
                         "room": room,
                         "host_process": process,
@@ -2293,7 +2294,7 @@ fn dispatch(
                         doc["left_for"] = serde_json::json!({ "home": home, "host": host });
                     }
                     with_checks(&s, &sub, &mut doc);
-                    writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                    writeln!(out, "{}", crate::json::pretty(&doc)?)?;
                     Ok(0)
                 }
                 (Lookup::Found(sub), _) => {
@@ -2401,7 +2402,7 @@ fn dispatch(
                         doc["taken_in_by"] = serde_json::to_value(&a.taken_in_by)?;
                         doc["pull_requests"] = serde_json::to_value(&a.pull_requests)?;
                     }
-                    writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                    writeln!(out, "{}", crate::json::pretty(&doc)?)?;
                 } else {
                     let pusher = pushers.pusher(&target)?;
                     let room = s.room(host.reserved())?;
@@ -2484,7 +2485,7 @@ fn dispatch(
                         }),
                         None => serde_json::json!({ "id": id }),
                     };
-                    writeln!(out, "{doc}")?;
+                    writeln!(out, "{}", crate::json::line(&doc))?;
                     Ok(0)
                 }
                 Ok(()) => {
@@ -2585,7 +2586,7 @@ fn dispatch(
                         if already {
                             doc["already"] = true.into();
                         }
-                        writeln!(out, "{doc}")?;
+                        writeln!(out, "{}", crate::json::line(&doc))?;
                     } else if already {
                         writeln!(out, "#{id} was already withdrawn")?;
                     } else {
@@ -2719,7 +2720,7 @@ fn dispatch(
                 if let Some(f) = &released.failed {
                     doc["failed"] = f.clone().into();
                 }
-                writeln!(out, "{doc}")?;
+                writeln!(out, "{}", crate::json::line(&doc))?;
             }
             Ok(if released.failed.is_some() {
                 FAILED
@@ -2743,7 +2744,9 @@ fn dispatch(
                     writeln!(
                         out,
                         "{}",
-                        serde_json::json!({ "protection": "removed", "changed": removed })
+                        crate::json::line(
+                            &serde_json::json!({ "protection": "removed", "changed": removed })
+                        )
                     )?;
                 } else {
                     writeln!(out, "branch protection removed")?;
@@ -2771,9 +2774,9 @@ fn dispatch(
                     writeln!(
                         out,
                         "{}",
-                        serde_json::json!({
+                        crate::json::line(&serde_json::json!({
                             "protection": "installed", "changed": installed, "held": held,
-                        })
+                        }))
                     )?;
                     return Ok(0);
                 }
@@ -3323,7 +3326,7 @@ fn forecast(
         }
     };
     if json {
-        writeln!(out, "{}", forecast_json(&f))?;
+        writeln!(out, "{}", crate::json::line(&forecast_json(&f)))?;
     } else {
         writeln!(out, "{}", forecast_text(&f.forecast, branch))?;
     }
@@ -3414,7 +3417,7 @@ fn submit(
         if !accepted.warnings.is_empty() {
             doc["warnings"] = serde_json::json!(accepted.warnings);
         }
-        writeln!(out, "{}", with_copy(doc, copy)?)?;
+        writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
         return Ok(Submitted::Done(0));
     }
     if !json {
@@ -3530,7 +3533,7 @@ fn submit_group(
         writeln!(
             out,
             "{}",
-            serde_json::json!({ "branch": branch, "submissions": submissions })
+            crate::json::line(&serde_json::json!({ "branch": branch, "submissions": submissions }))
         )?;
         return Ok(Submitted::Done(0));
     }
@@ -3617,7 +3620,7 @@ fn group_end(
             submissions.push(with_copy(record, item.copy.as_ref())?);
         }
         let doc = serde_json::json!({ "branch": branch, "submissions": submissions });
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
     } else {
         for (item, sub, by) in &ended {
             writeln!(out, "submission {} from {}:", sub.id, item.worktree)?;
@@ -3691,7 +3694,7 @@ fn refused_group(
             .collect();
         let mut doc = told::document(Kind::Refused, &message.join("\n"), &next);
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
-        writeln!(out, "{doc}")?;
+        writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         for t in &texts {
             writeln!(out, "{t}")?;
@@ -3748,7 +3751,7 @@ fn short_group(
         let mut doc = told::document(Kind::Refused, &needs.join("\n"), &[again]);
         let worktrees: Vec<&str> = short.iter().map(|x| x.worktree.as_str()).collect();
         doc["error"]["worktrees"] = serde_json::json!(worktrees);
-        writeln!(out, "{doc}")?;
+        writeln!(out, "{}", crate::json::line(&doc))?;
     } else {
         for o in opened {
             writeln!(out, "{}", o.said)?;
@@ -3783,7 +3786,7 @@ fn with_copy(mut doc: serde_json::Value, copy: Option<&CopyDiffers>) -> Result<s
 /// [`with_copy`] adds it.
 fn record_json(sub: &Submission, copy: Option<&CopyDiffers>) -> Result<String> {
     Ok(match copy {
-        Some(_) => serde_json::to_string_pretty(&with_copy(serde_json::to_value(sub)?, copy)?)?,
+        Some(_) => crate::json::pretty(&with_copy(serde_json::to_value(sub)?, copy)?)?,
         None => serde_json::to_string_pretty(sub)?,
     })
 }
@@ -4541,7 +4544,7 @@ fn follow_submission(
                 if let Some(c) = view.as_ref().and_then(|v| progress::own(v, id)) {
                     under_test(&mut doc, c);
                 }
-                writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
                 let again = asked("sluice wait", own.id, ask.branch.as_deref());
                 writeln!(out, "still waiting: {again}")?;
@@ -5112,7 +5115,7 @@ fn report(
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
         }
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
         return Ok(exit_for(sub));
     }
     let log = sluice_core::line::Line::read_log(&sluice_seams::State::read(s_state(s), branch)?)?;
@@ -5584,7 +5587,11 @@ fn inbox(
 ) -> Result<i32> {
     let Some((me, to)) = recipient(s, worktree)? else {
         if json {
-            writeln!(out, "{}", serde_json::json!({ "outcomes": [] }))?;
+            writeln!(
+                out,
+                "{}",
+                crate::json::line(&serde_json::json!({ "outcomes": [] }))
+            )?;
         }
         return Ok(0);
     };
@@ -5617,7 +5624,7 @@ fn inbox(
                 .collect();
             doc["unread"] = serde_json::Value::Array(unread);
         }
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
     } else {
         let names = BTreeMap::new();
         for (i, o) in owed.outcomes.iter().enumerate() {
@@ -5759,7 +5766,7 @@ fn confirm(
             None => writeln!(
                 out,
                 "{}",
-                serde_json::to_string_pretty(&serde_json::json!({ "confirmed": confirmed }))?
+                crate::json::pretty(&serde_json::json!({ "confirmed": confirmed }))?
             )?,
         }
     } else if let Some((Kind::Internal, text, _)) = &worst {
@@ -6126,7 +6133,7 @@ fn submitted(
     let status = s.status(branch)?;
     if json {
         let doc = with_sends(serde_json::to_value(&sub)?, s, worktree)?;
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
     } else {
         let names = status_names(&status, std::slice::from_ref(&sub));
         let testing = progress::lines(s, branch, Some(sub.id), clock.now(), Some(&names))?;
@@ -6366,7 +6373,7 @@ fn pull_once(
         Followed::Done(sub, names) => {
             if status && json {
                 let doc = with_sends(serde_json::to_value(&sub)?, s, worktree)?;
-                writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
                 return Ok(Pulled::Ended(0));
             }
             if status {
@@ -6482,7 +6489,7 @@ fn pull_once(
                 let doc = serde_json::json!({
                     "pull_request": number, "branch": branch, "state": "closed",
                 });
-                writeln!(out, "{}", with_copy(doc, copy)?)?;
+                writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
             } else {
                 writeln!(out, "#{number} was closed without landing")?;
             }
@@ -6529,7 +6536,7 @@ fn pull_once(
                         "id": sub.id, "branch": branch, "ahead": ahead,
                         "pull_request": number, "wait": pull_wait(branch, number),
                     });
-                    writeln!(out, "{}", with_copy(doc, copy)?)?;
+                    writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else {
                     let name = |i: u64| names.get(&i).cloned().unwrap_or_else(|| format!("#{i}"));
                     let ahead = queued_ahead(&ahead, name);
@@ -6562,14 +6569,14 @@ fn pull_once(
                         "head": head, "draft": draft, "wait": pull_wait(branch, number),
                     });
                     let doc = with_sends(There::with(doc, pull.there.as_ref())?, s, worktree)?;
-                    writeln!(out, "{}", with_copy(doc, copy)?)?;
+                    writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else if json && no_wait {
                     let doc = serde_json::json!({
                         "pull_request": number, "branch": branch, "state": now.0,
                         "wait": pull_wait(branch, number),
                     });
                     let doc = There::with(doc, pull.there.as_ref())?;
-                    writeln!(out, "{}", with_copy(doc, copy)?)?;
+                    writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
                 } else if !json {
                     writeln!(out, "{}", now.0)?;
                     for l in &now.1 {
@@ -6620,7 +6627,7 @@ fn pull_still(
         if json {
             let doc = with_copy(serde_json::to_value(own)?, copy)?;
             let doc = with_carried(doc, Some(&by));
-            writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+            writeln!(out, "{}", crate::json::pretty(&doc)?)?;
         } else {
             writeln!(out, "still waiting: sluice wait {}", own.id)?;
         }
@@ -6639,7 +6646,7 @@ fn pull_still(
             "wait": pull_wait(branch, number),
         });
         let doc = There::with(doc, pull.there.as_ref())?;
-        writeln!(out, "{}", with_copy(doc, copy)?)?;
+        writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
     } else {
         writeln!(out, "still open: #{number}; {}", pull_wait(branch, number))?;
     }
@@ -6954,7 +6961,7 @@ fn pulls_end(
             items.push(with_copy(item, o.copy.as_ref())?);
         }
         let doc = serde_json::json!({ "branch": branch, "submissions": items });
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
     }
     if no_wait {
         return Ok(0);
@@ -7058,7 +7065,7 @@ fn across(
         let mut doc = across_json(f);
         doc["pull_request"] = serde_json::json!(number);
         doc["branch"] = serde_json::json!(branch);
-        writeln!(out, "{}", with_copy(doc, copy)?)?;
+        writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
     } else {
         across_lines(f, out)?;
     }
@@ -7107,7 +7114,7 @@ fn across_status(
         doc["head"] = serde_json::json!(head);
         doc["draft"] = serde_json::json!(draft);
         let doc = with_sends(doc, s, worktree)?;
-        writeln!(out, "{}", with_copy(doc, copy)?)?;
+        writeln!(out, "{}", crate::json::line(&with_copy(doc, copy)?))?;
         return Ok(0);
     }
     across_lines(f, out)?;
@@ -7699,12 +7706,12 @@ fn release_checkout(
         writeln!(
             out,
             "{}",
-            serde_json::json!({
+            crate::json::line(&serde_json::json!({
                 "place": name,
                 "released": how.as_ref().is_some_and(Releasing::freed),
                 "accepted": matches!(how, Some(Releasing::Accepted(_))),
                 "failed": failed,
-            })
+            }))
         )?;
     } else {
         writeln!(out, "{text}")?;

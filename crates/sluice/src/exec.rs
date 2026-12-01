@@ -832,7 +832,7 @@ impl Exec<'_> {
         writeln!(
             out,
             "{}",
-            serde_json::json!({
+            crate::json::line(&serde_json::json!({
                 "branch": self.branch,
                 "since": since.map(Rev::as_str),
                 "tasks": tasks,
@@ -844,7 +844,7 @@ impl Exec<'_> {
                 "ports": ports,
                 "forecast": forecast,
                 "exit": code,
-            })
+            }))
         )?;
         Ok(())
     }

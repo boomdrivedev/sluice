@@ -157,7 +157,7 @@ curl -fsSL https://github.com/boomdrivedev/sluice/releases/latest/download/sluic
 
 Linux: `sluice-x86_64-linux.tar.gz` or `sluice-aarch64-linux.tar.gz`.
 
-**With cargo** (Rust 1.98 or later):
+**With cargo** (Rust 1.99 or later):
 
 ```sh
 cargo install --locked --git https://github.com/boomdrivedev/sluice sluice

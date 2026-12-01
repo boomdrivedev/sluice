@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A submission blamed",
+  "description": "A submission was blamed for its combination's failure, and lands nothing.",
+  "x-permission": "sluice.judge",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "branch", "submission", "combination", "blamed_at"],
+  "properties": {
+    "repository": { "$ref": "shared.schema.json#/$defs/repository" },
+    "branch": { "$ref": "shared.schema.json#/$defs/branch" },
+    "submission": { "$ref": "shared.schema.json#/$defs/submission" },
+    "combination": {
+      "description": "The commit of the combination that failed.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "blamed_at": {
+      "description": "When the submission was blamed.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submission": 6,
+      "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+      "blamed_at": "2026-11-30T09:40:12Z"
+    }
+  ]
+}

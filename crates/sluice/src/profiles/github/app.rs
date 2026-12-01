@@ -617,7 +617,8 @@ impl App {
     /// Who GitHub says `repo`'s token is, GraphQL's `viewer`: the bot of
     /// the app whose token it is.
     fn viewer(&self, repo: &Repo) -> Result<String> {
-        let query = serde_json::json!({ "query": "query { viewer { login } }" }).to_string();
+        let query =
+            crate::json::line(&serde_json::json!({ "query": "query { viewer { login } }" }));
         let v = self
             .post_api(Call::Read, "/graphql", Bearer::Repo(repo), &query)
             .with_context(|| format!("asking GitHub whose {repo}'s token is"))?;
@@ -875,7 +876,7 @@ impl App {
     /// A token bought now from `repo`'s installation for `repo` alone.
     fn buy(&self, repo: &Repo) -> Result<Token> {
         let installation = self.installation(repo)?;
-        let body = serde_json::json!({ "repositories": [repo.name] }).to_string();
+        let body = crate::json::line(&serde_json::json!({ "repositories": [repo.name] }));
         // Buying a token changes nothing the repository holds: a read.
         let v = self
             .send(
@@ -928,11 +929,10 @@ impl App {
             );
         }
         let installation = self.installation(repo)?;
-        let body = serde_json::json!({
+        let body = crate::json::line(&serde_json::json!({
             "repositories": [repo.name],
             "permissions": { "contents": "read" },
-        })
-        .to_string();
+        }));
         // Buying a token changes nothing the repository holds: a read.
         let v = self
             .send(

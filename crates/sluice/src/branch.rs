@@ -37,7 +37,7 @@ fn create(
         Ok(at) => {
             if json {
                 let doc = serde_json::json!({ "branch": branch, "created": at, "from": from });
-                writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
                 writeln!(out, "created {branch} at {at}, {from}'s revision")?;
             }
@@ -89,7 +89,7 @@ fn delete(
         Ok(at) => {
             if json {
                 let doc = serde_json::json!({ "branch": branch, "deleted": at, "into": into });
-                writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
                 writeln!(
                     out,
@@ -147,7 +147,7 @@ fn accept(
                 let doc = serde_json::json!({
                     "branch": branch, "accepted": a.revision, "lacked": a.lacked,
                 });
-                writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+                writeln!(out, "{}", crate::json::pretty(&doc)?)?;
             } else {
                 writeln!(
                     out,

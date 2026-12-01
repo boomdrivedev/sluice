@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, ReadRefused, Rev};
-use weir_bounded::span;
+use weir_bounded::{span, Halt};
 
 use super::local_refs::LocalRefs;
 use crate::identity::{
@@ -424,16 +424,21 @@ impl PushedRefs {
         if let Some(lock) = held {
             cmd.env(FETCH_HELD_VAR, lock);
         }
-        let ended = weir_bounded::output(&mut cmd, self.policy.try_for())
+        // sluice halts no try: its limit alone stops one, so a try runs its
+        // command and has an exit.
+        let ended = weir_bounded::output(&mut cmd, self.policy.try_for(), &Halt::default())
             .with_context(|| format!("running git {}", args.join(" ")))?;
+        let status = ended
+            .status
+            .with_context(|| format!("git {} ran no process", args.join(" ")))?;
         let out = Output {
-            status: ended.status,
+            status,
             stdout: ended.stdout,
             stderr: ended.stderr,
         };
         Ok(Tried {
             out,
-            stopped: ended.stopped,
+            stopped: ended.stopped.is_some(),
             asked: asked.is_some_and(|m| m.marked()),
         })
     }

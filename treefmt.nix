@@ -56,6 +56,11 @@ _: {
     # The design model, in Allium: Allium has no formatter; models:typecheck
     # runs its checker over each model.
     "*.allium"
+    # The store's events as `weir schema gen` writes them, laid out by
+    # weir's own printer: rustfmt would lay them out again, and the store's
+    # test compares them byte for byte with what weir writes (the change
+    # `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D2).
+    "crates/sluice-store/src/events/**"
   ];
 
   programs.rustfmt.enable = true;

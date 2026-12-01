@@ -17,6 +17,9 @@
 //!   log            what its passes say, its warnings and failures; the
 //!                  previous process's kept as log.1
 //!   repositories   the index of repositories, written whole
+//!   stores/<store>/ each drive's store, `sluice_local` on a host that
+//!                  is not attached, which it alone opens, and shuts before
+//!                  it ends or hands over
 //! <the user's directory>/host-<digest>.sock
 //! ```
 //!
@@ -423,6 +426,12 @@ pub(crate) struct Hosting {
     /// no git call or API call of its gets a repository's token while one
     /// it holds lasts (record 0108 as amended 2026-11-19).
     pub tokens: crate::profiles::Tokens,
+    /// The stores of the drives the host serves, in `host/stores/`, which
+    /// every binding it makes commits each write of its records to, and
+    /// which it shuts after every task's last round, before it ends or
+    /// hands over (the change
+    /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D6).
+    pub stores: Arc<crate::profiles::Stores>,
     /// The reads joined: a folder's repository, and each read of a
     /// repository (the change `sluice-host-answers-every-read`, design D5).
     pub reads: reads::Reads,
@@ -1080,6 +1089,26 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // Record 0108 as amended 2026-11-19: one token for each repository,
     // held for the process's life and shared by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
+    // Each drive's store, opened at its first commit, its client the host
+    // as its peers name it (design D5, D6 of the change
+    // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+    // What fails of a store is said on the host's log, whatever thread
+    // the write ran on, and through `tracing::warn!`.
+    let stores = Arc::new(
+        crate::profiles::Stores::new(
+            &paths.dir,
+            &instance
+                .peers
+                .name
+                .clone()
+                .unwrap_or_else(crate::profiles::checks::hostname),
+            runtime.handle().clone(),
+        )
+        .saying(|line| {
+            log(&format!("sluice host: {line}"));
+            tracing::warn!("{line}");
+        }),
+    );
     // Each worker that it starts is its child, in a process group of its
     // own, recorded in `host/workers/` (`workers-end-with-their-owner@292e869158d6`).
     // A worker's end is an event at its edge.
@@ -1091,6 +1120,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     let ending = runtime.block_on(async {
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
+        let looked_storing = stores.clone();
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1098,15 +1128,21 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 named.clone(),
                 settings.clone(),
                 tokens.clone(),
+                stores.clone(),
             ),
             Arc::new(move |r: &Path, asks: bool| {
-                index::in_play(r, looked_with.instance(), &looked_holding, asks).unwrap_or(
-                    tasks::Looked {
-                        in_play: true,
-                        refused: None,
-                        ..Default::default()
-                    },
+                index::in_play(
+                    r,
+                    looked_with.instance(),
+                    &looked_holding,
+                    &looked_storing,
+                    asks,
                 )
+                .unwrap_or(tasks::Looked {
+                    in_play: true,
+                    refused: None,
+                    ..Default::default()
+                })
             }),
         );
         let tasks = match asked_only {
@@ -1135,6 +1171,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             folder,
             settings,
             tokens,
+            stores,
         });
         // Design D6: each repository's document is the one-shot overview's
         // read, joined with it.
@@ -1233,6 +1270,11 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }
         hosting.connected.close();
         let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.wait()).await;
+        // Every task has had its last round: each drive's store it opened
+        // is shut, so the process after it finds every event committed
+        // (design D6 of the change
+        // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+        hosting.stores.shut().await;
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -1346,8 +1388,9 @@ impl TakeUp {
                 }
                 let checked = instance.clone();
                 let tokens = hosting.tokens.clone();
+                let stores = hosting.stores.clone();
                 let binding = tokio::task::spawn_blocking(move || {
-                    binds(&checked, &repositories, &tokens).map_err(|e| format!("{e:#}"))
+                    binds(&checked, &repositories, &tokens, &stores).map_err(|e| format!("{e:#}"))
                 });
                 self.binding = Some((instance, tables, binding));
             }
@@ -1425,6 +1468,7 @@ fn binds(
     instance: &Instance,
     repositories: &[PathBuf],
     tokens: &crate::profiles::Tokens,
+    stores: &Arc<crate::profiles::Stores>,
 ) -> Result<()> {
     let retry = std::rc::Rc::new(crate::retry::Policy::round().recording_where_set());
     if let Some(forge) = &instance.forge {
@@ -1437,6 +1481,7 @@ fn binds(
             instance.clone(),
             retry.clone(),
             tokens,
+            Some(stores),
         )?;
         sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
             .as_peer(bound.peer())
@@ -1504,6 +1549,12 @@ async fn start_afresh(
     })
     .await;
     flush(telemetry);
+    // Every task has had its last round: each drive's store it opened is
+    // shut before the image is replaced, so the newer sluice finds every
+    // event committed. A start that fails opens each again at its next
+    // commit (design D6 of the change
+    // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+    hosting.stores.shut().await;
     let socket = listener.as_raw_fd();
     let inherit = |fd: RawFd, flag: nix::fcntl::FdFlag| {
         // SAFETY: both descriptors are this process's own, open for its
@@ -2079,6 +2130,7 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
         hosting.settings.instance(),
         std::rc::Rc::new(crate::retry::Policy::round()),
         &hosting.tokens,
+        Some(&hosting.stores),
     );
     match bound {
         Ok(b) => Some(b.peer().repository),
@@ -2484,10 +2536,11 @@ fn results_of(
         hosting.settings.instance(),
         std::rc::Rc::new(crate::retry::Policy::round().recording_where_set()),
         &hosting.tokens,
+        Some(&hosting.stores),
     )?;
     let state = bound
         .state
-        .reading_results(crate::profiles::records::ResultsFrom::Indexed);
+        .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed));
     sluice_seams::State::hold(&state);
     sluice_seams::State::results_for(&state, branch, ask)
 }

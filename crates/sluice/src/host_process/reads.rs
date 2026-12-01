@@ -408,12 +408,14 @@ fn bind_read_with(
         settings,
         Rc::new(policy.recording_where_set()),
         &hosting.tokens,
+        Some(&hosting.stores),
     )?;
     let bound = crate::profiles::Bound {
-        state: bound
-            .state
-            .reading_results(crate::profiles::records::ResultsFrom::Indexed)
-            .seeded(reading.stale.clone()),
+        state: bound.state.map(|records| {
+            records
+                .reading_results(crate::profiles::records::ResultsFrom::Indexed)
+                .seeded(reading.stale.clone())
+        }),
         host_process: answering(hosting, repository, reading, runtime),
         ..bound
     };

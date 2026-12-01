@@ -74,7 +74,7 @@ impl Equip<'_> {
             }
         };
         match json {
-            true => writeln!(out, "{}", document(&equipment))?,
+            true => writeln!(out, "{}", crate::json::line(&document(&equipment)))?,
             false => write_text(&equipment, &working_copy, out)?,
         }
         Ok(match equipment.equipped.failed() {

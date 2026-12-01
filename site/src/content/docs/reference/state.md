@@ -153,6 +153,10 @@ every repository on the host and never pushed:
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice
+  host/stores/sluice_local/
+                       the drive's store: what the host process wrote to
+                       each branch's log, every repository's, kept by the
+                       host process alone
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -190,7 +194,7 @@ equip` send their folder and their arguments, and print what the host
 process sends as it comes; Ctrl-C on one ends its run, and a preview's
 command stays up until its release. `sluice release` in a worktree is
 sent the same way where a host process answers; where none does, it
-frees what it reads of the records itself and starts none.
+frees what it reads of the state itself and starts none.
 
 A checkout's name is written as one file name, each `/` of it as `%2F`
 (or `+2F` for a directory a test works in), so a worktree's whole path
@@ -261,6 +265,30 @@ release` of a preview or a held checkout, `sluice branch` and `sluice
 protect` write no file either: sluice's host process makes each change
 in its own process and answers with what the command prints
 ([changes](/sluice/reference/commands/#changes)).
+
+## The drive's store
+
+On a host that isn't attached to the cloud, every repository that
+sluice's host process holds belongs to one drive, the host's own, named
+`local`. Its store is `sluice_local`, in `host/stores/sluice_local/`.
+
+Once a write of a branch's state stands, the host process adds to the
+store what the write added to the branch's log. That is a submission, a
+combination under test, a combination's result, a blame or a landing.
+Each names its repository and its branch, in the log's
+order. The store holds nothing else: no path on the host, no session,
+no task's output and no file of the repository.
+
+The host process alone opens the store, and keeps it open for as long
+as it runs. It shuts the store before it ends and before it hands over
+to a newer sluice, so the process after it finds all of it. The store
+has no backend: nothing of it leaves the host.
+
+Every reader still reads the branch's state, and each round still
+decides from it. A write to the store that fails leaves the branch's
+write standing, and the host process says so in `host/log`, naming the
+store and the branch. Removing `host/stores/` loses nothing sluice
+reads.
 
 ## A branch whose state is on its remote
 
