@@ -9,7 +9,7 @@
 
 ## 2. sluice's schema
 
-- [ ] 2.1 `schema/v1/` holds `shared.schema.json` and the five events of design.md, decision 1: `Submitted.schema.json` (`sluice.submit`), `Combined.schema.json` (`sluice.test`), `Judged.schema.json` (`sluice.judge`), `Blamed.schema.json` (`sluice.judge`) and `Landed.schema.json` (`sluice.land`), each closed, with the fields, enums and patterns that the decision gives, a `title` and `description` in sluice's user words, and at least one example each, `Landed` with one for each of `tested`, `beside` and `elsewhere`. weir's binary is built from weir's main as decision 9 says, and `weir schema gen schema --rust <scratch folder>` exits 0. Proved by `treefmt --ci schema`, the lint and format of the files the task touched.
+- [x] 2.1 `schema/v1/` holds `shared.schema.json` and the five events of design.md, decision 1: `Submitted.schema.json` (`sluice.submit`), `Combined.schema.json` (`sluice.test`), `Judged.schema.json` (`sluice.judge`), `Blamed.schema.json` (`sluice.judge`) and `Landed.schema.json` (`sluice.land`), each closed, with the fields, enums and patterns that the decision gives, a `title` and `description` in sluice's user words, and at least one example each, `Landed` with one for each of `tested`, `beside` and `elsewhere`. weir's binary is built from weir's main as decision 9 says, and `weir schema gen schema --rust <scratch folder>` exits 0. Proved by `treefmt --ci schema`, the lint and format of the files the task touched.
 
 ## 3. The crate `sluice-store` and its generated Rust
 

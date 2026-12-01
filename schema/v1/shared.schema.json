@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "What version 1's events share: the repository and branch each names, a commit, and a submission's number.",
+  "$defs": {
+    "repository": {
+      "description": "The repository, as sluice names it: owner/name from the address of its origin, else its folder's name.",
+      "type": "string",
+      "pattern": "^[^/]+(/[^/]+)?$"
+    },
+    "branch": {
+      "description": "The branch that sluice lands work on, by its name in git.",
+      "type": "string",
+      "minLength": 1
+    },
+    "revision": {
+      "description": "A commit, by its full id: 40 hexadecimal digits for SHA-1, or 64 for SHA-256.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "submission": {
+      "description": "A submission, by the number that the branch's records give it.",
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

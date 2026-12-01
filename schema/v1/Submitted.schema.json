@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A submission",
+  "description": "Work was submitted to a branch, and the branch's records hold it as a new submission.",
+  "x-permission": "sluice.submit",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "repository",
+    "branch",
+    "submission",
+    "head",
+    "work",
+    "agent",
+    "after",
+    "priority",
+    "attempt",
+    "submitted_at"
+  ],
+  "properties": {
+    "repository": { "$ref": "shared.schema.json#/$defs/repository" },
+    "branch": { "$ref": "shared.schema.json#/$defs/branch" },
+    "submission": { "$ref": "shared.schema.json#/$defs/submission" },
+    "head": {
+      "description": "The commit that was submitted.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "work": {
+      "description": "The work submitted, as its driver names it: a checkout's branch, or a pull request's pull/<n>.",
+      "type": "string",
+      "minLength": 1
+    },
+    "agent": {
+      "description": "The agent that submitted it.",
+      "type": "string",
+      "minLength": 1
+    },
+    "subject": {
+      "description": "The submitter's own words for what lands, which the landing commit names it by.",
+      "type": "string",
+      "minLength": 1
+    },
+    "after": {
+      "description": "The submissions it waits to land after.",
+      "type": "array",
+      "items": { "$ref": "shared.schema.json#/$defs/submission" }
+    },
+    "priority": {
+      "description": "Its priority on the branch: a higher number lands sooner.",
+      "type": "integer"
+    },
+    "attempt": {
+      "description": "How many times its work has been submitted to the branch, this time counted.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "submitted_at": {
+      "description": "When it was submitted.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submission": 4,
+      "head": "3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a",
+      "work": "feature/store",
+      "agent": "claude",
+      "subject": "feat(store): keep a store for each drive",
+      "after": [],
+      "priority": 0,
+      "attempt": 1,
+      "submitted_at": "2026-11-30T09:15:00Z"
+    },
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "submission": 12,
+      "head": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "work": "pull/12",
+      "agent": "ada",
+      "after": [4, 5],
+      "priority": 1,
+      "attempt": 2,
+      "submitted_at": "2026-11-30T10:02:41+01:00"
+    }
+  ]
+}
