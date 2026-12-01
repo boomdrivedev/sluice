@@ -5573,6 +5573,7 @@ dependencies = [
  "livestore",
  "livestore-schema",
  "livestore-sync",
+ "rand_core 0.6.4",
  "serde",
  "serde_json",
  "sluice-core",
@@ -5583,7 +5584,9 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "ureq",
  "weir-attach",
+ "weir-bounded",
  "weir-resident",
  "weir-schema",
 ]

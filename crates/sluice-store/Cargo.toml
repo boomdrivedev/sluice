@@ -22,6 +22,11 @@ weir-attach.workspace = true
 
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }
+# The proof against the cloud's local stage (tests/cloud.rs): the stand-in
+# member's routes, the ids of its messages, and a try's halt.
+ureq.workspace = true
+rand_core.workspace = true
+weir-bounded.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 weir-schema.workspace = true
