@@ -5474,6 +5474,7 @@ dependencies = [
  "sluice-core",
  "sluice-fakes",
  "sluice-seams",
+ "sluice-store",
  "ssh-key",
  "sysinfo",
  "tempfile",

@@ -596,7 +596,7 @@ impl Forge for App {
         self.patch_api(
             &Self::repo_path(repo, &format!("/issues/comments/{id}")),
             Bearer::Repo(repo),
-            &json!({ "body": body }).to_string(),
+            &crate::json::line(&json!({ "body": body })),
         )?;
         Ok(())
     }
@@ -605,7 +605,7 @@ impl Forge for App {
         self.make(
             repo,
             &Self::repo_path(repo, &format!("/issues/{number}/comments")),
-            &json!({ "body": body }).to_string(),
+            &crate::json::line(&json!({ "body": body })),
             |v| made_id(v, "comment"),
             || {
                 let comments = self.comment_list(repo, number)?;

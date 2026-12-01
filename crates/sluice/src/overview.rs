@@ -236,7 +236,7 @@ pub fn run(
     let doc = read_held(s, host, clock, Follows::Kept(pulls), &mut None)?;
     let branches = serde_json::from_value::<Vec<BranchView>>(doc["branches"].clone())?;
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&doc)?)?;
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
     } else {
         write_overview(&branches, &doc, out)?;
     }

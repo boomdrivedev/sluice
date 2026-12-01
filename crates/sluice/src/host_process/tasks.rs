@@ -59,7 +59,7 @@ use super::room::Shared;
 use crate::exec::Host;
 use crate::instance::Instance;
 use crate::profiles::checks::RoomHandle;
-use crate::profiles::{Bound, Tokens};
+use crate::profiles::{Bound, Stores, Tokens};
 use crate::{Pause, Skipped};
 
 /// How long a host process that ends gives its tasks to finish the round
@@ -1772,6 +1772,7 @@ pub fn repository_bind(
     named: Named,
     settings: Arc<Settings>,
     tokens: Tokens,
+    stores: Arc<Stores>,
 ) -> Bind {
     Arc::new(move |common: &Path| -> Result<Box<dyn Worker>, String> {
         RepositoryWorker::open(
@@ -1781,6 +1782,7 @@ pub fn repository_bind(
             named.clone(),
             settings.clone(),
             tokens.clone(),
+            stores.clone(),
         )
         .map(|w| Box::new(w) as Box<dyn Worker>)
     })
@@ -1809,6 +1811,7 @@ struct RepositoryWorker {
     room: Shared,
     named: Named,
     tokens: Tokens,
+    stores: Arc<Stores>,
     settings: Arc<Settings>,
     /// The changes of the settings taken up when this binding was made.
     taken: u64,
@@ -1832,9 +1835,10 @@ impl RepositoryWorker {
         named: Named,
         settings: Arc<Settings>,
         tokens: Tokens,
+        stores: Arc<Stores>,
     ) -> Result<RepositoryWorker, String> {
         let (taken, instance) = settings.current();
-        let bound = bind(common, &room, &named, &tokens, instance).map_err(|e| {
+        let bound = bind(common, &room, &named, &tokens, &stores, instance).map_err(|e| {
             format!(
                 "sluice host: {}: could not be opened: {e:#}",
                 common.display()
@@ -1845,6 +1849,7 @@ impl RepositoryWorker {
             room,
             named,
             tokens,
+            stores,
             settings,
             taken,
             asked_only,
@@ -1886,6 +1891,7 @@ impl RepositoryWorker {
             &self.room,
             &self.named,
             &self.tokens,
+            &self.stores,
             instance,
         )
         .and_then(|b| {
@@ -1973,12 +1979,15 @@ impl Worker for RepositoryWorker {
 
 /// `common`'s binding, of the settings `instance`: its parts held of the
 /// host's room, its results from the host process's index, its tokens the
-/// host process's (design D12, D17; record 0108 as amended 2026-11-19).
+/// host process's (design D12, D17; record 0108 as amended 2026-11-19), and
+/// each write of its records committed to its drive's store among
+/// `stores` (the change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
 fn bind(
     common: &Path,
     room: &Shared,
     named: &Named,
     tokens: &Tokens,
+    stores: &Arc<Stores>,
     instance: Instance,
 ) -> anyhow::Result<Bound> {
     let bound = Bound::open_holding(
@@ -1987,12 +1996,13 @@ fn bind(
         instance,
         Rc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
+        Some(stores),
     )?;
     Ok(Bound {
         tests: bound.tests.with_room(RoomHandle::Here(room.clone())),
         state: bound
             .state
-            .reading_results(crate::profiles::records::ResultsFrom::Indexed),
+            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: Box::new(Inside {
             room: room.clone(),
             named: named.clone(),

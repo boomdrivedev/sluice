@@ -389,6 +389,7 @@ fn bind(
         settings,
         Rc::new(crate::retry::Policy::command().recording_where_set()),
         &hosting.tokens,
+        Some(&hosting.stores),
     )?;
     Ok(crate::profiles::Bound {
         tests: bound
@@ -398,7 +399,7 @@ fn bind(
             )),
         state: bound
             .state
-            .reading_results(crate::profiles::records::ResultsFrom::Indexed),
+            .map(|records| records.reading_results(crate::profiles::records::ResultsFrom::Indexed)),
         host_process: Box::new(Running {
             hosting: hosting.clone(),
             repository: repository.to_path_buf(),

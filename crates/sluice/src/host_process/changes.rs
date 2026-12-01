@@ -202,11 +202,12 @@ fn make(
                 crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
                 Rc::new(policy.recording_where_set()),
                 &hosting.tokens,
+                Some(&hosting.stores),
             )?;
             let bound = crate::profiles::Bound {
-                state: bound
-                    .state
-                    .reading_results(crate::profiles::records::ResultsFrom::Indexed),
+                state: bound.state.map(|records| {
+                    records.reading_results(crate::profiles::records::ResultsFrom::Indexed)
+                }),
                 host_process: answering(hosting, repository, Reading::default(), runtime),
                 ..bound
             };

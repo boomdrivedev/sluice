@@ -21,9 +21,15 @@ use crate::drive::{self, Drive, Stores};
 use crate::written;
 
 /// A branch's records, `records`, whose writes are committed to the store
-/// of the drive that `repository` belongs to.
+/// of the drive its repository belongs to; or, with no store, the records
+/// alone.
 pub struct Recorded<R> {
     records: R,
+    store: Option<Store>,
+}
+
+/// The drive's store that a repository's writes are committed to.
+struct Store {
     repository: String,
     drive: Drive,
     stores: Arc<Stores>,
@@ -35,9 +41,20 @@ impl<R: State> Recorded<R> {
     pub fn new(records: R, repository: &str, stores: Arc<Stores>) -> Recorded<R> {
         Recorded {
             records,
-            repository: repository.to_owned(),
-            drive: drive::of(repository),
-            stores,
+            store: Some(Store {
+                repository: repository.to_owned(),
+                drive: drive::of(repository),
+                stores,
+            }),
+        }
+    }
+
+    /// `records` alone, committing to no store: a binding made outside the
+    /// host process, which writes no records.
+    pub fn alone(records: R) -> Recorded<R> {
+        Recorded {
+            records,
+            store: None,
         }
     }
 
@@ -46,19 +63,27 @@ impl<R: State> Recorded<R> {
         &self.records
     }
 
-    /// Commits `events`, of a write the records took, or says
-    /// on the host's log why it could not.
-    fn commit(&self, branch: &str, events: Result<Vec<written::Event>>) {
-        let committed = events.and_then(|events| self.stores.commit(&self.drive, events));
+    /// The records it holds as `change` makes them, committing to the same
+    /// store.
+    pub fn map(self, change: impl FnOnce(R) -> R) -> Recorded<R> {
+        Recorded {
+            records: change(self.records),
+            store: self.store,
+        }
+    }
+
+    /// Commits `events`, of a write the records took, to `store`, or says
+    /// once why it could not, naming the store, the repository and the
+    /// branch.
+    fn commit(store: &Store, branch: &str, events: Result<Vec<written::Event>>) {
+        let committed = events.and_then(|events| store.stores.commit(&store.drive, events));
         if let Err(error) = committed {
-            tracing::warn!(
-                store = self.drive.store(),
-                repository = self.repository.as_str(),
-                branch,
-                "the store {} holds no events of this write of {}'s {branch}, which stands: {error:#}",
-                self.drive.store(),
-                self.repository,
-            );
+            store.stores.say(&format!(
+                "the store {} holds no events of this write of {}'s {branch}, which stands: \
+                 {error:#}",
+                store.drive.store(),
+                store.repository,
+            ));
         }
     }
 }
@@ -204,13 +229,16 @@ impl<R: State> State for Recorded<R> {
     /// the drive's store. A write refused, or one that changes nothing,
     /// commits nothing.
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
+        let Some(store) = &self.store else {
+            return self.records.write(branch, read_at, changes);
+        };
         let events = match changes.is_empty() {
             true => None,
-            false => Some(written::events(&self.repository, branch, &changes)),
+            false => Some(written::events(&store.repository, branch, &changes)),
         };
         let written = self.records.write(branch, read_at, changes)?;
         if let (Written::Written(_), Some(events)) = (written, events) {
-            self.commit(branch, events);
+            Recorded::<R>::commit(store, branch, events);
         }
         Ok(written)
     }

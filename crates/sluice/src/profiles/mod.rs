@@ -25,6 +25,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use sluice_seams::{Branch, Rev};
@@ -40,6 +41,12 @@ use crate::retry;
 /// amended 2026-11-19).
 pub use github::app::Tokens;
 
+/// The stores of the drives the host serves, which sluice's host process
+/// holds and each binding it makes commits its writes through (the change
+/// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D4).
+pub use sluice_store::drive::Stores;
+use sluice_store::Recorded;
+
 /// The variables a multiplexer's pane names its session by, as the
 /// driver profile reads them (51): what nothing started outside a pane
 /// carries, sluice's host process among it (135; design D3).
@@ -54,7 +61,11 @@ pub struct Bound {
     pub tests: checks::Checks,
     pub branch: branches::Branches,
     pub driver: Drivers,
-    pub state: records::Records,
+    /// The branch's records, which a binding sluice host makes commits
+    /// each write of to the store of the repository's drive; a binding
+    /// with no stores has the records alone (the change
+    /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D4).
+    pub state: Recorded<records::Records>,
     /// The pull request driver, which also takes pull requests in.
     pub pulls: Rc<github::pulls::Pulls>,
     /// 135: sluice's host process, reached through its socket, or, in its
@@ -116,20 +127,23 @@ impl Bound {
         instance: Instance,
         retry: Rc<retry::Policy>,
     ) -> Result<Self> {
-        Bound::open_holding(dir, program, instance, retry, &Tokens::default())
+        Bound::open_holding(dir, program, instance, retry, &Tokens::default(), None)
     }
 
     /// As [`Bound::open_with`], its identity holding its tokens in
     /// `tokens`, which other bindings of this process hold theirs in too
-    /// (record 0108 as amended 2026-11-19).
+    /// (record 0108 as amended 2026-11-19), and each write of its records
+    /// committed to its drive's store among `stores`, where it is given
+    /// them, as sluice's host process gives each binding it makes.
     pub fn open_holding(
         dir: &Path,
         program: PathBuf,
         instance: Instance,
         retry: Rc<retry::Policy>,
         tokens: &Tokens,
+        stores: Option<&Arc<Stores>>,
     ) -> Result<Self> {
-        Bound::bind(dir, program, instance, false, retry, tokens)
+        Bound::bind(dir, program, instance, false, retry, tokens, stores)
     }
 
     /// 124: bind the repository holding `dir` for branch protection, as
@@ -137,14 +151,24 @@ impl Bound {
     /// each policy read only as far as guarding needs, every other field
     /// passed over (ADR 0059), every call to a remote under `retry` (134),
     /// its identity holding its tokens in `tokens` (record 0108 as amended
-    /// 2026-11-19).
+    /// 2026-11-19), and each write of its records committed to its drive's
+    /// store among `stores`.
     pub fn guarding(
         dir: &Path,
         program: PathBuf,
         retry: Rc<retry::Policy>,
         tokens: &Tokens,
+        stores: &Arc<Stores>,
     ) -> Result<Self> {
-        Bound::bind(dir, program, Instance::guarding()?, true, retry, tokens)
+        Bound::bind(
+            dir,
+            program,
+            Instance::guarding()?,
+            true,
+            retry,
+            tokens,
+            Some(stores),
+        )
     }
 
     fn bind(
@@ -154,6 +178,7 @@ impl Bound {
         guarding: bool,
         retry: Rc<retry::Policy>,
         tokens: &Tokens,
+        stores: Option<&Arc<Stores>>,
     ) -> Result<Self> {
         // C.4: the app the host names is sluice's identity on GitHub, and
         // C.5: what reads and posts pull requests there, holding its
@@ -216,6 +241,10 @@ impl Bound {
         )
         .as_host(&host);
         let state = if guarding { state.guarding() } else { state };
+        let state = match stores {
+            Some(stores) => Recorded::new(state, &repository, stores.clone()),
+            None => Recorded::alone(state),
+        };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         Ok(Bound {
@@ -340,7 +369,7 @@ pub fn forge_check(
         writeln!(
             out,
             "{}",
-            serde_json::json!({ "branch": branch, "ok": ok, "checks": checks })
+            crate::json::line(&serde_json::json!({ "branch": branch, "ok": ok, "checks": checks }))
         )?;
     } else {
         for f in &found {

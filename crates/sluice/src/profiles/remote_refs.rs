@@ -1197,7 +1197,7 @@ impl State for RemoteRefs {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(
             &tmp,
-            serde_json::json!({"marker": marker, "at": at}).to_string(),
+            crate::json::line(&serde_json::json!({"marker": marker, "at": at})),
         )?;
         std::fs::rename(&tmp, &path)?;
         Ok(())
@@ -1256,7 +1256,7 @@ impl State for RemoteRefs {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(
             &tmp,
-            serde_json::json!({"version": version, "at": at}).to_string(),
+            crate::json::line(&serde_json::json!({"version": version, "at": at})),
         )?;
         std::fs::rename(&tmp, &path)?;
         Ok(())

@@ -297,9 +297,9 @@ fn main() {
         let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone())?;
         // Design D17: a command asks sluice's host process for results.
         let bound = Bound {
-            state: bound
-                .state
-                .reading_results(sluice::profiles::records::ResultsFrom::Asked),
+            state: bound.state.map(|records| {
+                records.reading_results(sluice::profiles::records::ResultsFrom::Asked)
+            }),
             ..bound
         };
         // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's

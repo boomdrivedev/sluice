@@ -144,7 +144,7 @@ pub fn watch<'a>(
             }
             let now = untimed(&doc);
             if last.as_ref() != Some(&now) {
-                writeln!(out, "{}", serde_json::to_string(&doc)?)?;
+                writeln!(out, "{}", crate::json::line(&doc))?;
                 out.flush()?;
                 last = Some(now);
             }
@@ -240,7 +240,7 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
                 if let (Some(line), Some(doc)) = (line.as_object_mut(), d.overview.as_object()) {
                     line.extend(doc.clone());
                 }
-                writeln!(out, "{}", serde_json::to_string(&line)?)?;
+                writeln!(out, "{}", crate::json::line(&line))?;
                 out.flush()?;
             }
             Ok(Some(SubscriptionLine::Forecast(f))) => {
@@ -249,7 +249,7 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
                     "branch": f.branch,
                     "forecast": f.forecast,
                 });
-                writeln!(out, "{}", serde_json::to_string(&line)?)?;
+                writeln!(out, "{}", crate::json::line(&line))?;
                 out.flush()?;
             }
             Ok(Some(_)) => {}

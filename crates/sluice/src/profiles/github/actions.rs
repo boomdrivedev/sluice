@@ -62,7 +62,7 @@ impl Actions {
             "/repos/{}/{}/actions/workflows/{workflow}/dispatches",
             repo.owner, repo.name
         );
-        let body = json!({ "ref": git_ref, "inputs": inputs }).to_string();
+        let body = crate::json::line(&json!({ "ref": git_ref, "inputs": inputs }));
         self.app
             .post_api(Call::Make, &path, Bearer::Repo(repo), &body)?;
         Ok(())

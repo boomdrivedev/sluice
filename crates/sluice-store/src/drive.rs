@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use tokio::runtime::Handle;
 
 use crate::open::OpenStore;
@@ -55,32 +55,44 @@ pub fn of(_repository: &str) -> Drive {
 }
 
 /// Each drive's store on the host, kept under `<host folder>/stores/` and
-/// opened by the host process alone: each opened at its first commit, held
-/// open until [`Stores::shut`].
+/// opened by the host process alone: each opened at its first commit, and
+/// held open until [`Stores::shut`]. A commit after a shut opens the store
+/// again: the host process goes on where it could not hand over.
 pub struct Stores {
     folder: PathBuf,
     client: String,
     runtime: Handle,
-    open: Mutex<Opened>,
-}
-
-#[derive(Default)]
-struct Opened {
-    stores: BTreeMap<Drive, Arc<OpenStore>>,
-    shut: bool,
+    open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
+    say: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
     /// folder, with `client` the host as its peers name it, each booted on
-    /// `runtime`.
+    /// `runtime`. What fails of them is said through `tracing::warn!`.
     pub fn new(host: &Path, client: &str, runtime: Handle) -> Stores {
         Stores {
             folder: host.join("stores"),
             client: client.to_owned(),
             runtime,
             open: Mutex::default(),
+            say: Box::new(|line| tracing::warn!("{line}")),
         }
+    }
+
+    /// The same stores, what fails of them said through `say`: the host
+    /// process's, which writes it on its log and through
+    /// `tracing::warn!`.
+    pub fn saying(self, say: impl Fn(&str) + Send + Sync + 'static) -> Stores {
+        Stores {
+            say: Box::new(say),
+            ..self
+        }
+    }
+
+    /// Says `line`, a failure of a store, once.
+    pub fn say(&self, line: &str) {
+        (self.say)(line)
     }
 
     /// The folder of `drive`'s store.
@@ -104,13 +116,7 @@ impl Stores {
     /// `drive`'s store, opened where it is not.
     fn store(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
         let mut open = self.open.lock().expect("no thread panics holding it");
-        if open.shut {
-            bail!(
-                "the store {} is shut, as its host process ends",
-                drive.store()
-            );
-        }
-        if let Some(store) = open.stores.get(drive) {
+        if let Some(store) = open.get(drive) {
             return Ok(store.clone());
         }
         let store = Arc::new(self.runtime.block_on(OpenStore::open(
@@ -118,7 +124,7 @@ impl Stores {
             &drive.store(),
             &self.client,
         ))?);
-        open.stores.insert(drive.clone(), store.clone());
+        open.insert(drive.clone(), store.clone());
         Ok(store)
     }
 
@@ -139,15 +145,11 @@ impl Stores {
         self.store(drive)?.events()
     }
 
-    /// Shuts each store opened, once its commits have returned, and opens
-    /// none after: what the host process does before it ends or hands
-    /// over, after every task's last round.
+    /// Shuts each store opened, once its commits have returned: what the
+    /// host process does before it ends or hands over, after every task's
+    /// last round, so the process after it finds every event committed.
     pub async fn shut(&self) {
-        let stores = {
-            let mut open = self.open.lock().expect("no thread panics holding it");
-            open.shut = true;
-            std::mem::take(&mut open.stores)
-        };
+        let stores = std::mem::take(&mut *self.open.lock().expect("no thread panics holding it"));
         for (drive, store) in stores {
             match Arc::try_unwrap(store) {
                 Ok(store) => store.shut().await,
@@ -196,8 +198,10 @@ mod tests {
         stores.commit(&of("o/r"), vec![landed("o/r")]).unwrap();
         assert!(folder.join("eventlog.db").is_file());
         runtime.block_on(stores.shut());
-        let refused = stores.commit(&of("o/r"), vec![landed("o/r")]);
-        assert!(refused.is_err(), "a shut store opens no more");
+        stores
+            .commit(&of("o/r"), vec![landed("o/r")])
+            .expect("a shut store opens again at its next commit");
+        runtime.block_on(stores.shut());
     }
 
     #[test]

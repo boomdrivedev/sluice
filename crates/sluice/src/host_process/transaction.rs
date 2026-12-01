@@ -92,6 +92,7 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
             program,
             Rc::new(crate::retry::Policy::command().recording_where_set()),
             &hosting.tokens,
+            &hosting.stores,
         ) {
             Ok(bound) => bound,
             Err(e) => {

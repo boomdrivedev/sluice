@@ -18,6 +18,9 @@ path = "src/profiles/worktrunk/wt_submit.rs"
 [dependencies]
 sluice-seams = { path = "../sluice-seams" }
 sluice-core = { path = "../sluice-core" }
+# The drive's store, which sluice host commits each write's events to (the
+# change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+sluice-store = { path = "../sluice-store" }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
