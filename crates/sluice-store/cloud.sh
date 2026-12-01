@@ -1,10 +1,10 @@
 #!/bin/sh
 # The proof of sluice's store against the cloud, run locally (the change
 # sluices-store-syncs-a-landing-live, design decision 8; spec "A landing
-# reaches the cloud"). It serves the cloud's Worker in its local stage from
+# reaches the cloud"). It serves the cloud's local stage from
 # the checkout of the cloud that SLUICE_STORE_CLOUD_TREE names, by the
 # checkout's control-plane:preview task on a port free on this machine,
-# runs the ignored test of tests/cloud.rs against it with the Worker's
+# runs the ignored test of tests/cloud.rs against it with the cloud's
 # origin in SLUICE_STORE_ORIGIN, and on exit, whether the test passed or
 # not, ends the preview by the stop script the preview wrote and removes
 # its scratch folder.
