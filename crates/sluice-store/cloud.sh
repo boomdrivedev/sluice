@@ -12,8 +12,9 @@
 #   SLUICE_STORE_CLOUD_TREE=<a checkout of the cloud's main> \
 #     moon run store:cloud
 #
-# The checkout's own tools serve it: its moon, Node and Alchemy, as its
-# control-plane:preview task takes them. store:cloud runs this script.
+# The checkout's own tools serve it: its moon, Node, pnpm and Alchemy, which
+# its devenv shell gives, as its control-plane:preview task takes them.
+# store:cloud runs this script.
 set -eu
 
 say() {
@@ -63,7 +64,7 @@ trap stop EXIT
 trap 'exit 130' INT TERM
 
 say "serving the cloud of $tree at http://localhost:$port"
-in_tree 'moon run control-plane:preview'
+in_tree 'devenv shell -- moon run control-plane:preview'
 
 cd "$root"
 SLUICE_STORE_ORIGIN=http://localhost:$port \
