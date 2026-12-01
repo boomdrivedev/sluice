@@ -133,6 +133,12 @@ impl Stores {
         self.store(drive)?.rows(sql)
     }
 
+    /// The events of `drive`'s store, in its event log's order, each by its
+    /// name and its arguments, the store opened where it is not.
+    pub fn events(&self, drive: &Drive) -> Result<Vec<(String, serde_json::Value)>> {
+        self.store(drive)?.events()
+    }
+
     /// Shuts each store opened, once its commits have returned, and opens
     /// none after: what the host process does before it ends or hands
     /// over, after every task's last round.

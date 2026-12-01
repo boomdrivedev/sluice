@@ -80,6 +80,21 @@ impl OpenStore {
         Ok(self.leader.query(sql)?)
     }
 
+    /// The store's events, in its event log's order, each by its name and
+    /// its arguments.
+    pub fn events(&self) -> Result<Vec<(String, serde_json::Value)>> {
+        let db = self
+            .leader
+            .db()
+            .lock()
+            .expect("no thread panics holding it");
+        Ok(db
+            .query_events(&Default::default())?
+            .into_iter()
+            .map(|event| (event.name, event.args))
+            .collect())
+    }
+
     /// Shuts the store: its session drains, and its leader stops and lets
     /// go of its folder.
     pub async fn shut(self) {
