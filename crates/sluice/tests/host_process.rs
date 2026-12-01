@@ -4696,14 +4696,15 @@ fn drive_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
         host_logs(d)
     );
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let store = sluice_store::open::OpenStore::open(&folder, "sluice_local", "a-reader")
-            .await
-            .expect("the drive's store opens");
-        let events = store.events().expect("its events read");
-        store.shut().await;
-        events
-    })
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.path().join("sluice/host"),
+        runtime.handle().clone(),
+    );
+    let events = stores
+        .events(&sluice_store::drive::Drive::local())
+        .expect("the drive's store opens and its events read");
+    runtime.block_on(stores.shut());
+    events
 }
 
 /// The repository as sluice names it in its events and metrics: with no

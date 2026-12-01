@@ -1089,22 +1089,14 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // Record 0108 as amended 2026-11-19: one token for each repository,
     // held for the process's life and shared by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
-    // Each drive's store, opened at its first commit, its client the host
-    // as its peers name it (design D5, D6 of the change
-    // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+    // Each drive's store, opened through weir-resident at its first commit,
+    // its client id kept in its folder (design D5, D6 of the change
+    // `sluice-keeps-a-store-for-each-drive-its-host-serves`, and design
+    // decision 4 of `sluices-store-syncs-a-landing-live`).
     // What fails of a store is said on the host's log, whatever thread
     // the write ran on, and through `tracing::warn!`.
     let stores = Arc::new(
-        crate::profiles::Stores::new(
-            &paths.dir,
-            &instance
-                .peers
-                .name
-                .clone()
-                .unwrap_or_else(crate::profiles::checks::hostname),
-            runtime.handle().clone(),
-        )
-        .saying(|line| {
+        crate::profiles::Stores::new(&paths.dir, runtime.handle().clone()).saying(|line| {
             log(&format!("sluice host: {line}"));
             tracing::warn!("{line}");
         }),

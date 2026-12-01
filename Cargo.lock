@@ -5580,6 +5580,7 @@ dependencies = [
  "sluice-seams",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "weir-attach",

@@ -568,7 +568,7 @@ mod tests {
     fn harness() -> Harness {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new(Stores::new(host.path(), "deneb", runtime.handle().clone()));
+        let stores = Arc::new(Stores::new(host.path(), runtime.handle().clone()));
         let fakes = Fakes::new();
         let records = Fakes::of(fakes.world.clone()).state;
         let recorded = Recorded::new(records, "o/r", stores.clone());

@@ -48,7 +48,7 @@ impl Life {
     fn under(policy: &str) -> Life {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new(Stores::new(host.path(), "deneb", runtime.handle().clone()));
+        let stores = Arc::new(Stores::new(host.path(), runtime.handle().clone()));
         let fakes = Fakes::new();
         fakes
             .world
