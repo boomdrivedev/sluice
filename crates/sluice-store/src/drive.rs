@@ -157,6 +157,12 @@ impl Stores {
     /// `host.toml` that does not read refuses the opening, kept for the
     /// files that could name the drive.
     pub fn attachment(&self, drive: &Drive) -> Result<Option<Attached>> {
+        Ok(self.attaching(drive)?.map(|(attached, _)| attached))
+    }
+
+    /// [`Stores::attachment`], beside the backend it gives the drive's
+    /// store: the cloud's object at its `host.toml`'s origin, or none.
+    fn attaching(&self, drive: &Drive) -> Result<Option<(Attached, Backend)>> {
         let Some(accounts) = self.accounts.as_ref().filter(|_| *drive != Drive::local()) else {
             return Ok(None);
         };
@@ -179,10 +185,14 @@ impl Stores {
                 Ok(Some(attachment)) if attachment.drives.iter().any(|d| d.id == drive.id()) => {
                     let tokens =
                         AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
-                    return Ok(Some(Attached {
+                    let backend = Backend::Cloud {
+                        origin: attachment.cloud_origin,
+                    };
+                    let attached = Attached {
                         host_toml: path,
                         tokens: Arc::new(tokens),
-                    }));
+                    };
+                    return Ok(Some((attached, backend)));
                 }
                 Ok(_) => {}
                 Err(error) => unread.push(error.to_string()),
@@ -225,13 +235,45 @@ impl Stores {
     }
 
     /// `drive`'s store, opened where it is not.
+    ///
+    /// For a drive other than `local`, each call reads the backend that the
+    /// accounts' `host.toml` give the drive, and where it differs from the
+    /// open store's, shuts the store and opens it again with the new one,
+    /// so a host that attaches, or a drive that a `host.toml` adds or drops,
+    /// takes effect at the drive's next commit, with no restart. A
+    /// `host.toml` that does not read, where none that reads names the
+    /// drive, shuts the store and fails the call. `weir-resident` fixes a
+    /// store's backend while it is open, so this check is sluice's; flume
+    /// meets the same need, and where it does, the check moves into
+    /// `weir-resident`, one owner that both call (design decision 6 of
+    /// `sluices-store-syncs-a-landing-live`).
     fn store(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
         let mut open = self.open.lock().expect("no thread panics holding it");
+        let attaching = match *drive == Drive::local() {
+            true => Ok(None),
+            false => self.attaching(drive),
+        };
+        let attaching = match attaching {
+            Ok(attaching) => attaching,
+            Err(error) => {
+                if let Some(store) = open.remove(drive) {
+                    self.runtime.block_on(store.shut());
+                }
+                return Err(error);
+            }
+        };
+        let backend = attaching
+            .as_ref()
+            .map_or(Backend::None, |(_, backend)| backend.clone());
         if let Some(store) = open.get(drive) {
-            return Ok(store.clone());
+            if *store.backend() == backend {
+                return Ok(store.clone());
+            }
+            let store = open.remove(drive).expect("just found");
+            self.runtime.block_on(store.shut());
         }
         let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
-        opening.attached = self.attachment(drive)?;
+        opening.attached = attaching.map(|(attached, _)| attached);
         let store = Arc::new(self.runtime.block_on(weir_resident::store::open(
             opening,
             &self.tasks,
@@ -578,6 +620,33 @@ mod tests {
         attach(accounts.path(), "acct-0", REFUSING, &["d1"]);
         stores.commit(&d1, vec![landed("o/r")]).unwrap();
         assert_eq!(stores.backend(&d1).unwrap(), cloud(REFUSING));
+        runtime.block_on(stores.shut());
+    }
+
+    /// Spec "The host attaches while sluice host runs": a drive's store
+    /// open with no backend takes the cloud's object as its backend at its
+    /// first commit after a `host.toml` names the drive, and holds the
+    /// events committed before and after.
+    #[test]
+    fn a_store_takes_its_new_backend_at_its_next_commit() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let stores = attached(host.path(), accounts.path(), &runtime);
+        let d1 = Drive::named("d1");
+        stores.commit(&d1, vec![landed("o/a")]).unwrap();
+        assert_eq!(stores.backend(&d1).unwrap(), Backend::None);
+
+        attach(accounts.path(), "acct-1", REFUSING, &["d1"]);
+        stores.commit(&d1, vec![landed("o/b")]).unwrap();
+        assert_eq!(stores.backend(&d1).unwrap(), cloud(REFUSING));
+        let rows = stores
+            .rows(&d1, "select repository from landings order by repository")
+            .unwrap();
+        let repositories: Vec<&str> = rows
+            .iter()
+            .map(|row| row["repository"].as_str().unwrap())
+            .collect();
+        assert_eq!(repositories, ["o/a", "o/b"]);
         runtime.block_on(stores.shut());
     }
 }
