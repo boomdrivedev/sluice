@@ -996,6 +996,23 @@ pub(crate) fn config_path() -> Option<PathBuf> {
     config_path_in(|k| std::env::var_os(k))
 }
 
+/// flume's accounts folder, where each account's `host.toml` attaches the
+/// host to it (the proposed
+/// `a-hosts-attachment-lies-in-flumes-configuration-folder`), in an
+/// environment whose variables `var` reads: `$XDG_CONFIG_HOME/flume/accounts`
+/// where `XDG_CONFIG_HOME` names an absolute folder, else
+/// `$HOME/.config/flume/accounts`; none where the host has no home to name
+/// it in.
+pub(crate) fn flume_accounts_in(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let base = match var("XDG_CONFIG_HOME").map(PathBuf::from) {
+        Some(d) if d.is_absolute() => d,
+        _ => PathBuf::from(var("HOME").filter(|h| !h.is_empty())?).join(".config"),
+    };
+    Some(base.join("flume").join("accounts"))
+}
+
 /// [`config_path`] in an environment whose variables `var` reads: a
 /// command's, which a test gives apart from its own.
 pub(crate) fn config_path_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -1105,6 +1122,37 @@ mod tests {
             Some(PathBuf::from("/h/.config/sluice/config.toml"))
         );
         assert_eq!(config_path_in(env(&[])), None);
+    }
+
+    /// Design decision 5 of `sluices-store-syncs-a-landing-live`: flume's
+    /// accounts folder is under `XDG_CONFIG_HOME` where it names an
+    /// absolute folder, else under the home's `.config`.
+    #[test]
+    fn flumes_accounts_folder_follows_xdg_config_home() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        assert_eq!(
+            flume_accounts_in(env(&[("XDG_CONFIG_HOME", "/c"), ("HOME", "/h")])),
+            Some(PathBuf::from("/c/flume/accounts"))
+        );
+        for given in ["", "c"] {
+            let pairs: &'static [(&str, &str)] = match given {
+                "" => &[("XDG_CONFIG_HOME", ""), ("HOME", "/h")],
+                _ => &[("XDG_CONFIG_HOME", "c"), ("HOME", "/h")],
+            };
+            assert_eq!(
+                flume_accounts_in(env(pairs)),
+                Some(PathBuf::from("/h/.config/flume/accounts")),
+                "{given:?}"
+            );
+        }
+        assert_eq!(flume_accounts_in(env(&[])), None);
     }
 
     /// Record 0119 (design D9 of the change

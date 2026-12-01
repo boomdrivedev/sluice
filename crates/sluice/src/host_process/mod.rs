@@ -17,9 +17,11 @@
 //!   log            what its passes say, its warnings and failures; the
 //!                  previous process's kept as log.1
 //!   repositories   the index of repositories, written whole
-//!   stores/<store>/ each drive's store, `sluice_local` on a host that
-//!                  is not attached, which it alone opens, and shuts before
-//!                  it ends or hands over
+//!   stores/sluice_<drive>/
+//!                  each drive's store, the drive its submissions' submit
+//!                  named, and `sluice_local` for those that named none,
+//!                  which it alone opens, and shuts before it ends or hands
+//!                  over
 //! <the user's directory>/host-<digest>.sock
 //! ```
 //!
@@ -1095,12 +1097,31 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // decision 4 of `sluices-store-syncs-a-landing-live`).
     // What fails of a store is said on the host's log, whatever thread
     // the write ran on, and through `tracing::warn!`.
-    let stores = Arc::new(
+    // Each drive's store but `local`'s syncs while an account's
+    // `host.toml` in flume's accounts folder, as the host's start
+    // environment names it, names the drive, its tokens signed by the key
+    // the host's credential store keeps (design decision 5 of
+    // `sluices-store-syncs-a-landing-live`).
+    let stores =
         crate::profiles::Stores::new(&paths.dir, runtime.handle().clone()).saying(|line| {
             log(&format!("sluice host: {line}"));
             tracing::warn!("{line}");
+        });
+    let accounts = crate::instance::flume_accounts_in(|name| {
+        successor
+            .env
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    });
+    let stores = Arc::new(match accounts {
+        Some(folder) => stores.attached(sluice_store::drive::Accounts {
+            folder,
+            keys: Arc::new(sluice_store::drive::HostCredentials),
+            words: sluice_store::drive::host_calls(),
         }),
-    );
+        None => stores,
+    });
     // Each worker that it starts is its child, in a process group of its
     // own, recorded in `host/workers/` (`workers-end-with-their-owner@292e869158d6`).
     // A worker's end is an event at its edge.

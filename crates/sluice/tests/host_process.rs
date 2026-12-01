@@ -4688,7 +4688,17 @@ fn a_refused_hand_over_fails_at_once() {
 /// no host process holds the store (the change
 /// `sluice-keeps-a-store-for-each-drive-its-host-serves`).
 fn drive_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
-    let folder = d.state.path().join("sluice/host/stores/sluice_local");
+    drive_store_events_of(d, "local")
+}
+
+/// The events of the store of the drive `drive` of `d`'s host,
+/// `host/stores/sluice_<drive>/`, opened as sluice host opens it, read once
+/// no host process holds it.
+fn drive_store_events_of(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value)> {
+    let folder = d
+        .state
+        .path()
+        .join(format!("sluice/host/stores/sluice_{drive}"));
     assert!(
         folder.join("eventlog.db").is_file(),
         "no store in {}: {}",
@@ -4701,7 +4711,7 @@ fn drive_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
         runtime.handle().clone(),
     );
     let events = stores
-        .events(&sluice_store::drive::Drive::local())
+        .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
     runtime.block_on(stores.shut());
     events
@@ -4826,6 +4836,62 @@ fn drive_store_that_cannot_be_written_holds_up_no_landing() {
         .unwrap_or_else(|| panic!("the host's log names no store: {logs}"));
     assert!(said.contains("'s main"), "{said}");
     stop_host(&d);
+}
+
+/// A submission of `dir`'s head queued on `main` naming the drive
+/// `drive`, not waited on: its number.
+fn queued_to_drive(d: &OnDisk, dir: &Path, drive: &str) -> u64 {
+    let out = d
+        .command(dir)
+        .args(["submit", "main", "--no-wait", "--json", "--drive", drive])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    doc["id"].as_u64().expect("a number")
+}
+
+/// drive-store, "A drive's own folder" and "A drive that no host.toml
+/// names": with no account's `host.toml`, a submission that names the
+/// drive `d1` lands, and then one that names none; once the host stops,
+/// `host/stores/sluice_d1/` holds the first's events and
+/// `host/stores/sluice_local/` the second's, each store none of the
+/// other's.
+#[test]
+fn drive_store_keeps_each_drives_landings_apart() {
+    let d = OnDisk::new("drive-store-apart", POLICY);
+    let first = d.session("a");
+    let second = d.session("b");
+    let named = queued_to_drive(&d, &first, "d1");
+    within(120, "the submission of d1 lands", || {
+        state(&d, d.repo.dir(), named) == "landed"
+    });
+    let unnamed = queued_live(&d, &second);
+    within(120, "the submission of no drive lands", || {
+        state(&d, d.repo.dir(), unnamed) == "landed"
+    });
+    stop_host(&d);
+    for (drive, id) in [("d1", named), ("local", unnamed)] {
+        let events = drive_store_events_of(&d, drive);
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+            "{drive}: {events:?}"
+        );
+        assert_eq!(events[0].1["submission"], id, "{drive}");
+        assert_eq!(
+            events[1].1["submissions"],
+            serde_json::json!([id]),
+            "{drive}"
+        );
+        assert_eq!(
+            events[3].1["submissions"],
+            serde_json::json!([id]),
+            "{drive}"
+        );
+    }
 }
 
 /// drive-store, "A second host process opens no store": while the first

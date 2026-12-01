@@ -32,7 +32,7 @@ use livestore_schema::EventInput;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use weir_attach::{read_attachment, KeyStore, Words};
+use weir_attach::{read_attachment, HostKey, KeyError, KeyName, KeyStore, Words};
 use weir_resident::store::{OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 
@@ -56,6 +56,22 @@ pub const HOST_TOML: &str = "host.toml";
 /// cloud for its tokens.
 pub fn host_calls() -> Words {
     Words::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME).expect("host calls version 1's words are words")
+}
+
+/// The host's credential store, reached through
+/// `weir_attach::credential_store` at each ask and at no other time: only
+/// a store's sync that asks for a token reads it, so no opening, and no
+/// store with no backend, does.
+pub struct HostCredentials;
+
+impl KeyStore for HostCredentials {
+    fn keep(&self, name: &KeyName, key: &HostKey) -> Result<(), KeyError> {
+        weir_attach::credential_store()?.keep(name, key)
+    }
+
+    fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
+        weir_attach::credential_store()?.read(name)
+    }
 }
 
 /// Where the host's attachments lie, and what signs a store's sync tokens:
