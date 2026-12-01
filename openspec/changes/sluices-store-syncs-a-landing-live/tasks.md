@@ -3,7 +3,7 @@
 ## 1. weir's and LiveStore's revisions
 
 - [x] 1.1 The workspace takes every weir crate, `weir-delivery`, `weir-pack`, `weir-bounded` and `weir-schema` with the new `weir-resident` and `weir-attach`, from `https://github.com/boomdrivedev/weir` at one revision of weir's main that holds the landing of `fix--weir-resident-keeps-its-rules`. Where that fix has not landed, the task stops short with `flume needs`, naming the fix. In the same commit, `livestore`, `livestore-schema` and `livestore-sync` move to `https://github.com/afterthought/livestore-contrib` at `cf7fd4cb121b046e8785303ec9d06faf3b9b75e5`, the source and revision that weir's workspace names. Each comment names the revision and why: weir's landing, and `each-tool-takes-livestores-rust-crates-at-weirs-source-and-revision`. `sluice-store` depends on `weir-resident` and `weir-attach`. What changed in weir's crates since `1170d080` is fixed where sluice uses them (design.md, decision 7). Proved by `sluice exec main -- moon run root:lint`.
-- [ ] 1.2 The flake's `cargoLock.outputHashes` names the hash of weir at its new revision and of livestore-contrib from its new source, under the crate names it keys today. Proved by hand with `nix build .#default --no-link`, since no task of the gate builds the flake's package.
+- [x] 1.2 The flake's `cargoLock.outputHashes` names the hash of weir at its new revision and of livestore-contrib from its new source, under the crate names it keys today. Proved by hand with `nix build .#default --no-link`, since no task of the gate builds the flake's package.
 
 ## 2. A submission carries the drive its submit names
 

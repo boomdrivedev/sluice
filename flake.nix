@@ -75,10 +75,10 @@
               lockFile = ./Cargo.lock;
               # boomdrivedev/weir at the revision Cargo.toml names, which
               # moves with it (record 0102).
-              outputHashes."weir-delivery-0.0.0" = "sha256-EzCWrUSgsGaS2s5F5m8QIh2tF42BBEHC9uruhEXWHK8=";
+              outputHashes."weir-delivery-0.0.0" = "sha256-kABCSHNwFLfyN590Vdxx0pH1QlSvGdh9XjneZP7amag=";
               # livestore-contrib at the revision Cargo.toml names, for
               # LiveStore's Rust client (the drive's store).
-              outputHashes."livestore-0.0.0" = "sha256-dOZNokf5p19oPrst/++reGXPnChUEE5XdqjBpP0PK/0=";
+              outputHashes."livestore-0.0.0" = "sha256-TnIJvpPS5CO9N4vU6XCfDHGBbCEefomcGYERaZa4M+c=";
             };
             cargoBuildFlags = [
               "-p"
