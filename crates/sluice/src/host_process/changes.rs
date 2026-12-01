@@ -337,6 +337,7 @@ fn cli_of(request: Request) -> Cli {
             priority: submit.priority,
             no_wait: submit.no_wait,
             subject: submit.subject,
+            drive: submit.drive,
             check: false,
             head: submit.head,
             status: submit.status,

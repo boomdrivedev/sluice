@@ -5510,6 +5510,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "weir-bounded",
+ "weir-resident",
  "yaml-rust2",
  "zip",
 ]

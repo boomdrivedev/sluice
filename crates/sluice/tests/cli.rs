@@ -7280,6 +7280,90 @@ fn a_submission_keeps_the_trace_it_was_submitted_under() {
     );
 }
 
+/// `a-submissions-drive-is-the-one-its-caller-names`: a submit that names
+/// a drive gives it to its submission's record, and to each of a group of
+/// two alike; one that names none gives none.
+#[test]
+fn a_submit_keeps_its_drive() {
+    let f = setup();
+    work(&f, "unit/a", "agent-1", &[("plugin/one", Some("1"))]);
+    work(&f, "unit/b1", "agent-2", &[("plugin/two", Some("2"))]);
+    work(&f, "unit/b2", "agent-3", &[("tests/three", Some("3"))]);
+    work(&f, "unit/c", "agent-4", &[("plugin/four", Some("4"))]);
+    let drive = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    for args in [
+        &["--drive", drive, "--worktree", "unit/a"][..],
+        &[
+            "--drive",
+            "d1",
+            "--worktree",
+            "unit/b1",
+            "--worktree",
+            "unit/b2",
+        ],
+        &["--worktree", "unit/c"],
+    ] {
+        let args = [&["submit", BRANCH, "--no-wait"][..], args].concat();
+        let (code, out) = sluice(&f, &args);
+        assert_eq!(code, LANDED, "{args:?}: {out}");
+    }
+    let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+    let kept: Vec<(u64, Option<String>)> = s
+        .status(BRANCH)
+        .unwrap()
+        .submissions
+        .into_iter()
+        .map(|sub| (sub.id, sub.drive))
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            (1, Some(drive.to_string())),
+            (2, Some("d1".to_string())),
+            (3, Some("d1".to_string())),
+            (4, None)
+        ]
+    );
+}
+
+/// A drive that is not of a drive's form, as weir's store holds it, is a
+/// command line sluice cannot read: it exits 64 with weir's words, which
+/// name the drive, and nothing is read or queued.
+#[test]
+fn a_drive_is_of_a_drives_form() {
+    let f = setup();
+    work(&f, "unit/a", "agent", &[("plugin/one", Some("1"))]);
+    let scratch = tempfile::tempdir().unwrap();
+    for drive in ["a/b", "", "a b"] {
+        let args = [
+            "submit",
+            BRANCH,
+            "--no-wait",
+            "--worktree",
+            "unit/a",
+            "--drive",
+            drive,
+        ];
+        let words = match Cli::try_parse_from(std::iter::once("sluice").chain(args)) {
+            Ok(_) => panic!("{args:?} read"),
+            Err(e) => e.to_string(),
+        };
+        let named = format!("the drive `{drive}` is not a drive's id");
+        assert!(words.contains(&named), "{named} in {words}");
+        let out = support::isolated(&mut std::process::Command::new(env!(
+            "CARGO_BIN_EXE_sluice"
+        )))
+        .current_dir(scratch.path())
+        .args(args)
+        .output()
+        .unwrap();
+        assert_eq!(out.status.code(), Some(sluice::USAGE), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(&named), "{named} in {err}");
+    }
+    assert!(queued(&f).is_empty());
+}
+
 /// Three worktrees: three submissions numbered in the order given, each
 /// named with its worktree, and nothing run; one worktree answers as a
 /// submit always has; under `--json`, one document of them all.
