@@ -2,7 +2,7 @@
 
 ## 1. The toolchain and weir's crates
 
-- [ ] 1.1 `.prototools` and `rust-toolchain.toml` name Rust 1.99.1, with each comment that names the version saying why: the least release that builds LiveStore's Rust client (design.md, decision 8). Proved by `sluice exec main -- moon run root:toolchain`.
+- [x] 1.1 `.prototools` and `rust-toolchain.toml` name Rust 1.99.1, with each comment that names the version saying why: the least release that builds LiveStore's Rust client (design.md, decision 8). Proved by `sluice exec main -- moon run root:toolchain`.
 - [ ] 1.2 Each lint that Rust 1.99.1 adds and that fires in the workspace is fixed in the crate where it fires, with no `allow` that hides it. Proved by `sluice exec main -- moon run root:lint`.
 - [ ] 1.3 The workspace takes `weir-delivery`, `weir-pack` and `weir-bounded` from `https://github.com/boomdrivedev/weir` at `1170d080929c3fc2471d14c8b3a00ac59cceaf5f`, the revision where W1 landed, and their comments name it. What changed in those crates since `9cba691` is fixed where sluice uses them, so the core's records read as before. Proved by `sluice exec main -- moon run core:test`.
 - [ ] 1.4 The flake's `cargoLock.outputHashes` names weir's hash at its new revision, under the crate name it keys today. Proved by hand with `nix build .#default --no-link`, since no task of the gate builds the flake's package: `nix:typecheck` and `nix:test` evaluate it offline.

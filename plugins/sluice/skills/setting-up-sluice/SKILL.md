@@ -23,7 +23,7 @@ missing or older, install or upgrade it. Pick the first that fits:
 | sluice from a flake input or home-manager (path under `/nix/store` or `/etc/profiles`) | bump the input in the user's own flake and rebuild; it is their config, so tell them, don't edit it unasked | same |
 | nix | `nix profile install github:agentplot/sluice` | `nix profile upgrade --all` (or the entry's name from `nix profile list`) |
 | neither, macOS on Apple silicon or Linux x86-64/ARM | the release tarball, below | the same command again |
-| Rust 1.98+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice` | the same with `--force` |
+| Rust 1.99+ | `cargo install --locked --git https://github.com/agentplot/sluice sluice` | the same with `--force` |
 
 ```sh
 # targets: aarch64-darwin, x86_64-linux, aarch64-linux

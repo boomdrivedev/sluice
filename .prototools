@@ -3,4 +3,7 @@
 # (.moon/toolchains.yml reads the rust pin). The system tools, proto among
 # them, are devenv.nix's.
 moon = "2.6.1"
-rust = "1.98.1"
+# Rust 1.99.1, the least release that builds LiveStore's Rust client, which
+# the drive's store takes (the change
+# `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D8).
+rust = "1.99.1"
