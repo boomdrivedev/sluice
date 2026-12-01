@@ -26,9 +26,15 @@ use crate::written::Event;
 pub struct Drive(String);
 
 impl Drive {
-    /// The drive of a host that is not attached: the host's own.
+    /// The drive of a host that is not attached: the host's own, and the
+    /// drive of a submission that names none.
     pub fn local() -> Drive {
         Drive("local".into())
+    }
+
+    /// The drive `id`, as a submission's record names it.
+    pub fn named(id: &str) -> Drive {
+        Drive(id.to_owned())
     }
 
     pub fn id(&self) -> &str {
@@ -45,13 +51,6 @@ impl fmt::Display for Drive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// The drive `repository` belongs to: on a host that is not attached,
-/// `local` for every repository, since a host with no cloud is one drive
-/// (`a-store-syncs-only-through-boomdrive-cloud`).
-pub fn of(_repository: &str) -> Drive {
-    Drive::local()
 }
 
 /// Each drive's store on the host, kept under `<host folder>/stores/` and
@@ -179,14 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn every_repository_is_of_the_drive_local() {
-        for repository in ["o/r", "o/other", "a-folder"] {
-            assert_eq!(of(repository), Drive::local());
-            assert_eq!(of(repository).id(), "local");
-        }
-    }
-
-    #[test]
     fn the_store_of_local_is_sluice_local_in_the_host_folder() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let host = tempfile::tempdir().unwrap();
@@ -195,11 +186,11 @@ mod tests {
         let folder = host.path().join("stores/sluice_local");
         assert_eq!(stores.folder(&Drive::local()), folder);
         assert!(!folder.exists(), "a store is opened at its first commit");
-        stores.commit(&of("o/r"), vec![landed("o/r")]).unwrap();
+        stores.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
         assert!(folder.join("eventlog.db").is_file());
         runtime.block_on(stores.shut());
         stores
-            .commit(&of("o/r"), vec![landed("o/r")])
+            .commit(&Drive::local(), vec![landed("o/r")])
             .expect("a shut store opens again at its next commit");
         runtime.block_on(stores.shut());
     }
