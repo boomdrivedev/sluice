@@ -73,9 +73,9 @@
             src = self;
             cargoLock = {
               lockFile = ./Cargo.lock;
-              # agentplot/weir at the revision Cargo.toml names, which
+              # boomdrivedev/weir at the revision Cargo.toml names, which
               # moves with it (record 0102).
-              outputHashes."weir-delivery-0.0.0" = "sha256-BS0qHjt+4qQMUnbOvUiQjgs33CdG91twIAOUAsUjQpc=";
+              outputHashes."weir-delivery-0.0.0" = "sha256-EzCWrUSgsGaS2s5F5m8QIh2tF42BBEHC9uruhEXWHK8=";
             };
             cargoBuildFlags = [
               "-p"
