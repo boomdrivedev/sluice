@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use livestore_schema::Event;
+use serde_json::Value;
+use sluice_store::events::v1;
 use weir_schema::{check, Difference, How, Outputs};
 
 fn root() -> PathBuf {
@@ -79,4 +82,86 @@ fn an_event_added_to_the_schema_alone_fails_the_check() {
         [("v1.rs", How::Differs)],
         "{differences:?}"
     );
+}
+
+/// An event's file of version 1, read as JSON.
+fn file(event: &str) -> Value {
+    let path = schema().join(format!("v1/{event}.schema.json"));
+    serde_json::from_slice(&std::fs::read(&path).unwrap())
+        .unwrap_or_else(|error| panic!("{} is no JSON: {error}", path.display()))
+}
+
+/// The events of version 1, by the names of their files.
+fn files() -> Vec<String> {
+    let mut events: Vec<String> = std::fs::read_dir(schema().join("v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter_map(|name| name.strip_suffix(".schema.json").map(str::to_owned))
+        .filter(|name| name != "shared")
+        .collect();
+    events.sort();
+    events
+}
+
+/// Reads each of an event's examples through `T` and writes it back.
+fn reads_and_writes_back<T: Event>(event: &str) {
+    let examples = file(event)["examples"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!examples.is_empty(), "{event} gives no example");
+    for example in examples {
+        let read: T = serde_json::from_value(example.clone())
+            .unwrap_or_else(|error| panic!("{} refuses {example}: {error}", T::NAME));
+        assert_eq!(serde_json::to_value(&read).unwrap(), example, "{}", T::NAME);
+    }
+}
+
+/// Holds an event's LiveStore name to its file, and its fields to the
+/// file's properties.
+fn defines<T: Event>(event: &str) {
+    let definition = T::def();
+    assert_eq!(T::NAME, format!("v1.{event}"));
+    assert_eq!(definition.name, T::NAME);
+    let mut properties: Vec<String> = file(event)["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    properties.sort();
+    let mut fields: Vec<String> = definition
+        .schema
+        .as_ref()
+        .unwrap()
+        .fields()
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    fields.sort();
+    assert_eq!(fields, properties, "{}", T::NAME);
+}
+
+/// Spec: "Each event's examples read as its schema gives them".
+#[test]
+fn each_example_reads_and_writes_back() {
+    reads_and_writes_back::<v1::Blamed>("Blamed");
+    reads_and_writes_back::<v1::Combined>("Combined");
+    reads_and_writes_back::<v1::Judged>("Judged");
+    reads_and_writes_back::<v1::Landed>("Landed");
+    reads_and_writes_back::<v1::Submitted>("Submitted");
+}
+
+#[test]
+fn each_event_defines_its_name() {
+    assert_eq!(
+        files(),
+        ["Blamed", "Combined", "Judged", "Landed", "Submitted"],
+        "each event's file has its type here"
+    );
+    defines::<v1::Blamed>("Blamed");
+    defines::<v1::Combined>("Combined");
+    defines::<v1::Judged>("Judged");
+    defines::<v1::Landed>("Landed");
+    defines::<v1::Submitted>("Submitted");
 }
