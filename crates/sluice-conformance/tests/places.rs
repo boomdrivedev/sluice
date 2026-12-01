@@ -82,6 +82,7 @@ fn places_of_two_lines_on_one_host_never_collide() {
         priority: 0,
         subject: None,
         trace: None,
+        drive: None,
     })
     .unwrap()
     .unwrap();

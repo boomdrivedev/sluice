@@ -193,6 +193,7 @@ pub trait Rig {
                 priority,
                 subject: None,
                 trace: None,
+                drive: None,
             })
             .expect("submit runs")
     }
@@ -211,6 +212,7 @@ pub trait Rig {
                 priority: 0,
                 subject: None,
                 trace: None,
+                drive: None,
             })
             .expect("submit runs")
     }
@@ -237,6 +239,7 @@ pub trait Rig {
                 priority,
                 subjects: Vec::new(),
                 trace: None,
+                drive: None,
             })
             .expect("submit runs")
     }

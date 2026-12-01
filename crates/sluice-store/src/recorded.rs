@@ -1,49 +1,57 @@
-//! The records seam that commits each write's events to the drive's store,
-//! around the one that writes the records (design D4 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+//! The records seam that commits each write's events to the stores of the
+//! drives its submissions carry, around the one that writes the records
+//! (design D4 of the change
+//! `sluice-keeps-a-store-for-each-drive-its-host-serves`, and design
+//! decision 3 of `sluices-store-syncs-a-landing-live`).
 //!
 //! The branch's records stay the queue's records: they decide each round,
 //! and the store does not. Every method but `write` asks the records held.
-//! A write asks them first, and commits its events only once they took it,
-//! in the order the write adds them to the branch's log. A store that fails
-//! is said once on the host's log, and the write stands.
+//! A write reads the drive of each submission its events name, then asks
+//! the records, and commits its events only once they took it: to each
+//! drive's store, in the order the write adds them to the branch's log. A
+//! store that fails is said once on the host's log, and the write stands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::Result;
+use serde::Deserialize;
+use sluice_core::records::{finished_file, finished_name, submission_file, BRANCH_FILE};
 use sluice_seams::{
     Carried, Changes, Guard, ReadRefused, ResultAsk, Rev, Snapshot, State, TaskLog, TaskProgress,
     Written,
 };
 
-use crate::drive::{self, Drive, Stores};
-use crate::written;
+use crate::drive::{Drive, Stores};
+use crate::written::{self, Event};
 
 /// A branch's records, `records`, whose writes are committed to the store
-/// of the drive its repository belongs to; or, with no store, the records
+/// of each drive their submissions carry; or, with no store, the records
 /// alone.
 pub struct Recorded<R> {
     records: R,
     store: Option<Store>,
 }
 
-/// The drive's store that a repository's writes are committed to.
+/// The stores a repository's writes are committed to.
 struct Store {
     repository: String,
-    drive: Drive,
     stores: Arc<Stores>,
 }
 
+/// The events of a write, each beside the drives it goes to, in the log's
+/// order.
+type Routed = Vec<(Event, Vec<Drive>)>;
+
 impl<R: State> Recorded<R> {
     /// `records`, of the repository `repository` as sluice names it, its
-    /// writes committed to its drive's store among `stores`.
+    /// writes committed to the store of each drive among `stores` that
+    /// their submissions carry.
     pub fn new(records: R, repository: &str, stores: Arc<Stores>) -> Recorded<R> {
         Recorded {
             records,
             store: Some(Store {
                 repository: repository.to_owned(),
-                drive: drive::of(repository),
                 stores,
             }),
         }
@@ -72,18 +80,164 @@ impl<R: State> Recorded<R> {
         }
     }
 
-    /// Commits `events`, of a write the records took, to `store`, or says
-    /// once why it could not, naming the store, the repository and the
-    /// branch.
-    fn commit(store: &Store, branch: &str, events: Result<Vec<written::Event>>) {
-        let committed = events.and_then(|events| store.stores.commit(&store.drive, events));
-        if let Err(error) = committed {
+    /// The events of `changes`, a write of `branch`, each beside the drives
+    /// it goes to: the drive of each submission it names, read before the
+    /// write from the documents it puts, else the records as held, then
+    /// the finished records; a result's submissions from its candidate in
+    /// the `branch.json` it puts, else the one held. An event goes to each
+    /// drive once, and to `local` where its submissions carry none. A
+    /// submission or a candidate whose record cannot be read sends its
+    /// event to `local`, which never syncs, so no event reaches a drive it
+    /// was not named for, and the host's log says so once, naming the
+    /// branch and the number.
+    fn route(&self, store: &Store, branch: &str, changes: &Changes) -> Result<Routed> {
+        let events = written::events(&store.repository, branch, changes)?;
+        let mut held = None;
+        let mut drives: BTreeMap<u64, Option<Drive>> = BTreeMap::new();
+        let mut unread: BTreeSet<String> = BTreeSet::new();
+        let mut routed = Vec::with_capacity(events.len());
+        for (event, named) in events {
+            let named = match (&event, named.is_empty()) {
+                (Event::Judged(judged), true) => {
+                    let combination = Rev::new(&judged.combination.0);
+                    let found = self
+                        .held(branch, &mut held)
+                        .and_then(|snapshot| snapshot.files.get(BRANCH_FILE))
+                        .and_then(|doc| written::candidate(branch, doc, &combination).ok())
+                        .flatten();
+                    match found {
+                        Some(named) => named,
+                        None => {
+                            unread.insert(format!("the candidate of {}", combination.0));
+                            Vec::new()
+                        }
+                    }
+                }
+                _ => named,
+            };
+            let mut to: Vec<Drive> = Vec::new();
+            for id in named {
+                let read = drives.entry(id).or_insert_with(|| {
+                    let read = self.drive(branch, changes, id, &mut held);
+                    if read.is_none() {
+                        unread.insert(format!("#{id}"));
+                    }
+                    read
+                });
+                let drive = read.clone().unwrap_or_else(Drive::local);
+                if !to.contains(&drive) {
+                    to.push(drive);
+                }
+            }
+            if to.is_empty() {
+                to.push(Drive::local());
+            }
+            routed.push((event, to));
+        }
+        if !unread.is_empty() {
             store.stores.say(&format!(
-                "the store {} holds no events of this write of {}'s {branch}, which stands: \
-                 {error:#}",
-                store.drive.store(),
+                "the records of {}'s {branch} hold no record of {} that reads, so its events of \
+                 this write go to the store {}",
                 store.repository,
+                unread.into_iter().collect::<Vec<_>>().join(", "),
+                Drive::local().store(),
             ));
+        }
+        Ok(routed)
+    }
+
+    /// `branch`'s records as held, with no fetch, read once at the first
+    /// need and kept in `kept`; `None` where they do not read.
+    fn held<'k>(
+        &self,
+        branch: &str,
+        kept: &'k mut Option<Option<Snapshot>>,
+    ) -> Option<&'k Snapshot> {
+        kept.get_or_insert_with(|| self.records.read_held(branch).ok())
+            .as_ref()
+    }
+
+    /// The drive submission `id`'s record names, read from the document the
+    /// write `changes` puts, else from the records as held, kept in `held`,
+    /// then the finished records: `local` where it names none, and `None`
+    /// where no record of it reads.
+    fn drive(
+        &self,
+        branch: &str,
+        changes: &Changes,
+        id: u64,
+        held: &mut Option<Option<Snapshot>>,
+    ) -> Option<Drive> {
+        #[derive(Deserialize)]
+        struct Record {
+            #[serde(default)]
+            drive: Option<String>,
+        }
+        let put = changes
+            .put
+            .get(&submission_file(id))
+            .or_else(|| changes.put.get(&finished_file(id)))
+            .cloned();
+        let bytes = match put {
+            Some(bytes) => Some(bytes),
+            None => self
+                .held(branch, held)
+                .and_then(|snapshot| snapshot.files.get(&submission_file(id)).cloned())
+                .or_else(|| {
+                    self.records
+                        .read_finished(branch, &finished_name(id))
+                        .ok()
+                        .flatten()
+                }),
+        }?;
+        let record: Record = serde_json::from_slice(&bytes).ok()?;
+        Some(
+            record
+                .drive
+                .as_deref()
+                .map_or_else(Drive::local, Drive::named),
+        )
+    }
+
+    /// Commits `routed`, the events of a write the records took, to each
+    /// drive's store, in the order each drive first appears, each store's
+    /// events in the log's order; or says once for each store why it could
+    /// not, naming the store, the repository and the branch. A store that
+    /// fails holds back no other.
+    fn commit(store: &Store, branch: &str, routed: Result<Routed>) {
+        let routed = match routed {
+            Ok(routed) => routed,
+            Err(error) => {
+                store.stores.say(&format!(
+                    "no store holds events of this write of {}'s {branch}, which stands: \
+                     {error:#}",
+                    store.repository,
+                ));
+                return;
+            }
+        };
+        let mut order: Vec<&Drive> = Vec::new();
+        for (_, drives) in &routed {
+            for drive in drives {
+                if !order.contains(&drive) {
+                    order.push(drive);
+                }
+            }
+        }
+        for drive in order {
+            let events: Vec<Event> = routed
+                .iter()
+                .filter(|(_, drives)| drives.contains(drive))
+                .map(|(event, _)| event.clone())
+                .collect();
+            if let Err(error) = store.stores.commit(drive, events) {
+                store.stores.say(&format!(
+                    "the store {} holds no events of this write of {}'s {branch}, which stands: \
+                     {error:#}",
+                    drive.store(),
+                    store.repository,
+                ));
+            }
         }
     }
 }
@@ -226,15 +380,17 @@ impl<R: State> State for Recorded<R> {
     }
 
     /// The records' write, and, once they took it, its events committed to
-    /// the drive's store. A write refused, or one that changes nothing,
-    /// commits nothing.
+    /// the store of each drive their submissions carry, read before the
+    /// write, so a landing that moves its submissions to the finished
+    /// records in the same write still finds them. A write refused, or one
+    /// that changes nothing, commits nothing.
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
         let Some(store) = &self.store else {
             return self.records.write(branch, read_at, changes);
         };
         let events = match changes.is_empty() {
             true => None,
-            false => Some(written::events(&store.repository, branch, &changes)),
+            false => Some(self.route(store, branch, &changes)),
         };
         let written = self.records.write(branch, read_at, changes)?;
         if let (Written::Written(_), Some(events)) = (written, events) {
@@ -290,7 +446,7 @@ mod tests {
     use std::sync::Mutex;
 
     use serde_json::json;
-    use sluice_core::records::{submission_file, Event as Line, LogLine, LOG_FILE, LOG_SCHEMA};
+    use sluice_core::records::{Event as Line, LogLine, LOG_FILE, LOG_SCHEMA};
     use sluice_fakes::Fakes;
     use tracing_subscriber::layer::{Context, SubscriberExt};
     use tracing_subscriber::Layer;
@@ -299,9 +455,75 @@ mod tests {
 
     const HEAD: &str = "3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a";
 
+    const COMBINATION: &str = "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d";
+    const TO: &str = "5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d";
+
     /// A write that submits #`id` to `main`: its `submitted` line and its
-    /// document.
+    /// document, which names no drive.
     fn submit(id: u64) -> Changes {
+        submit_to(id, None)
+    }
+
+    /// A write that appends `lines` to `main`'s log and puts `put`.
+    fn appended(lines: &[Line], put: &[(String, serde_json::Value)]) -> Changes {
+        let mut log = Vec::new();
+        for event in lines {
+            let line = LogLine {
+                schema: LOG_SCHEMA.into(),
+                at: "2026-11-30T09:20:00Z".into(),
+                event: event.clone(),
+            };
+            log.extend(serde_json::to_vec(&line).unwrap());
+            log.push(b'\n');
+        }
+        let mut changes = Changes::default();
+        changes.append.insert(LOG_FILE.into(), log);
+        for (path, doc) in put {
+            changes
+                .put
+                .insert(path.clone(), serde_json::to_vec(doc).unwrap());
+        }
+        changes
+    }
+
+    /// `main`'s `branch.json`, its one candidate the combination
+    /// [`COMBINATION`] of `submissions`.
+    fn branch(submissions: &[u64]) -> (String, serde_json::Value) {
+        (
+            BRANCH_FILE.to_string(),
+            json!({
+                "schema": "sluice/branch@1",
+                "branch": "main",
+                "log": LOG_FILE,
+                "candidates": [{
+                    "id": "c1",
+                    "on": TO,
+                    "submissions": submissions,
+                    "revision": COMBINATION,
+                    "state": "testing",
+                }],
+            }),
+        )
+    }
+
+    fn testing(submissions: &[u64]) -> Line {
+        Line::Testing {
+            combination: Rev::new(COMBINATION),
+            submissions: submissions.to_vec(),
+            place: "p".into(),
+        }
+    }
+
+    fn passed() -> Line {
+        Line::Result {
+            combination: Rev::new(COMBINATION),
+            result: "passed".into(),
+            failed: vec![],
+        }
+    }
+
+    /// A write that submits #`id` to `main`, its document naming `drive`.
+    fn submit_to(id: u64, drive: Option<&str>) -> Changes {
         let line = LogLine {
             schema: LOG_SCHEMA.into(),
             at: "2026-11-30T09:15:00Z".into(),
@@ -312,7 +534,7 @@ mod tests {
         };
         let mut log = serde_json::to_vec(&line).unwrap();
         log.push(b'\n');
-        let doc = json!({
+        let mut doc = json!({
             "schema": "sluice/submission@1",
             "id": id,
             "branch": "main",
@@ -324,6 +546,9 @@ mod tests {
             "attempt": 1,
             "state": "queued",
         });
+        if let Some(drive) = drive {
+            doc["drive"] = json!(drive);
+        }
         let mut changes = Changes::default();
         changes.append.insert(LOG_FILE.into(), log);
         changes
@@ -343,7 +568,7 @@ mod tests {
     fn harness() -> Harness {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new(Stores::new(host.path(), "deneb", runtime.handle().clone()));
+        let stores = Arc::new(Stores::new(host.path(), runtime.handle().clone()));
         let fakes = Fakes::new();
         let records = Fakes::of(fakes.world.clone()).state;
         let recorded = Recorded::new(records, "o/r", stores.clone());
@@ -440,5 +665,182 @@ mod tests {
         for named in ["sluice_local", "o/r", "main"] {
             assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
         }
+    }
+
+    /// The events of `drive`'s store, by name, each with the submissions
+    /// it names: its own, or its combination's.
+    fn held(h: &Harness, drive: &str) -> Vec<(String, serde_json::Value)> {
+        h.stores
+            .events(&Drive::named(drive))
+            .unwrap()
+            .into_iter()
+            .map(|(name, args)| {
+                let named = args
+                    .get("submissions")
+                    .or_else(|| args.get("submission"))
+                    .cloned()
+                    .unwrap_or_default();
+                (name, named)
+            })
+            .collect()
+    }
+
+    fn folder(h: &Harness, drive: &str) -> bool {
+        h.host
+            .path()
+            .join(format!("stores/sluice_{drive}"))
+            .exists()
+    }
+
+    /// Design decision 3 of `sluices-store-syncs-a-landing-live`: a
+    /// submission's events go to the store of the drive its record names,
+    /// read from the write's document or, where it puts none, the records
+    /// held; and no other store opens.
+    #[test]
+    fn a_submissions_events_go_to_its_drive() {
+        let h = harness();
+        write(&h, submit_to(4, Some("d1")));
+        write(&h, appended(&[testing(&[4])], &[]));
+        assert_eq!(
+            held(&h, "d1"),
+            [
+                ("v1.Submitted".to_string(), json!(4)),
+                ("v1.Combined".to_string(), json!([4])),
+            ]
+        );
+        assert!(!folder(&h, "local"), "no event of the write is local's");
+        h.runtime.block_on(h.stores.shut());
+    }
+
+    /// A combination of two drives' submissions puts its events once in
+    /// each drive's store, each submission's own in its own: a result
+    /// read from the candidate the records hold where its write puts no
+    /// `branch.json`, and a landing from the finished records it puts.
+    #[test]
+    fn a_combination_of_two_drives_goes_to_both() {
+        let h = harness();
+        write(&h, submit_to(4, Some("d1")));
+        write(&h, submit_to(5, None));
+        write(&h, appended(&[testing(&[4, 5])], &[branch(&[4, 5])]));
+        write(&h, appended(&[passed()], &[]));
+        let finished = |id: u64, drive: Option<&str>| {
+            let doc: serde_json::Value =
+                serde_json::from_slice(&submit_to(id, drive).put[&submission_file(id)]).unwrap();
+            (finished_file(id), doc)
+        };
+        write(
+            &h,
+            appended(
+                &[Line::Landed {
+                    ids: vec![4, 5],
+                    to: Rev::new(TO),
+                    beside: false,
+                }],
+                &[finished(4, Some("d1")), finished(5, None)],
+            ),
+        );
+        let shared = [
+            ("v1.Combined".to_string(), json!([4, 5])),
+            ("v1.Judged".to_string(), json!(null)),
+            ("v1.Landed".to_string(), json!([4, 5])),
+        ];
+        for (drive, own) in [("d1", 4), ("local", 5)] {
+            let mut expected = vec![("v1.Submitted".to_string(), json!(own))];
+            expected.extend(shared.iter().cloned());
+            assert_eq!(held(&h, drive), expected, "{drive}");
+        }
+        h.runtime.block_on(h.stores.shut());
+    }
+
+    /// A submission whose record names no drive goes to the drive `local`.
+    #[test]
+    fn a_submission_with_no_drive_goes_to_local() {
+        let h = harness();
+        write(&h, submit(4));
+        write(&h, appended(&[testing(&[4])], &[]));
+        assert_eq!(
+            held(&h, "local"),
+            [
+                ("v1.Submitted".to_string(), json!(4)),
+                ("v1.Combined".to_string(), json!([4])),
+            ]
+        );
+        let stores: Vec<String> = std::fs::read_dir(h.host.path().join("stores"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(stores, ["sluice_local"]);
+        h.runtime.block_on(h.stores.shut());
+    }
+
+    /// A submission or a candidate whose record cannot be read sends its
+    /// event to `local`, beside the drives the others name, and the host's
+    /// log says so once, naming the branch and the number.
+    #[test]
+    fn a_record_that_cannot_be_read_goes_to_local() {
+        let h = harness();
+        write(&h, submit_to(4, Some("d1")));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            write(&h, appended(&[testing(&[4, 9]), testing(&[9])], &[]));
+            write(&h, appended(&[passed()], &[]));
+        });
+        assert_eq!(
+            held(&h, "d1"),
+            [
+                ("v1.Submitted".to_string(), json!(4)),
+                ("v1.Combined".to_string(), json!([4, 9])),
+            ]
+        );
+        assert_eq!(
+            held(&h, "local"),
+            [
+                ("v1.Combined".to_string(), json!([4, 9])),
+                ("v1.Combined".to_string(), json!([9])),
+                ("v1.Judged".to_string(), json!(null)),
+            ]
+        );
+        let warnings = warnings.0.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        for named in ["main", "#9", "sluice_local"] {
+            assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
+        }
+        assert_eq!(warnings[0].matches("#9").count(), 1, "{}", warnings[0]);
+        assert!(warnings[1].contains(COMBINATION), "{}", warnings[1]);
+        h.runtime.block_on(h.stores.shut());
+    }
+
+    /// A drive whose store fails holds back no other drive's commit of the
+    /// same write, and is said once, naming its store.
+    #[test]
+    fn a_failing_drive_holds_back_no_other() {
+        let h = harness();
+        std::fs::create_dir_all(h.host.path().join("stores")).unwrap();
+        std::fs::write(h.host.path().join("stores/sluice_d1"), "not a folder").unwrap();
+        write(&h, submit(5));
+        let warnings = Warnings::default();
+        let subscriber = tracing_subscriber::registry().with(warnings.clone());
+        tracing::subscriber::with_default(subscriber, || {
+            let mut changes = submit_to(4, Some("d1"));
+            let both = appended(&[testing(&[4, 5])], &[]);
+            changes
+                .append
+                .get_mut(LOG_FILE)
+                .unwrap()
+                .extend(&both.append[LOG_FILE]);
+            write(&h, changes);
+        });
+        assert_eq!(
+            held(&h, "local"),
+            [
+                ("v1.Submitted".to_string(), json!(5)),
+                ("v1.Combined".to_string(), json!([4, 5])),
+            ]
+        );
+        let warnings = warnings.0.lock().unwrap().clone();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("sluice_d1"), "{}", warnings[0]);
+        h.runtime.block_on(h.stores.shut());
     }
 }

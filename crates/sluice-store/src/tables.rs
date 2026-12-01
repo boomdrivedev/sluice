@@ -193,9 +193,37 @@ fn sql(query: Result<SqlQuery, QueryBuilderError>) -> Result<SqlStatement, Mater
 mod tests {
     use serde_json::{json, Value};
 
+    use crate::drive::{Drive, Stores};
     use crate::events::v1;
-    use crate::open::OpenStore;
     use crate::written::Event;
+
+    /// The drive `local`'s store, opened as sluice host opens it, in a
+    /// scratch host folder.
+    struct Open {
+        stores: Stores,
+        _host: tempfile::TempDir,
+        runtime: tokio::runtime::Runtime,
+    }
+
+    impl Open {
+        fn new() -> Open {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let host = tempfile::tempdir().unwrap();
+            Open {
+                stores: Stores::new(host.path(), runtime.handle().clone()),
+                _host: host,
+                runtime,
+            }
+        }
+
+        fn commit(&self, events: Vec<Event>) {
+            self.stores.commit(&Drive::local(), events).unwrap();
+        }
+
+        fn shut(&self) {
+            self.runtime.block_on(self.stores.shut());
+        }
+    }
 
     fn example<T: serde::de::DeserializeOwned>(event: &str, n: usize) -> T {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -214,22 +242,20 @@ mod tests {
         ]
     }
 
-    fn rows(store: &OpenStore, table: &str) -> Vec<Value> {
+    fn rows(store: &Open, table: &str) -> Vec<Value> {
         store
-            .rows(&format!("select * from \"{table}\""))
+            .stores
+            .rows(&Drive::local(), &format!("select * from \"{table}\""))
             .unwrap()
             .into_iter()
             .map(Value::Object)
             .collect()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn each_event_writes_its_row() {
-        let folder = tempfile::tempdir().unwrap();
-        let store = OpenStore::open(folder.path(), "sluice_local", "deneb")
-            .await
-            .unwrap();
-        store.commit(each_event()).await.unwrap();
+    #[test]
+    fn each_event_writes_its_row() {
+        let store = Open::new();
+        store.commit(each_event());
         assert_eq!(
             rows(&store, "submissions"),
             [json!({
@@ -288,23 +314,17 @@ mod tests {
                 "landed_at": "2026-11-30T09:25:07Z",
             })]
         );
-        store.shut().await;
+        store.shut();
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_event_read_twice_leaves_one_row() {
-        let folder = tempfile::tempdir().unwrap();
-        let store = OpenStore::open(folder.path(), "sluice_local", "deneb")
-            .await
-            .unwrap();
+    #[test]
+    fn an_event_read_twice_leaves_one_row() {
+        let store = Open::new();
         let landed: v1::Landed = example("Landed", 0);
-        store
-            .commit(vec![Event::Landed(landed.clone())])
-            .await
-            .unwrap();
-        store.commit(vec![Event::Landed(landed)]).await.unwrap();
+        store.commit(vec![Event::Landed(landed.clone())]);
+        store.commit(vec![Event::Landed(landed)]);
         for event in each_event() {
-            store.commit(vec![event.clone(), event]).await.unwrap();
+            store.commit(vec![event.clone(), event]);
         }
         for table in [
             "submissions",
@@ -315,6 +335,6 @@ mod tests {
         ] {
             assert_eq!(rows(&store, table).len(), 1, "{table}");
         }
-        store.shut().await;
+        store.shut();
     }
 }

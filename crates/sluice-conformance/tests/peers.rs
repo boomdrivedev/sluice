@@ -771,6 +771,7 @@ fn s42_a_replay_no_trusted_signer_proved_runs_again() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()
@@ -1117,6 +1118,7 @@ fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()

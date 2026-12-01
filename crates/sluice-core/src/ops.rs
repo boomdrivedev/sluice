@@ -50,6 +50,10 @@ pub struct SubmitRequest {
     /// 153: the `TRACEPARENT` of the context the submit was started under,
     /// which its submission keeps (design D4).
     pub trace: Option<String>,
+    /// The drive the submission's work belongs to, as the submit names it,
+    /// which its submission keeps; `None` where it names none
+    /// (`a-submissions-drive-is-the-one-its-caller-names`).
+    pub drive: Option<String>,
 }
 
 /// 125: several heads submitted to one branch as one act.
@@ -67,6 +71,10 @@ pub struct GroupRequest {
     /// 153: the `TRACEPARENT` of the context the submit was started under,
     /// which each submission of the act keeps alike (design D4).
     pub trace: Option<String>,
+    /// The drive the act's work belongs to, as the submit names it, which
+    /// each submission of the act keeps alike; `None` where it names none
+    /// (`a-submissions-drive-is-the-one-its-caller-names`).
+    pub drive: Option<String>,
 }
 
 impl GroupRequest {
@@ -551,6 +559,7 @@ impl Sluice<'_> {
             priority: req.priority,
             subjects: req.subject.iter().cloned().collect(),
             trace: req.trace.clone(),
+            drive: req.drive.clone(),
         };
         Ok(match self.submit_group(&group)? {
             Ok(mut accepted) => Ok(accepted.remove(0)),
@@ -1824,6 +1833,9 @@ fn admit(
             covered_by: None,
             act,
             trace: req.trace.clone(),
+            // The drive its submit names, and none where it names none
+            // (`a-submissions-drive-is-the-one-its-caller-names`).
+            drive: req.drive.clone(),
             under_test_ms: 0,
             under_test_since: None,
             runs_with_no_outcome: 0,
@@ -1950,6 +1962,7 @@ mod tests {
                 priority: 0,
                 subjects: Vec::new(),
                 trace: None,
+                drive: None,
             }
         }
     }
@@ -2883,6 +2896,76 @@ mod tests {
         assert_eq!(serde_json::to_value(&s).unwrap(), json);
     }
 
+    /// Submission `id`'s document of `main`, as the records hold it.
+    fn document(h: &Host, id: u64) -> serde_json::Value {
+        let records = h.records.borrow();
+        let bytes = &records.files[&crate::records::submission_file(id)];
+        serde_json::from_slice(bytes).unwrap()
+    }
+
+    /// `a-submissions-drive-is-the-one-its-caller-names`: a submit that
+    /// names a drive gives it to its submission's record, by one head and
+    /// by each head of a group alike, and the record's format stays
+    /// `sluice/submission@1`.
+    #[test]
+    fn a_submission_keeps_the_drive_its_submit_names() {
+        let h = Host::new();
+        h.place("b1");
+        h.place("b2");
+        h.place("b3");
+        let one = h
+            .sluice()
+            .submit(&SubmitRequest {
+                head: SubmitHead::Worktree("b1".into()),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
+            })
+            .unwrap()
+            .unwrap()
+            .id;
+        assert_eq!(
+            line(&h).subs[&one].drive.as_deref(),
+            Some("7c9e6679-7425-40de-944b-e07fc1f90ae7")
+        );
+        let doc = document(&h, one);
+        assert_eq!(doc["drive"], "7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        assert_eq!(doc["schema"], SUBMISSION_SCHEMA);
+
+        let mut req = h.group(&["b2", "b3"], &[]);
+        req.drive = Some("d1".into());
+        let accepted = h.sluice().submit_group(&req).unwrap().unwrap();
+        assert_eq!(accepted.len(), 2);
+        let l = line(&h);
+        for a in &accepted {
+            assert_eq!(l.subs[&a.id].drive.as_deref(), Some("d1"), "#{}", a.id);
+            assert_eq!(document(&h, a.id)["drive"], "d1", "#{}", a.id);
+        }
+    }
+
+    /// A submit that names no drive makes a submission with none, whose
+    /// record holds no `drive` key, and a record with no drive reads and
+    /// writes as before.
+    #[test]
+    fn a_submission_with_no_drive_names_none() {
+        let h = Host::new();
+        h.place("b1");
+        let accepted = h
+            .sluice()
+            .submit_group(&h.group(&["b1"], &[]))
+            .unwrap()
+            .unwrap();
+        let id = accepted[0].id;
+        assert_eq!(line(&h).subs[&id].drive, None);
+        let doc = document(&h, id);
+        assert!(doc.get("drive").is_none(), "{doc}");
+        let s: Submission = serde_json::from_value(doc.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&s).unwrap(), doc);
+    }
+
     /// 67: each place's earlier submission is withdrawn in the same write.
     #[test]
     fn each_places_earlier_submission_is_withdrawn() {
@@ -2953,6 +3036,7 @@ mod tests {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap();
@@ -3025,6 +3109,7 @@ mod forecasts {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         };
         s.submit(&req).unwrap().unwrap().id
     }

@@ -137,26 +137,38 @@ backon = { version = "1.6", default-features = false, features = [
 # a remote runs to the family's limit for a try, ended with everything it
 # started, through weir's crate for it (record 0109 as amended 2026-11-11;
 # boomdrivedev/weir record 0008). Every weir crate is taken at one
-# revision, 1170d080, where W1 landed weir's schema generator (the change
-# `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D8).
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "1170d080929c3fc2471d14c8b3a00ac59cceaf5f" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "1170d080929c3fc2471d14c8b3a00ac59cceaf5f" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "1170d080929c3fc2471d14c8b3a00ac59cceaf5f" }
+# revision of weir's main, b11bf0ce, the landing of
+# `fix--weir-resident-keeps-its-rules`, which opens a tool's store for a
+# drive with no first client id (the change
+# `sluices-store-syncs-a-landing-live`, design decision 7).
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
 # The check that the store's committed Rust is what weir's generator writes
 # from `schema/`, with no weir binary and no Node (design D9 of the change
 # `sluice-keeps-a-store-for-each-drive-its-host-serves`).
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "1170d080929c3fc2471d14c8b3a00ac59cceaf5f" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
+# Each drive's store, opened through weir's one way for a tool to open its
+# store and synced while an account's `host.toml` names its drive
+# (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
+# host's attachment that names the drives and signs the store's sync
+# tokens (the change `sluices-store-syncs-a-landing-live`, design
+# decisions 4 and 5).
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "b11bf0ce0689fae03681cc1fcd84a0b8eb543430" }
 
-# The drive's store, through LiveStore's Rust client (the change
-# `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D8): its
-# typed events and tables, its leader that keeps a store in a folder, and
-# the store that commits to it in this process. No crate of it is on
-# crates.io, so it is taken from livestore-contrib by revision: a5346d4a,
-# the revision weir's tests build the generated Rust against, so the Rust
-# that weir writes builds here as it does there. Only sluice-store names it.
-livestore = { git = "https://github.com/livestorejs/livestore-contrib", rev = "a5346d4ac60f9046f39a10353dbe199e20703e39" }
-livestore-schema = { git = "https://github.com/livestorejs/livestore-contrib", rev = "a5346d4ac60f9046f39a10353dbe199e20703e39" }
-livestore-sync = { git = "https://github.com/livestorejs/livestore-contrib", rev = "a5346d4ac60f9046f39a10353dbe199e20703e39" }
+# The drive's store, through LiveStore's Rust client: its typed events and
+# tables, its leader that keeps a store in a folder, and the store that
+# commits to it in this process. No crate of it is on crates.io. Cargo
+# takes another source or revision as another crate, so sluice takes it at
+# the source and revision that weir's workspace names at the revision
+# above, afterthought/livestore-contrib at cf7fd4cb, and a build holds one
+# copy of each crate
+# (`each-tool-takes-livestores-rust-crates-at-weirs-source-and-revision`).
+# Its sync backend comes through weir-resident. Only sluice-store names it.
+livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "cf7fd4cb121b046e8785303ec9d06faf3b9b75e5" }
+livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "cf7fd4cb121b046e8785303ec9d06faf3b9b75e5" }
+livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "cf7fd4cb121b046e8785303ec9d06faf3b9b75e5" }
 
 # Keyless signatures (record 0119; design D13 of the change
 # `a-runs-life-is-written-first-and-actions-runs-its-checks`): a GitHub

@@ -50,6 +50,8 @@ http.workspace = true
 rustls.workspace = true
 backon.workspace = true
 weir-bounded.workspace = true
+# A drive's form, as weir's store holds it, for `sluice submit --drive`.
+weir-resident.workspace = true
 rlimit.workspace = true
 libc.workspace = true
 sysinfo.workspace = true

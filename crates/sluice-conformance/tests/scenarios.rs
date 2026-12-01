@@ -559,6 +559,7 @@ fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .expect("accepted");

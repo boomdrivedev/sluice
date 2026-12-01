@@ -90,6 +90,7 @@ fn passed_on_another_branch(h: &Harness, policy: &str, content: &str) {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .expect("submit runs")
         .expect("accepted");

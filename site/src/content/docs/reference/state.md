@@ -153,10 +153,11 @@ every repository on the host and never pushed:
   host/repositories    the repositories the host process finds again when it
                        starts: each repository's git directory, listed by the
                        first command of sluice's that found it has sluice
-  host/stores/sluice_local/
-                       the drive's store: what the host process wrote to
-                       each branch's log, every repository's, kept by the
-                       host process alone
+  host/stores/sluice_<drive>/
+                       each drive's store: what the host process wrote to
+                       each branch's log for the submissions of that drive,
+                       every repository's, kept by the host process alone;
+                       sluice_local for the submissions that name no drive
   ports/.lock          held while a port is held or let go
   ports/held/<port>    a port a checkout holds, naming the checkout's record
   running/.lock        held while a run is counted against the bound
@@ -268,21 +269,39 @@ in its own process and answers with what the command prints
 
 ## The drive's store
 
-On a host that isn't attached to the cloud, every repository that
-sluice's host process holds belongs to one drive, the host's own, named
-`local`. Its store is `sluice_local`, in `host/stores/sluice_local/`.
+Each submission belongs to the drive that its submit names with
+`--drive <id>`, and its events go to that drive's store,
+`sluice_<drive>`, in `host/stores/sluice_<drive>/`. sluice never guesses
+a drive. A submission whose submit names none goes to the host's own
+drive, `local`, and its store `sluice_local`, as does one taken in from
+a pull request.
 
 Once a write of a branch's state stands, the host process adds to the
 store what the write added to the branch's log. That is a submission, a
 combination under test, a combination's result, a blame or a landing.
-Each names its repository and its branch, in the log's
-order. The store holds nothing else: no path on the host, no session,
-no task's output and no file of the repository.
+Each names its repository and its branch, in the log's order. A
+submission and its blame go to its own drive's store. A combination, its
+result and its landing go once to the store of each drive among its
+submissions. The store holds nothing else: no path on the host, no
+session, no task's output and no file of the repository.
 
-The host process alone opens the store, and keeps it open for as long
-as it runs. It shuts the store before it ends and before it hands over
-to a newer sluice, so the process after it finds all of it. The store
-has no backend: nothing of it leaves the host.
+The host process alone opens each store, and keeps it open for as long
+as it runs. It shuts each store before it ends and before it hands over
+to a newer sluice, so the process after it finds all of it. Each store's
+folder keeps its client id in `client-id`, and holds `leader.lock` while
+it's open.
+
+A drive's store syncs with the drive's store in the cloud while an
+account's `host.toml` names the drive. flume's attach writes one for each
+account, in `$XDG_CONFIG_HOME/flume/accounts/<account>/host.toml`, or
+under `~/.config/flume/accounts/`. With no `host.toml` that names it, a
+drive's store has no backend, and nothing of it leaves the host. The
+host process reads the files again at each write to the drive, so a host
+attached while it runs syncs from that write on. Where an account's
+`host.toml` doesn't read and none that reads names the drive, the store
+stays closed: the write stands, `host/log` names the file and the store,
+and the next write tries again. `sluice_local` never syncs, and reads no
+`host.toml`.
 
 Every reader still reads the branch's state, and each round still
 decides from it. A write to the store that fails leaves the branch's

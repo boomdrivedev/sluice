@@ -341,6 +341,14 @@ pub struct Submission {
     /// D4, D5 of `a-sluice-command-shows-inside-its-callers-trace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
+    /// The drive the submission's work belongs to, as its submit named it
+    /// (`a-submissions-drive-is-the-one-its-caller-names`): the drive whose
+    /// store sluice host commits its events to. `None` for one submitted
+    /// naming none, a pull request's taken in from the forge, and records
+    /// written before it; such a submission's events go to the drive
+    /// `local`. A carry keeps it, as it copies the record whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
     /// 154: the milliseconds a combination on the branch's revision holding
     /// it was under test, through the last write, combinations that overlap
     /// counted once, stopping at its end. Kept by every write whether or

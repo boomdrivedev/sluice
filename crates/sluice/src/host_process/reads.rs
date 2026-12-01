@@ -266,6 +266,7 @@ fn cli_of(request: Request) -> Option<Cli> {
                 priority: 0,
                 no_wait: false,
                 subject: Vec::new(),
+                drive: None,
                 check: true,
                 head,
                 status: false,

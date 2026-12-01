@@ -279,6 +279,7 @@ fn one_collect_finds_the_outcomes_of_every_branch() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()
@@ -470,6 +471,7 @@ fn blamed_request_from(h: &Harness, from: &str, head: &Rev) -> u64 {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()

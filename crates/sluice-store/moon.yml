@@ -11,3 +11,13 @@ tasks:
     inputs: ['/crates/sluice-store/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-fakes/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
+  # The proof against the cloud's object, the cloud's local stage served
+  # from a checkout of the cloud (cloud.sh; the change
+  # `sluices-store-syncs-a-landing-live`, design decision 8, spec "A landing
+  # reaches the cloud"). Never cached and never run in CI, and so in no
+  # gate: it needs a checkout of a private repository, which
+  # SLUICE_STORE_CLOUD_TREE names, and serves a stage, which sluice's
+  # sandbox does not allow.
+  cloud:
+    command: 'sh crates/sluice-store/cloud.sh'
+    options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}

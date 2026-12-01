@@ -5,7 +5,6 @@
 
 pub mod drive;
 pub mod events;
-pub mod open;
 pub mod recorded;
 pub mod tables;
 pub mod written;

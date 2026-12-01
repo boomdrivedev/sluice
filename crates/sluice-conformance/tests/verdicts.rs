@@ -49,6 +49,7 @@ fn a_key_that_holds_a_pass_is_read_from_it_on_any_line_and_recorded_as_a_replay(
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()
@@ -384,6 +385,7 @@ fn live_runs_of_two_branches() -> usize {
                 priority: 0,
                 subject: None,
                 trace: None,
+                drive: None,
             })
             .unwrap()
             .unwrap();
@@ -723,6 +725,7 @@ fn a_replay_no_trusted_pass_proves_runs_again_with_no_replay() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()
@@ -986,6 +989,7 @@ fn a_removed_branchs_results_still_count() {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()

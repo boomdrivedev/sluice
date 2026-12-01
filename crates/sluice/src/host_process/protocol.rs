@@ -249,6 +249,11 @@ pub struct SubmitAsk {
     pub no_wait: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subject: Vec<String>,
+    /// The drive the submission's work belongs to, as the command names
+    /// it, which each submission it makes keeps
+    /// (`a-submissions-drive-is-the-one-its-caller-names`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -930,6 +935,7 @@ mod tests {
                     priority: 2,
                     no_wait: true,
                     subject: vec!["a line".into()],
+                    drive: Some("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
                     worktree: vec![".".into(), "../b".into()],
                     json: true,
                     ..Default::default()

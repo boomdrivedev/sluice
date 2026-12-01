@@ -2,7 +2,10 @@
 //! records `Recorded` with a store in a temporary folder: the store holds
 //! each life's events in order, each as the branch's records hold it (the
 //! change `sluice-keeps-a-store-for-each-drive-its-host-serves`, spec "A
-//! whole life in order" and each event's requirement).
+//! whole life in order" and each event's requirement), and each drive's
+//! store the events of the submissions that name it (the change
+//! `sluices-store-syncs-a-landing-live`, spec "One drive" and "Two drives
+//! in one combination").
 
 use std::sync::Arc;
 
@@ -20,6 +23,12 @@ const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     [branches.main]\nrequired = [\"#gate\"]\nparallel = 1\nbatch = false\n\
     flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
 
+/// main's gate, its one combination the deepest: every submission queued
+/// tested together.
+const BATCHED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+    [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\nbatch = true\n\
+    flaky = \"fail\"\ntimeout = \"20m\"\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+
 struct Life {
     fakes: Fakes,
     recorded: Recorded<FakeState>,
@@ -32,13 +41,18 @@ impl Life {
     /// `main` holding the project `a/`, whose check `a:test` is tagged
     /// `gate`, in the repository `o/r`.
     fn new() -> Life {
+        Life::under(POLICY)
+    }
+
+    /// The same, under the policy `policy`.
+    fn under(policy: &str) -> Life {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new(Stores::new(host.path(), "deneb", runtime.handle().clone()));
+        let stores = Arc::new(Stores::new(host.path(), runtime.handle().clone()));
         let fakes = Fakes::new();
         fakes
             .world
-            .init(BRANCH, &[(".config/sluice.toml", POLICY), ("a/lib", "a1")]);
+            .init(BRANCH, &[(".config/sluice.toml", policy), ("a/lib", "a1")]);
         fakes.world.task("a:test", "a/");
         let records = Fakes::of(fakes.world.clone()).state;
         Life {
@@ -64,19 +78,31 @@ impl Life {
     }
 
     /// The agent `agent-a`'s work on `main`, in the worktree `unit/a`,
-    /// submitted; its number.
+    /// submitted with no drive; its number.
     fn submit(&self, changes: &[(&str, Option<&str>)]) -> u64 {
+        self.submit_from("unit/a", changes, None)
+    }
+
+    /// Work on `main` in the worktree `worktree`, submitted naming the
+    /// drive `drive`; its number.
+    fn submit_from(
+        &self,
+        worktree: &str,
+        changes: &[(&str, Option<&str>)],
+        drive: Option<&str>,
+    ) -> u64 {
         let tip = self.fakes.world.tip(BRANCH);
         let head = self.fakes.world.work(&tip, changes);
-        self.fakes.world.session("unit/a", "agent-a", &head);
+        self.fakes.world.session(worktree, "agent-a", &head);
         self.sluice()
             .submit(&SubmitRequest {
-                head: SubmitHead::Worktree("unit/a".into()),
+                head: SubmitHead::Worktree(worktree.into()),
                 branch: BRANCH.into(),
                 after: Vec::new(),
                 priority: 0,
                 subject: Some("a's work".into()),
                 trace: None,
+                drive: drive.map(str::to_owned),
             })
             .expect("submit runs")
             .expect("accepted")
@@ -111,6 +137,94 @@ impl Life {
         self.runtime.block_on(self.stores.shut());
         events
     }
+
+    /// The events of `drive`'s store, each by its name and the submissions
+    /// it names, in its log's order; none where its store was never made.
+    fn named(&self, drive: &str) -> Vec<(String, Value)> {
+        let drive = Drive::named(drive);
+        if !self.stores.folder(&drive).exists() {
+            return Vec::new();
+        }
+        self.stores
+            .events(&drive)
+            .unwrap()
+            .into_iter()
+            .map(|(name, args)| {
+                let named = args
+                    .get("submissions")
+                    .or_else(|| args.get("submission"))
+                    .cloned()
+                    .unwrap_or_default();
+                (name, named)
+            })
+            .collect()
+    }
+
+    /// The landing of the log, by its submissions; it panics where none.
+    fn landed(&self) -> Vec<u64> {
+        self.log()
+            .into_iter()
+            .find_map(|l| match l.event {
+                Line::Landed { ids, .. } => Some(ids),
+                _ => None,
+            })
+            .expect("a landing")
+    }
+}
+
+fn pair(name: &str, named: Value) -> (String, Value) {
+    (name.to_string(), named)
+}
+
+/// Spec "One drive": two submissions that name the drive `d1`, tested
+/// together and landed, put each one's `v1.Submitted`, then one
+/// `v1.Combined`, one `v1.Judged` and one `v1.Landed`, in `sluice_d1`, and
+/// nothing in `sluice_local`.
+#[test]
+fn two_submissions_of_one_drive_land_in_its_store() {
+    let life = Life::under(BATCHED);
+    let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
+    let two = life.submit_from("unit/b", &[("a/other", Some("b"))], Some("d1"));
+    life.settle();
+    assert_eq!(life.landed(), [one, two]);
+    assert_eq!(
+        life.named("d1"),
+        [
+            pair("v1.Submitted", json!(one)),
+            pair("v1.Submitted", json!(two)),
+            pair("v1.Combined", json!([one, two])),
+            pair("v1.Judged", Value::Null),
+            pair("v1.Landed", json!([one, two])),
+        ]
+    );
+    assert_eq!(life.named("local"), []);
+    life.runtime.block_on(life.stores.shut());
+}
+
+/// Spec "Two drives in one combination": a submission that names `d1` and
+/// one that names none, tested together and landed, put each one's
+/// `v1.Submitted` in its own drive's store, and the combination's three
+/// events once in each.
+#[test]
+fn a_combination_of_two_drives_lands_in_both_stores() {
+    let life = Life::under(BATCHED);
+    let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
+    let two = life.submit_from("unit/b", &[("a/other", Some("b"))], None);
+    life.settle();
+    assert_eq!(life.landed(), [one, two]);
+    for (drive, own) in [("d1", one), ("local", two)] {
+        assert_eq!(
+            life.named(drive),
+            [
+                pair("v1.Submitted", json!(own)),
+                pair("v1.Combined", json!([one, two])),
+                pair("v1.Judged", Value::Null),
+                pair("v1.Landed", json!([one, two])),
+            ],
+            "{drive}"
+        );
+    }
+    life.runtime.block_on(life.stores.shut());
 }
 
 /// The time of the log's first line of the kind `of` picks out.

@@ -118,6 +118,7 @@ fn a_held_landing_is_pushed_once_a_minute() {
         priority: 0,
         subject: None,
         trace: None,
+        drive: None,
     })
     .unwrap()
     .unwrap();
@@ -198,6 +199,7 @@ fn an_idle_pass_reads_no_branchs_view() {
         priority: 0,
         subject: None,
         trace: None,
+        drive: None,
     })
     .unwrap()
     .unwrap();

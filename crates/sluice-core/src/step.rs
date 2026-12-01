@@ -6051,6 +6051,7 @@ mod tests {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         };
         s.submit(&req).unwrap().unwrap().id
     }

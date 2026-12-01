@@ -69,6 +69,16 @@ fn a_subject_with_check_or_status_is_refused() {
     }
 }
 
+/// A drive with a forecast or a status, which make no submission, is a
+/// command line sluice cannot read, saying so.
+#[test]
+fn a_drive_with_check_or_status_is_refused() {
+    for flag in ["--check", "--status"] {
+        let err = refused(&["submit", "main", "--drive", "d1", flag]);
+        assert!(err.contains("--drive"), "{err}");
+    }
+}
+
 #[test]
 fn help_and_version_exit_zero() {
     for args in [&["--help"][..], &["submit", "--help"], &["--version"]] {
@@ -101,6 +111,11 @@ fn submit_help_lists_the_exits_and_not_the_telemetry_flags() {
     ] {
         assert!(text.contains(exit), "{exit:?} in {text}");
     }
+    assert!(text.contains("--drive <ID>"), "{text}");
+    assert!(
+        text.contains("The drive the submission's work belongs to"),
+        "{text}"
+    );
     assert!(!text.contains("--otel"), "{text}");
 }
 

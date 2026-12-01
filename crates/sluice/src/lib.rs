@@ -298,6 +298,16 @@ pub enum Command {
         /// landing; with several worktrees, once for each, in their order.
         #[arg(long, value_name = "TEXT", conflicts_with_all = ["check", "status"])]
         subject: Vec<String>,
+        /// The drive the submission's work belongs to, as its caller names
+        /// it: letters, digits, `-` and `_`. Its events go to that drive's
+        /// store; with none, to the host's own drive, `local`.
+        #[arg(
+            long,
+            value_name = "ID",
+            value_parser = drive_id,
+            conflicts_with_all = ["check", "status"]
+        )]
+        drive: Option<String>,
         /// Only say whether it would conflict; submit nothing.
         #[arg(long)]
         check: bool,
@@ -1952,6 +1962,7 @@ pub fn submit_run(
         priority,
         no_wait,
         subject,
+        drive,
         head,
         status,
         worktree,
@@ -1969,6 +1980,7 @@ pub fn submit_run(
         priority,
         no_wait,
         subject,
+        drive,
         head,
         status,
         worktree,
@@ -2077,6 +2089,7 @@ fn dispatch(
             priority,
             no_wait,
             subject,
+            drive,
             check,
             head,
             status,
@@ -2091,6 +2104,7 @@ fn dispatch(
                 priority,
                 no_wait,
                 subject,
+                drive,
                 head,
                 status,
                 worktree,
@@ -2831,6 +2845,16 @@ fn dispatch(
     }
 }
 
+/// A submit's `--drive`, held to a drive's form as weir's store holds it,
+/// so sluice and the store agree on it; refused with weir's words, which
+/// name the drive, before anything is read (design decision 2 of the
+/// change `sluices-store-syncs-a-landing-live`).
+fn drive_id(drive: &str) -> std::result::Result<String, String> {
+    weir_resident::store::DriveId::new(drive)
+        .map(|id| id.as_str().to_owned())
+        .map_err(|refused| refused.to_string())
+}
+
 /// `sluice submit`, as `sluice host` makes it (the change
 /// `sluice-host-makes-each-change`, design D2): the submission written,
 /// its pull request opened where its branch takes them, and what it says;
@@ -2851,6 +2875,7 @@ pub fn submit_command(
         priority,
         no_wait,
         subject,
+        drive,
         head,
         status,
         worktree,
@@ -2934,6 +2959,7 @@ pub fn submit_command(
             priority,
             subjects: subject,
             trace,
+            drive,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -2981,6 +3007,7 @@ pub fn submit_command(
                 priority,
                 subject,
                 trace,
+                drive,
             },
             no_wait,
             json,
@@ -3020,6 +3047,7 @@ pub fn submit_command(
             priority,
             subject,
             trace,
+            drive,
         },
         no_wait,
         json,
