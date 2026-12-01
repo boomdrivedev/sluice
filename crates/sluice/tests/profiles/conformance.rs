@@ -35,6 +35,7 @@ use sluice_seams::{
     Place, Progress, Rev, RunHandle, RunRequest, Session, Settings, Submitter, TaskLog,
     TaskProgress, Tests,
 };
+use sluice_store::Recorded;
 use support::{Repo, Scratch};
 
 /// The check every project's test runs: it fails when a rule in the rig's
@@ -384,7 +385,8 @@ struct Real {
     tests: RecordedChecks,
     branch: RecordedRefs,
     driver: Sessions,
-    state: Records,
+    /// The records as the binding gives them, committing to no store.
+    state: Recorded<Records>,
     /// The shared remote, for a rig whose records are on it.
     origin: Option<Scratch>,
 }
