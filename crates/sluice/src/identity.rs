@@ -24,7 +24,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use nix::fcntl::{fcntl, FcntlArg, OFlag};
-use weir_bounded::{output_kept, span, Ended};
+use weir_bounded::{output_kept, span, Ended, Halt};
 
 /// What git is given to authenticate one call.
 pub struct Credentials {
@@ -270,12 +270,16 @@ impl CredentialCommand {
             }
             anyhow!(e)
         };
-        if stopped {
+        if stopped.is_some() {
             return Err(failed(format!(
                 "gave nothing in {} and was stopped",
                 span(self.limit)
             )));
         }
+        // A halt never set runs the command, so it ran and has an exit.
+        let Some(status) = status else {
+            return Err(failed("ran no process".into()));
+        };
         if !status.success() {
             use std::os::unix::process::ExitStatusExt;
             let how = match (status.code(), status.signal()) {
@@ -362,6 +366,7 @@ impl CredentialCommand {
                     .stdin(Stdio::from(asked)),
                 self.limit,
                 kept,
+                &Halt::default(),
             );
             match ran {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {

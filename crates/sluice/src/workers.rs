@@ -585,12 +585,17 @@ fn run_here(
     limit: Option<Duration>,
 ) -> std::io::Result<Option<Output>> {
     if let Some(limit) = limit {
-        let ended = weir_bounded::output(&mut command, limit)?;
-        return Ok((!ended.stopped).then_some(Output {
-            status: ended.status,
-            stdout: ended.stdout,
-            stderr: ended.stderr,
-        }));
+        // No halt is set, so only the limit stops the command, and a
+        // command that ran to its end has an exit.
+        let ended = weir_bounded::output(&mut command, limit, &weir_bounded::Halt::default())?;
+        return Ok(ended
+            .status
+            .filter(|_| ended.stopped.is_none())
+            .map(|status| Output {
+                status,
+                stdout: ended.stdout,
+                stderr: ended.stderr,
+            }));
     }
     let Some(input) = input else {
         return command.output().map(Some);
