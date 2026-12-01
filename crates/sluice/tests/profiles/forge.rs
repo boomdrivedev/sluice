@@ -1761,7 +1761,7 @@ impl Unreachable {
         std::sync::Arc::new(move |uri: http::Uri| {
             use std::sync::atomic::Ordering::SeqCst;
             if left
-                .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
                 .is_err()
             {
                 return uri;
