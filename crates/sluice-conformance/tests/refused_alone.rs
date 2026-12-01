@@ -33,6 +33,7 @@ fn submit_to(h: &Harness, branch: &str, worktree: &str, path: &str) -> u64 {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .expect("submit runs")
         .expect("accepted")

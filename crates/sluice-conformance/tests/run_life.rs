@@ -442,6 +442,7 @@ fn submit_from(h: &Harness, unit: &str, branch: &str, changes: &[(&str, Option<&
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap()

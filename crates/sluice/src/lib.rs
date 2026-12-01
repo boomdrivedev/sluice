@@ -2934,6 +2934,7 @@ pub fn submit_command(
             priority,
             subjects: subject,
             trace,
+            drive: None,
         };
         if takes_pulls(s, &req.branch)? {
             return submit_pull_group(s, host, pulls, clock, req, no_wait, json, out);
@@ -2981,6 +2982,7 @@ pub fn submit_command(
                 priority,
                 subject,
                 trace,
+                drive: None,
             },
             no_wait,
             json,
@@ -3020,6 +3022,7 @@ pub fn submit_command(
             priority,
             subject,
             trace,
+            drive: None,
         },
         no_wait,
         json,

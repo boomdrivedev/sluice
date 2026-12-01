@@ -77,6 +77,7 @@ impl Life {
                 priority: 0,
                 subject: Some("a's work".into()),
                 trace: None,
+                drive: None,
             })
             .expect("submit runs")
             .expect("accepted")

@@ -1405,6 +1405,9 @@ impl Pulls {
                 priority: 0,
                 subject: Some(p.title.clone()),
                 trace: None,
+                // A pull request's submission carries no drive, as it carries no
+                // trace context, and stays on the host's drive `local`.
+                drive: None,
             })?;
             return Ok(Considered::from(match accepted {
                 Ok(a) => {
@@ -1639,6 +1642,9 @@ impl Pulls {
                     priority: 0,
                     subjects: by_k.values().map(|p| p.title.clone()).collect(),
                     trace: None,
+                    // A pull request's submission carries no drive, as it carries no
+                    // trace context, and stays on the host's drive `local`.
+                    drive: None,
                 };
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
@@ -1781,6 +1787,9 @@ impl Pulls {
             priority: 0,
             subjects: acted.iter().map(|(p, _)| p.title.clone()).collect(),
             trace: None,
+            // A pull request's submission carries no drive, as it carries no
+            // trace context, and stays on the host's drive `local`.
+            drive: None,
         };
         let accepted = match s.submit_group(&req)? {
             Ok(accepted) => accepted,

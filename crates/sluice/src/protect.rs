@@ -762,6 +762,7 @@ mod tests {
                 priority: 0,
                 subject: None,
                 trace: None,
+                drive: None,
             })
             .unwrap()
             .expect("accepted")

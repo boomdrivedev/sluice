@@ -8862,6 +8862,7 @@ mod read_once {
             priority: 0,
             subject: None,
             trace: None,
+            drive: None,
         })
         .unwrap()
         .unwrap();
@@ -9892,6 +9893,7 @@ fn pooled_as(f: &Fakes, policy: &str, projects: &[&str]) -> String {
         priority: 0,
         subject: None,
         trace: None,
+        drive: None,
     })
     .unwrap()
     .expect("accepted");
