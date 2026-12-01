@@ -4682,3 +4682,183 @@ fn a_refused_hand_over_fails_at_once() {
     assert!(standing.join().unwrap().contains("hand-over"));
     std::fs::remove_file(&socket).unwrap();
 }
+
+/// The events of the drive's store of `d`'s host, `host/stores/sluice_local/`,
+/// each by its name and its arguments, in its event log's order: read once
+/// no host process holds the store (the change
+/// `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+fn drive_store_events(d: &OnDisk) -> Vec<(String, serde_json::Value)> {
+    let folder = d.state.path().join("sluice/host/stores/sluice_local");
+    assert!(
+        folder.join("eventlog.db").is_file(),
+        "no store in {}: {}",
+        folder.display(),
+        host_logs(d)
+    );
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let store = sluice_store::open::OpenStore::open(&folder, "sluice_local", "a-reader")
+            .await
+            .expect("the drive's store opens");
+        let events = store.events().expect("its events read");
+        store.shut().await;
+        events
+    })
+}
+
+/// The repository as sluice names it in its events and metrics: with no
+/// `origin`, its folder's name.
+fn repository_named(dir: &Path) -> String {
+    dir.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// The names of `events` that name `repository`, in their order.
+fn of_repository<'e>(events: &'e [(String, serde_json::Value)], repository: &str) -> Vec<&'e str> {
+    events
+        .iter()
+        .filter(|(_, args)| args["repository"] == repository)
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+/// drive-store, "Two repositories, one store" and "A submit": a submission
+/// lands in each of two repositories through the binary, and once the host
+/// stops, `host/stores/sluice_local/` holds each one's submission, its
+/// combination, its result and its landing, in that order, each naming its
+/// own repository.
+#[test]
+fn drive_store_holds_two_repositories_landings() {
+    let d = OnDisk::new("drive-store-a", POLICY);
+    let b = d.another("drive-store-b", POLICY);
+    let ours = d.session("a");
+    let theirs = session_of(&d, &b, "b");
+    let id_a = queued_live(&d, &ours);
+    let id_b = queued_live(&d, &theirs);
+    within(120, "both land", || {
+        state(&d, d.repo.dir(), id_a) == "landed" && state(&d, b.dir(), id_b) == "landed"
+    });
+    stop_host(&d);
+    let events = drive_store_events(&d);
+    for (dir, id, work) in [(d.repo.dir(), id_a, "unit/a"), (b.dir(), id_b, "unit/b")] {
+        let repository = repository_named(dir);
+        assert_eq!(
+            of_repository(&events, &repository),
+            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+            "{repository}: {events:?}"
+        );
+        let submitted = &events
+            .iter()
+            .find(|(name, args)| name == "v1.Submitted" && args["repository"] == repository)
+            .unwrap()
+            .1;
+        assert_eq!(submitted["branch"], "main");
+        assert_eq!(submitted["submission"], id);
+        assert_eq!(submitted["work"], work);
+        let landed = &events
+            .iter()
+            .find(|(name, args)| name == "v1.Landed" && args["repository"] == repository)
+            .unwrap()
+            .1;
+        assert_eq!(landed["submissions"], serde_json::json!([id]));
+        assert_eq!(landed["how"], "tested");
+    }
+}
+
+/// drive-store, "A hand-over keeps every event": a submission written, the
+/// host process handing over to a newer sluice while its combination is
+/// under test, and the submission landing after: the store holds its
+/// `v1.Submitted`, committed before the hand-over, and its `v1.Landed`,
+/// committed after.
+#[test]
+fn drive_store_keeps_a_landing_across_a_hand_over() {
+    let marks = support::Scratch::new("drive-store-hand-over-marks");
+    let d = OnDisk::new("drive-store-hand-over", &held_policy(&marks));
+    let dir = d.session("a");
+    let id = queued_live(&d, &dir);
+    within(60, "the combination's check runs", || {
+        check_of(&marks).is_some()
+    });
+    let first = named(&d).expect("the host process answers");
+    ask_hand_over(&d, Path::new(env!("CARGO_BIN_EXE_sluice")));
+    within(30, "it started afresh in place", || {
+        named(&d).is_some_and(|now| now.pid == first.pid && now.since != first.since)
+    });
+    std::fs::write(marks.path().join("go"), "").unwrap();
+    within(60, "the submission lands", || {
+        state(&d, d.repo.dir(), id) == "landed"
+    });
+    stop_host(&d);
+    let events = drive_store_events(&d);
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    let submitted = names.iter().position(|n| *n == "v1.Submitted");
+    let landed = names.iter().position(|n| *n == "v1.Landed");
+    assert!(
+        matches!((submitted, landed), (Some(s), Some(l)) if s < l),
+        "{events:?}"
+    );
+    assert_eq!(events[submitted.unwrap()].1["submission"], id);
+    assert_eq!(
+        events[landed.unwrap()].1["submissions"],
+        serde_json::json!([id])
+    );
+}
+
+/// drive-store, "A store that cannot be written": with a file where the
+/// drive's store's folder goes, a submission queued on `main` lands all
+/// the same, `sluice status` reads it landed, and the host's log names the
+/// store and `main`.
+#[test]
+fn drive_store_that_cannot_be_written_holds_up_no_landing() {
+    let d = OnDisk::new("drive-store-unwritable", POLICY);
+    let stores = d.state.path().join("sluice/host/stores");
+    std::fs::create_dir_all(&stores).unwrap();
+    std::fs::write(stores.join("sluice_local"), "no folder").unwrap();
+    let dir = d.session("a");
+    let id = queued_live(&d, &dir);
+    within(60, "the submission lands", || {
+        state(&d, d.repo.dir(), id) == "landed"
+    });
+    let logs = host_logs(&d);
+    let said = logs
+        .lines()
+        .find(|line| line.contains("the store sluice_local"))
+        .unwrap_or_else(|| panic!("the host's log names no store: {logs}"));
+    assert!(said.contains("'s main"), "{said}");
+    stop_host(&d);
+}
+
+/// drive-store, "A second host process opens no store": while the first
+/// host process holds the drive's store, a second `sluice host` on the
+/// same state folder ends at once, and the first still commits each event
+/// of the next landing.
+#[test]
+fn drive_store_is_opened_by_no_second_host_process() {
+    let marks = support::Scratch::new("drive-store-second-marks");
+    let d = OnDisk::new("drive-store-second", &held_policy(&marks));
+    let dir = d.session("a");
+    let id = queued_live(&d, &dir);
+    within(60, "the combination's check runs", || {
+        check_of(&marks).is_some()
+    });
+    let pid = answering(&d).expect("the host process runs");
+    let out = d.command(d.repo.dir()).arg("host").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("another host process holds"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(answering(&d), Some(pid), "the first holds the store");
+    std::fs::write(marks.path().join("go"), "").unwrap();
+    within(60, "the submission lands", || {
+        state(&d, d.repo.dir(), id) == "landed"
+    });
+    stop_host(&d);
+    let events = drive_store_events(&d);
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+        "{events:?}"
+    );
+}
