@@ -122,6 +122,17 @@ impl Stores {
         Ok(store)
     }
 
+    /// The rows `sql` reads from `drive`'s store, opened where it is not:
+    /// what a test reads the store's tables by, since no command reads
+    /// them yet.
+    pub fn rows(
+        &self,
+        drive: &Drive,
+        sql: &str,
+    ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>> {
+        self.store(drive)?.rows(sql)
+    }
+
     /// Shuts each store opened, once its commits have returned, and opens
     /// none after: what the host process does before it ends or hands
     /// over, after every task's last round.

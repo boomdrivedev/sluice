@@ -5552,10 +5552,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sluice-core",
+ "sluice-fakes",
  "sluice-seams",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "weir-schema",
 ]
 

@@ -18,7 +18,9 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+sluice-fakes = { path = "../sluice-fakes" }
 tempfile.workspace = true
+tracing-subscriber.workspace = true
 weir-schema.workspace = true
 
 [lib]
