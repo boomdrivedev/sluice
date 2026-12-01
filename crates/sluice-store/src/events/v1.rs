@@ -1,7 +1,13 @@
 // Written by `weir schema gen` from version 1 of the store's schema. Do not edit it by hand.
 #![allow(clippy::all, clippy::pedantic, clippy::nursery, missing_docs)]
 ///A submission was blamed for its combination's failure, and lands nothing.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v1.Blamed")]
 #[serde(deny_unknown_fields)]
 pub struct Blamed {
@@ -34,7 +40,13 @@ impl ::std::convert::From<::std::string::String> for Branch {
     }
 }
 ///Submissions to a branch were combined, and the combination was put under test.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v1.Combined")]
 #[serde(deny_unknown_fields)]
 pub struct Combined {
@@ -48,7 +60,13 @@ pub struct Combined {
     pub submissions: ::std::vec::Vec<Submission>,
 }
 ///A combination under test has its result, from the checks that the branch's gate requires.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v1.Judged")]
 #[serde(deny_unknown_fields)]
 pub struct Judged {
@@ -76,7 +94,13 @@ pub enum JudgedResult {
     NotPassed,
 }
 ///Submissions landed on a branch, which now stands at the revision named.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v1.Landed")]
 #[serde(deny_unknown_fields)]
 pub struct Landed {
@@ -162,7 +186,13 @@ impl ::std::convert::From<i64> for Submission {
     }
 }
 ///Work was submitted to a branch, and the branch's records hold it as a new submission.
-#[derive(::livestore_schema::Event, ::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[derive(
+    ::livestore_schema::Event,
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Debug
+)]
 #[event(name = "v1.Submitted")]
 #[serde(deny_unknown_fields)]
 pub struct Submitted {
@@ -194,7 +224,12 @@ impl ::livestore_schema::SchemaType for Branch {
 }
 impl ::livestore_schema::SchemaType for JudgedResult {
     fn schema() -> ::livestore_schema::ValueSchema {
-        ::livestore_schema::value_schema::literals(["passed", "failed", "timed out", "not passed"])
+        ::livestore_schema::value_schema::literals([
+            "passed",
+            "failed",
+            "timed out",
+            "not passed",
+        ])
     }
 }
 impl ::livestore_schema::SchemaType for LandedHow {
