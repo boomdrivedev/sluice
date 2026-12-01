@@ -76,7 +76,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -87,7 +87,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1337,6 +1337,7 @@ dependencies = [
  "fiat-crypto",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1593,6 +1594,7 @@ version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "115531babc129696a58c64a4fef0a8bf9e9698629fb97e9e40767d235cfbcd53"
 dependencies = [
+ "pkcs8",
  "signature",
 ]
 
@@ -1604,8 +1606,10 @@ checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
  "curve25519-dalek",
  "ed25519",
+ "serde",
  "sha2 0.10.9",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1669,7 +1673,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3010,7 +3014,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -3603,7 +3607,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "livestore"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "futures",
  "livestore-core",
@@ -3623,7 +3627,7 @@ dependencies = [
 [[package]]
 name = "livestore-core"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "serde",
  "serde_json",
@@ -3633,7 +3637,7 @@ dependencies = [
 [[package]]
 name = "livestore-macros"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3643,7 +3647,7 @@ dependencies = [
 [[package]]
 name = "livestore-schema"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "base64 0.22.1",
  "indexmap",
@@ -3660,7 +3664,7 @@ dependencies = [
 [[package]]
 name = "livestore-sqlite"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "livestore-core",
  "livestore-schema",
@@ -3673,7 +3677,7 @@ dependencies = [
 [[package]]
 name = "livestore-sync"
 version = "0.0.0"
-source = "git+https://github.com/livestorejs/livestore-contrib?rev=a5346d4ac60f9046f39a10353dbe199e20703e39#a5346d4ac60f9046f39a10353dbe199e20703e39"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
 dependencies = [
  "futures",
  "livestore-core",
@@ -3684,6 +3688,24 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "livestore-sync-cf"
+version = "0.0.0"
+source = "git+https://github.com/afterthought/livestore-contrib?rev=cf7fd4cb121b046e8785303ec9d06faf3b9b75e5#cf7fd4cb121b046e8785303ec9d06faf3b9b75e5"
+dependencies = [
+ "futures",
+ "futures-util",
+ "livestore-core",
+ "livestore-sync",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
  "tracing",
 ]
 
@@ -4481,7 +4503,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4860,7 +4882,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4919,7 +4941,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5559,6 +5581,8 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "weir-attach",
+ "weir-resident",
  "weir-schema",
 ]
 
@@ -5596,7 +5620,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5800,7 +5824,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5946,6 +5970,22 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "rustls",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tungstenite",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -6151,6 +6191,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http 1.5.0",
+ "httparse",
+ "log",
+ "rand 0.10.4",
+ "rustls",
+ "rustls-pki-types",
+ "sha1 0.11.0",
+ "thiserror",
+]
+
+[[package]]
 name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6274,7 +6332,7 @@ dependencies = [
  "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]
@@ -6501,6 +6559,15 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
+version = "0.26.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.9",
+]
+
+[[package]]
+name = "webpki-roots"
 version = "1.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7dcd9d09a39985f5344844e66b0c530a33843579125f23e21e9f0f220850f22a"
@@ -6509,9 +6576,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "weir-attach"
+version = "0.0.0"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "jsonschema 0.60.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "time",
+ "toml 1.0.6+spec-1.1.0",
+ "ureq",
+ "url",
+ "weir-bounded",
+ "zeroize",
+]
+
+[[package]]
 name = "weir-bounded"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "libc",
  "tempfile",
@@ -6520,7 +6608,7 @@ dependencies = [
 [[package]]
 name = "weir-cadence"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "croner",
  "jiff",
@@ -6529,7 +6617,7 @@ dependencies = [
 [[package]]
 name = "weir-capture"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "jiff",
  "jsonschema 0.60.2",
@@ -6544,7 +6632,7 @@ dependencies = [
 [[package]]
 name = "weir-delivery"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "serde",
  "serde_json",
@@ -6555,7 +6643,7 @@ dependencies = [
 [[package]]
 name = "weir-engine"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "time",
  "toml 1.0.6+spec-1.1.0",
@@ -6564,7 +6652,7 @@ dependencies = [
 [[package]]
 name = "weir-kinds"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "toml 1.0.6+spec-1.1.0",
  "weir-capture",
@@ -6574,7 +6662,7 @@ dependencies = [
 [[package]]
 name = "weir-pack"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "serde",
  "serde_json",
@@ -6589,7 +6677,7 @@ dependencies = [
 [[package]]
 name = "weir-policy"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "jiff",
  "serde",
@@ -6599,9 +6687,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "weir-resident"
+version = "0.0.0"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
+dependencies = [
+ "getrandom 0.3.4",
+ "livestore",
+ "livestore-schema",
+ "livestore-sync",
+ "livestore-sync-cf",
+ "rustls",
+ "time",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "url",
+ "weir-attach",
+ "weir-bounded",
+]
+
+[[package]]
 name = "weir-schema"
 version = "0.0.0"
-source = "git+https://github.com/boomdrivedev/weir?rev=1170d080929c3fc2471d14c8b3a00ac59cceaf5f#1170d080929c3fc2471d14c8b3a00ac59cceaf5f"
+source = "git+https://github.com/boomdrivedev/weir?rev=b11bf0ce0689fae03681cc1fcd84a0b8eb543430#b11bf0ce0689fae03681cc1fcd84a0b8eb543430"
 dependencies = [
  "jsonschema 0.60.2",
  "prettyplease",
@@ -6636,7 +6744,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

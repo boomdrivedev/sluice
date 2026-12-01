@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use livestore_schema::Event;
 use serde_json::Value;
 use sluice_store::events::v1;
-use weir_schema::{check, Difference, How, Outputs};
+use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -25,6 +25,7 @@ fn checked(schema: &Path) -> Vec<Difference> {
     check(
         schema,
         &Outputs {
+            form: Form::Store,
             rust: Some(&events),
             typescript: None,
         },
