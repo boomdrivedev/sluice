@@ -32,4 +32,4 @@
 
 ## 6. The client id of S1's folder
 
-- [ ] 6.1 On deneb, where `~/.local/state/sluice/host/stores/sluice_local/` holds `eventlog.db` and no `client-id`, the file `client-id` holds `deneb`, the `[peers] name` of its settings, written once and not committed (design.md, decision 9). Where the folder does not exist, nothing is written. Proved by `cat ~/.local/state/sluice/host/stores/sluice_local/client-id` printing `deneb`, or by `ls ~/.local/state/sluice/host/stores/` showing no `sluice_local`.
+- [x] 6.1 On deneb, where `~/.local/state/sluice/host/stores/sluice_local/` holds `eventlog.db` and no `client-id`, the file `client-id` holds `deneb`, the `[peers] name` of its settings, written once and not committed (design.md, decision 9). Where the folder does not exist, nothing is written. Proved by `cat ~/.local/state/sluice/host/stores/sluice_local/client-id` printing `deneb`, or by `ls ~/.local/state/sluice/host/stores/` showing no `sluice_local`.
