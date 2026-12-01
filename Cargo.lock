@@ -5555,6 +5555,7 @@ dependencies = [
  "sluice-seams",
  "tempfile",
  "tokio",
+ "tracing",
  "weir-schema",
 ]
 

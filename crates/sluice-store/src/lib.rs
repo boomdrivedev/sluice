@@ -3,6 +3,7 @@
 //! its schema, in `schema/`, as weir's generator writes them in Rust, and
 //! the events of each write of a branch's records.
 
+pub mod drive;
 pub mod events;
 pub mod open;
 pub mod tables;
