@@ -2,6 +2,8 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 
 language: 'rust'
 
+dependsOn: [seams, core]
+
 tasks:
   # The store's tests read the schema, which the generated Rust is held to.
   test:

@@ -6,6 +6,9 @@ license.workspace = true
 description = "sluice's store for each drive its host serves: the events weir writes from the schema, the store's tables, the events of a write of a branch's records, and the drive's store that sluice host commits them to."
 
 [dependencies]
+sluice-seams = { path = "../sluice-seams" }
+sluice-core = { path = "../sluice-core" }
+anyhow.workspace = true
 livestore.workspace = true
 livestore-schema.workspace = true
 livestore-sync.workspace = true
