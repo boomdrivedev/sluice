@@ -4894,6 +4894,40 @@ fn drive_store_keeps_each_drives_landings_apart() {
     }
 }
 
+/// drive-store, "A later format": with an account's `host.toml` under
+/// flume's accounts folder that names the format `weir-attachment/2`, which
+/// does not read, a submission that names the drive `d1` lands all the
+/// same, and the host's log names that file and the store `sluice_d1`.
+#[test]
+fn drive_store_with_a_host_toml_that_does_not_read_holds_up_no_landing() {
+    let d = OnDisk::new("drive-store-later-format", POLICY);
+    let host_toml = d.config.path().join("flume/accounts/acct-1/host.toml");
+    std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
+    std::fs::write(
+        &host_toml,
+        "# Written by the host's attach: attach again to change it.\n\
+         format = \"weir-attachment/2\"\n\
+         host_id = \"hst-21fe31dfa154a261626bf854046fd227\"\n\
+         account_id = \"acct-1\"\n\
+         cloud_origin = \"https://cloud.example\"\n\n\
+         [[drives]]\nid = \"d1\"\n",
+    )
+    .unwrap();
+    let dir = d.session("a");
+    let id = queued_to_drive(&d, &dir, "d1");
+    within(60, "the submission lands", || {
+        state(&d, d.repo.dir(), id) == "landed"
+    });
+    let logs = host_logs(&d);
+    let file = host_toml.display().to_string();
+    let said = logs
+        .lines()
+        .find(|line| line.contains(&file))
+        .unwrap_or_else(|| panic!("the host's log names no {file}: {logs}"));
+    assert!(said.contains("sluice_d1"), "{said}");
+    stop_host(&d);
+}
+
 /// drive-store, "A second host process opens no store": while the first
 /// host process holds the drive's store, a second `sluice host` on the
 /// same state folder ends at once, and the first still commits each event
