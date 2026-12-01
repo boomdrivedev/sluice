@@ -13,24 +13,60 @@
 //! the host process's folder, `stores/sluice_<drive>/`, whose
 //! `leader.lock` keeps one leader beside the process's `host/lock`, and
 //! whose `client-id` keeps its client id.
+//!
+//! A drive's store syncs with its object in the cloud while an account's
+//! `host.toml` in flume's accounts folder names the drive, and has no
+//! backend otherwise (the proposed
+//! `a-store-syncs-with-its-object-while-host-toml-names-its-drive` and
+//! `a-hosts-attachment-lies-in-flumes-configuration-folder`; design
+//! decision 5 of `sluices-store-syncs-a-landing-live`). The drive `local`
+//! never syncs, and reads no `host.toml`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use livestore_schema::EventInput;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
+use weir_attach::{read_attachment, KeyStore, Words};
 use weir_resident::store::{OpenStore, Opening};
+use weir_resident::sync::{Attached, AttachedTokens, Backend};
 
 use crate::tables;
 use crate::written::Event;
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// The first word of host calls version 1, as flume's attach names it.
+pub const HOST_CALLS_WORD: &str = "boomdrive";
+
+/// The scheme of host calls version 1's header, as flume's attach names
+/// it.
+pub const HOST_CALLS_SCHEME: &str = "BoomdriveHost";
+
+/// The file of each account's folder that attaches the host to it.
+pub const HOST_TOML: &str = "host.toml";
+
+/// The words of host calls version 1, by which a store's sync asks the
+/// cloud for its tokens.
+pub fn host_calls() -> Words {
+    Words::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME).expect("host calls version 1's words are words")
+}
+
+/// Where the host's attachments lie, and what signs a store's sync tokens:
+/// flume's accounts folder, each account's `host.toml` in a folder of its
+/// own, the store that keeps each host's key, and the calls' words.
+#[derive(Clone)]
+pub struct Accounts {
+    pub folder: PathBuf,
+    pub keys: Arc<dyn KeyStore + Send + Sync>,
+    pub words: Words,
+}
 
 /// A drive, by its id.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -72,6 +108,7 @@ impl fmt::Display for Drive {
 /// stop token, which a drop of the stores cancels.
 pub struct Stores {
     host: PathBuf,
+    accounts: Option<Accounts>,
     runtime: Handle,
     tasks: TaskTracker,
     stop: CancellationToken,
@@ -81,11 +118,13 @@ pub struct Stores {
 
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
-    /// folder, each booted on `runtime`. What fails of them is said
-    /// through `tracing::warn!`.
+    /// folder, each booted on `runtime`, reading no `host.toml`: a host
+    /// that was never attached. What fails of them is said through
+    /// `tracing::warn!`.
     pub fn new(host: &Path, runtime: Handle) -> Stores {
         Stores {
             host: host.to_path_buf(),
+            accounts: None,
             runtime,
             tasks: TaskTracker::new(),
             stop: CancellationToken::new(),
@@ -100,6 +139,63 @@ impl Stores {
     pub fn saying(mut self, say: impl Fn(&str) + Send + Sync + 'static) -> Stores {
         self.say = Box::new(say);
         self
+    }
+
+    /// The same stores, each drive's but `local`'s synced while a
+    /// `host.toml` of `accounts` names it.
+    pub fn attached(mut self, accounts: Accounts) -> Stores {
+        self.accounts = Some(accounts);
+        self
+    }
+
+    /// What attaches `drive`'s store: the first `<account>/host.toml` of the
+    /// accounts folder, in the order of the accounts' ids, that reads and
+    /// names the drive, with the tokens its key signs; none where no file
+    /// names it and every file reads, or for `local`, or with no accounts
+    /// folder. Where none that reads names it and a file does not read, it
+    /// fails naming each such file and its refusals: weir's rule that a
+    /// `host.toml` that does not read refuses the opening, kept for the
+    /// files that could name the drive.
+    pub fn attachment(&self, drive: &Drive) -> Result<Option<Attached>> {
+        let Some(accounts) = self.accounts.as_ref().filter(|_| *drive != Drive::local()) else {
+            return Ok(None);
+        };
+        let mut folders: Vec<PathBuf> = match std::fs::read_dir(&accounts.folder) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.is_dir())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => bail!(
+                "the accounts folder {} could not be read: {error}",
+                accounts.folder.display()
+            ),
+        };
+        folders.sort();
+        let mut unread = Vec::new();
+        for folder in folders {
+            let path = folder.join(HOST_TOML);
+            match read_attachment(&path) {
+                Ok(Some(attachment)) if attachment.drives.iter().any(|d| d.id == drive.id()) => {
+                    let tokens =
+                        AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
+                    return Ok(Some(Attached {
+                        host_toml: path,
+                        tokens: Arc::new(tokens),
+                    }));
+                }
+                Ok(_) => {}
+                Err(error) => unread.push(error.to_string()),
+            }
+        }
+        match unread.is_empty() {
+            true => Ok(None),
+            false => bail!(
+                "no host.toml that reads names the drive {drive}, so its store {} stays closed: {}",
+                drive.store(),
+                unread.join("; ")
+            ),
+        }
     }
 
     /// Says `line`, a failure of a store, once.
@@ -134,7 +230,8 @@ impl Stores {
         if let Some(store) = open.get(drive) {
             return Ok(store.clone());
         }
-        let opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
+        let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
+        opening.attached = self.attachment(drive)?;
         let store = Arc::new(self.runtime.block_on(weir_resident::store::open(
             opening,
             &self.tasks,
@@ -166,6 +263,11 @@ impl Stores {
             .into_iter()
             .map(|event| (event.name, event.args))
             .collect())
+    }
+
+    /// The backend of `drive`'s store, opened where it is not.
+    pub fn backend(&self, drive: &Drive) -> Result<Backend> {
+        Ok(self.store(drive)?.backend().clone())
     }
 
     /// The leader of `drive`'s store, opened where it is not.
@@ -200,8 +302,71 @@ impl Drop for Stores {
 
 #[cfg(test)]
 mod tests {
+    use weir_attach::{write_attachment, Attachment, HostKey, KeyError, KeyName, Origin};
+
     use super::*;
     use crate::events::v1;
+
+    /// A store of hosts' keys in memory, so no test reads the host's
+    /// credential store.
+    #[derive(Default)]
+    pub(crate) struct MemoryKeys(Mutex<BTreeMap<String, HostKey>>);
+
+    impl KeyStore for MemoryKeys {
+        fn keep(&self, name: &KeyName, key: &HostKey) -> Result<(), KeyError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(name.account().to_string(), key.clone());
+            Ok(())
+        }
+
+        fn read(&self, name: &KeyName) -> Result<Option<HostKey>, KeyError> {
+            Ok(self.0.lock().unwrap().get(name.account()).cloned())
+        }
+    }
+
+    /// An origin of this machine that refuses every connection.
+    const REFUSING: &str = "http://127.0.0.1:9";
+
+    /// Writes the account `account`'s `host.toml` in `accounts`, attaching
+    /// the host to the cloud at `origin` for `drives`; its path.
+    pub(crate) fn attach(accounts: &Path, account: &str, origin: &str, drives: &[&str]) -> PathBuf {
+        let folder = accounts.join(account);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(HOST_TOML);
+        let attachment = Attachment {
+            host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+            account_id: account.into(),
+            cloud_origin: Origin::of_address(origin).unwrap(),
+            drives: drives
+                .iter()
+                .map(|id| weir_attach::Drive {
+                    id: id.to_string(),
+                    name: None,
+                })
+                .collect(),
+            tools: Default::default(),
+        };
+        write_attachment(&path, &attachment).unwrap();
+        path
+    }
+
+    /// The stores of a scratch host folder, attached through the accounts
+    /// folder `accounts`, with keys in memory.
+    fn attached(host: &Path, accounts: &Path, runtime: &tokio::runtime::Runtime) -> Stores {
+        Stores::new(host, runtime.handle().clone()).attached(Accounts {
+            folder: accounts.to_path_buf(),
+            keys: Arc::new(MemoryKeys::default()),
+            words: host_calls(),
+        })
+    }
+
+    fn cloud(origin: &str) -> Backend {
+        Backend::Cloud {
+            origin: Origin::of_address(origin).unwrap(),
+        }
+    }
 
     fn landed(repository: &str) -> Event {
         Event::Landed(v1::Landed {
@@ -301,6 +466,118 @@ mod tests {
             std::fs::read_to_string(kept.join("client-id")).unwrap(),
             "deneb\n"
         );
+        runtime.block_on(stores.shut());
+    }
+
+    /// Spec "A drive's store syncs while an account's host.toml names its
+    /// drive": a drive that an account's `host.toml` names has the cloud's
+    /// object at its origin as its store's backend.
+    #[test]
+    fn a_drive_that_host_toml_names_has_the_clouds_backend() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = attach(accounts.path(), "acct-1", REFUSING, &["d0", "d1"]);
+        let stores = attached(host.path(), accounts.path(), &runtime);
+        let given = stores.attachment(&Drive::named("d1")).unwrap().unwrap();
+        assert_eq!(given.host_toml, path);
+        assert_eq!(
+            stores.backend(&Drive::named("d1")).unwrap(),
+            cloud(REFUSING)
+        );
+        stores
+            .commit(&Drive::named("d1"), vec![landed("o/r")])
+            .unwrap();
+        runtime.block_on(stores.shut());
+    }
+
+    /// Spec "A drive that no host.toml names": a drive that no account's
+    /// `host.toml` names, or a host with no accounts folder, or stores
+    /// given none, has no backend.
+    #[test]
+    fn a_drive_that_no_host_toml_names_has_no_backend() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        attach(accounts.path(), "acct-1", REFUSING, &["d0"]);
+        let d1 = Drive::named("d1");
+        for stores in [
+            attached(host.path(), accounts.path(), &runtime),
+            attached(host.path(), &accounts.path().join("none"), &runtime),
+            Stores::new(host.path(), runtime.handle().clone()),
+        ] {
+            assert!(stores.attachment(&d1).unwrap().is_none());
+            assert_eq!(stores.backend(&d1).unwrap(), Backend::None);
+            stores.commit(&d1, vec![landed("o/r")]).unwrap();
+            runtime.block_on(stores.shut());
+        }
+    }
+
+    /// The drive `local` never syncs, and reads no `host.toml`: not one
+    /// that names it, and not one that does not read.
+    #[test]
+    fn local_reads_no_host_toml() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        attach(accounts.path(), "acct-1", REFUSING, &["local"]);
+        std::fs::create_dir_all(accounts.path().join("acct-2")).unwrap();
+        std::fs::write(accounts.path().join("acct-2/host.toml"), "not [toml").unwrap();
+        let stores = attached(host.path(), accounts.path(), &runtime);
+        assert!(stores.attachment(&Drive::local()).unwrap().is_none());
+        stores.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
+        assert_eq!(stores.backend(&Drive::local()).unwrap(), Backend::None);
+        runtime.block_on(stores.shut());
+    }
+
+    /// Where several accounts' `host.toml` name the drive, the first in
+    /// the order of the accounts' ids gives it.
+    #[test]
+    fn the_first_account_that_names_the_drive_gives_it() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        attach(accounts.path(), "acct-c", "http://127.0.0.1:7", &["d1"]);
+        attach(accounts.path(), "acct-a", "http://127.0.0.1:5", &["d0"]);
+        let first = attach(accounts.path(), "acct-b", REFUSING, &["d1"]);
+        let stores = attached(host.path(), accounts.path(), &runtime);
+        let given = stores.attachment(&Drive::named("d1")).unwrap().unwrap();
+        assert_eq!(given.host_toml, first);
+        assert_eq!(
+            stores.backend(&Drive::named("d1")).unwrap(),
+            cloud(REFUSING)
+        );
+        runtime.block_on(stores.shut());
+    }
+
+    /// Spec "A host.toml that does not read holds a drive's store closed":
+    /// where no `host.toml` that reads names the drive and one does not
+    /// read, the store does not open, the commit fails naming the file and
+    /// the store, and the next commit tries again. A `host.toml` that reads
+    /// and names the drive opens it all the same.
+    #[test]
+    fn a_host_toml_that_does_not_read_opens_no_store() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        attach(accounts.path(), "acct-1", REFUSING, &["d0"]);
+        let later = accounts.path().join("acct-2/host.toml");
+        std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+        let text = std::fs::read_to_string(accounts.path().join("acct-1/host.toml"))
+            .unwrap()
+            .replace("weir-attachment/1", "weir-attachment/2");
+        std::fs::write(&later, &text).unwrap();
+        let stores = attached(host.path(), accounts.path(), &runtime);
+        let d1 = Drive::named("d1");
+        let failed = format!("{:#}", stores.commit(&d1, vec![landed("o/r")]).unwrap_err());
+        for named in [later.display().to_string(), "sluice_d1".to_string()] {
+            assert!(failed.contains(&named), "{named} in {failed}");
+        }
+        assert!(!stores.folder(&d1).exists(), "no store of d1 opened");
+        let failed = stores.commit(&d1, vec![landed("o/r")]).unwrap_err();
+        assert!(
+            format!("{failed:#}").contains("weir-attachment/2"),
+            "{failed:#}"
+        );
+
+        attach(accounts.path(), "acct-0", REFUSING, &["d1"]);
+        stores.commit(&d1, vec![landed("o/r")]).unwrap();
+        assert_eq!(stores.backend(&d1).unwrap(), cloud(REFUSING));
         runtime.block_on(stores.shut());
     }
 }
