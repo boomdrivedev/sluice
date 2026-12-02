@@ -164,7 +164,6 @@ fn two_hosts(name: &str) -> (Scratch, Repo, Repo) {
 
 /// 62, 63, 80: the state is one ref on the remote, read from any host,
 /// and of two writes from one version exactly one is written.
-#[test]
 fn two_hosts_write_one_version_and_one_is_refused() {
     let (_bare, a, b) = two_hosts("rr-write");
     let (ha, hb) = (host(&a, None), host(&b, None));
@@ -608,7 +607,6 @@ fn ref_at(repo: &Repo, name: &str) -> Option<String> {
 /// 64, 129: a tick's ask of the remote brings, in its one fetch, the
 /// branch into its tracking ref, the work another host submitted and the
 /// combinations formed on the branch, with the records.
-#[test]
 fn a_ticks_ask_brings_the_branch_and_the_work_in_one_fetch() {
     let (_bare, a, b) = two_hosts("rr-with-branch");
     let (ha, hb) = (host(&a, None), host(&b, None));
@@ -644,7 +642,6 @@ fn a_ticks_ask_brings_the_branch_and_the_work_in_one_fetch() {
 /// 64, 129: where the remote no longer holds the branch, the tick's ask
 /// brings its records all the same, and leaves no revision of the branch
 /// to name as the remote's (124).
-#[test]
 fn a_branch_the_remote_lacks_still_gives_the_records() {
     let (bare, a, _b) = two_hosts("rr-no-branch");
     let h = host(&a, None);
@@ -1491,4 +1488,15 @@ fn a_kms_record_is_never_a_hosts() {
     );
     let main = Rev::new(a.rev("main"));
     assert!(!r.verifies_own("main", &main).unwrap());
+}
+
+/// The remote refs' contract with real git, a branch's records on a
+/// remote: two hosts write one version and git refuses the second's lease,
+/// a tick's ask brings the branch and the work in one fetch, and a branch
+/// the remote lacks still gives its records.
+#[test]
+fn the_records_on_a_remote_against_real_git() {
+    two_hosts_write_one_version_and_one_is_refused();
+    a_ticks_ask_brings_the_branch_and_the_work_in_one_fetch();
+    a_branch_the_remote_lacks_still_gives_the_records();
 }

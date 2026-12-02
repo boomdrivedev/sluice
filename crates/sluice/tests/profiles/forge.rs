@@ -794,7 +794,6 @@ fn no_installation_withholds_the_credentials_and_says_what_to_do() {
 /// GitHub answers a renamed or transferred repository's old address with a
 /// redirect. The redirect is its answer, never followed, which would go
 /// without the token, and says to point the remote at the new address.
-#[test]
 fn a_redirect_is_githubs_answer_and_says_what_to_do() {
     let clock = Clock::new();
     let forge = Forge::new(&clock);
@@ -1017,7 +1016,6 @@ fn forge_check_with_a_command_names_each_failure() {
 /// The app's pull request calls against the fake API, answered from the
 /// file-backed fake: what a person does there reads back through the app
 /// as GitHub would show it, and what the app posts lands there.
-#[test]
 fn the_apps_pull_request_calls() {
     use sluice::profiles::github::forge::{approvals, Forge as _, Posting, Standing, Status};
     let dir = support::Scratch::new("forge-pulls");
@@ -2767,4 +2765,12 @@ mod tools {
             "{said}"
         );
     }
+}
+
+/// The forge's contract with GitHub over its fake HTTP server: the app's
+/// pull request calls, and a redirect as GitHub's answer.
+#[test]
+fn the_forge_over_githubs_http() {
+    the_apps_pull_request_calls();
+    a_redirect_is_githubs_answer_and_says_what_to_do();
 }

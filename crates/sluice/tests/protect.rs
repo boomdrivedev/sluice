@@ -101,7 +101,6 @@ fn causes(repo: &Repo) -> Vec<serde_json::Value> {
 /// refused, the branch unmoved, and each refusal reported in its log:
 /// each command is a cause of its own, logged once and counted once (148;
 /// rule core.47).
-#[test]
 fn every_way_git_moves_a_protected_branch_is_refused() {
     let (repo, held) = protected("protect-caught");
     let tip = repo.rev("bolt/x");
@@ -203,7 +202,6 @@ fn a_hook_already_there_still_runs() {
 }
 
 /// Apple's git, which ignores hooks named in config, runs the file hook.
-#[test]
 fn apples_git_is_refused_too() {
     if !Path::new("/usr/bin/git").exists() {
         return;
@@ -501,7 +499,6 @@ fn fake_host(state: &Path, answer: Option<String>) -> Arc<Mutex<Vec<String>>> {
 /// host`, says what it answers and exits with its code, reading no file of
 /// the repository: here a `sluice host` that refuses a creation no policy
 /// protects, in a folder that holds no repository at all.
-#[test]
 fn the_hook_says_what_sluice_host_answers() {
     let scratch = Scratch::new("protect-hook-asks");
     let state = scratch.path().join("state");
@@ -554,7 +551,6 @@ fn the_hook_says_what_sluice_host_answers() {
 /// no sluice process runs for the state folder, a person's write to a
 /// protected branch starts a `sluice host`, and is refused as one with a
 /// `sluice host` running.
-#[test]
 fn a_hook_with_no_sluice_host_running_starts_it() {
     let (repo, _) = protected("protect-starts-host");
     no_host(&repo);
@@ -724,4 +720,21 @@ fn a_commit_during_a_long_round_ends_at_once() {
     let _ = std::fs::remove_file(&flag);
     round.join().unwrap();
     drop(held);
+}
+
+/// The branch protection's contract with real git: every way git moves a
+/// protected branch runs the reference-transaction hook, which refuses it
+/// with sluice's words, and the system's own git does so too.
+#[test]
+fn the_branch_protection_against_real_git() {
+    every_way_git_moves_a_protected_branch_is_refused();
+    apples_git_is_refused_too();
+}
+
+/// `sluice hook`'s main path: it asks `sluice host` and says what it
+/// answers, starting one where none runs.
+#[test]
+fn the_hook_against_sluice_host() {
+    the_hook_says_what_sluice_host_answers();
+    a_hook_with_no_sluice_host_running_starts_it();
 }

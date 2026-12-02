@@ -162,7 +162,6 @@ fn names(r: &RunReport) -> Vec<String> {
 
 /// 36, 70: the tasks run are the required ones the range affects,
 /// dependents included; moon's own configuration affects every one.
-#[test]
 fn the_tasks_a_range_affects() {
     let repo = workspace("moon-affected");
     let c = checks(&repo);
@@ -333,7 +332,6 @@ fn an_unaffected_candidate_runs_nothing() {
 
 /// 16, 38, rule core.9: a first run observes each task with its key; a
 /// second in the same place replays them under the same keys.
-#[test]
 fn a_second_run_replays_under_the_same_keys() {
     let repo = workspace("moon-replay");
     let c = checks(&repo);
@@ -473,7 +471,6 @@ fn a_sandboxed_run_reads_as_an_open_one() {
 /// task, and names inputs whose contents the tree holds; each dependency
 /// is a key the same check holds for, or `ignored` when the dependency
 /// has no outputs and so enters no key.
-#[test]
 fn a_key_is_checked_against_the_tree_without_running() {
     use sha2::{Digest, Sha256};
 
@@ -537,7 +534,6 @@ fn a_key_is_checked_against_the_tree_without_running() {
 /// flume's `.claude/rules/core-details.md`, a link to
 /// `docs/architecture/core-details.md`, read as the link's own text,
 /// refused root:format's key on 2026-11-19.
-#[test]
 fn a_key_whose_input_is_a_link_is_proven() {
     let repo = workspace("moon-link");
     std::fs::create_dir_all(repo.dir().join("docs")).unwrap();
@@ -819,7 +815,6 @@ fn asking_moon_leaves_the_worktree_clean() {
 /// home of the test's own, keeps the task's manifest in `cache/shared`
 /// under that home and not in the worktree, which is where `store` finds
 /// it, and the key is proven reading it there.
-#[test]
 fn a_key_run_in_a_bare_repositorys_worktree_is_proven() {
     use sluice::profiles::moon::{blob_in, check_key, file_at, store};
 
@@ -988,7 +983,6 @@ fn a_key_is_read_under_the_home_the_toolchain_gives_moon() {
 /// no replay, each have their manifest in `cache/shared` under the
 /// toolchain's moon home; the check's names the uncached task `ignored`,
 /// and both are proven.
-#[test]
 fn a_task_moon_does_not_cache_and_its_dependent_are_proven() {
     let src = workspace("moon-uncached-src");
     change(
@@ -1136,4 +1130,21 @@ fn a_manifest_moon_kept_in_the_checkout_proves_its_key() {
         )),
         "{proof:?}"
     );
+}
+
+/// The moon runner's contract with real moon: what moon reads as a range's
+/// affected tasks, a second run replayed under the same keys, the format
+/// of moon's hash manifests and a key checked against the tree with no run,
+/// a tracked link hashed by the file it names, where moon keeps manifests
+/// in a bare repository's worktree, and the manifest moon keeps for a task
+/// it does not cache. Each step is a behaviour of moon that the profile's
+/// units take as given.
+#[test]
+fn the_moon_runner_against_real_moon() {
+    the_tasks_a_range_affects();
+    a_second_run_replays_under_the_same_keys();
+    a_key_is_checked_against_the_tree_without_running();
+    a_key_whose_input_is_a_link_is_proven();
+    a_key_run_in_a_bare_repositorys_worktree_is_proven();
+    a_task_moon_does_not_cache_and_its_dependent_are_proven();
 }

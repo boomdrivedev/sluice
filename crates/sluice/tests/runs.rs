@@ -65,7 +65,6 @@ fn group_gone(pgid: i32) -> bool {
 
 /// 32, 37: a command that leaves a process behind and exits 0 passes, and
 /// nothing it started outlives the run.
-#[test]
 fn a_run_ends_everything_it_started() {
     let dir = Scratch::new("runs-orphan");
     let r = runs(dir.path());
@@ -161,7 +160,6 @@ fn a_run_whose_supervisor_died_is_lost_and_ended() {
 }
 
 /// 34: removing a place's run ends its group first.
-#[test]
 fn removing_a_run_in_progress_ends_it() {
     let dir = Scratch::new("runs-remove");
     let r = runs(dir.path());
@@ -181,7 +179,6 @@ fn removing_a_run_in_progress_ends_it() {
 /// terminal's Ctrl-C to its starter's group never reaches the run, and
 /// stays in its starter's session, never one of its own (the change
 /// `sluice-host-runs-a-sessions-checks`; `nothing-detached@f807c7f5fcea`).
-#[test]
 fn a_run_has_its_own_environment_and_session() {
     let dir = Scratch::new("runs-env");
     std::env::set_var("SLUICE_TEST_LEAK", "leaked");
@@ -459,7 +456,6 @@ fn a_watch_that_never_gets_ready_is_said_and_the_run_goes_on() {
 /// 139, design D5, rule core.10 (the run-outcome spec's "A run ended from
 /// outside"): a run whose command sleeps, ended through `Runs::end`, leaves
 /// neither its group nor its watch's alive.
-#[test]
 fn ending_a_run_ends_its_watch() {
     let dir = Scratch::new("runs-watch-end");
     let r = runs(dir.path());
@@ -475,4 +471,15 @@ fn ending_a_run_ends_its_watch() {
     r.end("p1").unwrap();
     assert!(group_gone(pgid), "the run's group outlived its end");
     assert!(group_gone(watch), "the watch outlived its run's end");
+}
+
+/// The run supervisor's contract with real processes: a run ends
+/// everything it started, removing a run in progress ends it, a run has an
+/// environment and a session of its own, and ending a run ends its watch.
+#[test]
+fn the_run_supervisor_against_real_processes() {
+    a_run_ends_everything_it_started();
+    removing_a_run_in_progress_ends_it();
+    a_run_has_its_own_environment_and_session();
+    ending_a_run_ends_its_watch();
 }
