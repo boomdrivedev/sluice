@@ -4627,9 +4627,12 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
     }
 
+    // An edit not committed is the worktree's own, read beyond its head
+    // (36; design D2), and its run records nothing (92).
     f.world.dirty("unit/a", &["notes.txt"]);
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.requests().pop().unwrap().beyond, ["notes.txt"]);
     assert!(
         out.contains("not recorded: worktree is not clean\n"),
         "{out}"
@@ -4669,6 +4672,124 @@ fn exec_json_is_one_document() {
     let (_, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["tasks"][0]["recorded"], false);
+}
+
+/// The exec-checks spec's "The branch moved on" and "Nothing of its own"
+/// (36; design D1, D6): a worktree's own changes are read from where its
+/// head left the branch, so what the branch landed since is none of its
+/// own, and the run opens saying where the branch is now; a worktree that
+/// holds nothing of its own runs no check, and exits 0.
+#[test]
+fn exec_reads_only_the_worktrees_own_changes() {
+    let f = setup();
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    let since = f.world.tip(BRANCH);
+    let now = f
+        .world
+        .hand_commit(BRANCH, &[("tests/t_cards.py", Some("c2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        out.lines().next(),
+        Some(
+            format!(
+                "running the checks the worktree's own changes affect since {} on {BRANCH}, \
+                 now at {}",
+                since.short(),
+                now.short()
+            )
+            .as_str()
+        ),
+        "{out}"
+    );
+    assert_eq!(f.world.observed().len(), 1, "its own change's check: {out}");
+
+    let ran = f.world.observed().len();
+    work(&f, "unit/b", "agent-b", &[]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/b"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
+}
+
+/// The exec-checks spec's "The same files again", "After a fix", "A pass
+/// sluice never recorded" and "The document for scripts" (16, 92, 108;
+/// design D4, D5, D6): a clean worktree's second run on the files its
+/// first passed replays its checks and records nothing more; a change runs
+/// the check it affects and replays the rest, and `--json` gives `since`
+/// and each check's `replayed`; a replay that no recorded pass proves is
+/// said, run again and recorded.
+#[test]
+fn exec_replays_what_it_passed_and_runs_what_changed() {
+    let f = setup();
+    let both = |plan: &str| {
+        work(
+            &f,
+            "unit/a",
+            "agent-a",
+            &[
+                ("plugin/lib/plan.py", Some(plan)),
+                ("tests/t_cards.py", Some("c2")),
+            ],
+        )
+    };
+    both("p2");
+    let since = f.world.tip(BRANCH);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("passed: 2 tasks\n"), "{out}");
+    let recorded = result_lines(&f).len();
+    assert_eq!(recorded, 2, "{out}");
+
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("passed: 2 tasks (2 replayed)"), "{out}");
+    assert_eq!(result_lines(&f).len(), recorded, "a replay is no run");
+
+    both("p3");
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(doc["since"], since.0.as_str(), "{doc}");
+    let task = |name: &str| {
+        doc["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["task"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {doc}"))
+            .clone()
+    };
+    assert_eq!(
+        (
+            task("plugin:test")["replayed"].clone(),
+            task("plugin:test")["recorded"].clone()
+        ),
+        (false.into(), true.into()),
+        "{doc}"
+    );
+    assert_eq!(
+        (
+            task("tests:t-batch-cards")["replayed"].clone(),
+            task("tests:t-batch-cards")["recorded"].clone()
+        ),
+        (true.into(), false.into()),
+        "{doc}"
+    );
+
+    both("p4");
+    f.world.replays("plugin:test");
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains("replayed with no result sluice recorded: plugin:test; running them again\n"),
+        "{out}"
+    );
 }
 
 /// 149: the check a branch requires, a task that runs nothing of its own.

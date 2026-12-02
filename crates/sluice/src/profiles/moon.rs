@@ -1714,6 +1714,26 @@ fn lexical(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// The exec-checks spec's "The toolchain" (36, 140): a change to a
+    /// file the toolchain is set up from, or to moon's workspace, is the
+    /// repository's own and affects every required check; a project's own
+    /// `moon.yml`, and any other file, is not.
+    #[test]
+    fn the_toolchains_files_affect_every_check() {
+        for path in [
+            "devenv.nix",
+            "devenv.lock",
+            ".prototools",
+            "flake.lock",
+            ".moon/workspace.yml",
+        ] {
+            assert!(own_setting(path), "{path}");
+        }
+        for path in ["a/moon.yml", "a/lib", "docs/devenv.nix.md"] {
+            assert!(!own_setting(path), "{path}");
+        }
+    }
+
     /// ADR 0050: a task kept out of CI is named with the entry that names
     /// it, its own name before a tag; one in CI, or not required, is not.
     #[test]
