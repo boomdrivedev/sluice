@@ -1172,7 +1172,7 @@ fn a_forecast_beside_a_current_reader_asks_the_remote_nothing() {
     // The host process that the steps reached ends: the forecast starts
     // one, whose first reading cannot ask origin, and forms on what the
     // host holds.
-    support::kill_host_process(&mut s.command(s.repo.dir()));
+    support::kill_host_process(s.command(s.repo.dir()));
     let aside = s.origin.path().with_extension("aside");
     std::fs::rename(s.origin.path(), &aside).unwrap();
 
@@ -1211,7 +1211,7 @@ fn a_forecast_with_no_host_process_starts_it_and_fetches_nothing() {
         moved,
         "this host holds it already"
     );
-    support::kill_host_process(&mut s.command(s.repo.dir()));
+    support::kill_host_process(s.command(s.repo.dir()));
 
     let mine = worktree(&s, "a", "main", &[("mine.txt", "mine\n")]);
     let trace = s.seen.path().join("trace");

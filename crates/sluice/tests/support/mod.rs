@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod aws;
+pub mod child;
 pub mod guard;
 pub mod http;
 
@@ -117,12 +118,9 @@ pub fn git_command() -> Command {
 /// the git sluice's profiles run in it reaches none of the user's.
 fn no_credentials(dir: &Path) {
     for (key, value) in [("credential.helper", ""), ("core.askPass", "")] {
-        let out = git_command()
-            .arg("--git-dir")
-            .arg(dir)
-            .args(["config", key, value])
-            .output()
-            .expect("run git");
+        let mut git = git_command();
+        git.arg("--git-dir").arg(dir).args(["config", key, value]);
+        let out = child::output(git).expect("run git");
         assert!(out.status.success(), "git config {key}");
     }
 }
@@ -354,11 +352,9 @@ impl OnDisk {
     /// The binary run in the repository with `args`, its pauses between
     /// rounds skipped.
     pub fn sluice(&self, args: &[&str]) -> std::process::Output {
-        self.command(self.repo.dir())
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(args)
-            .output()
-            .unwrap()
+        let mut c = self.command(self.repo.dir());
+        c.env("SLUICE_ROUND_SLEEP", "record").args(args);
+        child::output(c).unwrap()
     }
 
     /// A session's worktree on `unit/<name>` off `main`, with one commit
@@ -399,12 +395,10 @@ impl OnDisk {
     /// landed.
     pub fn land_with(&self, name: &str, files: &[(&str, &str)]) {
         let dir = self.session_with(name, files);
-        let out = self
-            .command(&dir)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["submit", "main"])
-            .output()
-            .unwrap();
+        let mut c = self.command(&dir);
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["submit", "main"]);
+        let out = child::output(c).unwrap();
         assert!(
             out.status.success(),
             "{}{}",
@@ -457,12 +451,10 @@ impl OnDisk {
     /// The repository holding `dir`, as sluice names it: its common git
     /// directory, as the overview's `repository` gives it.
     pub fn repository(&self, dir: &Path) -> String {
-        let out = self
-            .command(dir)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["overview", "--json"])
-            .output()
-            .unwrap();
+        let mut c = self.command(dir);
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["overview", "--json"]);
+        let out = child::output(c).unwrap();
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         doc["repository"]
@@ -579,8 +571,8 @@ impl Repo {
                 self.dir().join(".git/no-state"),
             )
         });
-        git_command()
-            .current_dir(self.dir())
+        let mut git = git_command();
+        git.current_dir(self.dir())
             .args(args)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -590,10 +582,8 @@ impl Repo {
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@localhost")
             .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@localhost")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run git")
+            .env("GIT_COMMITTER_EMAIL", "test@localhost");
+        child::output(git).expect("run git")
     }
 
     pub fn write(&self, path: &str, content: &str) {
@@ -715,8 +705,9 @@ thread_local! {
 /// killed and waited for: one keeps the settings it read until it ends,
 /// so the next command starts one from its own environment that reads the
 /// host's configuration as it then stands (135; rule core.51; design D13).
-pub fn kill_host_process(c: &mut Command) {
-    let out = c.args(["overview", "--json"]).output().unwrap();
+pub fn kill_host_process(mut c: Command) {
+    c.args(["overview", "--json"]);
+    let out = child::output(c).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
         panic!(
             "{}{}",

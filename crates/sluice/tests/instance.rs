@@ -498,7 +498,7 @@ mod tools {
             let held = [("SLUICE_ROUND_SLEEP", "record")];
             s.submit_with("bolt/a", "ta", &held);
             s.submit_with("bolt/a", "tb", &held);
-            support::kill_host_process(&mut s.command(s.repo.dir()));
+            support::kill_host_process(s.command(s.repo.dir()));
             (s, file)
         }
 
@@ -911,7 +911,7 @@ mod tools {
             // it starts no run on the settings it read (design D14), and is
             // ended: the run starts one that reads them as stated below.
             s.submit_with("bolt/a", "ca", &[("SLUICE_ROUND_SLEEP", "record")]);
-            support::kill_host_process(&mut s.command(s.repo.dir()));
+            support::kill_host_process(s.command(s.repo.dir()));
             // Stated once the submission is in, so a host that refuses them
             // still has a combination that would run.
             std::fs::write(

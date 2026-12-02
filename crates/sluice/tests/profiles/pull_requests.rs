@@ -587,7 +587,7 @@ fn a_standing_intake_failure_is_said_once_for_each_cause_and_host() {
         g.log()
     );
     assert_eq!(logged(&g), 1);
-    support::kill_host_process(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
+    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
     g.discovery_passes();
     let out = g.skipping(g.repo.dir(), &["run", "--rounds", "2"]);
     assert!(out.status.success(), "{}", text(&out));
@@ -632,12 +632,12 @@ fn the_host_process_buys_a_repositorys_token_once_across_its_looks() {
     use sluice::host_process::client::Client;
     let g = OnGitHub::new("pr-one-token", "");
     g.settle();
-    support::kill_host_process(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
+    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
     let doc: Value = serde_json::from_slice(&g.sluice(&["overview", "--json"]).stdout).unwrap();
     let repository = PathBuf::from(doc["repository"].as_str().unwrap());
     // The host process the overview started ends, so the client's own,
     // which counts its git, holds the repository.
-    support::kill_host_process(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
+    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
     let bought = || {
         g.gh.calls(
             "POST",
@@ -697,7 +697,7 @@ fn a_repository_github_no_longer_finds_is_said_once_with_what_to_do() {
         github::Trouble::Status(404),
     );
     // A host process started afresh, which holds no token bought before.
-    support::kill_host_process(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
+    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
     g.discovery_passes();
     g.on_main();
     let out = g.skipping(g.repo.dir(), &["run", "--rounds", "3"]);
@@ -1389,7 +1389,7 @@ fn passes_between_discoveries_start_no_git_and_ask_github_nothing() {
         // Each run follows a host process of its own, which gets its token
         // as it starts: whether the last one lived on between two runs is a
         // matter of time, and its token no pass's ask.
-        support::kill_host_process(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
+        support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
         g.discovery_passes();
         let (starts, calls) = (git.count(), g.gh.fake.requests().len());
         let child = git
