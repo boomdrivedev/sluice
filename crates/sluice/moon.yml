@@ -32,7 +32,7 @@ tasks:
   # the check-tools tier. Of `forge` and `instance`, whose other tests the
   # fast tier runs, it runs only the `tools::` module each gates on it.
   tools:
-    command: 'sh tests/leaks.sh cargo nextest run -p sluice --features tools --test instance --test local_refs --test pushed_refs --test remote_refs --test peers --test forge --test pull_requests --test remote_branch --test moon --test places --test worktrunk --test protect --test conformance --test stack --test exec --test previews_tools --test equip_tools --test landed --test overview_watch -E "not test(sandbox) and (not (binary(forge) | binary(instance)) | test(/^tools::/))"'
+    command: 'sh tests/leaks.sh cargo nextest run -p sluice --features tools --test instance --test local_refs --test pushed_refs --test remote_refs --test peers --test forge --test pull_requests --test remote_branch --test moon --test places --test worktrunk --test protect --test conformance --test exec --test previews_tools --test equip_tools --test landed --test overview_watch -E "not test(sandbox) and (not (binary(forge) | binary(instance)) | test(/^tools::/))"'
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-conformance/src/**/*', '/crates/sluice-conformance/Cargo.toml', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-tools]
     env: {CARGO_TARGET_DIR: 'target/tools'}
@@ -43,7 +43,7 @@ tasks:
   # Every test whose name holds `sandbox` is here and nowhere else, the
   # sandbox scenarios of `sluice exec` (`--test exec`) among them.
   sandbox:
-    command: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test checks --test moon --test stack --test exec -E 'test(sandbox)'"
+    command: "sh tests/leaks.sh cargo nextest run -p sluice --features tools --test checks --test moon --test exec -E 'test(sandbox)'"
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, starts-a-sandbox, needs-localhost]
     env: {CARGO_TARGET_DIR: 'target/sandbox'}

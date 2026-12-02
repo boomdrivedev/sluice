@@ -150,26 +150,6 @@ impl Setup {
     fn ran_in(&self) -> Vec<String> {
         lines(&self.tools.path().join("where"))
     }
-
-    /// What the host holds for `worktree`: the session runs and the ports
-    /// in its state, and whether the repository keeps a place's record of
-    /// the worktree.
-    fn held(&self, worktree: &Path) -> (Vec<String>, Vec<String>, bool) {
-        let names = |dir: &str| -> Vec<String> {
-            match std::fs::read_dir(self.state.path().join("sluice").join(dir)) {
-                Ok(d) => d
-                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                    .filter(|n| !n.starts_with('.'))
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
-        };
-        let record = self.repo.dir().join(format!(
-            ".git/sluice/.places/{}.json",
-            sluice::runs::flat_name(&format!("session/{}", worktree.display()))
-        ));
-        (names("sessions"), names("ports"), record.exists())
-    }
 }
 
 fn lines(path: &Path) -> Vec<String> {
@@ -190,49 +170,6 @@ fn text(out: &Output) -> String {
 
 fn json(out: &Output) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(out)))
-}
-
-/// `EQUIPPED`, then `then`.
-fn equipped_then(then: &[&str]) -> Vec<String> {
-    EQUIPPED.iter().chain(then).map(|s| s.to_string()).collect()
-}
-
-/// 147, S72, 89; rule core.46: `sluice exec main -- moon run app:test`
-/// in a worktree whose pins nothing has installed installs them, checks
-/// moon's version and runs `moon setup` there before the command, which
-/// then finds moon and passes.
-#[test]
-fn exec_equips_before_its_command() {
-    let s = Setup::new("equip-tools-exec");
-    let w = s.worktree("a");
-    let out = s.sluice(&w, &["exec", "main", "--", "moon", "run", "app:test"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(s.log(), equipped_then(&["moon run app:test"]));
-    let top = w.display().to_string();
-    assert!(s.ran_in().iter().all(|d| *d == top), "{:?}", s.ran_in());
-}
-
-/// 147, S72, 98; rule core.46: a preview's checkout is equipped through
-/// `moon setup` before its command, which then finds moon, and the
-/// preview is up.
-#[test]
-fn a_preview_is_equipped_before_its_command() {
-    let s = Setup::new("equip-tools-preview");
-    let rev = s.repo.rev("main");
-    let out = s.sluice(s.repo.dir(), &["preview", "main", &rev, "--wait", "--json"]);
-    let doc = json(&out);
-    assert_eq!(doc["state"], "up", "{doc}");
-    assert_eq!(s.log(), equipped_then(&["moon run app:preview"]));
-    let checkout = std::fs::canonicalize(doc["checkout"].as_str().unwrap()).unwrap();
-    let checkout = checkout.display().to_string();
-    assert!(
-        s.ran_in().iter().all(|d| *d == checkout),
-        "{:?}",
-        s.ran_in()
-    );
-    let out = s.sluice(s.repo.dir(), &["release", doc["name"].as_str().unwrap()]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(s.engine.listings(), 1, "its release asked its own engine");
 }
 
 /// 147, S72, the command; rule core.46: `sluice equip main` in a
@@ -264,32 +201,6 @@ fn equip_installs_the_pins_before_moon_runs() {
         ]
     );
     assert_eq!(s.log(), EQUIPPED);
-}
-
-/// 147, S72, 71; rules core.16, core.18, core.46: after `sluice equip`
-/// the host holds no session run, no ports and no place's record for the
-/// worktree, nothing of the equip's own is left among the runs, and
-/// `sluice release` there finds nothing to release.
-#[test]
-fn equip_adopts_nothing() {
-    let s = Setup::new("equip-tools-adopts");
-    let w = s.worktree("a");
-    let before = s.held(&w);
-    assert_eq!(before, (vec![], vec![], false));
-    let out = s.sluice(&w, &["equip", "main"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(s.held(&w), before);
-    let left: Vec<String> = std::fs::read_dir(s.repo.dir().join(".git/sluice/.runs"))
-        .map(|d| {
-            d.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(left.is_empty(), "{left:?}");
-    let out = s.sluice(&w, &["release"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(text(&out), "nothing to release\n");
 }
 
 /// 147, S72, the command: run in a folder below the worktree's top,

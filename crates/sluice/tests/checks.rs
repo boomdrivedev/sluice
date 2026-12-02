@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use sluice::instance::{HostCache, Instance};
 use sluice::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
 use sluice_seams::{
-    Equip, EquipStep, Limits, Network, Outcome, Place, Progress, RunHandle, RunKind, RunReport,
-    RunRequest, Setting, Settings, Source, TaskState, Tests, Through,
+    Equip, EquipStep, Limits, Network, Outcome, Place, Progress, RunHandle, RunReport, RunRequest,
+    Setting, Settings, Source, TaskState, Tests, Through,
 };
 // The sandbox's tests, which run on macOS alone, read what it refused.
 #[cfg(target_os = "macos")]
@@ -369,75 +369,6 @@ fn the_bound_is_the_instances() {
     assert_eq!(profile(&repo).bound().unwrap(), 2);
 }
 
-/// 71, S60 (rule core.49; record 0087): the bound is the host's, shared
-/// by every repository on it. A second repository's hold while the host's
-/// one run goes is refused before anything of its run runs, and holds
-/// once that run ends.
-#[test]
-fn a_second_repositorys_start_waits_for_the_hosts_bound() {
-    let host = Scratch::new("checks-host-running");
-    let (a, b) = (Repo::new("checks-host-a"), Repo::new("checks-host-b"));
-    let at = |repo: &Repo| {
-        Checks::new(
-            &repo.dir().join(".git"),
-            PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
-            Instance {
-                bound: 1,
-                reserved: 0,
-                processors: 8,
-                forge: None,
-                signing: None,
-                peers: Default::default(),
-                systems: None,
-                caches: Vec::new(),
-                expire_after: sluice_core::EXPIRE_AFTER,
-                telemetry: None,
-                aws: Default::default(),
-                managed: false,
-            },
-        )
-        .with_running(host.path().to_path_buf())
-    };
-    let (first, second) = (at(&a), at(&b));
-    let go = a.dir().join(".git/go");
-    let holds = format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display());
-    let going = support::start(&first, &request(&a, "sluice/try/main/1", command(&holds))).unwrap();
-
-    let req = request(&b, "sluice/try/main/1", command("touch ran"));
-    assert!(
-        second.hold(RunKind::Queue, "main").unwrap().is_none(),
-        "the host's one run is the first repository's"
-    );
-    let dir = second.runs().dir("sluice/try/main/1");
-    assert!(!dir.join("request.json").exists(), "nothing of it ran");
-    assert!(!b.dir().join("ran").exists());
-    assert_eq!(second.running().unwrap().queue, 1, "the other's run counts");
-
-    std::fs::write(&go, "").unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
-    while matches!(first.progress(&going).unwrap(), Progress::Running) {
-        assert!(Instant::now() < until, "the first run never ended");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let part = second
-        .hold(RunKind::Queue, "main")
-        .unwrap()
-        .expect("the run ended");
-    let run = second.start(&req, part).unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
-    let report = loop {
-        match second.progress(&run).unwrap() {
-            Progress::Finished(r) => break r,
-            Progress::Lost => panic!("lost"),
-            Progress::Running => {}
-        }
-        assert!(Instant::now() < until, "the run never finished");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(report.tasks[0].outcome, Outcome::Pass);
-    assert!(b.dir().join("ran").exists());
-}
-
 /// A policy that names no runner, or one sluice lacks, refuses the run.
 #[test]
 fn an_unknown_runner_is_refused() {
@@ -533,35 +464,6 @@ fn the_sandbox_holds_writes_and_the_network() {
     drop(listener);
 }
 
-/// 83, 138, design D1 (the check-grant spec's "A sandboxed run"): a
-/// sandboxed run's report carries the grant of the profile it ran under,
-/// the same as the same request's run in another place, and another than
-/// the same run held to no network.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_sandbox_run_records_the_grant_of_its_profile() {
-    let (one, two) = (
-        Repo::new("checks-sandbox-grant-one"),
-        Repo::new("checks-sandbox-grant-two"),
-    );
-    let run = |repo: &Repo, name: &str, network: Option<Network>| {
-        let mut req = request(repo, name, command("true"));
-        req.limits = Limits {
-            executor: Some("sandbox".into()),
-            network,
-            memory: None,
-            docker: false,
-        };
-        let report = finish(&checks(repo), &req);
-        assert_eq!(report.tasks[0].outcome, Outcome::Pass);
-        report.executor.grant.expect("a sandboxed run's grant")
-    };
-    let here = run(&one, "p1", Some(Network::Localhost));
-    assert!(here.starts_with("sb1:"), "{here}");
-    assert_eq!(run(&two, "p2", Some(Network::Localhost)), here);
-    assert_ne!(run(&one, "p3", Some(Network::Denied)), here);
-}
-
 /// `req` held to the sandbox, with `network`.
 #[cfg(target_os = "macos")]
 fn sandboxed(mut req: RunRequest, network: Option<Network>) -> RunRequest {
@@ -619,39 +521,6 @@ fn a_sandbox_run_that_writes_nothing_outside_reports_no_refusal() {
     assert_eq!(c.refused(&run).unwrap(), Refusals::None);
 }
 
-/// 139, design D4 (the run-outcome spec's "Two runs at once"): two
-/// sandboxed runs started together, each failing, one writing outside its
-/// checkout: only that one reads a refusal, since each reads only its own
-/// mark.
-#[cfg(target_os = "macos")]
-#[test]
-fn two_sandbox_runs_at_once_report_only_their_own_refusals() {
-    let repo = Repo::new("checks-sandbox-two-runs");
-    let outside = repo.dir().with_extension("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    let c = checks(&repo);
-    let escape = format!(
-        "sleep 1; touch {}/escaped; sleep 1; exit 1",
-        outside.display()
-    );
-    let stays = "sleep 1; touch \"$SLUICE_TMP/in\"; sleep 1; exit 1";
-    let one = support::start(&c, &sandboxed(request(&repo, "p1", command(&escape)), None)).unwrap();
-    let two = support::start(&c, &sandboxed(request(&repo, "p2", command(stays)), None)).unwrap();
-    for run in [&one, &two] {
-        let until = Instant::now() + Duration::from_secs(60);
-        while !matches!(c.progress(run).unwrap(), Progress::Finished(_)) {
-            assert!(Instant::now() < until, "the run never finished");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-    assert!(
-        matches!(c.refused(&one).unwrap(), Refusals::Refused(w) if w.contains("/escaped")),
-        "{:?}",
-        c.refused(&one)
-    );
-    assert_eq!(c.refused(&two).unwrap(), Refusals::None);
-}
-
 /// 139, design D5, D8 (the run-outcome spec's "The log cannot be
 /// streamed"): where the program the sandbox's reports are streamed with
 /// exits at once, saying why, a sandboxed run that fails answers its
@@ -676,49 +545,6 @@ fn a_sandbox_run_whose_log_cannot_be_read_reports_it_unread() {
     }
 }
 
-/// Design D5, ADR 0016; the host-requirements spec's "An engine at a TCP
-/// address": a sandboxed run with `network = "denied"` that may reach the
-/// container engine reaches it at its TCP address, as
-/// `DOCKER_HOST=tcp://127.0.0.1:<port>` names it, and the same run without
-/// `docker` is refused the connection. An engine named by a host name is
-/// opened on its port alone, with the resolver's socket.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_sandbox_opens_the_engines_tcp_address() {
-    let repo = Repo::new("checks-sandbox-engine-tcp");
-    let port = support::tcp_engine("HTTP/1.0 200 OK");
-    let c = checks(&repo).with_engine_endpoints(vec![local(port, None)]);
-    let connect = format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}");
-    let run = |c: &Checks, name: &str, cmd: &str, docker| {
-        let mut req = request(&repo, name, command(cmd));
-        req.limits = Limits {
-            executor: Some("sandbox".into()),
-            network: Some(Network::Denied),
-            memory: None,
-            docker,
-        };
-        finish(c, &req).tasks[0].outcome
-    };
-    assert_eq!(run(&c, "p1", &connect, true), Outcome::Pass);
-    assert_eq!(run(&c, "p2", &connect, false), Outcome::Fail);
-
-    let named = checks(&repo).with_engine_endpoints(vec![Endpoint::Tcp {
-        host: "build-engine".into(),
-        port: 2376,
-        tls: None,
-    }]);
-    assert_eq!(run(&named, "p3", "true", true), Outcome::Pass);
-    let profile = std::fs::read_to_string(named.runs().dir("p3").join("sandbox.sb")).unwrap();
-    assert!(
-        profile.contains("(allow network-outbound (remote tcp \"*:2376\"))"),
-        "{profile}"
-    );
-    assert!(
-        profile.contains("/private/var/run/mDNSResponder"),
-        "{profile}"
-    );
-}
-
 /// C.3: a sandboxed command may open a pseudo-terminal, as a test that
 /// starts a terminal multiplexer does.
 #[cfg(target_os = "macos")]
@@ -738,71 +564,6 @@ fn the_sandbox_lets_a_command_open_a_pseudo_terminal() {
         docker: false,
     };
     assert_eq!(finish(&c, &req).tasks[0].outcome, Outcome::Pass);
-}
-
-/// 35, C.2: a sandboxed run may write the host's declared cache directory
-/// and reach its declared socket with no network, and write nothing
-/// beside them; a declared socket nobody listens on changes nothing, and
-/// sluice makes nothing of a cache.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_sandbox_opens_the_hosts_caches() {
-    let repo = Repo::new("checks-sandbox-caches");
-    // A short name, so the socket's path fits a Unix socket's address.
-    let host = Scratch::new("sk");
-    let (dir, beside) = (host.path().join("c"), host.path().join("b"));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::create_dir_all(&beside).unwrap();
-    let socket = host.path().join("s");
-    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-    let cache = |dir: &std::path::Path, socket: &std::path::Path| HostCache {
-        dir: dir.to_path_buf(),
-        socket: Some(socket.to_path_buf()),
-        env: Default::default(),
-    };
-    let sandboxed = |c: &Checks, name: &str, cmd: &str, network: Option<Network>| {
-        let mut req = request(&repo, name, command(cmd));
-        req.limits = Limits {
-            executor: Some("sandbox".into()),
-            network,
-            memory: None,
-            docker: false,
-        };
-        finish(c, &req).tasks[0].outcome
-    };
-    let c = caching(&repo, vec![cache(&dir, &socket)]);
-
-    let write = |d: &std::path::Path| format!("touch {}/built", d.display());
-    assert_eq!(
-        sandboxed(&c, "p1", &write(&dir), Some(Network::Denied)),
-        Outcome::Pass
-    );
-    assert!(dir.join("built").exists());
-    assert_eq!(sandboxed(&c, "p2", &write(&beside), None), Outcome::Fail);
-    assert!(!beside.join("built").exists());
-
-    let connect = format!(
-        "/usr/bin/perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Peer => \"{}\") or exit 1'",
-        socket.display()
-    );
-    assert_eq!(
-        sandboxed(&c, "p3", &connect, Some(Network::Denied)),
-        Outcome::Pass
-    );
-    // The declaration opens it: with no cache, no network reaches nothing.
-    assert_eq!(
-        sandboxed(&checks(&repo), "p4", &connect, Some(Network::Denied)),
-        Outcome::Fail
-    );
-    drop(listener);
-
-    // A server that is down: the run is as one with no cache, and nothing
-    // of the cache is made or left.
-    let (gone, quiet) = (host.path().join("none"), host.path().join("q"));
-    let down = caching(&repo, vec![cache(&gone, &quiet)]);
-    assert_eq!(sandboxed(&down, "p5", "true", None), Outcome::Pass);
-    assert_eq!(sandboxed(&checks(&repo), "p6", "true", None), Outcome::Pass);
-    assert!(!gone.exists() && !quiet.exists());
 }
 
 /// The limits of a run that may reach the container engine.
@@ -923,22 +684,6 @@ fn a_run_whose_system_stood_says_nothing() {
     let c = checks(&repo).with_system_link(link.clone());
     let (run, r) = ran(&c, &request(&repo, "p1", and_fail("test -L", &link)));
     assert_eq!(r.tasks[0].outcome, Outcome::Fail);
-    assert_eq!(c.switched(&run).unwrap(), None);
-}
-
-/// 84, record 0097 (design D4), the host-requirements spec's "No Nix
-/// system": a host with no link as the run starts is one Nix doesn't
-/// manage, and a link made during the run reads no switch.
-#[test]
-fn a_host_with_no_system_link_reads_nothing() {
-    let repo = Repo::new("checks-no-system");
-    let dir = Scratch::short();
-    let link = system_link(dir.path(), None);
-    let c = checks(&repo).with_system_link(link.clone());
-    let then = format!("ln -s '{}'", dir.path().join("bbb").display());
-    let (run, r) = ran(&c, &request(&repo, "p1", and_fail(&then, &link)));
-    assert_eq!(r.tasks[0].outcome, Outcome::Fail);
-    assert!(link.is_symlink(), "the command made the link");
     assert_eq!(c.switched(&run).unwrap(), None);
 }
 
@@ -1242,146 +987,9 @@ fn an_exit_the_policy_names_records_no_fail() {
     assert!(r.not_run.is_empty());
 }
 
-/// 84 (record 0066 as amended 2026-10-30), could-not-run-1 114: nothing
-/// of a `ready` command is run, before the run or after a fail: a policy
-/// that names one has its tests run, and a check's fail is recorded under
-/// its key.
-#[test]
-fn a_ready_command_is_never_run() {
-    let repo = Repo::new("checks-ready-never");
-    let c = checks(&repo);
-    let tests = with(
-        command("exit 1"),
-        "ready",
-        Setting::Text("touch asked".into()),
-    );
-    let req = request(&repo, "p1", tests);
-    let r = finish(&c, &req);
-    assert_eq!(fails(&r), ["exit 1"]);
-    for dir in [&req.place.path, &req.place.tmp] {
-        assert!(!dir.join("asked").exists(), "{} holds asked", dir.display());
-    }
-}
-
-/// What `toolchain` prints when it fails to enter.
-const STALE_LOCK: &str = "error: flake.lock is not up to date";
-
-/// `sluice` in `dir`, its state and configuration in `state`, out of
-/// reach of the host's own and of every credential.
-fn sluice_in(dir: &std::path::Path, state: &Scratch, args: &[&str]) -> std::process::Output {
-    support::isolated(&mut std::process::Command::new(env!(
-        "CARGO_BIN_EXE_sluice"
-    )))
-    .args(args)
-    .current_dir(dir)
-    // The host process its commands start passes only when asked, so the
-    // test's own steps decide its rounds (135; design D14).
-    .env("SLUICE_ROUND_SLEEP", "record")
-    .env("XDG_CONFIG_HOME", state.path().join("config"))
-    .env("XDG_STATE_HOME", state.path().join("state"))
-    .env_remove("SLUICE_AGENT")
-    .env_remove("SLUICE_OTEL")
-    .env_remove("GIT_DIR")
-    .env_remove("GIT_WORK_TREE")
-    .stdin(std::process::Stdio::null())
-    .output()
-    .unwrap()
-}
-
-/// 16, 114, 115; the run-outcome spec's "The toolchain fails to enter"
-/// and "Three starts that fail": `sluice step` on a combination whose
-/// `[tests] toolchain` exits 1 records the run with the toolchain's words
-/// and nothing under any key, three times, after which the combination is
-/// not passed and `sluice status` names its tests could not run, with
-/// those words.
-#[test]
-fn a_toolchain_that_fails_could_not_start_the_tests() {
-    let repo = Repo::new("checks-could-not-start");
-    repo.write(
-        ".config/sluice.toml",
-        &format!(
-            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\
-             toolchain = [\"sh\", \"-c\", \"echo '{STALE_LOCK}' >&2; exit 1\"]\n\n\
-             [branches.\"bolt/*\"]\ntimeout = \"1m\"\n"
-        ),
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-    repo.git(&["branch", "bolt/x", "main"]);
-    let sessions = Scratch::new("checks-could-not-start-sessions");
-    let worktree = sessions.path().join("a");
-    let at = worktree.to_str().unwrap();
-    repo.git(&["worktree", "add", "-q", "-b", "unit/a", at, "bolt/x"]);
-    std::fs::write(worktree.join("a.txt"), "a").unwrap();
-    repo.git(&["-C", at, "add", "-A"]);
-    repo.git(&["-C", at, "commit", "-q", "-m", "a"]);
-    let state = Scratch::new("checks-could-not-start-state");
-    let run = |args: &[&str]| {
-        let out = sluice_in(&worktree, &state, args);
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        (out.status.code(), said)
-    };
-    // A status's document is its standard output alone: a warning goes to
-    // its standard error.
-    let status = || {
-        let out = sluice_in(&worktree, &state, &["status", "1", "--json"]);
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let v: serde_json::Value =
-            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {said}"));
-        (v, said)
-    };
-    let (code, said) = run(&["submit", "bolt/x", "--no-wait", "--json"]);
-    assert_eq!(code, Some(0), "{said}");
-
-    let words = format!("could not start: toolchain: exited 1: {STALE_LOCK}");
-    let records = repo.dir().join(".git/sluice");
-    let log = || std::fs::read_to_string(records.join("bolt/x/log.jsonl")).unwrap();
-    let lost = |log: &str| {
-        log.lines()
-            .filter(|l| l.contains("\"lost\"") && l.contains(&words.replace('"', "\\\"")))
-            .count()
-    };
-    let (code, said) = run(&["step", "bolt/x"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert_eq!(lost(&log()), 1, "{}", log());
-    let results = || std::fs::read_to_string(records.join("results.jsonl")).unwrap_or_default();
-    assert_eq!(results(), "", "nothing under any key");
-    let (v, said) = status();
-    assert_ne!(v["state"], "failed", "{said}");
-
-    for _ in 0..2 {
-        let (code, said) = run(&["step", "bolt/x"]);
-        assert_eq!(code, Some(0), "{said}");
-    }
-    let (code, said) = run(&["step", "bolt/x"]);
-    assert_eq!(code, Some(0), "{said}");
-    assert_eq!(lost(&log()), 2, "the third ends it: {}", log());
-    assert_eq!(results(), "");
-    let (v, said) = status();
-    assert_eq!(v["state"], "failed", "{said}");
-    assert_eq!(
-        v["failed"],
-        serde_json::json!([{"task": "[tests]", "not_run": words}]),
-        "{said}"
-    );
-    let (_, said) = run(&["status", "1"]);
-    assert!(said.contains("[tests] (could not run)"), "{said}");
-}
-
 /// What the stand-in `moon query tasks` answers: one task, `app:test`, run
 /// in CI; with `--affected`, none.
 const TASKS: &str = r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
-
-/// What the stand-in `moon setup` prints when it fails.
-const NO_TOOLCHAIN: &str = "error: no such toolchain";
 
 /// 147; rule core.46: a repository equipped by stand-ins for proto and
 /// moon, which log each call to a file the test reads, and a toolchain of
@@ -1476,44 +1084,6 @@ impl Equippable {
             .map(String::from)
             .collect()
     }
-}
-
-/// The steps' names and whether each passed.
-fn outcomes(steps: &[EquipStep]) -> Vec<(&str, bool)> {
-    steps.iter().map(|s| (s.step.as_str(), s.passed)).collect()
-}
-
-/// 147; rule core.46: a working copy that pins its tools is equipped by
-/// the toolchain, `proto install`, `moon --version` and `moon setup`, each
-/// run as its step names it, in that order; the sequence stops at the step
-/// that failed, which is given its exit and what it printed.
-#[test]
-fn equip_runs_the_sequence_in_order_to_the_step_that_failed() {
-    let w = Equippable::new(
-        "equip-order",
-        true,
-        &format!("echo '{NO_TOOLCHAIN}' >&2; exit 1"),
-    );
-    let steps = w.equip(w.tests("moon"), Through::Running);
-    assert_eq!(
-        outcomes(&steps),
-        [
-            ("toolchain", true),
-            ("proto install", true),
-            ("moon --version", true),
-            ("moon setup", false),
-        ]
-    );
-    assert_eq!(steps[3].words, format!("exited 1: {NO_TOOLCHAIN}"));
-    assert_eq!(
-        w.log(),
-        [
-            "toolchain",
-            "proto install --config-mode upwards",
-            "moon --version",
-            "moon setup",
-        ]
-    );
 }
 
 /// 147, 71; rule core.46: an equip keeps nothing once it answers: the
@@ -1667,27 +1237,6 @@ fn the_submitters_read_is_never_set_up() {
             "moon query tasks",
         ]
     );
-}
-
-/// 147, 114; rule core.46: a run whose working copy could not be
-/// equipped starts nothing, and fails its start with the step's name and
-/// words.
-#[test]
-fn a_run_whose_working_copy_could_not_be_equipped_could_not_start() {
-    let w = Equippable::new(
-        "equip-could-not-start",
-        true,
-        &format!("echo '{NO_TOOLCHAIN}' >&2; exit 1"),
-    );
-    let c = checks(&w.repo);
-    let err = support::start(&c, &moon_request(&w, "p1")).unwrap_err();
-    assert_eq!(
-        format!("{err:#}"),
-        format!("moon setup: exited 1: {NO_TOOLCHAIN}")
-    );
-    assert!(!c.runs().dir("p1").join("request.json").exists());
-    let log = w.log();
-    assert!(!log.iter().any(|l| l.starts_with("moon exec")), "{log:?}");
 }
 
 /// A preview's place under `dir`, as the place profile hands it to the

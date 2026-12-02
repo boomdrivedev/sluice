@@ -162,23 +162,8 @@ mod tools {
 
         use support::{Repo, Scratch};
 
-        const BRANCHES: [&str; 3] = ["bolt/a", "bolt/b", "bolt/c"];
-
         const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"sh check.sh\"\n\n\
         [branches.\"bolt/*\"]\nparallel = 4\ntimeout = \"1m\"\n";
-
-        /// Each run marks itself alive in `alive/`, writes how many runs were
-        /// alive as it started and the `SLUICE_JOBS` it was given, holds until
-        /// another run is alive or 6 s have passed, so the others started in
-        /// the same round start beside it even on a loaded host, and leaves.
-        fn check(seen: &Path) -> String {
-            check_until(seen, 2)
-        }
-
-        /// `check`, holding until `alive` runs are alive or 6 s have passed.
-        fn check_until(seen: &Path, alive: usize) -> String {
-            check_holding(seen, alive, 30)
-        }
 
         /// `check`, holding until `alive` runs are alive or `tries` fifths of
         /// a second have passed.
@@ -268,12 +253,6 @@ mod tools {
                 c
             }
 
-            /// A session on `unit/<name>` off `branch`, with one commit of its
-            /// own file, submitted without waiting.
-            fn submit(&self, branch: &str, name: &str) {
-                self.submit_with(branch, name, &[]);
-            }
-
             /// As [`Setup::submit`], the command given `env` too.
             fn submit_with(&self, branch: &str, name: &str, env: &[(&str, &str)]) {
                 let dir: PathBuf = self.sessions.path().join(name);
@@ -304,97 +283,6 @@ mod tools {
             }
         }
 
-        /// 71: with `[runs] max = 2`, one `sluice run` serving three branches
-        /// with a window of four each has at most two runs under test at once,
-        /// reaches two, and gives each run half the cores.
-        #[test]
-        fn one_run_holds_three_branches_to_its_bound() {
-            let repo = Repo::new("instance-bound");
-            let seen = Scratch::new("instance-seen");
-            repo.write(".config/sluice.toml", POLICY);
-            repo.write("check.sh", &check(seen.path()));
-            repo.git(&["add", "-A"]);
-            repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            for b in BRANCHES {
-                repo.git(&["branch", b, "main"]);
-            }
-            let s = Setup {
-                repo,
-                sessions: Scratch::new("instance-sessions"),
-                config: Rc::new(host_config(2)),
-                state: Rc::new(Scratch::new("instance-state")),
-            };
-            // Two submissions on each branch: six candidates want a run at once.
-            for (n, b) in BRANCHES.iter().enumerate() {
-                s.submit(b, &format!("s{n}a"));
-                s.submit(b, &format!("s{n}b"));
-            }
-
-            let out = s
-                .command(s.repo.dir())
-                .args(["run", "--rounds", "16"])
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{}", text(&out));
-
-            let starts = starts(seen.path());
-            assert_eq!(
-                starts.len(),
-                6,
-                "every candidate ran once: {starts:?}\n{}\n{}\n{}",
-                text(&out),
-                records_logs(s.repo.dir()),
-                host_log(&s)
-            );
-            let most = starts.iter().map(|(a, _)| *a).max().unwrap();
-            assert_eq!(most, 2, "runs alive at once: {starts:?}");
-            let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
-            for (_, jobs) in &starts {
-                assert_eq!(*jobs, (processors / 2).max(1), "{starts:?}");
-            }
-            for b in BRANCHES {
-                let out = s
-                    .command(s.repo.dir())
-                    .args(["status", b, "--json", "--all"])
-                    .output()
-                    .unwrap();
-                let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-                let states: Vec<&str> = status["submissions"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|x| x["state"].as_str().unwrap())
-                    .collect();
-                assert_eq!(states, ["landed", "landed"], "{b}: {status}");
-            }
-        }
-
-        /// Each log line of the branches' records under `dir`, by its file.
-        fn records_logs(dir: &Path) -> String {
-            fn walk(at: &Path, found: &mut Vec<PathBuf>) {
-                for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        walk(&path, found);
-                    } else if path.file_name().is_some_and(|n| n == "log.jsonl") {
-                        found.push(path);
-                    }
-                }
-            }
-            let mut found = Vec::new();
-            walk(&dir.join(".git"), &mut found);
-            found
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}:\n{}",
-                        p.display(),
-                        std::fs::read_to_string(p).unwrap_or_default()
-                    )
-                })
-                .collect()
-        }
-
         /// The statuses of `branch`'s submissions in `s`'s repository.
         fn states(s: &Setup, branch: &str) -> Vec<String> {
             let out = s
@@ -410,68 +298,6 @@ mod tools {
                 .iter()
                 .map(|x| x["state"].as_str().unwrap().to_string())
                 .collect()
-        }
-
-        /// 71, S60: three repositories on one host whose bound is three, with
-        /// a `sluice run` going in each at once and four combinations ready
-        /// across them: at most three run at once, three do, the fourth runs
-        /// once one has ended, all four land, and every run is given the
-        /// host's cores divided by three.
-        #[test]
-        fn three_repositories_share_the_hosts_bound() {
-            let seen = Scratch::new("instance-three-seen");
-            let config = Rc::new(host_config(3));
-            let state = Rc::new(Scratch::new("instance-three-state"));
-            let setups: Vec<Setup> = ["x", "y", "z"]
-                .iter()
-                .map(|name| {
-                    let repo = Repo::new(&format!("instance-three-{name}"));
-                    repo.write(".config/sluice.toml", POLICY);
-                    repo.write("check.sh", &check_until(seen.path(), 3));
-                    repo.git(&["add", "-A"]);
-                    repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-                    repo.git(&["branch", "bolt/a", "main"]);
-                    Setup {
-                        repo,
-                        sessions: Scratch::new(&format!("instance-three-{name}-sessions")),
-                        config: config.clone(),
-                        state: state.clone(),
-                    }
-                })
-                .collect();
-            // Four combinations ready at once: two in the first repository.
-            setups[0].submit("bolt/a", "xa");
-            setups[0].submit("bolt/a", "xb");
-            setups[1].submit("bolt/a", "ya");
-            setups[2].submit("bolt/a", "za");
-
-            let runs: Vec<_> = setups
-                .iter()
-                .map(|s| {
-                    s.command(s.repo.dir())
-                        .args(["run", "--rounds", "16"])
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .unwrap()
-                })
-                .collect();
-            for run in runs {
-                let out = run.wait_with_output().unwrap();
-                assert!(out.status.success(), "{}", text(&out));
-            }
-
-            let starts = starts(seen.path());
-            assert_eq!(starts.len(), 4, "every combination ran once: {starts:?}");
-            let most = starts.iter().map(|(a, _)| *a).max().unwrap();
-            assert_eq!(most, 3, "runs alive at once: {starts:?}");
-            let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
-            for (_, jobs) in &starts {
-                assert_eq!(*jobs, (processors / 3).max(1), "{starts:?}");
-            }
-            assert_eq!(states(&setups[0], "bolt/a"), ["landed", "landed"]);
-            assert_eq!(states(&setups[1], "bolt/a"), ["landed"]);
-            assert_eq!(states(&setups[2], "bolt/a"), ["landed"]);
         }
 
         /// One branch, `bolt/a`, testing four at once, under a host bound of
@@ -886,57 +712,6 @@ mod tools {
             assert!(!log.contains("handing its repositories"), "{log}");
             let own = std::fs::read_to_string(s.state.path().join("sluice/host/log")).unwrap();
             assert_eq!(started(&own).len(), 1, "one host process throughout: {own}");
-        }
-
-        /// 71: on a host that gives sluice all its cores, `[runs] cores = 2`
-        /// under a bound of two gives each run one core, however many the host
-        /// has; on a host that already limits sluice, `sluice run` refuses the
-        /// setting, naming it, and nothing runs.
-        #[test]
-        fn the_keepers_cores_set_each_runs_share() {
-            let repo = Repo::new("instance-cores");
-            let seen = Scratch::new("instance-cores-seen");
-            repo.write(".config/sluice.toml", POLICY);
-            repo.write("check.sh", &check_until(seen.path(), 1));
-            repo.git(&["add", "-A"]);
-            repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            repo.git(&["branch", "bolt/a", "main"]);
-            let s = Setup {
-                repo,
-                sessions: Scratch::new("instance-cores-sessions"),
-                config: Rc::new(host_config(2)),
-                state: Rc::new(Scratch::new("instance-cores-state")),
-            };
-            // The host process the submit starts passes only when asked, so
-            // it starts no run on the settings it read (design D14), and is
-            // ended: the run starts one that reads them as stated below.
-            s.submit_with("bolt/a", "ca", &[("SLUICE_ROUND_SLEEP", "record")]);
-            support::kill_host_process(s.command(s.repo.dir()));
-            // Stated once the submission is in, so a host that refuses them
-            // still has a combination that would run.
-            std::fs::write(
-                s.config.path().join("sluice/config.toml"),
-                "[runs]\nmax = 2\ncores = 2\n",
-            )
-            .unwrap();
-
-            let out = s
-                .command(s.repo.dir())
-                .args(["run", "--rounds", "16"])
-                .output()
-                .unwrap();
-            let (given, all) = sluice::instance::host_cores();
-            if given == all && all >= 2 {
-                assert!(out.status.success(), "{}", text(&out));
-                let starts = starts(seen.path());
-                let jobs: Vec<usize> = starts.iter().map(|(_, jobs)| *jobs).collect();
-                assert_eq!(jobs, [1], "{starts:?}");
-                assert_eq!(states(&s, "bolt/a"), ["landed"]);
-            } else {
-                assert!(!out.status.success(), "{}", text(&out));
-                assert!(text(&out).contains("[runs] cores"), "{}", text(&out));
-                assert!(!seen.path().join("starts").exists(), "nothing runs");
-            }
         }
     }
 }

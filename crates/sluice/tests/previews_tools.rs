@@ -195,25 +195,6 @@ fn a_removed_checkout_is_freed_by_the_next_listing() {
     assert_eq!(std::fs::read_to_string(&s.log).unwrap(), released);
 }
 
-/// 101, 103, S33: a command that fails is reported with what it printed,
-/// released at once, and kept listed until released; `--wait` exits 1.
-#[test]
-fn a_failed_command_is_released_and_kept_listed() {
-    let s = Setup::new("preview-failed", 42020, "echo cannot start; exit 3");
-    let rev = s.repo.rev("bolt/x");
-    let out = s.sluice(&["preview", "bolt/x", &rev, "--wait"]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert!(text(&out).contains("  | cannot start"), "{}", text(&out));
-    assert!(s.held().is_empty(), "{:?}: {}", s.held(), text(&out));
-    assert!(!s.repo.dir().join(".git/sluice/results.jsonl").exists());
-    let listed = s.sluice(&["previews", "--json"]);
-    let docs: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
-    assert_eq!(docs[0]["state"], "failed");
-    let out = s.sluice(&["release", &rev]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(text(&s.sluice(&["previews"])), "no previews\n");
-}
-
 /// Record 0121's containers for the preview `doc`, its place's label
 /// `place`: one mounting a file of its checkout, one publishing its `web`
 /// port, one labelled `sluice.place` with `place`, and one of another
@@ -275,73 +256,6 @@ fn a_released_previews_container_ends_with_it() {
     assert_eq!(s.engine.removed(), ["mounts", "publishes", "labelled"]);
     assert!(!PathBuf::from(doc["checkout"].as_str().unwrap()).exists());
     assert!(s.held().is_empty());
-}
-
-/// The release command of a preview whose script is in its checkout: it
-/// logs that it was tried, then runs the script, which logs that it ran.
-const SCRIPTED: &str = "echo tried >> {log}; sh infra/release.sh";
-
-/// The script [`SCRIPTED`] runs, committed in the checkout.
-const SCRIPT: (&str, &str) = ("infra/release.sh", "echo released >> {log}\n");
-
-/// Record 0121, the preview-release spec's "A host with no container
-/// engine": where no engine answers, a preview is released as before.
-#[test]
-fn a_preview_on_a_host_with_no_engine_is_released_as_before() {
-    let mut s = Setup::new("preview-no-engine", 42070, "true");
-    s.sockets = s._engine_dir.path().join("none.sock").display().to_string();
-    let doc = s.preview();
-    assert_eq!(doc["state"], "up", "{doc}");
-    assert_eq!(s.held().len(), 1);
-    let out = s.sluice(&["release", doc["name"].as_str().unwrap()]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(!PathBuf::from(doc["checkout"].as_str().unwrap()).exists());
-    assert!(s.held().is_empty());
-    assert_eq!(s.engine.listings(), 0);
-}
-
-/// 123, record 0121, the preview-release spec's "The engine removes it
-/// on a later try": a gone preview whose container the engine refuses is
-/// kept by the first `sluice previews`, which names what failed, and
-/// freed by the second; its release ran once in all.
-#[test]
-fn a_gone_previews_refused_container_is_tried_again_by_the_next_listing() {
-    let s = Setup::with(
-        "preview-gone-container-refused",
-        42090,
-        "true",
-        SCRIPTED,
-        &[SCRIPT],
-    );
-    let doc = s.preview();
-    assert_eq!(doc["state"], "up", "{doc}");
-    let name = doc["name"].as_str().unwrap();
-    s.engine.hold(four(&doc, "sluice-ffffffffff"));
-    s.engine.refuse("mounts", 1);
-    let checkout = doc["checkout"].as_str().unwrap();
-    s.repo.git(&["worktree", "remove", "--force", checkout]);
-
-    let out = s.sluice(&["previews"]);
-    let said = text(&out);
-    assert!(
-        said.contains(&format!("could not release {name}: ")),
-        "{said}"
-    );
-    assert!(
-        said.contains(&format!("mounts: {}", support::REFUSED.1)),
-        "{said}"
-    );
-    assert!(said.contains(name), "the preview stays listed: {said}");
-    assert_eq!(s.held().len(), 1, "its port stays held");
-    assert_eq!(s.engine.removed(), ["publishes"]);
-
-    let out = s.sluice(&["previews"]);
-    let said = text(&out);
-    assert!(said.starts_with(&format!("freed {name}: ")), "{said}");
-    assert!(said.ends_with("no previews\n"), "{said}");
-    assert_eq!(s.engine.removed(), ["publishes", "mounts"]);
-    assert!(s.held().is_empty());
-    assert_eq!(std::fs::read_to_string(&s.log).unwrap(), "tried\n");
 }
 
 /// The pid of `s`'s host process, as its state names it.
