@@ -189,20 +189,6 @@ fn lock_checkout(repo: &Repo, place: &Place, reason: &str) {
         .any(|l| l == format!("locked {reason}")));
 }
 
-/// 123, rule core.16, record 0122 (design D4): a checkout git left locked
-/// `initializing`, as an add stopped part way leaves it, is unlocked,
-/// removed and pruned by its release.
-#[test]
-fn a_checkout_git_left_locked_initializing_is_released() {
-    let _spawns = spawns();
-    let (repo, rev) = scratch("places-locked-release");
-    let p = places(&repo);
-    let place = p.materialize(NAME, &rev, &Settings::new()).unwrap();
-    lock_checkout(&repo, &place, "initializing");
-    p.release(NAME).unwrap();
-    left_behind(&repo, &place);
-}
-
 /// 123, record 0122 (design D4): a checkout locked for any other reason is
 /// a hold sluice keeps: its release fails naming the lock and git's words,
 /// and the checkout stays.

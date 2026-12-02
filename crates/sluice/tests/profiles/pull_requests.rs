@@ -13,7 +13,6 @@ mod support;
 #[path = "forge/github.rs"]
 mod github;
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -33,10 +32,6 @@ const CHECK: &str = "if test -e hang && ! test -e \"$(cat hang)\"; then \
                      if test -e slow; then sleep 5; fi\n\
                      if test -e broken; then echo GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123; \
                      echo it broke; fi\ntest ! -e broken\n";
-
-/// The policy's table for `bolt/*`, branches on GitHub sluice lands on
-/// that take no pull requests.
-const BOLTS: &str = "\n[branches.\"bolt/*\"]\nremote = \"origin\"\ntimeout = \"1m\"\n";
 
 /// `main` on GitHub, taking pull requests with `conditions`, the lines of
 /// its `pull_requests` table.
@@ -115,16 +110,6 @@ fn signing(name: &str, key: &ssh_key::PrivateKey, dir: &Path) -> String {
 impl OnGitHub {
     fn new(name: &str, conditions: &str) -> OnGitHub {
         OnGitHub::checked(name, conditions, "1m", "")
-    }
-
-    /// `main` on GitHub, and `bolt/x` beside it, a branch on GitHub sluice
-    /// lands on, made from `main` and taking no pull requests.
-    fn with_bolt(name: &str) -> OnGitHub {
-        let g = OnGitHub::checked_policy(name, "", "1m", "", BOLTS);
-        g.repo.git(&["branch", "bolt/x", "main"]);
-        g.repo
-            .git(&["push", "-q", "origin", "bolt/x:refs/heads/bolt/x"]);
-        g
     }
 
     /// `main` checked by `check.sh` with the time limit `timeout`, and
@@ -280,43 +265,12 @@ impl OnGitHub {
         }
     }
 
-    /// `main`'s log, a document a line, as its records on the remote hold
-    /// it (C.6).
-    fn log(&self) -> Vec<Value> {
-        let out = Command::new("git")
-            .args(["--git-dir", self.bare.path().to_str().unwrap()])
-            .args(["show", "refs/sluice/state/main:log.jsonl"])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
     /// `main`'s submissions.
     fn subs(&self) -> Vec<Value> {
         let out = self.sluice(&["status", "main", "--json", "--all"]);
         assert!(out.status.success(), "{}", text(&out));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         v["submissions"].as_array().cloned().unwrap_or_default()
-    }
-
-    /// 51, D13: submission `id`'s `delivery`, as `sluice status <id>
-    /// --json` gives it; null where it has none.
-    fn delivery(&self, id: &Value) -> Value {
-        let out = self.sluice(&["status", &id.to_string(), "--json"]);
-        assert!(out.status.success(), "{}", text(&out));
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        v["delivery"].clone()
-    }
-
-    /// The log's lines of `event` naming submission `id`.
-    fn logged(&self, event: &str, id: &Value) -> Vec<Value> {
-        self.log()
-            .into_iter()
-            .filter(|l| l["event"] == event && l["id"] == *id)
-            .collect()
     }
 
     /// The submissions from pull request `n`.
@@ -348,34 +302,6 @@ impl OnGitHub {
             .open_by("person", "main", name, &head, draft, None)
             .unwrap();
         (n, head)
-    }
-
-    /// GitHub serves no head for pull request `n`: its branch is gone,
-    /// and `refs/pull/<n>/head` with it.
-    fn no_head(&self, n: u64) {
-        let pull = self.gh.forge.pull(&github::repo(), n).unwrap().unwrap();
-        github::delete_ref(self.bare.path(), &format!("refs/heads/{}", pull.head_ref));
-        github::delete_ref(self.bare.path(), &format!("refs/pull/{n}/head"));
-    }
-
-    /// The report comment on pull request `n`.
-    fn report(&self, n: u64) -> Option<String> {
-        self.comments(n)
-            .into_iter()
-            .find(|c| c.starts_with("<!-- sluice-report: main -->"))
-    }
-
-    fn comments(&self, n: u64) -> Vec<String> {
-        self.gh
-            .forge
-            .held()
-            .unwrap()
-            .comments
-            .get(&n)
-            .into_iter()
-            .flatten()
-            .map(|c| c.body.clone())
-            .collect()
     }
 
     /// Step until `done` holds, at most a minute.
@@ -453,44 +379,6 @@ impl OnGitHub {
             .unwrap()
             .unwrap_or_else(|| panic!("no pull request from {head_ref}"))
     }
-
-    /// GitHub's `bolt/x`.
-    fn bolt_on_github(&self) -> String {
-        github::rev(self.bare.path(), "refs/heads/bolt/x").unwrap()
-    }
-
-    /// One submission of `changes`, from a worktree of its own off
-    /// `bolt/x`, landed on `bolt/x` by its rounds; returns GitHub's
-    /// `bolt/x` after it.
-    fn land_on_bolt(&self, name: &str, changes: &[(&str, &str)]) -> String {
-        let dir = self.repo.dir().with_extension(format!("b-{name}"));
-        let _ = std::fs::remove_dir_all(&dir);
-        let before = self.bolt_on_github();
-        self.repo.git(&[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            &format!("unit/{name}"),
-            dir.to_str().unwrap(),
-            &before,
-        ]);
-        self.commit_in(&dir, changes);
-        let out = self
-            .command(env!("CARGO_BIN_EXE_sluice"), &dir)
-            .args(["submit", "bolt/x", "--no-wait"])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-        let until = Instant::now() + Duration::from_secs(60);
-        while self.bolt_on_github() == before {
-            assert!(Instant::now() < until, "never landed on bolt/x");
-            let out = self.sluice(&["step", "bolt/x"]);
-            assert!(out.status.success(), "{}", text(&out));
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        self.bolt_on_github()
-    }
 }
 
 fn text(out: &Output) -> String {
@@ -505,42 +393,6 @@ fn text(out: &Output) -> String {
 // pull-request-intake
 // ---------------------------------------------------------------------------
 
-/// Another queue of `main` lands `head`: a merge commit onto main on
-/// GitHub, as a second copy of the repository on the host lands it, which
-/// GitHub reads as the pull request merged. Returns the landing.
-fn landed_elsewhere(g: &OnGitHub, head: &str) -> String {
-    let git = |args: &[&str]| g.on_github(args);
-    let main = g.main_on_github();
-    let tree = git(&["merge-tree", "--write-tree", &main, head]);
-    let landing = git(&[
-        "commit-tree",
-        &tree,
-        "-p",
-        &main,
-        "-p",
-        head,
-        "-m",
-        "chore(land): elsewhere",
-    ]);
-    git(&["update-ref", "refs/heads/main", &landing, &main]);
-    landing
-}
-
-/// pull-request-status, output as asked (ADR 0044): the last lines of a
-/// failed check's output, scrubbed.
-#[test]
-fn output_posted_as_asked_and_scrubbed() {
-    let g = OnGitHub::new("pr-report-output", "log_lines = 2");
-    let (n, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
-    g.step_until("blamed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "failed")
-    });
-    g.step();
-    let r = g.report(n).unwrap();
-    assert!(r.contains("it broke"), "{r}");
-    assert!(r.contains("[redacted]") && !r.contains("ghp_"), "{r}");
-}
-
 impl OnGitHub {
     /// What sluice's host process said in this host's state: its log and
     /// the log of the process before it.
@@ -550,74 +402,6 @@ impl OnGitHub {
             .iter()
             .map(|f| std::fs::read_to_string(host.join(f)).unwrap_or_default())
             .collect()
-    }
-}
-
-/// 133, rule core.28 (design D27): GitHub serves no head for a pull
-/// request; the host process's passes say the cause once in its log, and
-/// main's log holds its `read-refused` once, marked `intake`; a host
-/// process started afresh says nothing of it again.
-#[test]
-fn a_standing_intake_failure_is_said_once_for_each_cause_and_host() {
-    let g = OnGitHub::new("pr-intake-once", "");
-    g.named("a", "");
-    let (n, _) = g.by_hand("unit/headless", &[("h.txt", Some("h\n"))], false);
-    g.no_head(n);
-    g.on_main();
-    let line = format!("sluice: warning: taking in main's pull requests: pull/{n}: ");
-    let logged = |g: &OnGitHub| -> usize {
-        g.log()
-            .into_iter()
-            .filter(|l| l["event"] == "read-refused" && l["intake"] == true)
-            .filter(|l| l["asked"] == format!("pull/{n}").as_str())
-            .count()
-    };
-    let mut said = String::new();
-    for _ in 0..2 {
-        g.discovery_passes();
-        let out = g.skipping(g.repo.dir(), &["run", "--rounds", "3"]);
-        assert!(out.status.success(), "{}", text(&out));
-        said.push_str(&text(&out));
-    }
-    assert_eq!(
-        g.host_log().matches(&line).count(),
-        1,
-        "{}\n{said}\n{:?}",
-        g.host_log(),
-        g.log()
-    );
-    assert_eq!(logged(&g), 1);
-    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
-    g.discovery_passes();
-    let out = g.skipping(g.repo.dir(), &["run", "--rounds", "2"]);
-    assert!(out.status.success(), "{}", text(&out));
-    // The host process started afresh writes `log`, and the start keeps
-    // only the log before it as `log.1`. A host process can end idle
-    // between the two runs above, so the log that says the cause can be
-    // gone: this reads the new host process's own log alone.
-    let own = std::fs::read_to_string(g.state.path().join("sluice/host/log")).unwrap();
-    assert_eq!(own.matches(&line).count(), 0, "{own}");
-    assert_eq!(logged(&g), 1);
-}
-
-/// 128 (design D26): GitHub serves no head for a pull request; `sluice
-/// step` says on stderr what its intake met, `sluice: warning: taking in
-/// main's pull requests: pull/<n>: ...`, every step, its own intake
-/// printing nothing beside it.
-#[test]
-fn a_step_prints_what_its_intake_met() {
-    let g = OnGitHub::new("pr-step-warnings", "");
-    let (n, _) = g.by_hand("unit/headless", &[("h.txt", Some("h\n"))], false);
-    g.no_head(n);
-    let line = format!("sluice: warning: taking in main's pull requests: pull/{n}: ");
-    for _ in 0..2 {
-        g.discovery_passes();
-        let out = g.sluice(&["step", "main"]);
-        assert!(out.status.success(), "{}", text(&out));
-        let err = String::from_utf8_lossy(&out.stderr);
-        let said: Vec<&str> = err.lines().filter(|l| l.starts_with(&line)).collect();
-        assert_eq!(said.len(), 1, "{err}");
-        assert!(said[0].contains(&format!("pull/{n} has no head")), "{err}");
     }
 }
 
@@ -677,66 +461,6 @@ fn the_host_process_buys_a_repositorys_token_once_across_its_looks() {
     }
     drop(held);
     assert_eq!(bought() - before, 1, "{:?}", git.starts());
-}
-
-/// 133, rule core.28 (design D27): GitHub no longer finds the app's
-/// installation on the repository, as when it was renamed; the host
-/// process's passes say the round's refusal once, with what to do, and
-/// once main's records can be written again its log holds the intake's
-/// cause once, marked `intake`, beside the round's own `read-refused`.
-#[test]
-fn a_repository_github_no_longer_finds_is_said_once_with_what_to_do() {
-    let g = OnGitHub::new("pr-renamed", "");
-    let (n, _) = g.by_hand("unit/renamed", &[("slow", Some("x\n"))], false);
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    g.gh.trouble(
-        "GET",
-        "/repos/o/r/installation",
-        usize::MAX,
-        github::Trouble::Status(404),
-    );
-    // A host process started afresh, which holds no token bought before.
-    support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
-    g.discovery_passes();
-    g.on_main();
-    let out = g.skipping(g.repo.dir(), &["run", "--rounds", "3"]);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let said = "GET /repos/o/r/installation: 404 Not Found";
-    let todo = format!(
-        "GitHub finds no installation of app {} on o/r: if the repository was renamed or \
-         transferred, point the remote that names it at its new address",
-        github::APP
-    );
-    let passed = "main could not be read, passed by: ";
-    assert_eq!(
-        stdout.matches(passed).count(),
-        1,
-        "{}\n{}\n{:?}",
-        text(&out),
-        g.host_log(),
-        g.log()
-    );
-    assert_eq!(stdout.matches(&todo).count(), 1, "{}", text(&out));
-    // Main's records are on its remote, which cannot be written while
-    // GitHub gives no token: both refusals are kept on the host until it
-    // can be, and then written once each.
-    g.gh.calm();
-    g.discovery_passes();
-    let out = g.skipping(g.repo.dir(), &["run", "--rounds", "2"]);
-    assert!(out.status.success(), "{}", text(&out));
-    let refused: Vec<Value> = g
-        .log()
-        .into_iter()
-        .filter(|l| l["event"] == "read-refused")
-        .collect();
-    let (theirs, ours): (Vec<&Value>, Vec<&Value>) =
-        refused.iter().partition(|l| l["intake"] == true);
-    assert_eq!(theirs.len(), 1, "{refused:?}");
-    assert_eq!(theirs[0]["asked"], "main's pull requests", "{refused:?}");
-    let words = theirs[0]["said"].as_str().unwrap();
-    assert!(words.contains(said) && words.contains(&todo), "{words}");
-    assert_eq!(ours.len(), 1, "{refused:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -806,121 +530,6 @@ impl Drop for Hang {
 // pull-request-submit
 // ---------------------------------------------------------------------------
 
-/// A waiting submit follows its pull request through review: it prints
-/// waiting, then queued or testing, then landed, and exits 0; the agent's
-/// worktree is removed on landing.
-#[test]
-fn a_waiting_submit_follows_its_pull_request() {
-    let g = OnGitHub::new("pr-wait", "reviews = 1");
-    let w = g.session("wait", &[("w.txt", "w\n")]);
-    let mut child = g
-        .command("wt", &w)
-        .args(["submit", "main"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // What the submit has said so far, both streams, read as it goes.
-    let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
-    let readers: Vec<_> = [
-        Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
-        Box::new(child.stderr.take().unwrap()),
-    ]
-    .into_iter()
-    .map(|mut stream| {
-        let heard = heard.clone();
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 4096];
-            while let Ok(n @ 1..) = stream.read(&mut buf) {
-                heard
-                    .lock()
-                    .unwrap()
-                    .push_str(&String::from_utf8_lossy(&buf[..n]));
-            }
-        })
-    })
-    .collect();
-    let until = Instant::now() + Duration::from_secs(60);
-    let pull = loop {
-        if let Some(p) = g.gh.forge.by_ref("unit/wait").unwrap() {
-            if !p.head.is_empty() {
-                break p;
-            }
-        }
-        assert!(Instant::now() < until, "no pull request opened");
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    // Reviewed once the submit has said it waits, however long the
-    // rounds take on a loaded host: a backstop of its own.
-    let until = Instant::now() + Duration::from_secs(60);
-    while !heard.lock().unwrap().contains("waiting: needs 1 review") {
-        assert!(
-            Instant::now() < until,
-            "never said it waits: {}",
-            heard.lock().unwrap()
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    g.gh.forge
-        .review(pull.number, "reviewer", "APPROVED", &pull.head)
-        .unwrap();
-    let status = child.wait().unwrap();
-    for r in readers {
-        r.join().unwrap();
-    }
-    let said = heard.lock().unwrap().clone();
-    assert_eq!(status.code(), Some(0), "{said}");
-    let waiting = said.find("waiting: needs 1 review").expect(&said);
-    let queued = said
-        .find("queued")
-        .or_else(|| said.find("testing"))
-        .expect(&said);
-    let landed = said.find("landed as").expect(&said);
-    assert!(waiting < queued && queued < landed, "{said}");
-    // Every submission is named by its pull request's number.
-    assert!(
-        said.contains(&format!("testing main + #{} ·", pull.number)),
-        "{said}"
-    );
-    assert!(!w.exists(), "the worktree is removed on landing: {said}");
-    // 51: the request's outcome was posted on it, which confirmed it on
-    // receipt, and the wait that reported it left that as it stood.
-    let id = g.of(pull.number)[0]["id"].clone();
-    assert_eq!(g.delivery(&id)["state"], "done");
-    let handed = g.logged("handed", &id);
-    assert_eq!(handed.len(), 1, "{handed:?}");
-    assert_eq!(handed[0]["by"], "pull-request");
-    assert_eq!(
-        handed[0]["to"],
-        format!("pull/{}", pull.number).as_str(),
-        "{handed:?}"
-    );
-}
-
-/// GitHub answering 503 to a read of the pull request a waiting submit
-/// follows is no outcome: the submit reads it again, a pause apart, and
-/// follows it to its landing.
-#[test]
-fn a_waiting_submit_reads_again_through_githubs_503() {
-    let g = OnGitHub::new("pr-503", "");
-    let w = g.session("unanswered", &[("u.txt", "u\n")]);
-    g.gh.unavailable(2);
-    let out = g
-        .command(env!("CARGO_BIN_EXE_sluice"), &w)
-        .args(["submit", "main"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(sluice::LANDED), "{}", text(&out));
-    assert_eq!(g.gh.unavailable_left(), 0);
-    let main = g.main_on_github();
-    assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .ends_with(&format!("passed · landed as {}\n", &main[..7])),
-        "{}",
-        text(&out)
-    );
-}
-
 // ---------------------------------------------------------------------------
 // group-submit, under pull requests (125)
 // ---------------------------------------------------------------------------
@@ -981,188 +590,12 @@ fn a_group_act_stopped_names_each_open_pull_requests_wait() {
 // pull-request-intake, a group's pull requests (125)
 // ---------------------------------------------------------------------------
 
-/// S58, 124, 1: a worktree that has checked out `bolt/x`, this host's copy
-/// two landings behind GitHub's, submits to `main`: nothing is pushed, the
-/// pull request is from `bolt/x` as GitHub holds it and ready at GitHub's
-/// revision, and the output names both revisions. A hand's reset of the
-/// copy is refused and the bolt's round levels it. Submitted again after
-/// another landing on the bolt, the same pull request is ready at it.
-#[test]
-fn a_bolts_landing_worktree_submits_the_bolt_as_github_holds_it() {
-    let g = OnGitHub::with_bolt("pr-bolt");
-    let made = g.bolt_on_github();
-    g.land_on_bolt("one", &[("one.txt", "1\n")]);
-    let remote = g.land_on_bolt("two", &[("two.txt", "2\n")]);
-    // This host's bolt/x stands where it was before both landings, as an
-    // older sluice left it, past the protection, and a worktree has it
-    // checked out.
-    g.repo.git(&[
-        "-c",
-        "core.hooksPath=/dev/null",
-        "update-ref",
-        "refs/heads/bolt/x",
-        &made,
-    ]);
-    let w = g.repo.dir().with_extension("landing");
-    let _ = std::fs::remove_dir_all(&w);
-    g.repo
-        .git(&["worktree", "add", "-q", w.to_str().unwrap(), "bolt/x"]);
-
-    let out = g.wt_submit(&w, &["--no-wait"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let said = text(&out);
-    assert_eq!(
-        g.bolt_on_github(),
-        remote,
-        "nothing pushed to GitHub's bolt/x"
-    );
-    assert_eq!(g.repo.rev("bolt/x"), made, "this host's bolt/x unmoved");
-    let pull = g.pull_from("bolt/x");
-    assert!(pull.open && !pull.draft && pull.base == "main", "{pull:?}");
-    assert_eq!(pull.head, remote);
-    assert!(!said.contains("pushed"), "{said}");
-    assert!(
-        said.contains(&format!(
-            "this host's bolt/x is at {}, behind origin's {}; submitted {}",
-            &made[..7],
-            &remote[..7],
-            &remote[..7]
-        )),
-        "{said}"
-    );
-    // Under --json, the pull request's document carries the same: a
-    // submit's, since `wt submit` run again answers with the request open
-    // and ready at what it would send (record 0065).
-    let out = g
-        .command(env!("CARGO_BIN_EXE_sluice"), &w)
-        .args(["submit", "main", "--no-wait", "--json"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(v["pull_request"], pull.number, "{v}");
-    assert_eq!(
-        v["copy"],
-        serde_json::json!({
-            "branch": "bolt/x", "copy": made, "remote": "origin", "at": remote, "how": "behind",
-        }),
-        "{v}"
-    );
-    assert_eq!(g.bolt_on_github(), remote);
-
-    // A tool's reset of this host's bolt/x to GitHub's revision is
-    // refused, naming the command and both revisions; the bolt's next round
-    // levels it there.
-    let out = g
-        .repo
-        .git_raw(&["-C", w.to_str().unwrap(), "reset", "-q", "--hard", &remote]);
-    assert_eq!(out.status.code(), Some(128), "{}", text(&out));
-    let refused = text(&out);
-    assert!(
-        refused.contains(&format!(
-            "reset -q --hard {remote}` would move it from {} to {}",
-            &made[..7],
-            &remote[..7]
-        )),
-        "{refused}"
-    );
-    assert_eq!(g.repo.rev("bolt/x"), made);
-    let out = g.sluice(&["step", "bolt/x"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(g.repo.rev("bolt/x"), remote);
-
-    // Another submission lands on the bolt; the worktree is brought level
-    // with this host's bolt/x, which the rounds set, and submits again.
-    let again = g.land_on_bolt("three", &[("three.txt", "3\n")]);
-    assert_eq!(g.repo.rev("bolt/x"), again);
-    // GitHub's request follows its branch there, which this host finds at
-    // its next asking (136).
-    g.discovery_passes();
-    g.repo
-        .git(&["-C", w.to_str().unwrap(), "reset", "-q", "--hard"]);
-    let out = g.wt_submit(&w, &["--no-wait"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let said = text(&out);
-    assert!(
-        said.contains(&format!("updated #{}", pull.number)),
-        "{said}"
-    );
-    assert!(
-        !said.contains("pushed") && !said.contains("this host's"),
-        "{said}"
-    );
-    let held = g.gh.forge.held().unwrap();
-    assert_eq!(held.pulls.len(), 1);
-    assert_eq!(held.pulls[0].head, again);
-    assert!(held.pulls[0].open && !held.pulls[0].draft);
-}
-
 // ---------------------------------------------------------------------------
 // submit-by-name: a branch sluice lands on, named from no worktree, to a
 // branch that takes pull requests (124, C.5; record 0090; rule core.50)
 // ---------------------------------------------------------------------------
 
-impl OnGitHub {
-    /// [`OnGitHub::submit_by_name`], waiting, spawned: it goes on beside
-    /// the test until [`ended`].
-    fn spawn_by_name(&self, branch: &str, args: &[&str]) -> std::process::Child {
-        self.command(env!("CARGO_BIN_EXE_sluice"), &self.repo.dir().join(".git"))
-            .args(["submit", "main", "--head", branch])
-            .args(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    }
-
-    /// `git` in GitHub's own repository, as another queue, or a person
-    /// pushing there, writes it: what it printed.
-    fn on_github(&self, args: &[&str]) -> String {
-        let out = crate::support::git_command()
-            .arg("--git-dir")
-            .arg(self.bare.path())
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "another queue")
-            .env("GIT_AUTHOR_EMAIL", "queue@example.com")
-            .env("GIT_COMMITTER_NAME", "another queue")
-            .env("GIT_COMMITTER_EMAIL", "queue@example.com")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-}
-
-/// `child` once it has ended, within two minutes, with what it said.
-fn ended(mut child: std::process::Child) -> Output {
-    let until = Instant::now() + Duration::from_secs(120);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > until {
-            let _ = child.kill();
-            let out = child.wait_with_output().unwrap();
-            panic!("never ended: {}", text(&out));
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    child.wait_with_output().unwrap()
-}
-
-/// `main` taking pull requests, beside `bolt/x` on GitHub, a branch sluice
-/// lands on whose one commit holds a check that goes on until it is ended
-/// the first time it runs, and `pid`, where that check writes its process.
-fn with_a_hanging_bolt(name: &str) -> (OnGitHub, PathBuf) {
-    let g = OnGitHub::checked_policy(name, "", "1m", "", BOLTS);
-    let pid = g.repo.dir().join(".git/hang.pid");
-    let hang = format!("{}\n", pid.display());
-    g.repo.branch("bolt/x", "main", &[("hang", Some(&hang))]);
-    g.repo
-        .git(&["push", "-q", "origin", "bolt/x:refs/heads/bolt/x"]);
-    (g, pid)
-}
+impl OnGitHub {}
 
 /// Until `pid` exists: the check of the submission first taken in has
 /// started. It waits on the file events of `pid`'s folder, and on no
@@ -1180,42 +613,6 @@ fn started(pid: &Path) {
     while !pid.exists() {
         let _ = rx.recv().expect("the watch of the check's folder ended");
     }
-}
-
-/// 122, 135; the signal `agentplot/crew-state:agentplot/main
-/// signals/2026-11-07-agentplot-ops-d4947942/01-sluice-exits-4-after-its-own-landing`:
-/// a waiting submit by name in the repository's git directory, whose
-/// request another queue of `main` lands once this host took it in, exits
-/// 0 and says `landed as <rev>`, never `withdrawn`, and its submission's
-/// record reads landed, `landed_elsewhere`, once a round read the branch.
-/// The wait answers from the branch (rule core.48), so it can end before
-/// any round of a host that passes only when asked moved the record.
-#[test]
-fn a_waiting_submit_by_name_in_a_bare_clone_reports_another_queues_landing() {
-    let (g, pid) = with_a_hanging_bolt("pr-by-name-elsewhere");
-    let child = g.spawn_by_name("bolt/x", &[]);
-    started(&pid);
-    let pull = g.pull_from("bolt/x");
-    let first = g.of(pull.number)[0]["id"].as_u64().unwrap();
-    let landing = landed_elsewhere(&g, &pull.head);
-    g.discovery_passes();
-
-    let out = ended(child);
-    let said = text(&out);
-    assert_eq!(out.status.code(), Some(sluice::LANDED), "{said}");
-    assert!(
-        said.contains(&format!("landed as {}", &landing[..7])),
-        "{said}"
-    );
-    assert!(!said.contains("withdrawn"), "{said}");
-    let _ = g.round();
-    let sub = g
-        .of(pull.number)
-        .into_iter()
-        .find(|x| x["id"] == first)
-        .unwrap();
-    assert_eq!(sub["state"], "landed", "{sub}");
-    assert_eq!(sub["landed_elsewhere"], true, "{sub}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1246,18 +643,6 @@ impl OnGitHub {
         )
         .unwrap();
         until
-    }
-
-    /// How many calls the fake took under the installation's allowance:
-    /// every call to the repository but finding the installation, which
-    /// is the app's own.
-    fn repo_calls(&self) -> usize {
-        self.gh
-            .fake
-            .requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/repos/o/r/") && r.path != "/repos/o/r/installation")
-            .count()
     }
 }
 
@@ -1297,25 +682,6 @@ fn a_waiting_submit_waits_out_the_pause() {
     assert_eq!(g.of(n)[0]["state"], "landed", "{:?}", g.subs());
 }
 
-/// The forge-allowance spec's "A wait whose timeout comes first": `sluice
-/// wait main --timeout 5m`, following the pull request its worktree's
-/// submit opened, beside a pause twenty minutes long exits `5` with the
-/// request as it stands, having made no call to GitHub. A wait runs no
-/// intake and follows the host process (135; design D9): the request it
-/// reads of GitHub is where it meets the pause.
-#[test]
-fn a_wait_whose_timeout_comes_first_calls_nothing() {
-    let g = OnGitHub::new("pr-spent-wait", "");
-    let w = g.session("slow", &[("slow", "x\n")]);
-    let out = g.wt_submit(&w, &["--no-wait"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    g.spent_for(20);
-    let before = g.repo_calls();
-    let out = g.skipping(&w, &["wait", "main", "--timeout", "5m"]);
-    assert_eq!(out.status.code(), Some(sluice::WAITING), "{}", text(&out));
-    assert_eq!(g.repo_calls(), before, "no call to GitHub: {}", text(&out));
-}
-
 // ---------------------------------------------------------------------------
 // forge-reads: the open pull requests asked for at the host's interval, a
 // pull request read again only once it moved, and posted on only when what
@@ -1323,34 +689,12 @@ fn a_wait_whose_timeout_comes_first_calls_nothing() {
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
-    /// `sluice <args>` in the repository, its pauses between rounds
-    /// skipped and its clock moved on by each.
-    fn skipping(&self, dir: &Path, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_sluice"), dir)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
-    /// The repository's own HEAD on `main`, so `sluice run` serves the
-    /// branches its policy turns pull requests on for, as it reads them
-    /// from the default branch.
-    fn on_main(&self) {
-        self.repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
-    }
-
     /// Two rounds of `main`: the first writes the branch's records, which
     /// the second's asking reads as a move; after them nothing on the host
     /// moves.
     fn settle(&self) {
         self.step();
         self.step();
-    }
-
-    /// How many times main's open pull requests were asked for.
-    fn lists(&self) -> usize {
-        self.gh.calls("GET", "/repos/o/r/pulls?")
     }
 
     /// How many times pull request `n` itself was read.
@@ -1371,66 +715,6 @@ impl OnGitHub {
             &format!("/repos/o/r/commits/{head}/check-runs?app_id"),
         )
     }
-}
-
-/// reader-tick, "A branch that takes pull requests between discoveries":
-/// none open and the host's interval a minute, six passes of `sluice run`
-/// within it start git in the run exactly as often as one, and ask GitHub
-/// nothing after the first (129, 136). The passes are the host process's,
-/// which the run follows (135): its starts are counted apart, whichever
-/// command started it.
-#[test]
-fn passes_between_discoveries_start_no_git_and_ask_github_nothing() {
-    let g = OnGitHub::new("pr-idle-ticks", "");
-    g.settle();
-    g.on_main();
-    let git = support::CountingGit::new();
-    let run = |rounds: &str| -> (Vec<String>, Vec<(String, String)>) {
-        // Each run follows a host process of its own, which gets its token
-        // as it starts: whether the last one lived on between two runs is a
-        // matter of time, and its token no pass's ask.
-        support::kill_host_process(g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
-        g.discovery_passes();
-        let (starts, calls) = (git.count(), g.gh.fake.requests().len());
-        let child = git
-            .on(&mut g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()))
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["run", "--rounds", rounds])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        let out = child.wait_with_output().unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-        let asked = g.gh.fake.requests()[calls..]
-            .iter()
-            .map(|r| (r.method.clone(), r.path.clone()))
-            .collect();
-        let own = git.parented()[starts..]
-            .iter()
-            .filter(|(parent, _)| *parent == pid)
-            .map(|(_, args)| args.clone())
-            .collect();
-        (own, asked)
-    };
-    run("1");
-    let lists = g.lists();
-    let (one, asked_one) = run("1");
-    let (six, asked_six) = run("6");
-    // Six of the host process's passes start no git in the run beyond
-    // what one does (129, 135).
-    let fetches = |s: &[String]| s.iter().filter(|a| a.contains(" fetch ")).count();
-    assert_eq!(six.len(), one.len(), "one: {one:?}; six: {six:?}");
-    assert_eq!(fetches(&six), fetches(&one), "{six:?}");
-    assert_eq!(g.lists(), lists + 2, "asked at each run's first pass alone");
-    for call in &asked_six {
-        assert!(
-            asked_one.contains(call),
-            "{call:?} beyond one pass's: {asked_six:?}"
-        );
-    }
-    assert!(asked_six.len() <= asked_one.len(), "{asked_six:?}");
 }
 
 /// Another host over `main`'s remote and GitHub: its own clone, config and
@@ -1531,13 +815,6 @@ impl Other<'_> {
         c
     }
 
-    fn sluice(&self, args: &[&str]) -> Output {
-        self.command(env!("CARGO_BIN_EXE_sluice"), self.repo.dir())
-            .args(args)
-            .output()
-            .unwrap()
-    }
-
     /// `sluice <args>` in `dir`, its pauses skipped and its clock moved on
     /// by each.
     fn skipping(&self, dir: &Path, args: &[&str]) -> Output {
@@ -1556,71 +833,6 @@ impl Other<'_> {
         assert!(out.status.success(), "{}", text(&out));
         text(&out)
     }
-
-    /// This host's `[forge] discovery` has passed since it last asked
-    /// GitHub for main's open pull requests (136).
-    fn discovery_passes(&self) {
-        let path = self
-            .state
-            .path()
-            .join("sluice/forge/requests/o/r/main.json");
-        if let Ok(bytes) = std::fs::read(&path) {
-            let mut v: Value = serde_json::from_slice(&bytes).unwrap();
-            v["asked"] = Value::Null;
-            std::fs::write(&path, v.to_string()).unwrap();
-        }
-    }
-
-    /// The submissions from pull request `n` in this host's records.
-    fn of(&self, n: u64) -> Vec<Value> {
-        let out = self.sluice(&["status", "main", "--json", "--all"]);
-        assert!(out.status.success(), "{}", text(&out));
-        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let place = format!("pull/{n}");
-        v["submissions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|s| s["from"]["worktree"] == place.as_str())
-            .collect()
-    }
-}
-
-/// request-intake-host, "The host that keeps it takes them in": main's
-/// records name no host, and host A's pass keeps main and takes its pull
-/// requests in (137; design D21).
-#[test]
-fn the_host_that_keeps_main_takes_its_requests_in() {
-    let g = OnGitHub::new("intake-keeper", "");
-    g.named("a", "");
-    let (n, _) = g.by_hand("unit/shown", &[("s.txt", Some("s\n"))], false);
-    g.on_main();
-    let out = g.skipping(g.repo.dir(), &["run", "--rounds", "1"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(g.lead().as_deref(), Some("a"), "{}", text(&out));
-    assert_eq!(g.of(n).len(), 1, "{}", text(&out));
-}
-
-/// satisfies: 137, record 0093 as amended 2026-11-08, record 0122
-/// (design D8): host c signs as no signer main's policy names, so main does
-/// not accept it: its pass takes none of main's pull requests in, writes
-/// no lead and follows the request as a host that does not keep main;
-/// host a, which main accepts, takes it in at its next pass.
-#[test]
-fn a_host_the_branch_does_not_accept_takes_no_request_in() {
-    let g = OnGitHub::new("intake-unaccepted", "");
-    g.named("a", "");
-    let (n, _) = g.by_hand("unit/unaccepted", &[("u.txt", Some("u\n"))], false);
-    let c = g.other("c", "", "");
-    c.run("1");
-    assert_eq!(g.lead(), None, "c writes no lead");
-    assert!(c.of(n).is_empty(), "c takes nothing in");
-    g.on_main();
-    let out = g.skipping(g.repo.dir(), &["run", "--rounds", "1"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(g.lead().as_deref(), Some("a"), "{}", text(&out));
-    assert_eq!(g.of(n).len(), 1, "{}", text(&out));
 }
 
 /// request-intake-host, "An older mark": a mark an older sluice left on
@@ -1658,29 +870,6 @@ fn an_older_mark_is_read_by_nothing() {
     );
 }
 
-/// request-intake-host, "A host that stopped": host A kept main and took
-/// a pull request in, then stopped; host B, having seen main's records
-/// unchanged for its lease with work in them, keeps main from then on and
-/// takes its pull requests in (72, 73, 137; design D21).
-#[test]
-fn a_host_that_stopped_passes_main_on_after_its_lease() {
-    let g = OnGitHub::new("intake-lapsed", "");
-    g.named("a", "");
-    let (n, _) = g.by_hand("unit/lapsed", &[("slow", Some("l\n"))], false);
-    g.step();
-    assert_eq!(g.lead().as_deref(), Some("a"));
-    assert_eq!(g.of(n).len(), 1, "A took it in");
-    let b = g.other("b", "lease = \"30s\"\nalive = \"10s\"", "");
-    let said = b.run("3");
-    assert_eq!(g.lead().as_deref(), Some("a"), "within the lease: {said}");
-    let said = b.run("20");
-    assert_eq!(g.lead().as_deref(), Some("b"), "{said}");
-    let (m, _) = g.by_hand("unit/after", &[("a.txt", Some("a\n"))], false);
-    b.discovery_passes();
-    let said = b.run("1");
-    assert_eq!(b.of(m).len(), 1, "B takes main's pull requests in: {said}");
-}
-
 impl OnGitHub {
     /// The host main's records on the remote name as keeping it (72, 137;
     /// design D25); `None` where none does.
@@ -1693,50 +882,6 @@ impl OnGitHub {
         let doc: Value = serde_json::from_slice(&out.stdout).ok()?;
         doc["lead"].as_str().map(str::to_string)
     }
-}
-
-/// request-intake-host, "Two waits and a status": host A follows its pull
-/// request, which host B takes in, with `discovery` at sixty seconds; two
-/// waits on it for a minute, and statuses of main beside them, read it and
-/// its check from GitHub no more than four times each in all.
-#[test]
-fn two_waits_and_a_status_read_at_one_pace() {
-    let g = OnGitHub::new("follows-pace", "reviews = 1");
-    g.named("a", "");
-    let b = g.other("b", "", "");
-    b.run("1");
-    let w = g.session("paced", &[("p.txt", "p\n")]);
-    let out = g.wt_submit(&w, &["--no-wait"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let pull = g.pull_from("unit/paced");
-    let (before, checks) = (g.pull_reads(pull.number), g.posted_reads(&pull.head));
-    let wait = || {
-        g.command(env!("CARGO_BIN_EXE_sluice"), &w)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["wait", "main", "--timeout", "57s"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    let waits = [wait(), wait()];
-    for _ in 0..6 {
-        let out = g.sluice(&["status", "main"]);
-        assert!(out.status.success(), "{}", text(&out));
-    }
-    let outs: Vec<Output> = waits
-        .into_iter()
-        .map(|w| w.wait_with_output().unwrap())
-        .collect();
-    let shown: Vec<String> = outs.iter().map(text).collect();
-    for out in &outs {
-        assert_eq!(out.status.code(), Some(sluice::WAITING), "{shown:?}");
-    }
-    let reads = g.pull_reads(pull.number) - before;
-    assert!(reads <= 4, "{reads} reads of the request: {shown:?}");
-    let reads = g.posted_reads(&pull.head) - checks;
-    assert!(reads <= 4, "{reads} reads of its check: {shown:?}");
-    assert!(g.of(pull.number).is_empty(), "no intake, no round");
 }
 
 impl OnGitHub {

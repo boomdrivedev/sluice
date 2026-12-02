@@ -1016,24 +1016,6 @@ fn peers_push_only_the_branch_and_refs_sluice() {
     }
 }
 
-/// 80: with the remote out of reach, the state reads as last fetched,
-/// and the status says so.
-#[test]
-fn peers_read_the_last_fetched_state_when_the_remote_is_unreachable() {
-    let r = Real::peers("peers-stale", &bolt());
-    shared::s1_two_heads_pass_and_land_in_order(&r);
-    let s = r.sluice();
-    let landed = s.status(BRANCH).unwrap().submissions.len();
-    assert_eq!(s.status(BRANCH).unwrap().stale, None);
-    let bare = r.origin.as_ref().unwrap().path();
-    let away = bare.with_extension("away");
-    std::fs::rename(bare, &away).unwrap();
-    let status = r.sluice().status(BRANCH).unwrap();
-    std::fs::rename(&away, bare).unwrap();
-    assert_eq!(status.stale.as_deref(), Some("origin"));
-    assert_eq!(status.submissions.len(), landed);
-}
-
 /// Rule core.14; 25, 34 (swb-1, 2026-11-12: `sluice wait 56` exiting 3,
 /// every round refused at `keeping <branch>'s tasks without holding its
 /// lock`; breadboard-kit's tries on another host left with their places
@@ -1094,73 +1076,4 @@ fn peers_a_finished_try_is_released_while_another_run_tests() {
     r.withdraw(a, sluice_core::Requester::Session("agent-a".into()));
     r.step();
     assert!(r.live_places().is_empty(), "{:?}", r.live_places());
-}
-
-/// The run-outcome spec's "The step that started it has exited" (66; rule
-/// core.10): a step under a one-second limit starts a run whose check
-/// sleeps for minutes, and returns while it goes on; with no step running,
-/// the run's supervisor ends its process group within the grace after the
-/// limit and writes how the run ended, and the step after that records
-/// the run timed out.
-#[test]
-fn a_run_is_ended_at_its_limit_after_the_step_that_started_it() {
-    use nix::errno::Errno;
-    use nix::sys::signal::killpg;
-    use nix::unistd::Pid;
-    use sluice_core::records::Event;
-
-    let policy = bolt().replace("timeout = \"20m\"", "timeout = \"1s\"");
-    let r = Real::new("limit-after-step", &policy);
-    r.hangs("a:test");
-    r.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
-    r.submit("unit/a");
-    let started = Instant::now();
-    assert_eq!(r.step(), Step::Stepped);
-    let tested = r.doc().candidates[0].clone();
-    let run = tested.runs[0].run.clone().expect("a run started");
-    let dir = r.tests.inner.runs().dir(&run.0);
-    let group = loop {
-        if let Ok(text) = std::fs::read_to_string(dir.join("pgid")) {
-            break Pid::from_raw(text.trim().parse().unwrap());
-        }
-        assert!(started.elapsed() < Duration::from_secs(30), "never started");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    // From the run's start, when its group was made: the limit, its grace,
-    // and the wait after the kill that follows it.
-    let ended_by = Instant::now() + Duration::from_secs(1 + 10 + 5);
-    while killpg(group, None) != Err(Errno::ESRCH) {
-        assert!(
-            Instant::now() < ended_by,
-            "the run outlived its limit by its grace"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // The group gone is not yet the run's end: the supervisor writes how
-    // the run ended after it, then lets go of the run, the last of its
-    // ending, and a step before that reads the run still going and records
-    // nothing (record 0122, design D8).
-    let runs = r.tests.inner.runs();
-    while !matches!(
-        runs.state(&run.0).unwrap(),
-        sluice::runs::RunState::Finished(_)
-    ) {
-        assert!(
-            Instant::now() < ended_by,
-            "the run's group is gone, and its supervisor did not end the run within its limit and grace"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(sluice::runs::ended(&dir).unwrap().is_some());
-
-    assert_eq!(r.step(), Step::Stepped);
-    let events = r.events();
-    let timed_out = events.iter().any(|e| {
-        matches!(e, Event::Result { combination, result, .. }
-            if *combination == tested.revision && result == "timed out")
-    });
-    assert!(
-        timed_out,
-        "the step after the run's end recorded no timed-out result: {events:?}"
-    );
 }

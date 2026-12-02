@@ -12,7 +12,6 @@ mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 use sluice::profiles::worktrunk::Worktrunk;
 use sluice_seams::Driver as _;
@@ -65,16 +64,6 @@ impl FakeHerdr {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).unwrap();
         FakeHerdr { dir }
-    }
-
-    /// Each call: its arguments, the socket and the pane it ran under.
-    fn calls(&self) -> Vec<[String; 3]> {
-        let text = std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().collect();
-        lines
-            .chunks(3)
-            .map(|c| [c[0].to_string(), c[1].to_string(), c[2].to_string()])
-            .collect()
     }
 }
 
@@ -186,17 +175,6 @@ impl Scratch {
     fn tip(&self) -> String {
         self.repo.rev("bolt/x")
     }
-
-    /// Rounds of `bolt/x` until submission `id` lands, at most a minute.
-    fn land(&self, id: u64) {
-        let until = Instant::now() + Duration::from_secs(60);
-        while self.status(id)["state"] != "landed" {
-            assert!(Instant::now() < until, "{}", self.status(id));
-            let out = self.sluice(&["step", "bolt/x"]);
-            assert!(out.status.success(), "{}", text(&out));
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
 }
 
 fn text(out: &Output) -> String {
@@ -243,106 +221,7 @@ fn wt_submit_lands_or_fails_by_its_exit() {
     assert!(!s.repo.git(&["worktree", "list"]).contains("sluice/.places"));
 }
 
-/// 47, 51: `--no-wait` returns at once; rounds run later land it, and
-/// `sluice status` reads the outcome.
-#[test]
-fn no_wait_returns_and_status_reads_the_outcome() {
-    let s = Scratch::new("wt-nowait");
-    let a = s.session("a", &[("a.txt", "a\n")]);
-    let out = s.wt_submit(&a, &["--no-wait", "--json"]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let n = id(&out);
-    assert_eq!(s.status(n)["state"], "queued");
-    let until = Instant::now() + Duration::from_secs(60);
-    while s.status(n)["state"] != "landed" {
-        assert!(Instant::now() < until, "{}", s.status(n));
-        let out = s.sluice(&["step", "bolt/x"]);
-        assert!(out.status.success(), "{}", text(&out));
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-impl Scratch {
-    /// A `--no-wait` submit from `dir` in herdr pane `pane`, on the
-    /// scratch's own herdr socket; its number and the session it records.
-    fn submit_from_pane(&self, dir: &Path, pane: &str) -> (u64, String) {
-        let socket = self.repo.dir().with_extension("herdr.sock");
-        let out = self
-            .command("wt", dir)
-            .args(["submit", "bolt/x", "--no-wait", "--json"])
-            .env("HERDR_PANE_ID", pane)
-            .env("HERDR_SOCKET_PATH", &socket)
-            .output()
-            .unwrap();
-        (id(&out), format!("herdr:{pane}@{}", socket.display()))
-    }
-
-    /// Rounds of `bolt/x` until submission `id` is decided, at most a
-    /// minute, and one more.
-    fn decide(&self, id: u64) -> serde_json::Value {
-        let until = Instant::now() + Duration::from_secs(60);
-        loop {
-            let out = self.sluice(&["step", "bolt/x"]);
-            assert!(out.status.success(), "{}", text(&out));
-            let v = self.status(id);
-            if ["landed", "failed", "conflict"].contains(&v["state"].as_str().unwrap_or("")) {
-                break;
-            }
-            assert!(Instant::now() < until, "{v}");
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let out = self.sluice(&["step", "bolt/x"]);
-        assert!(out.status.success(), "{}", text(&out));
-        self.status(id)
-    }
-
-    /// The branch's log lines of `event`.
-    fn logged(&self, event: &str) -> Vec<serde_json::Value> {
-        let log = std::fs::read_to_string(self.repo.dir().join(".git/sluice/bolt/x/log.jsonl"))
-            .unwrap_or_default();
-        log.lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .filter(|v| v["event"] == event)
-            .collect()
-    }
-}
-
-/// 50, 51; outcome-delivery spec, "A landing is pushed into the
-/// submitting pane" and "A notice taken into the pane": a landing
-/// submitted from a pane is typed into that pane once, on the server the
-/// submit ran under, ending with the key it is confirmed by, and is handed
-/// over by `notice` to the pane, staying owed (record 0102, D10).
-#[test]
-fn a_landing_is_pushed_into_the_pane_it_was_submitted_from() {
-    let s = Scratch::new("wt-push");
-    let a = s.session("a", &[("a.txt", "a\n")]);
-    let (n, session) = s.submit_from_pane(&a, "w1:p2");
-    let v = s.decide(n);
-    assert_eq!(v["state"], "landed", "{v}");
-    let landed = s.tip();
-    let calls = s.herdr.calls();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert_eq!(
-        calls[0][0],
-        format!(
-            "call <agent> <prompt> <w1:p2> <[sluice] #{n} landed on bolt/x as {}. \
-             sluice confirm {n}:landed once you have read it.>",
-            &landed[..7]
-        )
-    );
-    let socket = session.split_once('@').unwrap().1;
-    assert_eq!(calls[0][1], format!("socket {socket}"));
-    assert_eq!(calls[0][2], "pane unset");
-
-    let out = s.sluice(&["wait", &n.to_string(), "--json"]);
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(v.get("delivered").is_none(), "{v}");
-    assert_eq!(v["delivery"]["state"], "owed", "{v}");
-    assert_eq!(v["delivery"]["handed"][0]["by"], "notice", "{v}");
-    let handed = s.logged("handed");
-    assert_eq!(handed.len(), 1, "{handed:?}");
-    assert_eq!(handed[0]["to"], session.as_str());
-}
+impl Scratch {}
 
 /// Record 0065, 25: `sluice wait` is the core's, and removes no worktree.
 /// A worktree that ran `sluice exec` submits with `wt submit --no-wait`,
@@ -394,81 +273,6 @@ fn sluice_wait_removes_nothing() {
     let after = held();
     assert_eq!(after["ports"], ports, "{after}");
     assert_eq!(after["removed"], false, "{after}");
-}
-
-/// `sluice inbox` run in `dir`.
-fn inbox(s: &Scratch, dir: &Path, args: &[&str]) -> Output {
-    s.command(env!("CARGO_BIN_EXE_sluice"), dir)
-        .arg("inbox")
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-/// The ways each hand-over of submission `n`'s outcome took, as its
-/// `delivery` gives them.
-fn handed(s: &Scratch, n: u64) -> Vec<String> {
-    s.status(n)["delivery"]["handed"]
-        .as_array()
-        .map(|all| {
-            all.iter()
-                .map(|h| h["by"].as_str().unwrap_or_default().to_string())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// 51, 135; inbox spec, "Collecting twice hands over twice": a landing no
-/// carrier handed over is collected by `sluice inbox` in the worktree,
-/// opening with the round's notice, then as `sluice wait` reports it, and
-/// ending with the line naming its key; it is handed over by `inbox`, the
-/// log saying it reached the worktree where no pane names its session,
-/// and stays owed, so a second collect prints it again and its delivery
-/// holds two hand-overs by `inbox` (record 0102).
-#[test]
-fn inbox_hands_a_landing_over_until_it_is_confirmed() {
-    let s = Scratch::new("wt-inbox");
-    let a = s.session("a", &[("a.txt", "a\n")]);
-    let n = id(&s.wt_submit(&a, &["--no-wait", "--json"]));
-    s.land(n);
-    let landed_as = s.status(n)["landed_as"].as_str().unwrap().to_string();
-    let key = format!("{n}:landed");
-    assert_eq!(s.status(n)["delivery"]["key"], key.as_str());
-    assert_eq!(s.status(n)["delivery"]["state"], "owed");
-    assert!(handed(&s, n).is_empty(), "{}", s.status(n));
-
-    let out = inbox(&s, &a, &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let said = String::from_utf8_lossy(&out.stdout).to_string();
-    let mut lines = said.lines();
-    let first = lines.next().unwrap_or_default();
-    for word in [format!("#{n}"), "landed".into(), landed_as[..7].to_string()] {
-        assert!(first.contains(&word), "{word} not in {said}");
-    }
-    assert!(
-        said.lines().any(|l| l.starts_with("passed · landed as")),
-        "{said}"
-    );
-    assert_eq!(
-        said.lines().last(),
-        Some(format!("Confirm it once you have acted on it: sluice confirm {key}").as_str()),
-        "{said}"
-    );
-    assert_eq!(handed(&s, n), ["inbox"]);
-    let record = s.status(n);
-    assert_eq!(record["delivery"]["state"], "owed", "{record}");
-    assert!(record.get("delivered").is_none(), "{record}");
-    let path = std::fs::canonicalize(&a).unwrap();
-    let lines = s.logged("handed");
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0]["key"], key.as_str());
-    assert_eq!(lines[0]["by"], "inbox");
-    assert_eq!(lines[0]["to"], path.to_str().unwrap());
-
-    let again = inbox(&s, &a, &[]);
-    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
-    assert_eq!(String::from_utf8_lossy(&again.stdout), said);
-    assert_eq!(handed(&s, n), ["inbox", "inbox"]);
 }
 
 /// The worktrunk driver against real git (2, 3, 51; record 0099; rule

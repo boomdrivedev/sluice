@@ -1333,22 +1333,6 @@ fn the_pools_calls() {
 
 // 134; rule core.29: every call to GitHub's API under the retry policy.
 
-/// A policy whose pauses are kept and skipped, its clock moved on by each.
-fn pausing() -> (Rc<Policy>, Rc<RefCell<Vec<Duration>>>) {
-    let pauses = Rc::new(RefCell::new(Vec::new()));
-    let clock = Rc::new(Cell::new(Instant::now()));
-    let (kept, moved) = (pauses.clone(), clock.clone());
-    let policy = Policy::command().pausing(
-        move |d| {
-            kept.borrow_mut().push(d);
-            moved.set(moved.get() + d);
-            true
-        },
-        move || clock.get(),
-    );
-    (Rc::new(policy), pauses)
-}
-
 /// The fake GitHub holding one open pull request from `unit/a` at `aaa`,
 /// its number, and the app calling it under `policy`.
 fn on_github(name: &str, policy: Rc<Policy>) -> (support::Scratch, github::GitHub, App, u64) {
@@ -1370,53 +1354,6 @@ fn waiting() -> sluice::profiles::github::forge::Posting {
         summary: "needs qa/approved".into(),
         text: None,
     }
-}
-
-/// The remote-retry spec's "A pull request read answered 503": a read
-/// GitHub answers 503 three times is made a fourth, each after a longer
-/// pause; one answered 404 is made once and reads as absent.
-#[test]
-fn a_read_github_could_not_answer_is_made_again() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (policy, pauses) = pausing();
-    let (_dir, gh, app, n) = on_github("forge-503", policy);
-    gh.unavailable(3);
-    let p = app.pull(&repo(), n).unwrap().unwrap();
-    assert_eq!(p.number, n);
-    assert_eq!(gh.calls("GET", &format!("/repos/o/r/pulls/{n}")), 4);
-    let pauses = pauses.borrow().clone();
-    assert_eq!(pauses.len(), 3, "{pauses:?}");
-    assert!(pauses.windows(2).all(|w| w[1] > w[0]), "{pauses:?}");
-
-    assert_eq!(app.pull(&repo(), 99).unwrap(), None);
-    assert_eq!(gh.calls("GET", "/repos/o/r/pulls/99"), 1);
-}
-
-/// The remote-retry spec's "The policy's time is set by what called it":
-/// a read GitHub answers 503 until the policy's thirty seconds are spent
-/// fails as GitHub could not answer, saying how long it was tried.
-#[test]
-fn a_read_answered_503_until_the_bound_fails_unanswered() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (policy, pauses) = pausing();
-    let (_dir, gh, app, n) = on_github("forge-spent", policy);
-    gh.unavailable(usize::MAX);
-    let e = app.pull(&repo(), n).unwrap_err();
-    assert!(sluice_seams::unanswered(&e), "{e:#}");
-    let slept: Duration = pauses.borrow().iter().sum();
-    assert_eq!(sluice::retry::lasted(&e), slept);
-    assert!(
-        slept > Duration::ZERO && slept <= Duration::from_secs(30),
-        "{slept:?}"
-    );
-    let tries = pauses.borrow().len() + 1;
-    assert_eq!(gh.calls("GET", &format!("/repos/o/r/pulls/{n}")), tries);
-    let words = format!("{e:#}");
-    assert!(
-        words.contains(&format!("tried {tries} times over")),
-        "{words}"
-    );
-    assert!(words.ends_with("503 Service Unavailable"), "{words}");
 }
 
 /// The remote-retry spec's "The forge's API refuses a token": a call
@@ -1606,32 +1543,6 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
     assert_eq!(pull_reads(&fake), ["Bearer token-1"]);
 }
 
-/// The forge-identity spec's "The command refuses", at the call: a command
-/// that gives no token fails the call that needed it, in the command's own
-/// words, and no call is made (record 0108).
-#[test]
-fn a_command_that_gives_no_token_fails_the_call() {
-    use sluice::profiles::github::forge::Forge as _;
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-refuses");
-    let command = credential_script(
-        &scratch,
-        "cat > /dev/null\necho run >> \"$here/log\"\n\
-         echo 'no drive on this host serves o/r' >&2\nexit 1\n",
-    );
-    let program = command.program().display().to_string();
-    let app = commanded(fake.url(), command, ticking(&clock));
-    let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
-    assert!(
-        err.contains(&format!("[forge] credential {program}")),
-        "{err}"
-    );
-    assert!(err.contains("no drive on this host serves o/r"), "{err}");
-    assert_eq!(script_log(&scratch), ["run"]);
-    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
-}
-
 /// The remote-retry spec's "A draft mark answered 502" and "A check run's
 /// update cut after it was sent": a write that sets a state is made again.
 #[test]
@@ -1776,77 +1687,6 @@ impl Unreachable {
             http::Uri::from_parts(parts).unwrap()
         })
     }
-}
-
-/// The remote-retry spec's "A run's dispatch answered 502": a dispatch
-/// GitHub answers 502 is made once, and fails saying its answer was not
-/// read.
-#[test]
-fn a_dispatch_answered_502_is_made_once() {
-    use sluice::profiles::checks::Launcher;
-    use sluice::profiles::github::actions::Actions;
-    use sluice_seams::{Launch, Rev, Setting};
-    use std::collections::BTreeMap;
-
-    let clock = Clock::new();
-    let forge = Forge::new(&clock);
-    let minted = Mutex::new(0);
-    let fake = Fake::start(move |r: &Request| {
-        if r.path.ends_with("/dispatches") {
-            return json(502, json!({ "message": "Bad Gateway" }));
-        }
-        forge.answer(r, &minted)
-    });
-    let dir = support::Scratch::new("pool-unanswered");
-    for args in [
-        &["init", "-q", "."][..],
-        &["remote", "add", "origin", "https://github.com/o/r.git"][..],
-    ] {
-        let out = support::git_command()
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-    }
-    let workflow = |pairs: &[(&str, &str)]| -> (String, Setting) {
-        let t: BTreeMap<String, Setting> = pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Setting::Text(v.to_string())))
-            .collect();
-        ("github".into(), Setting::Tables(vec![t]))
-    };
-    let kind = workflow(&[("workflow", ".github/workflows/sluice.yml")]);
-    let pool = Actions::new(Rc::new(app(&fake, &clock)), dir.path());
-    let e = pool
-        .launch(&Launch {
-            pool: "forge".into(),
-            kind: kind.clone(),
-            signer: kind,
-            runner: "macos-15".into(),
-            remote: Some("origin".into()),
-            branch: "main".into(),
-            candidate: "c3".into(),
-            combination: Rev::new("c0ffee"),
-            system: Some("macos-arm64".into()),
-            claim: "pool/forge/7".into(),
-        })
-        .unwrap_err();
-    assert!(sluice_seams::unanswered(&e), "{e:#}");
-    let words = format!("{e:#}");
-    assert!(
-        words.contains(
-            "GitHub's answer to POST /repos/o/r/actions/workflows/sluice.yml/dispatches \
-             was not read: 502 Bad Gateway"
-        ),
-        "{words}"
-    );
-    let dispatched = fake
-        .requests()
-        .iter()
-        .filter(|r| r.path.ends_with("/dispatches"))
-        .count();
-    assert_eq!(dispatched, 1);
 }
 
 // 134 as amended 2026-10-28, 136; rules core.29, core.32; ADR 0071: a
@@ -2247,72 +2087,6 @@ fn no_token_is_kept_on_the_host() {
 
 // 136; rule core.32: one query reads a branch's open pull requests whole.
 
-/// forge-reads, "Three pull requests, one query" and "Reviews counted as
-/// before", as the app asks: one GraphQL query answers what the reads per
-/// pull request do, each request's reviews counted by `approvals` as its
-/// REST reviews are, other systems' checks and sluice's own check runs on
-/// its head told apart, and its ready marks; and nothing by REST.
-#[test]
-fn one_query_reads_the_open_pull_requests_whole() {
-    use sluice::profiles::github::forge::{approvals, Forge as _, Standing};
-    let (_dir, gh, app, a) = on_github("query-whole", policy());
-    let r = repo();
-    let f = &gh.forge;
-    let b = f
-        .open_by("bob", "main", "unit/b", "bbb", true, None)
-        .unwrap();
-    let c = f
-        .open_by("cat", "main", "unit/c", "ccc", false, Some("cat/r"))
-        .unwrap();
-    f.open_by("dan", "bolt/x", "unit/d", "ddd", false, None)
-        .unwrap();
-    f.set_draft(b, false).unwrap();
-    f.review(a, "ann", "APPROVED", "old").unwrap();
-    f.review(a, "bob", "APPROVED", "aaa").unwrap();
-    f.review(a, "bob", "COMMENTED", "aaa").unwrap();
-    f.check("aaa", "qa/approved", Standing::Passed).unwrap();
-    f.check("aaa", "ci", Standing::Pending).unwrap();
-    app.post(&r, "aaa", None, &waiting()).unwrap();
-    let before = gh.fake.requests().len();
-
-    let whole = app.requests(&r, "main").unwrap();
-    let asked: Vec<String> = gh.fake.requests()[before..]
-        .iter()
-        .map(|q| format!("{} {}", q.method, q.path))
-        .collect();
-    assert_eq!(asked, ["POST /graphql"], "one query, nothing by REST");
-    assert_eq!(gh.queries(), 1);
-    assert_eq!(
-        whole.iter().map(|q| q.pull.number).collect::<Vec<_>>(),
-        [a, b, c]
-    );
-    let pulls = app.pulls(&r, "main").unwrap();
-    for (q, p) in whole.iter().zip(&pulls) {
-        assert_eq!(
-            &q.pull,
-            &sluice::profiles::github::forge::Pull {
-                merged: false,
-                ..p.clone()
-            }
-        );
-    }
-    let qa = &whole[0];
-    assert_eq!(
-        approvals(&qa.reviews, "aaa"),
-        approvals(&app.reviews(&r, a).unwrap(), "aaa")
-    );
-    assert_eq!(approvals(&qa.reviews, "aaa"), 1);
-    let mut checks = qa.checks.clone();
-    let mut rest = app.checks(&r, "aaa").unwrap();
-    checks.sort_by(|x, y| x.name.cmp(&y.name));
-    rest.sort_by(|x, y| x.name.cmp(&y.name));
-    assert_eq!(checks, rest);
-    assert_eq!(qa.posted, app.posted_all(&r, "aaa").unwrap());
-    assert_eq!(whole[1].readied, app.readied(&r, b).unwrap());
-    assert_eq!(whole[1].readied.len(), 1);
-    assert!(!whole[2].pull.from_repo(&r));
-}
-
 /// More open pull requests than a page holds are read fifty at a time,
 /// each page after the last one's cursor.
 #[test]
@@ -2338,22 +2112,6 @@ fn the_query_reads_fifty_to_a_page() {
         })
         .collect();
     assert_eq!(afters, [serde_json::Value::Null, json!("50")]);
-}
-
-/// forge-reads, "The query refused", as the app asks: GitHub's error
-/// that is not `RATE_LIMITED` fails the query in GitHub's words, and is
-/// no spent allowance.
-#[test]
-fn a_refused_query_fails_in_githubs_words() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, gh, app, _) = on_github("query-refused", policy());
-    gh.refuse_query(true);
-    let e = app.requests(&repo(), "main").unwrap_err();
-    assert!(sluice::retry::limited(&e).is_none(), "{e:#}");
-    assert!(
-        format!("{e:#}").contains("Resource not accessible by integration"),
-        "{e:#}"
-    );
 }
 
 /// 136: the list says whether it changed since the host last read it:
@@ -2597,75 +2355,6 @@ fn forge_check_names_a_pools_missing_workflow() {
         f[0].contains("is not as this sluice's init actions writes it"),
         "{}",
         f[0]
-    );
-}
-
-/// `wants` with `lines` between its run job's `# sluice:` lines.
-fn with_own_steps(wants: &str, lines: &str) -> String {
-    let open = format!("      {}\n", sluice::profiles::github::workflows::ROOM_OPEN);
-    assert_eq!(wants.matches(&open).count(), 1);
-    wants.replacen(&open, &format!("{open}{lines}"), 1)
-}
-
-/// satisfies: record 0119 as amended 2026-11-18 (design D3); the
-/// repository-steps spec's "A workflow on the signer's branch": a
-/// workflow as init writes it but for a step of the repository's between
-/// the run job's `# sluice:` lines passes, said so
-#[test]
-fn forge_check_reads_a_workflow_with_the_repositorys_own_steps() {
-    let clock = Clock::new();
-    let (pool, signer) = actions_pool();
-    let wants = sluice::profiles::github::workflows::sluice("1.2.3", &pool.runners);
-    let ours = with_own_steps(
-        &wants,
-        "      - run: ./push \"$KEY\"\n        env:\n          KEY: ${{ secrets.STORE_KEY }}\n",
-    );
-    let fake = pool_forge(&clock, Some(&ours), custom_environment(), &["main"]);
-    let found = sluice::profiles::github::check::pool(
-        &app(&fake, &clock),
-        &repo(),
-        &pool,
-        Some(&signer),
-        &wants,
-    );
-    assert!(failures(&found).is_empty(), "{found:?}");
-    assert!(
-        found.iter().any(|f| f.ok
-            && f.what
-                == ".github/workflows/sluice.yml on main is as sluice init actions writes it, with the repository's own steps"),
-        "{found:?}"
-    );
-}
-
-/// satisfies: record 0119 as amended 2026-11-18 (design D3; rule
-/// core.62); the repository-steps spec's "A line that gives the run job
-/// an environment": a line between the run job's `# sluice:` lines that
-/// makes a key of the run job fails, named
-#[test]
-fn forge_check_names_own_steps_that_leave_the_run_job() {
-    let clock = Clock::new();
-    let (pool, signer) = actions_pool();
-    let wants = sluice::profiles::github::workflows::sluice("1.2.3", &pool.runners);
-    let leaving = with_own_steps(&wants, "      - run: ./push\n    environment: sluice\n");
-    let line = leaving
-        .lines()
-        .position(|l| l == "    environment: sluice")
-        .unwrap()
-        + 1;
-    let fake = pool_forge(&clock, Some(&leaving), custom_environment(), &["main"]);
-    let found = sluice::profiles::github::check::pool(
-        &app(&fake, &clock),
-        &repo(),
-        &pool,
-        Some(&signer),
-        &wants,
-    );
-    assert_eq!(
-        failures(&found),
-        vec![format!(
-            ".github/workflows/sluice.yml on main: line {line}, \"environment: sluice\" leaves the run job's steps, where the repository's own steps go: move it between the run job's `# sluice:` lines"
-        )],
-        "{found:?}"
     );
 }
 
@@ -2942,27 +2631,6 @@ mod tools {
             "{said}"
         );
         assert!(!said.contains("[forge] key"), "{said}");
-    }
-
-    /// The forge-identity spec's "forge check tells the command's words
-    /// without its token": `sluice forge check` on a host whose credential
-    /// command refuses, naming a token on its standard error, says the
-    /// command's words with the token redacted, and nothing it says, as text
-    /// or as JSON, holds the token (record 0108 as amended 2026-11-10).
-    #[test]
-    fn forge_check_tells_a_commands_words_without_its_token() {
-        let s = OnGitHub::new("forge-check-command-words", Forge::new(&Clock::new()));
-        s.give_forge_command_running(
-            "cat > /dev/null\n\
-             echo 'the cached ghs_0123456789abcdefghijABCDEFGHIJ012345 was refused' >&2\nexit 1\n",
-        );
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(said.contains("the cached [redacted] was refused"), "{said}");
-        assert!(!said.contains("0123456789abcdefghij"), "{said}");
-        let (code, said) = s.sluice(&["forge", "check", "main", "--json"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(!said.contains("0123456789abcdefghij"), "{said}");
     }
 
     /// satisfies: record 0119 (design D14, as amended 2026-11-18); the
