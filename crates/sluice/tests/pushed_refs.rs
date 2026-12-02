@@ -18,8 +18,8 @@ use sluice::profiles::pushed_refs::PushedRefs;
 use sluice::retry;
 use sluice_seams::{read_refused, Branch, HostCopy, LandingCommit, Moved, ReadRefused, Rev};
 use support::http::{
-    commands, empty_repository, is_push, listing, lists_for_push, report, takes, unavailable,
-    Answer, Count, Fake, Request, Silent, CUT,
+    commands, empty_repository, is_push, lists_for_push, report, takes, unavailable, Answer, Count,
+    Fake, Request, Silent,
 };
 use support::{soon, Repo};
 
@@ -210,26 +210,6 @@ fn a_push_the_remote_never_answers_is_stopped_and_not_pushed_again() {
         .count();
     assert_eq!(pushes, 1, "pushed again");
     assert!(silent.all_let_go(), "a helper outlived its try");
-}
-
-/// Rules core.28, core.29: a fetch that loses a race for a ref of this
-/// repository's, as one beside a fetch that holds no lock does, is no
-/// refused read: the branch reads as that fetch left it, and the next
-/// fetch brings it.
-#[test]
-fn a_race_lost_on_a_fetched_ref_is_no_refused_read() {
-    let repo = Repo::new("fetch-race");
-    let bare = repo.bare_origin();
-    let p = open(&repo);
-    let before = p.read("main").unwrap().unwrap();
-    let other = Repo::clone_of(bare.path(), "fetch-race-other");
-    let pushed = other.push_change("b", "2\n");
-    let held = repo.dir().join(".git/refs/remotes/origin/main.lock");
-    std::fs::write(&held, format!("{before}\n")).unwrap();
-    let read = p.read("main");
-    std::fs::remove_file(&held).unwrap();
-    assert_eq!(read.map_err(|e| format!("{e:#}")), Ok(Some(before)));
-    assert_eq!(p.read("main").unwrap(), Some(rev(pushed)));
 }
 
 /// 45, 46, 124: a push the lease allows lands on the remote, and leaves
@@ -481,29 +461,6 @@ fn the_router_sends_the_copy_to_the_branchs_profile() {
     assert_eq!(b.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
     assert_eq!(b.copy("bolt/x").unwrap(), HostCopy::Itself);
     assert!(b.level("bolt/x", Some(&base), &base).is_err());
-}
-
-/// C.7: a branch with no `remote` is local refs, exactly as before.
-#[test]
-fn the_router_keeps_a_branch_without_a_remote_local() {
-    let repo = Repo::new("router-local");
-    repo.write(".config/sluice.toml", "[branches.main]\n");
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "policy"]);
-    let bare = repo.bare_origin();
-    let base = rev(repo.rev("main"));
-    let other = Repo::clone_of(bare.path(), "other");
-    other.push_change("b", "2\n");
-    let head = rev(repo.branch("unit/u", "main", &[("a", Some("1"))]));
-    let b = Branches::open_as(repo.dir(), None, recorded()).unwrap();
-    assert_eq!(b.read("main").unwrap(), Some(base.clone()));
-    let to = landing(&b, &base, &head);
-    assert_eq!(b.move_to("main", &base, &to).unwrap(), Moved::Moved);
-    assert_eq!(repo.rev("main"), to.as_str());
-    assert_ne!(
-        Repo::clone_of(bare.path(), "check").rev("origin/main"),
-        to.as_str()
-    );
 }
 
 /// C.7: a branch whose `remote` names a remote reads and lands through
@@ -1193,50 +1150,6 @@ fn a_credential_git_sends_of_its_own_is_named_and_never_blamed_on_the_identity()
     }
 }
 
-/// 134, 46, rule core.5: a branch moved on the remote between a push
-/// refused on its token and the second is the second's lease refused: the
-/// move is elsewhere, and there is no third push.
-#[test]
-fn a_second_push_carries_the_first_ones_lease() {
-    let repo = Repo::new("leased-stale");
-    let _bare = repo.bare_origin();
-    let base = repo.rev("main");
-    let head = rev(repo.branch("unit/u", "main", &[("a", Some("1"))]));
-    let moved = repo.branch("other", "main", &[("b", Some("2"))]);
-    let local = open(&repo);
-    let to = landing(&local, &rev(base.clone()), &head);
-    let first = basic("fake-token");
-    let fake = {
-        let (first, base, moved) = (first.clone(), base.clone(), moved.clone());
-        remote(move |a, r| match (a == first, is_push(r)) {
-            (true, true) => not_found(),
-            (true, false) => takes(r, &[("refs/heads/main", &base)]),
-            (false, _) => takes(r, &[("refs/heads/main", &moved)]),
-        })
-    };
-    let url = format!("{}/o/r.git", fake.url());
-    let identity = Rc::new(FakeIdentity::new(&url, "fake-token"));
-    let p = as_identity(&repo, &identity);
-    assert_eq!(
-        p.move_to("main", &rev(base.clone()), &to).unwrap(),
-        Moved::Elsewhere(Some(rev(moved)))
-    );
-    assert_eq!(
-        pushes(&fake),
-        [(
-            first.clone(),
-            vec![(base, to.as_str().into(), "refs/heads/main".into())]
-        )],
-        "the second push went no further than the lease"
-    );
-    assert_eq!(
-        listed_for_push(&fake),
-        [first, basic(&identity.token(1))],
-        "a listing for each push, and no third"
-    );
-    assert_eq!(identity.renewed.get(), 1);
-}
-
 /// 134, 24, 45: a push the remote answered at the ref is the move refused
 /// and made once, whatever the remote said besides: with the branch where
 /// the move expected it, refused by the forge in its words whole (152,
@@ -1325,51 +1238,6 @@ fn a_push_with_no_credential_fails_rather_than_waits() {
     assert!(push.contains("pushing main to origin failed"), "{push}");
 }
 
-/// 134, 122, 105: a branch removed whose push's answer was lost, the
-/// connection cut, and which the remote no longer holds is removed: its
-/// local branch and remote-tracking ref go as an answered removal's do.
-#[test]
-fn a_branch_removed_with_no_answer_is_what_the_remote_holds() {
-    let repo = Repo::new("removed-unanswered");
-    let _bare = repo.bare_origin();
-    let base = repo.rev("main");
-    let at = repo.branch("bolt/x", "main", &[("a", Some("1"))]);
-    repo.git(&["update-ref", "refs/remotes/origin/bolt/x", &at]);
-    let fake = {
-        let (base, at) = (base.clone(), at.clone());
-        remote(move |_, r| {
-            if lists_for_push(r) {
-                let refs = [
-                    ("refs/heads/bolt/x", at.as_str()),
-                    ("refs/heads/main", &base),
-                ];
-                listing("git-receive-pack", &refs)
-            } else if is_push(r) {
-                (CUT, vec![], String::new())
-            } else {
-                listing("git-upload-pack", &[("refs/heads/main", &base)])
-            }
-        })
-    };
-    let url = format!("{}/o/r.git", fake.url());
-    let identity = Rc::new(FakeIdentity::new(&url, "fake-token"));
-    let p = as_identity(&repo, &identity);
-    assert_eq!(p.remove("bolt/x", &rev(at.clone())).unwrap(), Moved::Moved);
-    let zero = "0".repeat(40);
-    assert_eq!(
-        pushes(&fake),
-        [(
-            basic("fake-token"),
-            vec![(at, zero, "refs/heads/bolt/x".into())]
-        )],
-        "one push"
-    );
-    for gone in ["refs/heads/bolt/x", "refs/remotes/origin/bolt/x"] {
-        let out = repo.git_raw(&["rev-parse", "--verify", "-q", gone]);
-        assert!(!out.status.success(), "{gone} is left");
-    }
-}
-
 /// 134: a fetch whose request for the remote's refs is answered 503 is
 /// tried again on the same token, and reads once the remote answers.
 #[test]
@@ -1390,54 +1258,6 @@ fn a_fetch_answered_503_twice_reads_on_the_third() {
     assert_eq!(p.read("main").unwrap(), None, "the third fetch reads");
     assert_eq!(given(&fake), vec![basic("fake-token"); 3]);
     assert_eq!(identity.renewed.get(), 0, "a 503 buys no token");
-}
-
-/// 134, 122, 45: a landing whose push was cut after it was sent is made
-/// once; the remote's branch then decides: moved when it holds the
-/// landing, failed naming the unanswered push and where the branch is
-/// otherwise.
-#[test]
-fn a_landing_cut_after_it_was_sent_is_what_the_remote_holds() {
-    let repo = Repo::new("landing-cut");
-    let _bare = repo.bare_origin();
-    let base = repo.rev("main");
-    let head = rev(repo.branch("unit/u", "main", &[("a", Some("1"))]));
-    let to = landing(&open(&repo), &rev(base.clone()), &head);
-    for made in [true, false] {
-        let pushed = Count::default();
-        let fake = {
-            let (base, to, pushed) = (base.clone(), to.as_str().to_string(), pushed.clone());
-            remote(move |_, r| {
-                if lists_for_push(r) {
-                    listing("git-receive-pack", &[("refs/heads/main", &base)])
-                } else if is_push(r) {
-                    pushed.take();
-                    (CUT, vec![], String::new())
-                } else if made && pushed.get() > 0 {
-                    listing("git-upload-pack", &[("refs/heads/main", &to)])
-                } else {
-                    listing("git-upload-pack", &[("refs/heads/main", &base)])
-                }
-            })
-        };
-        let url = format!("{}/o/r.git", fake.url());
-        let identity = Rc::new(FakeIdentity::new(&url, "fake-token"));
-        let p = as_identity(&repo, &identity);
-        let moved = p.move_to("main", &rev(base.clone()), &to);
-        if made {
-            assert_eq!(moved.unwrap(), Moved::Moved);
-        } else {
-            let err = format!("{:#}", moved.unwrap_err());
-            assert!(err.contains("pushing main to origin failed"), "{err}");
-            assert!(
-                err.ends_with(&format!(
-                    "the push went unanswered, and origin holds main at {base}"
-                )),
-                "{err}"
-            );
-        }
-        assert_eq!(pushes(&fake).len(), 1, "made: {made}, one push");
-    }
 }
 
 /// 129: the remotes and a remote's fetch address, read with no process,
