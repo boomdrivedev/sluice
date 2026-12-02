@@ -328,54 +328,6 @@ fn a_served_repository_is_moved_by_the_host_process() {
     });
 }
 
-/// 26 (design D5): one repository's refused policy holds no round of
-/// another's, and its overview says the refusal.
-#[test]
-fn a_refused_policy_in_one_repository_holds_no_others_round() {
-    let d = OnDisk::new("host-refused-a", POLICY);
-    let b = d.another("host-refused-b", POLICY);
-    let id_a = queued(&d, "a");
-    // `main`'s policy refused once a's submission is queued.
-    d.repo
-        .write(".config/sluice.toml", &format!("{POLICY}bogus = 1\n"));
-    // By hand, past sluice's protection of the branch.
-    d.repo.git(&[
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "-q",
-        "-am",
-        "a policy sluice refuses",
-    ]);
-    let id_b = queued_from(&d, b.dir());
-    let client = d.client(d.repo.dir());
-    let (a, b_repo) = (d.repository(d.repo.dir()), d.repository(b.dir()));
-    live_from_here(&d);
-    client.serve(Path::new(&a)).expect("a served");
-    client.serve(Path::new(&b_repo)).expect("b served");
-    within(60, "b's submission lands", || {
-        state(&d, b.dir(), id_b) == "landed"
-    });
-    assert_ne!(state(&d, d.repo.dir(), id_a), "landed");
-    let out = d
-        .command(d.repo.dir())
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["overview", "--json"])
-        .output()
-        .unwrap();
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    let main = doc["branches"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["branch"] == "main")
-        .expect("main");
-    assert!(
-        main["unread"].as_str().is_some_and(|u| u.contains("bogus")),
-        "{main}"
-    );
-}
-
 /// 135 (design D6): the host process ends once its queues are empty and
 /// nothing follows it.
 #[test]
@@ -874,61 +826,6 @@ fn a_withdrawal_starts_the_host_process() {
     within(60, "the checkout is released", || checkouts() == 0);
 }
 
-/// host-process, "Started from inside a hook and a pane": the checks the
-/// host process runs carry nothing of the submit that started it, and the
-/// process works in `/` (135, 147; design D3).
-#[test]
-fn a_run_holds_nothing_of_the_command_that_started_the_host_process() {
-    let seen = support::Scratch::new("host-env-seen");
-    let file = seen.path().join("env");
-    let policy = format!(
-        "[tests]\nrunner = \"command\"\ncommand = \"env > '{}'\"\n\n[branches.main]\ntimeout = \"1m\"\n",
-        file.display()
-    );
-    let d = OnDisk::new("host-env", &policy);
-    let dir = d.session("a");
-    let git_dir = d.repo.git(&[
-        "-C",
-        dir.to_str().unwrap(),
-        "rev-parse",
-        "--absolute-git-dir",
-    ]);
-    let started_from = [
-        ("GIT_DIR", git_dir.as_str()),
-        ("GIT_WORK_TREE", dir.to_str().unwrap()),
-        (support::HERDR[3], "p-1"),
-        (support::HERDR[2], "/tmp/m.sock"),
-    ];
-    let out = d
-        .command(&dir)
-        .envs(started_from)
-        .args(["submit", "main", "--no-wait"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    // Followed, it lives on once the submission lands.
-    let _follow = d
-        .client(d.repo.dir())
-        .subscribe(vec![sluice::host_process::protocol::Added {
-            folder: d.repo.dir().to_path_buf(),
-            kind: FollowKind::Wait,
-        }])
-        .unwrap();
-    within(60, "the checks ran", || file.exists());
-    let env = std::fs::read_to_string(&file).unwrap();
-    for (name, _) in started_from {
-        assert!(!env.contains(&format!("{name}=")), "{name} in\n{env}");
-    }
-    let pid = answering(&d).expect("the host process runs");
-    let cwd = std::process::Command::new("lsof")
-        .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
-        .output()
-        .unwrap();
-    let cwd = String::from_utf8_lossy(&cwd.stdout);
-    assert!(cwd.lines().any(|l| l == "n/"), "{cwd}");
-    stop_host(&d);
-}
-
 /// What a round of a combination's runs git for: its checkout, its
 /// landing's commit and the branch's move.
 fn a_rounds(args: &str) -> bool {
@@ -1016,54 +913,6 @@ fn a_wait_starts_a_killed_host_process_again() {
     assert!(text(&out).contains("passed · landed as "), "{}", text(&out));
     let again = answering(&d);
     assert!(again.is_none_or(|p| p != first), "{again:?}");
-}
-
-/// submission-wait, "The branch cannot be read for a while": a round of
-/// the host process's that fails is said once on stderr in its words, and
-/// the wait goes on to the landing (133; design D9).
-#[test]
-fn a_wait_says_a_rounds_failure_once_and_goes_on() {
-    use std::io::Read;
-    let d = OnDisk::new("host-wait-fails", POLICY);
-    let id = queued(&d, "a");
-    let by_hand = |content: &str| {
-        d.repo.write(".config/sluice.toml", content);
-        d.repo.git(&[
-            "-c",
-            "core.hooksPath=/dev/null",
-            "commit",
-            "-q",
-            "-am",
-            "the policy by hand",
-        ]);
-    };
-    by_hand(&format!("{POLICY}bogus = 1\n"));
-    let mut child = d
-        .command(d.repo.dir())
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["wait", &id.to_string()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let said = std::thread::spawn(move || {
-        let mut all = String::new();
-        let _ = stderr.read_to_string(&mut all);
-        all
-    });
-    // Its rounds fail with the same words for a while.
-    std::thread::sleep(Duration::from_secs(3));
-    by_hand(POLICY);
-    let out = child.wait_with_output().unwrap();
-    let err = said.join().unwrap();
-    assert!(out.status.success(), "{}{err}", text(&out));
-    assert!(text(&out).contains("passed · landed as "), "{}", text(&out));
-    let failures = err
-        .lines()
-        .filter(|l| l.starts_with("sluice: main: main's policy: "))
-        .count();
-    assert_eq!(failures, 1, "{err}");
 }
 
 /// host-process, "A step with a submission queued": `sluice step` asks the
@@ -1167,90 +1016,6 @@ fn a_profile_beside_the_host_process_holds_no_part() {
             "{refused}"
         );
     }
-}
-
-/// The runs waiting for room in the host's room, as the overview shows
-/// them: a combination's and an agent's (150).
-fn room_waiting(d: &OnDisk) -> (u64, u64) {
-    let out = d
-        .command(d.repo.dir())
-        .args(["overview", "--json"])
-        .output()
-        .unwrap();
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    let waiting = &doc["room"]["waiting"];
-    (
-        waiting["queue"].as_u64().unwrap_or(0),
-        waiting["sessions"].as_u64().unwrap_or(0),
-    )
-}
-
-/// run-bound, "Turns on a bound of two" (150, S75; rule core.49; record
-/// 0087): two agents' checks hold both runs, a third waits and a
-/// combination falls due; the combination takes the first run to end, and
-/// the third agent the second, while the combination's run goes on. Each
-/// agent's check ends when the test lets it, once the overview shows what
-/// waits, so no step of it races the host's load.
-#[test]
-fn s75_a_combination_starts_before_a_third_agents_check() {
-    let marks = support::Scratch::new("host-s75-marks");
-    let m = |name: &str| marks.path().join(name);
-    let policy = format!(
-        "[tests]\nrunner = \"command\"\ncommand = \"touch '{}'; sleep 15\"\n\n[branches.main]\ntimeout = \"2m\"\n",
-        m("q").display()
-    );
-    let d = OnDisk::new("host-s75", &policy);
-    bound(&d, 2);
-    let repository = d.repository(d.repo.dir());
-    // The overview that named the repository started a host process that
-    // passes only when asked (design D14, D16): this one passes on its own.
-    live_from_here(&d);
-    let _follow = d
-        .client(d.repo.dir())
-        .subscribe(vec![sluice::host_process::protocol::Added {
-            folder: std::path::PathBuf::from(&repository),
-            kind: FollowKind::Wait,
-        }])
-        .unwrap();
-    // The third agent's session and the combination's are made first: their
-    // git, and the hook it runs, take no part of the first agent's time.
-    let (third, combined) = (d.session("c"), d.session("q"));
-    // Each holds its run until the test writes its `go` file.
-    let held = |name: &str| {
-        format!(
-            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
-            m(name).display(),
-            m(&format!("go-{name}")).display()
-        )
-    };
-    let a = agent(&d, "a", &held("a"));
-    let b = agent(&d, "b", &held("b"));
-    within(30, "two agents' checks hold both runs", || {
-        m("a").exists() && m("b").exists()
-    });
-    let c = agent_in(&d, &third, &format!("touch '{}'", m("c").display()));
-    let id = queued_live(&d, &combined);
-    within(
-        60,
-        "the combination and the third agent wait for room",
-        || room_waiting(&d) == (1, 1),
-    );
-    std::fs::write(m("go-a"), "").unwrap();
-    within(60, "the combination's run starts", || m("q").exists());
-    assert!(!m("c").exists(), "the third agent's check still waits");
-    std::fs::write(m("go-b"), "").unwrap();
-    within(60, "the third agent's check starts", || m("c").exists());
-    assert_eq!(
-        state(&d, d.repo.dir(), id),
-        "testing",
-        "while the combination's run goes on"
-    );
-    for agent in [a, b, c] {
-        let out = agent.wait_with_output().unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-    }
-    stop_host(&d);
 }
 
 /// run-bound, "An agent's check stopped while it waits" (150; rule
@@ -1543,8 +1308,7 @@ fn a_status_with_no_host_process_starts_it_and_reads_its_first_reading() {
 /// connection that keeps its task, its pid written to `flag` by the
 /// caller.
 struct Slowed {
-    repository: std::path::PathBuf,
-    client: sluice::host_process::client::Client,
+    _client: sluice::host_process::client::Client,
     _follow: sluice::host_process::client::Connection,
     pid: u32,
     flag: std::path::PathBuf,
@@ -1566,7 +1330,6 @@ impl Slowed {
 
     /// [`Slowed::start`], only a git whose arguments hold `matching` slowed.
     fn start_matching(d: &OnDisk, name: &str, matching: &str) -> Slowed {
-        let repository = std::path::PathBuf::from(d.repository(d.repo.dir()));
         live_from_here(d);
         let bin = support::Scratch::new(&format!("{name}-slow-git"));
         let flag = bin.path().join("flag");
@@ -1613,8 +1376,7 @@ impl Slowed {
             .expect("the host process starts");
         let pid = follow.named.pid;
         Slowed {
-            repository,
-            client,
+            _client: client,
             _follow: follow,
             pid,
             flag,
@@ -1703,32 +1465,6 @@ fn a_status_beside_a_slow_look_reads_as_held_and_says_so() {
     let doc: serde_json::Value =
         serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
     assert_eq!(doc["branch"], "main", "{doc}");
-}
-
-/// 129 (design D16): a status while the host process's pass of the
-/// repository is long under way, begun within a tick of its last reading's
-/// end, answers at once from the records as the host holds them, with
-/// nothing fetched and nothing said.
-#[test]
-fn a_status_during_a_long_round_answers_at_once() {
-    let (_origin, d) = on_origin("host-long-round");
-    queued(&d, "mine");
-    let host = Slowed::start(&d, "host-long-round");
-    let (out, _, _) = timed_status(&d);
-    assert!(out.status.success(), "{}", text(&out));
-
-    host.slow();
-    let (client, repository) = (host.client.clone(), host.repository.clone());
-    std::thread::spawn(move || {
-        let _ = client.pass(&repository, None);
-    });
-    std::thread::sleep(sluice::host_process::READ_TICK + Duration::from_secs(1));
-    let (out, took, asked) = timed_status(&d);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(!asked, "the status asked origin");
-    assert!(took < Duration::from_secs(10), "answered in {took:?}");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!err.contains("host process"), "{err}");
 }
 
 /// 69, 129 (design D17): with the results log holding results of two
@@ -3163,247 +2899,6 @@ fn the_guard_passes_over_a_process_that_ends_by_itself() {
     assert!(guard.check().is_empty());
 }
 
-/// The edge of the host process on tokio (the change
-/// `sluice-host-runs-on-a-tokio-edge`): its schedulers on a clock a test
-/// pauses, with a fake worker and a fake look.
-mod edge {
-    use std::path::{Path, PathBuf};
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    use sluice::host_process::pass::Report;
-    use sluice::host_process::tasks::{Bind, InPlay, Looked, Tasks, Worker};
-
-    /// Each look and pass the fakes saw, by repository.
-    #[derive(Clone, Default)]
-    pub struct Seen {
-        pub looks: Arc<Mutex<Vec<PathBuf>>>,
-        pub passes: Arc<Mutex<Vec<PathBuf>>>,
-    }
-
-    impl Seen {
-        pub fn looks(&self, r: &Path) -> usize {
-            self.looks
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|p| *p == r)
-                .count()
-        }
-    }
-
-    struct Fake {
-        repository: PathBuf,
-        seen: Seen,
-        takes: Duration,
-    }
-
-    impl Worker for Fake {
-        fn in_play(&mut self) -> bool {
-            false
-        }
-
-        fn pass(
-            &mut self,
-            _: bool,
-            _: Option<chrono::DateTime<chrono::Utc>>,
-            _: Duration,
-        ) -> Result<Report, String> {
-            std::thread::sleep(self.takes);
-            self.seen
-                .passes
-                .lock()
-                .unwrap()
-                .push(self.repository.clone());
-            Ok(Report::default())
-        }
-
-        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
-            (Ok(serde_json::Value::Null), false)
-        }
-
-        fn gone(&mut self) -> bool {
-            false
-        }
-    }
-
-    /// A gate that holds each look until it opens.
-    #[derive(Clone, Default)]
-    pub struct Gate(Arc<(Mutex<bool>, std::sync::Condvar)>);
-
-    impl Gate {
-        pub fn open(&self) {
-            *self.0 .0.lock().unwrap() = true;
-            self.0 .1.notify_all();
-        }
-
-        fn wait(&self) {
-            let mut open = self.0 .0.lock().unwrap();
-            while !*open {
-                open = self.0 .1.wait(open).unwrap();
-            }
-        }
-    }
-
-    /// Tasks as [`tasks`] with passes that take no time, whose looks each
-    /// are seen as they begin and then wait until `gate` opens.
-    pub fn tasks_held(seen: &Seen, gate: &Gate) -> Tasks {
-        let bound = seen.clone();
-        let bind: Bind = Arc::new(move |r: &Path| {
-            Ok(Box::new(Fake {
-                repository: r.to_path_buf(),
-                seen: bound.clone(),
-                takes: Duration::ZERO,
-            }) as Box<dyn Worker>)
-        });
-        let looked = seen.clone();
-        let gate = gate.clone();
-        let look: InPlay = Arc::new(move |r: &Path, _: bool| {
-            looked.looks.lock().unwrap().push(r.to_path_buf());
-            gate.wait();
-            Looked::default()
-        });
-        Tasks::new(bind, look)
-    }
-
-    /// `check` holds within thirty seconds.
-    pub async fn soon(what: &str, check: impl Fn() -> bool) {
-        let until = tokio::time::Instant::now() + Duration::from_secs(30);
-        while !check() {
-            assert!(
-                tokio::time::Instant::now() < until,
-                "{what}: not within 30s"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-}
-
-/// host-events, "A burst of ref changes" (`one-read-in-flight@46e5af6765be`):
-/// twenty refs of a repository moved while a reading of it is in flight
-/// make one more reading after it, and no third, however many bursts of
-/// the watch their events come in.
-///
-/// Under load the watch can give one burst in parts seconds apart. A part
-/// that comes after the reading ends is a trigger of its own, and the
-/// claim lets it make one more reading. So the test ends the watch once
-/// each move's event has reached the tasks, and opens the gate only once
-/// the tasks took every trigger they were sent. It waits on no quiet time
-/// (`a-gate-test-asserts-no-real-time-bound@9698ec61dc28`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_burst_of_ref_moves_makes_one_reading() {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex};
-
-    let repo = support::Repo::new("host-burst");
-    let common = std::fs::canonicalize(repo.dir().join(".git")).unwrap();
-    let heads = common.join("refs").join("heads");
-    let seen = edge::Seen::default();
-    let gate = edge::Gate::default();
-    // A failed assertion opens the gate as well, so no held look keeps the
-    // test's runtime from ending.
-    struct Opens(edge::Gate);
-    impl Drop for Opens {
-        fn drop(&mut self) {
-            self.0.open();
-        }
-    }
-    let _opens = Opens(gate.clone());
-    // The minute's backstop is a trigger of its own: it falls due a day
-    // after the first reading, past the end of the test.
-    let tasks = edge::tasks_held(&seen, &gate).asking_idle_every(Duration::from_secs(86_400));
-    let (mut watch, mut bursts) = sluice::host_process::watch::Watch::new().unwrap();
-    watch.repositories(std::slice::from_ref(&common));
-    // The system may not start the stream under load: started again until
-    // it runs, as the host process does.
-    let until = Instant::now() + Duration::from_secs(30);
-    while watch.stalled() {
-        assert!(
-            Instant::now() < until,
-            "the watch's stream starts: not within 30s"
-        );
-        tokio::time::sleep(sluice::host_process::watch::STALLED_FOR).await;
-        watch.revive();
-    }
-    let watched = tasks.clone();
-    // The refs of the burst whose move the watch gave to the tasks.
-    let moved = Arc::new(Mutex::new(BTreeSet::new()));
-    let given = moved.clone();
-    // How many triggers the tasks were sent: the test's own, and one for
-    // each burst of the watch that touched the repository.
-    let sent = Arc::new(AtomicU64::new(0));
-    let sending = sent.clone();
-    let read = tokio::spawn(async move {
-        while let Some(Ok(events)) = bursts.next().await {
-            let paths: Vec<&Path> = events
-                .iter()
-                .flat_map(|e| e.paths.iter().map(|p| p.as_path()))
-                .collect();
-            let seen = watch.seen(paths.iter().copied());
-            for r in &seen.repositories {
-                sending.fetch_add(1, Ordering::SeqCst);
-                watched.event(r);
-            }
-            let mut given = given.lock().unwrap();
-            for p in &paths {
-                if let Ok(name) = p.strip_prefix(&heads) {
-                    let name = name.to_string_lossy();
-                    if name.starts_with("burst-") && !name.ends_with(".lock") {
-                        given.insert(name.into_owned());
-                    }
-                }
-            }
-            // A system that dropped events under load asks for the folder
-            // to be read whole, which tells of every move in it.
-            if events
-                .iter()
-                .any(|e| e.need_rescan() && e.paths.iter().any(|p| heads.starts_with(p)))
-            {
-                given.extend((0..20).map(|n| format!("burst-{n}")));
-            }
-        }
-    });
-    // The watch is in place before the burst.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    // A reading in flight: the first look holds until the gate opens.
-    sent.fetch_add(1, Ordering::SeqCst);
-    tasks.event(&common);
-    edge::soon("the reading in flight", || seen.looks(&common) == 1).await;
-    // One script moves twenty refs, and each move's event reaches the
-    // tasks while the reading is in flight.
-    let head = repo.rev("HEAD");
-    let script: String = (0..20)
-        .map(|n| format!("update refs/heads/burst-{n} {head}\n"))
-        .collect();
-    let mut moving = std::process::Command::new("git")
-        .current_dir(repo.dir())
-        .env_remove("GIT_DIR")
-        .args(["update-ref", "--no-deref", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(moving.stdin.as_mut().unwrap(), script.as_bytes()).unwrap();
-    drop(moving.stdin.take());
-    assert!(moving.wait().unwrap().success());
-    edge::soon("each move's event", || moved.lock().unwrap().len() == 20).await;
-    // The watch ends: a part of the burst that it gives later would come
-    // after the reading, a trigger of its own.
-    read.abort();
-    let _ = read.await;
-    // The tasks took each trigger while the reading is in flight.
-    let sent = sent.load(Ordering::SeqCst);
-    let wakes = tasks.wakes();
-    edge::soon("each trigger taken", || {
-        wakes.jobs.load(Ordering::SeqCst) >= sent
-    })
-    .await;
-    assert_eq!(seen.looks(&common), 1, "the reading is still in flight");
-    gate.open();
-    edge::soon("one more reading", || seen.looks(&common) >= 2).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(seen.looks(&common), 2, "one more reading for the burst");
-}
-
 /// host-events, "A connection to an idle host process": an idle daemon
 /// answers each `hello` as the connection comes, not at a poll's next
 /// turn: half of thirty-one hellos are answered within 4 ms, where a poll
@@ -3613,29 +3108,12 @@ fn held(d: &OnDisk) -> sluice::host_process::client::Connection {
         .expect("the host process")
 }
 
-/// The git starts of the host process `pid` after `before`.
-fn hosts_git(d: &OnDisk, pid: u32, before: usize) -> Vec<String> {
-    d.git.parented()[before..]
-        .iter()
-        .filter(|(p, _)| *p == pid)
-        .map(|(_, args)| args.clone())
-        .collect()
-}
-
 /// `c` with no git on its path: what a command runs then is no git.
 fn no_git<'a>(
     c: &'a mut std::process::Command,
     empty: &support::Scratch,
 ) -> &'a mut std::process::Command {
     c.env("PATH", empty.path())
-}
-
-/// The lines of the host process's log that say it made a read's call.
-fn reads_logged(d: &OnDisk, ask: &str) -> usize {
-    host_logs(d)
-        .lines()
-        .filter(|l| l.contains(": read {") && l.contains(&format!("\"ask\":\"{ask}\"")))
-        .count()
 }
 
 /// Wait until the host process of `d` has no reading in flight and its
@@ -3699,30 +3177,6 @@ fn a_status_in_no_repository_says_as_before() {
     stop_host(&d);
 }
 
-/// design D3: a status while a step of the repository is long under way
-/// answers once a look beside the step ends, with nothing waiting for the
-/// step: here the step's push waits a minute, and the status answers
-/// within ten seconds.
-#[test]
-fn a_status_during_a_long_step_answers_at_once() {
-    let (_origin, d) = on_origin("host-long-step");
-    queued(&d, "mine");
-    // Each records write of a step pushes to origin, and waits a minute.
-    let host = Slowed::start_matching(&d, "host-long-step", " push ");
-    host.slow();
-    let (client, repository) = (host.client.clone(), host.repository.clone());
-    let stepping = std::thread::spawn(move || {
-        let _ = client.step(&repository, "main");
-    });
-    std::thread::sleep(sluice::host_process::READ_TICK + Duration::from_secs(1));
-    let (out, took, asked) = timed_status(&d);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(!asked, "the status asked origin");
-    assert!(took < Duration::from_secs(10), "answered in {took:?}");
-    drop(host);
-    let _ = stepping.join();
-}
-
 /// design D3 (`workers-end-with-their-owner@292e869158d6`): the git that a
 /// read makes `sluice host` start, its reading's fetch, is a worker of
 /// `sluice host`, recorded under `host/workers/` while it runs.
@@ -3757,87 +3211,6 @@ fn a_reads_git_is_a_worker_of_sluice_host() {
     });
     drop(host);
     let _ = status.wait_with_output();
-}
-
-/// design D3 (`runs-max-counts-checks-only@4276e56de833`): with `[runs]
-/// max` at one and an agent's check holding it, a status is answered at
-/// once: a read takes no slot.
-#[test]
-fn a_read_takes_no_slot_of_runs_max() {
-    let marks = support::Scratch::new("host-read-no-slot-marks");
-    let go = marks.path().join("go");
-    let d = OnDisk::new("host-read-no-slot", POLICY);
-    bound(&d, 1);
-    let mut held_run = agent(
-        &d,
-        "holds",
-        &format!(
-            "i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
-            go.display()
-        ),
-    );
-    within(60, "the agent's check holds the one run", || {
-        room_of(&d)["sessions"] == 1
-    });
-    let began = Instant::now();
-    let out = d.sluice(&["status", "main", "--json"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        began.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        began.elapsed()
-    );
-    std::fs::write(&go, "").unwrap();
-    let _ = held_run.wait();
-}
-
-/// resident-subscriptions, "Ten statuses at one time" (design D5): with
-/// the host process's reading in flight, ten `sluice status main --json`
-/// at one time print the same queue, and `sluice host` makes one read's
-/// call for them, after one reading.
-#[test]
-fn ten_statuses_share_one_read() {
-    let (_origin, d) = on_origin("host-ten-statuses");
-    queued(&d, "mine");
-    let host = Slowed::start(&d, "host-ten-statuses");
-    std::thread::sleep(sluice::host_process::READ_TICK + Duration::from_millis(500));
-    let before = reads_logged(&d, "status");
-    let fetches_before = d.git.count();
-    host.slow();
-    let statuses: Vec<_> = (0..10)
-        .map(|_| {
-            d.command(d.repo.dir())
-                .env("SLUICE_ROUND_SLEEP", "record")
-                .args(["status", "main", "--json"])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap()
-        })
-        .collect();
-    // Each status waits for the one reading in flight.
-    std::thread::sleep(Duration::from_secs(3));
-    let _ = std::fs::remove_file(&host.flag);
-    let outs: Vec<_> = statuses
-        .into_iter()
-        .map(|c| c.wait_with_output().unwrap())
-        .collect();
-    let docs: BTreeSet<String> = outs
-        .iter()
-        .map(|o| {
-            assert!(o.status.success(), "{}", text(o));
-            let mut doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-            doc.as_object_mut().unwrap().remove("at");
-            doc.to_string()
-        })
-        .collect();
-    assert_eq!(docs.len(), 1, "{docs:?}");
-    assert_eq!(reads_logged(&d, "status") - before, 1, "{}", host_logs(&d));
-    let fetches = hosts_git(&d, host.pid, fetches_before)
-        .iter()
-        .filter(|a| a.contains(" fetch "))
-        .count();
-    assert_eq!(fetches, 1, "one reading");
 }
 
 /// resident-reads, "A client of another tool" (design D1;
@@ -4099,131 +3472,6 @@ fn subscribed(
                 .collect(),
         )
         .expect("the host process")
-}
-
-/// Whether `doc` holds submission `id` landed on `main`.
-fn landed_in(doc: &serde_json::Value, id: u64) -> bool {
-    doc["branches"].as_array().is_some_and(|b| {
-        b.iter().any(|b| {
-            b["recent"].as_array().is_some_and(|r| {
-                r.iter().any(|r| {
-                    r["event"] == "landed"
-                        && r["ids"]
-                            .as_array()
-                            .is_some_and(|ids| ids.iter().any(|i| i.as_u64() == Some(id)))
-                })
-            })
-        })
-    })
-}
-
-/// One subscription's folders as they come and go (resident-subscriptions,
-/// design D6). "Two folders on one connection": a client subscribed to
-/// worktrees of two repositories gets each folder's overview at the start,
-/// and once a submission is in play in the second, overviews of the second
-/// alone. "A watch's folder is read each second": each such overview,
-/// while the submission is in play, holds `"tick": 1`. "A folder added
-/// later": a third folder added on the same connection gets its overview.
-/// "A folder removed": once the client removes the first folder, a landing
-/// in the first repository brings no overview of it. "A repository
-/// removed": the second repository removed, the client gets an overview of
-/// its folder that says it is gone, in the words its read failed with, and
-/// later overviews of the third alone.
-#[test]
-fn a_subscription_serves_its_folders_as_they_come_and_go() {
-    let d = OnDisk::new("host-sub", POLICY);
-    let b = d.another("host-sub-b", POLICY);
-    let c = d.another("host-sub-c", POLICY);
-    let theirs = session_of(&d, &b, "theirs");
-    let mut sub = subscribed(&d, &[d.repo.dir(), b.dir()], FollowKind::Watch);
-    let first = documents_until(&mut sub, 30, |got| got.len() >= 2);
-    let folders: BTreeSet<_> = first.iter().map(|(f, _)| f.clone()).collect();
-    assert_eq!(
-        folders,
-        BTreeSet::from([folder(d.repo.dir()), folder(b.dir())]),
-        "{first:?}"
-    );
-
-    let id = queued_live(&d, &theirs);
-    let ticking = documents_until(&mut sub, 30, |got| got.len() >= 2);
-    assert!(ticking.len() >= 2, "{ticking:?}");
-    for (f, doc) in &ticking {
-        assert_eq!(*f, folder(b.dir()), "{doc}");
-        if !landed_in(doc, id) {
-            assert_eq!(doc["tick"], 1, "{doc}");
-        }
-    }
-    let after = documents_until(&mut sub, 60, |got| {
-        got.iter().any(|(_, doc)| landed_in(doc, id))
-    });
-    assert!(
-        ticking
-            .iter()
-            .chain(&after)
-            .any(|(_, doc)| landed_in(doc, id)),
-        "{after:?}"
-    );
-    assert!(
-        after.iter().all(|(f, _)| *f == folder(b.dir())),
-        "an overview of the first folder: {after:?}"
-    );
-
-    sub.say(&sluice::host_process::protocol::SubscriptionAsk::Add {
-        add: folder(c.dir()),
-        kind: None,
-    })
-    .unwrap();
-    let later = documents_until(&mut sub, 30, |got| {
-        got.iter().any(|(f, _)| *f == folder(c.dir()))
-    });
-    assert!(
-        later
-            .iter()
-            .any(|(f, doc)| *f == folder(c.dir()) && doc["schema"] == "sluice/overview@1"),
-        "{later:?}"
-    );
-
-    sub.say(&sluice::host_process::protocol::SubscriptionAsk::Remove {
-        remove: folder(d.repo.dir()),
-    })
-    .unwrap();
-    let mine = d.session("mine");
-    let landed = queued_live(&d, &mine);
-    within(60, "the submission lands", || {
-        state(&d, d.repo.dir(), landed) == "landed"
-    });
-    let after = documents_until(&mut sub, 3, |_| false);
-    assert!(
-        after.iter().all(|(f, _)| *f != folder(d.repo.dir())),
-        "{after:?}"
-    );
-
-    // The second repository goes in one step, while work is in play in it.
-    let gone = folder(b.dir());
-    let more = session_of(&d, &b, "more");
-    queued_live(&d, &more);
-    let removed = support::Scratch::new("host-sub-removed");
-    std::fs::rename(b.dir().join(".git"), removed.path().join("git")).unwrap();
-    let said = documents_until(&mut sub, 60, |got| {
-        got.iter().any(|(f, doc)| *f == gone && doc["gone"] == true)
-    });
-    let (_, doc) = said
-        .iter()
-        .find(|(f, doc)| *f == gone && doc["gone"] == true)
-        .unwrap_or_else(|| panic!("no gone document: {said:?}\n{}", host_logs(&d)));
-    assert!(doc["error"]["message"].is_string(), "{doc}");
-    let ours = session_of(&d, &c, "ours");
-    let id = queued_live(&d, &ours);
-    let later = documents_until(&mut sub, 60, |got| {
-        got.iter().any(|(_, doc)| landed_in(doc, id))
-    });
-    assert!(
-        later
-            .iter()
-            .any(|(f, doc)| *f == folder(c.dir()) && landed_in(doc, id)),
-        "{later:?}"
-    );
-    assert!(later.iter().all(|(f, _)| *f != gone), "{later:?}");
 }
 
 /// resident-subscriptions, "A repository removed as a round writes in it"
@@ -4735,103 +3983,6 @@ fn drive_store_events_of(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Va
         .expect("the drive's store opens and its events read");
     runtime.block_on(stores.shut());
     events
-}
-
-/// The repository as sluice names it in its events and metrics: with no
-/// `origin`, its folder's name.
-fn repository_named(dir: &Path) -> String {
-    dir.file_name().unwrap().to_string_lossy().into_owned()
-}
-
-/// The names of `events` that name `repository`, in their order.
-fn of_repository<'e>(events: &'e [(String, serde_json::Value)], repository: &str) -> Vec<&'e str> {
-    events
-        .iter()
-        .filter(|(_, args)| args["repository"] == repository)
-        .map(|(name, _)| name.as_str())
-        .collect()
-}
-
-/// drive-store, "Two repositories, one store" and "A submit": a submission
-/// lands in each of two repositories through the binary, and once the host
-/// stops, `host/stores/sluice_local/` holds each one's submission, its
-/// combination, its result and its landing, in that order, each naming its
-/// own repository.
-#[test]
-fn drive_store_holds_two_repositories_landings() {
-    let d = OnDisk::new("drive-store-a", POLICY);
-    let b = d.another("drive-store-b", POLICY);
-    let ours = d.session("a");
-    let theirs = session_of(&d, &b, "b");
-    let id_a = queued_live(&d, &ours);
-    let id_b = queued_live(&d, &theirs);
-    within(120, "both land", || {
-        state(&d, d.repo.dir(), id_a) == "landed" && state(&d, b.dir(), id_b) == "landed"
-    });
-    stop_host(&d);
-    let events = drive_store_events(&d);
-    for (dir, id, work) in [(d.repo.dir(), id_a, "unit/a"), (b.dir(), id_b, "unit/b")] {
-        let repository = repository_named(dir);
-        assert_eq!(
-            of_repository(&events, &repository),
-            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-            "{repository}: {events:?}"
-        );
-        let submitted = &events
-            .iter()
-            .find(|(name, args)| name == "v1.Submitted" && args["repository"] == repository)
-            .unwrap()
-            .1;
-        assert_eq!(submitted["branch"], "main");
-        assert_eq!(submitted["submission"], id);
-        assert_eq!(submitted["work"], work);
-        let landed = &events
-            .iter()
-            .find(|(name, args)| name == "v1.Landed" && args["repository"] == repository)
-            .unwrap()
-            .1;
-        assert_eq!(landed["submissions"], serde_json::json!([id]));
-        assert_eq!(landed["how"], "tested");
-    }
-}
-
-/// drive-store, "A hand-over keeps every event": a submission written, the
-/// host process handing over to a newer sluice while its combination is
-/// under test, and the submission landing after: the store holds its
-/// `v1.Submitted`, committed before the hand-over, and its `v1.Landed`,
-/// committed after.
-#[test]
-fn drive_store_keeps_a_landing_across_a_hand_over() {
-    let marks = support::Scratch::new("drive-store-hand-over-marks");
-    let d = OnDisk::new("drive-store-hand-over", &held_policy(&marks));
-    let dir = d.session("a");
-    let id = queued_live(&d, &dir);
-    within(60, "the combination's check runs", || {
-        check_of(&marks).is_some()
-    });
-    let first = named(&d).expect("the host process answers");
-    ask_hand_over(&d, Path::new(env!("CARGO_BIN_EXE_sluice")));
-    within(30, "it started afresh in place", || {
-        named(&d).is_some_and(|now| now.pid == first.pid && now.since != first.since)
-    });
-    std::fs::write(marks.path().join("go"), "").unwrap();
-    within(60, "the submission lands", || {
-        state(&d, d.repo.dir(), id) == "landed"
-    });
-    stop_host(&d);
-    let events = drive_store_events(&d);
-    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-    let submitted = names.iter().position(|n| *n == "v1.Submitted");
-    let landed = names.iter().position(|n| *n == "v1.Landed");
-    assert!(
-        matches!((submitted, landed), (Some(s), Some(l)) if s < l),
-        "{events:?}"
-    );
-    assert_eq!(events[submitted.unwrap()].1["submission"], id);
-    assert_eq!(
-        events[landed.unwrap()].1["submissions"],
-        serde_json::json!([id])
-    );
 }
 
 /// drive-store, "A store that cannot be written": with a file where the

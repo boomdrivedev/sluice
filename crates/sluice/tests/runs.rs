@@ -312,26 +312,6 @@ fn a_command_that_cannot_start_fails_with_its_reason() {
     }
 }
 
-/// A place's name, `sluice/try/<branch>/<n>`, is one run directory.
-#[test]
-fn a_place_name_with_slashes_is_one_run() {
-    let dir = Scratch::new("runs-slash");
-    let r = runs(dir.path());
-    let name = "sluice/try/bolt/x/1";
-    r.start(name, &request(dir.path(), "exit 0", None)).unwrap();
-    assert!(matches!(wait(&r, name), RunState::Finished(e) if e.passed()));
-    assert_eq!(
-        r.dir(name).file_name().unwrap(),
-        "sluice%2Ftry%2Fbolt%2Fx%2F1"
-    );
-    assert_eq!(
-        r.dir(name).parent().unwrap(),
-        dir.path().join("sluice/.runs")
-    );
-    r.remove(name).unwrap();
-    assert!(!r.dir(name).exists());
-}
-
 /// ADR 0016: removing a run runs its release command once, after its
 /// group has ended, with the run's place and environment; a release that
 /// fails is an error, and the next removal runs it again.

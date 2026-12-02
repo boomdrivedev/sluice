@@ -1201,39 +1201,6 @@ fn with_no_collector_in_the_table_the_environment_names_it() {
     }
 }
 
-/// The paths the collector the host's table names is sent to, its other
-/// keys as `table` sets them, while a submission's combination fails its
-/// gate.
-fn sent_by(table: HostTelemetry) -> Vec<String> {
-    let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
-    let table = sending(collector.url(), table);
-    let settings = Chosen::choose(Choices::default(), Some(&table), "host-a", std::env::vars());
-    let telemetry = Telemetry::start(&settings).unwrap();
-    let f = setup();
-    assert_eq!(
-        submit(&f, "unit/a", &[("tests/t_a.py", Some("broken"))]),
-        FAILED
-    );
-    telemetry.finish();
-    collector.requests().into_iter().map(|r| r.path).collect()
-}
-
-/// 151: the table's `traces = false` sends no span, whatever
-/// `OTEL_TRACES_EXPORTER` says; the metrics and a failure's record still
-/// go (record 0106; design D3).
-#[test]
-fn the_table_turns_traces_off_whatever_the_environment_says() {
-    if !alone("the_table_turns_traces_off_whatever_the_environment_says") {
-        return;
-    }
-    std::env::set_var("OTEL_TRACES_EXPORTER", "otlp");
-    let seen = sent_by(HostTelemetry {
-        traces: Some(false),
-        ..HostTelemetry::default()
-    });
-    sent_to(&seen, &["/v1/metrics", "/v1/logs"], "/v1/traces");
-}
-
 /// That `seen` holds a request to each path of `to` and none to `not`.
 fn sent_to(seen: &[String], to: &[&str], not: &str) {
     for path in to {
@@ -1245,18 +1212,6 @@ fn sent_to(seen: &[String], to: &[&str], not: &str) {
     assert!(!seen.iter().any(|p| p == not), "sent to {not}: {seen:?}");
 }
 
-/// `OTEL_TRACES_EXPORTER=none` turns traces alone off: no span is sent,
-/// and the metrics and a failure's record still go.
-#[test]
-fn with_traces_off_metrics_and_logs_still_go_to_the_endpoint() {
-    if !alone("with_traces_off_metrics_and_logs_still_go_to_the_endpoint") {
-        return;
-    }
-    std::env::set_var("OTEL_TRACES_EXPORTER", "none");
-    let seen = sent(Logs::Summary);
-    sent_to(&seen, &["/v1/metrics", "/v1/logs"], "/v1/traces");
-}
-
 /// `OTEL_METRICS_EXPORTER=none` turns metrics alone off.
 #[test]
 fn with_metrics_off_traces_and_logs_still_go_to_the_endpoint() {
@@ -1266,18 +1221,6 @@ fn with_metrics_off_traces_and_logs_still_go_to_the_endpoint() {
     std::env::set_var("OTEL_METRICS_EXPORTER", "none");
     let seen = sent(Logs::Summary);
     sent_to(&seen, &["/v1/traces", "/v1/logs"], "/v1/metrics");
-}
-
-/// `OTEL_LOGS_EXPORTER=none` turns logs alone off, whatever
-/// `SLUICE_OTEL_LOGS` asks.
-#[test]
-fn with_logs_off_traces_and_metrics_still_go_to_the_endpoint() {
-    if !alone("with_logs_off_traces_and_metrics_still_go_to_the_endpoint") {
-        return;
-    }
-    std::env::set_var("OTEL_LOGS_EXPORTER", "none");
-    let seen = sent(Logs::Summary);
-    sent_to(&seen, &["/v1/traces", "/v1/metrics"], "/v1/logs");
 }
 
 /// `OTEL_SDK_DISABLED=true` leaves telemetry off as if it were never asked

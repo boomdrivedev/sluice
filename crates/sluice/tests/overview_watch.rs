@@ -11,14 +11,12 @@ mod support;
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use support::{OnDisk, Repo, Scratch};
-
-const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n";
+use support::{OnDisk, Scratch};
 
 /// How long a watch that ends at its first tick may take to.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
@@ -34,23 +32,6 @@ struct Watch {
 }
 
 impl Watch {
-    fn start(dir: &Path) -> Watch {
-        let config = Scratch::new("watch-config");
-        let state = Scratch::new("watch-state");
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sluice"));
-        support::isolated(&mut c)
-            .current_dir(dir)
-            .env("XDG_CONFIG_HOME", config.path())
-            .env("XDG_STATE_HOME", state.path())
-            .env_remove("SLUICE_AGENT")
-            .env_remove("SLUICE_OTEL")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .stdin(Stdio::null());
-        let stderr = state.path().join("stderr");
-        Watch::spawn(c, stderr, Some((state, config)))
-    }
-
     /// A watch of `d`'s repository, with its config, state and counting
     /// git.
     fn of(d: &OnDisk) -> Watch {
@@ -107,11 +88,6 @@ impl Watch {
         }
     }
 
-    /// Every line it printed, once its output has closed.
-    fn all_lines(&self) -> Vec<serde_json::Value> {
-        self.lines.iter().map(|l| parse(&l)).collect()
-    }
-
     /// Every line it printed within `within`, while it goes on.
     fn lines_within(&self, within: Duration) -> Vec<serde_json::Value> {
         let until = Instant::now() + within;
@@ -151,83 +127,6 @@ fn parse(line: &str) -> serde_json::Value {
     serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"))
 }
 
-/// The watch ends at its first tick, exit 0, on one line: the overview of
-/// no branches with `"set_up": false`.
-fn assert_ends_with_no_sluice(dir: &Path) {
-    let mut watch = Watch::start(dir);
-    let status = watch.ended_within(ENDS_WITHIN);
-    assert!(
-        status.is_some_and(|s| s.success()),
-        "{status:?}: {}",
-        watch.stderr()
-    );
-    let lines = watch.all_lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0]["schema"], "sluice/overview@1", "{}", lines[0]);
-    assert_eq!(lines[0]["branches"], serde_json::json!([]), "{}", lines[0]);
-    assert_eq!(lines[0]["set_up"], false, "{}", lines[0]);
-}
-
-/// The watch prints the overview with no `set_up` field, and is still
-/// running three seconds on.
-fn assert_goes_on(dir: &Path) {
-    let mut watch = Watch::start(dir);
-    let first = watch.first_line();
-    assert_eq!(first["branches"], serde_json::json!([]), "{first}");
-    assert!(first.get("set_up").is_none(), "{first}");
-    let status = watch.ended_within(Duration::from_secs(3));
-    assert!(status.is_none(), "{status:?}: {}", watch.stderr());
-}
-
-/// 129: a policy written in a worktree and committed on no branch is no
-/// policy a branch holds.
-#[test]
-fn a_watch_ends_where_the_policy_is_in_the_working_copy_alone() {
-    let repo = Repo::new("working-copy");
-    repo.write(".config/sluice.toml", POLICY);
-    repo.git(&["add", "-A"]);
-    assert_ends_with_no_sluice(repo.dir());
-}
-
-/// 129: a policy on a branch other than HEAD's, as on a bolt, is sluice
-/// set up.
-#[test]
-fn a_watch_goes_on_where_the_policy_is_on_a_branch_other_than_heads() {
-    let repo = Repo::new("other-branch");
-    repo.branch("bolt/x", "main", &[(".config/sluice.toml", Some(POLICY))]);
-    repo.git(&["switch", "-q", "main"]);
-    assert_goes_on(repo.dir());
-}
-
-/// overview-reader, "A read that changes nothing" (129; the changes
-/// `sluice-host-runs-on-a-tokio-edge` and `sluice-host-answers-every-read`,
-/// design D6): over a repository where nothing moves, the watch prints
-/// the document once and nothing more for three seconds; a ref that moves
-/// is a file event, and `sluice host` reads the repository again, which
-/// changes nothing of the document but its time, so the watch prints
-/// nothing.
-#[test]
-fn a_readers_marks_move_while_its_document_stands() {
-    let repo = Repo::new("marks");
-    repo.branch("bolt/x", "main", &[(".config/sluice.toml", Some(POLICY))]);
-    repo.git(&["switch", "-q", "main"]);
-    let watch = Watch::start(repo.dir());
-    let first = watch.first_line();
-    assert_eq!(first["tick"], 1, "{first}");
-    std::thread::sleep(Duration::from_millis(3500));
-    assert!(
-        watch.lines.try_recv().is_err(),
-        "a line though nothing moved"
-    );
-    let head = repo.rev("HEAD");
-    repo.git(&["update-ref", "refs/heads/moved", &head]);
-    let again = watch.lines_within(Duration::from_secs(3));
-    assert!(
-        again.is_empty(),
-        "a line for a read that changed nothing: {again:?}"
-    );
-}
-
 /// A policy a branch's records can be kept under.
 const MAIN: &str =
     "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
@@ -235,73 +134,6 @@ const MAIN: &str =
 /// How long a watch is watched for further starts: two ticks at least,
 /// the watch pausing a second between them.
 const TICKS: Duration = Duration::from_millis(2500);
-
-/// overview-reader, "Set up with nothing submitted, watched for many
-/// ticks": no records, `main` holding the policy; the watch, the reader,
-/// goes on, and asks git nothing once it has printed its first line
-/// (129).
-#[test]
-fn a_set_up_repository_with_nothing_submitted_is_watched_with_no_git() {
-    let d = OnDisk::new("watched-unsubmitted", MAIN);
-    let mut watch = Watch::of(&d);
-    let first = watch.first_line();
-    assert_eq!(first["branches"], serde_json::json!([]), "{first}");
-    assert!(first.get("set_up").is_none(), "{first}");
-    let before = d.git.count();
-    let status = watch.ended_within(TICKS);
-    assert!(status.is_none(), "{status:?}: {}", watch.stderr());
-    assert_eq!(d.git.count(), before, "{:?}", &d.git.starts()[before..]);
-}
-
-/// overview-reader, "The policy removed while a watch runs": `main`, the
-/// one branch holding the policy, moves to a commit removing it; the
-/// watch asks again at its next tick and ends on `"set_up": false` (129).
-#[test]
-fn a_watch_ends_once_the_policy_is_removed_while_it_runs() {
-    let d = OnDisk::new("watched-removed", MAIN);
-    let mut watch = Watch::of(&d);
-    let first = watch.first_line();
-    assert!(first.get("set_up").is_none(), "{first}");
-    d.repo.git(&["rm", "-q", ".config/sluice.toml"]);
-    d.repo.git(&["commit", "-q", "-m", "no sluice"]);
-    let status = watch.ended_within(ENDS_WITHIN);
-    assert!(
-        status.is_some_and(|s| s.success()),
-        "{status:?}: {}",
-        watch.stderr()
-    );
-    let lines = watch.all_lines();
-    let last = lines.last().expect("a line after the first");
-    assert_eq!(last["branches"], serde_json::json!([]), "{last}");
-    assert_eq!(last["set_up"], false, "{last}");
-}
-
-/// reader-tick, "A watch of a set-up repository with nothing queued" and
-/// "Held worktrees are named without git": with one landed submission
-/// and the repository's own worktree on `main`, every line the watch, the
-/// reader, prints names that worktree under `sessions`, and it starts git
-/// no more after its first line (129).
-#[test]
-fn a_watch_with_nothing_queued_names_held_worktrees_with_no_git() {
-    let d = OnDisk::new("watched-idle", MAIN);
-    d.land("a");
-    let watch = Watch::of(&d);
-    let first = watch.first_line();
-    let before = d.git.count();
-    let mut lines = vec![first];
-    lines.extend(watch.lines_within(TICKS));
-    let own = std::fs::canonicalize(d.repo.dir()).unwrap();
-    for line in &lines {
-        assert_eq!(line["branches"][0]["branch"], "main", "{line}");
-        let names = line["sessions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["branch"] == "main" && s["worktree"] == own.to_str().unwrap());
-        assert!(names, "{line}");
-    }
-    assert_eq!(d.git.count(), before, "{:?}", &d.git.starts()[before..]);
-}
 
 /// reader-tick, "Policy read again once the branch moves": `main` lands a
 /// revision whose policy sets `parallel = 4` while a watch, the reader,

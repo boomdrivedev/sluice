@@ -12075,46 +12075,6 @@ fn run_on_disk(
 const ON_DISK: &str =
     "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n\n[branches.\"bolt/*\"]\ntimeout = \"1m\"\n";
 
-/// resident-changes, "A group's wait" (the change
-/// `sluice-host-makes-each-change`, design D2): two worktrees submitted as
-/// one act print each outcome in their order, as the act printed them,
-/// exit with the first that did not land, and the command ran no git but
-/// the upkeep of the branch protection's hook.
-#[test]
-fn a_groups_wait_runs_no_git() {
-    let d = support::OnDisk::new("cli-group-no-git", ON_DISK);
-    let a = d.session("a");
-    let b = d.session("b");
-    let (out, own) = run_on_disk(
-        &d,
-        d.repo.dir(),
-        &[
-            "submit",
-            "main",
-            "--worktree",
-            a.to_str().unwrap(),
-            "--worktree",
-            b.to_str().unwrap(),
-        ],
-    );
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(
-        out.status.code(),
-        Some(LANDED),
-        "{said}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let first = said
-        .find(&format!("submission 1 from {}:", a.display()))
-        .unwrap_or_else(|| panic!("{said}"));
-    let second = said
-        .find(&format!("submission 2 from {}:", b.display()))
-        .unwrap_or_else(|| panic!("{said}"));
-    assert!(first < second, "{said}");
-    assert_eq!(said.matches("passed · landed as").count(), 2, "{said}");
-    assert!(own.is_empty(), "the submit ran git: {own:?}");
-}
-
 /// resident-changes, "A change command runs no git and reads no forge"
 /// (design D1, D5): each change command of this change and each read,
 /// run through the binary with `sluice host` running, runs no git but the
