@@ -370,7 +370,8 @@ mod tests {
     #[test]
     fn each_command_of_a_repository_is_a_request_to_sluice_host() {
         let folder = Path::new("/work/repo");
-        let lines: [&[&str]; 19] = [
+        let lines: [&[&str]; 20] = [
+            &[],
             &["submit", "main", "--no-wait"],
             &["submit", "main", "--status"],
             &["submit", "main", "--check"],

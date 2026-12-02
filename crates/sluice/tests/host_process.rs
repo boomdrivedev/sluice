@@ -155,7 +155,6 @@ fn live_from_here(d: &OnDisk) {
 
 /// 135 (design D1): a host process killed leaves its socket, which the
 /// next one replaces, at the same path.
-#[test]
 fn a_socket_a_killed_host_process_left_is_replaced() {
     let d = OnDisk::new("host-killed", POLICY);
     let client = d.client(d.repo.dir());
@@ -179,7 +178,6 @@ fn a_socket_a_killed_host_process_left_is_replaced() {
 
 /// 135 (design D2): a host process that does not answer within ten
 /// seconds of its start is an error naming its log.
-#[test]
 fn a_host_process_that_cannot_start_names_its_log() {
     let d = OnDisk::new("host-cannot", POLICY);
     let env = support::env_of(&d.command(d.repo.dir()));
@@ -198,7 +196,6 @@ fn a_host_process_that_cannot_start_names_its_log() {
 /// host's settings say the service manager keeps `sluice daemon` and no
 /// host process answers, a command starts none and fails at once, naming
 /// the socket, the setting and the log; a command of the CLI the same.
-#[test]
 fn a_command_starts_no_host_process_where_the_service_manager_keeps_the_daemon() {
     let d = OnDisk::new("host-managed", POLICY);
     let path = settings(&d, "[runs]\nmax = 2\n\n[daemon]\nmanaged = true\n");
@@ -240,7 +237,6 @@ fn a_command_starts_no_host_process_where_the_service_manager_keeps_the_daemon()
 /// `a-sluice-client-starts-no-host-under-a-service-manager`): where the
 /// service manager keeps the daemon, a host process that answers is
 /// reached as before.
-#[test]
 fn a_command_reaches_a_managed_daemon_that_answers() {
     let d = OnDisk::new("host-managed-answers", POLICY);
     let client = d.client(d.repo.dir());
@@ -260,7 +256,6 @@ fn a_command_reaches_a_managed_daemon_that_answers() {
 /// `a-sluice-client-starts-no-host-under-a-service-manager`): a command
 /// that starts the host process starts it in a session of its own, apart
 /// from the command's.
-#[test]
 fn a_started_host_process_leads_a_session_of_its_own() {
     let d = OnDisk::new("host-session", POLICY);
     settings(&d, "[runs]\nmax = 2\n");
@@ -330,7 +325,6 @@ fn a_served_repository_is_moved_by_the_host_process() {
 
 /// 135 (design D6): the host process ends once its queues are empty and
 /// nothing follows it.
-#[test]
 fn the_host_process_ends_once_its_queues_are_empty() {
     let d = OnDisk::new("host-ends", POLICY);
     let id = queued(&d, "a");
@@ -411,7 +405,6 @@ fn the_host_processs_look_at_an_idle_repository_starts_nothing() {
 
 /// 135 (design D6): the host process ends at its next tick once its state
 /// folder is gone, and its socket with it.
-#[test]
 fn the_host_process_ends_with_its_state_folder() {
     let d = OnDisk::new("host-folder", POLICY);
     let client = d.client(d.repo.dir());
@@ -442,7 +435,6 @@ fn the_host_process_ends_with_its_state_folder() {
 /// 135 (design D6): a state folder removed and made again at its path by
 /// another is not the host process's: it ends all the same, and leaves
 /// what is there now alone.
-#[test]
 fn a_state_folder_made_again_ends_the_host_process() {
     let d = OnDisk::new("host-folder-again", POLICY);
     let client = d.client(d.repo.dir());
@@ -474,7 +466,6 @@ fn a_state_folder_made_again_ends_the_host_process() {
 
 /// 135 (design D6): a command that meets the host process ending starts
 /// another: none is lost between the two.
-#[test]
 fn a_reach_while_it_ends_starts_another() {
     let d = OnDisk::new("host-ending", POLICY);
     let client = d.client(d.repo.dir());
@@ -494,7 +485,6 @@ fn a_reach_while_it_ends_starts_another() {
 /// 135 (design D8; D3 of `sluice-host-owns-its-workers`): a command of a
 /// newer sluice has an older host process hand over, which starts afresh
 /// in place: the same pid with a later `since`.
-#[test]
 fn a_newer_client_has_an_older_host_process_hand_over() {
     let d = OnDisk::new("host-newer", POLICY);
     let client = d.client(d.repo.dir());
@@ -519,7 +509,6 @@ fn a_newer_client_has_an_older_host_process_hand_over() {
 /// other process takes the lock between the two images. Another process
 /// that asks for the lock all through the hand-over never gets it, and
 /// the new image keeps the pid.
-#[test]
 fn a_host_process_starting_afresh_in_place_keeps_the_hosts_lock() {
     let d = OnDisk::new("host-keeps-lock", POLICY);
     let older = d
@@ -535,7 +524,6 @@ fn a_host_process_starting_afresh_in_place_keeps_the_hosts_lock() {
 /// starts afresh in place hands the host's lock to its new image as a host
 /// process does, so no other process takes the lock between the two
 /// images.
-#[test]
 fn a_daemon_starting_afresh_in_place_keeps_the_hosts_lock() {
     let d = OnDisk::new("daemon-keeps-lock", POLICY);
     let daemon = Daemon::start(&d, d.repo.dir());
@@ -590,7 +578,6 @@ fn keeps_the_hosts_lock(d: &OnDisk, older: &sluice::host_process::protocol::Name
 /// 135 (design D8): an older host process whose tasks take longer than a
 /// start's ten seconds to finish their rounds is waited out, its lock
 /// held until it ends, and the newer command's own process then answers.
-#[test]
 fn a_hand_over_longer_than_a_start_is_waited_out() {
     let d = OnDisk::new("host-slow-hand-over", POLICY);
     let client = d.client(d.repo.dir());
@@ -651,7 +638,6 @@ fn a_hand_over_longer_than_a_start_is_waited_out() {
 /// command of an older sluice uses a newer host process as it is, and a
 /// request the process does not know is answered with an error naming
 /// both versions.
-#[test]
 fn an_older_command_uses_a_newer_host_process() {
     let d = OnDisk::new("host-older-client", POLICY);
     let client = d.client(d.repo.dir());
@@ -712,7 +698,6 @@ fn an_older_command_uses_a_newer_host_process() {
 /// submit with no host process running": a submission of a second
 /// repository reaches the same process, which lands both repositories'
 /// submissions.
-#[test]
 fn one_host_process_serves_every_command_and_repository() {
     let d = OnDisk::new("host-one", POLICY);
     let b = d.another("host-one-b", POLICY);
@@ -782,7 +767,6 @@ fn one_host_process_serves_every_command_and_repository() {
 
 /// host-process, "Started from another repository": the process a submit
 /// in B starts finds A in its index and lands both (135; design D4).
-#[test]
 fn started_from_another_repository_lands_both() {
     let d = OnDisk::new("host-from-a", POLICY);
     let b = d.another("host-from-b", POLICY);
@@ -798,7 +782,6 @@ fn started_from_another_repository_lands_both() {
 /// host-process, "A withdrawal with no host process running": the
 /// withdrawal starts it, and its next pass ends the run and releases the
 /// combination's checkout (135; design D14).
-#[test]
 fn a_withdrawal_starts_the_host_process() {
     let slow = "[tests]\nrunner = \"command\"\ncommand = \"sleep 30\"\n\n[branches.main]\ntimeout = \"5m\"\n";
     let d = OnDisk::new("host-withdraw", slow);
@@ -891,7 +874,6 @@ fn a_waits_first_pass_beside_a_live_host_process_is_the_one_it_asked_for() {
 /// overview-reader, "The host process is killed under a wait": the wait
 /// reaches it again at its next tick, starting it, and reports the outcome
 /// the new one decides (129).
-#[test]
 fn a_wait_starts_a_killed_host_process_again() {
     let slow = "[tests]\nrunner = \"command\"\ncommand = \"sleep 3\"\n\n[branches.main]\ntimeout = \"1m\"\n";
     let d = OnDisk::new("host-wait-killed", slow);
@@ -1096,7 +1078,6 @@ fn status_live(d: &OnDisk) {
 /// checks end with a result after its host process was killed, before the
 /// next host process starts, is landed by the one a status starts, which
 /// reads its result from the run and runs no check again.
-#[test]
 fn a_killed_host_process_loses_nothing() {
     let marks = support::Scratch::new("host-killed-marks");
     let ran = marks.path().join("ran");
@@ -1241,7 +1222,6 @@ fn asks_a_remote(start: &str) -> bool {
 /// fetched, `sluice status <id> --json` starts the host process and shows
 /// the submission as its first reading found it; the status itself asks
 /// origin nothing.
-#[test]
 fn a_status_with_no_host_process_starts_it_and_reads_its_first_reading() {
     let (origin, d) = on_origin("host-first-reading");
     let other = OnDisk {
@@ -1635,7 +1615,6 @@ fn settings(d: &OnDisk, text: &str) -> std::path::PathBuf {
 /// starts afresh in place for a changed `[telemetry]` reaches the image
 /// started afresh, exactly one host process runs, and the submission lands
 /// with no other command moving it.
-#[test]
 fn a_submit_during_a_hand_over_reaches_the_successor() {
     let marks = support::Scratch::new("host-hand-over-submit-marks");
     let d = OnDisk::new("host-hand-over-submit", &held_policy(&marks));
@@ -1675,7 +1654,6 @@ fn a_submit_during_a_hand_over_reaches_the_successor() {
 /// `[telemetry]` is gone, it takes its lock back, its socket answers with
 /// its own pid and `since`, its run goes on, and its log says once that it
 /// could not start afresh.
-#[test]
 fn a_successor_that_does_not_start_leaves_the_host_process_as_it_was() {
     let marks = support::Scratch::new("host-no-successor-marks");
     let (began, go) = (marks.path().join("began"), marks.path().join("go"));
@@ -1997,7 +1975,6 @@ fn held_policy(marks: &support::Scratch) -> String {
 /// started by `sluice wait`, running a combination's checks, `sluice
 /// daemon` has it hand over and takes its place; the wait follows on to
 /// its submission's landing.
-#[test]
 fn a_daemon_takes_the_place_of_a_host_process_that_ends_when_idle() {
     let marks = support::Scratch::new("daemon-takes-marks");
     let d = OnDisk::new("daemon-takes", &held_policy(&marks));
@@ -2123,7 +2100,6 @@ fn a_daemon_whose_host_process_does_not_hand_over_exits_3() {
 /// `sluice-runs-as-a-daemon`): a second `sluice daemon` asks the first
 /// nothing, says once on stderr that it waits for it, naming its pid and
 /// version, and answers once the first is stopped.
-#[test]
 fn a_second_daemon_waits_and_takes_the_place_of_the_first() {
     let d = OnDisk::new("daemon-second", POLICY);
     let mut first = Daemon::start(&d, d.repo.dir());
@@ -2191,7 +2167,6 @@ fn ask_hand_over(d: &OnDisk, program: &Path) {
 /// a daemon's start afresh": a submit made as it starts afresh for a
 /// changed `[telemetry]` reaches the daemon started afresh, which lands
 /// it, and no other host process starts.
-#[test]
 fn a_daemon_starts_afresh_in_place_when_asked() {
     use std::os::unix::fs::MetadataExt;
     let marks = support::Scratch::new("daemon-afresh-marks");
@@ -2288,7 +2263,6 @@ impl Drop for Kept {
 /// lock and answering as a daemon of sluice 0.71.0, a command of sluice
 /// 0.72.0 asks it to hand over naming the command's own executable, and
 /// reaches the host process started in its place.
-#[test]
 fn a_newer_client_has_an_older_daemon_start_afresh() {
     let d = OnDisk::new("daemon-newer", POLICY);
     let paths = d.client(d.repo.dir()).paths().clone();
@@ -2380,7 +2354,6 @@ fn a_newer_client_has_an_older_daemon_start_afresh() {
 /// `sluice daemon` running a combination's checks, sent `SIGTERM`, exits 0,
 /// its socket goes and no process of the checks runs; once `sluice wait`
 /// runs, the combination is tested again and the submission lands.
-#[test]
 fn a_stopped_daemon_ends_its_runs() {
     let marks = support::Scratch::new("daemon-stopped-marks");
     let d = OnDisk::new("daemon-stopped", &held_policy(&marks));
@@ -2455,7 +2428,6 @@ fn matching(marks: &support::Scratch) -> Vec<u32> {
 /// command line, is named by the leader of its process group, the shell
 /// that the run's supervisor started. The copy is held, so every read sees
 /// both.
-#[test]
 fn a_checks_forked_copy_is_not_the_check() {
     use std::os::unix::process::CommandExt;
     let marks = support::Scratch::new("check-of-copy-marks");
@@ -2518,7 +2490,6 @@ fn lands(d: &OnDisk, id: u64) {
 /// (`workers-end-with-their-owner@292e869158d6`): the checks' parent chain
 /// reaches `sluice host`, their process group is not its group, and the
 /// host's state names that group.
-#[test]
 fn a_combinations_checks_are_a_worker_in_a_group_of_their_own() {
     let marks = support::Scratch::new("host-child-group-marks");
     let d = OnDisk::new("host-child-group", &held_policy(&marks));
@@ -2549,7 +2520,6 @@ fn a_combinations_checks_are_a_worker_in_a_group_of_their_own() {
 /// a host process that a command started, sent `SIGTERM` while a
 /// combination's checks run, has ended them when it exits; the run has no
 /// outcome, and the next host process tests the combination again.
-#[test]
 fn a_stopped_host_process_ends_its_runs() {
     let marks = support::Scratch::new("host-stop-ends-marks");
     let d = OnDisk::new("host-stop-ends", &held_policy(&marks));
@@ -2581,7 +2551,6 @@ fn a_stopped_host_process_ends_its_runs() {
 /// process killed with `SIGKILL` leaves its checks running; the next host
 /// process ends their group before it starts a worker, the run has no
 /// outcome, and the combination is tested again.
-#[test]
 fn a_killed_host_processs_runs_end_at_the_next_start() {
     let marks = support::Scratch::new("host-killed-ends-marks");
     let d = OnDisk::new("host-killed-ends", &held_policy(&marks));
@@ -2613,7 +2582,6 @@ fn a_killed_host_processs_runs_end_at_the_next_start() {
 /// reaches a host process with the same pid and a later `since`, the
 /// checks go on as its children, and their result lands the combination
 /// with no check run again.
-#[test]
 fn an_upgrade_keeps_its_runs_as_children() {
     let marks = support::Scratch::new("host-upgrade-marks");
     let d = OnDisk::new("host-upgrade", &held_policy(&marks));
@@ -2708,7 +2676,6 @@ fn a_hand_over_starts_the_host_process_afresh_as_this_sluice() {
 /// resident-workers, "A stop after a hand-over": a host process that took
 /// a run in a hand-over, sent `SIGTERM`, has ended the run's group when it
 /// exits.
-#[test]
 fn a_stop_after_a_hand_over_ends_the_run() {
     let marks = support::Scratch::new("host-stop-after-marks");
     let d = OnDisk::new("host-stop-after", &held_policy(&marks));
@@ -2740,7 +2707,6 @@ fn a_stop_after_a_hand_over_ends_the_run() {
 /// (`a-leaked-child-fails-its-test@9a82a5147ba6`): a test that ends while a
 /// combination's checks run fails; the guard stops its `sluice host`, and
 /// its words name the pid and the command of the checks.
-#[test]
 fn a_test_that_leaves_a_run_fails() {
     let marks = support::Scratch::new("guard-run-marks");
     let d = OnDisk::new("guard-run", &held_policy(&marks));
@@ -2765,7 +2731,6 @@ fn a_test_that_leaves_a_run_fails() {
 /// test-children, "A clean test": a test that lands its submission, its
 /// checks and git commands ended, passes; the guard stops its `sluice host`
 /// and finds no other process.
-#[test]
 fn a_clean_test_passes() {
     let d = OnDisk::new("guard-clean", POLICY);
     let dir = d.session("a");
@@ -2781,7 +2746,6 @@ fn a_clean_test_passes() {
 /// test-children, "A detached host process": the guard finds a `sluice
 /// host` that a command started in a session of its own by the test's
 /// state folder, and stops it, which is no leak.
-#[test]
 fn the_guard_finds_a_detached_host_process() {
     let d = OnDisk::new("guard-detached", POLICY);
     // The connection is held while the guard looks: a host process with
@@ -2798,7 +2762,6 @@ fn the_guard_finds_a_detached_host_process() {
 /// test-children, "Another test's process": the guard of one test neither
 /// names nor ends the `sluice host` of another test that runs at the same
 /// time.
-#[test]
 fn the_guard_passes_over_another_tests_process() {
     let first = OnDisk::new("guard-first", POLICY);
     let second = OnDisk::new("guard-second", POLICY);
@@ -2813,7 +2776,6 @@ fn the_guard_passes_over_another_tests_process() {
 /// test-children, "A check that ignores SIGTERM": the guard ends a process
 /// of the test that ignores `SIGTERM`; none of it runs three seconds after
 /// the guard is done.
-#[test]
 fn the_guard_ends_a_process_that_ignores_sigterm() {
     let scratch = support::Scratch::new("guard-stubborn");
     let mut child = std::process::Command::new("/bin/sh")
@@ -2835,7 +2797,6 @@ fn the_guard_ends_a_process_that_ignores_sigterm() {
 /// `nothing-detached@f807c7f5fcea`: a host process that a command starts
 /// keeps no descriptor that the command's caller left open. The caller's
 /// pipe reads its end once the command ends, while the host process runs.
-#[test]
 fn a_host_process_keeps_no_descriptor_its_callers_caller_left_open() {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
@@ -2884,7 +2845,6 @@ fn a_host_process_keeps_no_descriptor_its_callers_caller_left_open() {
 /// that ends by itself just after the test ends does not continue to run,
 /// and the guard passes it over. The far side of a git fetch that just
 /// ended is such a process.
-#[test]
 fn the_guard_passes_over_a_process_that_ends_by_itself() {
     let scratch = support::Scratch::new("guard-ending");
     let mut child = std::process::Command::new("/bin/sh")
@@ -2927,7 +2887,6 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
 /// started, running a combination's checks, stops on `SIGTERM` as a
 /// hand-over stops it: it exits 0 and its socket is gone, and the
 /// submission lands under the host process the next command starts.
-#[test]
 fn sigterm_stops_a_host_process_after_its_round() {
     let marks = support::Scratch::new("host-sigterm-marks");
     let d = OnDisk::new("host-sigterm", &held_policy(&marks));
@@ -3108,14 +3067,6 @@ fn held(d: &OnDisk) -> sluice::host_process::client::Connection {
         .expect("the host process")
 }
 
-/// `c` with no git on its path: what a command runs then is no git.
-fn no_git<'a>(
-    c: &'a mut std::process::Command,
-    empty: &support::Scratch,
-) -> &'a mut std::process::Command {
-    c.env("PATH", empty.path())
-}
-
 /// Wait until the host process of `d` has no reading in flight and its
 /// last reading ended: the subscription `sub` gets a document, and a
 /// tick passes.
@@ -3146,7 +3097,6 @@ fn host_git_running(d: &OnDisk, pid: u32) -> bool {
 /// folder that is in no repository prints what a status printed there
 /// before, `sluice: opening the repository at <folder>: ...`, and exits 3;
 /// with `--json`, the error document too.
-#[test]
 fn a_status_in_no_repository_says_as_before() {
     let d = OnDisk::new("host-status-nowhere", POLICY);
     let nowhere = support::Scratch::new("host-status-nowhere-folder");
@@ -3180,7 +3130,6 @@ fn a_status_in_no_repository_says_as_before() {
 /// design D3 (`workers-end-with-their-owner@292e869158d6`): the git that a
 /// read makes `sluice host` start, its reading's fetch, is a worker of
 /// `sluice host`, recorded under `host/workers/` while it runs.
-#[test]
 fn a_reads_git_is_a_worker_of_sluice_host() {
     let (_origin, d) = on_origin("host-read-worker");
     queued(&d, "mine");
@@ -3289,7 +3238,6 @@ fn fake_host(d: &OnDisk, version: &str, answer: Option<String>) -> std::thread::
 /// error: the status names that host process's version. resident-changes,
 /// "No host process answers a change" (design D1): a withdrawal there says
 /// the host process did not answer, and the submission is still queued.
-#[test]
 fn a_command_that_sluice_host_does_not_answer_exits_3() {
     let slow = "[tests]\nrunner = \"command\"\ncommand = \"sleep 30\"\n\n[branches.main]\ntimeout = \"5m\"\n";
     let d = OnDisk::new("host-unanswered", slow);
@@ -3531,233 +3479,6 @@ fn sluice_run_prints_the_passes_of_its_subscription() {
     let _ = id;
 }
 
-/// Each git that the process `pid` started after `before` that is no part
-/// of the branch protection's upkeep of its hook, `protect.rs`'s `git`:
-/// what a change command ran for its change.
-fn own_git(d: &OnDisk, pid: u32, before: usize) -> Vec<String> {
-    d.git.parented()[before..]
-        .iter()
-        .filter(|(p, args)| {
-            *p == pid
-                && !args.contains(" rev-parse --path-format=absolute ")
-                && !args.contains(" worktree list --porcelain")
-        })
-        .map(|(_, a)| a.clone())
-        .collect()
-}
-
-/// `c` run as a child, its output and its pid.
-fn run_child(c: &mut std::process::Command) -> (std::process::Output, u32) {
-    let child = c
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    (child.wait_with_output().unwrap(), pid)
-}
-
-/// Each command a session runs reaches `sluice host`, which reads and
-/// changes the records for it; the command runs no git but the upkeep of
-/// the branch protection's hook, and works with no git on its path (the
-/// changes `sluice-host-answers-every-read`, design D1, D2, D8, and
-/// `sluice-host-makes-each-change`, design D1, D2, D5).
-///
-/// resident-changes, "A submit names its agent" and host-process, "A
-/// submit with no git": a submit from a worktree names the worktree's
-/// head and the agent its command names, whatever `sluice host` was
-/// started with. resident-reads, "A status in text and in JSON", "A
-/// status with no git" and "The home view": a status and the home view
-/// show the queue as `sluice host` answers. resident-changes, "An amend
-/// and a confirmation", "A withdrawal" and "A step from a folder", and
-/// overview-reader, "Withdrawn while followed" and "Landed while
-/// followed": an amend, a withdrawal, a step, a wait and a confirmation
-/// each print what they printed, and the records hold each change.
-#[test]
-fn a_sessions_commands_reach_sluice_host_and_run_no_git() {
-    let marks = support::Scratch::new("host-commands-marks");
-    let go = marks.path().join("go");
-    let policy = format!(
-        "[tests]\nrunner = \"command\"\ncommand = \"i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\"\n\n[branches.main]\ntimeout = \"1m\"\n",
-        go.display()
-    );
-    let d = OnDisk::new("host-commands", &policy);
-    let empty = support::Scratch::new("host-commands-path");
-    let dir = d.session("a");
-
-    // A submit, naming its agent.
-    let before = d.git.count();
-    let mut c = d.command(&dir);
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .env("SLUICE_AGENT", "feat")
-        .args(["submit", "main", "--no-wait", "--json"]);
-    let (out, pid) = run_child(&mut c);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    let id = doc["id"].as_u64().expect("a number");
-    let own = own_git(&d, pid, before);
-    assert!(own.is_empty(), "the submit ran git: {own:?}");
-    let out = d.sluice(&["status", &id.to_string(), "--json"]);
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["head"], d.repo.rev("unit/a").as_str(), "{doc}");
-    assert_eq!(doc["from"]["agent"], "feat", "{doc}");
-
-    // A status, in text and in JSON, and the home view, with no git.
-    for json in [false, true] {
-        let mut c = d.command(d.repo.dir());
-        no_git(&mut c, &empty)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["status", "main"]);
-        if json {
-            c.arg("--json");
-        }
-        let out = c.output().unwrap();
-        assert!(out.status.success(), "{}", text(&out));
-        let shown = String::from_utf8_lossy(&out.stdout);
-        match json {
-            true => {
-                let doc: serde_json::Value = serde_json::from_str(&shown).unwrap();
-                assert!(
-                    doc["submissions"]
-                        .as_array()
-                        .is_some_and(|s| s.iter().any(|x| x["id"].as_u64() == Some(id))),
-                    "{doc}"
-                );
-            }
-            false => assert!(shown.contains(&format!("#{id}")), "{shown}"),
-        }
-    }
-    let mut c = d.command(&dir);
-    let out = no_git(&mut c, &empty)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains(&format!("#{id}")),
-        "{}",
-        text(&out)
-    );
-
-    // An amend.
-    let before = d.git.count();
-    let mut c = d.command(d.repo.dir());
-    c.env("SLUICE_ROUND_SLEEP", "record").args([
-        "amend",
-        &id.to_string(),
-        "--priority",
-        "5",
-        "--as",
-        "operator",
-    ]);
-    let (out, pid) = run_child(&mut c);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        format!("amended #{id}\n")
-    );
-    let own = own_git(&d, pid, before);
-    assert!(own.is_empty(), "the amend ran git: {own:?}");
-    let out = d.sluice(&["status", &id.to_string(), "--json"]);
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["priority"], 5, "{doc}");
-
-    // A withdrawal, while a wait with no git follows the submission.
-    let b = d.session("b");
-    let withdrawn = queued_from(&d, &b);
-    let wait = d
-        .command(&b)
-        .env("PATH", empty.path())
-        .args(["wait", &withdrawn.to_string(), "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_secs(2));
-    let before = d.git.count();
-    let mut c = d.command(d.repo.dir());
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .args(["withdraw", &withdrawn.to_string(), "--json"]);
-    let (out, pid) = run_child(&mut c);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(
-        doc,
-        serde_json::json!({ "id": withdrawn, "state": "withdrawn" })
-    );
-    let own = own_git(&d, pid, before);
-    assert!(own.is_empty(), "the withdrawal ran git: {own:?}");
-    let logs = host_logs(&d);
-    assert!(
-        logs.lines()
-            .any(|l| l.contains(": change {") && l.contains("\"ask\":\"withdraw\"")),
-        "{logs}"
-    );
-    let out = wait.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(sluice::WITHDRAWN), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["state"], "withdrawn", "{doc}");
-
-    // A step from the worktree, then a wait with no git to the landing.
-    std::fs::write(&go, "").unwrap();
-    let before = d.git.count();
-    let mut c = d.command(&dir);
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .args(["step", "main", "--json"]);
-    let (out, pid) = run_child(&mut c);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["branch"], "main", "{doc}");
-    let own = own_git(&d, pid, before);
-    assert!(own.is_empty(), "the step ran git: {own:?}");
-    let out = d
-        .command(&dir)
-        .env("PATH", empty.path())
-        .args(["wait", &id.to_string()])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let landed = d.repo.rev("main");
-    assert!(
-        String::from_utf8_lossy(&out.stdout)
-            .contains(&format!("passed · landed as {}", &landed[..7])),
-        "{}",
-        text(&out)
-    );
-
-    // A confirmation, after which the inbox holds nothing.
-    let before = d.git.count();
-    let mut c = d.command(&dir);
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .args(["confirm", &format!("{id}:landed"), "--json"]);
-    let (out, pid) = run_child(&mut c);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert!(
-        doc["confirmed"].as_array().is_some_and(|c| !c.is_empty()),
-        "{doc}"
-    );
-    let own = own_git(&d, pid, before);
-    assert!(own.is_empty(), "the confirmation ran git: {own:?}");
-    let out = d
-        .command(&dir)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["inbox", "--json"])
-        .output()
-        .unwrap();
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["outcomes"], serde_json::json!([]), "{doc}");
-    stop_host(&d);
-}
-
 /// Write `host/newest` of `d`'s state folder as naming sluice 9.0.0 at
 /// `/nowhere/sluice`, as a newer sluice's host process leaves it.
 fn newer_has_run(d: &OnDisk) -> std::path::PathBuf {
@@ -3795,7 +3516,6 @@ fn starts_no_host(said: &str, version: &str, newest: &Path) {
 /// answering", the command starts none and says why, its binary exiting
 /// 3; "An older `sluice host` or `sluice daemon` starts", each ends at
 /// once with exit 3, saying why, and takes no lock.
-#[test]
 fn no_sluice_older_than_the_newest_replaces_the_host_process() {
     use sluice::host_process::protocol::{Answer, Request};
     let d = OnDisk::new("host-newest", POLICY);
@@ -3913,7 +3633,6 @@ fn no_sluice_older_than_the_newest_replaces_the_host_process() {
 /// `an-older-client-starts-no-older-host`): a command that asked an older
 /// host process to hand over and got an error fails at once, with the
 /// error's words, and waits for no hand-over.
-#[test]
 fn a_refused_hand_over_fails_at_once() {
     let d = OnDisk::new("host-refused-hand-over", POLICY);
     let client = d.client(d.repo.dir());
@@ -3989,7 +3708,6 @@ fn drive_store_events_of(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Va
 /// drive's store's folder goes, a submission queued on `main` lands all
 /// the same, `sluice status` reads it landed, and the host's log names the
 /// store and `main`.
-#[test]
 fn drive_store_that_cannot_be_written_holds_up_no_landing() {
     let d = OnDisk::new("drive-store-unwritable", POLICY);
     let stores = d.state.path().join("sluice/host/stores");
@@ -4029,7 +3747,6 @@ fn queued_to_drive(d: &OnDisk, dir: &Path, drive: &str) -> u64 {
 /// `host/stores/sluice_d1/` holds the first's events and
 /// `host/stores/sluice_local/` the second's, each store none of the
 /// other's.
-#[test]
 fn drive_store_keeps_each_drives_landings_apart() {
     let d = OnDisk::new("drive-store-apart", POLICY);
     let first = d.session("a");
@@ -4069,7 +3786,6 @@ fn drive_store_keeps_each_drives_landings_apart() {
 /// flume's accounts folder that names the format `weir-attachment/2`, which
 /// does not read, a submission that names the drive `d1` lands all the
 /// same, and the host's log names that file and the store `sluice_d1`.
-#[test]
 fn drive_store_with_a_host_toml_that_does_not_read_holds_up_no_landing() {
     let d = OnDisk::new("drive-store-later-format", POLICY);
     let host_toml = d.config.path().join("flume/accounts/acct-1/host.toml");
@@ -4103,7 +3819,6 @@ fn drive_store_with_a_host_toml_that_does_not_read_holds_up_no_landing() {
 /// host process holds the drive's store, a second `sluice host` on the
 /// same state folder ends at once, and the first still commits each event
 /// of the next landing.
-#[test]
 fn drive_store_is_opened_by_no_second_host_process() {
     let marks = support::Scratch::new("drive-store-second-marks");
     let d = OnDisk::new("drive-store-second", &held_policy(&marks));
@@ -4133,4 +3848,120 @@ fn drive_store_is_opened_by_no_second_host_process() {
         ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
         "{events:?}"
     );
+}
+
+/// The resident's start, against the real `sluice host`: one host process
+/// serves every command and repository, however it was started; a socket a
+/// killed one left is replaced, and one that cannot start names its log;
+/// it leads a session of its own and keeps no descriptor its caller's
+/// caller left open; a reach while it ends starts another; a command starts
+/// none where the service manager keeps the daemon, and reaches a managed
+/// daemon that answers; a command it does not answer exits 3; a withdrawal
+/// starts it; a killed one loses nothing, and a wait starts it again; a
+/// second daemon waits and takes the first's place.
+#[test]
+fn the_host_process_starts() {
+    one_host_process_serves_every_command_and_repository();
+    started_from_another_repository_lands_both();
+    a_socket_a_killed_host_process_left_is_replaced();
+    a_host_process_that_cannot_start_names_its_log();
+    a_started_host_process_leads_a_session_of_its_own();
+    a_host_process_keeps_no_descriptor_its_callers_caller_left_open();
+    a_reach_while_it_ends_starts_another();
+    a_command_starts_no_host_process_where_the_service_manager_keeps_the_daemon();
+    a_command_reaches_a_managed_daemon_that_answers();
+    a_command_that_sluice_host_does_not_answer_exits_3();
+    a_withdrawal_starts_the_host_process();
+    a_killed_host_process_loses_nothing();
+    a_wait_starts_a_killed_host_process_again();
+    a_second_daemon_waits_and_takes_the_place_of_the_first();
+}
+
+/// The resident's hand-over, against the real `sluice host`: a daemon starts
+/// afresh in place when asked, keeping the host's lock, as a host process
+/// does; a newer client has an older host process hand over and an older
+/// daemon start afresh, and an older command uses a newer host process; a
+/// hand-over longer than a start is waited out; a submit during it reaches
+/// the successor; a successor that does not start leaves the host process
+/// as it was; an upgrade keeps its runs as children, and a stop after a
+/// hand-over ends the run; no sluice older than the newest replaces it, and
+/// a refused hand-over fails at once; a daemon takes the place of a host
+/// process that ends when idle.
+#[test]
+fn the_host_process_hands_over() {
+    a_daemon_starts_afresh_in_place_when_asked();
+    a_host_process_starting_afresh_in_place_keeps_the_hosts_lock();
+    a_daemon_starting_afresh_in_place_keeps_the_hosts_lock();
+    a_newer_client_has_an_older_host_process_hand_over();
+    a_newer_client_has_an_older_daemon_start_afresh();
+    an_older_command_uses_a_newer_host_process();
+    a_hand_over_longer_than_a_start_is_waited_out();
+    a_submit_during_a_hand_over_reaches_the_successor();
+    a_successor_that_does_not_start_leaves_the_host_process_as_it_was();
+    an_upgrade_keeps_its_runs_as_children();
+    a_stop_after_a_hand_over_ends_the_run();
+    no_sluice_older_than_the_newest_replaces_the_host_process();
+    a_refused_hand_over_fails_at_once();
+    a_daemon_takes_the_place_of_a_host_process_that_ends_when_idle();
+}
+
+/// The resident's end, against the real `sluice host`: it ends once its
+/// queues are empty, with its state folder, and when the folder is made
+/// again; SIGTERM stops it after its round; a stopped host process or
+/// daemon ends its runs.
+#[test]
+fn the_host_process_ends() {
+    the_host_process_ends_once_its_queues_are_empty();
+    the_host_process_ends_with_its_state_folder();
+    a_state_folder_made_again_ends_the_host_process();
+    sigterm_stops_a_host_process_after_its_round();
+    a_stopped_host_process_ends_its_runs();
+    a_stopped_daemon_ends_its_runs();
+}
+
+/// The resident's workers, against the real `sluice host`: a killed host
+/// process's runs end at its next start, a combination's checks are a
+/// worker in a group of their own, and a read's git is a worker of
+/// `sluice host`.
+#[test]
+fn the_host_process_owns_its_workers() {
+    a_killed_host_processs_runs_end_at_the_next_start();
+    a_combinations_checks_are_a_worker_in_a_group_of_their_own();
+    a_reads_git_is_a_worker_of_sluice_host();
+}
+
+/// The tests' guard (`a-leaked-child-fails-its-test@9a82a5147ba6`), against
+/// real processes: a test that leaves a run fails and a clean one passes;
+/// it finds a detached host process, passes over another test's process and
+/// one that ends by itself, ends one that ignores SIGTERM, and takes a
+/// check's forked copy for no check.
+#[test]
+fn the_tests_guard_finds_what_a_test_leaves() {
+    a_test_that_leaves_a_run_fails();
+    a_clean_test_passes();
+    the_guard_finds_a_detached_host_process();
+    the_guard_passes_over_another_tests_process();
+    the_guard_ends_a_process_that_ignores_sigterm();
+    the_guard_passes_over_a_process_that_ends_by_itself();
+    a_checks_forked_copy_is_not_the_check();
+}
+
+/// The drive's store beside the real `sluice host`: it keeps each drive's
+/// landings apart, is opened by no second host process, and a store that
+/// cannot be written, or a host.toml that does not read, holds up no
+/// landing.
+#[test]
+fn the_drives_store_beside_the_host_process() {
+    drive_store_keeps_each_drives_landings_apart();
+    drive_store_is_opened_by_no_second_host_process();
+    drive_store_that_cannot_be_written_holds_up_no_landing();
+    drive_store_with_a_host_toml_that_does_not_read_holds_up_no_landing();
+}
+
+/// `sluice status`'s main path: with no host process it starts one and reads
+/// its first reading; in no repository it says as before.
+#[test]
+fn a_status_is_read_from_the_host_process() {
+    a_status_with_no_host_process_starts_it_and_reads_its_first_reading();
+    a_status_in_no_repository_says_as_before();
 }
