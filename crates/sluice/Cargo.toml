@@ -78,6 +78,12 @@ sigstore-trust-root.workspace = true
 # `a-pools-run-job-runs-the-repositorys-own-steps`).
 yaml-rust2.workspace = true
 
+# Each test that starts a process, and no other
+# (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
+[[test]]
+name = "end_to_end"
+path = "tests/end_to_end/main.rs"
+
 # A profile's acceptance tests that name its tool live under a profile
 # directory (rule core.1).
 [[test]]

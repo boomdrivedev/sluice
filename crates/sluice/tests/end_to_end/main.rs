@@ -1,0 +1,41 @@
+//! sluice's end-to-end set: each test that starts a process, the sluice
+//! binary, git, moon, a shell or the resident, and no other
+//! (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
+//! The set has one test for each command's main path, one contract test
+//! for each seam with a real tool, and one test for each part of the
+//! resident's life. Each other behaviour is a unit test in the crate that
+//! holds its logic, over the seam's fake. Each child a test starts goes
+//! through `support::child`, in a process group of its own that ends when
+//! the test drops it (`a-leaked-child-fails-its-test@9a82a5147ba6`).
+//!
+//! The tests that need a real tool beyond `sh` (git, moon, wt, a
+//! container engine) are in the check-tools tier, under `--features
+//! tools`. Each test whose name holds `sandbox` starts a sandbox and runs
+//! in the `sandbox` task alone; each whose name holds `speed` runs in the
+//! `speed` task alone.
+
+#[path = "../support/mod.rs"]
+mod support;
+
+/// The resident's life against the real `sluice host`, and the main paths
+/// of the commands that drive it.
+mod resident;
+
+/// The supervisor, the command runner, the sandbox and the workers'
+/// process groups against real processes.
+mod processes;
+
+/// The records and refs on a remote against real git, and the commands
+/// that make and land branches on it.
+mod remote;
+
+/// The local refs, the branch protection and its hook, the git worktree
+/// places and worktrunk against real git.
+mod git;
+
+/// The forge over GitHub's fake on HTTP, and the commands that read it.
+mod forge;
+
+/// moon, and the main paths of the commands that run checks, previews,
+/// equip and the overview.
+mod commands;

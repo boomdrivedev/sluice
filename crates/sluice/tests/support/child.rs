@@ -4,7 +4,7 @@
 //! child. A child that the test waited on still has its group ended as it
 //! drops, so a process it left in the group ends with it.
 
-use std::io;
+use std::io::{self, Read};
 use std::process::{Command, ExitStatus, Output, Stdio};
 
 use process_wrap::std::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
@@ -22,13 +22,35 @@ pub fn spawn(command: Command) -> io::Result<Child> {
 
 /// Run `command` to its end and take what it printed, as
 /// [`Command::output`] does: no standard input, its output and its errors
-/// read whole.
+/// read whole. Once the leader ends, its group ends too, so a process it
+/// left holds neither pipe open and the read ends with the leader.
 pub fn output(mut command: Command) -> io::Result<Output> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    spawn(command)?.wait_with_output()
+    let mut child = spawn(command)?;
+    let stdout = child.stdout().take();
+    let stderr = child.stderr().take();
+    std::thread::scope(|s| {
+        let out = s.spawn(|| read_all(stdout));
+        let err = s.spawn(|| read_all(stderr));
+        let status = child.wait()?;
+        child.end_group();
+        Ok(Output {
+            status,
+            stdout: out.join().expect("the read of its output")?,
+            stderr: err.join().expect("the read of its errors")?,
+        })
+    })
+}
+
+fn read_all(pipe: Option<impl Read>) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// Run `command` to its end, as [`Command::status`] does, with the
@@ -54,6 +76,12 @@ impl Child {
     /// End the group now, and wait on the leader.
     pub fn kill(&mut self) -> io::Result<()> {
         self.0.kill()
+    }
+
+    /// End each process left in the group, once its leader has ended. A
+    /// group with no process left is already ended.
+    pub fn end_group(&self) {
+        let _ = self.0.signal(nix::sys::signal::Signal::SIGKILL as i32);
     }
 
     pub fn wait_with_output(self) -> io::Result<Output> {
