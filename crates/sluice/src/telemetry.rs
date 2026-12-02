@@ -1855,6 +1855,83 @@ mod tests {
         assert!(ways[0].signals.metrics && !ways[1].signals.metrics);
     }
 
+    /// 151 (design D6): a run's checks join the round: with no table they
+    /// get the caller's `OTEL_*`, metrics off, `host.name` added where
+    /// sluice named the host, the round's trace and span ids and the run's
+    /// own attributes each encoded, and the span that started the run as
+    /// `TRACEPARENT`; with a table, its collector, `http/protobuf`, its
+    /// attributes before the round's, and none of the caller's OTLP
+    /// settings; with traces off, no `TRACEPARENT` and no ids.
+    #[test]
+    fn a_run_s_checks_join_the_round() {
+        use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+        let ids = SpanContext::new(
+            TraceId::from_bytes([1; 16]),
+            SpanId::from_bytes([2; 8]),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::default(),
+        );
+        let (trace, span) = (ids.trace_id().to_string(), ids.span_id().to_string());
+        let run = [("sluice.place", "p 1"), ("sluice.revision", "c0ffee")];
+        let on = Choices {
+            otel: Some(true),
+            ..Choices::default()
+        };
+        let caller = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://caller:4318"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-session=s3cr3t-session"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test"),
+        ];
+
+        let env = variables(&choose(on.clone(), None, &caller), &ids, &run);
+        assert_eq!(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://caller:4318");
+        assert_eq!(env["OTEL_METRICS_EXPORTER"], "none");
+        assert_eq!(env["TRACEPARENT"], format!("00-{trace}-{span}-01"));
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            format!(
+                "deployment.environment=test,host.name=host-a,sluice.trace_id={trace},\
+                 sluice.span_id={span},sluice.place=p%201,sluice.revision=c0ffee"
+            )
+        );
+
+        let table = HostTelemetry {
+            send: Some(true),
+            collector: Some("http://collector:4318".into()),
+            metrics: Some(false),
+            attributes: [("deployment.environment".into(), "prod".into())].into(),
+            ..HostTelemetry::default()
+        };
+        let env = variables(
+            &choose(Choices::default(), Some(&table), &caller),
+            &ids,
+            &run,
+        );
+        assert_eq!(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://collector:4318");
+        assert_eq!(env["OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf");
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            format!(
+                "host.name=host-a,deployment.environment=prod,sluice.trace_id={trace},\
+                 sluice.span_id={span},sluice.place=p%201,sluice.revision=c0ffee"
+            )
+        );
+        assert!(!env.contains_key("OTEL_EXPORTER_OTLP_HEADERS"), "{env:?}");
+        assert!(env.values().all(|v| !v.contains("session")), "{env:?}");
+
+        // With traces off, no span starts the run: its context is empty.
+        let mut off = caller.to_vec();
+        off.push(("OTEL_TRACES_EXPORTER", "none"));
+        let env = variables(&choose(on, None, &off), &SpanContext::empty_context(), &run);
+        assert_eq!(env["OTEL_TRACES_EXPORTER"], "none");
+        assert!(!env.contains_key("TRACEPARENT"), "{env:?}");
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            "deployment.environment=test,host.name=host-a,sluice.place=p%201,sluice.revision=c0ffee"
+        );
+    }
+
     #[test]
     fn a_run_gets_nothing_while_telemetry_is_off() {
         assert!(run_env(&[("sluice.place", "p")]).is_empty());
