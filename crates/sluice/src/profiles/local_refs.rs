@@ -820,6 +820,36 @@ impl Branch for LocalRefs {
 mod tests {
     use super::*;
 
+    /// 129: the remotes and a remote's fetch address are read with no
+    /// process, as `git remote` and `git config --get remote.<name>.url`
+    /// answer them, in order of name and with an `insteadOf` left
+    /// unapplied; a remote the repository lacks has no address.
+    #[test]
+    fn the_remotes_and_their_addresses_read_as_git_answers_them() {
+        let repo = crate::scratch_repo::ScratchRepo::new("remotes-read");
+        repo.config(
+            "[remote \"origin\"]\n\turl = /srv/origin.git\n\
+             [remote \"web\"]\n\turl = https://github.com/acme/widgets\n\
+             [remote \"forge\"]\n\turl = git@github.com:acme/widgets.git\n\
+             [url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n",
+        );
+        let local = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(local.remotes().unwrap(), ["forge", "origin", "web"]);
+        assert_eq!(
+            local.remote_url("forge").unwrap(),
+            "git@github.com:acme/widgets.git"
+        );
+        assert_eq!(
+            local.remote_url("web").unwrap(),
+            "https://github.com/acme/widgets"
+        );
+        assert_eq!(
+            crate::profiles::pushed_refs::remote_url(repo.path(), "origin").unwrap(),
+            "/srv/origin.git"
+        );
+        assert!(local.remote_url("nowhere").is_err());
+    }
+
     #[test]
     fn a_repository_is_named_by_its_origin_else_its_folder() {
         let common = Path::new("/src/app/.git");

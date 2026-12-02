@@ -13,10 +13,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use sluice::identity::{Author, Credentials, Identity};
-use sluice::profiles::branches::Branches;
 use sluice::profiles::pushed_refs::PushedRefs;
 use sluice::retry;
-use sluice_seams::{read_refused, Branch, HostCopy, LandingCommit, Moved, ReadRefused, Rev};
+use sluice_seams::{read_refused, Branch, LandingCommit, Moved, ReadRefused, Rev};
 use support::http::{
     commands, empty_repository, is_push, lists_for_push, report, takes, unavailable, Answer, Count,
     Fake, Request, Silent,
@@ -371,119 +370,6 @@ fn a_push_the_forge_declines_reads_as_refused_by_the_forge() {
     assert_eq!(p.read("main").unwrap(), Some(base));
 }
 
-/// 124: the host's copy is its own `refs/heads/<branch>`, read with no
-/// fetch, so with the remote unreachable.
-#[test]
-fn the_copy_is_read_with_the_remote_unreachable() {
-    let repo = Repo::new("copy-read");
-    let bare = repo.bare_origin();
-    let base = rev(repo.rev("main"));
-    let other = Repo::clone_of(bare.path(), "other");
-    other.push_change("b", "2\n");
-    let p = open(&repo);
-    let aside = bare.path().with_extension("aside");
-    std::fs::rename(bare.path(), &aside).unwrap();
-    assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base)));
-    assert_eq!(p.copy("none").unwrap(), HostCopy::At(None));
-    std::fs::rename(&aside, bare.path()).unwrap();
-}
-
-/// 124, rule core.5: a levelling from the value the copy holds sets it,
-/// with sluice's reflog line; one from any other value, or from none
-/// while the copy exists, is reported with what it holds and moves
-/// nothing.
-#[test]
-fn a_copy_is_levelled_only_from_the_value_it_holds() {
-    let repo = Repo::new("copy-level");
-    let bare = repo.bare_origin();
-    let base = rev(repo.rev("main"));
-    let stale = rev(repo.branch("unit/u", "main", &[("a", Some("1"))]));
-    let other = Repo::clone_of(bare.path(), "other");
-    let pushed = rev(other.push_change("b", "2\n"));
-    let p = open(&repo);
-    assert_eq!(p.read("main").unwrap(), Some(pushed.clone()));
-    assert_eq!(
-        p.level("main", Some(&stale), &pushed).unwrap(),
-        Moved::Elsewhere(Some(base.clone()))
-    );
-    assert_eq!(
-        p.level("main", None, &pushed).unwrap(),
-        Moved::Elsewhere(Some(base.clone()))
-    );
-    assert_eq!(repo.rev("main"), base.as_str());
-    assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
-    assert_eq!(repo.rev("main"), pushed.as_str());
-    assert_eq!(
-        repo.git(&["reflog", "show", "-1", "--format=%gs", "refs/heads/main"]),
-        "sluice: level main to its landing"
-    );
-    assert_eq!(p.level("bolt/y", None, &pushed).unwrap(), Moved::Moved);
-    assert_eq!(repo.rev("bolt/y"), pushed.as_str());
-}
-
-/// 124: a levelling while git holds the copy's lock fails, saying so, and
-/// moves nothing.
-#[test]
-fn a_levelling_fails_on_the_copys_lock() {
-    let repo = Repo::new("copy-lock");
-    let bare = repo.bare_origin();
-    let base = rev(repo.rev("main"));
-    let other = Repo::clone_of(bare.path(), "other");
-    let pushed = rev(other.push_change("b", "2\n"));
-    let p = open(&repo);
-    p.read("main").unwrap();
-    let lock = repo.dir().join(".git/refs/heads/main.lock");
-    std::fs::write(&lock, "").unwrap();
-    let err = format!("{:#}", p.level("main", Some(&base), &pushed).unwrap_err());
-    assert!(
-        err.contains("git holds the lock on refs/heads/main"),
-        "{err}"
-    );
-    assert_eq!(repo.rev("main"), base.as_str());
-    std::fs::remove_file(&lock).unwrap();
-    assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
-}
-
-/// C.7, 124: the router sends `copy` and `level` where it sends `read`.
-#[test]
-fn the_router_sends_the_copy_to_the_branchs_profile() {
-    let repo = Repo::new("router-copy");
-    repo.write(
-        ".config/sluice.toml",
-        "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\n",
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "policy"]);
-    repo.git(&["branch", "bolt/x"]);
-    let _bare = repo.bare_origin();
-    let base = rev(repo.rev("main"));
-    let b = Branches::open_as(repo.dir(), None, recorded()).unwrap();
-    assert_eq!(b.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
-    assert_eq!(b.copy("bolt/x").unwrap(), HostCopy::Itself);
-    assert!(b.level("bolt/x", Some(&base), &base).is_err());
-}
-
-/// C.7: a branch whose `remote` names a remote reads and lands through
-/// it; one naming a remote the repository lacks is refused by name.
-#[test]
-fn the_router_sends_a_branch_to_its_remote() {
-    let repo = Repo::new("router-remote");
-    repo.write(
-        ".config/sluice.toml",
-        "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"nowhere\"\n",
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "policy"]);
-    repo.git(&["branch", "bolt/x"]);
-    let bare = repo.bare_origin();
-    let other = Repo::clone_of(bare.path(), "other");
-    let pushed = other.push_change("b", "2\n");
-    let b = Branches::open_as(repo.dir(), None, recorded()).unwrap();
-    assert_eq!(b.read("main").unwrap(), Some(rev(pushed)));
-    let err = format!("{:#}", b.read("bolt/x").unwrap_err());
-    assert!(err.contains("\"nowhere\""), "{err}");
-}
-
 /// An identity whose remote is a fake HTTP server, with a token of its
 /// own: `token`, then `token-1`, `token-2` and on as it is renewed. A
 /// commit pushed as it names
@@ -523,14 +409,6 @@ impl FakeIdentity {
             renewed: Cell::new(0),
             unnamed: None,
             asked: RefCell::default(),
-        }
-    }
-
-    /// The identity that cannot give its author, saying `why`.
-    fn unnamed(self, why: &str) -> FakeIdentity {
-        FakeIdentity {
-            unnamed: Some(why.into()),
-            ..self
         }
     }
 
@@ -582,140 +460,6 @@ impl Identity for FakeIdentity {
             None => Ok(fake_author()),
         }
     }
-}
-
-/// The `author` and `committer` lines of the commit `rev` in `repo`, each
-/// without its time.
-fn signed_by(repo: &Repo, rev: &Rev) -> (String, String) {
-    let raw = repo.git(&["cat-file", "-p", rev.as_str()]);
-    let who = |field: &str| {
-        let line = raw
-            .lines()
-            .find_map(|l| l.strip_prefix(&format!("{field} ")))
-            .unwrap_or_else(|| panic!("no {field} in {raw}"));
-        line[..=line.rfind('>').unwrap()].to_string()
-    };
-    (who("author"), who("committer"))
-}
-
-/// The forge-identity spec's "A landing pushed with the host's
-/// credentials": a landing commit names whoever pushes it, the identity's
-/// author where sluice reaches the remote as one, and sluice where it
-/// reaches it with the host's own credentials (record 0019 as amended
-/// 2026-11-18; rule core.43).
-#[test]
-fn a_landing_names_whoever_pushes_it() {
-    let repo = Repo::new("landing-author");
-    let _bare = repo.bare_origin();
-    let onto = rev(repo.rev("main"));
-    let head = rev(repo.branch("unit/u", "main", &[("u", Some("1"))]));
-    let fake = fake_author().to_string();
-    let identity = Rc::new(FakeIdentity::following("tok"));
-    let landed = landing(&as_identity(&repo, &identity), &onto, &head);
-    assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
-    let landed = landing(&open(&repo), &onto, &head);
-    let sluice = "sluice <sluice@localhost>".to_string();
-    assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
-}
-
-/// C.7; record 0019 as amended 2026-11-18, rule core.43: the router writes
-/// a landing through the profile of the branch it lands on, so a landing
-/// on `main`, whose policy names `origin`, names the identity sluice
-/// pushes `origin` as, and one on `bolt/x`, which names no remote, names
-/// sluice.
-#[test]
-fn the_router_writes_a_landing_as_its_branchs_profile() {
-    let repo = Repo::new("router-author");
-    repo.write(
-        ".config/sluice.toml",
-        "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\n",
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "policy"]);
-    repo.git(&["branch", "bolt/x"]);
-    let _bare = repo.bare_origin();
-    let onto = rev(repo.rev("main"));
-    let head = rev(repo.branch("unit/u", "main", &[("u", Some("1"))]));
-    let identity = Rc::new(FakeIdentity::following("tok"));
-    let b = Branches::open_as(repo.dir(), Some(speaker(&identity)), recorded()).unwrap();
-    let fake = fake_author().to_string();
-    let landed = landing(&b, &onto, &head);
-    assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
-    let Ok(sluice_seams::Formed::Revision(c)) = b.form(&onto, &head) else {
-        panic!("formed no candidate");
-    };
-    let landed = b
-        .commit(
-            "bolt/x",
-            &LandingCommit {
-                parent: onto.clone(),
-                head: head.clone(),
-                tree_of: c,
-                message: "land\n".into(),
-            },
-        )
-        .unwrap();
-    let sluice = "sluice <sluice@localhost>".to_string();
-    assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
-}
-
-/// The forge-identity spec's "A landing whose author cannot be read": a
-/// landing pushed as an identity that cannot give its author is not
-/// written, under its name or sluice's, the branch on the remote stays
-/// where it was, and the failure carries the identity's words (record
-/// 0019 as amended 2026-11-18; rule core.43).
-#[test]
-fn a_landing_whose_author_cannot_be_read_is_not_written() {
-    let repo = Repo::new("landing-unnamed");
-    let bare = repo.bare_origin();
-    let on_remote = || {
-        let out = support::git_command()
-            .arg("--git-dir")
-            .arg(bare.path())
-            .args(["rev-parse", "refs/heads/main"])
-            .output()
-            .unwrap();
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let before = on_remote();
-    let onto = rev(repo.rev("main"));
-    let head = rev(repo.branch("unit/u", "main", &[("u", Some("1"))]));
-    let identity = Rc::new(FakeIdentity::following("tok").unnamed("the fake cannot say who it is"));
-    let p = as_identity(&repo, &identity);
-    let Ok(sluice_seams::Formed::Revision(c)) = p.form(&onto, &head) else {
-        panic!("formed no candidate");
-    };
-    let e = p
-        .commit(
-            "main",
-            &LandingCommit {
-                parent: onto.clone(),
-                head: head.clone(),
-                tree_of: c.clone(),
-                message: "land\n".into(),
-            },
-        )
-        .unwrap_err();
-    assert!(
-        format!("{e:#}").contains("the fake cannot say who it is"),
-        "{e:#}"
-    );
-    assert_eq!(on_remote(), before);
-    // Every commit the repository holds, reachable or not: none but the
-    // combination has the landing's parents.
-    let parents = format!("parent {onto}\nparent {head}\n");
-    let objects = repo.git(&[
-        "cat-file",
-        "--batch-all-objects",
-        "--batch-check=%(objectname) %(objecttype)",
-    ]);
-    let landings: Vec<&str> = objects
-        .lines()
-        .filter_map(|l| l.strip_suffix(" commit"))
-        .filter(|id| *id != c.as_str())
-        .filter(|id| repo.git(&["cat-file", "-p", id]).contains(&parents))
-        .collect();
-    assert!(landings.is_empty(), "{landings:?}");
 }
 
 /// The forge-identity spec's "Two hosts form one combination": a host that
@@ -921,43 +665,6 @@ fn an_identity_reaches_only_sluices_git() {
         let auth = r.header("Authorization").unwrap_or("");
         assert_ne!(auth, basic, "an agent's push carried sluice's token");
     }
-}
-
-/// deneb, 2026-11-05: a driver keeps each branch's profile open for as
-/// long as it runs, and a remote pointed at its repository's new address
-/// since, as after GitHub renamed it, is reached there by the next read,
-/// its credentials asked for that address, with nothing opened again.
-#[test]
-fn a_remote_pointed_elsewhere_is_reached_there_at_the_next_read() {
-    let repo = Repo::new("repointed");
-    repo.write(
-        ".config/sluice.toml",
-        "[branches.main]\nremote = \"origin\"\n",
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "policy"]);
-    let _bare = repo.bare_origin();
-    let (old, new) = (
-        remote(|_, _| empty_repository()),
-        remote(|_, _| empty_repository()),
-    );
-    let from = format!("{}/o/old.git", old.url());
-    let to = format!("{}/o/new.git", new.url());
-    repo.git(&["remote", "set-url", "origin", &from]);
-    let identity = Rc::new(FakeIdentity::following("fake-token"));
-    let b = Branches::open_as(repo.dir(), Some(speaker(&identity)), recorded()).unwrap();
-    assert_eq!(b.read("main").unwrap(), None);
-    let reached = old.requests().len();
-    assert!(reached > 0, "the read reached the old address");
-
-    repo.git(&["remote", "set-url", "origin", &to]);
-    assert_eq!(b.read("main").unwrap(), None);
-    assert_eq!(old.requests().len(), reached, "nothing more of the old");
-    assert!(
-        !new.requests().is_empty(),
-        "the read reached the new address"
-    );
-    assert_eq!(*identity.asked.borrow(), [from, to]);
 }
 
 /// 134: a fetch refused on fresh credentials too, until the retry
@@ -1258,74 +965,4 @@ fn a_fetch_answered_503_twice_reads_on_the_third() {
     assert_eq!(p.read("main").unwrap(), None, "the third fetch reads");
     assert_eq!(given(&fake), vec![basic("fake-token"); 3]);
     assert_eq!(identity.renewed.get(), 0, "a 503 buys no token");
-}
-
-/// 129: the remotes and a remote's fetch address, read with no process,
-/// are what `git remote` and `git config --get remote.<name>.url`
-/// answer, an `insteadOf` left unapplied.
-#[test]
-fn the_remotes_and_their_addresses_read_as_git_answers_them() {
-    let repo = Repo::new("remotes-read");
-    let bare = repo.bare_origin();
-    repo.git(&["remote", "add", "forge", "git@github.com:acme/widgets.git"]);
-    repo.git(&["remote", "add", "web", "https://github.com/acme/widgets"]);
-    repo.git(&[
-        "config",
-        "url.https://github.com/.insteadOf",
-        "git@github.com:",
-    ]);
-    let local = sluice::profiles::local_refs::LocalRefs::open(repo.dir()).unwrap();
-    let listed: Vec<String> = repo.git(&["remote"]).lines().map(str::to_string).collect();
-    assert_eq!(listed, ["forge", "origin", "web"]);
-    assert_eq!(local.remotes().unwrap(), listed);
-    for r in &listed {
-        let configured = repo.git(&["config", "--get", &format!("remote.{r}.url")]);
-        assert_eq!(local.remote_url(r).unwrap(), configured, "{r}");
-    }
-    assert_eq!(
-        sluice::profiles::pushed_refs::remote_url(repo.dir(), "origin").unwrap(),
-        bare.path().to_str().unwrap()
-    );
-    assert!(local.remote_url("nowhere").is_err());
-}
-
-/// 129, rule core.27: a remote added by `git remote add` after the
-/// profile opened is read, and routes the branch whose policy its
-/// tracking ref holds, at the next read.
-#[test]
-fn a_remote_added_after_the_profile_opened_routes_at_its_next_read() {
-    let up = Repo::new("added-up");
-    up.write(".config/sluice.toml", "[branches.main]\nremote = \"up\"\n");
-    up.git(&["add", "-A"]);
-    up.git(&["commit", "-q", "-m", "policy"]);
-    let bare = up.bare_origin();
-    let repo = Repo::new("added");
-    let b = Branches::open_as(repo.dir(), None, recorded()).unwrap();
-    assert_eq!(b.remote("main").unwrap(), None);
-    repo.git(&["remote", "add", "up", bare.path().to_str().unwrap()]);
-    repo.git(&["fetch", "-q", "up"]);
-    assert_eq!(b.remotes().unwrap(), ["up"]);
-    assert_eq!(b.remote("main").unwrap().as_deref(), Some("up"));
-    assert_eq!(b.read("main").unwrap(), Some(rev(up.rev("main"))));
-}
-
-/// 129: a branch held as last fetched is read with the remote out of
-/// reach, at what was last fetched, though the remote has moved since:
-/// nothing is fetched, where a read is refused.
-#[test]
-fn a_branch_held_fetches_nothing_with_the_remote_out_of_reach() {
-    let repo = Repo::new("held");
-    let bare = repo.bare_origin();
-    let p = open(&repo);
-    let fetched = p.read("main").unwrap();
-    assert_eq!(fetched, Some(rev(repo.rev("main"))));
-    Repo::clone_of(bare.path(), "held-other").push_change("b", "2\n");
-    let away = bare.path().with_extension("away");
-    std::fs::rename(bare.path(), &away).unwrap();
-    let held = p.held("main");
-    let read = p.read("main");
-    std::fs::rename(&away, bare.path()).unwrap();
-    assert_eq!(held.unwrap(), fetched);
-    assert!(read_refused(&read.unwrap_err()).is_some());
-    assert_eq!(p.held("none").unwrap(), None);
 }

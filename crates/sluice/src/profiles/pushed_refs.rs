@@ -1220,7 +1220,338 @@ mod tests {
     };
     use crate::identity::{Author, Credentials, Identity, Withheld};
     use crate::retry::{Judged, Kind, Policy};
-    use sluice_seams::ReadRefused;
+    use crate::scratch_repo::ScratchRepo;
+    use sluice_seams::{Branch as _, HostCopy, ReadRefused};
+
+    /// A repository whose branches live on `origin`, a remote out of
+    /// reach, its `main` at a commit of its own, and the pushed refs
+    /// profile over it: the repository, the profile and `main`'s commit.
+    fn on_origin(name: &str) -> (ScratchRepo, super::PushedRefs, Rev) {
+        let repo = ScratchRepo::new(name);
+        repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
+        let base = repo.commit(&[], &[("README", "scratch\n")]);
+        repo.set_ref("refs/heads/main", &base);
+        let p = super::PushedRefs::open(repo.path(), "origin").unwrap();
+        (repo, p, base)
+    }
+
+    /// 124: the host's copy is its own `refs/heads/<branch>`, read with no
+    /// fetch, so with the remote out of reach.
+    #[test]
+    fn the_copy_is_read_with_no_fetch() {
+        let (_repo, p, base) = on_origin("copy-read");
+        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base)));
+        assert_eq!(p.copy("none").unwrap(), HostCopy::At(None));
+    }
+
+    /// 124, rule core.5: a levelling from the value the copy holds sets it,
+    /// with sluice's reflog line; one from any other value, or from none
+    /// while the copy exists, is reported with what it holds and moves
+    /// nothing; a copy that does not exist is made.
+    #[test]
+    fn a_copy_is_levelled_only_from_the_value_it_holds() {
+        let (repo, p, base) = on_origin("copy-level");
+        let stale = repo.commit(&[&base], &[("a", "1\n")]);
+        let pushed = repo.commit(&[&base], &[("b", "2\n")]);
+        assert_eq!(
+            p.level("main", Some(&stale), &pushed).unwrap(),
+            Moved::Elsewhere(Some(base.clone()))
+        );
+        assert_eq!(
+            p.level("main", None, &pushed).unwrap(),
+            Moved::Elsewhere(Some(base.clone()))
+        );
+        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+        assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
+        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(pushed.clone())));
+        let log = std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/main")).unwrap();
+        assert!(
+            log.trim_end()
+                .ends_with("sluice: level main to its landing"),
+            "{log}"
+        );
+        assert_eq!(p.level("bolt/y", None, &pushed).unwrap(), Moved::Moved);
+        assert_eq!(p.copy("bolt/y").unwrap(), HostCopy::At(Some(pushed)));
+    }
+
+    /// 124: a levelling while git holds the copy's lock fails, saying so,
+    /// and moves nothing; once git lets go, it levels.
+    #[test]
+    fn a_levelling_fails_on_the_copys_lock() {
+        let (repo, p, base) = on_origin("copy-lock");
+        let pushed = repo.commit(&[&base], &[("b", "2\n")]);
+        let lock = repo.git_dir().join("refs/heads/main.lock");
+        std::fs::write(&lock, "").unwrap();
+        let err = format!("{:#}", p.level("main", Some(&base), &pushed).unwrap_err());
+        assert!(
+            err.contains("git holds the lock on refs/heads/main"),
+            "{err}"
+        );
+        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+        std::fs::remove_file(&lock).unwrap();
+        assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
+    }
+
+    /// An identity on a forge that names itself, or that cannot, saying
+    /// why, and that keeps each address its author is asked for.
+    struct Named {
+        author: Result<Author, String>,
+        asked: RefCell<Vec<String>>,
+    }
+
+    impl Named {
+        fn new(author: Result<Author, String>) -> std::rc::Rc<Named> {
+            std::rc::Rc::new(Named {
+                author,
+                asked: RefCell::default(),
+            })
+        }
+    }
+
+    impl Identity for Named {
+        fn name(&self) -> String {
+            "a named identity".into()
+        }
+
+        fn url(&self, remote_url: &str) -> Option<String> {
+            Some(remote_url.into())
+        }
+
+        fn credentials(&self, _: &str) -> anyhow::Result<Credentials> {
+            unreachable!("no unit reaches the remote")
+        }
+
+        fn renew(&self, _: &str, _: &str) -> anyhow::Result<Credentials> {
+            unreachable!("no unit reaches the remote")
+        }
+
+        fn author(&self, url: &str) -> anyhow::Result<Author> {
+            self.asked.borrow_mut().push(url.into());
+            self.author.clone().map_err(|why| anyhow::anyhow!("{why}"))
+        }
+    }
+
+    /// The identity's author: `fake <fake@forge.invalid>`.
+    fn fake_author() -> Author {
+        Author {
+            name: "fake".into(),
+            email: "fake@forge.invalid".into(),
+        }
+    }
+
+    /// `identity`, with the `sluice` that git would run as its helper.
+    fn as_named(
+        identity: &std::rc::Rc<Named>,
+    ) -> Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)> {
+        Some((
+            identity.clone() as std::rc::Rc<dyn Identity>,
+            std::path::PathBuf::from("sluice"),
+        ))
+    }
+
+    /// The landing of a branch's `head` onto `onto`, its tree a commit
+    /// of `repo`'s own, as the core writes one.
+    fn landing(repo: &ScratchRepo, onto: &Rev, head: &Rev) -> sluice_seams::LandingCommit {
+        sluice_seams::LandingCommit {
+            parent: onto.clone(),
+            head: head.clone(),
+            tree_of: repo.commit(&[onto, head], &[("README", "scratch\n"), ("u", "1\n")]),
+            message: "land\n".into(),
+        }
+    }
+
+    /// Who wrote the commit `rev`, and who committed it.
+    fn signed_by(repo: &ScratchRepo, rev: &Rev) -> (String, String) {
+        let id = gix::ObjectId::from_hex(rev.as_str().as_bytes()).unwrap();
+        let commit = repo.repo.find_commit(id).unwrap();
+        let who = |s: gix::actor::SignatureRef<'_>| format!("{} <{}>", s.name, s.email);
+        (
+            who(commit.author().unwrap()),
+            who(commit.committer().unwrap()),
+        )
+    }
+
+    /// The forge-identity spec's "A landing pushed with the host's
+    /// credentials": a landing commit names whoever pushes it, the
+    /// identity's author where sluice reaches the remote as one, and
+    /// sluice where it reaches it with the host's own credentials (record
+    /// 0019 as amended 2026-11-18; rule core.43).
+    #[test]
+    fn a_landing_names_whoever_pushes_it() {
+        let (repo, plain, onto) = on_origin("landing-author");
+        let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
+        let identity = Named::new(Ok(fake_author()));
+        let p = super::PushedRefs::open_as(
+            repo.path(),
+            "origin",
+            as_named(&identity),
+            std::rc::Rc::new(Policy::command()),
+        )
+        .unwrap();
+        let landed = p.commit("main", &landing(&repo, &onto, &head)).unwrap();
+        let fake = "fake <fake@forge.invalid>".to_string();
+        assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
+        let landed = plain.commit("main", &landing(&repo, &onto, &head)).unwrap();
+        let sluice = "sluice <sluice@localhost>".to_string();
+        assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+    }
+
+    /// The forge-identity spec's "A landing whose author cannot be read":
+    /// a landing pushed as an identity that cannot give its author is not
+    /// written, under its name or sluice's, and the failure carries the
+    /// identity's words (record 0019 as amended 2026-11-18; rule core.43).
+    #[test]
+    fn a_landing_whose_author_cannot_be_read_is_not_written() {
+        let (repo, _, onto) = on_origin("landing-unnamed");
+        let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
+        let identity = Named::new(Err("the fake cannot say who it is".into()));
+        let p = super::PushedRefs::open_as(
+            repo.path(),
+            "origin",
+            as_named(&identity),
+            std::rc::Rc::new(Policy::command()),
+        )
+        .unwrap();
+        let e = p.commit("main", &landing(&repo, &onto, &head)).unwrap_err();
+        assert!(
+            format!("{e:#}").contains("the fake cannot say who it is"),
+            "{e:#}"
+        );
+    }
+
+    /// deneb, 2026-11-05: a profile kept open while the remote is pointed
+    /// at its repository's new address, as after GitHub renamed it, asks
+    /// its identity for that address at its next call, with nothing opened
+    /// again.
+    #[test]
+    fn a_remote_pointed_elsewhere_is_asked_for_there_at_the_next_call() {
+        let repo = ScratchRepo::new("repointed");
+        repo.config("[remote \"origin\"]\n\turl = https://forge.invalid/o/old.git\n");
+        let identity = Named::new(Ok(fake_author()));
+        let p = super::PushedRefs::open_as(
+            repo.path(),
+            "origin",
+            as_named(&identity),
+            std::rc::Rc::new(Policy::command()),
+        )
+        .unwrap();
+        p.author().unwrap();
+        let config = std::fs::read_to_string(repo.git_dir().join("config")).unwrap();
+        std::fs::write(
+            repo.git_dir().join("config"),
+            config.replace("/o/old.git", "/o/new.git"),
+        )
+        .unwrap();
+        p.author().unwrap();
+        assert_eq!(
+            *identity.asked.borrow(),
+            [
+                "https://forge.invalid/o/old.git",
+                "https://forge.invalid/o/new.git"
+            ]
+        );
+    }
+
+    /// A repository whose `main`, `bolt/x` and their copies on `origin`
+    /// hold `policy`, `origin` out of reach, routed by the branches'
+    /// profile as `identity`: the repository, the router and the commit.
+    fn routed(
+        name: &str,
+        policy: &str,
+        identity: Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)>,
+    ) -> (ScratchRepo, crate::profiles::branches::Branches, Rev) {
+        let repo = ScratchRepo::new(name);
+        repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
+        let base = repo.commit(&[], &[(".config/sluice.toml", policy)]);
+        for r in ["heads/main", "heads/bolt/x", "remotes/origin/main"] {
+            repo.set_ref(&format!("refs/{r}"), &base);
+        }
+        let b = crate::profiles::branches::Branches::open_as(
+            repo.path(),
+            identity,
+            std::rc::Rc::new(Policy::command()),
+        )
+        .unwrap();
+        (repo, b, base)
+    }
+
+    const ON_ORIGIN: &str = "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\n";
+
+    /// C.7, 124: the router sends `copy` and `level` where it sends a
+    /// read: a branch on a remote has a copy of its own, and a branch in
+    /// the host's own refs is its own copy, which no levelling moves.
+    #[test]
+    fn the_router_sends_the_copy_to_the_branchs_profile() {
+        let (_repo, b, base) = routed("router-copy", ON_ORIGIN, None);
+        assert_eq!(b.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+        assert_eq!(b.copy("bolt/x").unwrap(), HostCopy::Itself);
+        assert!(b.level("bolt/x", Some(&base), &base).is_err());
+    }
+
+    /// C.7: a branch whose `remote` names a remote is routed to it; one
+    /// naming a remote the repository lacks is refused by name, with no
+    /// read of any remote.
+    #[test]
+    fn the_router_sends_a_branch_to_its_remote() {
+        let policy =
+            "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"nowhere\"\n";
+        let (_repo, b, _) = routed("router-remote", policy, None);
+        assert_eq!(b.remote("main").unwrap().as_deref(), Some("origin"));
+        let err = format!("{:#}", b.read("bolt/x").unwrap_err());
+        assert!(err.contains("\"nowhere\""), "{err}");
+    }
+
+    /// 129, rule core.27: a remote added after the profile opened is
+    /// read, and routes the branch whose policy its tracking ref holds, at
+    /// the next call.
+    #[test]
+    fn a_remote_added_after_the_profile_opened_routes_at_its_next_call() {
+        let repo = ScratchRepo::new("added");
+        let b = crate::profiles::branches::Branches::open_as(
+            repo.path(),
+            None,
+            std::rc::Rc::new(Policy::command()),
+        )
+        .unwrap();
+        assert_eq!(b.remote("main").unwrap(), None);
+        repo.config("[remote \"up\"]\n\turl = /nowhere/up.git\n");
+        let up = repo.commit(
+            &[],
+            &[(".config/sluice.toml", "[branches.main]\nremote = \"up\"\n")],
+        );
+        repo.set_ref("refs/remotes/up/main", &up);
+        assert_eq!(b.remotes().unwrap(), ["up"]);
+        assert_eq!(b.remote("main").unwrap().as_deref(), Some("up"));
+    }
+
+    /// C.7; record 0019 as amended 2026-11-18, rule core.43: the router
+    /// writes a landing through the profile of the branch it lands on: one
+    /// on `main`, whose policy names `origin`, names the identity sluice
+    /// pushes `origin` as, and one on `bolt/x`, which names no remote,
+    /// names sluice.
+    #[test]
+    fn the_router_writes_a_landing_as_its_branchs_profile() {
+        let identity = Named::new(Ok(fake_author()));
+        let (repo, b, onto) = routed("router-author", ON_ORIGIN, as_named(&identity));
+        let head = repo.commit(&[&onto], &[("u", "1\n")]);
+        let landed = b.commit("main", &landing(&repo, &onto, &head)).unwrap();
+        let fake = "fake <fake@forge.invalid>".to_string();
+        assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
+        let landed = b.commit("bolt/x", &landing(&repo, &onto, &head)).unwrap();
+        let sluice = "sluice <sluice@localhost>".to_string();
+        assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+    }
+
+    /// 129: a branch held as last fetched is read from its tracking ref,
+    /// with no fetch, so with the remote out of reach; a branch never
+    /// fetched is held at nothing.
+    #[test]
+    fn a_branch_held_is_its_tracking_ref() {
+        let (repo, p, base) = on_origin("held");
+        repo.set_ref("refs/remotes/origin/main", &base);
+        assert_eq!(p.held("main").unwrap(), Some(base));
+        assert_eq!(p.held("none").unwrap(), None);
+    }
 
     /// An identity on the forge with a token of its own: `t`, then `t-1`,
     /// `t-2` and on as it is renewed, unless its forge makes no fresh one,

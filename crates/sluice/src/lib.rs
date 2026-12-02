@@ -29,6 +29,8 @@ pub mod progress;
 pub mod protect;
 pub mod retry;
 pub mod runs;
+#[cfg(test)]
+pub(crate) mod scratch_repo;
 pub mod scrub;
 pub mod sessions;
 pub mod signing;
