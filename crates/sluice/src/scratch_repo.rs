@@ -25,11 +25,14 @@ impl Drop for ScratchRepo {
 }
 
 impl ScratchRepo {
-    /// A repository named `name`, with no commit.
+    /// A repository named `name`, with no commit, in a folder no other
+    /// test shares, whatever name it gives.
     pub fn new(name: &str) -> ScratchRepo {
-        let root = std::env::temp_dir().join(format!("sluice-unit-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = tempfile::Builder::new()
+            .prefix(&format!("sluice-unit-{name}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
         let root = std::fs::canonicalize(&root).unwrap();
         let repo = gix::init(&root).unwrap();
         ScratchRepo {
