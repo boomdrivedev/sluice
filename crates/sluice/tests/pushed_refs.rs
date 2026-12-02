@@ -52,7 +52,6 @@ fn landing(b: &impl Branch, onto: &Rev, head: &Rev) -> Rev {
 
 /// 42: a read sees what another clone pushed, and moves no local branch
 /// (rule core.4).
-#[test]
 fn a_read_sees_what_another_clone_pushed() {
     let repo = Repo::new("read");
     let bare = repo.bare_origin();
@@ -90,7 +89,6 @@ fn a_fetch_waits_for_another_fetch_of_its_repository() {
 
 /// 45, 46, 124: a push the lease allows lands on the remote, and leaves
 /// the host's copy where it was, for a round to level.
-#[test]
 fn a_push_lands_and_leaves_the_copy() {
     let repo = Repo::new("push");
     let bare = repo.bare_origin();
@@ -106,7 +104,6 @@ fn a_push_lands_and_leaves_the_copy() {
 
 /// 122, 124: a push accepted while git holds the copy's lock is a
 /// landing all the same; the copy is left where it was.
-#[test]
 fn a_push_accepted_under_the_copys_lock_is_moved() {
     let repo = Repo::new("push-locked");
     let bare = repo.bare_origin();
@@ -125,7 +122,6 @@ fn a_push_accepted_under_the_copys_lock_is_moved() {
 
 /// 24, rule core.5: a push after another clone moved the branch is
 /// refused and reports what the remote holds.
-#[test]
 fn a_push_after_the_branch_moved_is_elsewhere() {
     let repo = Repo::new("moved");
     let bare = repo.bare_origin();
@@ -146,7 +142,6 @@ fn a_push_after_the_branch_moved_is_elsewhere() {
 
 /// A remote that cannot be reached: the read and the push fail, and the
 /// push moves nothing.
-#[test]
 fn an_unreachable_remote_fails_the_read_and_the_push() {
     let repo = Repo::new("unreachable");
     let bare = repo.bare_origin();
@@ -168,7 +163,6 @@ fn an_unreachable_remote_fails_the_read_and_the_push() {
 /// 133: a fetch from a remote whose path is not there fails as a refused
 /// read naming the remote, the ref asked for and git's words unchanged, as
 /// git prints them for the same fetch.
-#[test]
 fn a_fetch_from_a_remote_not_there_is_a_refused_read() {
     let repo = Repo::new("not-there");
     let bare = repo.bare_origin();
@@ -220,7 +214,6 @@ fn pre_receive(bare: &std::path::Path, script: &str) {
 /// app's change to its workflows says so only there). The contract with
 /// git's porcelain; how sluice reads each answer is
 /// `pushed_refs::tests::a_refusal_for_the_ref_is_read_against_the_branch`.
-#[test]
 fn a_push_the_forge_declines_reads_as_refused_by_the_forge() {
     let repo = Repo::new("forge-declines");
     let bare = repo.bare_origin();
@@ -486,7 +479,6 @@ fn base64(bytes: &[u8]) -> String {
 /// C.4: sluice's git calls get the identity's token through the helper
 /// named on their own command line; nothing holds it afterwards, and git
 /// run directly in a worktree gets nothing of sluice's.
-#[test]
 fn an_identity_reaches_only_sluices_git() {
     let repo = Repo::new("identity");
     let _bare = repo.bare_origin();
@@ -542,7 +534,6 @@ fn an_identity_reaches_only_sluices_git() {
 /// 134: a fetch refused on fresh credentials too, until the retry
 /// policy's time is spent, fails with the remote's words and what each
 /// refused credential was, in the order tried.
-#[test]
 fn a_refusal_that_stands_names_every_credential() {
     let repo = Repo::new("refused-twice");
     let _bare = repo.bare_origin();
@@ -576,7 +567,6 @@ fn a_refusal_that_stands_names_every_credential() {
 /// 134, C.5: a session's branch the remote refuses on the identity's first
 /// token, as GitHub refuses one it has just given, is pushed once more on
 /// a fresh one.
-#[test]
 fn a_push_refused_on_its_token_is_made_once_more() {
     let repo = Repo::new("push-renewed");
     let _bare = repo.bare_origin();
@@ -620,7 +610,6 @@ fn denied() -> Answer {
 /// address, and the App's token was blamed five times): a call as the
 /// identity sends no header git's configuration holds for the remote's
 /// address, and the push is the identity's.
-#[test]
 fn a_header_gits_configuration_holds_is_never_sent_as_the_identity() {
     let repo = Repo::new("stored-header");
     let _bare = repo.bare_origin();
@@ -783,7 +772,6 @@ fn a_push_refused_at_the_ref_is_made_once() {
 
 /// sluice runs unattended: a push to a remote that wants a credential the
 /// host cannot give fails at once with an error, never a prompt or a wait.
-#[test]
 fn a_push_with_no_credential_fails_rather_than_waits() {
     let repo = Repo::new("no-credential");
     let fake = Fake::start(|_| {
@@ -819,7 +807,6 @@ fn a_push_with_no_credential_fails_rather_than_waits() {
 
 /// 134: a fetch whose request for the remote's refs is answered 503 is
 /// tried again on the same token, and reads once the remote answers.
-#[test]
 fn a_fetch_answered_503_twice_reads_on_the_third() {
     let repo = Repo::new("fetch-503");
     let _bare = repo.bare_origin();
@@ -837,4 +824,34 @@ fn a_fetch_answered_503_twice_reads_on_the_third() {
     assert_eq!(p.read("main").unwrap(), None, "the third fetch reads");
     assert_eq!(given(&fake), vec![basic("fake-token"); 3]);
     assert_eq!(identity.renewed.get(), 0, "a 503 buys no token");
+}
+
+/// The pushed refs' contract with real git, a branch on a remote: what a
+/// read fetches, what a push lands and leaves, a lease git refuses, what
+/// git prints for a remote out of reach or not there, for a forge's 404,
+/// 503 and refused push, and a call with no credential. Each step is a
+/// behaviour of git that the profile's units take as given.
+#[test]
+fn the_pushed_refs_against_real_git() {
+    a_read_sees_what_another_clone_pushed();
+    a_push_lands_and_leaves_the_copy();
+    a_push_accepted_under_the_copys_lock_is_moved();
+    a_push_after_the_branch_moved_is_elsewhere();
+    a_push_the_forge_declines_reads_as_refused_by_the_forge();
+    an_unreachable_remote_fails_the_read_and_the_push();
+    a_fetch_from_a_remote_not_there_is_a_refused_read();
+    a_refusal_that_stands_names_every_credential();
+    a_push_refused_on_its_token_is_made_once_more();
+    a_fetch_answered_503_twice_reads_on_the_third();
+    a_push_with_no_credential_fails_rather_than_waits();
+}
+
+/// The credential helper's contract with real git (`sluice credential`):
+/// git asks the helper the profile names for each call's credentials,
+/// stores none, and sends no header of its own configuration as the
+/// identity's.
+#[test]
+fn sluices_credential_helper_against_real_git() {
+    an_identity_reaches_only_sluices_git();
+    a_header_gits_configuration_holds_is_never_sent_as_the_identity();
 }
