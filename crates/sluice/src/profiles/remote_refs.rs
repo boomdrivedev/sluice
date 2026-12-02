@@ -988,6 +988,45 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
         .collect())
 }
 
+/// The run records of `lines`, each signed with `key`, by the path each
+/// is kept at on the signer's ref: the combination, the system, and the
+/// record's digest. A replay is signed with the run it came in, as a
+/// replay: the signer saw it answered from the cache, and it counts only
+/// through a pass signed for its key (108; rule core.9).
+fn signed_runs(
+    lines: Vec<ResultLine>,
+    key: &ssh_key::PrivateKey,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let executor = lines.iter().find_map(|l| l.executor.clone());
+    let ran: Vec<ResultLine> = lines
+        .into_iter()
+        .map(|mut l| {
+            if l.executor.is_none() {
+                l.executor = executor.clone();
+            }
+            l
+        })
+        .collect();
+    let mut files = BTreeMap::new();
+    for s in statements(&ran) {
+        let mut e = s.envelope()?;
+        ssh::sign(&mut e, key)?;
+        let bytes = serde_json::to_vec(&e)?;
+        let path = format!(
+            "{}/{}/{}.json",
+            s.predicate.combination.0,
+            if s.predicate.claims.system.is_empty() {
+                "any"
+            } else {
+                &s.predicate.claims.system
+            },
+            &sha256_hex(&bytes)[..16]
+        );
+        files.insert(path, bytes);
+    }
+    Ok(files)
+}
+
 /// What one statement's lines share: their branch, combination, executor
 /// kind, confinement, system, and what the executor held them to with its
 /// grant (design D3).
@@ -1475,20 +1514,7 @@ impl State for RemoteRefs {
     /// recorded, and the round says so (78).
     fn record_results(&self, lines: &[u8]) -> Result<()> {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
-        // A replay is signed with the run it came in, as a replay: the
-        // signer saw it answered from the cache, and it counts only
-        // through a pass signed for its key (108; rule core.9).
-        let executor = lines.iter().find_map(|l| l.executor.clone());
-        let ran: Vec<ResultLine> = lines
-            .into_iter()
-            .map(|mut l| {
-                if l.executor.is_none() {
-                    l.executor = executor.clone();
-                }
-                l
-            })
-            .collect();
-        if ran.is_empty() {
+        if lines.is_empty() {
             return Ok(());
         }
         let Some(signing) = &self.signing else {
@@ -1498,23 +1524,7 @@ impl State for RemoteRefs {
                 self.remote()
             );
         };
-        let mut files = BTreeMap::new();
-        for s in statements(&ran) {
-            let mut e = s.envelope()?;
-            ssh::sign(&mut e, &signing.key)?;
-            let bytes = serde_json::to_vec(&e)?;
-            let path = format!(
-                "{}/{}/{}.json",
-                s.predicate.combination.0,
-                if s.predicate.claims.system.is_empty() {
-                    "any"
-                } else {
-                    &s.predicate.claims.system
-                },
-                &sha256_hex(&bytes)[..16]
-            );
-            files.insert(path, bytes);
-        }
+        let files = signed_runs(lines, &signing.key)?;
         self.add(
             &format!("refs/sluice/runs/{}", signing.signer),
             &files,
@@ -1597,6 +1607,259 @@ impl State for RemoteRefs {
 mod tests {
     use super::*;
     use crate::profiles::github::keyless::Identity;
+    use sluice_seams::Outcome;
+
+    const KMS_KEY: &str =
+        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    /// `key`'s public half as a policy lists a key service's: the base64
+    /// of its DER SubjectPublicKeyInfo.
+    fn kms_public(key: &p256::ecdsa::SigningKey) -> String {
+        use base64::Engine as _;
+        const PREFIX: &[u8] = &[
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        let point = key.verifying_key().to_encoded_point(false);
+        base64::engine::general_purpose::STANDARD.encode([PREFIX, point.as_bytes()].concat())
+    }
+
+    /// A pool's run record of `cli:build`, claimed by `claim`, signed under
+    /// [`KMS_KEY`] by `key` with a high S, as a key service may sign.
+    fn kms_record(key: &p256::ecdsa::SigningKey, claim: &str) -> Vec<u8> {
+        use p256::ecdsa::signature::hazmat::PrehashSigner as _;
+        let statement = Statement::of(Run {
+            results: vec![RunResult {
+                check: "cli:build".into(),
+                key: "cli-build-key".into(),
+                outcome: Outcome::Pass,
+                replayed: false,
+                took_ms: Some(1_000),
+                attempts: Some(1),
+            }],
+            claims: Claims {
+                executor: "codebuild".into(),
+                confined: false,
+                system: "linux-x64".into(),
+            },
+            branch: "main".into(),
+            combination: Rev::new("c0ffee"),
+            claim: Some(claim.into()),
+            at: "2026-11-16T12:00:00Z".into(),
+            held: None,
+        });
+        let envelope = crate::signing::kms::envelope_of(&statement, KMS_KEY, |digest| {
+            let sig: p256::ecdsa::Signature = key.sign_prehash(digest).unwrap();
+            let low = sig.normalize_s().unwrap_or(sig);
+            let (r, s) = low.split_scalars();
+            let high = p256::ecdsa::Signature::from_scalars(r, -s).unwrap();
+            Ok(high.to_der().as_bytes().to_vec())
+        })
+        .unwrap();
+        serde_json::to_vec(&envelope).unwrap()
+    }
+
+    /// 78, 79, record 0119 (design D7): a `kms` signer's record, signed by
+    /// the listed key with a high S, reads as signed by the signer and
+    /// claimed by its pool's job, verified by the public half the policy
+    /// lists alone, so no key service is reached; and the signer lists no
+    /// host's SSH key.
+    #[test]
+    fn a_kms_record_verifies_by_the_listed_half_alone() {
+        let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let signer = SignerKey::kms(KMS_KEY, &kms_public(&key)).unwrap();
+        let read = verify("codebuild", &signer, &kms_record(&key, "pool/codebuild/4")).unwrap();
+        assert_eq!(read.len(), 1, "{read:?}");
+        let l = &read[0];
+        assert_eq!((l.task.as_str(), l.outcome), ("cli:build", Outcome::Pass));
+        assert_eq!(l.signer.as_deref(), Some("codebuild"));
+        assert_eq!(l.host.as_deref(), Some("pool/codebuild/4"));
+        assert_eq!(l.system.as_deref(), Some("linux-x64"));
+        assert!(!signer.lists(ssh_key().public_key()));
+    }
+
+    /// 78, 79, S18, record 0119 (design D7): a record under the listed ARN
+    /// that another P-256 key signed counts for nothing, and why names the
+    /// signer and the key; one the listed key signed under another ARN
+    /// counts for nothing either.
+    #[test]
+    fn a_kms_record_by_another_key_counts_for_nothing() {
+        let (listed, other) = (
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng),
+            p256::ecdsa::SigningKey::random(&mut rand_core::OsRng),
+        );
+        let signer = SignerKey::kms(KMS_KEY, &kms_public(&listed)).unwrap();
+        let why = format!(
+            "{:#}",
+            verify(
+                "codebuild",
+                &signer,
+                &kms_record(&other, "pool/codebuild/4")
+            )
+            .unwrap_err()
+        );
+        assert!(
+            why.contains("[signers.codebuild]")
+                && why.contains(KMS_KEY)
+                && why.contains("does not verify"),
+            "{why}"
+        );
+        let elsewhere = String::from_utf8(kms_record(&listed, "pool/codebuild/5"))
+            .unwrap()
+            .replace(KMS_KEY, "arn:aws:kms:us-east-1:111122223333:key/another");
+        let why = format!(
+            "{:#}",
+            verify("codebuild", &signer, elsewhere.as_bytes()).unwrap_err()
+        );
+        assert!(
+            why.contains("[signers.codebuild]") && why.contains("key/another"),
+            "{why}"
+        );
+    }
+
+    /// A result of `task` on `main`'s combination `c0ffee`, run by a
+    /// confined container on `linux-x64`.
+    fn ran(task: &str, outcome: Outcome) -> ResultLine {
+        ResultLine {
+            schema: RESULT_SCHEMA.into(),
+            at: "2026-10-19T12:00:00Z".into(),
+            kind: ResultKind::Ran,
+            task: task.into(),
+            hash: format!("{task}-key"),
+            outcome,
+            host: Some("box".into()),
+            executor: Some(Enforced {
+                kind: "container".into(),
+                confined: true,
+                processors: None,
+                memory: None,
+                network: None,
+                docker: false,
+                grant: None,
+            }),
+            branch: "main".into(),
+            combination: Rev::new("c0ffee"),
+            worktree: None,
+            system: Some("linux-x64".into()),
+            signer: None,
+            took_ms: None,
+            attempts: None,
+        }
+    }
+
+    fn ssh_key() -> ssh_key::PrivateKey {
+        ssh_key::PrivateKey::random(&mut rand_core::OsRng, ssh_key::Algorithm::Ed25519).unwrap()
+    }
+
+    /// `key`'s public half as a policy lists it for `principal`.
+    fn listed(principal: &str, key: &ssh_key::PrivateKey) -> SignerKey {
+        SignerKey::ssh(&format!(
+            "{principal} {}",
+            key.public_key().to_openssh().unwrap()
+        ))
+        .unwrap()
+    }
+
+    /// Every line of every record of `files`, as `signer` listed as `key`
+    /// reads it.
+    fn read(files: &BTreeMap<String, Vec<u8>>, key: &SignerKey) -> Result<Vec<ResultLine>> {
+        let mut out = Vec::new();
+        for bytes in files.values() {
+            out.extend(verify("box", key, bytes)?);
+        }
+        out.sort_by(|a, b| a.task.cmp(&b.task));
+        Ok(out)
+    }
+
+    /// 78, 109: a host signs its runs; they read verified, by the signer,
+    /// named by the principal its key is listed under, a replay signed with
+    /// its run, as a replay; and a record no listed key signed counts as
+    /// nothing (S18).
+    #[test]
+    fn signed_runs_are_read_verified_by_the_listed_key() {
+        let (key, stranger) = (ssh_key(), ssh_key());
+        let mut replay = ran("c:test", Outcome::Pass);
+        replay.kind = ResultKind::Replayed;
+        replay.host = None;
+        replay.executor = None;
+        let files = signed_runs(
+            vec![
+                ran("a:test", Outcome::Pass),
+                ran("b:test", Outcome::Fail),
+                replay,
+            ],
+            &key,
+        )
+        .unwrap();
+        assert_eq!(files.len(), 1, "one run: {:?}", files.keys());
+        assert!(files.keys().all(|p| p.starts_with("c0ffee/linux-x64/")));
+        let lines = read(&files, &listed("exec@build-1", &key)).unwrap();
+        let seen: Vec<(&str, ResultKind, Outcome)> = lines
+            .iter()
+            .map(|l| (l.task.as_str(), l.kind, l.outcome))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("a:test", ResultKind::Ran, Outcome::Pass),
+                ("b:test", ResultKind::Ran, Outcome::Fail),
+                ("c:test", ResultKind::Replayed, Outcome::Pass),
+            ]
+        );
+        assert!(lines.iter().all(|l| l.signer.as_deref() == Some("box")
+            && l.host.as_deref() == Some("exec@build-1")
+            && l.system.as_deref() == Some("linux-x64")
+            && l.executor.as_ref().is_some_and(|e| e.confined)));
+        assert!(read(&files, &listed("other", &stranger)).is_err());
+    }
+
+    /// 19, 138, design D3 (the check-grant spec's "Two grants in one
+    /// combination"): one combination's results run under two grants, held
+    /// to `network = "localhost"` and the container engine, are signed as
+    /// two statements, and each reads back with those limits and the grant
+    /// it was run under.
+    #[test]
+    fn a_signed_runs_grant_is_read_from_its_statement() {
+        let key = ssh_key();
+        let under = |task: &str, grant: &str| {
+            let mut l = ran(task, Outcome::Pass);
+            l.executor = Some(Enforced {
+                network: Some(sluice_seams::Network::Localhost),
+                docker: true,
+                grant: Some(grant.into()),
+                ..l.executor.unwrap()
+            });
+            l
+        };
+        let files = signed_runs(
+            vec![
+                under("a:test", "sb1:g1"),
+                under("b:test", "sb1:g2"),
+                under("c:test", "sb1:g1"),
+            ],
+            &key,
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2, "{:?}", files.keys());
+        let held: Vec<(String, Option<sluice_seams::Network>, bool, Option<String>)> =
+            read(&files, &listed("box", &key))
+                .unwrap()
+                .into_iter()
+                .map(|l| {
+                    let e = l.executor.unwrap();
+                    (l.task, e.network, e.docker, e.grant)
+                })
+                .collect();
+        let localhost = Some(sluice_seams::Network::Localhost);
+        assert_eq!(
+            held,
+            [
+                ("a:test".into(), localhost, true, Some("sb1:g1".into())),
+                ("b:test".into(), localhost, true, Some("sb1:g2".into())),
+                ("c:test".into(), localhost, true, Some("sb1:g1".into())),
+            ]
+        );
+    }
 
     /// A bundle of the public-good instance, issued to prefix-dev's
     /// workflow `action.yaml` on its `main`, its statement a conda
