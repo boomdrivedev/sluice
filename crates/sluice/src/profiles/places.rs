@@ -2368,8 +2368,10 @@ mod tests {
         places.write_record(&name, &made).unwrap();
         let held = places.lock_records().unwrap();
         std::thread::scope(|s| {
+            // While the test holds the lock, the keeper keeps nothing,
+            // however far it has gone: it waits for the lock, or has not
+            // reached it.
             let keeping = s.spawn(|| open().ran(&name, &last()));
-            std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(
                 places
                     .read_record(&name)

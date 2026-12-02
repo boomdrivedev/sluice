@@ -304,8 +304,14 @@ mod tests {
         assert!(index.list().unwrap().is_empty());
         let (a, b) = (PathBuf::from("/x/a.git"), PathBuf::from("/x/b.git"));
         assert!(index.note(&a).unwrap());
-        let written = std::fs::metadata(index.path()).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // The index's time set to a moment long past: a write moves it.
+        let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(index.path())
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
         assert!(!index.note(&a).unwrap());
         assert_eq!(
             std::fs::metadata(index.path()).unwrap().modified().unwrap(),
