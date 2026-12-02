@@ -46,33 +46,26 @@ impl Pause for Rounds {
     }
 }
 
-/// Whether this is the process `test` runs in. In the one the harness
-/// started, it runs `test` alone in a child of this binary, with none of
-/// the host's `OTEL_*` or `SLUICE_OTEL*` and a collector no one answers
-/// at, asserts it ran and passed, and says no.
-fn alone(test: &str) -> bool {
-    if std::env::var("SLUICE_TEST_ALONE").as_deref() == Ok(test) {
-        return true;
-    }
-    let mut c = Command::new(std::env::current_exe().unwrap());
-    for (k, _) in std::env::vars() {
-        if k.starts_with("OTEL_") || k.starts_with("SLUICE_OTEL") {
-            c.env_remove(k);
+/// This test's process made as the test needs it: cargo-nextest runs each
+/// test in a process of its own, so the test changes its own environment.
+/// It takes the environment that every command a test starts takes
+/// ([`support::isolated`]), with none of the host's `OTEL_*` or
+/// `SLUICE_OTEL*` and a collector no one answers at.
+fn alone() {
+    let mut c = Command::new("sluice");
+    support::isolated(&mut c);
+    for (k, v) in c.get_envs() {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
         }
     }
-    let out = support::isolated(&mut c)
-        .args(["--exact", test, "--nocapture"])
-        .env("SLUICE_TEST_ALONE", test)
-        .env("OTEL_EXPORTER_OTLP_ENDPOINT", nobody())
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success() && said.contains(&format!("test {test} ... ok")),
-        "{test}, alone:\n{said}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    false
+    for (k, _) in std::env::vars() {
+        if k.starts_with("OTEL_") || k.starts_with("SLUICE_OTEL") {
+            std::env::remove_var(k);
+        }
+    }
+    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", nobody());
 }
 
 /// A collector's address that no one answers at.
@@ -264,9 +257,7 @@ fn value(span: &SpanData, key: &str) -> Option<Value> {
 
 #[test]
 fn a_failure_s_output_is_sent_under_its_verdict_scrubbed() {
-    if !alone("a_failure_s_output_is_sent_under_its_verdict_scrubbed") {
-        return;
-    }
+    alone();
     // What the fake check prints begins so: as a secret's value, it is
     // never sent.
     std::env::set_var("SLUICE_TEST_TOKEN", "tests:t-a failed");
@@ -325,9 +316,7 @@ fn a_failure_s_output_is_sent_under_its_verdict_scrubbed() {
 /// kept, never the output; a warning is sent whole, scrubbed.
 #[test]
 fn a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole() {
-    if !alone("a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole") {
-        return;
-    }
+    alone();
     let (telemetry, _, logs) = start(Logs::Summary);
     let f = setup();
     assert_eq!(
@@ -366,9 +355,7 @@ fn a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole() {
 /// released.
 #[test]
 fn a_failed_preview_s_output_is_sent_when_it_is_released() {
-    if !alone("a_failed_preview_s_output_is_sent_when_it_is_released") {
-        return;
-    }
+    alone();
     let (telemetry, _, logs) = start(Logs::Summary);
     let f = setup();
     f.world.preview_fails(true);
@@ -392,9 +379,7 @@ fn a_failed_preview_s_output_is_sent_when_it_is_released() {
 /// warning.
 #[test]
 fn at_off_no_log_record_is_sent() {
-    if !alone("at_off_no_log_record_is_sent") {
-        return;
-    }
+    alone();
     let (telemetry, spans, logs) = start(Logs::Off);
     let f = setup();
     assert_eq!(
@@ -413,9 +398,7 @@ fn at_off_no_log_record_is_sent() {
 /// verdict's outcome and how many tasks ran and replayed.
 #[test]
 fn a_round_s_spans_carry_what_they_are_of() {
-    if !alone("a_round_s_spans_carry_what_they_are_of") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = setup();
     assert_eq!(
@@ -449,9 +432,7 @@ fn a_round_s_spans_carry_what_they_are_of() {
 /// reads, blames and lands beneath those.
 #[test]
 fn a_round_is_one_trace_rooted_at_sluice_round() {
-    if !alone("a_round_is_one_trace_rooted_at_sluice_round") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = setup();
     assert_eq!(
@@ -521,9 +502,7 @@ fn a_round_is_one_trace_rooted_at_sluice_round() {
 /// round it waits on is a trace of its own, nested under no command.
 #[test]
 fn a_command_nests_under_its_caller_s_trace() {
-    if !alone("a_command_nests_under_its_caller_s_trace") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = setup();
     assert_eq!(
@@ -570,9 +549,7 @@ fn a_command_nests_under_its_caller_s_trace() {
 /// kept, naming the submission; a submission that kept none gets no link.
 #[test]
 fn a_round_links_to_the_trace_its_work_was_submitted_under() {
-    if !alone("a_round_links_to_the_trace_its_work_was_submitted_under") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = setup();
     let tip = f.world.tip(BRANCH);
@@ -641,9 +618,7 @@ fn a_round_links_to_the_trace_its_work_was_submitted_under() {
 /// under test summing to its length.
 #[test]
 fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
-    if !alone("a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = setup();
     let tip = f.world.tip(BRANCH);
@@ -759,9 +734,7 @@ fn named(attributes: &[opentelemetry::KeyValue], key: &str) -> Option<String> {
 /// branch and how many ran and were replayed.
 #[test]
 fn an_exec_s_span_holds_each_check_it_ran() {
-    if !alone("an_exec_s_span_holds_each_check_it_ran") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = three_checks();
     let args = ["exec", BRANCH, "--worktree", "unit/a"];
@@ -822,9 +795,7 @@ fn an_exec_s_span_holds_each_check_it_ran() {
 /// secret `[redacted]`, as a log's body is.
 #[test]
 fn an_exec_s_command_is_one_check_named_scrubbed() {
-    if !alone("an_exec_s_command_is_one_check_named_scrubbed") {
-        return;
-    }
+    alone();
     let (telemetry, spans, _) = start(Logs::Off);
     let f = three_checks();
     let token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
@@ -940,9 +911,7 @@ fn var(env: &str, k: &str) -> Option<String> {
 /// it, and the span that started the run as `TRACEPARENT`.
 #[test]
 fn a_run_s_checks_join_the_round() {
-    if !alone("a_run_s_checks_join_the_round") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test");
     let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").unwrap();
     let (telemetry, spans, _) = start(Logs::Off);
@@ -972,9 +941,7 @@ fn a_run_s_checks_join_the_round() {
 /// or attributes (record 0106; rule core.53; design D6).
 #[test]
 fn with_the_tables_collector_a_run_gets_it_and_none_of_the_callers() {
-    if !alone("with_the_tables_collector_a_run_gets_it_and_none_of_the_callers") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "x-session=s3cr3t-session");
     std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=session");
     let collector = nobody();
@@ -1032,9 +999,7 @@ fn with_the_tables_collector_a_run_gets_it_and_none_of_the_callers() {
 /// attributes, with no `TRACEPARENT` and no trace or span id.
 #[test]
 fn with_traces_off_a_run_s_checks_join_no_trace() {
-    if !alone("with_traces_off_a_run_s_checks_join_no_trace") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test");
     std::env::set_var("OTEL_TRACES_EXPORTER", "none");
     let (telemetry, spans, _) = start(Logs::Off);
@@ -1061,9 +1026,7 @@ fn with_traces_off_a_run_s_checks_join_no_trace() {
 /// release.
 #[test]
 fn telemetry_goes_to_the_endpoint_as_otlp_over_http() {
-    if !alone("telemetry_goes_to_the_endpoint_as_otlp_over_http") {
-        return;
-    }
+    alone();
     let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
     std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
     let telemetry = Telemetry::start(&asked(Choices {
@@ -1123,9 +1086,7 @@ fn sending(collector: &str, table: HostTelemetry) -> HostTelemetry {
 /// (record 0106; rule core.53; design D4).
 #[test]
 fn the_tables_collector_takes_sluices_telemetry_and_none_of_the_callers() {
-    if !alone("the_tables_collector_takes_sluices_telemetry_and_none_of_the_callers") {
-        return;
-    }
+    alone();
     let ok = |_: &support::http::Request| (200, Vec::new(), String::new());
     let table = support::http::Fake::start(ok);
     let session = support::http::Fake::start(ok);
@@ -1170,9 +1131,7 @@ fn the_tables_collector_takes_sluices_telemetry_and_none_of_the_callers() {
 /// (record 0106 as amended; design D4).
 #[test]
 fn with_no_collector_in_the_table_the_environment_names_it() {
-    if !alone("with_no_collector_in_the_table_the_environment_names_it") {
-        return;
-    }
+    alone();
     let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
     std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
     let table = HostTelemetry {
@@ -1215,9 +1174,7 @@ fn sent_to(seen: &[String], to: &[&str], not: &str) {
 /// `OTEL_METRICS_EXPORTER=none` turns metrics alone off.
 #[test]
 fn with_metrics_off_traces_and_logs_still_go_to_the_endpoint() {
-    if !alone("with_metrics_off_traces_and_logs_still_go_to_the_endpoint") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_METRICS_EXPORTER", "none");
     let seen = sent(Logs::Summary);
     sent_to(&seen, &["/v1/traces", "/v1/logs"], "/v1/metrics");
@@ -1228,9 +1185,7 @@ fn with_metrics_off_traces_and_logs_still_go_to_the_endpoint() {
 /// it does with telemetry off.
 #[test]
 fn with_the_sdk_disabled_nothing_is_sent() {
-    if !alone("with_the_sdk_disabled_nothing_is_sent") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_SDK_DISABLED", "true");
     let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
     std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
@@ -1251,9 +1206,7 @@ fn with_the_sdk_disabled_nothing_is_sent() {
 /// trace or span id.
 #[test]
 fn with_traces_off_a_failure_s_record_names_no_span() {
-    if !alone("with_traces_off_a_failure_s_record_names_no_span") {
-        return;
-    }
+    alone();
     std::env::set_var("OTEL_TRACES_EXPORTER", "none");
     let (telemetry, spans, logs) = start(Logs::Summary);
     let f = setup();
@@ -1280,9 +1233,7 @@ fn with_traces_off_a_failure_s_record_names_no_span() {
 /// nothing: the submission lands as it would with telemetry off.
 #[test]
 fn a_collector_out_of_reach_fails_nothing() {
-    if !alone("a_collector_out_of_reach_fails_nothing") {
-        return;
-    }
+    alone();
     let telemetry = Telemetry::start(&at(Logs::Tail)).unwrap();
     let f = setup();
     assert_eq!(
