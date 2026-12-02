@@ -1552,7 +1552,11 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// caches, whatever the network (35; design D4). The grant names each
 /// shared folder a `<cache>`, as a declared cache is (design D1). Each refusal
 /// rule carries `mark`, the run's (139; design D4 of the change
-/// `a-check-its-executor-refused-has-no-outcome`).
+/// `a-check-its-executor-refused-has-no-outcome`). `user_tmp` is the
+/// user's own temporary directory, as [`user_tmp`] reads it of the
+/// system: the caller reads it, so the profile renders from what it is
+/// given.
+#[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
     limits: &Limits,
@@ -1561,10 +1565,11 @@ fn sandbox_profile(
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
+    user_tmp: Option<PathBuf>,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
-        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp())
+        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp)
     }
     .profile()
 }
@@ -1781,7 +1786,7 @@ pub fn release_request(
         std::fs::write(
             &profile,
             // A release runs no check whose proof sluice reads.
-            sandbox_profile(place, limits, &[], caches, &[], engines, None).text,
+            sandbox_profile(place, limits, &[], caches, &[], engines, None, user_tmp()).text,
         )?;
         argv.splice(
             0..0,
@@ -2066,6 +2071,7 @@ impl Tests for Checks {
                         false => Vec::new(),
                     },
                     mark.as_deref(),
+                    user_tmp(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -3625,6 +3631,7 @@ mod tests {
                 shared,
                 Vec::new(),
                 None,
+                None,
             )
             .text
             .split("(subpath \"")
@@ -3691,6 +3698,7 @@ mod tests {
                 &[],
                 store.as_slice(),
                 Vec::new(),
+                None,
                 None,
             )
             .text
