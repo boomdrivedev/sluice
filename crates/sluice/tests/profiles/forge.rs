@@ -219,47 +219,108 @@ fn app(fake: &Fake, clock: &Clock) -> App {
     .unwrap()
 }
 
-/// A credential command of the test's own (record 0108): a script, mode
-/// `0755`, written into the test's scratch directory, `here` naming that
-/// directory, where the script writes what it was asked; `body` runs with
-/// the operation as `$1`.
-fn credential_script(scratch: &support::Scratch, body: &str) -> CredentialCommand {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = scratch.path().join("token-helper");
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o755)
-        .open(&path)
-        .unwrap();
-    write!(f, "#!/bin/sh\nhere={}\n{body}", scratch.path().display()).unwrap();
-    f.sync_all().unwrap();
-    drop(f);
-    CredentialCommand::new(path, vec![])
+/// A credential command of the test's own (record 0108), answered in this
+/// process as a helper script would answer it, keeping what it counts and
+/// logs in the test's scratch directory, `here`.
+fn credential_script(scratch: &support::Scratch, answers: Answers) -> CredentialCommand {
+    CredentialCommand::answered_by(
+        scratch.path().join("token-helper"),
+        std::sync::Arc::new(Script {
+            here: scratch.path().to_path_buf(),
+            answers,
+        }),
+    )
 }
 
-/// A script's body that answers `get` with `token-<n>`, `n` counting its
-/// runs in `runs`, logging each operation in `log`, and an erase's
-/// password beside it; `end` is the shell that prints the token's end
-/// line, or nothing.
-fn counting(end: &str) -> String {
-    format!(
-        "input=$(cat)\n\
-         case \"$1\" in\n\
-         get)\n\
-           n=$(( $(cat \"$here/runs\" 2>/dev/null || echo 0) + 1 ))\n\
-           echo $n > \"$here/runs\"\n\
-           echo get >> \"$here/log\"\n\
-           echo username=x-access-token\n\
-           echo \"password=token-$n\"\n\
-           {end}\n\
-           ;;\n\
-         erase)\n\
-           echo \"erase $(echo \"$input\" | sed -n 's/^password=//p')\" >> \"$here/log\"\n\
-           ;;\n\
-         esac\n"
-    )
+/// What a test's credential command answers.
+enum Answers {
+    /// `get` answers `token-<n>`, `n` counting its runs in `runs`, with
+    /// the token's end its [`End`] gives; each operation is logged in
+    /// `log`, an erase with its password.
+    Counting(End),
+    /// Every operation answers this token alone.
+    Fixed(String),
+}
+
+/// The end a counting command gives its token: none, `n` hours after the
+/// time in `base`, a number of seconds after it, or after now.
+enum End {
+    None,
+    Hourly,
+    After(i64),
+    FromNow(i64),
+}
+
+/// A counting command, its tokens given with `end`.
+fn counting(end: End) -> Answers {
+    Answers::Counting(end)
+}
+
+struct Script {
+    here: std::path::PathBuf,
+    answers: Answers,
+}
+
+impl sluice::identity::CredentialRun for Script {
+    fn run(&self, operation: &str, input: &str) -> std::io::Result<weir_bounded::Ended> {
+        use std::io::Write as _;
+        let mut out = String::new();
+        let log = |line: String| {
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.here.join("log"))
+                .unwrap();
+            writeln!(f, "{line}").unwrap();
+        };
+        match (&self.answers, operation) {
+            (Answers::Fixed(token), _) => out.push_str(&format!("password={token}\n")),
+            (Answers::Counting(end), "get") => {
+                let n = runs_in(&self.here) + 1;
+                std::fs::write(self.here.join("runs"), format!("{n}\n")).unwrap();
+                log("get".into());
+                out.push_str(&format!("username=x-access-token\npassword=token-{n}\n"));
+                let base = || -> i64 {
+                    std::fs::read_to_string(self.here.join("base"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap()
+                };
+                let ends = match end {
+                    End::None => None,
+                    End::Hourly => Some(base() + n as i64 * 3600),
+                    End::After(s) => Some(base() + s),
+                    End::FromNow(s) => Some(Utc::now().timestamp() + s),
+                };
+                if let Some(at) = ends {
+                    out.push_str(&format!("password_expiry_utc={at}\n"));
+                }
+            }
+            (Answers::Counting(_), "erase") => {
+                let password = input
+                    .lines()
+                    .find_map(|l| l.strip_prefix("password="))
+                    .unwrap_or_default();
+                log(format!("erase {password}"));
+            }
+            (Answers::Counting(_), _) => {}
+        }
+        use std::os::unix::process::ExitStatusExt as _;
+        Ok(weir_bounded::Ended {
+            status: Some(std::process::ExitStatus::from_raw(0)),
+            stopped: None,
+            stdout: out.into_bytes(),
+            stderr: Vec::new(),
+            stdout_cut: false,
+            stderr_cut: false,
+        })
+    }
+}
+
+/// How many times the counting command in `here` gave a token.
+fn runs_in(here: &std::path::Path) -> usize {
+    std::fs::read_to_string(here.join("runs")).map_or(0, |n| n.trim().parse().unwrap())
 }
 
 /// How many times a counting script gave a token.
@@ -326,7 +387,7 @@ fn the_bot_under_a_command_is_the_viewers() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("command-bot");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake.url(), command, ticking(&clock));
     assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
     assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
@@ -397,7 +458,7 @@ fn the_apps_author_under_a_command_is_the_viewers_bot() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("author-command");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake.url(), command, ticking(&clock));
     assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
     let asked: Vec<String> = fake
@@ -439,7 +500,7 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
     let fake = forge.clone().start();
     forge.viewer_is("octocat");
     let scratch = support::Scratch::new("author-a-persons");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake.url(), command, ticking(&clock));
     let e = format!("{:#}", app.author(&repo()).unwrap_err());
     assert!(e.contains("octocat, who is no app's bot"), "{e}");
@@ -526,10 +587,7 @@ fn a_commands_token_is_got_once_before_each_end() {
     let scratch = support::Scratch::new("command-hourly");
     let start = clock.now();
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
-    let command = credential_script(
-        &scratch,
-        &counting("echo \"password_expiry_utc=$(( $(cat \"$here/base\") + n * 3600 ))\""),
-    );
+    let command = credential_script(&scratch, counting(End::Hourly));
     let at = clock.clone();
     let app = commanded(fake.url(), command, Box::new(move || at.now()));
     let mut seen = Vec::new();
@@ -558,7 +616,7 @@ fn a_commands_token_with_no_end_is_held_until_refused() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("command-no-end");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let at = clock.clone();
     let app = commanded(fake.url(), command, Box::new(move || at.now()));
     let start = clock.now();
@@ -580,10 +638,7 @@ fn a_commands_credentials_say_what_their_token_is() {
     let scratch = support::Scratch::new("command-about");
     let start = clock.now();
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
-    let command = credential_script(
-        &scratch,
-        &counting("echo \"password_expiry_utc=$(( $(cat \"$here/base\") + 3600 ))\""),
-    );
+    let command = credential_script(&scratch, counting(End::After(3600)));
     let program = command.program().display().to_string();
     let app = commanded(fake.url(), command, ticking(&clock));
     let c = app.credentials("https://github.com/o/r.git").unwrap();
@@ -618,7 +673,7 @@ fn a_commands_token_for_another_repository_is_refused() {
     forge.reaches = json!([{ "full_name": "o/other" }]);
     let fake = forge.start();
     let scratch = support::Scratch::new("command-other");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let program = command.program().display().to_string();
     let app = commanded(fake.url(), command, ticking(&clock));
     let err = format!("{:#}", app.token(&repo()).unwrap_err());
@@ -903,7 +958,7 @@ fn forge_check_names_each_failure() {
 /// `token-<n>`, reaching the fake's git there too.
 fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (support::Scratch, App) {
     let scratch = support::Scratch::new(name);
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake.url(), command, ticking(clock)).serving_git(fake.url());
     (scratch, app)
 }
@@ -1430,7 +1485,7 @@ fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
     let scratch = support::Scratch::new("command-renew");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     // A clock that moves on at each reading, so the fresh token is
     // settled at once.
     let app = commanded(fake.url(), command, ticking(&clock));
@@ -1452,10 +1507,7 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("command-shared");
-    let command = credential_script(
-        &scratch,
-        &counting("echo \"password_expiry_utc=$(( $(date +%s) + 3600 ))\""),
-    );
+    let command = credential_script(&scratch, counting(End::FromNow(3600)));
     let tokens = Tokens::default();
     let start = Arc::new(std::sync::Barrier::new(8));
     let threads: Vec<_> = (0..8)
@@ -1507,7 +1559,7 @@ fn a_token_got_afresh_is_the_one_another_refused_takes() {
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
     let scratch = support::Scratch::new("command-shared-renew");
-    let command = credential_script(&scratch, &counting(""));
+    let command = credential_script(&scratch, counting(End::None));
     let tokens = Tokens::default();
     let one = commanded(fake.url(), command.clone(), ticking(&clock)).holding(tokens.clone());
     let two = commanded(fake.url(), command, ticking(&clock)).holding(tokens);
@@ -1528,10 +1580,7 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
     let scratch = support::Scratch::new("command-same");
-    let command = credential_script(
-        &scratch,
-        "cat > /dev/null\n[ \"$1\" = get ] && echo password=token-1\nexit 0\n",
-    );
+    let command = credential_script(&scratch, Answers::Fixed("token-1".into()));
     let app = commanded(fake.url(), command, ticking(&clock));
     let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
     assert!(err.contains("401 Bad credentials"), "{err}");
@@ -1823,10 +1872,7 @@ fn a_commands_token_honours_the_pause() {
     let e = run.pulls(&repo(), "main").unwrap_err();
     assert!(sluice::retry::limited(&e).is_some(), "{e:#}");
     let scratch = support::Scratch::new("allowance-command-script");
-    let command = credential_script(
-        &scratch,
-        &format!("cat > /dev/null\necho password={}\n", github::TOKEN),
-    );
+    let command = credential_script(&scratch, Answers::Fixed(github::TOKEN.into()));
     let submit = App::commanded(
         APP,
         command,
