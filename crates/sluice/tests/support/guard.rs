@@ -104,19 +104,13 @@ impl Guard {
         // to run: the far side of a fetch that just ended, for example. A
         // process that the host stop ends is left all the same: a run, a
         // supervisor or a check.
-        let until = Instant::now() + SETTLE;
-        while left.iter().any(|p| runs(p.pid)) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        ended_within(left.iter().map(|p| p.pid), SETTLE);
         left.retain(|p| runs(p.pid));
         let hosts: Vec<&Found> = before.iter().filter(|p| p.host).collect();
         for h in &hosts {
             signal(h.pid, libc::SIGTERM);
         }
-        let until = Instant::now() + HOST_STOP;
-        while hosts.iter().any(|h| runs(h.pid)) && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        ended_within(hosts.iter().map(|h| h.pid), HOST_STOP);
         for p in self.find() {
             if !left.iter().any(|l| l.pid == p.pid) && !host_worker(p.pid) {
                 left.push(p);
@@ -336,10 +330,7 @@ pub fn stop_host_processes(state: &Path) {
         return;
     }
     signal(pid, libc::SIGTERM);
-    let until = Instant::now() + Duration::from_secs(90);
-    while runs(pid) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    ended_within([pid], Duration::from_secs(90));
 }
 
 /// Whether `pid` is in the group of a git or credential worker of a host
@@ -399,15 +390,66 @@ fn end(found: &[Found]) {
     for p in found {
         signal(p.pid, libc::SIGTERM);
     }
-    let until = Instant::now() + GRACE;
-    while found.iter().any(|p| runs(p.pid)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    ended_within(found.iter().map(|p| p.pid), GRACE);
     for p in found.iter().filter(|p| runs(p.pid)) {
         signal(p.pid, libc::SIGKILL);
     }
-    let until = Instant::now() + Duration::from_secs(5);
-    while found.iter().any(|p| runs(p.pid)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
+    ended_within(found.iter().map(|p| p.pid), Duration::from_secs(5));
+}
+
+/// Wait until each of `pids` has exited, or `within` has passed: the
+/// system tells the guard of each exit (kqueue's `NOTE_EXIT`), so the wait
+/// ends as the last one exits, with no poll. A process that has exited
+/// already, or that no longer runs the program the guard found, needs no
+/// wait. `within` is the guard's own window, as nextest's leak window is
+/// its: a process still running at its end is left.
+pub fn ended_within(pids: impl IntoIterator<Item = u32>, within: Duration) {
+    use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+    let kq = Kqueue::new().expect("a kqueue for the guard");
+    let event = |pid: u32, flags: EvFlags| {
+        KEvent::new(
+            pid as usize,
+            EventFilter::EVFILT_PROC,
+            flags,
+            FilterFlag::NOTE_EXIT,
+            0,
+            0,
+        )
+    };
+    let exit = |pid: u32| event(pid, EvFlags::EV_ADD | EvFlags::EV_ONESHOT);
+    let mut watched = 0usize;
+    for pid in pids {
+        // Registered before the look, so an exit between the two is told.
+        if kq.kevent(&[exit(pid)], &mut [], Some(NOW)).is_err() {
+            continue;
+        }
+        if runs(pid) {
+            watched += 1;
+        } else {
+            let _ = kq.kevent(&[event(pid, EvFlags::EV_DELETE)], &mut [], Some(NOW));
+        }
+    }
+    let until = Instant::now() + within;
+    let mut told = vec![exit(0); watched.max(1)];
+    while watched > 0 {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        let timeout = libc::timespec {
+            tv_sec: left.as_secs() as libc::time_t,
+            tv_nsec: left.subsec_nanos() as libc::c_long,
+        };
+        match kq.kevent(&[], &mut told, Some(timeout)) {
+            Ok(0) => return,
+            Ok(n) => watched = watched.saturating_sub(n),
+            Err(nix::errno::Errno::EINTR) => {}
+            Err(e) => panic!("the guard's wait on an exit: {e}"),
+        }
     }
 }
+
+const NOW: libc::timespec = libc::timespec {
+    tv_sec: 0,
+    tv_nsec: 0,
+};

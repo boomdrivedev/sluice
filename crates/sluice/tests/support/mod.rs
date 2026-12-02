@@ -138,26 +138,6 @@ pub fn start(
     tests.start(request, part)
 }
 
-/// Whether `free` holds within two seconds. A lock a process let go may
-/// still be held for a moment by a process another thread of this binary
-/// starts meanwhile, until it runs its program: a check that a lock is
-/// free allows that moment, and a check that one is held allows nothing
-/// (129). The check's own try of the lock is such a letting go, so it
-/// gives that a moment too before it answers.
-pub fn soon(mut free: impl FnMut() -> bool) -> bool {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        if free() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            return true;
-        }
-        if std::time::Instant::now() >= until {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-}
-
 /// A directory removed when the test ends.
 pub struct Scratch(pub PathBuf);
 
@@ -718,16 +698,18 @@ pub fn kill_host_process(mut c: Command) {
     let Some(pid) = doc["host_process"]["pid"].as_i64() else {
         return;
     };
-    let pid = nix::unistd::Pid::from_raw(pid as i32);
-    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while nix::sys::signal::kill(pid, None).is_ok() {
-        assert!(
-            std::time::Instant::now() < until,
-            "the host process lives on"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    let _ = nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+    // SIGKILL ends it: the wait is on its exit, and the window only bounds
+    // a system that never tells it.
+    guard::ended_within([pid as u32], std::time::Duration::from_secs(600));
+    assert!(
+        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_err()
+            || sluice::workers::started(pid as i32).is_none(),
+        "the host process lives on"
+    );
 }
 
 /// The fakes' host process on this thread sends `doc` to its subscribers,

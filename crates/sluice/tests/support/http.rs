@@ -1,7 +1,7 @@
 //! A fake HTTP server on a port the system picks, answering each request
 //! with what the test's handler says and keeping every request it saw.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -104,30 +104,6 @@ impl Silent {
 
     pub fn requests(&self) -> Vec<Request> {
         self.seen.lock().unwrap().clone()
-    }
-
-    /// Whether the client has closed every connection it opened, within
-    /// a moment for the system to tell.
-    pub fn all_let_go(&self) -> bool {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let open = self.held.lock().unwrap().iter().any(|stream| {
-                stream.set_nonblocking(true).unwrap();
-                let mut b = [0u8; 512];
-                loop {
-                    match (&*stream).read(&mut b) {
-                        Ok(0) => break false,
-                        Ok(_) => continue,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break true,
-                        Err(_) => break false,
-                    }
-                }
-            });
-            if !open || std::time::Instant::now() >= until {
-                return !open;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
     }
 }
 
