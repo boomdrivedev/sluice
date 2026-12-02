@@ -1362,7 +1362,7 @@ mod tests {
     /// waited on again on the edge. When it ends, its record goes before
     /// the host process is told that a worker ended. Nothing is timed: the
     /// child ends once its input closes, and the test waits for the hook.
-    #[tokio::test(flavor = "current_thread")]
+    #[tokio::test(start_paused = true)]
     async fn a_running_child_of_the_earlier_image_loses_its_record_as_it_ends() {
         let dir = scratch("sweep-keeps");
         let (owner, held) = this_owner(&dir);

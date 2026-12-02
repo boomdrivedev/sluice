@@ -430,7 +430,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_added_folder_gets_its_document_at_once() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a1");
@@ -453,7 +453,7 @@ mod tests {
     /// A pass's report and the document read after it, both ready when
     /// the loop next looks: the report goes first, every time, so a wait
     /// that ends on the document has read the report (122, 123).
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_report_goes_before_the_document_read_after_it() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a0");
@@ -470,7 +470,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_removed_folder_leaves_both_maps() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a1");
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(c.next().await, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_add_of_a_held_folder_replaces_its_stream() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a1");
@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(c.next().await, None, "one stream, one line");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_cancelled_token_ends_the_connection() {
         let fake = Arc::new(Fake::default());
         let token = CancellationToken::new();
@@ -533,7 +533,7 @@ mod tests {
         assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_closed_client_drops_each_follower() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a1");
@@ -554,7 +554,7 @@ mod tests {
 
     /// A folder whose document ends it leaves the subscription, and the
     /// other folders stay served.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_folder_that_ends_leaves_and_the_others_stay() {
         let fake = Arc::new(Fake::default());
         fake.document("/a", "a1");

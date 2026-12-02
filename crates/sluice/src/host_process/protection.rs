@@ -185,16 +185,16 @@ mod tests {
     /// reader-tick, "A folder's hooks folder is found once": two requests
     /// that name one folder at once find its hooks folder by one finding,
     /// the second waiting for the first's, so no git of the finding starts
-    /// after either is answered.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// after either is answered. The first holds the folder's slot while
+    /// its finding runs on the blocking pool, so the second waits however
+    /// long the finding takes.
+    #[tokio::test(start_paused = true)]
     async fn two_requests_for_one_folder_find_its_hooks_once() {
         let hooks = Hooks::default();
         let finds = Arc::new(AtomicUsize::new(0));
         let find = |finds: Arc<AtomicUsize>| {
             move |folder: PathBuf| {
                 finds.fetch_add(1, Ordering::SeqCst);
-                // The finding's two gits, slow under load.
-                std::thread::sleep(std::time::Duration::from_millis(200));
                 Ok(folder.join(".git/hooks"))
             }
         };
@@ -214,7 +214,7 @@ mod tests {
     /// A finding that fails is not kept: the next request finds it again,
     /// since the folder may become a repository, or its hooks folder an
     /// untracked one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_finding_that_fails_is_found_again() {
         let hooks = Hooks::default();
         let folder = Path::new("/w/x");

@@ -2095,14 +2095,39 @@ mod tests {
         }
     }
 
+    /// A gate that a fake's pass or look waits at while the test holds it
+    /// shut: the pass or look is under way for as long as the test needs,
+    /// on no clock.
+    #[derive(Clone, Default)]
+    struct Hold(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+    impl Hold {
+        fn shut(&self) {
+            *locked(&self.0 .0) = true;
+        }
+
+        fn open(&self) {
+            *locked(&self.0 .0) = false;
+            self.0 .1.notify_all();
+        }
+
+        fn wait(&self) {
+            let (shut, opened) = &*self.0;
+            let mut s = locked(shut);
+            while *s {
+                s = opened.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        }
+    }
+
     /// A worker that records its passes, finding work in play where
-    /// `work` says, each pass taking `takes`; the first binding of
+    /// `work` says, each pass waiting at `held`; the first binding of
     /// `panics` panics in its first pass.
     struct Fake {
         repository: PathBuf,
         seen: Seen,
         work: Arc<AtomicBool>,
-        takes: Duration,
+        held: Hold,
         panics: bool,
         refused: Option<String>,
     }
@@ -2121,7 +2146,7 @@ mod tests {
             if self.panics {
                 panic!("a fault in one repository's pass");
             }
-            std::thread::sleep(self.takes);
+            self.held.wait();
             locked(&self.seen.passes).push((self.repository.clone(), asks));
             Ok(Report {
                 in_play: self.work.load(Ordering::SeqCst),
@@ -2145,32 +2170,20 @@ mod tests {
     /// The fakes' binding: work in play where `work` says; a repository
     /// named in `refused` refuses to start; `panics` panics in its first
     /// binding's pass.
+    #[derive(Default)]
     struct Fakes {
         seen: Seen,
         work: Arc<AtomicBool>,
-        takes: Duration,
+        held: Hold,
         refused: Option<PathBuf>,
         panics: Option<PathBuf>,
         /// The words the remote refuses each ask with.
         remote: Option<String>,
     }
 
-    impl Default for Fakes {
-        fn default() -> Fakes {
-            Fakes {
-                seen: Seen::default(),
-                work: Arc::default(),
-                takes: Duration::ZERO,
-                refused: None,
-                panics: None,
-                remote: None,
-            }
-        }
-    }
-
     impl Fakes {
         fn bind(&self) -> Bind {
-            let (seen, work, takes) = (self.seen.clone(), self.work.clone(), self.takes);
+            let (seen, work, held) = (self.seen.clone(), self.work.clone(), self.held.clone());
             let (refused, panics) = (self.refused.clone(), self.panics.clone());
             let remote = self.remote.clone();
             Arc::new(move |r: &Path| {
@@ -2183,7 +2196,7 @@ mod tests {
                     repository: r.to_path_buf(),
                     seen: seen.clone(),
                     work: work.clone(),
-                    takes,
+                    held: held.clone(),
                     panics: first && panics.as_deref() == Some(r),
                     refused: remote.clone(),
                 }) as Box<dyn Worker>)
@@ -2191,12 +2204,12 @@ mod tests {
         }
 
         /// A look that finds work in play where `work` says, its remote's
-        /// refusal `refused` where it asks, taking `takes`.
+        /// refusal `refused` where it asks, waiting at `held`.
         fn look(&self, refused: Option<&str>) -> InPlay {
-            let (seen, work, takes) = (self.seen.clone(), self.work.clone(), self.takes);
+            let (seen, work, held) = (self.seen.clone(), self.work.clone(), self.held.clone());
             let refused = refused.map(str::to_string);
             Arc::new(move |r: &Path, asks: bool| {
-                std::thread::sleep(takes);
+                held.wait();
                 locked(&seen.looks).push((r.to_path_buf(), asks));
                 Looked {
                     in_play: work.load(Ordering::SeqCst),
@@ -2211,14 +2224,28 @@ mod tests {
         }
     }
 
-    /// `check` holds within ten seconds of the system's clock: a paused
-    /// clock moves on while a worker's thread runs on its own, so tokio's
-    /// clock bounds no wait for a worker.
+    /// `check` holds within thirty seconds of the system's clock: a worker
+    /// runs on a thread of its own, which tokio's clock does not wait for,
+    /// so tokio's clock bounds no wait for a worker. Each look moves the
+    /// paused clock on a millisecond: tokio moves it by itself only while
+    /// no blocking call runs, and a test holds a look on the blocking pool
+    /// for as long as it needs.
     async fn soon(what: &str, check: impl Fn() -> bool) {
         let until = std::time::Instant::now() + Duration::from_secs(30);
         while !check() {
-            assert!(std::time::Instant::now() < until, "{what}: not within 10s");
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert!(std::time::Instant::now() < until, "{what}: not within 30s");
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// `check` holds within thirty seconds of the system's clock, the
+    /// paused clock not moved: a wait on a worker's thread alone, where a
+    /// moved clock would fire the timers of the repository's follows.
+    async fn soon_still(what: &str, check: impl Fn() -> bool) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !check() {
+            assert!(std::time::Instant::now() < until, "{what}: not within 30s");
+            tokio::task::yield_now().await;
         }
     }
 
@@ -2312,7 +2339,7 @@ mod tests {
     /// 26, 135 (design D5): a worker that panics ends its own thread alone,
     /// and is bound again at its next tick; another repository's worker
     /// passes meanwhile.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_worker_that_panics_is_bound_again_at_its_next_tick() {
         let repo = PathBuf::from("/host/a.git");
         let fakes = Fakes {
@@ -2338,7 +2365,7 @@ mod tests {
     /// D13, D14: a part of the host's bound that frees has the repository
     /// it is owed to, one waiting with none under test, pass at once; under
     /// passes when asked, nothing passes by itself.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_freed_part_wakes_the_repository_it_is_owed_to() {
         use super::super::room::{Room, Shared};
         use sluice_seams::RunKind;
@@ -2381,7 +2408,7 @@ mod tests {
     /// repository is current: one ended within its tick at once; with none,
     /// a look's or the worker's next pass's, its refusal named; under passes
     /// when asked, from a look, though a worker holds the repository.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_read_is_answered_once_a_reading_is_current() {
         let repo = PathBuf::from("/host/read.git");
         let fakes = Fakes {
@@ -2468,7 +2495,7 @@ mod tests {
     /// after it was answered at once from the reading before
     /// (`a_status_beside_a_slow_look_reads_as_held_and_says_so`, #187 on
     /// main, 2026-11-27: answered in 35 ms).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn an_event_during_a_binding_starts_no_reading_where_passes_are_asked() {
         type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
         fn wait(gate: &Gate) {
@@ -2506,11 +2533,19 @@ mod tests {
         set(&looks, true);
         tasks.event(&repo);
         tasks.look(&repo);
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::advance(Duration::from_millis(100)).await;
         let started = tasks.looking(&repo);
-        tokio::time::sleep(tick).await;
+        tokio::time::advance(tick).await;
+        // The read's look waits at the shut gate on the blocking pool, so
+        // the test moves the clock past the read's bound itself.
         let began = Instant::now();
-        let second = tasks.read(&repo, tick, within, false).await;
+        let second = {
+            let (tasks, repo) = (tasks.clone(), repo.clone());
+            tokio::spawn(async move { tasks.read(&repo, tick, within, false).await })
+        };
+        settle().await;
+        tokio::time::advance(within).await;
+        let second = second.await.unwrap();
         let took = began.elapsed();
         set(&looks, false);
         set(&binding, false);
@@ -2525,7 +2560,7 @@ mod tests {
     /// change, its `serve`, is not current, so the next read reads the
     /// change, by a look under passes when asked; the look's answer says
     /// the look made it, which wrote no reader's document.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_read_after_a_change_reads_it() {
         let repo = PathBuf::from("/host/told.git");
         let fakes = Fakes::default();
@@ -2555,18 +2590,17 @@ mod tests {
     /// read's trigger during it makes one more look, and the read answers
     /// from the look begun after the change, so the next read is answered
     /// at once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_reading_under_way_when_told_is_read_again() {
         let repo = PathBuf::from("/host/under-way.git");
-        let fakes = Fakes {
-            takes: Duration::from_millis(200),
-            ..Fakes::default()
-        };
+        let fakes = Fakes::default();
+        fakes.held.shut();
         let tasks = fakes.tasks().passes_when_asked();
         let (tick, within) = (Duration::from_secs(60), Duration::from_secs(5));
         tasks.look(&repo);
         soon("the look under way", || tasks.looking(&repo)).await;
         tasks.told(&repo);
+        fakes.held.open();
         let read = tasks.read(&repo, tick, within, false).await;
         assert!(read.current && read.looked, "{read:?}");
         assert_eq!(fakes.seen.looks(&repo).len(), 2, "looked again once told");
@@ -2680,7 +2714,7 @@ mod tests {
 
     /// design D6: a document that changed only in its time, `at`, is not
     /// sent: a subscriber's receiver does not wake for it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_document_that_changed_only_its_time_wakes_no_receiver() {
         let repo = PathBuf::from("/host/documented.git");
         let (tasks, read) = documented(vec![
@@ -2715,7 +2749,7 @@ mod tests {
     /// it" (the change `a-gone-repository-is-told-as-gone`): no worker
     /// holds a repository, and its look finds it gone: its documents say it
     /// is gone, and nothing binds it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_look_that_finds_the_repository_gone_says_so() {
         let repo = PathBuf::from("/host/looked-gone.git");
         let fakes = Fakes::default();
@@ -2749,7 +2783,7 @@ mod tests {
     /// seconds" (design D6): three passes each change the document while a
     /// subscriber reads nothing; the next document it reads is the newest,
     /// and the two older ones never reach it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_subscriber_gets_the_newest_overview() {
         let repo = PathBuf::from("/host/slow-subscriber.git");
         let (tasks, read) = documented(
@@ -2784,7 +2818,7 @@ mod tests {
     /// a host under load. Its older document is not sent after the newer
     /// ones, and a subscriber gets the documents in the order of their
     /// state.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_document_read_that_ends_late_is_not_sent_after_a_newer_one() {
         let repo = PathBuf::from("/host/late-read.git");
         let tasks = Fakes::default().tasks().passes_when_asked();
@@ -2967,7 +3001,7 @@ mod tests {
     /// asks the remote where the last reading found work in play, at a
     /// watch's opening and after a command's change, and otherwise not
     /// within the minute.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_pass_asks_where_work_is_in_play_or_a_watch_opens() {
         let repo = PathBuf::from("/host/pass-asks.git");
         let fakes = Fakes::default();
@@ -3022,7 +3056,7 @@ mod tests {
     /// and counts as the process busy until it ends, when it binds that
     /// repository's worker where work is in play. A second look while the
     /// first reads joins one reading after it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_look_holds_no_command_and_no_other_look() {
         let (slow, quick, other) = (
             PathBuf::from("/host/slow.git"),
@@ -3031,7 +3065,8 @@ mod tests {
         );
         let fakes = Fakes::default();
         fakes.work.store(true, Ordering::SeqCst);
-        let answer = Arc::new(AtomicBool::new(false));
+        let answer = Hold::default();
+        answer.shut();
         let reads = Arc::new(AtomicUsize::new(0));
         let (waiting, counted) = (answer.clone(), reads.clone());
         let tasks = Tasks::new(
@@ -3039,10 +3074,8 @@ mod tests {
             Arc::new(move |r: &Path, _: bool| {
                 if r == Path::new("/host/slow.git") {
                     counted.fetch_add(1, Ordering::SeqCst);
-                    // A remote that does not answer, as long as it takes.
-                    while !waiting.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
+                    // A remote that does not answer until the test lets it.
+                    waiting.wait();
                 }
                 Looked {
                     in_play: true,
@@ -3061,11 +3094,11 @@ mod tests {
         assert!(tasks.handle(&other).pass(None).await.is_ok());
         // A second look while the first still reads reads nothing yet.
         tasks.event(&slow);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::advance(Duration::from_millis(50)).await;
         assert_eq!(reads.load(Ordering::SeqCst), 1);
         assert!(tasks.looking(&slow) && fakes.seen.binds(&slow) == 0);
         assert!(tasks.any(), "a look under way keeps the process");
-        answer.store(true, Ordering::SeqCst);
+        answer.open();
         soon("the slow repository's worker binds", || {
             fakes.seen.binds(&slow) == 1
         })
@@ -3076,16 +3109,14 @@ mod tests {
 
     /// D3: many triggers while a reading is in flight make one more reading
     /// after it, and no third.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn triggers_during_a_reading_make_one_more() {
         let repo = PathBuf::from("/host/joined.git");
-        let fakes = Fakes {
-            takes: Duration::from_millis(100),
-            ..Fakes::default()
-        };
+        let fakes = Fakes::default();
         let tasks = fakes.tasks();
         let _watch = tasks.handle(&repo).follow(FollowKind::Run);
         soon("the worker binds", || tasks.holds(&repo)).await;
+        fakes.held.shut();
         tasks.handle(&repo).wake();
         soon("a pass in flight", || {
             locked(&tasks.0.repos).get(&repo).is_some_and(|r| {
@@ -3099,7 +3130,10 @@ mod tests {
             tasks.handle(&repo).wake();
             tasks.event(&repo);
         }
-        soon("one more pass", || {
+        // The scheduler takes each trigger while the pass is in flight.
+        settle().await;
+        fakes.held.open();
+        soon_still("one more pass", || {
             fakes.seen.passes(&repo).len() == before + 2
         })
         .await;
