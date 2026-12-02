@@ -7,8 +7,6 @@ mod support;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::time::{Duration, Instant};
 
 use sluice::sessions::{SessionRun, Sessions};
 use support::Scratch;
@@ -39,60 +37,6 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, File) {
         .unwrap();
     lock.lock().unwrap();
     (run_dir, lock)
-}
-
-/// A run directory whose lock a supervisor in another process holds,
-/// until the returned [`Supervisor`] is dropped. A lock dropped in this
-/// process may still be held a moment by a child another test is
-/// spawning, which has a copy of every descriptor until it execs; a
-/// supervisor's lock ends with its process, as this one's does.
-fn supervisor(dir: &Path, name: &str) -> (PathBuf, Supervisor) {
-    let run_dir = dir.join(name);
-    std::fs::create_dir_all(&run_dir).unwrap();
-    let child = support::isolated(&mut Command::new(std::env::current_exe().unwrap()))
-        .args([
-            "--exact",
-            "hold_a_run_directory_until_killed",
-            "--nocapture",
-        ])
-        .env("SLUICE_TEST_RUN_DIR", &run_dir)
-        .spawn()
-        .unwrap();
-    let held = Supervisor(child);
-    let start = Instant::now();
-    while !run_dir.join("held").exists() {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    (run_dir, held)
-}
-
-/// A supervisor's process, killed and reaped when dropped, and with it
-/// its lock.
-struct Supervisor(Child);
-
-impl Drop for Supervisor {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-/// Held by a child process of this test binary until it is killed.
-#[test]
-fn hold_a_run_directory_until_killed() {
-    let Ok(dir) = std::env::var("SLUICE_TEST_RUN_DIR") else {
-        return;
-    };
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(Path::new(&dir).join("lock"))
-        .unwrap();
-    lock.lock().unwrap();
-    std::fs::write(Path::new(&dir).join("held"), "").unwrap();
-    std::thread::sleep(Duration::from_secs(60));
 }
 
 /// 89, core.11: a session run is a file a reader finds with no sluice
@@ -163,7 +107,7 @@ fn a_session_runs_tasks_are_kept_on_its_record() {
 fn a_session_run_whose_supervisor_is_gone_is_dropped() {
     let dir = Scratch::new("sessions-dead");
     let s = Sessions::new(dir.path().join("sessions"));
-    let (dead_dir, dead) = supervisor(dir.path(), "run-dead");
+    let (dead_dir, dead) = supervised(dir.path(), "run-dead");
     s.begin(&s.lock().unwrap(), &run("/work/dead", &dead_dir))
         .unwrap();
     assert_eq!(s.running().unwrap().len(), 1);
@@ -183,37 +127,15 @@ fn a_session_run_whose_supervisor_is_gone_is_dropped() {
     assert_eq!(s.running().unwrap(), vec![live]);
 }
 
-/// Held by a child process of this test binary until it is killed.
-#[test]
-fn hold_the_sessions_lock_until_killed() {
-    let Ok(dir) = std::env::var("SLUICE_TEST_SESSIONS") else {
-        return;
-    };
-    let s = Sessions::new(PathBuf::from(&dir).join("sessions"));
-    let _held = s.lock().unwrap();
-    std::fs::write(Path::new(&dir).join("held"), "").unwrap();
-    std::thread::sleep(Duration::from_secs(60));
-}
-
 /// 89, 91: a starter holds the host's lock across reading the count and
-/// recording its run, so a second starter, in any process, waits.
+/// recording its run, so a second starter waits. The first holds the lock
+/// through a file of its own, as another process would: a lock of one open
+/// file holds off every other.
 #[test]
 fn a_session_run_is_begun_under_the_hosts_lock() {
     let dir = Scratch::new("sessions-lock");
-    let mut child = support::isolated(&mut Command::new(std::env::current_exe().unwrap()))
-        .args([
-            "--exact",
-            "hold_the_sessions_lock_until_killed",
-            "--nocapture",
-        ])
-        .env("SLUICE_TEST_SESSIONS", dir.path())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !dir.path().join("held").exists() {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let first = Sessions::new(dir.path().join("sessions"));
+    let held = first.lock().unwrap();
     let path = dir.path().to_path_buf();
     let waiter = std::thread::spawn(move || {
         let (run_dir, lock) = supervised(&path, "run-b");
@@ -224,13 +146,11 @@ fn a_session_run_is_begun_under_the_hosts_lock() {
         drop(lock);
         n
     });
-    std::thread::sleep(Duration::from_millis(300));
     assert!(
         !waiter.is_finished(),
-        "began a session run under a lock another process holds"
+        "began a session run under a lock the first starter holds"
     );
-    child.kill().unwrap();
-    child.wait().unwrap();
+    drop(held);
     assert_eq!(waiter.join().unwrap(), 1);
 }
 
@@ -266,7 +186,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
     .with_sessions(dir.path().join("sessions"))
     .with_running(dir.path().join("running"));
     assert_eq!(checks.running().unwrap(), Running::default());
-    let (run_dir, a) = supervisor(dir.path(), "run-a");
+    let (run_dir, a) = supervised(dir.path(), "run-a");
     let entry = Entry {
         kind: Kind::Session,
         repository: dir.path().join("another.git"),

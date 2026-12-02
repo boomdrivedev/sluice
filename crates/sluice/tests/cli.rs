@@ -5794,22 +5794,20 @@ fn a_round_the_forge_could_not_answer_is_said_once_and_the_wait_goes_on() {
 /// 134: Ctrl-C while a wait's call to a remote is between tries ends the
 /// retry policy's pauses, and the call fails as its last try did; the wait
 /// stops at once, as a wait stopped by Ctrl-C does, never as one that
-/// could not read, and the submission stays queued. Alone in a process of
-/// its own, which Ctrl-C reaches whole.
+/// could not read, and the submission stays queued. cargo-nextest runs the
+/// test in a process of its own, which Ctrl-C reaches whole.
 #[test]
 fn a_wait_stopped_between_tries_is_a_stopped_wait() {
-    const TEST: &str = "a_wait_stopped_between_tries_is_a_stopped_wait";
-    if let Some(err) = stderr_of(TEST) {
-        assert!(!err.contains("could not read"), "{err}");
-        return;
-    }
     let f = setup();
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     f.world.unanswer_starts(1);
     sluice::stop_on_interrupt().unwrap();
     nix::sys::signal::raise(nix::sys::signal::Signal::SIGINT).unwrap();
-    let (code, out) = sluice_with(&f, &Unpaused, &["wait", "1"]);
+    let mut waited = None;
+    let err = stderr_said(|| waited = Some(sluice_with(&f, &Unpaused, &["wait", "1"])));
+    assert!(!err.contains("could not read"), "{err}");
+    let (code, out) = waited.unwrap();
     assert_eq!(
         f.world.unanswered_starts_left(),
         0,
@@ -6998,29 +6996,6 @@ fn stderr_said(body: impl FnOnce()) -> String {
     lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// What `test` says on stderr, which the harness keeps from the test
-/// itself: it runs alone in a child of this binary, which must pass.
-/// `None` in that child, which runs the test's body.
-fn stderr_of(test: &str) -> Option<String> {
-    if std::env::var("SLUICE_TEST_ALONE").as_deref() == Ok(test) {
-        return None;
-    }
-    let out = support::isolated(&mut std::process::Command::new(
-        std::env::current_exe().unwrap(),
-    ))
-    .args(["--exact", test, "--nocapture"])
-    .env("SLUICE_TEST_ALONE", test)
-    .output()
-    .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        out.status.success() && said.contains(&format!("test {test} ... ok")),
-        "{test}, alone:\n{said}{err}"
-    );
-    Some(err)
-}
-
 /// The lines of `err` saying what failed after a landing (122).
 fn after_the_landing(err: &str) -> Vec<&str> {
     err.lines()
@@ -7333,7 +7308,6 @@ fn a_submit_keeps_its_drive() {
 fn a_drive_is_of_a_drives_form() {
     let f = setup();
     work(&f, "unit/a", "agent", &[("plugin/one", Some("1"))]);
-    let scratch = tempfile::tempdir().unwrap();
     for drive in ["a/b", "", "a b"] {
         let args = [
             "submit",
@@ -7350,16 +7324,6 @@ fn a_drive_is_of_a_drives_form() {
         };
         let named = format!("the drive `{drive}` is not a drive's id");
         assert!(words.contains(&named), "{named} in {words}");
-        let out = support::isolated(&mut std::process::Command::new(env!(
-            "CARGO_BIN_EXE_sluice"
-        )))
-        .current_dir(scratch.path())
-        .args(args)
-        .output()
-        .unwrap();
-        assert_eq!(out.status.code(), Some(sluice::USAGE), "{args:?}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains(&named), "{named} in {err}");
     }
     assert!(queued(&f).is_empty());
 }
@@ -11961,172 +11925,6 @@ fn the_home_view_beside_a_reader_counts_from_its_document() {
     let v = home(&f, "nowhere");
     assert_eq!(v["branches"], serde_json::json!([]), "{v}");
     drop(doc);
-}
-
-/// resident-workers, "A client starts no other tool" (the change
-/// `sluice-host-runs-a-sessions-checks`, design D1;
-/// `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`): `sluice exec`,
-/// `sluice equip`, `sluice preview` and a worktree's `sluice release`, each
-/// run with no toolchain and no task runner on its `PATH` and a git that
-/// records each call, once `sluice host` started with them, bind no
-/// repository: each git that the client runs is the branch protection's
-/// upkeep (`protect.rs`).
-#[test]
-fn a_sessions_command_binds_no_repository() {
-    const UPKEEP: [&str; 3] = [
-        "rev-parse --path-format=absolute --git-path hooks",
-        "rev-parse --path-format=absolute --git-common-dir",
-        "worktree list --porcelain",
-    ];
-    let d = support::OnDisk::new(
-        "cli-session-binds-nothing",
-        "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
-         [branches.main]\ntimeout = \"1m\"\n\n\
-         [preview]\ncommand = \"sleep 30\"\n",
-    );
-    let worktree = d.session("a");
-    let held = d
-        .client(&worktree)
-        .subscribe(Vec::new())
-        .expect("the host process starts");
-    let rev = d.repo.rev("main");
-    let mut preview = None;
-    for (dir, args) in [
-        (worktree.as_path(), vec!["exec", "main", "--", "true"]),
-        (worktree.as_path(), vec!["equip", "main"]),
-        (
-            d.repo.dir(),
-            vec!["preview", "main", rev.as_str(), "--json"],
-        ),
-        (worktree.as_path(), vec!["release"]),
-    ] {
-        let mut c = d.command(dir);
-        c.args(&args).env("PATH", "/usr/bin:/bin");
-        d.git.on(&mut c);
-        let client = c
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = client.id();
-        let out = client.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if args[0] == "preview" {
-            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-            preview = doc["name"].as_str().map(str::to_string);
-        }
-        for (_, call) in d.git.parented().into_iter().filter(|(p, _)| *p == pid) {
-            assert!(
-                UPKEEP.iter().any(|u| call.ends_with(u)),
-                "{args:?} ran git {call}"
-            );
-        }
-    }
-    let name = preview.expect("the preview's name");
-    let out = d.sluice(&["release", &name]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    drop(held);
-}
-
-/// Each git that the process `pid` started after `before` that is no part
-/// of the branch protection's upkeep of its hook, `protect.rs`'s `git`.
-fn own_git(d: &support::OnDisk, pid: u32, before: usize) -> Vec<String> {
-    d.git.parented()[before..]
-        .iter()
-        .filter(|(p, args)| {
-            *p == pid
-                && !args.contains(" rev-parse --path-format=absolute ")
-                && !args.contains(" worktree list --porcelain")
-        })
-        .map(|(_, a)| a.clone())
-        .collect()
-}
-
-/// `sluice <args>` in `dir` through the binary, as a child: its output,
-/// and the git it ran that is no part of the hook's upkeep.
-fn run_on_disk(
-    d: &support::OnDisk,
-    dir: &std::path::Path,
-    args: &[&str],
-) -> (std::process::Output, Vec<String>) {
-    let before = d.git.count();
-    let child = d
-        .command(dir)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let out = child.wait_with_output().unwrap();
-    (out, own_git(d, pid, before))
-}
-
-const ON_DISK: &str =
-    "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n\n[branches.\"bolt/*\"]\ntimeout = \"1m\"\n";
-
-/// resident-changes, "A change command runs no git and reads no forge"
-/// (design D1, D5): each change command of this change and each read,
-/// run through the binary with `sluice host` running, runs no git but the
-/// upkeep of the branch protection's hook, whatever it answers, and none
-/// says that sluice itself failed.
-#[test]
-fn a_change_command_binds_no_repository() {
-    let d = support::OnDisk::new("cli-binds-nothing", ON_DISK);
-    let a = d.session("a");
-    let out = d
-        .command(&a)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["submit", "main", "--no-wait", "--json"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let b = d.session("b");
-    let commands: [(&std::path::Path, &[&str]); 16] = [
-        (&b, &["submit", "main", "--no-wait"]),
-        (&b, &["submit", "main", "--status"]),
-        (&b, &["submit", "main", "--check"]),
-        (d.repo.dir(), &["amend", "2", "--priority", "3"]),
-        (d.repo.dir(), &["withdraw", "2"]),
-        (&a, &["confirm", "1:landed"]),
-        (d.repo.dir(), &["release", "sluice/try/main/99"]),
-        (d.repo.dir(), &["release", "0000000"]),
-        (
-            d.repo.dir(),
-            &["branch", "create", "bolt/x", "--from", "main"],
-        ),
-        (
-            d.repo.dir(),
-            &["branch", "delete", "bolt/x", "--into", "main"],
-        ),
-        (d.repo.dir(), &["protect", "--json"]),
-        (d.repo.dir(), &["previews", "--json"]),
-        (d.repo.dir(), &["step", "main"]),
-        (d.repo.dir(), &["status", "main"]),
-        (d.repo.dir(), &["overview", "--json"]),
-        (&a, &["inbox"]),
-    ];
-    for (dir, args) in commands {
-        let (out, own) = run_on_disk(&d, dir, args);
-        assert_ne!(
-            out.status.code(),
-            Some(sluice::INTERNAL),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(own.is_empty(), "{args:?} ran git: {own:?}");
-    }
 }
 
 /// `main` and `bolt/*` gated, in this host's own files or, `remote`

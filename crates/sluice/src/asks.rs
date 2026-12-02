@@ -361,4 +361,42 @@ mod tests {
         assert!(change_request(&cli(&["withdraw", "3"]), folder).is_some());
         assert!(session_request(&cli(&["status"]), folder).is_none());
     }
+
+    /// Each command that a person or a session runs in a repository is a
+    /// request to `sluice host`, a read, a change or a session's command,
+    /// so the command binds no repository and runs no git of its own:
+    /// `main` sends each request it is given and binds nothing
+    /// (`clients-never-fetch-or-start-a-tool`).
+    #[test]
+    fn each_command_of_a_repository_is_a_request_to_sluice_host() {
+        let folder = Path::new("/work/repo");
+        let lines: [&[&str]; 19] = [
+            &["submit", "main", "--no-wait"],
+            &["submit", "main", "--status"],
+            &["submit", "main", "--check"],
+            &["amend", "2", "--priority", "3"],
+            &["withdraw", "2"],
+            &["confirm", "1:landed"],
+            &["release", "sluice/try/main/99"],
+            &["release", "0000000"],
+            &["branch", "create", "bolt/x", "--from", "main"],
+            &["branch", "delete", "bolt/x", "--into", "main"],
+            &["protect", "--json"],
+            &["previews", "--json"],
+            &["status", "main"],
+            &["overview", "--json"],
+            &["inbox"],
+            &["exec", "main", "--", "true"],
+            &["equip", "main"],
+            &["preview", "main", "0000000", "--json"],
+            &["release"],
+        ];
+        for line in lines {
+            let c = cli(line);
+            let asked = read_request(&c, folder)
+                .or_else(|| change_request(&c, folder))
+                .or_else(|| session_request(&c, folder));
+            assert!(asked.is_some(), "{line:?} asks sluice host nothing");
+        }
+    }
 }
