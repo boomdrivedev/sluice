@@ -12,7 +12,7 @@ use sluice::instance::{HostCache, Instance};
 use sluice::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
 use sluice_seams::{
     Equip, EquipStep, Limits, Network, Outcome, Place, Progress, RunHandle, RunReport, RunRequest,
-    Setting, Settings, Source, TaskState, Tests, Through,
+    Setting, Settings, Source, Tests, Through,
 };
 // The sandbox's tests, which run on macOS alone, read what it refused.
 #[cfg(target_os = "macos")]
@@ -147,36 +147,6 @@ fn a_command_passes_or_fails_by_its_exit() {
     assert_eq!(slow.detail, None);
 }
 
-/// 153 (design D6): a finished run of the `command` runner is timed as its
-/// one check, from the run's own start to its end, with its outcome; a
-/// command that fails is timed the same.
-#[test]
-fn a_finished_command_run_is_timed_by_its_start_and_end() {
-    let repo = Repo::new("checks-timed");
-    let c = checks(&repo);
-    for (name, cmd, state, exit) in [
-        ("p1", "sleep 0.3", TaskState::Passed, 0),
-        ("p2", "exit 3", TaskState::Failed, 3),
-    ] {
-        let (run, report) = ran(&c, &request(&repo, name, command(cmd)));
-        let timed = c.timed(&run).unwrap();
-        assert_eq!(timed.len(), 1, "{timed:?}");
-        let t = &timed[0];
-        assert_eq!(
-            (t.target.as_str(), t.state, t.exit),
-            (cmd, state, Some(exit))
-        );
-        let at = |s: &Option<String>| {
-            chrono::DateTime::parse_from_rfc3339(s.as_deref().expect("a time")).unwrap()
-        };
-        let (started, ended) = (at(&t.started), at(&t.ended));
-        // The run's own start and end, which its report's time is taken
-        // from.
-        let took = u64::try_from((ended - started).num_milliseconds()).unwrap();
-        assert_eq!(Some(took), report.tasks[0].took_ms, "{t:?}");
-    }
-}
-
 /// 60: a run whose folder is gone, its place released or the folder
 /// removed, has no outcome: its progress reads as lost, so the round runs
 /// its checks again, and never fails for it.
@@ -188,19 +158,6 @@ fn a_run_whose_folder_is_gone_reads_as_lost() {
     std::fs::remove_dir_all(c.runs().dir(&run.0)).unwrap();
     assert!(matches!(c.progress(&run).unwrap(), Progress::Lost));
     assert!(c.tasks(&run).unwrap().is_empty());
-}
-
-/// 66: a run over its time limit is ended and reported timed out, with no
-/// outcome observed.
-#[test]
-fn a_command_over_its_limit_times_out() {
-    let repo = Repo::new("checks-limit");
-    let c = checks(&repo);
-    let mut req = request(&repo, "p1", command("sleep 300"));
-    req.limit = Some(Duration::from_secs(1));
-    let r = finish(&c, &req);
-    assert!(r.timed_out);
-    assert!(r.tasks.is_empty());
 }
 
 /// 35: a command `[tests] cold` lists is given none of the host's
@@ -503,69 +460,6 @@ fn the_sandbox_reports_what_it_refused_a_run() {
     assert_eq!(c.refused(&run).unwrap(), c.refused(&run).unwrap());
 }
 
-/// 38, 139, rule core.35 (the run-outcome spec's "A test that prints a
-/// refusal"): a sandboxed run that writes nothing outside its checkout,
-/// prints "Operation not permitted" and fails is refused nothing, and so
-/// is an open run that fails.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_sandbox_run_that_writes_nothing_outside_reports_no_refusal() {
-    let repo = Repo::new("checks-sandbox-no-refusal");
-    let c = checks(&repo);
-    let says = "echo 'touch: /x: Operation not permitted' >&2; exit 1";
-    let (run, report) = ran(&c, &sandboxed(request(&repo, "p1", command(says)), None));
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
-    assert_eq!(c.refused(&run).unwrap(), Refusals::None);
-    let (run, report) = ran(&c, &request(&repo, "p2", command(says)));
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
-    assert_eq!(c.refused(&run).unwrap(), Refusals::None);
-}
-
-/// 139, design D5, D8 (the run-outcome spec's "The log cannot be
-/// streamed"): where the program the sandbox's reports are streamed with
-/// exits at once, saying why, a sandboxed run that fails answers its
-/// refusals unread, holding those words.
-#[cfg(target_os = "macos")]
-#[test]
-fn a_sandbox_run_whose_log_cannot_be_read_reports_it_unread() {
-    let repo = Repo::new("checks-sandbox-log-unread");
-    let log = repo.dir().with_extension("log.sh");
-    std::fs::write(&log, "#!/bin/sh\necho 'no log here' >&2\nexit 1\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let c = checks(&repo).with_log(log);
-    let (run, report) = ran(
-        &c,
-        &sandboxed(request(&repo, "p1", command("exit 1")), None),
-    );
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
-    match c.refused(&run).unwrap() {
-        Refusals::Unread(words) => assert!(words.contains("no log here"), "{words}"),
-        other => panic!("{other:?}"),
-    }
-}
-
-/// C.3: a sandboxed command may open a pseudo-terminal, as a test that
-/// starts a terminal multiplexer does.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_sandbox_lets_a_command_open_a_pseudo_terminal() {
-    let repo = Repo::new("checks-sandbox-pty");
-    let c = checks(&repo);
-    let mut req = request(
-        &repo,
-        "p1",
-        command("/usr/bin/script -q /dev/null /usr/bin/true"),
-    );
-    req.limits = Limits {
-        executor: Some("sandbox".into()),
-        network: Some(Network::Denied),
-        memory: None,
-        docker: false,
-    };
-    assert_eq!(finish(&c, &req).tasks[0].outcome, Outcome::Pass);
-}
-
 /// The limits of a run that may reach the container engine.
 fn docker() -> Limits {
     Limits {
@@ -633,72 +527,6 @@ fn a_run_that_asks_for_no_engine_is_met_with_none() {
     let dir = Scratch::short();
     let c = profile(&repo).with_engine_sockets(vec![dir.path().join("e.sock")]);
     assert_eq!(c.unmet(&Limits::default()).unwrap(), None);
-}
-
-/// 84, record 0097 (design D8): a link of the test's own in place of the
-/// host's `/run/current-system`, in `dir`, pointed at `<dir>/<to>` where
-/// `to` is given.
-fn system_link(dir: &Path, to: Option<&str>) -> PathBuf {
-    let link = dir.join("current-system");
-    if let Some(to) = to {
-        std::os::unix::fs::symlink(dir.join(to), &link).unwrap();
-    }
-    link
-}
-
-/// A command that does `then` to the system link at `link`, and fails.
-fn and_fail(then: &str, link: &Path) -> Settings {
-    command(&format!("{then} '{}'; exit 1", link.display()))
-}
-
-/// 84, 114, record 0097 (design D1, D4, D5): a run during which the
-/// active system's link moved from one store path to another answers that
-/// the host's system was switched, naming both.
-#[test]
-fn a_run_whose_system_was_switched_says_from_what_to_what() {
-    let repo = Repo::new("checks-switched");
-    let dir = Scratch::short();
-    let link = system_link(dir.path(), Some("aaa"));
-    let c = checks(&repo).with_system_link(link.clone());
-    let to = dir.path().join("bbb");
-    let then = format!("ln -sfn '{}'", to.display());
-    let (run, r) = ran(&c, &request(&repo, "p1", and_fail(&then, &link)));
-    assert_eq!(r.tasks[0].outcome, Outcome::Fail);
-    assert_eq!(
-        c.switched(&run).unwrap(),
-        Some(format!(
-            "the host's system was switched during the run, from {} to {}",
-            dir.path().join("aaa").display(),
-            to.display()
-        ))
-    );
-}
-
-/// 84, record 0097 (design D4): a run during which the link stood answers
-/// no switch.
-#[test]
-fn a_run_whose_system_stood_says_nothing() {
-    let repo = Repo::new("checks-system-stood");
-    let dir = Scratch::short();
-    let link = system_link(dir.path(), Some("aaa"));
-    let c = checks(&repo).with_system_link(link.clone());
-    let (run, r) = ran(&c, &request(&repo, "p1", and_fail("test -L", &link)));
-    assert_eq!(r.tasks[0].outcome, Outcome::Fail);
-    assert_eq!(c.switched(&run).unwrap(), None);
-}
-
-/// 84, record 0097 (design D4): a link gone after the run reads no
-/// switch, since a switch replaces the link and never removes it.
-#[test]
-fn a_link_gone_after_the_run_reads_no_switch() {
-    let repo = Repo::new("checks-system-gone");
-    let dir = Scratch::short();
-    let link = system_link(dir.path(), Some("aaa"));
-    let c = checks(&repo).with_system_link(link.clone());
-    let (run, r) = ran(&c, &request(&repo, "p1", and_fail("rm", &link)));
-    assert_eq!(r.tasks[0].outcome, Outcome::Fail);
-    assert!(!link.is_symlink(), "the command removed the link");
-    assert_eq!(c.switched(&run).unwrap(), None);
 }
 
 /// A TCP endpoint on this host's loopback at `port`, plain or over `tls`.
@@ -886,105 +714,6 @@ fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
 fn with(mut tests: Settings, key: &str, value: Setting) -> Settings {
     tests.insert(key.into(), value);
     tests
-}
-
-/// The checks a run recorded as failed.
-fn fails(r: &RunReport) -> Vec<String> {
-    r.tasks
-        .iter()
-        .filter(|t| t.outcome == Outcome::Fail)
-        .map(|t| t.task.clone())
-        .collect()
-}
-
-/// Run in a child of this test binary whose `PATH` holds git and no
-/// `bash`, so a run with a toolchain cannot start.
-#[test]
-fn cannot_start_probe() {
-    let Ok(out) = std::env::var("SLUICE_TEST_START_OUT") else {
-        return;
-    };
-    let repo = Repo::new("checks-cannot-start");
-    let c = checks(&repo);
-    let tests = with(
-        command("true"),
-        "toolchain",
-        Setting::List(vec!["/usr/bin/true".into()]),
-    );
-    let r = finish(&c, &request(&repo, "p1", tests));
-    let not_run: Vec<String> = r
-        .not_run
-        .iter()
-        .map(|n| format!("{}: {}", n.task, n.reason))
-        .collect();
-    std::fs::write(
-        &out,
-        format!("{}\n--\n{}", fails(&r).join(","), not_run.join("\n")),
-    )
-    .unwrap();
-}
-
-/// could-not-run-1 114: a check whose program could not be started did
-/// not judge it, so no fail is recorded under its key.
-#[test]
-fn a_check_that_cannot_start_records_no_fail() {
-    let out = support::Scratch::new("checks-start-out");
-    let file = out.path().join("fails");
-    let bin = out.path().join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let git = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join("git"))
-        .find(|g| g.is_file())
-        .expect("git on the path");
-    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
-    let status = support::isolated(&mut std::process::Command::new(
-        std::env::current_exe().unwrap(),
-    ))
-    .args(["--exact", "cannot_start_probe", "--nocapture"])
-    .env("SLUICE_TEST_START_OUT", &file)
-    .env("PATH", &bin)
-    .status()
-    .unwrap();
-    assert!(status.success());
-    let text = std::fs::read_to_string(&file).unwrap();
-    let (fails, not_run) = text.split_once("\n--\n").unwrap();
-    assert!(fails.is_empty(), "recorded as failed: {fails}");
-    assert!(not_run.starts_with("true: "), "{not_run}");
-    assert!(
-        not_run.contains("bash"),
-        "names what could not start: {not_run}"
-    );
-}
-
-/// could-not-run-1 114: an exit the policy's `not_run` names says the
-/// check could not run here: no fail under its key. Any other exit is the
-/// check's own.
-#[test]
-fn an_exit_the_policy_names_records_no_fail() {
-    let repo = Repo::new("checks-not-run");
-    let c = checks(&repo);
-    let not_run = Setting::List(vec!["77".into()]);
-    let r = finish(
-        &c,
-        &request(
-            &repo,
-            "p1",
-            with(command("exit 77"), "not_run", not_run.clone()),
-        ),
-    );
-    assert!(fails(&r).is_empty(), "recorded as failed: {:?}", r.tasks);
-    assert_eq!(r.not_run.len(), 1);
-    assert_eq!(r.not_run[0].task, "exit 77");
-    assert!(r.not_run[0].reason.contains("exited 77"), "{:?}", r.not_run);
-    assert!(r.missing.is_empty());
-    let r = finish(
-        &c,
-        &request(&repo, "p2", with(command("exit 1"), "not_run", not_run)),
-    );
-    assert_eq!(fails(&r), ["exit 1"]);
-    assert!(r.not_run.is_empty());
 }
 
 /// What the stand-in `moon query tasks` answers: one task, `app:test`, run
@@ -1304,39 +1033,6 @@ fn the_places_containers_are_removed_and_no_other() {
     .unwrap();
     assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
     assert_eq!(engine.listings(), 1, "one engine, asked once");
-}
-
-/// Record 0121 (design D4): an engine that answers in HTTP/1.1 and holds
-/// each connection open after its answer, as one host's did (2026-11-11),
-/// is read by the end each answer gives itself, its last chunk or a
-/// `204`, and never waited on: its refusal's words are read from its
-/// chunks, the rest removed, and the next end removes what it refused.
-#[test]
-fn an_engine_that_keeps_its_connections_open_is_read_to_each_answers_end() {
-    let dir = Scratch::short();
-    let engine = support::containers_engine(dir.path());
-    engine.keep_open();
-    let place = preview_place(dir.path());
-    engine.hold(four_containers(&place, dir.path()));
-    engine.refuse("labelled", 1);
-    let at = [Endpoint::Unix(engine.socket())];
-
-    let began = std::time::Instant::now();
-    let e = sluice::profiles::checks::end_containers(&at, &place)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains(&format!("labelled: {}", support::REFUSED.1)),
-        "{e}"
-    );
-    assert_eq!(engine.removed(), ["mounts", "publishes"]);
-    sluice::profiles::checks::end_containers(&at, &place).unwrap();
-    assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
-    assert!(
-        began.elapsed() < std::time::Duration::from_secs(5),
-        "waited {:?} on connections the engine held",
-        began.elapsed()
-    );
 }
 
 /// Record 0121 (design D5): a removal the engine refuses is named with

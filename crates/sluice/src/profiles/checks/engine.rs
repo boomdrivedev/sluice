@@ -478,6 +478,38 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// An engine's connection that gives its answer and holds open after it, as
+    /// one host's engine did (2026-11-11): a read past the answer would
+    /// wait, so this one fails the test.
+    struct HeldOpen<'a>(&'a [u8]);
+
+    impl std::io::Read for HeldOpen<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0.is_empty(), "read past the answer's end");
+            // A few bytes a read, so an answer comes in parts.
+            let n = buf.len().min(self.0.len()).min(7);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    /// Record 0121 (design D4): an answer is read to the end it gives
+    /// itself, its last chunk, its `Content-Length` or a `204`, and never
+    /// to the close of a connection the engine holds open.
+    #[test]
+    fn an_answer_is_read_to_the_end_it_gives_itself() {
+        for answer in [
+            "HTTP/1.1 409 Conflict\r\nTransfer-Encoding: chunked\r\n\r\n\
+             1a\r\n{\"message\":\"it is in use\"}\r\n0\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nServer: Docker\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+        ] {
+            let got = read_answer(&mut HeldOpen(answer.as_bytes()), 1 << 20).unwrap();
+            assert_eq!(String::from_utf8(got).unwrap(), answer);
+        }
+    }
+
     /// A preview's place under `dir`: its checkout, its scratch, its `web`
     /// port 20000 and its `SLUICE_PLACE`.
     fn place(dir: &Path) -> Place {

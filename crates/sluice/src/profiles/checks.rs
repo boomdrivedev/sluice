@@ -2214,17 +2214,7 @@ impl Tests for Checks {
         let mut dependencies = Vec::new();
         let mut failed_by = Vec::new();
         let (mut tasks, not_run) = match &ended.error {
-            Some(e) => (
-                Vec::new(),
-                meta.targets
-                    .iter()
-                    .map(|t| NotRun {
-                        task: t.clone(),
-                        reason: e.clone(),
-                        key: None,
-                    })
-                    .collect(),
-            ),
+            Some(e) => (Vec::new(), could_not_start(&meta, e)),
             None => match meta.runner.as_str() {
                 "moon" => {
                     // 66: in a run its time limit ended, nothing is read
@@ -2843,6 +2833,19 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
     (tasks, Vec::new())
 }
 
+/// Could-not-run-1 114: each check of a run whose runner never started,
+/// which judged nothing, with why it could not start.
+fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
+    meta.targets
+        .iter()
+        .map(|t| NotRun {
+            task: t.clone(),
+            reason: why.to_string(),
+            key: None,
+        })
+        .collect()
+}
+
 /// Why a check that exited `code` could not run.
 pub fn not_run_reason(code: i32) -> String {
     format!("exited {code}, which [tests] not_run names: it could not run here")
@@ -2859,6 +2862,205 @@ fn took_ms(started: &str, ended: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record of a `command` run of `targets` on an open executor,
+    /// its policy's `not_run` exits `not_run`.
+    fn meta(targets: &[&str], not_run: &[i32]) -> Meta {
+        serde_json::from_value(serde_json::json!({
+            "runner": "command",
+            "revision": "c0ffee",
+            "place": "/place",
+            "targets": targets,
+            "executor": {"kind": "open", "confined": false},
+            "host": "host-a",
+            "not_run": not_run,
+        }))
+        .unwrap()
+    }
+
+    /// How a run ended: its exit, whether its limit ended it, and why it
+    /// could not start, 300 ms after it began.
+    fn ended(exit: Option<i32>, timed_out: bool, error: Option<&str>) -> Ended {
+        Ended {
+            exit,
+            signal: None,
+            timed_out,
+            error: error.map(str::to_string),
+            started: "2026-12-02T10:00:00.000Z".into(),
+            ended: "2026-12-02T10:00:00.300Z".into(),
+        }
+    }
+
+    /// 153 (design D6): a finished run of the `command` runner is timed as
+    /// its one check, from the run's own start to its end, with its
+    /// outcome; a command that fails is timed the same, and its result
+    /// takes the same time.
+    #[test]
+    fn a_command_run_is_timed_by_its_start_and_end() {
+        for (exit, state, outcome) in [
+            (0, TaskState::Passed, Outcome::Pass),
+            (3, TaskState::Failed, Outcome::Fail),
+        ] {
+            let (m, e) = (meta(&["make test"], &[]), ended(Some(exit), false, None));
+            let timed = command_timed(&m, &e);
+            assert_eq!(timed.len(), 1, "{timed:?}");
+            let t = &timed[0];
+            assert_eq!(
+                (t.target.as_str(), t.state, t.exit),
+                ("make test", state, Some(exit))
+            );
+            assert_eq!(
+                (t.started.as_deref(), t.ended.as_deref()),
+                (Some(e.started.as_str()), Some(e.ended.as_str()))
+            );
+            let (results, not_run) = command_result(&m, &e);
+            assert!(not_run.is_empty());
+            assert_eq!(results[0].outcome, outcome);
+            assert_eq!(results[0].took_ms, Some(300));
+        }
+    }
+
+    /// Could-not-run-1 114: a check whose program could not be started
+    /// did not judge it: it is timed by nothing, and named as not run with
+    /// why it could not start, so no fail is recorded under its key.
+    #[test]
+    fn a_check_that_could_not_start_judged_nothing() {
+        let m = meta(&["true"], &[]);
+        let why = "starting bash: No such file or directory";
+        assert!(command_timed(&m, &ended(None, false, Some(why))).is_empty());
+        let not_run = could_not_start(&m, why);
+        assert_eq!(not_run.len(), 1);
+        assert_eq!(
+            (not_run[0].task.as_str(), not_run[0].reason.as_str()),
+            ("true", why)
+        );
+    }
+
+    /// 66: a run over its time limit is ended with no outcome observed.
+    #[test]
+    fn a_run_its_limit_ended_observed_nothing() {
+        let (results, not_run) =
+            command_result(&meta(&["sleep 300"], &[]), &ended(None, true, None));
+        assert!(results.is_empty() && not_run.is_empty());
+    }
+
+    /// Could-not-run-1 114: an exit the policy's `not_run` names says the
+    /// check could not run here, so no fail is under its key. Any other
+    /// exit is the check's own.
+    #[test]
+    fn an_exit_the_policy_names_records_no_fail() {
+        let m = meta(&["make test"], &[77]);
+        let (results, not_run) = command_result(&m, &ended(Some(77), false, None));
+        assert!(results.is_empty(), "{results:?}");
+        assert_eq!(not_run.len(), 1);
+        assert_eq!(not_run[0].task, "make test");
+        assert!(not_run[0].reason.contains("exited 77"), "{not_run:?}");
+        let (results, not_run) = command_result(&m, &ended(Some(1), false, None));
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].outcome, Outcome::Fail);
+    }
+
+    /// 84, 114, record 0097 (design D4, D5): a run whose system's link
+    /// moved from one store path to another says the host's system was
+    /// switched, naming both; a link that stood, or that went, since a
+    /// switch replaces the link and never removes it, says nothing.
+    #[test]
+    fn a_switch_names_both_systems_and_a_link_that_stood_or_went_none() {
+        let (a, b) = (Path::new("/nix/store/aaa"), Path::new("/nix/store/bbb"));
+        assert_eq!(
+            switch(Some(a), Some(b)).as_deref(),
+            Some("the host's system was switched during the run, from /nix/store/aaa to /nix/store/bbb")
+        );
+        assert_eq!(switch(Some(a), Some(a)), None);
+        assert_eq!(switch(Some(a), None), None);
+        assert_eq!(switch(None, Some(b)), None);
+    }
+
+    /// 139, record 0072 (design D6): what the sandbox refused a run is read
+    /// from the reports of the run's mark that its watch kept, and from
+    /// nothing a check printed. A run with no mark, as an open one is,
+    /// refuses nothing; a watch that said why it could not read leaves the
+    /// refusals unread, with its words; a watch that kept no report of the
+    /// run's mark refuses nothing.
+    #[test]
+    fn a_runs_refusals_are_read_from_its_watch() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("refusals-read");
+        let checks = Checks::new(
+            &host.dir("repo.git"),
+            PathBuf::from("sluice"),
+            Instance::from_file(None, 4).unwrap(),
+        );
+        let run = |name: &str, mark: Option<&str>, files: &[(&str, &str)]| -> RunHandle {
+            let dir = checks.runs().dir(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut meta = serde_json::to_value(meta(&["exit 1"], &[])).unwrap();
+            if let Some(mark) = mark {
+                meta["mark"] = mark.into();
+            }
+            let request = crate::runs::Request {
+                argv: vec!["sh".into(), "-c".into(), "exit 1".into()],
+                cwd: "/place".into(),
+                env: BTreeMap::new(),
+                limit: None,
+                grace: 1,
+                meta,
+                release: None,
+                watch: None,
+            };
+            std::fs::write(
+                dir.join("request.json"),
+                serde_json::to_vec(&request).unwrap(),
+            )
+            .unwrap();
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            RunHandle(name.into())
+        };
+        assert_eq!(
+            checks.refused(&run("open", None, &[])).unwrap(),
+            Refusals::None
+        );
+        assert_eq!(
+            checks
+                .refused(&run(
+                    "unread",
+                    Some("m1"),
+                    &[("watch-error", "no log here\n")]
+                ))
+                .unwrap(),
+            Refusals::Unread("no log here".into())
+        );
+        assert_eq!(
+            checks
+                .refused(&run("clean", Some("m1"), &[("watch.out", "")]))
+                .unwrap(),
+            Refusals::None
+        );
+    }
+
+    /// C.3: a sandboxed command may open a pseudo-terminal, as a test that
+    /// starts a terminal multiplexer does: the profile opens `/dev/ptmx`,
+    /// and the `ttys` it gives.
+    #[test]
+    fn the_sandbox_lets_a_command_open_a_pseudo_terminal() {
+        let host = Host::new("pseudo-terminal");
+        let place = host.place("a");
+        let reach = sandbox_reach(
+            &place,
+            &sandbox(Some(Network::Denied), false),
+            &[],
+            &[],
+            &[],
+            Vec::new(),
+            None,
+        );
+        let profile = seatbelt(&reach, false);
+        assert!(profile.contains("(literal \"/dev/ptmx\")"), "{profile}");
+        assert!(profile.contains("(regex #\"^/dev/ttys\")"), "{profile}");
+    }
 
     /// A launcher that says which it is in `calls` at each call.
     struct Named(&'static str, std::rc::Rc<std::cell::RefCell<Vec<String>>>);
