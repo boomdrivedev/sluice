@@ -15,8 +15,6 @@ use std::time::{Duration, Instant};
 use sluice::host_process::client::Client;
 use sluice::host_process::protocol::{Added, FollowKind};
 
-use sluice::profiles::local_refs::LocalRefs;
-use sluice_seams::{Branch, Moved, Rev};
 use support::{Repo, Scratch};
 
 const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
@@ -222,18 +220,6 @@ fn apples_git_is_refused_too() {
         .unwrap();
     assert_eq!(out.status.code(), Some(128), "{}", text(&out));
     assert_eq!(repo.rev("bolt/x"), tip);
-}
-
-/// 45, rule core.4: sluice's own move, through gix, runs no hook.
-#[test]
-fn sluices_own_move_is_not_refused() {
-    let (repo, _) = protected("protect-gix");
-    let tip = Rev::new(repo.rev("bolt/x"));
-    let to = Rev::new(repo.rev("unit/a"));
-    let refs = LocalRefs::open(repo.dir()).unwrap();
-    assert_eq!(refs.move_to("bolt/x", &tip, &to).unwrap(), Moved::Moved);
-    assert_eq!(repo.rev("bolt/x"), to.as_str());
-    assert!(protected_events(&repo).is_empty());
 }
 
 /// Where the commands a test of refused writes runs keep the host's

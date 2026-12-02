@@ -820,6 +820,235 @@ impl Branch for LocalRefs {
 mod tests {
     use super::*;
 
+    use crate::scratch_repo::ScratchRepo;
+    use sluice_seams::{HostCopy, Moved};
+
+    /// A repository whose `main` is a root commit, with `bolt/x` one
+    /// commit on from it: the repository, `main` and `bolt/x`.
+    fn two_branches(name: &str) -> (ScratchRepo, Rev, Rev) {
+        let repo = ScratchRepo::new(name);
+        let main = repo.commit(&[], &[("README", "scratch\n")]);
+        let x = repo.commit(&[&main], &[("README", "scratch\n"), ("a", "1\n")]);
+        repo.set_ref("refs/heads/main", &main);
+        repo.set_ref("refs/heads/bolt/x", &x);
+        (repo, main, x)
+    }
+
+    /// 1, 42: an existing, a missing and a packed branch are read.
+    #[test]
+    fn read_existing_missing_and_packed() {
+        let (repo, _, x) = two_branches("read");
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(r.read("bolt/x").unwrap(), Some(x.clone()));
+        assert_eq!(r.read("bolt/none").unwrap(), None);
+        std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
+        std::fs::write(
+            repo.git_dir().join("packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/bolt/x\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            LocalRefs::open(repo.path())
+                .unwrap()
+                .read("bolt/x")
+                .unwrap(),
+            Some(x)
+        );
+    }
+
+    /// Rule core.66 (design D3): a repository is named by the `origin` it
+    /// configures, its owner and name and nothing else of the URL, read
+    /// with no fetch; with no origin, by its folder.
+    #[test]
+    fn a_repository_is_named_by_the_origin_it_configures() {
+        let repo = ScratchRepo::new("app");
+        let folder = repo
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            LocalRefs::open(repo.path())
+                .unwrap()
+                .repository_name()
+                .unwrap(),
+            folder
+        );
+        repo.config("[remote \"origin\"]\n\turl = https://user:token@git.example/acme/app.git\n");
+        assert_eq!(
+            LocalRefs::open(repo.path())
+                .unwrap()
+                .repository_name()
+                .unwrap(),
+            "acme/app"
+        );
+        assert!(!repo.git_dir().join("FETCH_HEAD").exists());
+    }
+
+    /// 124: a branch in this host's refs is its own copy, and a levelling
+    /// of it is refused, moving nothing.
+    #[test]
+    fn a_branch_in_this_hosts_refs_has_no_copy_apart() {
+        let (repo, main, x) = two_branches("itself");
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
+        assert!(r.level("bolt/x", Some(&x), &main).is_err());
+        assert_eq!(r.read("bolt/x").unwrap(), Some(x));
+    }
+
+    /// 7, S8, 24, 45: a branch moves from the expected revision, with
+    /// sluice's reflog line; one from a stale revision is found elsewhere,
+    /// reported, and left where it is; a lock git holds is an error, tried
+    /// again by a later step; a deleted branch is reported.
+    #[test]
+    fn move_to_from_expected_only() {
+        let (repo, _, old) = two_branches("move");
+        let new = repo.commit(&[&old], &[("b", "2\n")]);
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+        assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+        let log = std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
+        assert!(log.contains("sluice: land on bolt/x"), "{log}");
+        assert_eq!(
+            r.move_to("bolt/x", &old, &old).unwrap(),
+            Moved::Elsewhere(Some(new.clone()))
+        );
+        assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+        let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
+        std::fs::write(&lock, "").unwrap();
+        assert!(r.move_to("bolt/x", &new, &old).is_err());
+        std::fs::remove_file(&lock).unwrap();
+        std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
+        assert_eq!(
+            r.move_to("bolt/x", &new, &old).unwrap(),
+            Moved::Elsewhere(None)
+        );
+        assert_eq!(r.read("bolt/x").unwrap(), None);
+    }
+
+    /// 8, 46: two moves from one expected revision at once; exactly one
+    /// succeeds.
+    #[test]
+    fn two_moves_from_one_revision_one_wins() {
+        let (repo, _, old) = two_branches("race");
+        let a = repo.commit(&[&old], &[("b", "2\n")]);
+        let b = repo.commit(&[&old], &[("c", "3\n")]);
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let moves: Vec<_> = [a, b]
+            .into_iter()
+            .map(|to| {
+                let (dir, old, start) = (repo.path().to_path_buf(), old.clone(), start.clone());
+                std::thread::spawn(move || {
+                    let r = LocalRefs::open(&dir).unwrap();
+                    start.wait();
+                    r.move_to("bolt/x", &old, &to)
+                })
+            })
+            .collect();
+        let results: Vec<_> = moves.into_iter().map(|h| h.join().unwrap()).collect();
+        let moved = results
+            .iter()
+            .filter(|r| matches!(r, Ok(Moved::Moved)))
+            .count();
+        assert_eq!(moved, 1, "{results:?}");
+    }
+
+    /// 9: gix runs no hooks, so a refusing reference-transaction hook, as
+    /// the branch protection installs one, does not stop sluice's own
+    /// move.
+    #[test]
+    fn a_refusing_hook_does_not_stop_move_to() {
+        let (repo, _, old) = two_branches("hook");
+        let new = repo.commit(&[&old], &[("b", "2\n")]);
+        let hooks = repo.git_dir().join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("reference-transaction");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+    }
+
+    /// 10, 56, S12: a file is read from the branch's revision, never from
+    /// a worktree holding another version of it.
+    #[test]
+    fn read_file_reads_the_revision_not_the_worktree() {
+        let repo = ScratchRepo::new("policy");
+        let on_branch = repo.commit(&[], &[(".config/sluice.toml", "on the branch\n")]);
+        repo.set_ref("refs/heads/bolt/x", &on_branch);
+        std::fs::create_dir_all(repo.path().join(".config")).unwrap();
+        std::fs::write(repo.path().join(".config/sluice.toml"), "in the worktree\n").unwrap();
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(
+            r.read_file(&on_branch, ".config/sluice.toml")
+                .unwrap()
+                .as_deref(),
+            Some(&b"on the branch\n"[..])
+        );
+        assert_eq!(r.read_file(&on_branch, ".config/none.toml").unwrap(), None);
+    }
+
+    /// 24, 121: a landing found under a branch moved again since is in its
+    /// history; a revision this host lacks, or one that is no commit, is in
+    /// nothing read here.
+    #[test]
+    fn contains_answers_ancestry() {
+        let (repo, main, a) = two_branches("contains");
+        let b = repo.commit(&[&a], &[("b", "2\n")]);
+        let other = repo.commit(&[&main], &[("c", "3\n")]);
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert!(r.contains(&b, &a).unwrap());
+        assert!(r.contains(&b, &b).unwrap());
+        assert!(!r.contains(&a, &b).unwrap());
+        assert!(!r.contains(&b, &other).unwrap());
+        let unknown = Rev::new("0123456789abcdef0123456789abcdef01234567");
+        assert!(!r.contains(&a, &unknown).unwrap());
+        let blob = Rev::new(repo.repo.write_blob(b"1\n").unwrap().detach().to_string());
+        assert!(!r.contains(&a, &blob).unwrap());
+    }
+
+    /// 36, 70: a worktree's own changes are read from where its head left
+    /// the branch: the revision two lines share, and nothing for two
+    /// roots.
+    #[test]
+    fn a_merge_base_is_where_two_revisions_part() {
+        let (repo, root, a) = two_branches("merge-base");
+        let b = repo.commit(&[&root], &[("b", "2\n")]);
+        let c = repo.commit(&[&a], &[("c", "3\n")]);
+        let other = repo.commit(&[], &[("other", "4\n")]);
+        let r = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(r.merge_base(&a, &b).unwrap(), Some(root.clone()));
+        assert_eq!(r.merge_base(&c, &b).unwrap(), Some(root));
+        assert_eq!(r.merge_base(&c, &a).unwrap(), Some(a.clone()));
+        assert_eq!(r.merge_base(&a, &other).unwrap(), None);
+    }
+
+    /// 129: the default branch, read with no process, is the branch the
+    /// common directory's HEAD names, and none while that HEAD is
+    /// detached; the branches are every branch, packed or loose.
+    #[test]
+    fn the_default_branch_and_the_branches_are_read_as_git_names_them() {
+        let (repo, main, x) = two_branches("named");
+        repo.set_ref("refs/heads/unit/y", &x);
+        let r = LocalRefs::open(repo.path()).unwrap();
+        std::fs::write(repo.git_dir().join("HEAD"), format!("{main}\n")).unwrap();
+        assert_eq!(r.default_branch().unwrap(), None);
+        std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
+        std::fs::remove_file(repo.git_dir().join("refs/heads/unit/y")).unwrap();
+        std::fs::write(
+            repo.git_dir().join("packed-refs"),
+            format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/unit/y\n"),
+        )
+        .unwrap();
+        let mut read = r.branch_names().unwrap();
+        read.sort();
+        assert_eq!(read, ["bolt/x", "main", "unit/y"]);
+    }
+
     /// 129: the remotes and a remote's fetch address are read with no
     /// process, as `git remote` and `git config --get remote.<name>.url`
     /// answer them, in order of name and with an `insteadOf` left

@@ -8,7 +8,7 @@ mod support;
 
 use sluice::identity::Author;
 use sluice::profiles::local_refs::LocalRefs;
-use sluice_seams::{Branch, CoveringVerdict, Formed, HostCopy, LandingCommit, Moved, Rev};
+use sluice_seams::{Branch, CoveringVerdict, Formed, LandingCommit, Rev};
 use support::Repo;
 
 fn rev(s: String) -> Rev {
@@ -31,53 +31,6 @@ fn conflict(f: Formed) -> Vec<String> {
         Formed::Conflict { paths } => paths,
         Formed::Revision(r) => panic!("expected a conflict, formed {r}"),
     }
-}
-
-/// 1, 42: an existing, a missing and a packed branch.
-#[test]
-fn read_existing_missing_and_packed() {
-    let repo = Repo::new("read");
-    let head = repo.branch("bolt/x", "main", &[("a", Some("1"))]);
-    let r = refs(&repo);
-    assert_eq!(r.read("bolt/x").unwrap(), Some(rev(head.clone())));
-    assert_eq!(r.read("bolt/none").unwrap(), None);
-    repo.git(&["pack-refs", "--all"]);
-    assert!(!repo.dir().join(".git/refs/heads/bolt/x").exists());
-    assert_eq!(refs(&repo).read("bolt/x").unwrap(), Some(rev(head)));
-}
-
-/// Rule core.66 (design D3): a repository is named by the `origin` it
-/// configures, its owner and name and nothing else of the URL, and with no
-/// origin by its folder; read with no fetch, so an origin no host answers
-/// for names it all the same.
-#[test]
-fn a_repository_is_named_by_the_origin_it_configures() {
-    let repo = Repo::new("app");
-    repo.git(&[
-        "remote",
-        "add",
-        "origin",
-        "https://user:token@git.example/acme/app.git",
-    ]);
-    assert_eq!(refs(&repo).repository_name().unwrap(), "acme/app");
-    assert!(!repo.dir().join(".git/FETCH_HEAD").exists());
-
-    let alone = Repo::new("alone");
-    let folder = alone.dir().file_name().unwrap().to_str().unwrap();
-    assert_eq!(refs(&alone).repository_name().unwrap(), folder);
-}
-
-/// 124: a branch in this host's refs is its own copy, and a levelling of
-/// it is refused, moving nothing.
-#[test]
-fn a_branch_in_this_hosts_refs_has_no_copy_apart() {
-    let repo = Repo::new("itself");
-    let head = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let base = rev(repo.rev("main"));
-    let r = refs(&repo);
-    assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
-    assert!(r.level("bolt/x", Some(&head), &base).is_err());
-    assert_eq!(repo.rev("bolt/x"), head.as_str());
 }
 
 /// 2, 43: a clean candidate is git's merge, a commit of the two.
@@ -346,159 +299,6 @@ fn a_landing_beside_reads_as_passed_to_git() {
     assert_eq!(tested, "");
 }
 
-/// 7, S8, 24, 45: moved from the expected revision, refused from a stale
-/// one, a deleted branch reported, a held lock an error.
-#[test]
-fn move_to_from_expected_only() {
-    let repo = Repo::new("move");
-    let r = refs(&repo);
-    let old = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let new = rev(repo.branch("unit/u", "bolt/x", &[("b", Some("2"))]));
-    assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
-    assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
-    assert!(repo
-        .git(&["reflog", "bolt/x"])
-        .contains("sluice: land on bolt/x"));
-
-    // Stale: found elsewhere, reported, the branch left where it is.
-    assert_eq!(
-        r.move_to("bolt/x", &old, &old).unwrap(),
-        Moved::Elsewhere(Some(new.clone()))
-    );
-    assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
-
-    // Held by git's lock protocol: an error, tried again by a later step.
-    let lock = repo.dir().join(".git/refs/heads/bolt/x.lock");
-    std::fs::write(&lock, "").unwrap();
-    assert!(r.move_to("bolt/x", &new, &old).is_err());
-    std::fs::remove_file(&lock).unwrap();
-
-    repo.git(&["branch", "-D", "bolt/x"]);
-    assert_eq!(
-        r.move_to("bolt/x", &new, &old).unwrap(),
-        Moved::Elsewhere(None)
-    );
-    assert_eq!(r.read("bolt/x").unwrap(), None);
-}
-
-/// 8, 46: two moves from one expected revision; exactly one succeeds.
-#[test]
-fn two_moves_from_one_revision_one_wins() {
-    let repo = Repo::new("race");
-    let old = repo.branch("bolt/x", "main", &[("a", Some("1"))]);
-    let a = repo.branch("unit/a", "bolt/x", &[("b", Some("2"))]);
-    let b = repo.branch("unit/b", "bolt/x", &[("c", Some("3"))]);
-    let dir = repo.dir().to_path_buf();
-    let handles: Vec<_> = [a, b]
-        .into_iter()
-        .map(|to| {
-            let (dir, old) = (dir.clone(), old.clone());
-            std::thread::spawn(move || {
-                let r = LocalRefs::open(&dir).unwrap();
-                r.move_to("bolt/x", &Rev::new(old), &Rev::new(to))
-            })
-        })
-        .collect();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-    let moved = results
-        .iter()
-        .filter(|r| matches!(r, Ok(Moved::Moved)))
-        .count();
-    assert_eq!(moved, 1, "{results:?}");
-}
-
-/// 9: gix runs no hooks, so a refusing reference-transaction hook (the
-/// one branch protection installs) does not stop sluice's own move.
-#[test]
-fn a_refusing_hook_does_not_stop_move_to() {
-    let repo = Repo::new("hook");
-    let old = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let new = rev(repo.branch("unit/u", "bolt/x", &[("b", Some("2"))]));
-    let hook = repo.dir().join(".git/hooks/reference-transaction");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!repo
-        .git_raw(&["branch", "-f", "bolt/x", new.as_str()])
-        .status
-        .success());
-    assert_eq!(
-        refs(&repo).move_to("bolt/x", &old, &new).unwrap(),
-        Moved::Moved
-    );
-}
-
-/// 10, 56, S12: the policy is read from the branch's revision, never from
-/// a worktree holding another version of it.
-#[test]
-fn read_file_reads_the_revision_not_the_worktree() {
-    let repo = Repo::new("policy");
-    let on_branch = repo.branch(
-        "bolt/x",
-        "main",
-        &[(".config/sluice.toml", Some("on the branch\n"))],
-    );
-    repo.git(&["switch", "-q", "bolt/x"]);
-    repo.write(".config/sluice.toml", "in the worktree\n");
-    let r = refs(&repo);
-    let read = r
-        .read_file(&rev(on_branch.clone()), ".config/sluice.toml")
-        .unwrap();
-    assert_eq!(read.as_deref(), Some(&b"on the branch\n"[..]));
-    assert_eq!(
-        r.read_file(&rev(on_branch), ".config/none.toml").unwrap(),
-        None
-    );
-}
-
-/// 24: a landing found under a branch moved again since is in its history.
-#[test]
-fn contains_answers_ancestry() {
-    let repo = Repo::new("contains");
-    let r = refs(&repo);
-    let a = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let b = rev(repo.branch("unit/u", "bolt/x", &[("b", Some("2"))]));
-    let other = rev(repo.branch("unit/o", "main", &[("c", Some("3"))]));
-    assert!(r.contains(&b, &a).unwrap());
-    assert!(r.contains(&b, &b).unwrap());
-    assert!(!r.contains(&a, &b).unwrap());
-    assert!(!r.contains(&b, &other).unwrap());
-}
-
-/// 36, 70: a worktree's own changes are read from where its head left the
-/// branch: the revision two lines share, and nothing for two roots.
-#[test]
-fn a_merge_base_is_where_two_revisions_part() {
-    let repo = Repo::new("merge-base");
-    let r = refs(&repo);
-    let root = rev(repo.rev("main"));
-    let a = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let b = rev(repo.branch("unit/u", "main", &[("b", Some("2"))]));
-    let c = rev(repo.branch("unit/c", "bolt/x", &[("c", Some("3"))]));
-    assert_eq!(r.merge_base(&a, &b).unwrap(), Some(root.clone()));
-    assert_eq!(r.merge_base(&c, &b).unwrap(), Some(root));
-    assert_eq!(r.merge_base(&c, &a).unwrap(), Some(a.clone()));
-    repo.git(&["switch", "-q", "--orphan", "other"]);
-    repo.write("other", "4\n");
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "other root"]);
-    let other = rev(repo.rev("HEAD"));
-    assert_eq!(r.merge_base(&a, &other).unwrap(), None);
-}
-
-/// 121: a revision that is no commit on this host, as another host's
-/// landing a remote has since lost, is contained in nothing read here.
-#[test]
-fn contains_answers_no_for_a_commit_this_host_lacks() {
-    let repo = Repo::new("contains-unknown");
-    let r = refs(&repo);
-    let a = rev(repo.branch("bolt/x", "main", &[("a", Some("1"))]));
-    let unknown = Rev::new("0123456789abcdef0123456789abcdef01234567");
-    assert!(!r.contains(&a, &unknown).unwrap());
-    let blob = rev(repo.git(&["rev-parse", "bolt/x:a"]).trim().to_string());
-    assert!(!r.contains(&a, &blob).unwrap());
-}
-
 /// The common directory is the same from a linked worktree.
 #[test]
 fn the_common_dir_is_one_from_every_worktree() {
@@ -517,43 +317,6 @@ fn the_common_dir_is_one_from_every_worktree() {
     assert_eq!(from_main, from_linked);
     assert_eq!(from_main, repo.dir().join(".git"));
     let _ = std::fs::remove_dir_all(&linked);
-}
-
-/// `git` in `dir`'s repository, its output's lines.
-fn lines(repo: &Repo, args: &[&str]) -> Vec<String> {
-    repo.git(args).lines().map(str::to_string).collect()
-}
-
-/// 129: the default branch, read with no process, is the branch the
-/// common directory's HEAD names, as `git symbolic-ref --short -q HEAD`
-/// names it there, and none while that HEAD is detached; the branches
-/// are what `git for-each-ref refs/heads` lists, packed or loose.
-#[test]
-fn the_default_branch_and_the_branches_read_as_git_names_them() {
-    let repo = Repo::new("named");
-    repo.branch("bolt/x", "main", &[("a", Some("1"))]);
-    repo.branch("unit/y", "main", &[("b", Some("2"))]);
-    let r = refs(&repo);
-    // `branch` leaves the worktree detached at main.
-    assert!(repo
-        .git_raw(&["symbolic-ref", "-q", "HEAD"])
-        .stdout
-        .is_empty());
-    assert_eq!(r.default_branch().unwrap(), None);
-    repo.git(&["switch", "-q", "main"]);
-    let named = repo.git(&["symbolic-ref", "--short", "-q", "HEAD"]);
-    assert_eq!(r.default_branch().unwrap().as_deref(), Some(named.as_str()));
-    repo.git(&["pack-refs", "--all"]);
-    repo.branch("loose/z", "main", &[("c", Some("3"))]);
-    let mut listed = lines(
-        &repo,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
-    );
-    listed.sort();
-    let mut read = r.branch_names().unwrap();
-    read.sort();
-    assert_eq!(read, listed);
-    assert_eq!(read, ["bolt/x", "loose/z", "main", "unit/y"]);
 }
 
 /// 129: in a bare repository with worktrees, the default branch is the
