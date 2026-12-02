@@ -1,8 +1,9 @@
 //! The branch seam's `local refs` profile (C.4): one host's repository.
-//! gix reads refs and objects, writes commits and moves a branch from its
-//! expected revision; the git command forms candidates and answers
-//! ancestry, so a conflict is exactly what `git merge` would report (ADR
-//! 0009). `docs/plans/phase-1-integrations.md` section 1 is the reference.
+//! gix reads refs and objects, writes commits, moves a branch from its
+//! expected revision and answers ancestry and merge bases by git's own
+//! walk; the git command forms candidates, so a conflict is exactly what
+//! `git merge` would report (ADR 0009), and walks the line a landing is
+//! on. `docs/plans/phase-1-integrations.md` section 1 is the reference.
 //!
 //! Every commit is written by a fixed name, never read from git's
 //! configuration: a combination as [`Author::sluice`] at the time 0, so one
@@ -530,6 +531,30 @@ impl LocalRefs {
         self.write_commit(tree, parents, &commit.message, author, now)
     }
 
+    /// The candidate of `base` and `top` whose tree is `tree`. Its name and
+    /// time are fixed, whatever the remote is pushed as, so one combination
+    /// forms one commit wherever and whenever it is formed (rules core.6,
+    /// core.17, core.58).
+    fn candidate(&self, tree: ObjectId, base: ObjectId, top: ObjectId) -> Result<Rev> {
+        self.write_commit(
+            tree,
+            [base, top],
+            "sluice candidate\n",
+            &Author::sluice(),
+            0,
+        )
+    }
+
+    /// The best common ancestor of `a` and `b`, `None` where they share no
+    /// commit: what `git merge-base` answers, by git's own walk, read with
+    /// no process.
+    fn base(&self, a: ObjectId, b: ObjectId) -> Result<Option<ObjectId>> {
+        self.repo
+            .merge_base(a, b)
+            .map(|found| found.map(gix::Id::detach))
+            .map_err(|e| anyhow!("the merge base of {a} and {b}: {e}"))
+    }
+
     fn write_commit(
         &self,
         tree: ObjectId,
@@ -599,6 +624,41 @@ fn is_object_id(field: &[u8]) -> bool {
     matches!(field.len(), 40 | 64) && field.iter().all(u8::is_ascii_hexdigit)
 }
 
+/// What `git merge-tree --write-tree -z --name-only --no-messages` said.
+#[derive(Debug, PartialEq, Eq)]
+enum Merged {
+    /// Exit 0: the merge's tree.
+    Clean(ObjectId),
+    /// Exit 1: every path in conflict, each once, in git's order.
+    Conflict(Vec<String>),
+}
+
+/// `git merge-tree`'s output `stdout` and exit `code` read: its tree, or
+/// the paths in conflict; `None` for anything else, an exit of its own or
+/// an output that does not begin with a tree, which is an error and never
+/// a conflict.
+fn merged(stdout: &[u8], code: Option<i32>) -> Option<Merged> {
+    let mut fields = stdout.split(|b| *b == 0);
+    let first = fields.next().unwrap_or_default();
+    if !is_object_id(first) {
+        return None;
+    }
+    match code {
+        Some(0) => ObjectId::from_hex(first).ok().map(Merged::Clean),
+        Some(1) => {
+            let mut paths: Vec<String> = Vec::new();
+            for f in fields.take_while(|f| !f.is_empty()) {
+                let p = String::from_utf8_lossy(f).into_owned();
+                if !paths.contains(&p) {
+                    paths.push(p);
+                }
+            }
+            Some(Merged::Conflict(paths))
+        }
+        _ => None,
+    }
+}
+
 impl Branch for LocalRefs {
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
         self.read_ref(&full_name(branch))
@@ -655,45 +715,14 @@ impl Branch for LocalRefs {
             &base.to_string(),
             &top.to_string(),
         ])?;
-        let mut fields = out.stdout.split(|b| *b == 0);
-        let first = fields.next().unwrap_or_default();
-        let fail = || {
-            anyhow!(
+        match merged(&out.stdout, out.status.code()) {
+            Some(Merged::Clean(tree)) => Ok(Formed::Revision(self.candidate(tree, base, top)?)),
+            Some(Merged::Conflict(paths)) => Ok(Formed::Conflict { paths }),
+            None => Err(anyhow!(
                 "git merge-tree {onto} {head} exited {:?}: {}",
                 out.status.code(),
                 String::from_utf8_lossy(&out.stderr).trim()
-            )
-        };
-        if !is_object_id(first) {
-            return Err(fail());
-        }
-        match out.status.code() {
-            Some(0) => {
-                let tree = ObjectId::from_hex(first).map_err(|e| anyhow!("{e}"))?;
-                // A candidate's name and time are fixed, whatever the
-                // remote is pushed as, so one combination forms one commit
-                // wherever and whenever it is formed (rules core.6,
-                // core.17, core.58).
-                let rev = self.write_commit(
-                    tree,
-                    [base, top],
-                    "sluice candidate\n",
-                    &Author::sluice(),
-                    0,
-                )?;
-                Ok(Formed::Revision(rev))
-            }
-            Some(1) => {
-                let mut paths: Vec<String> = Vec::new();
-                for f in fields.take_while(|f| !f.is_empty()) {
-                    let p = String::from_utf8_lossy(f).into_owned();
-                    if !paths.contains(&p) {
-                        paths.push(p);
-                    }
-                }
-                Ok(Formed::Conflict { paths })
-            }
-            _ => Err(fail()),
+            )),
         }
     }
 
@@ -716,37 +745,16 @@ impl Branch for LocalRefs {
         if !found.is_some_and(|o| o.kind == gix::object::Kind::Commit) {
             return Ok(false);
         }
-        let out = self.git(&[
-            "merge-base",
-            "--is-ancestor",
-            &rev.to_string(),
-            &tip.to_string(),
-        ])?;
-        match out.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            code => bail!(
-                "git merge-base --is-ancestor exited {code:?}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        }
+        // `rev` is in `tip`'s history exactly where it is their best common
+        // ancestor, as `git merge-base --is-ancestor` answers it.
+        Ok(self.base(rev, tip)? == Some(rev))
     }
 
-    /// `git merge-base`, which exits 1 with nothing printed where the two
-    /// share no commit.
+    /// As `git merge-base` answers it, read with no process: `None` where
+    /// the two share no commit.
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
         let (a, b) = (self.id(a)?, self.id(b)?);
-        let out = self.git(&["merge-base", &a.to_string(), &b.to_string()])?;
-        match out.status.code() {
-            Some(0) => Ok(Some(Rev::new(
-                String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            ))),
-            Some(1) if out.stdout.is_empty() && out.stderr.is_empty() => Ok(None),
-            code => bail!(
-                "git merge-base exited {code:?}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ),
-        }
+        Ok(self.base(a, b)?.map(|id| Rev::new(id.to_string())))
     }
 
     /// 122: the last of `git rev-list --first-parent --ancestry-path
@@ -1004,6 +1012,10 @@ mod tests {
         assert!(r.contains(&b, &b).unwrap());
         assert!(!r.contains(&a, &b).unwrap());
         assert!(!r.contains(&b, &other).unwrap());
+        // A merge holds what either of its parents holds.
+        let merge = repo.commit(&[&other, &b], &[("m", "4\n")]);
+        assert!(r.contains(&merge, &a).unwrap());
+        assert!(!r.contains(&other, &a).unwrap());
         let unknown = Rev::new("0123456789abcdef0123456789abcdef01234567");
         assert!(!r.contains(&a, &unknown).unwrap());
         let blob = Rev::new(repo.repo.write_blob(b"1\n").unwrap().detach().to_string());
@@ -1095,5 +1107,201 @@ mod tests {
                 assert!(!name.contains(part), "{name} holds {part}");
             }
         }
+    }
+
+    /// `rev` as an object id.
+    fn oid(rev: &Rev) -> ObjectId {
+        ObjectId::from_hex(rev.as_str().as_bytes()).unwrap()
+    }
+
+    /// 3, 5, 12, 65: `git merge-tree`'s answer is its tree on exit 0, and
+    /// on exit 1 each path in conflict once, in git's order, up to the
+    /// empty field; an exit of its own, or an answer that begins with no
+    /// tree, is an error and never a conflict.
+    #[test]
+    fn git_merge_trees_answer_is_a_tree_or_its_conflicts() {
+        let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let id = ObjectId::from_hex(tree.as_bytes()).unwrap();
+        assert_eq!(
+            merged(format!("{tree}\0").as_bytes(), Some(0)),
+            Some(Merged::Clean(id))
+        );
+        let renamed = format!("{tree}\0old.txt\0new.txt\0old.txt\0other-name.txt\0\0");
+        assert_eq!(
+            merged(renamed.as_bytes(), Some(1)),
+            Some(Merged::Conflict(vec![
+                "old.txt".into(),
+                "new.txt".into(),
+                "other-name.txt".into()
+            ]))
+        );
+        assert_eq!(
+            merged(b"fatal: refusing to merge unrelated histories\n", Some(128)),
+            None
+        );
+        assert_eq!(merged(format!("{tree}\0").as_bytes(), Some(128)), None);
+        assert_eq!(merged(b"usage: git merge-tree\0a.txt\0", Some(1)), None);
+        assert_eq!(merged(format!("{tree}\0").as_bytes(), None), None);
+    }
+
+    /// 2, 43; rules core.6, core.17, core.58: a candidate is one commit of
+    /// both revisions over the merge's tree, written by sluice at the
+    /// epoch, so one combination forms one commit whenever it is formed.
+    #[test]
+    fn a_candidate_is_one_commit_of_both_by_sluice_at_the_epoch() {
+        let (repo, main, x) = two_branches("candidate");
+        let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
+        let tree = repo
+            .repo
+            .find_commit(oid(&head))
+            .unwrap()
+            .tree_id()
+            .unwrap()
+            .detach();
+        let r = LocalRefs::open(repo.path()).unwrap();
+        let c = r.candidate(tree, oid(&x), oid(&head)).unwrap();
+        assert_eq!(r.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
+        let commit = repo.repo.find_commit(oid(&c)).unwrap();
+        let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+        assert_eq!(parents, [oid(&x), oid(&head)]);
+        assert_eq!(commit.tree_id().unwrap().detach(), tree);
+        for who in [commit.author().unwrap(), commit.committer().unwrap()] {
+            assert_eq!(
+                (who.name.to_string(), who.email.to_string()),
+                ("sluice".to_string(), "sluice@localhost".to_string())
+            );
+            assert_eq!(who.time, "0 +0000");
+        }
+        assert_eq!(commit.message_raw().unwrap(), "sluice candidate\n");
+    }
+
+    /// 5: a revision this host lacks is an error before anything is
+    /// merged, never a conflict.
+    #[test]
+    fn a_revision_this_host_lacks_forms_nothing() {
+        let (repo, main, _) = two_branches("form-missing");
+        let r = LocalRefs::open(repo.path()).unwrap();
+        let missing = Rev::new("0123456789abcdef0123456789abcdef01234567");
+        assert!(r.form(&main, &missing).is_err());
+        assert!(r.form(&missing, &main).is_err());
+    }
+
+    /// 6, 23, 44; record 0019 as amended 2026-11-18; rule core.43: a
+    /// landing is one commit of the branch's revision and the head, over
+    /// the tested candidate's tree, with its message whole; written by
+    /// sluice, or as the author its caller gives, its author and its
+    /// committer both.
+    #[test]
+    fn a_landing_is_written_over_the_tested_tree_as_its_author() {
+        let (repo, main, onto) = two_branches("landing");
+        let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
+        let tested = repo.commit(
+            &[&onto, &head],
+            &[("README", "scratch\n"), ("a", "1\n"), ("b", "2\n")],
+        );
+        let r = LocalRefs::open(repo.path()).unwrap();
+        let landing = LandingCommit {
+            tree_of: tested.clone(),
+            parent: onto.clone(),
+            head: head.clone(),
+            message: "Land #12: unit/u\n\nSluice-Submission: 12\nSluice-From: agent (unit/u)\n"
+                .into(),
+        };
+        let author = Author {
+            name: "a fake".into(),
+            email: "fake@identity.invalid".into(),
+        };
+        let tree = |rev: &Rev| {
+            repo.repo
+                .find_commit(oid(rev))
+                .unwrap()
+                .tree_id()
+                .unwrap()
+                .detach()
+        };
+        for (landed, by) in [
+            (r.commit("bolt/x", &landing).unwrap(), Author::sluice()),
+            (r.commit_as(&landing, &author).unwrap(), author.clone()),
+        ] {
+            let commit = repo.repo.find_commit(oid(&landed)).unwrap();
+            let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+            assert_eq!(parents, [oid(&onto), oid(&head)], "{}", by.name);
+            assert_eq!(tree(&landed), tree(&tested), "{}", by.name);
+            for who in [commit.author().unwrap(), commit.committer().unwrap()] {
+                assert_eq!(
+                    (who.name.to_string(), who.email.to_string()),
+                    (by.name.clone(), by.email.clone())
+                );
+            }
+            assert_eq!(commit.message_raw().unwrap(), landing.message.as_str());
+        }
+    }
+
+    /// The files `git worktree add` writes for a worktree of the
+    /// repository whose common directory is `common`, named `id`, at the
+    /// folder `at`, its HEAD holding `head`.
+    fn linked(common: &Path, id: &str, at: &Path, head: &str) {
+        let admin = common.join("worktrees").join(id);
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(admin.join("HEAD"), format!("{head}\n")).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", at.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(at.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    }
+
+    /// Section 1, *Common dir and opening*: the common directory is the
+    /// same, canonicalized, from the main worktree and from a linked one.
+    #[test]
+    fn the_common_dir_is_one_from_every_worktree() {
+        let (repo, _, x) = two_branches("common");
+        let at = repo.path().join("linked");
+        linked(&repo.git_dir(), "linked", &at, x.as_str());
+        let from_main = LocalRefs::open(repo.path()).unwrap().common_dir().unwrap();
+        let from_linked = LocalRefs::open(&at).unwrap().common_dir().unwrap();
+        assert_eq!(from_main, from_linked);
+        assert_eq!(from_main, std::fs::canonicalize(repo.git_dir()).unwrap());
+    }
+
+    /// 129: in a bare repository with worktrees, the default branch is the
+    /// bare repository's HEAD from every worktree, whatever each has
+    /// checked out, and the branches are the repository's.
+    #[test]
+    fn a_bare_repositorys_default_branch_is_its_own_heads() {
+        let scratch = ScratchRepo::new("bare-heads");
+        let bare = scratch.path().join("bare.git");
+        let held = gix::init_bare(&bare).unwrap();
+        let tree = held
+            .write_object(gix::objs::Tree::empty())
+            .unwrap()
+            .detach();
+        let who = signature(&Author::sluice(), 0);
+        let root = gix::objs::Commit {
+            tree,
+            parents: Default::default(),
+            author: who.clone(),
+            committer: who,
+            encoding: None,
+            message: "root".into(),
+            extra_headers: vec![],
+        };
+        let root = held.write_object(&root).unwrap().detach().to_string();
+        for branch in ["main", "bolt/x"] {
+            let path = bare.join("refs/heads").join(branch);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{root}\n")).unwrap();
+        }
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let wt = scratch.path().join("bolt");
+        linked(&bare, "bolt", &wt, "ref: refs/heads/bolt/x");
+        let r = LocalRefs::open(&wt).unwrap();
+        assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
+        let mut read = r.branch_names().unwrap();
+        read.sort();
+        assert_eq!(read, ["bolt/x", "main"]);
     }
 }
