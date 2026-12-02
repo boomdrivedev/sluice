@@ -1637,6 +1637,74 @@ mod tests {
         ran(0, "", "")
     }
 
+    /// A try git did not end within its limit, stopped with its group.
+    fn stopped() -> Attempt {
+        Attempt::Ran(Tried {
+            out: Output {
+                status: std::process::ExitStatus::from_raw(9),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            },
+            stopped: true,
+            asked: false,
+        })
+    }
+
+    /// 122, rule core.29, record 0109: a try git did not end within its
+    /// limit is stopped, and said in sluice's words; whether the remote
+    /// judged it is not known, so a read is tried again, and a push is made
+    /// once, never again.
+    #[test]
+    fn a_stopped_try_is_tried_again_for_a_read_alone() {
+        let (called, given) = call(&recorded(), Kind::Read, None, vec![stopped(), done()]);
+        assert!(called.is_ok(), "{:?}", called.err());
+        assert_eq!(given.len(), 2, "tried again");
+        let (called, given) = call(
+            &recorded(),
+            Kind::Push,
+            None,
+            std::iter::repeat_with(stopped).take(10).collect(),
+        );
+        assert_eq!(given.len(), 1, "pushed again");
+        let said = match called {
+            Ok(c) => String::from_utf8_lossy(&c.out.stderr).into_owned(),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(
+            said.contains("git push with origin was still going after "),
+            "{said}"
+        );
+    }
+
+    /// Rules core.28, core.29, record 0109: a fetch that found the
+    /// repository's fetch lock held at every try fails, as no read the
+    /// remote refused, naming the lock and the most a try waits for it.
+    #[test]
+    fn a_fetch_lock_held_at_every_try_fails_naming_the_lock() {
+        let lock = std::path::PathBuf::from("/repo/.git/sluice-fetch.lock");
+        let (called, given) = call(
+            &recorded(),
+            Kind::Read,
+            None,
+            std::iter::repeat_with(|| Attempt::Held(lock.clone()))
+                .take(100)
+                .collect(),
+        );
+        assert!(given.len() > 1, "tried again");
+        let Err(e) = called else {
+            panic!("a fetch with the lock held at every try was made");
+        };
+        let said = format!("{e:#}");
+        assert!(
+            said.starts_with(
+                "another fetch of this repository held /repo/.git/sluice-fetch.lock past "
+            ),
+            "{said}"
+        );
+        assert!(said.ends_with(", the most a try waits for it"), "{said}");
+        assert!(sluice_seams::read_refused(&e).is_none(), "{said}");
+    }
+
     /// What git prints for GitHub's 404 to a token that may not reach the
     /// repository.
     fn not_found() -> Attempt {
