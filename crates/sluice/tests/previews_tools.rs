@@ -295,7 +295,6 @@ fn written_pid(path: &std::path::Path) -> u32 {
 /// `sluice-host-runs-a-sessions-checks`, design D1): the parent chain of a
 /// preview's command reaches `sluice host`, below it no `sluice preview`,
 /// and the host's state names its group.
-#[test]
 fn a_previews_command_is_a_worker_of_sluice_host() {
     let s = Setup::new("preview-worker", 44300, "echo $$ > {place}; exec sleep 30");
     let rev = s.repo.rev("bolt/x");
@@ -347,7 +346,6 @@ fn a_previews_command_is_a_worker_of_sluice_host() {
 /// resident-workers (the change `sluice-host-runs-a-sessions-checks`,
 /// design D1; preview 98): a preview's command stays a worker of `sluice
 /// host` after its client ends, until `sluice release` ends it.
-#[test]
 fn a_preview_stays_after_its_client_ends() {
     let s = Setup::new("preview-stays", 44310, "echo $$ > {place}; exec sleep 60");
     let rev = s.repo.rev("bolt/x");
@@ -379,7 +377,6 @@ fn a_preview_stays_after_its_client_ends() {
 /// `sluice-host-makes-each-change`, design D1): with a preview of `bolt/x`
 /// up, `sluice previews --json` prints the preview as `sluice host`
 /// answers it, which its log names, and exits 0.
-#[test]
 fn the_previews_are_answered_by_sluice_host() {
     let s = Setup::new("preview-by-host", 42090, "true");
     let doc = s.preview();
@@ -398,4 +395,14 @@ fn the_previews_are_answered_by_sluice_host() {
     );
     let out = s.sluice(&["release", &name]);
     assert!(out.status.success(), "{}", text(&out));
+}
+
+/// `sluice previews`' main path, against the real `sluice host`: the
+/// previews are answered by `sluice host`, a preview's command is its worker,
+/// and a preview stays after the client that asked for it ends.
+#[test]
+fn sluice_previews_against_sluice_host() {
+    the_previews_are_answered_by_sluice_host();
+    a_previews_command_is_a_worker_of_sluice_host();
+    a_preview_stays_after_its_client_ends();
 }

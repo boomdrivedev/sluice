@@ -1088,7 +1088,6 @@ const REFUSING: &str = "http://127.0.0.1:9";
 /// `SLUICE_FORGE_API` naming an address that refuses each call exits 0 as
 /// it did, and the forge holds an open request from the worktree's branch,
 /// marked ready, the remote the worktree's head on that branch.
-#[test]
 fn a_submit_to_a_branch_that_takes_pull_requests_reads_no_forge() {
     let g = OnGitHub::new("pr-submit-no-forge", "");
     let w = g.session("nf", &[("nf.txt", "nf\n")]);
@@ -1139,7 +1138,6 @@ fn a_submit_to_a_branch_that_takes_pull_requests_reads_no_forge() {
 /// with `SLUICE_FORGE_API` naming an address that refuses each call prints
 /// the landing, as a wait printed it, once `sluice host` lands the request,
 /// and exits 0.
-#[test]
 fn a_wait_on_a_request_that_lands_reads_no_forge() {
     let g = OnGitHub::new("pr-wait-no-forge", "");
     let w = g.session("wl", &[("wl.txt", "wl\n")]);
@@ -1163,4 +1161,13 @@ fn a_wait_on_a_request_that_lands_reads_no_forge() {
         "{}",
         text(&out)
     );
+}
+
+/// A branch that takes pull requests, through the real `sluice host`: a
+/// submit to it and a wait on a request that lands each read no forge of
+/// their own.
+#[test]
+fn a_pull_requests_branch_through_sluice_host() {
+    a_submit_to_a_branch_that_takes_pull_requests_reads_no_forge();
+    a_wait_on_a_request_that_lands_reads_no_forge();
 }

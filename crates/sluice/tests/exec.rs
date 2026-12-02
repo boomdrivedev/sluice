@@ -475,7 +475,6 @@ fn exec_tells_a_conflict_before_it_runs_and_runs_anyway() {
 /// 138, design D1 (the check-grant spec's "The open executor"): each
 /// result `sluice exec` records of a clean worktree's run under the open
 /// executor carries the open executor's grant.
-#[test]
 fn exec_records_the_open_executors_grant() {
     let s = Setup::new("exec-open-grant");
     let out = s.sluice(&["exec", "bolt/x"]);
@@ -878,7 +877,6 @@ fn sleeping(s: &Setup, marks: &Scratch, secs: u32) -> (Child, PathBuf) {
 /// `workers-end-with-their-owner@292e869158d6`): the parent chain of a
 /// session's check reaches `sluice host` and not `sluice exec`, its group
 /// is not the host process's, and the host's state names it.
-#[test]
 fn a_sessions_checks_are_a_worker_of_sluice_host() {
     let s = Setup::new("exec-worker");
     let marks = Scratch::new("exec-worker-marks");
@@ -923,7 +921,6 @@ fn a_sessions_checks_are_a_worker_of_sluice_host() {
 /// toolchain and no task runner on its `PATH`, the client prints `one`
 /// before the check prints `two`, then `two`, and exits 4 as a command that
 /// exits 4 did; it runs no git but the branch protection's upkeep.
-#[test]
 fn the_output_reaches_the_client_as_it_comes() {
     let s = Setup::new("exec-streams");
     let marks = Scratch::new("exec-streams-marks");
@@ -1005,7 +1002,6 @@ fn a_session_run_takes_its_callers_path() {
 /// `sluice-host-runs-a-sessions-checks`, design D4): within the grace of a
 /// stopped call no `sleep` of the command runs, the run's slot is free,
 /// and the worktree's last result says that the run stopped.
-#[test]
 fn ctrl_c_ends_a_sessions_checks() {
     let s = Setup::new("exec-ctrl-c");
     let marks = Scratch::new("exec-ctrl-c-marks");
@@ -1039,7 +1035,6 @@ fn ctrl_c_ends_a_sessions_checks() {
 /// `sluice-host-runs-a-sessions-checks`, design D4): within the grace of a
 /// stopped call no `sleep` of the command runs, and the run's slot is
 /// free.
-#[test]
 fn a_killed_client_ends_its_checks() {
     let s = Setup::new("exec-killed-client");
     let marks = Scratch::new("exec-killed-client-marks");
@@ -1060,7 +1055,6 @@ fn a_killed_client_ends_its_checks() {
 /// (the change `sluice-host-runs-a-sessions-checks`, design D4): when
 /// `sluice host` has exited on `SIGTERM`, no `sleep` of the command runs,
 /// and the client exits 3, saying that sluice's host process ended.
-#[test]
 fn a_stopped_sluice_host_ends_a_sessions_checks() {
     let s = Setup::new("exec-host-stopped");
     let marks = Scratch::new("exec-host-stopped-marks");
@@ -1131,4 +1125,18 @@ fn a_worktrees_release_runs_in_sluice_host() {
         "the release command is under sluice release: {chain:?}"
     );
     ran_only_the_upkeep(&git, pid);
+}
+
+/// `sluice exec`'s main path, against the real `sluice host`: a session's
+/// checks run as a worker of `sluice host` under the open executor, whose
+/// grant is recorded; their output reaches the client as it comes; Ctrl-C,
+/// a killed client and a stopped `sluice host` each end them.
+#[test]
+fn sluice_exec_runs_a_sessions_checks_in_sluice_host() {
+    exec_records_the_open_executors_grant();
+    a_sessions_checks_are_a_worker_of_sluice_host();
+    the_output_reaches_the_client_as_it_comes();
+    ctrl_c_ends_a_sessions_checks();
+    a_killed_client_ends_its_checks();
+    a_stopped_sluice_host_ends_a_sessions_checks();
 }

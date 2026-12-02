@@ -234,7 +234,6 @@ fn refs_under(origin: &Scratch, prefix: &str) -> String {
 /// 111, 82, 78: a session's host submits and stops; another host, with no
 /// session of its own, lands the submission, signing its run; the first
 /// host reads it landed from the remote when it is back.
-#[test]
 fn a_submission_lands_by_another_host() {
     let (origin, host_a, host_b) = two_hosts("peers", "[\"a\", \"b\"]");
 
@@ -650,7 +649,6 @@ impl Drop for Kept {
 /// on origin as the daemon starts, so its first ask of origin finds it,
 /// where a daemon already idle would find it within the minute (129 as
 /// amended 2026-11-19).
-#[test]
 fn a_daemon_lands_what_another_host_submits() {
     let (origin, host_a, host_b) = two_hosts("peers-daemon", "[\"a\", \"b\"]");
     let id = host_a.submit("x");
@@ -705,4 +703,13 @@ fn a_daemon_lands_what_another_host_submits() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(refs_under(&origin, "refs/sluice/runs/").contains("refs/sluice/runs/b"));
+}
+
+/// Two hosts sharing a remote, against real git and two `sluice host`s: a
+/// submission lands by another host, and a daemon lands what another host
+/// submits.
+#[test]
+fn two_hosts_share_a_remote() {
+    a_submission_lands_by_another_host();
+    a_daemon_lands_what_another_host_submits();
 }

@@ -175,7 +175,6 @@ fn json(out: &Output) -> serde_json::Value {
 /// 147, S72, the command; rule core.46: `sluice equip main` in a
 /// worktree sluice never ran in runs the same four steps in the same
 /// order, each passing, and answers them in one document on stdout.
-#[test]
 fn equip_installs_the_pins_before_moon_runs() {
     let s = Setup::new("equip-tools-pins");
     let w = s.worktree("a");
@@ -271,7 +270,6 @@ fn equip_refuses_a_folder_in_no_worktree() {
 /// equip main` in a worktree with neither on its own prints each step of
 /// the equip, as it printed them before, exits 0, and runs no git but the
 /// branch protection's upkeep.
-#[test]
 fn sluice_equip_with_no_tools_of_its_own() {
     let s = Setup::new("equip-tools-none-here");
     let w = s.worktree("a");
@@ -336,4 +334,13 @@ fn sluice_equip_with_no_tools_of_its_own() {
     }
     drop(held);
     support::guard::stop_host_processes(s.state.path());
+}
+
+/// `sluice equip`'s main path, against the real `sluice host`: it installs
+/// the repository's pins before moon runs, and runs in `sluice host` with no
+/// tools of its own.
+#[test]
+fn sluice_equip_against_sluice_host() {
+    equip_installs_the_pins_before_moon_runs();
+    sluice_equip_with_no_tools_of_its_own();
 }
