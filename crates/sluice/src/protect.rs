@@ -617,6 +617,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A hooks folder of the test's own.
+    fn hooks(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sluice-hooks-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The protect spec's "Installing twice": installing sluice's hook
+    /// again for the same sluice writes nothing and says so; for another
+    /// sluice, the hook follows the binary.
+    #[test]
+    fn installing_is_idempotent_and_follows_the_binary() {
+        let dir = hooks("idempotent");
+        let (one, two) = (Path::new("/opt/one/sluice"), Path::new("/opt/two/sluice"));
+        assert!(install_at(&dir, one).unwrap());
+        assert!(!install_at(&dir, one).unwrap(), "nothing to write");
+        assert!(install_at(&dir, two).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), shim(two));
+        assert!(
+            !dir.join(CHAINED).exists(),
+            "sluice's own hook is no other's"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 124 (ADR 0059): the next request of a newer sluice puts its hook in
+    /// place of another sluice's, keeping the hook it chains; it writes
+    /// nothing where no hook is, where the hook is someone else's, or
+    /// where it is already this sluice's.
+    #[test]
+    fn a_newer_sluice_puts_back_its_hook_and_no_other() {
+        let dir = hooks("reinstall");
+        let (older, newer) = (
+            Path::new("/opt/older/sluice"),
+            Path::new("/opt/newer/sluice"),
+        );
+        assert!(
+            !reinstall_at(&dir, newer).unwrap(),
+            "no hook, none put back"
+        );
+        assert!(!dir.join(HOOK).exists());
+        std::fs::write(dir.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
+        assert!(!reinstall_at(&dir, newer).unwrap(), "someone else's");
+        install_at(&dir, older).unwrap();
+        assert!(reinstall_at(&dir, newer).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.join(HOOK)).unwrap(),
+            shim(newer)
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CHAINED)).unwrap(),
+            "#!/bin/sh\n# the person's\n"
+        );
+        assert!(
+            !reinstall_at(&dir, newer).unwrap(),
+            "already the newer one's"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The protect spec's "A sluice on the caller's path": the hook runs
+    /// the sluice that installed it, by its absolute path, never the first
+    /// `sluice` on whatever path git's caller has.
+    #[test]
+    fn the_hook_runs_the_sluice_that_installed_it() {
+        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        assert!(
+            hook.contains("| '/opt/sluice/bin/sluice' hook reference-transaction \"$1\""),
+            "{hook}"
+        );
+        assert!(!hook.contains("| sluice "), "{hook}");
+    }
+
+    /// The change `the-git-hook-asks-sluice-host`, design D3: the name a
+    /// `sluice host` gives its git commands names it while it runs; one an
+    /// ended `sluice host` gave names none, whatever runs at its pid now,
+    /// and a value that is no name names none.
+    #[test]
+    fn a_host_is_named_only_while_it_runs() {
+        let me = std::process::id();
+        let start = crate::workers::started(me as i32).unwrap();
+        assert!(names_a_live_host(&host_name(me, start)));
+        assert!(
+            !names_a_live_host(&host_name(me, start + 1)),
+            "another start"
+        );
+        assert!(
+            !names_a_live_host(&host_name(i32::MAX as u32, start)),
+            "no such pid"
+        );
+        for garbage in ["", "12", "a b", "12 34 56", "-1 3", "0 3"] {
+            assert!(!names_a_live_host(garbage), "{garbage:?}");
+        }
+    }
+
     /// `bolt/x` under a policy that protects it, and a session's head off
     /// it: the fakes, its revision and the head.
     fn protected() -> (sluice_fakes::Fakes, Rev, Rev) {

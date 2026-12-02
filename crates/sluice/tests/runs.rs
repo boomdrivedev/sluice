@@ -108,72 +108,6 @@ fn a_run_notes_when_its_output_grew() {
     assert_eq!(r.times("none").unwrap(), []);
 }
 
-/// Record 0122 (design D3): a place with no run has none to find; a run
-/// started there is found from the supervisor's own files with its own
-/// start, from the moment its start returns, while it goes and once it has
-/// ended, the same start each time, running nothing; and once its run is
-/// removed, none is found.
-#[test]
-fn found_reads_a_started_run_and_when_it_began() {
-    let dir = Scratch::new("runs-found");
-    let r = runs(dir.path());
-    assert_eq!(r.found("p1").unwrap(), None);
-    let before = chrono::Utc::now();
-    r.start(
-        "p1",
-        &request(dir.path(), "echo begun; sleep 1; echo done", None),
-    )
-    .unwrap();
-    let after = chrono::Utc::now();
-    let since = r.found("p1").unwrap().expect("a run started in p1");
-    let at = chrono::DateTime::parse_from_rfc3339(&since).unwrap();
-    assert!(
-        before - chrono::Duration::milliseconds(1) <= at
-            && at <= after + chrono::Duration::milliseconds(1),
-        "{since} not between {before} and {after}"
-    );
-    assert_eq!(r.state("p1").unwrap(), RunState::Running);
-    assert_eq!(r.found("p1").unwrap().as_deref(), Some(since.as_str()));
-    match wait(&r, "p1") {
-        RunState::Finished(e) => assert_eq!(e.started, since),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(r.found("p1").unwrap().as_deref(), Some(since.as_str()));
-    r.remove("p1").unwrap();
-    assert_eq!(r.found("p1").unwrap(), None);
-}
-
-/// 60, 114, record 0122 (design D8): a run is never finished while its
-/// supervisor holds it, even with a result to read in its directory; once
-/// it has ended, its own result is read.
-#[test]
-fn a_run_still_going_is_never_finished() {
-    let dir = Scratch::new("runs-going");
-    let r = runs(dir.path());
-    r.start("p1", &request(dir.path(), "sleep 1.5; exit 3", None))
-        .unwrap();
-    wait_for(&r.dir("p1").join("pgid"));
-    let early = serde_json::json!({
-        "exit": 0, "signal": null, "timed_out": false,
-        "started": "2026-11-13T09:00:00.000Z", "ended": "2026-11-13T09:00:01.000Z"
-    });
-    std::fs::write(
-        r.dir("p1").join("result.json"),
-        serde_json::to_vec(&early).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(r.state("p1").unwrap(), RunState::Running);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(r.state("p1").unwrap(), RunState::Running);
-    match wait(&r, "p1") {
-        RunState::Finished(e) => {
-            assert_eq!(e.exit, Some(3), "its own result: {e:?}");
-            assert!(!e.passed());
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
 /// 66: a run over its time limit is ended with everything it started, a
 /// member that ignores TERM included, and recorded as timed out.
 #[test]
@@ -224,22 +158,6 @@ fn a_run_whose_supervisor_died_is_lost_and_ended() {
     };
     assert_eq!(state, RunState::Lost);
     assert!(group_gone(number(&run.join("pgid"))));
-}
-
-/// 60: a run whose directory is gone, its place released or the folder
-/// removed, stopped before it reported: it reads as lost, never as an
-/// error that fails whoever reads it (chuck-sluice-alpha, 2026-11-12: `no
-/// run for place sluice/try/bolt/a-person-without-the-app-is-told-why/12`
-/// passing the bolt by every round).
-#[test]
-fn a_run_whose_folder_is_gone_is_lost() {
-    let dir = Scratch::new("runs-gone");
-    let r = runs(dir.path());
-    assert_eq!(r.state("never").unwrap(), RunState::Lost);
-    r.start("p1", &request(dir.path(), "true", None)).unwrap();
-    assert!(matches!(wait(&r, "p1"), RunState::Finished(_)));
-    std::fs::remove_dir_all(r.dir("p1")).unwrap();
-    assert_eq!(r.state("p1").unwrap(), RunState::Lost);
 }
 
 /// 34: removing a place's run ends its group first.

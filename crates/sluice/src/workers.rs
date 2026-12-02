@@ -1142,6 +1142,30 @@ mod tests {
         root
     }
 
+    /// The change `the-git-hook-asks-sluice-host`, design D3: a git worker
+    /// of `sluice host` carries the host's name, so the hook lets its
+    /// transaction go with no ask; no other worker does, a check's among
+    /// them, so a write of theirs to a protected branch is judged.
+    #[test]
+    fn a_git_worker_names_its_host_and_no_other_worker_does() {
+        let dir = scratch("names");
+        let owner = own(&dir, || ()).unwrap();
+        let named = |what: &str| {
+            let mut c = Command::new("git");
+            c.env(crate::protect::HOST_VAR, "a name the caller gave");
+            take(&mut c, what);
+            c.get_envs()
+                .find(|(k, _)| *k == crate::protect::HOST_VAR)
+                .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+        };
+        assert_eq!(
+            named("git"),
+            Some(crate::protect::host_name(owner.pid, owner.start))
+        );
+        assert_eq!(named("check"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// This process's own start time is read, and is no later than now.
     #[test]
     fn a_process_start_time_is_read() {

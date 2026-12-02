@@ -1217,8 +1217,87 @@ fn now() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{dir_name, flat_name, write_atomic, Request, Runs};
+    use super::{dir_name, flat_name, write_atomic, Request, RunState, Runs};
     use std::path::Path;
+
+    /// The run of the place `name` as its supervisor leaves its directory:
+    /// its request, and each of `files`.
+    fn left(runs: &Runs, name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = runs.dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = Request {
+            argv: vec!["/usr/bin/true".into()],
+            cwd: dir.clone(),
+            env: Default::default(),
+            limit: Some(10),
+            grace: 1,
+            meta: serde_json::Value::Null,
+            release: None,
+            watch: None,
+        };
+        write_atomic(
+            &dir.join("request.json"),
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    /// 60, 114, record 0122 (design D3, D8): a run's state and its start
+    /// are read from its supervisor's files, running nothing. A place with
+    /// no run has none, and reads as lost, as a run whose folder is gone
+    /// does. A run whose supervisor holds its lock goes, whatever its
+    /// directory holds, and is found with the start the supervisor noted;
+    /// once the supervisor lets go, its own result is read. A run whose
+    /// supervisor let go with no result is lost.
+    #[test]
+    fn a_runs_state_and_start_are_read_from_its_supervisors_files() {
+        let root = scratch("state");
+        let runs = Runs::new(&root, "sluice".into());
+        assert_eq!(runs.found("p1").unwrap(), None);
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+
+        let ended = r#"{"exit":3,"signal":null,"timed_out":false,"started":"2026-11-13T09:00:00.000Z","ended":"2026-11-13T09:00:01.500Z"}"#;
+        let dir = left(
+            &runs,
+            "p1",
+            &[
+                ("started", "2026-11-13T09:00:00.000Z\n"),
+                ("result.json", ended),
+            ],
+        );
+        let supervisor = std::fs::File::create(dir.join("lock")).unwrap();
+        supervisor.lock().unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Running);
+        assert_eq!(
+            runs.found("p1").unwrap().as_deref(),
+            Some("2026-11-13T09:00:00.000Z")
+        );
+        drop(supervisor);
+        match runs.state("p1").unwrap() {
+            RunState::Finished(e) => {
+                assert_eq!(e.exit, Some(3), "its own result: {e:?}");
+                assert!(!e.passed());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            runs.found("p1").unwrap().as_deref(),
+            Some("2026-11-13T09:00:00.000Z")
+        );
+
+        let dir = left(&runs, "p2", &[]);
+        std::fs::File::create(dir.join("lock")).unwrap();
+        assert_eq!(runs.state("p2").unwrap(), RunState::Lost);
+
+        std::fs::remove_dir_all(runs.dir("p1")).unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+        assert_eq!(runs.found("p1").unwrap(), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A run of the place `name` that has ended, its request carrying a
     /// release command that writes `marker`, in the working copy `cwd`.
