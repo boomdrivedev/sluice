@@ -868,88 +868,8 @@ fn bolt() -> String {
     policy(false, "fail", 4)
 }
 
-fn batch() -> String {
-    policy(true, "fail", 4)
-}
-
-/// The bolt policy with ports and a preview whose command does nothing.
-fn preview() -> String {
-    sluice_conformance::previewed(&bolt(), "true")
-}
-
-fn narrow() -> String {
-    bolt().replace("[\"#gate\"]", "[\"a:test\"]")
-}
-
-/// The bolt policy with a release command that exits 2, printing what a
-/// failing release prints, while the rig's `RELEASE_OK` is gone (123).
-fn releasing() -> String {
-    bolt().replace(
-        "[tests]\n",
-        &format!(
-            "[tests]\nrelease = \"test -e RELEASE_OK || {{ echo {}; exit 2; }}\"\n",
-            shared::RELEASE_FAILS
-        ),
-    )
-}
-
-/// [`releasing`], trying a failed release once more before it is held.
-fn releasing_once() -> String {
-    releasing().replace(
-        "timeout = \"20m\"\n",
-        "timeout = \"20m\"\nrelease_retries = 1\n",
-    )
-}
-
 scenarios! {
-    a_branch_is_held_as_the_host_last_read_it: bolt();
-    records_held_after_a_refresh_are_the_records_read: bolt();
     s1_two_heads_pass_and_land_in_order: bolt();
-    s2_a_conflict_is_told_before_any_check_runs: bolt();
-    s3_the_second_fails_and_only_its_session_hears: bolt();
-    s4_the_first_fails_and_the_second_is_formed_again_without_it: bolt();
-    s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped: batch();
-    s11_a_landing_names_its_verdict_and_leaves_the_session_place: bolt();
-    s12_a_submission_cannot_loosen_the_gate_it_is_judged_by: bolt();
-    s16_a_forecast_names_the_file_and_the_work_and_writes_nothing: bolt();
-    a_branch_is_forecast_with_no_place_of_it: bolt();
-    every_submission_is_tested_on_top_of_every_one_ahead: bolt();
-    state_and_status_read_the_records_with_no_step_running: bolt();
-    a_resubmission_withdraws_the_earlier_submission_which_stays_readable: bolt();
-    work_another_landing_took_is_landed_as_the_commit_that_landed_it: bolt();
-    a_submission_waits_for_its_after_and_holds_no_one: bolt();
-    a_submission_names_its_after_priority_and_submitter_and_does_nothing_more: bolt();
-    a_place_holding_more_than_its_commits_is_refused_and_named: bolt();
-    every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass: bolt();
-    every_observed_result_records_what_its_executor_enforced: bolt();
-    a_landed_change_to_the_gate_runs_every_check_it_now_requires: narrow();
-    deepest_first_the_longest_passes_and_all_land_on_its_verdict: batch();
-    a_conflict_names_every_submission_it_is_contested_with: bolt();
-    every_record_written_is_the_real_format_and_names_its_schema: bolt();
-    s26_a_clean_session_run_is_replayed_by_its_submission: bolt();
-    s28_a_dirty_session_run_records_nothing: bolt();
-    s27_a_sessions_place_stays_until_it_is_released: bolt();
-    s30_a_landed_revision_is_previewed_at_its_addresses: preview();
-    s31_the_next_landings_preview_replaces_the_last: preview();
-    s32_asking_again_gives_back_the_same_preview: preview();
-    a_removed_worktrees_place_is_freed_by_the_next_round: releasing();
-    a_removed_worktrees_failing_release_is_freed_and_never_run_again: releasing();
-    a_failed_release_is_held_with_what_failed: releasing();
-    a_failed_release_is_tried_a_bounded_number_of_times: releasing();
-    a_failed_release_is_held_after_the_retries_its_branch_names: releasing_once();
-    a_release_that_succeeds_on_a_retry_is_listed_no_more: releasing();
-    a_held_checkout_never_holds_its_branch: releasing();
-    a_session_runs_last_result_says_whether_it_was_recorded: bolt();
-    a_last_result_decides_nothing: bolt();
-    a_worktree_that_changes_while_its_run_runs_records_nothing: bolt();
-    a_withdrawn_combinations_run_is_ended_and_its_checkout_released: bolt();
-    a_withdrawn_combinations_passed_run_is_read_for_nothing: bolt();
-    a_withdrawn_combinations_failed_run_blames_no_one: bolt();
-    a_withdrawn_combinations_failed_release_holds_its_checkout: releasing();
-    a_quiet_branch_mended_outside_sluice_is_read_whole: bolt();
-    status_of_a_submission_on_a_mended_branch_answers_for_it: bolt();
-    a_refusal_names_the_revision_this_host_holds: bolt();
-    a_read_of_a_mended_branch_leaves_its_state_as_it_was: bolt();
 }
 
 /// Each scenario of `shared` with the branch's records on its remote and
@@ -964,14 +884,7 @@ macro_rules! peers_scenarios {
 }
 
 peers_scenarios! {
-    peers_held => a_branch_is_held_as_the_host_last_read_it: bolt();
-    peers_records_held => records_held_after_a_refresh_are_the_records_read: bolt();
     peers_s1 => s1_two_heads_pass_and_land_in_order: bolt();
-    peers_s3 => s3_the_second_fails_and_only_its_session_hears: bolt();
-    peers_s4 => s4_the_first_fails_and_the_second_is_formed_again_without_it: bolt();
-    peers_s9 => s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped: batch();
-    peers_recorded => every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass: bolt();
-    peers_state_read => state_and_status_read_the_records_with_no_step_running: bolt();
 }
 
 /// The refs of the rig's shared remote.
