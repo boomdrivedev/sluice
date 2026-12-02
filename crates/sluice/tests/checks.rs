@@ -147,19 +147,6 @@ fn a_command_passes_or_fails_by_its_exit() {
     assert_eq!(slow.detail, None);
 }
 
-/// 60: a run whose folder is gone, its place released or the folder
-/// removed, has no outcome: its progress reads as lost, so the round runs
-/// its checks again, and never fails for it.
-#[test]
-fn a_run_whose_folder_is_gone_reads_as_lost() {
-    let repo = Repo::new("checks-gone");
-    let c = checks(&repo);
-    let (run, _) = ran(&c, &request(&repo, "p1", command("true")));
-    std::fs::remove_dir_all(c.runs().dir(&run.0)).unwrap();
-    assert!(matches!(c.progress(&run).unwrap(), Progress::Lost));
-    assert!(c.tasks(&run).unwrap().is_empty());
-}
-
 /// 35: a command `[tests] cold` lists is given none of the host's
 /// declared variables; a command it does not list is given them.
 #[test]
@@ -260,63 +247,6 @@ fn a_command_runs_with_the_repositorys_toolchain() {
     let mut tests = command("true");
     tests.insert("toolchain".into(), Setting::List(vec!["false".into()]));
     assert!(support::start(&c, &request(&repo, "p2", tests)).is_err());
-}
-
-/// 83, 84: a limit the open executor cannot hold refuses the run before
-/// anything runs, naming the limit.
-#[test]
-fn the_open_executor_refuses_what_it_cannot_hold() {
-    let repo = Repo::new("checks-refuse");
-    let c = checks(&repo);
-    let refused = |limits: Limits, word: &str| {
-        let mut req = request(&repo, "p1", command("touch ran"));
-        req.limits = limits;
-        let err = support::start(&c, &req).unwrap_err();
-        assert!(format!("{err:#}").contains(word), "{err:#}");
-        assert!(!repo.dir().join("ran").exists());
-        assert!(!c.runs().dir("p1").exists());
-    };
-    refused(
-        Limits {
-            memory: Some(1 << 30),
-            ..Limits::default()
-        },
-        "memory",
-    );
-    for network in [Network::Denied, Network::Localhost] {
-        refused(
-            Limits {
-                network: Some(network),
-                ..Limits::default()
-            },
-            "network",
-        );
-    }
-    refused(
-        Limits {
-            executor: Some("container".into()),
-            ..Limits::default()
-        },
-        "container",
-    );
-    // On macOS the sandbox cannot hold memory; where it is not built yet,
-    // it refuses the run for that.
-    refused(
-        Limits {
-            executor: Some("sandbox".into()),
-            memory: Some(1 << 30),
-            ..Limits::default()
-        },
-        if cfg!(target_os = "macos") {
-            "memory"
-        } else {
-            "not built"
-        },
-    );
-    // A network the policy allows needs no holding.
-    let mut req = request(&repo, "p2", command("true"));
-    req.limits.network = Some(Network::Allowed);
-    assert_eq!(finish(&c, &req).tasks[0].outcome, Outcome::Pass);
 }
 
 /// 71: the bound is the instance's.

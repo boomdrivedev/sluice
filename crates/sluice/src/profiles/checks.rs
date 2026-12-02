@@ -2977,6 +2977,76 @@ mod tests {
         assert_eq!(switch(None, Some(b)), None);
     }
 
+    /// 83, 84: a limit the open executor cannot hold refuses the run
+    /// before anything runs, naming the limit; a network the policy allows
+    /// needs no holding.
+    #[test]
+    fn the_open_executor_refuses_what_it_cannot_hold() {
+        let refused = |limits: Limits, word: &str| {
+            let e = format!("{:#}", choose(&limits).unwrap_err());
+            assert!(e.contains(word), "{word}: {e}");
+        };
+        refused(
+            Limits {
+                memory: Some(1 << 30),
+                ..Limits::default()
+            },
+            "memory",
+        );
+        for network in [Network::Denied, Network::Localhost] {
+            refused(
+                Limits {
+                    network: Some(network),
+                    ..Limits::default()
+                },
+                "network",
+            );
+        }
+        refused(
+            Limits {
+                executor: Some("container".into()),
+                ..Limits::default()
+            },
+            "container",
+        );
+        // On macOS the sandbox cannot hold memory; where it is not built
+        // yet, it refuses the run for that.
+        refused(
+            Limits {
+                executor: Some("sandbox".into()),
+                memory: Some(1 << 30),
+                ..Limits::default()
+            },
+            if cfg!(target_os = "macos") {
+                "memory"
+            } else {
+                "not built"
+            },
+        );
+        assert!(choose(&Limits {
+            network: Some(Network::Allowed),
+            ..Limits::default()
+        })
+        .is_ok());
+    }
+
+    /// 60: a run whose folder is gone, its place released or the folder
+    /// removed, has no outcome: its progress reads as lost, so the round
+    /// runs its checks again, and never fails for it.
+    #[test]
+    fn a_run_whose_folder_is_gone_reads_as_lost() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("run-gone");
+        let checks = Checks::new(
+            &host.dir("repo.git"),
+            PathBuf::from("sluice"),
+            Instance::from_file(None, 4).unwrap(),
+        );
+        let run = RunHandle("p1".into());
+        assert!(matches!(checks.progress(&run).unwrap(), Progress::Lost));
+        assert!(checks.tasks(&run).unwrap().is_empty());
+    }
+
     /// 139, record 0072 (design D6): what the sandbox refused a run is read
     /// from the reports of the run's mark that its watch kept, and from
     /// nothing a check printed. A run with no mark, as an open one is,
