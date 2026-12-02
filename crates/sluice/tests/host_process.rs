@@ -3279,18 +3279,39 @@ mod edge {
     }
 }
 
-/// host-events, "A burst of ref changes" (`one-read-in-flight@e99acda774d0`):
+/// host-events, "A burst of ref changes" (`one-read-in-flight@46e5af6765be`):
 /// twenty refs of a repository moved while a reading of it is in flight
 /// make one more reading after it, and no third, however many bursts of
 /// the watch their events come in.
+///
+/// Under load the watch can give one burst in parts seconds apart. A part
+/// that comes after the reading ends is a trigger of its own, and the
+/// claim lets it make one more reading. So the test ends the watch once
+/// each move's event has reached the tasks, and opens the gate only once
+/// the tasks took every trigger they were sent. It waits on no quiet time
+/// (`a-gate-test-asserts-no-real-time-bound@9698ec61dc28`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_burst_of_ref_moves_makes_one_reading() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
     let repo = support::Repo::new("host-burst");
     let common = std::fs::canonicalize(repo.dir().join(".git")).unwrap();
     let heads = common.join("refs").join("heads");
     let seen = edge::Seen::default();
     let gate = edge::Gate::default();
-    let tasks = edge::tasks_held(&seen, &gate);
+    // A failed assertion opens the gate as well, so no held look keeps the
+    // test's runtime from ending.
+    struct Opens(edge::Gate);
+    impl Drop for Opens {
+        fn drop(&mut self) {
+            self.0.open();
+        }
+    }
+    let _opens = Opens(gate.clone());
+    // The minute's backstop is a trigger of its own: it falls due a day
+    // after the first reading, past the end of the test.
+    let tasks = edge::tasks_held(&seen, &gate).asking_idle_every(Duration::from_secs(86_400));
     let (mut watch, mut bursts) = sluice::host_process::watch::Watch::new().unwrap();
     watch.repositories(std::slice::from_ref(&common));
     // The system may not start the stream under load: started again until
@@ -3305,12 +3326,13 @@ async fn a_burst_of_ref_moves_makes_one_reading() {
         watch.revive();
     }
     let watched = tasks.clone();
-    // The refs of the burst whose move the watch gave to the tasks, and
-    // how many bursts it gave.
-    let moved = std::sync::Arc::new(std::sync::Mutex::new(BTreeSet::new()));
+    // The refs of the burst whose move the watch gave to the tasks.
+    let moved = Arc::new(Mutex::new(BTreeSet::new()));
     let given = moved.clone();
-    let flushed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let counted = flushed.clone();
+    // How many triggers the tasks were sent: the test's own, and one for
+    // each burst of the watch that touched the repository.
+    let sent = Arc::new(AtomicU64::new(0));
+    let sending = sent.clone();
     let read = tokio::spawn(async move {
         while let Some(Ok(events)) = bursts.next().await {
             let paths: Vec<&Path> = events
@@ -3319,6 +3341,7 @@ async fn a_burst_of_ref_moves_makes_one_reading() {
                 .collect();
             let seen = watch.seen(paths.iter().copied());
             for r in &seen.repositories {
+                sending.fetch_add(1, Ordering::SeqCst);
                 watched.event(r);
             }
             let mut given = given.lock().unwrap();
@@ -3338,12 +3361,12 @@ async fn a_burst_of_ref_moves_makes_one_reading() {
             {
                 given.extend((0..20).map(|n| format!("burst-{n}")));
             }
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     });
     // The watch is in place before the burst.
     tokio::time::sleep(Duration::from_millis(500)).await;
     // A reading in flight: the first look holds until the gate opens.
+    sent.fetch_add(1, Ordering::SeqCst);
     tasks.event(&common);
     edge::soon("the reading in flight", || seen.looks(&common) == 1).await;
     // One script moves twenty refs, and each move's event reaches the
@@ -3363,25 +3386,22 @@ async fn a_burst_of_ref_moves_makes_one_reading() {
     drop(moving.stdin.take());
     assert!(moving.wait().unwrap().success());
     edge::soon("each move's event", || moved.lock().unwrap().len() == 20).await;
-    // The burst is over once the watch gives nothing for a second: one
-    // move's events can come in more than one of its flushes.
-    let until = Instant::now() + Duration::from_secs(30);
-    let mut last = flushed.load(std::sync::atomic::Ordering::SeqCst);
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let now = flushed.load(std::sync::atomic::Ordering::SeqCst);
-        if now == last {
-            break;
-        }
-        assert!(Instant::now() < until, "the watch is quiet: not within 30s");
-        last = now;
-    }
+    // The watch ends: a part of the burst that it gives later would come
+    // after the reading, a trigger of its own.
+    read.abort();
+    let _ = read.await;
+    // The tasks took each trigger while the reading is in flight.
+    let sent = sent.load(Ordering::SeqCst);
+    let wakes = tasks.wakes();
+    edge::soon("each trigger taken", || {
+        wakes.jobs.load(Ordering::SeqCst) >= sent
+    })
+    .await;
     assert_eq!(seen.looks(&common), 1, "the reading is still in flight");
     gate.open();
     edge::soon("one more reading", || seen.looks(&common) >= 2).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(seen.looks(&common), 2, "one more reading for the burst");
-    read.abort();
 }
 
 /// host-events, "A connection to an idle host process": an idle daemon
