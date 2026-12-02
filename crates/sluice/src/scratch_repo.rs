@@ -8,15 +8,19 @@ use gix::objs::tree::EntryKind;
 use sluice_seams::Rev;
 
 /// A repository with a worktree, in a folder of the test's own that goes
-/// when the test drops it.
+/// when the test drops it, unless the test made it at a folder of its
+/// own choosing.
 pub(crate) struct ScratchRepo {
     root: PathBuf,
     pub repo: gix::Repository,
+    removed: bool,
 }
 
 impl Drop for ScratchRepo {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        if self.removed {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 
@@ -28,7 +32,24 @@ impl ScratchRepo {
         std::fs::create_dir_all(&root).unwrap();
         let root = std::fs::canonicalize(&root).unwrap();
         let repo = gix::init(&root).unwrap();
-        ScratchRepo { root, repo }
+        ScratchRepo {
+            root,
+            repo,
+            removed: true,
+        }
+    }
+
+    /// A repository at `dir`, with no commit, which stays when the test
+    /// drops it: the folder that holds `dir` is the test's to remove.
+    pub fn at(dir: &Path) -> ScratchRepo {
+        std::fs::create_dir_all(dir).unwrap();
+        let root = std::fs::canonicalize(dir).unwrap();
+        let repo = gix::init(&root).unwrap();
+        ScratchRepo {
+            root,
+            repo,
+            removed: false,
+        }
     }
 
     /// The repository's worktree.

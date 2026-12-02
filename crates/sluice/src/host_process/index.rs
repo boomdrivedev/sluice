@@ -231,7 +231,6 @@ pub fn in_play(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     /// A scratch folder, removed when dropped.
     struct Scratch(PathBuf);
@@ -263,36 +262,16 @@ mod tests {
         }
     }
 
-    /// A repository with one commit under `dir`, holding `files`: its
-    /// common git directory.
+    /// A repository with one commit on `main` under `dir`, holding a
+    /// `README` and `files`, built in this process with gix: its common git
+    /// directory.
     fn repository(dir: &Path, files: &[(&str, &str)]) -> PathBuf {
-        let git = |args: &[&str]| {
-            let out = Command::new("git")
-                .args(args)
-                .current_dir(dir)
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_AUTHOR_NAME", "test")
-                .env("GIT_AUTHOR_EMAIL", "test@localhost")
-                .env("GIT_COMMITTER_NAME", "test")
-                .env("GIT_COMMITTER_EMAIL", "test@localhost")
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "git {args:?}");
-        };
-        std::fs::create_dir_all(dir).unwrap();
-        git(&["init", "-q", "-b", "main"]);
-        std::fs::write(dir.join("README"), "scratch\n").unwrap();
-        for (path, content) in files {
-            let p = dir.join(path);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, content).unwrap();
-        }
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "root"]);
-        std::fs::canonicalize(dir.join(".git")).unwrap()
+        let repo = crate::scratch_repo::ScratchRepo::at(dir);
+        let mut all = vec![("README", "scratch\n")];
+        all.extend_from_slice(files);
+        let root = repo.commit(&[], &all);
+        repo.set_ref("refs/heads/main", &root);
+        std::fs::canonicalize(repo.git_dir()).unwrap()
     }
 
     /// 135 (design D4): a repository is listed once, and noting one
