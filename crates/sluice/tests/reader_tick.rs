@@ -78,8 +78,11 @@ fn a_held_landing_is_pushed_once_a_minute() {
         };
         let mut kept =
             sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
-        let mut pass =
-            || sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept).unwrap();
+        let mut pass = || {
+            let released = sluice::host_process::pass::release(&s);
+            sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept, &released)
+                .unwrap()
+        };
         // Its combination's checkout released first, each round that releases
         // it in play: two minutes of passes.
         for _ in 0..40 {
@@ -143,8 +146,11 @@ fn an_idle_pass_reads_no_branchs_view() {
     .unwrap()
     .unwrap();
     let mut kept = sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
-    let mut pass =
-        || sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept).unwrap();
+    let mut pass = || {
+        let released = sluice::host_process::pass::release(&s);
+        sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
+            .unwrap()
+    };
     for _ in 0..20 {
         if !pass().in_play {
             break;

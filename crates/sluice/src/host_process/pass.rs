@@ -1,16 +1,23 @@
 //! A pass of one repository (129, 135; rule core.14; design D5, D6): what
 //! `sluice run` ran each tick, moved whole into the host process. The
-//! remote's one ask, the abandoned checkouts and unusable previews
-//! released, the intake, a round of each branch in play, each branch it
-//! could not read passed by with its words, and whether the repository
-//! has sluice. A
-//! step's round and a pass's are one round (rule core.14).
+//! remote's one ask, what the release apart from the passes freed of the
+//! abandoned checkouts and unusable previews, the intake, a round of each
+//! branch in play, each branch it could not read passed by with its words,
+//! and whether the repository has sluice. A step's round and a pass's are
+//! one round (rule core.14).
+//!
+//! The release runs apart from the pass ([`release`]), so a long release
+//! holds no round, and `sluice host` shows its sign of life on a clock of
+//! its own beside both, whatever either takes
+//! (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sluice_core::preview::Dropped;
+use sluice_core::session::Abandoned;
 use sluice_core::{Clock, Sluice, Step};
 use sluice_seams::Rev;
 
@@ -102,9 +109,10 @@ pub struct Report {
 /// One pass of the repository `s` and `host` bind (64, 129). It asks
 /// each remote that keeps branches' records where `asks`, and otherwise
 /// reads them as the binding's last ask fetched them, which a binding that
-/// has asked nothing must not do (129 as amended 2026-11-19). A branch
-/// whose read or round fails is passed by with its words, and the pass
-/// goes on to every other (26; rule core.14).
+/// has asked nothing must not do (129 as amended 2026-11-19). It tells
+/// first what the release apart from the passes freed since the last,
+/// `released`. A branch whose read or round fails is passed by with its
+/// words, and the pass goes on to every other (26; rule core.14).
 #[allow(clippy::too_many_arguments)]
 pub fn pass(
     s: &Sluice<'_>,
@@ -113,6 +121,7 @@ pub fn pass(
     clock: &dyn Clock,
     asks: bool,
     kept: &mut Kept,
+    released: &Released,
 ) -> Result<Report> {
     let mut out: Vec<u8> = Vec::new();
     let mut report = Report::default();
@@ -131,10 +140,14 @@ pub fn pass(
             report.refused = Some(format!("{e:#}"));
         }
     }
-    // 97, previews-1 101: every pass, whether or not a branch has a queue.
+    // 97, previews-1 101: what the release apart from the passes freed,
+    // whether or not a branch has a queue, said first.
     let mut freed: Vec<u8> = Vec::new();
-    exec::tell_abandoned(&mut freed, false, &s.release_abandoned()?)?;
-    preview::tell_dropped(&mut freed, false, &s.release_unusable_previews()?)?;
+    exec::tell_abandoned(&mut freed, false, &released.abandoned)?;
+    preview::tell_dropped(&mut freed, false, &released.previews)?;
+    for words in &released.refused {
+        telemetry::warn(&format!("sluice: warning: {words}"));
+    }
     out.extend_from_slice(&freed);
     // 133: records it cannot list are its document, in the words it was
     // refused with, read again at its next pass.
@@ -245,6 +258,54 @@ pub fn pass(
     report.lines = lines_of(&out);
     report.freed = lines_of(&freed);
     Ok(report)
+}
+
+/// What the release apart from the passes freed (97, previews-1 101): each
+/// session place whose worktree is gone, each preview nobody can use, and
+/// the words each listing it could not make was refused with.
+#[derive(Debug, Default)]
+pub struct Released {
+    pub abandoned: Vec<Abandoned>,
+    pub previews: Vec<Dropped>,
+    pub refused: Vec<String>,
+}
+
+impl Released {
+    /// Whether it freed nothing and was refused nothing: nothing to tell.
+    pub fn is_empty(&self) -> bool {
+        self.abandoned.is_empty() && self.previews.is_empty() && self.refused.is_empty()
+    }
+
+    /// `then`, released after these, kept to be told after them.
+    pub fn and(&mut self, then: Released) {
+        self.abandoned.extend(then.abandoned);
+        self.previews.extend(then.previews);
+        self.refused.extend(then.refused);
+    }
+}
+
+/// The release `sluice host` runs apart from its passes (97, previews-1
+/// 101): each session place whose worktree is gone and each preview nobody
+/// can use, released by `s`, each taking its own branch's lock, so a long
+/// release holds no round of another branch and no sign of life
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`). A
+/// listing it could not make is said with its words, and the next release
+/// tries again.
+pub fn release(s: &Sluice<'_>) -> Released {
+    let mut released = Released::default();
+    match s.release_abandoned() {
+        Ok(abandoned) => released.abandoned = abandoned,
+        Err(e) => released.refused.push(format!(
+            "releasing the places whose worktree is gone failed: {e:#}"
+        )),
+    }
+    match s.release_unusable_previews() {
+        Ok(previews) => released.previews = previews,
+        Err(e) => released.refused.push(format!(
+            "releasing the previews nobody can use failed: {e:#}"
+        )),
+    }
+    released
 }
 
 /// `said`, a pass's output, as its lines.
