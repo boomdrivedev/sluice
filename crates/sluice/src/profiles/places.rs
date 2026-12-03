@@ -1628,39 +1628,6 @@ pub struct Listed {
     pub locked: Option<String>,
 }
 
-/// Every worktree `git worktree list --porcelain -z` names, by its folder,
-/// with what it says of each ([`Listed`]).
-pub fn parse_worktree_entries(out: &[u8]) -> Vec<(PathBuf, Listed)> {
-    let mut found = Vec::new();
-    for entry in out
-        .split(|b| *b == 0)
-        .collect::<Vec<_>>()
-        .split(|f| f.is_empty())
-    {
-        let mut at = None;
-        let mut listed = Listed {
-            head: None,
-            locked: None,
-        };
-        for f in entry {
-            let f = String::from_utf8_lossy(f);
-            if let Some(w) = f.strip_prefix("worktree ") {
-                at = Some(PathBuf::from(w));
-            } else if let Some(h) = f.strip_prefix("HEAD ") {
-                listed.head = Some(Rev(h.to_string()));
-            } else if f == "locked" {
-                listed.locked = Some(String::new());
-            } else if let Some(why) = f.strip_prefix("locked ") {
-                listed.locked = Some(why.to_string());
-            }
-        }
-        if let Some(at) = at {
-            found.push((at, listed));
-        }
-    }
-    found
-}
-
 /// The names of a preview begin so (previews-1 clause 98).
 pub const PREVIEW: &str = "preview/";
 
@@ -2174,9 +2141,8 @@ impl Checkout for Places {
 #[cfg(test)]
 mod tests {
     use super::{
-        fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, repository,
-        repository_key, scratch_name, slug, user_scratch, GitWorktrees, Kind, Listed, Made,
-        PlaceRuns, Places, Ports, Worktrees,
+        fill, free_ports, hold_ports, label, own_dir, repository, repository_key, scratch_name,
+        slug, user_scratch, GitWorktrees, Kind, Listed, Made, PlaceRuns, Places, Ports, Worktrees,
     };
     use crate::runs::{dir_name, ReleaseWith, Runs};
     use crate::Locked as _;
@@ -2820,47 +2786,5 @@ mod tests {
             assert!(p.gone(&place.name).unwrap());
             assert!(p.session_places().unwrap()[0].gone);
         })
-    }
-
-    /// `git worktree list --porcelain -z` as git writes it: the main
-    /// worktree, a linked one, a detached one locked with no reason, one
-    /// locked for a reason whose folder is gone, which git keeps, one
-    /// whose folder is gone and which git would prune, and a bare entry.
-    const LISTED: &[u8] = b"worktree /r\0HEAD 1111111111111111111111111111111111111111\0\
-        branch refs/heads/main\0\0\
-        worktree /w/linked\0HEAD 2222222222222222222222222222222222222222\0\
-        branch refs/heads/unit/linked\0\0\
-        worktree /w/detached\0HEAD 3333333333333333333333333333333333333333\0detached\0locked\0\0\
-        worktree /w/held\0HEAD 4444444444444444444444444444444444444444\0\
-        branch refs/heads/unit/held\0locked away for now\0\0\
-        worktree /w/gone\0HEAD 5555555555555555555555555555555555555555\0\
-        branch refs/heads/unit/gone\0prunable gitdir file points to non-existent location\0\0\
-        worktree /b.git\0bare\0\0";
-
-    /// Record 0122 (design D3, D4): each worktree git lists is read by its
-    /// folder, with the revision it holds and the reason git keeps it
-    /// locked, empty for a lock given none.
-    #[test]
-    fn gits_list_is_read_worktree_by_worktree() {
-        let listed = |at: &str, head: Option<char>, locked: Option<&str>| {
-            (
-                std::path::PathBuf::from(at),
-                Listed {
-                    head: head.map(|d| Rev(d.to_string().repeat(40))),
-                    locked: locked.map(str::to_string),
-                },
-            )
-        };
-        assert_eq!(
-            parse_worktree_entries(LISTED),
-            [
-                listed("/r", Some('1'), None),
-                listed("/w/linked", Some('2'), None),
-                listed("/w/detached", Some('3'), Some("")),
-                listed("/w/held", Some('4'), Some("away for now")),
-                listed("/w/gone", Some('5'), None),
-                listed("/b.git", None, None),
-            ]
-        );
     }
 }

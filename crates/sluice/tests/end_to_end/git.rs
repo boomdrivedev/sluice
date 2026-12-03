@@ -777,6 +777,121 @@ fn a_hooks_folder_is_found_as_git_finds_it() {
     });
 }
 
+/// A place's entry, its revision and its lock, and whether a place is
+/// clean with ignored files counted, read with gix as git shows them,
+/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
+/// the main worktree, a detached place, a place locked with a reason and
+/// one locked with none, and a gone folder matched by its spelling, each
+/// as `git worktree list --porcelain -z` lists it; a place clean as made,
+/// and not clean with a changed file, an untracked one or an ignored one.
+#[test]
+fn a_places_entry_and_cleanness_read_as_git_shows_them() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "place-entries");
+        repo.write(".gitignore", "*.log\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "ignore logs"]);
+        let main = repo.rev("main");
+        let at = support::folder(&kit, "place-entries-worktrees");
+        let add = |name: &str| {
+            let place = at.as_path().join(name);
+            repo.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                place.to_str().unwrap(),
+                "main",
+            ]);
+            place
+        };
+        let place = add("place");
+        let held = add("held");
+        repo.git(&[
+            "worktree",
+            "lock",
+            "--reason",
+            "away for now",
+            held.to_str().unwrap(),
+        ]);
+        let bare_lock = add("bare-lock");
+        repo.git(&["worktree", "lock", bare_lock.to_str().unwrap()]);
+        let gone = add("gone");
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // git's own list, by each folder's spelling.
+        let out = repo.git_raw(&["worktree", "list", "--porcelain", "-z"]);
+        assert!(out.status.success());
+        let mut git: Vec<(PathBuf, Listed)> = Vec::new();
+        for entry in out
+            .stdout
+            .split(|b| *b == 0)
+            .collect::<Vec<_>>()
+            .split(|f| f.is_empty())
+        {
+            let mut listed = Listed {
+                head: None,
+                locked: None,
+            };
+            let mut path = None;
+            for f in entry {
+                let f = String::from_utf8_lossy(f);
+                if let Some(p) = f.strip_prefix("worktree ") {
+                    path = Some(PathBuf::from(p));
+                } else if let Some(h) = f.strip_prefix("HEAD ") {
+                    listed.head = Some(rev(h));
+                } else if f == "locked" {
+                    listed.locked = Some(String::new());
+                } else if let Some(why) = f.strip_prefix("locked ") {
+                    listed.locked = Some(why.to_string());
+                }
+            }
+            git.extend(path.map(|p| (p, listed)));
+        }
+        assert_eq!(git.len(), 5, "{git:?}");
+
+        let w = GitWorktrees::new(&repo.dir().join(".git"), support::no_programs(&kit));
+        for (path, listed) in &git {
+            assert_eq!(
+                w.entry(path).unwrap().as_ref(),
+                Some(listed),
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            w.entry(&held).unwrap(),
+            Some(Listed {
+                head: Some(rev(&main)),
+                locked: Some("away for now".into())
+            })
+        );
+        assert_eq!(
+            w.entry(&bare_lock).unwrap().unwrap().locked.as_deref(),
+            Some("")
+        );
+        assert_eq!(w.entry(&gone).unwrap().unwrap().head, Some(rev(&main)));
+        assert_eq!(w.entry(&at.as_path().join("never")).unwrap(), None);
+
+        assert!(w.clean(&place).unwrap());
+        for (file, text) in [
+            ("README", "changed\n"),
+            ("new.txt", "untracked\n"),
+            ("run.log", "ignored\n"),
+        ] {
+            let before = std::fs::read(place.join(file)).ok();
+            std::fs::write(place.join(file), text).unwrap();
+            assert!(!w.clean(&place).unwrap(), "{file}");
+            match before {
+                Some(b) => std::fs::write(place.join(file), b).unwrap(),
+                None => std::fs::remove_file(place.join(file)).unwrap(),
+            }
+            assert!(w.clean(&place).unwrap(), "{file} put back");
+        }
+        assert!(!w.clean(&gone).unwrap());
+    });
+}
+
 fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
