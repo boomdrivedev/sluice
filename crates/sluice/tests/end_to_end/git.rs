@@ -660,6 +660,69 @@ fn a_worktrees_session_reads_as_git_shows_it() {
     });
 }
 
+/// A worktree's top and a revision named in a folder read with gix, as
+/// git answers them, with no git (the change
+/// `sluices-clients-reach-sluice-host-alone`): the top from a folder deep
+/// in a linked worktree and from the checkout on main, none in a bare
+/// repository, a git folder or a folder in no repository; a branch, an
+/// annotated tag peeled to its commit, a short commit and `HEAD` in a
+/// linked worktree each read as git verifies it, and a name of no commit
+/// or of a tree reads as none.
+#[test]
+fn a_worktrees_top_and_a_revision_read_with_no_git() {
+    use sluice::profiles::{revision_in, worktree_top};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "top-and-revision");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "top-and-revision-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        std::fs::create_dir_all(a.join("deep/er")).unwrap();
+        std::fs::write(a.join("a.txt"), "a\n").unwrap();
+        repo.git(&["-C", a.to_str().unwrap(), "add", "-A"]);
+        repo.git(&["-C", a.to_str().unwrap(), "commit", "-q", "-m", "a"]);
+        let git_top =
+            |dir: &Path| repo.git(&["-C", dir.to_str().unwrap(), "rev-parse", "--show-toplevel"]);
+
+        let deep = a.join("deep/er");
+        assert_eq!(worktree_top(&deep), Some(git_top(&deep)));
+        assert_eq!(worktree_top(repo.dir()), Some(git_top(repo.dir())));
+        let bare = at.as_path().join("bare.git");
+        repo.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            repo.dir().to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ]);
+        assert_eq!(worktree_top(&bare), None);
+        assert_eq!(worktree_top(&repo.dir().join(".git")), None);
+        let nowhere = support::folder(&kit, "in-no-repository");
+        std::fs::create_dir_all(&nowhere).unwrap();
+        assert_eq!(worktree_top(&nowhere), None);
+
+        repo.git(&["tag", "-a", "-m", "a tag", "v1", "main"]);
+        let main = repo.rev("main");
+        assert_eq!(
+            revision_in(repo.dir(), "main").as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(
+            revision_in(repo.dir(), "v1").as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(
+            revision_in(&deep, &main[..12]).as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(revision_in(&deep, "HEAD"), Some(repo.rev("unit/a")));
+        assert_eq!(revision_in(repo.dir(), "nowhere"), None);
+        let tree = repo.rev("main^{tree}");
+        assert_eq!(revision_in(repo.dir(), &tree), None);
+        assert_eq!(revision_in(&nowhere, "main"), None);
+    });
+}
+
 fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
