@@ -2228,7 +2228,7 @@ fn dispatch(
         Command::Job { .. } => unreachable!("a job is run before the instance"),
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&worktree, force, out),
+        } => init::actions(&worktree, force, out, &programs::direct()?),
         Command::Init {
             command:
                 InitCommand::Codebuild {

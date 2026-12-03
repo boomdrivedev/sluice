@@ -23,6 +23,7 @@ use std::process::{Command, Stdio};
 use anyhow::{bail, Context as _, Result};
 use clap::{CommandFactory as _, FromArgMatches as _};
 use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter};
+use weir_resident::children::{Call, Direct};
 
 pub mod flow;
 pub mod herdr;
@@ -516,28 +517,37 @@ pub fn standing(
 
 /// What stands of `worktree`'s last submission to `branch`, as sluice
 /// records it, at the revision a submit from the worktree would send now;
-/// or why it could not be read.
-pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
-    let out = Command::new("sluice")
+/// or why it could not be read. `sluice` runs through `direct`, the
+/// command's child call.
+pub fn standing_in(
+    branch: &str,
+    worktree: &Path,
+    direct: &Direct,
+) -> std::result::Result<Standing, String> {
+    let mut command = Command::new("sluice");
+    command
         .args(["submit", branch, "--status", "--json", "--worktree"])
-        .arg(worktree)
-        .stdin(Stdio::null())
-        .output()
+        .arg(worktree);
+    let out = direct
+        .output(Call::new("sluice", command))
         .map_err(|e| format!("running sluice: {e}"))?;
-    standing(out.status.code(), &out.stdout, &out.stderr)
+    standing(out.status.and_then(|s| s.code()), &out.stdout, &out.stderr)
 }
 
 /// Whether worktrunk removes a worktree once it lands: the user's
-/// `[merge] remove`, true when unset, as `wt merge` reads it.
-pub fn removes_on_landing(worktree: &Path) -> bool {
-    let out = Command::new("wt")
+/// `[merge] remove`, true when unset, as `wt merge` reads it. `wt` runs
+/// through `direct`, the command's child call.
+pub fn removes_on_landing(worktree: &Path, direct: &Direct) -> bool {
+    let mut command = Command::new("wt");
+    command
         .arg("-C")
         .arg(worktree)
-        .args(["config", "show", "--format", "json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Some(out) = out.ok().filter(|o| o.status.success()) else {
+        .args(["config", "show", "--format", "json"]);
+    let out = direct.output(Call::new("wt", command));
+    let Some(out) = out
+        .ok()
+        .filter(|o| o.stopped.is_none() && o.status.is_some_and(|s| s.success()))
+    else {
         return true;
     };
     serde_json::from_slice::<serde_json::Value>(&out.stdout)
@@ -549,15 +559,19 @@ pub fn removes_on_landing(worktree: &Path) -> bool {
 /// Session-runs-1 clause 95, C.5 worktrunk: `sluice release` in the
 /// landed session's worktree, before worktrunk removes it, so a
 /// `post-remove` hook finds nothing of its runs left. What it says goes to
-/// stderr, so a `--json` submit's stdout stays its one document.
-pub fn release(worktree: &Path) -> Result<()> {
-    let status = Command::new("sluice")
+/// stderr, so a `--json` submit's stdout stays its one document. `sluice`
+/// starts through `direct`, the command's child call.
+pub fn release(worktree: &Path, direct: &Direct) -> Result<()> {
+    let mut command = Command::new("sluice");
+    command
         .arg("release")
         .arg("--worktree")
         .arg(worktree)
         .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .status()
+        .stdout(std::io::stderr());
+    let status = direct
+        .start(Call::new("sluice", command))
+        .and_then(|mut child| child.wait())
         .context("running sluice release")?;
     if !status.success() {
         bail!("sluice release exited {status}");
@@ -568,15 +582,19 @@ pub fn release(worktree: &Path) -> Result<()> {
 /// `wt remove` of the landed session's worktree, in the foreground so it is
 /// gone when `wt submit` exits; its branch goes with it once merged. Its
 /// own hooks need approval as any `wt remove`'s do. What it says goes to
-/// stderr, as [`release`]'s does.
-pub fn remove(worktree: &Path) -> Result<()> {
-    let status = Command::new("wt")
+/// stderr, as [`release`]'s does. `wt` starts through `direct`, the
+/// command's child call.
+pub fn remove(worktree: &Path, direct: &Direct) -> Result<()> {
+    let mut command = Command::new("wt");
+    command
         .arg("-C")
         .arg(worktree)
         .args(["remove", "--foreground"])
         .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .status()
+        .stdout(std::io::stderr());
+    let status = direct
+        .start(Call::new("wt", command))
+        .and_then(|mut child| child.wait())
         .context("running wt remove")?;
     if !status.success() {
         bail!("wt remove exited {status}");

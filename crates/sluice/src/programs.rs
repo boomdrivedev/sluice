@@ -47,8 +47,7 @@ impl Programs {
     /// `WEIR_RESIDENT_OWNER` names `sluice host`, the records go to its
     /// folder under its name.
     pub fn direct() -> anyhow::Result<Programs> {
-        let paths = crate::host_process::Paths::host()?;
-        Ok(Programs::new(Arc::new(Direct::new(&paths.dir)?), None))
+        Ok(Programs::new(Arc::new(direct()?), None))
     }
 
     /// The child call that each program runs through.
@@ -105,6 +104,14 @@ impl Programs {
     pub fn ended(&self, call: Call) -> io::Result<Ended> {
         self.run.output(call)
     }
+}
+
+/// The child call of a process with no runtime: one `Direct` on sluice's
+/// host state folder, which is made where it is not. A command makes one,
+/// and starts or runs each of its children through it.
+pub fn direct() -> anyhow::Result<Direct> {
+    let paths = crate::host_process::Paths::host()?;
+    Ok(Direct::new(&paths.dir)?)
 }
 
 /// The program `command` runs, as its words name it.
