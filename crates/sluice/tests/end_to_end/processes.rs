@@ -127,16 +127,68 @@ fn a_release_that_leaves_a_process_has_it_killed() {
             ]),
             ..request(&place, "true", Some(60))
         };
+        // A run whose checks ended, its request held in its folder.
+        let dir = runs.prepare("p1").unwrap();
+        std::fs::write(dir.join("request.json"), serde_json::to_vec(&req).unwrap()).unwrap();
         let left = place.join("sleep.pid");
         let sleep = kit
             .tasks()
             .core(move || {
-                runs.start("p1", &req).unwrap();
-                finished(&runs, "p1");
                 runs.remove("p1").expect("the release exits 0");
                 number(&left)
             })
             .await;
+        assert_eq!(
+            sluice::protect::started(sleep),
+            None,
+            "the sleep {sleep} is left"
+        );
+    });
+}
+
+/// spec resident-workers, "A check that leaves a process": a
+/// combination's check that starts `sleep 600` in the background and
+/// exits 0 passes, and no `sleep` of the check runs once its result is
+/// written: `sluice supervise`, run for the kit's children, looked at the
+/// check's end through its `Direct`, which killed what was left of its
+/// group at once.
+#[test]
+fn a_check_that_leaves_a_process_has_it_killed() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        let children = kit.children().await;
+        let runs = Runs::new(
+            &common,
+            PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+            sluice::programs::Programs::new(std::sync::Arc::new(children.clone()), None),
+        );
+        let req = request(&place, "sleep 600 & echo $! > sleep.pid; exit 0", Some(60));
+        let dir = runs.prepare("p1").unwrap();
+        std::fs::write(dir.join("request.json"), serde_json::to_vec(&req).unwrap()).unwrap();
+        // The supervisor runs for the kit's children, as for sluice host:
+        // its Direct records its checks under them.
+        let (owner, named) = children.owner();
+        let mut supervise = std::process::Command::new(env!("CARGO_BIN_EXE_sluice"));
+        supervise
+            .arg("supervise")
+            .arg(&dir)
+            .env(owner, named)
+            .stdin(std::process::Stdio::null());
+        let mut supervisor = children
+            .start(weir_resident::children::Call::new("supervisor", supervise))
+            .await
+            .unwrap();
+        let exit = supervisor.wait().await.unwrap();
+        assert!(exit.status.success(), "{exit:?}");
+        let ended = match runs.state("p1").unwrap() {
+            RunState::Finished(e) => e,
+            other => panic!("{other:?}"),
+        };
+        let sleep = number(&place.join("sleep.pid"));
+        assert_eq!(ended.exit, Some(0), "{ended:?}");
+        assert!(!ended.timed_out, "{ended:?}");
         assert_eq!(
             sluice::protect::started(sleep),
             None,

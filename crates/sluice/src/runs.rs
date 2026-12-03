@@ -82,6 +82,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use weir_bounded::end_group;
+use weir_resident::children::{Call, Direct, DirectChild};
 
 /// What a supervisor runs: `request.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -824,16 +825,15 @@ fn catch_stop() {
 }
 
 /// What a supervisor does to processes and to time: it starts the run's
-/// command and its watch, ends a process group, reads the clock, waits
-/// between two looks, and asks whether its owner stopped. The system's
-/// own is [`System`]. A unit test gives a fake, so what a supervisor
-/// decides and records is proven with no process started.
+/// command and its watch, reads the clock, waits between two looks, and
+/// asks whether its owner stopped. The system's own is the supervisor's
+/// one [`Direct`], the skeleton's child call of a process with no runtime.
+/// A unit test gives a fake, so what a supervisor decides and records is
+/// proven with no process started.
 pub(crate) trait Supervising {
-    /// Start `command`, the run's command or its watch.
-    fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>>;
-    /// End the process group `pgid`, given `grace`, `reap` asked at each
-    /// look whether its leader was reaped.
-    fn end_group(&mut self, pgid: i32, grace: Duration, reap: &mut dyn FnMut() -> bool);
+    /// Start `call`, the run's checks or its watch, each in a process group
+    /// of its own, with the run's grace.
+    fn start(&mut self, call: Call) -> std::io::Result<Box<dyn Spawned>>;
     /// Now, on the clock the run's limit and its watch are timed by.
     fn now(&self) -> Instant;
     /// The time as a run's files note it.
@@ -844,37 +844,34 @@ pub(crate) trait Supervising {
     fn stopped(&self) -> bool;
 }
 
-/// A process a supervisor started: the run's command or its watch.
+/// A process a supervisor started: the run's checks or its watch.
 pub(crate) trait Spawned {
     /// Its pid, which is also its process group.
     fn id(&self) -> u32;
-    /// How it ended, where it has.
+    /// How it ended, where it has, looked at with no wait. Once its leader
+    /// has ended, what is left of its group is killed at once.
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
-    /// Wait until it ends.
-    fn wait(&mut self) -> std::io::Result<ExitStatus>;
+    /// End it with its grace, its whole group with it, and give its exit.
+    fn end(&mut self) -> std::io::Result<ExitStatus>;
 }
 
-impl Spawned for std::process::Child {
+impl Spawned for DirectChild {
     fn id(&self) -> u32 {
-        std::process::Child::id(self)
+        self.pid()
     }
 
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        std::process::Child::try_wait(self)
+        DirectChild::try_wait(self)
     }
 
-    fn wait(&mut self) -> std::io::Result<ExitStatus> {
-        std::process::Child::wait(self)
+    fn end(&mut self) -> std::io::Result<ExitStatus> {
+        DirectChild::end(self)
     }
 }
 
-impl Supervising for System {
-    fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>> {
-        Ok(Box::new(command.spawn()?))
-    }
-
-    fn end_group(&mut self, pgid: i32, grace: Duration, reap: &mut dyn FnMut() -> bool) {
-        end_group(pgid, grace, reap);
+impl Supervising for Direct {
+    fn start(&mut self, call: Call) -> std::io::Result<Box<dyn Spawned>> {
+        Ok(Box::new(Direct::start(self, call)?))
     }
 
     fn now(&self) -> Instant {
@@ -894,14 +891,17 @@ impl Supervising for System {
     }
 }
 
-/// `sluice supervise <dir>`: run the request in `dir` to its end.
+/// `sluice supervise <dir>`: run the request in `dir` to its end, each
+/// process through its one `Direct` on sluice's host state folder.
 pub fn supervise(dir: &Path) -> Result<()> {
-    // A worker of `sluice host` records its checks and its watch as the
-    // host's workers, and stops with its owner.
-    if crate::workers::own_from_env().is_some() {
+    let mut direct = crate::programs::direct()?;
+    // A supervisor that runs for `sluice host`, its Direct's owner not
+    // itself, records its checks and its watch under the host, and stops
+    // with its owner.
+    if direct.owner().pid != std::process::id() {
         catch_stop();
     }
-    let ran = hold(dir, &mut System);
+    let ran = hold(dir, &mut direct);
     let_go_is_seen();
     ran
 }
@@ -976,6 +976,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         Some(argv) if !argv.is_empty() => start_watch(dir, &request, argv, system)?,
         _ => None,
     };
+    let grace = Duration::from_secs(request.grace);
     let out = File::create(dir.join("out.log"))?;
     let mut command = Command::new(program);
     command
@@ -985,14 +986,12 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         .envs(&request.env)
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
-        .stderr(out)
-        .process_group(0);
-    crate::workers::take(&mut command, "checks");
-    let mut child = match system.spawn(&mut command) {
+        .stderr(out);
+    let mut child = match system.start(Call::new("checks", command).with_grace(grace)) {
         Ok(c) => c,
         Err(e) => {
             if let Some(w) = watch.as_mut() {
-                w.end(system, Duration::from_secs(request.grace));
+                let _ = w.end();
             }
             return finish(Ended {
                 exit: None,
@@ -1024,31 +1023,26 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             break;
         }
         times.note(false, system);
-        // A watch ended from outside is reaped at once, so its group is
-        // gone for whoever ended it (rule core.10).
+        // A watch ended from outside is looked at at once, so what is left
+        // of its group is gone for whoever ended it (rule core.10).
         if let Some(w) = watch.as_mut() {
-            w.reap();
+            let _ = w.try_wait();
         }
         system.pause(Duration::from_millis(100));
     }
-    // Every run ends its group, so nothing it started outlives it (32).
-    let mut reap = || {
-        if status.is_none() {
-            status = child.try_wait().ok().flatten();
-        }
-        status.is_some()
-    };
-    system.end_group(pgid, Duration::from_secs(request.grace), &mut reap);
+    // Every run ends its group, so nothing it started outlives it (32):
+    // checks that ended by themselves had what was left of their group
+    // killed as their end was looked at, and the rest are ended with
+    // their grace.
     let status = match status {
         Some(s) => Some(s),
-        None => Some(child.wait()?),
+        None => Some(child.end()?),
     };
-    crate::workers::forget(pgid);
     // A run that ended with its owner has no outcome: its supervisor
     // writes no result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
     if system.stopped() {
         if let Some(w) = watch.as_mut() {
-            w.end(system, Duration::from_secs(request.grace));
+            let _ = w.end();
         }
         return Ok(());
     }
@@ -1056,10 +1050,10 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     // is ended.
     if let Some(w) = watch.as_mut() {
         let until = system.now() + WATCH_AFTER;
-        while system.now() < until && !w.reap() {
+        while system.now() < until && w.try_wait().ok().flatten().is_none() {
             system.pause(Duration::from_millis(50));
         }
-        w.end(system, Duration::from_secs(request.grace));
+        let _ = w.end();
     }
     times.note(true, system);
     use std::os::unix::process::ExitStatusExt;
@@ -1073,31 +1067,6 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     })
 }
 
-/// A run's watch, as its supervisor holds it (design D5).
-struct Watch {
-    child: Box<dyn Spawned>,
-    pgid: i32,
-    exited: bool,
-}
-
-impl Watch {
-    /// Reap the watch if it has exited; whether it has.
-    fn reap(&mut self) -> bool {
-        if !self.exited {
-            self.exited = self.child.try_wait().ok().flatten().is_some();
-        }
-        self.exited
-    }
-
-    /// End the watch's group through `system`, giving it `grace`.
-    fn end(&mut self, system: &mut dyn Supervising, grace: Duration) {
-        let pgid = self.pgid;
-        system.end_group(pgid, grace, &mut || self.reap());
-        let _ = self.child.wait();
-        crate::workers::forget(pgid);
-    }
-}
-
 /// Start the watch `argv` of the run in `dir`, and wait until it has
 /// written its first line to `watch.out`. A watch that cannot start,
 /// exits first, or writes none within [`WATCH_READY`] is ended and said in
@@ -1108,7 +1077,7 @@ fn start_watch(
     request: &Request,
     argv: &[String],
     system: &mut dyn Supervising,
-) -> Result<Option<Watch>> {
+) -> Result<Option<Box<dyn Spawned>>> {
     let (program, args) = argv.split_first().expect("a watch names its command");
     let name = Path::new(program)
         .file_name()
@@ -1134,23 +1103,17 @@ fn start_watch(
         .envs(&request.env)
         .stdin(Stdio::null())
         .stdout(out)
-        .stderr(err)
-        .process_group(0);
-    crate::workers::take(&mut command, "watch");
-    let child = match system.spawn(&mut command) {
+        .stderr(err);
+    let grace = Duration::from_secs(request.grace);
+    let mut watch = match system.start(Call::new("watch", command).with_grace(grace)) {
         Ok(c) => c,
         Err(e) => {
             said(format!("could not start: {e}"))?;
             return Ok(None);
         }
     };
-    let pgid = child.id() as i32;
+    let pgid = watch.id() as i32;
     write_atomic(&dir.join("watch.pgid"), format!("{pgid}\n").as_bytes())?;
-    let mut watch = Watch {
-        child,
-        pgid,
-        exited: false,
-    };
     let until = system.now() + WATCH_READY;
     loop {
         let ready = std::fs::read(&out_path)
@@ -1159,21 +1122,19 @@ fn start_watch(
         if ready {
             return Ok(Some(watch));
         }
-        if let Some(status) = watch.child.try_wait()? {
-            watch.exited = true;
+        if let Some(status) = watch.try_wait()? {
             use std::os::unix::process::ExitStatusExt;
             let how = match (status.code(), status.signal()) {
                 (Some(code), _) => format!("exited {code} before it was ready"),
                 (_, Some(signal)) => format!("ended by signal {signal} before it was ready"),
                 _ => "ended before it was ready".to_string(),
             };
-            // Whatever of its group is left goes with it.
-            watch.end(system, Duration::from_secs(request.grace));
+            // Whatever of its group was left went as its end was looked at.
             said(how)?;
             return Ok(None);
         }
         if system.now() >= until {
-            watch.end(system, Duration::from_secs(request.grace));
+            let _ = watch.end();
             said(format!("wrote no line in {} s", WATCH_READY.as_secs()))?;
             return Ok(None);
         }
@@ -1505,10 +1466,12 @@ pub(crate) mod fake {
         }
     }
 
-    /// The handle a supervisor holds of a [`Proc`].
+    /// The handle a supervisor holds of a [`Proc`], and the supervisor's
+    /// log, which its end is said in.
     struct Child {
         proc: Rc<RefCell<Proc>>,
         at: Rc<Cell<Duration>>,
+        log: Rc<RefCell<Vec<String>>>,
     }
 
     impl Spawned for Child {
@@ -1520,9 +1483,18 @@ pub(crate) mod fake {
             Ok(self.proc.borrow_mut().settle(self.at.get()))
         }
 
-        fn wait(&mut self) -> std::io::Result<ExitStatus> {
-            let ended = self.proc.borrow_mut().settle(self.at.get());
-            Ok(ended.expect("a supervisor waits on a process that never ends"))
+        /// Its group ended with `SIGTERM`, where it had not exited of
+        /// itself, said in the supervisor's log with its time.
+        fn end(&mut self) -> std::io::Result<ExitStatus> {
+            let now = self.at.get();
+            let mut proc = self.proc.borrow_mut();
+            self.log
+                .borrow_mut()
+                .push(format!("{now:?} end {}", proc.pid));
+            if proc.settle(now).is_none() {
+                proc.ended = Some(ExitStatus::from_raw(libc::SIGTERM));
+            }
+            Ok(proc.ended.expect("an ended process"))
         }
     }
 
@@ -1537,7 +1509,7 @@ pub(crate) mod fake {
         procs: Vec<Rc<RefCell<Proc>>>,
         /// What its processes still have to do, each at its time.
         pending: Vec<(Duration, Deed)>,
-        log: Vec<String>,
+        log: Rc<RefCell<Vec<String>>>,
         next: u32,
     }
 
@@ -1549,19 +1521,19 @@ pub(crate) mod fake {
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
                 pending: Vec::new(),
-                log: Vec::new(),
+                log: Rc::default(),
                 next: 100,
             }
         }
 
         /// What it did, in order, each with its time.
         pub(crate) fn log(&self) -> Vec<String> {
-            self.log.clone()
+            self.log.borrow().clone()
         }
 
         fn say(&mut self, what: String) {
             let line = format!("{:?} {what}", self.at.get());
-            self.log.push(line);
+            self.log.borrow_mut().push(line);
         }
 
         /// Do what is due by now, in order.
@@ -1576,12 +1548,12 @@ pub(crate) mod fake {
     }
 
     impl Supervising for Supervisor {
-        fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>> {
+        fn start(&mut self, call: Call) -> std::io::Result<Box<dyn Spawned>> {
             let script = self
                 .scripts
                 .pop_front()
                 .expect("the supervisor started a process no script names");
-            let program = command.get_program().to_string_lossy().into_owned();
+            let program = call.command().get_program().to_string_lossy().into_owned();
             self.say(format!("spawn {program}"));
             if script.refused {
                 return Err(std::io::Error::from(ErrorKind::NotFound));
@@ -1604,19 +1576,8 @@ pub(crate) mod fake {
             Ok(Box::new(Child {
                 proc,
                 at: self.at.clone(),
+                log: self.log.clone(),
             }))
-        }
-
-        fn end_group(&mut self, pgid: i32, _grace: Duration, reap: &mut dyn FnMut() -> bool) {
-            self.say(format!("end {pgid}"));
-            let now = self.at.get();
-            for proc in &self.procs {
-                let mut proc = proc.borrow_mut();
-                if proc.pid as i32 == pgid && proc.settle(now).is_none() {
-                    proc.ended = Some(ExitStatus::from_raw(libc::SIGTERM));
-                }
-            }
-            reap();
         }
 
         fn now(&self) -> Instant {
@@ -2250,12 +2211,10 @@ mod tests {
             assert!(!dir.join("watch-error").exists());
             assert_eq!(
                 supervisor.log(),
-                [
-                    "0ns spawn /bin/sh",
-                    "1s spawn /bin/sh",
-                    "1.5s end 101",
-                    "2.5s end 100"
-                ]
+                // The checks ended by themselves: what was left of their
+                // group went as their end was looked at, and only the
+                // watch is ended.
+                ["0ns spawn /bin/sh", "1s spawn /bin/sh", "2.5s end 100"]
             );
             let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
             assert_eq!(
@@ -2290,12 +2249,10 @@ mod tests {
             assert_eq!(said, "sh: exited 1 before it was ready: no log here");
             assert_eq!(
                 supervisor.log(),
-                [
-                    "0ns spawn /bin/sh",
-                    "0ns end 100",
-                    "0ns spawn /bin/sh",
-                    "0ns end 101"
-                ]
+                // The watch and the checks each ended by themselves, so
+                // neither is ended: what was left of each group went as its
+                // end was looked at.
+                ["0ns spawn /bin/sh", "0ns spawn /bin/sh"]
             );
 
             let dir = laid(
@@ -2311,12 +2268,7 @@ mod tests {
             assert_eq!(said, "sh: wrote no line in 10 s");
             assert_eq!(
                 supervisor.log(),
-                [
-                    "0ns spawn /bin/sh",
-                    "10s end 100",
-                    "10s spawn /bin/sh",
-                    "10s end 101"
-                ]
+                ["0ns spawn /bin/sh", "10s end 100", "10s spawn /bin/sh"]
             );
             std::fs::remove_dir_all(&root).unwrap();
         })
