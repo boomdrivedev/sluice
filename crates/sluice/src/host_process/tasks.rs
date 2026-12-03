@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use sluice_core::{Clock, Sluice};
+use sluice_core::{Clock, SignOfLife, Sluice};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -52,7 +52,7 @@ use super::ask::Inside;
 use super::clock::TokioClock;
 use super::joined::Moment;
 use super::log;
-use super::pass::{self, Kept, Report};
+use super::pass::{self, Kept, Released, Report};
 use super::protocol::{FollowKind, Named, Reading};
 use super::room::Shared;
 use crate::exec::Host;
@@ -108,6 +108,33 @@ pub trait Worker: Send {
     /// Whether the repository is gone. A gone repository is held no
     /// longer.
     fn gone(&mut self) -> bool;
+    /// What the binding does beside its worker's passes, on tasks of its
+    /// own; `None` where it does nothing beside them.
+    fn beside(&self) -> Option<Arc<dyn Beside>> {
+        None
+    }
+}
+
+/// What a repository's binding does beside its worker's passes, each on a
+/// task of its own, so neither waits for a pass and no pass waits for
+/// either (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`):
+/// this host's sign of life, on its own clock while the worker holds the
+/// binding (77), and the release of the places nobody can use, one at a
+/// time, begun at each pass (97, previews-1 101). Each is a core call on
+/// tokio's pool for blocking work.
+pub trait Beside: Send + Sync {
+    /// How far apart its signs of life come: half the host's sign-of-life
+    /// bound, so another host never sees one stand for the bound while
+    /// this host lives.
+    fn alive_every(&self) -> Duration;
+    /// Show this host's sign of life again, where the work it keeps is
+    /// in play.
+    fn show_alive(&self);
+    /// Whether a release begins now: none is under way. One that begins
+    /// is under way until [`Beside::release`] ends.
+    fn begin_release(&self) -> bool;
+    /// The release begun, what it freed kept for the next pass to tell.
+    fn release(&self);
 }
 
 /// How a worker binds its repository, on its own thread: the binding, or
@@ -1687,10 +1714,33 @@ async fn worker(
             return WorkerEnd::LetGo;
         }
     };
+    // 77: the binding's sign of life, on its own clock for as long as the
+    // worker holds the binding, whatever a pass takes.
+    let beside = held.beside();
+    let keeping = CancellationToken::new();
+    // A worker that panics ends its keeper too.
+    let _keeping = keeping.clone().drop_guard();
+    let keeper = beside.clone().map(|alive| {
+        let (tasks, stop) = (scope.clone(), keeping.clone());
+        scope.spawn(move |_| keep_alive(tasks, alive, stop))
+    });
+    let mut releasing: Option<JoinHandle<()>> = None;
     let end = loop {
         let Some(work) = inbox.recv().await else {
             break WorkerEnd::LetGo;
         };
+        // 97, previews-1 101: each pass begins a release apart from it,
+        // where none is under way, which the pass waits for in no way.
+        if let (Work::Pass { .. }, Some(apart)) = (&work, &beside) {
+            if apart.begin_release() {
+                let (tasks, apart) = (scope.clone(), apart.clone());
+                releasing = Some(scope.spawn(move |_| async move {
+                    if let Err(p) = tasks.core_caught(move || apart.release()).await {
+                        log(&format!("sluice host: a release panicked: {p}"));
+                    }
+                }));
+            }
+        }
         let changing = changing.clone();
         let (back, gone) = scope
             .core(move || {
@@ -1719,8 +1769,38 @@ async fn worker(
             break WorkerEnd::Gone;
         }
     };
+    // The binding is let go once nothing beside it runs.
+    keeping.cancel();
+    drop(beside);
+    for task in keeper.into_iter().chain(releasing) {
+        let _ = task.await;
+    }
     scope.core(move || drop(held)).await;
     end
+}
+
+/// 77 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`): show
+/// this host's sign of life through `alive` at each of its own intervals,
+/// half the bound apart from one start to the next, on tokio's clock,
+/// until `stop`. A show that panics is logged, and the next comes at its
+/// time.
+async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationToken) {
+    let mut next = Instant::now() + alive.alive_every();
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => break,
+            () = tokio::time::sleep_until(next) => {}
+        }
+        next = Instant::now() + alive.alive_every();
+        let shows = alive.clone();
+        if let Err(p) = tasks.core_caught(move || shows.show_alive()).await {
+            log(&format!(
+                "sluice host: showing this host alive panicked: {p}"
+            ));
+        }
+    }
+    // The binding it holds is let go on the pool for blocking work.
+    let _ = tasks.core_caught(move || drop(alive)).await;
 }
 
 /// The host's settings as the host process holds them, and how many
@@ -1820,7 +1900,9 @@ struct RepositoryWorker {
     /// The changes of the settings taken up when this binding was made.
     taken: u64,
     asked_only: bool,
-    bound: Bound,
+    bound: Arc<Bound>,
+    /// What the worker does beside its passes, sharing its binding.
+    apart: Arc<Apart>,
     /// 129: each policy read, by revision, kept across the worker's passes,
     /// and read once more under a binding made afresh (record 0107).
     policies: sluice_core::Policies,
@@ -1850,7 +1932,9 @@ impl RepositoryWorker {
                     common.display()
                 )
             })?;
+        let bound = Arc::new(bound);
         let worker = RepositoryWorker {
+            apart: Arc::new(Apart::new(common, bound.clone())),
             common: common.to_path_buf(),
             room,
             named,
@@ -1908,7 +1992,8 @@ impl RepositoryWorker {
         });
         match fresh {
             Ok(b) => {
-                self.bound = b;
+                self.bound = Arc::new(b);
+                self.apart.bind(self.bound.clone());
                 self.policies = sluice_core::Policies::default();
             }
             Err(e) => log(&format!(
@@ -1946,12 +2031,30 @@ impl Worker for RepositoryWorker {
             true => &self.skipped,
             false => &self.clock,
         };
-        let s = sluice_of(&self.bound, &self.policies, clock);
+        // 77, 97, previews-1 101: its rounds keep the sign of life they
+        // show, and release nothing the release apart from them releases.
+        let s = sluice_of(&self.bound, &self.policies, clock)
+            .showing(&self.apart.alive)
+            .releasing_apart();
         let _ = tick;
-        let report = self.task.pass(&s, &self.bound, clock, asks);
+        // What the release apart freed since the last pass; where passes
+        // are taken only when asked, the pass releases first itself, the
+        // host having no clock of its own beside its passes (D14).
+        let released = match self.asked_only {
+            true => {
+                let _one = locked(&self.apart.one_release);
+                pass::release(&s)
+            }
+            false => self.apart.told(),
+        };
+        let report = self.task.pass(&s, &self.bound, clock, asks, &released);
         drop(s);
+        self.apart.ended(self.task.in_play);
+        // A release whose words no pass has told yet keeps the worker, so
+        // the next pass tells them.
         let report = report.map(|r| crate::host_process::pass::Report {
             stale: self.bound.state.stale_all(),
+            in_play: r.in_play || self.apart.untold(),
             ..r
         });
         if self.asked_only && at.is_none() {
@@ -1966,10 +2069,15 @@ impl Worker for RepositoryWorker {
             true => &self.skipped,
             false => &self.clock,
         };
-        let s = sluice_of(&self.bound, &self.policies, clock);
+        // 97, previews-1 101: a step's round releases what it finds, as
+        // `sluice step` says, one release at a time with the release apart
+        // from the passes.
+        let _one = locked(&self.apart.one_release);
+        let s = sluice_of(&self.bound, &self.policies, clock).showing(&self.apart.alive);
         let answer =
             pass::step(&s, &*self.bound.pulls, clock, branch).map_err(|e| format!("{e:#}"));
         let in_play = pass::in_play(&s);
+        self.apart.ended(in_play);
         (answer, in_play)
     }
 
@@ -1982,6 +2090,154 @@ impl Worker for RepositoryWorker {
             ));
         }
         gone
+    }
+
+    /// Where passes are taken only when asked, nothing: the host has no
+    /// clock of its own beside its passes there (D14).
+    fn beside(&self) -> Option<Arc<dyn Beside>> {
+        match self.asked_only {
+            true => None,
+            false => Some(self.apart.clone()),
+        }
+    }
+}
+
+/// What a repository's worker in the host process does beside its passes
+/// ([`Beside`]; `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`),
+/// on the worker's binding, which two threads may read at once.
+struct Apart {
+    /// The repository, as its log lines name it.
+    repository: String,
+    /// The binding as the worker holds it now: one made afresh replaces it.
+    bound: Mutex<Arc<Bound>>,
+    /// Half the sign-of-life bound of the binding's settings.
+    every: Mutex<Duration>,
+    /// 77: the sign of life the worker's rounds last showed.
+    alive: SignOfLife,
+    /// Whether the last pass or step ended with work in play, and how many
+    /// times a round had shown the sign of life by then.
+    ended: Mutex<(bool, u64)>,
+    /// A release apart from the passes is under way.
+    releasing: AtomicBool,
+    /// 97: one release at a time: the one apart from the passes, or a
+    /// step's round's.
+    one_release: Mutex<()>,
+    /// What the releases freed since a pass last told it.
+    released: Mutex<Released>,
+}
+
+impl Apart {
+    fn new(common: &Path, bound: Arc<Bound>) -> Apart {
+        let every = Apart::half(&bound);
+        Apart {
+            repository: common.to_string_lossy().into_owned(),
+            bound: Mutex::new(bound),
+            every: Mutex::new(every),
+            alive: SignOfLife::default(),
+            ended: Mutex::new((false, 0)),
+            releasing: AtomicBool::new(false),
+            one_release: Mutex::new(()),
+            released: Mutex::default(),
+        }
+    }
+
+    /// Half the sign-of-life bound of `bound`'s settings (77).
+    fn half(bound: &Bound) -> Duration {
+        bound.peer().alive / 2
+    }
+
+    /// The worker's binding made afresh.
+    fn bind(&self, bound: Arc<Bound>) {
+        *locked(&self.every) = Apart::half(&bound);
+        *locked(&self.bound) = bound;
+    }
+
+    /// A pass or a step ended, with work in play where `in_play`.
+    fn ended(&self, in_play: bool) {
+        *locked(&self.ended) = (in_play, self.alive.rounds());
+    }
+
+    /// Whether the work the sign of life keeps is in play: the last pass
+    /// or step ended with work in play, or a round has shown it since.
+    fn live(&self) -> bool {
+        let (in_play, rounds) = *locked(&self.ended);
+        in_play || self.alive.rounds() != rounds
+    }
+
+    /// What the releases freed since a pass last told it, for this pass to
+    /// tell.
+    fn told(&self) -> Released {
+        std::mem::take(&mut *locked(&self.released))
+    }
+
+    /// Whether a release freed something no pass has told.
+    fn untold(&self) -> bool {
+        !locked(&self.released).is_empty()
+    }
+}
+
+impl Beside for Apart {
+    fn alive_every(&self) -> Duration {
+        *locked(&self.every)
+    }
+
+    /// 77: the sign of life its rounds last showed, shown again while the
+    /// work it keeps is in play; a show that fails is logged, and the next
+    /// comes at its time.
+    fn show_alive(&self) {
+        if !self.live() {
+            return;
+        }
+        let bound = locked(&self.bound).clone();
+        let (policies, clock) = (sluice_core::Policies::default(), TokioClock::new());
+        let s = sluice_of(&bound, &policies, &clock).showing(&self.alive);
+        if let Err(e) = s.show_alive_again() {
+            log(&format!(
+                "{}: showing this host alive failed: {e:#}",
+                self.repository
+            ));
+        }
+    }
+
+    fn begin_release(&self) -> bool {
+        self.releasing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
+    /// 97, previews-1 101: the places whose worktree is gone and the
+    /// previews nobody can use, released apart from the passes.
+    fn release(&self) {
+        struct Ends<'a>(&'a AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _ends = Ends(&self.releasing);
+        let _one = locked(&self.one_release);
+        let bound = locked(&self.bound).clone();
+        let (policies, clock) = (sluice_core::Policies::default(), TokioClock::new());
+        let released = pass::release(&sluice_of(&bound, &policies, &clock));
+        locked(&self.released).and(released);
+    }
+}
+
+impl Drop for Apart {
+    /// What a release freed that no pass told is logged as the binding is
+    /// let go.
+    fn drop(&mut self) {
+        let released = self.told();
+        let mut said: Vec<u8> = Vec::new();
+        let _ = crate::exec::tell_abandoned(&mut said, false, &released.abandoned);
+        let _ = crate::preview::tell_dropped(&mut said, false, &released.previews);
+        let said = String::from_utf8_lossy(&said);
+        for line in said
+            .lines()
+            .chain(released.refused.iter().map(String::as_str))
+        {
+            log(&format!("{}: {line}", self.repository));
+        }
     }
 }
 
@@ -2047,9 +2303,18 @@ impl Task {
         bound: &Bound,
         clock: &dyn Clock,
         asks: bool,
+        released: &Released,
     ) -> Result<Report, String> {
-        let report = pass::pass(s, bound, &*bound.pulls, clock, asks, &mut self.kept)
-            .map_err(|e| format!("{e:#}"));
+        let report = pass::pass(
+            s,
+            bound,
+            &*bound.pulls,
+            clock,
+            asks,
+            &mut self.kept,
+            released,
+        )
+        .map_err(|e| format!("{e:#}"));
         match &report {
             Ok(r) => {
                 for line in &r.lines {
@@ -2215,6 +2480,7 @@ mod tests {
         refused: Option<String>,
         failed: Option<String>,
         gone: Arc<AtomicBool>,
+        beside: Option<Arc<dyn Beside>>,
     }
 
     impl Worker for Fake {
@@ -2256,6 +2522,67 @@ mod tests {
         fn gone(&mut self) -> bool {
             self.gone.load(Ordering::SeqCst)
         }
+
+        fn beside(&self) -> Option<Arc<dyn Beside>> {
+            self.beside.clone()
+        }
+    }
+
+    /// What a fake binding does beside its passes: each sign of life it
+    /// shows and each release begun counted, each release waiting at
+    /// `held`, half a two-minute bound apart.
+    #[derive(Clone)]
+    struct Apart {
+        shows: Arc<AtomicUsize>,
+        releases: Arc<AtomicUsize>,
+        releasing: Arc<AtomicBool>,
+        held: Hold,
+        moved: Moved,
+    }
+
+    impl Apart {
+        fn new(moved: &Moved) -> Apart {
+            Apart {
+                shows: Arc::default(),
+                releases: Arc::default(),
+                releasing: Arc::default(),
+                held: Hold::default(),
+                moved: moved.clone(),
+            }
+        }
+
+        fn shows(&self) -> usize {
+            self.shows.load(Ordering::SeqCst)
+        }
+
+        fn releases(&self) -> usize {
+            self.releases.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Beside for Apart {
+        fn alive_every(&self) -> Duration {
+            Duration::from_secs(60)
+        }
+
+        fn show_alive(&self) {
+            self.shows.fetch_add(1, Ordering::SeqCst);
+            self.moved.mark();
+        }
+
+        fn begin_release(&self) -> bool {
+            self.releasing
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        }
+
+        fn release(&self) {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+            self.moved.mark();
+            self.held.wait();
+            self.releasing.store(false, Ordering::SeqCst);
+            self.moved.mark();
+        }
     }
 
     /// The fakes' binding: work in play where `work` says; a repository
@@ -2274,6 +2601,8 @@ mod tests {
         remote: Option<String>,
         /// The repositories' workers find them gone.
         gone: Arc<AtomicBool>,
+        /// What each binding does beside its passes.
+        apart: Option<Apart>,
     }
 
     impl Fakes {
@@ -2282,6 +2611,7 @@ mod tests {
             let (refused, panics) = (self.refused.clone(), self.panics.clone());
             let (remote, gone) = (self.remote.clone(), self.gone.clone());
             let failed = self.failed.clone();
+            let apart = self.apart.clone();
             Arc::new(move |r: &Path| {
                 locked(&seen.binds).push(r.to_path_buf());
                 seen.moved.mark();
@@ -2301,6 +2631,7 @@ mod tests {
                         .filter(|(f, _)| f == r)
                         .map(|(_, words)| words.clone()),
                     gone: gone.clone(),
+                    beside: apart.clone().map(|a| Arc::new(a) as Arc<dyn Beside>),
                 }) as Box<dyn Worker>)
             })
         }
@@ -2456,6 +2787,88 @@ mod tests {
             })
             .await;
             assert_eq!(fakes.seen.binds(&repo), 2);
+        });
+    }
+
+    /// 77 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`;
+    /// the fix `a-hosts-sign-of-life-keeps-its-own-clock`): while a pass
+    /// waits ten minutes on a release or a round, the worker shows this
+    /// host's sign of life on its own clock, half the bound apart, once a
+    /// minute; once the worker lets its binding go, it shows none.
+    #[test]
+    fn a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let repo = PathBuf::from("/host/a.git");
+            let mut fakes = Fakes::default();
+            let apart = Apart::new(&fakes.seen.moved);
+            fakes.apart = Some(apart.clone());
+            fakes.work.store(true, Ordering::SeqCst);
+            let tasks = fakes.tasks(&kit);
+            fakes.held.shut();
+            tasks.handle(&repo).wake();
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                reading(&tasks, &repo)
+            })
+            .await;
+            assert_eq!(apart.shows(), 0);
+            for minute in 1..=10 {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                until(&fakes.seen.moved, &[], || apart.shows() == minute).await;
+            }
+            assert!(fakes.seen.passes(&repo).is_empty(), "the pass waits still");
+            // The pass ends with nothing in play, and the worker lets its
+            // binding go.
+            fakes.work.store(false, Ordering::SeqCst);
+            fakes.held.open();
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.passes(&repo).len() == 1 && !tasks.holds(&repo)
+            })
+            .await;
+            settled().await;
+            let shown = apart.shows();
+            for _ in 0..5 {
+                tokio::time::advance(Duration::from_secs(60)).await;
+                settled().await;
+            }
+            assert_eq!(apart.shows(), shown, "none once the binding is let go");
+        });
+    }
+
+    /// 97, previews-1 101 (the fix `a-hosts-sign-of-life-keeps-its-own-clock`):
+    /// each pass begins a release apart from it, one at a time; a release
+    /// that waits holds no pass, and the pass after it ends begins the next.
+    #[test]
+    fn a_release_apart_from_the_passes_holds_none_of_them() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let repo = PathBuf::from("/host/a.git");
+            let mut fakes = Fakes::default();
+            let apart = Apart::new(&fakes.seen.moved);
+            apart.held.shut();
+            fakes.apart = Some(apart.clone());
+            fakes.work.store(true, Ordering::SeqCst);
+            let tasks = fakes.tasks(&kit);
+            // Each pass counted and ended, its next tick set from its end.
+            let passed = |n: usize| fakes.seen.passes(&repo).len() == n && !reading(&tasks, &repo);
+            tasks.handle(&repo).wake();
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                passed(1) && apart.releases() == 1
+            })
+            .await;
+            for passes in 2..=4 {
+                tokio::time::advance(tick(false)).await;
+                until(&fakes.seen.moved, &[(&tasks, &repo)], || passed(passes)).await;
+            }
+            assert_eq!(apart.releases(), 1, "one release at a time");
+            apart.held.open();
+            until(&fakes.seen.moved, &[], || {
+                !apart.releasing.load(Ordering::SeqCst)
+            })
+            .await;
+            tokio::time::advance(tick(false)).await;
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                passed(5) && apart.releases() == 2
+            })
+            .await;
         });
     }
 

@@ -184,6 +184,10 @@ pub struct RemoteRefs {
     /// read (rule core.5). A refused write, and the lock's end, fetch
     /// again (the change `the-gate-runs-in-five-minutes`, design D6).
     rounds: Rounds,
+    /// 77: held while this host's sign of life is written, so a round's
+    /// and the one `sluice host` shows on its own clock never push its ref
+    /// at once.
+    beating: Mutex<()>,
 }
 
 /// The branches whose lock a binding holds, each with the remotes whose
@@ -241,6 +245,7 @@ impl RemoteRefs {
             asked: std::sync::atomic::AtomicBool::new(false),
             held: std::sync::atomic::AtomicBool::new(false),
             rounds: Arc::default(),
+            beating: Mutex::default(),
         }
     }
 
@@ -1143,8 +1148,10 @@ impl State for RemoteRefs {
         Ok(())
     }
 
-    /// 77: `refs/sluice/hosts/<host>`, rewritten by that host alone.
+    /// 77: `refs/sluice/hosts/<host>`, rewritten by that host alone, one
+    /// write at a time.
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
+        let _one = self.beating.locked();
         let blob = self.blob(beat)?;
         let commit = self.commit(
             &BTreeMap::from([("beat.json".to_string(), blob)]),

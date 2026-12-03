@@ -139,6 +139,51 @@ pub struct Sluice<'a> {
     held: bool,
     /// 129: each policy read, by the revision it was read at.
     policies: Keeping<'a>,
+    /// 77: where it keeps the sign of life its rounds show, which outlives
+    /// it, so the host process shows it again between them.
+    alive: Option<&'a SignOfLife>,
+    /// 97, previews-1 101: whether the host process releases the places
+    /// nobody can use apart from this sluice's rounds, so a round releases
+    /// none of them itself.
+    releases_apart: bool,
+}
+
+/// 77, 107: this host's sign of life as a round last showed it, kept
+/// beside a binding across its passes, so `sluice host` shows it again
+/// on a clock of its own, whatever a round or a release takes
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`): the
+/// system it named, and how many times a round showed it.
+#[derive(Default)]
+pub struct SignOfLife {
+    /// The system the last round's sign of life named, where a round
+    /// showed one.
+    shown: std::sync::Mutex<Option<Option<String>>>,
+    rounds: std::sync::atomic::AtomicU64,
+}
+
+impl SignOfLife {
+    /// How many times a round showed it.
+    pub fn rounds(&self) -> u64 {
+        self.rounds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A round showed it, naming `home`.
+    fn shown(&self, home: Option<&str>) {
+        *self
+            .shown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(home.map(str::to_string));
+        self.rounds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The system the last round named, where a round showed it.
+    fn last(&self) -> Option<Option<String>> {
+        self.shown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
 }
 
 /// 129: each policy a reader read, by the revision it was read at and
@@ -285,6 +330,29 @@ impl<'a> Sluice<'a> {
             guarding: false,
             held: false,
             policies: Keeping::Own(Policies::default()),
+            alive: None,
+            releases_apart: false,
+        }
+    }
+
+    /// The same sluice, keeping in `alive` the sign of life its rounds
+    /// show, which outlives it: `sluice host` shows it again between its
+    /// rounds ([`Sluice::show_alive_again`]; 77).
+    pub fn showing(self, alive: &'a SignOfLife) -> Self {
+        Sluice {
+            alive: Some(alive),
+            ..self
+        }
+    }
+
+    /// The same sluice, its rounds releasing no place whose worktree is
+    /// gone and no preview nobody can use: `sluice host` releases them
+    /// apart from its passes, so a long release holds no round (97,
+    /// previews-1 101).
+    pub fn releasing_apart(self) -> Self {
+        Sluice {
+            releases_apart: true,
+            ..self
         }
     }
 
