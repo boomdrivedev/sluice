@@ -192,31 +192,34 @@ pub struct Given {
 /// credential helper (`gitcredentials(7)`, `git-credential(1)`): run with
 /// its arguments and then the operation, with no shell, in a process group
 /// of its own, what is asked written on its standard input (record 0108).
-/// A command [`CredentialCommand::answered_by`] makes is answered by what
-/// it is given in place of a program, as a test's is.
+/// A command a test's `CredentialCommand::answered_by` makes is answered
+/// by what it is given in place of a program.
 #[derive(Clone)]
 pub struct CredentialCommand {
     program: PathBuf,
     args: Vec<String>,
     limit: Duration,
+    #[cfg(any(test, feature = "test-util"))]
     answers: Option<std::sync::Arc<dyn CredentialRun>>,
 }
 
 /// What answers a credential command in place of its program: the
 /// operation and what is asked on its standard input in, how the command
 /// ended and what it printed out.
+#[cfg(any(test, feature = "test-util"))]
 pub trait CredentialRun: Send + Sync {
     fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended>;
 }
 
 impl std::fmt::Debug for CredentialCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CredentialCommand")
-            .field("program", &self.program)
+        let mut d = f.debug_struct("CredentialCommand");
+        d.field("program", &self.program)
             .field("args", &self.args)
-            .field("limit", &self.limit)
-            .field("answered", &self.answers.is_some())
-            .finish()
+            .field("limit", &self.limit);
+        #[cfg(any(test, feature = "test-util"))]
+        d.field("answered", &self.answers.is_some());
+        d.finish()
     }
 }
 
@@ -227,11 +230,7 @@ impl PartialEq for CredentialCommand {
         self.program == other.program
             && self.args == other.args
             && self.limit == other.limit
-            && match (&self.answers, &other.answers) {
-                (None, None) => true,
-                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                _ => false,
-            }
+            && self.answered_alike(other)
     }
 }
 
@@ -255,12 +254,32 @@ impl CredentialCommand {
             program: program.into(),
             args,
             limit: COMMAND_LIMIT,
+            #[cfg(any(test, feature = "test-util"))]
             answers: None,
         }
     }
 
+    /// Whether `self` and `other` are answered by one thing: by their
+    /// programs, or by one answer a test gave both.
+    #[cfg(any(test, feature = "test-util"))]
+    fn answered_alike(&self, other: &CredentialCommand) -> bool {
+        match (&self.answers, &other.answers) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` are answered by one thing: their
+    /// programs, in a build that holds no test's answers.
+    #[cfg(not(any(test, feature = "test-util")))]
+    fn answered_alike(&self, _: &CredentialCommand) -> bool {
+        true
+    }
+
     /// The command named `program`, answered by `answers` in place of a
     /// program that runs.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn answered_by(
         program: impl Into<PathBuf>,
         answers: std::sync::Arc<dyn CredentialRun>,
@@ -408,6 +427,7 @@ impl CredentialCommand {
     fn run(&self, operation: &str, input: &str, kept: u64) -> Result<Ended> {
         let failed =
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
+        #[cfg(any(test, feature = "test-util"))]
         if let Some(answers) = &self.answers {
             return answers.run(operation, input).map_err(failed);
         }

@@ -7,6 +7,7 @@
 //! comment, an edit, a draft or ready mark, a close, moves its
 //! `updated_at`, as GitHub's does; another system's check moves nothing.
 
+#[cfg(any(test, feature = "test-util"))]
 pub mod api;
 
 use std::collections::BTreeMap;

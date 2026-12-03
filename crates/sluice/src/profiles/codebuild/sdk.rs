@@ -51,6 +51,7 @@ pub struct Chain {
     /// [`https`], as a fake of AWS answers each call in the test's own
     /// process with no connection, with credentials of no one and nothing
     /// of the host's AWS files or environment read.
+    #[cfg(any(test, feature = "test-util"))]
     pub client: Option<SharedHttpClient>,
 }
 
@@ -74,11 +75,24 @@ impl Chain {
 
     /// For a test: every call made through `client`, as [`Chain::client`]
     /// says.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn answered_by(client: SharedHttpClient) -> Chain {
         Chain {
             client: Some(client),
             ..Chain::default()
         }
+    }
+
+    /// The client a test gives every call to, where it gave one.
+    #[cfg(any(test, feature = "test-util"))]
+    fn answering(&self) -> Option<&SharedHttpClient> {
+        self.client.as_ref()
+    }
+
+    /// No client: a build that holds no test's client.
+    #[cfg(not(any(test, feature = "test-util")))]
+    fn answering(&self) -> Option<&SharedHttpClient> {
+        None
     }
 
     /// Record 0119 (design D9): the SDK's configuration for a call in
@@ -104,7 +118,7 @@ impl Chain {
         if let Some(files) = &self.files {
             loader = loader.profile_files(files.clone());
         }
-        if self.endpoint.is_some() || self.client.is_some() {
+        if self.endpoint.is_some() || self.answering().is_some() {
             use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
             let none = EnvConfigFiles::builder()
                 .with_file(EnvConfigFileKind::Config, "/dev/null")
@@ -119,7 +133,7 @@ impl Chain {
             if let Some(url) = &self.endpoint {
                 loader = loader.endpoint_url(url);
             }
-            if let Some(client) = &self.client {
+            if let Some(client) = self.answering() {
                 loader = loader.http_client(client.clone());
             }
             return loader;

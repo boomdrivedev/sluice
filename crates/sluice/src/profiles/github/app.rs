@@ -62,7 +62,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sluice_seams::Unanswered;
 
-use super::client::{Answerer, Budget, Client, Reroute, Transport};
+#[cfg(any(test, feature = "test-util"))]
+use super::client::Answerer;
+use super::client::{Budget, Client, Reroute, Transport};
 use super::kept::{self, Allowance, Bot, Kept, Pause};
 use crate::identity::{Asked, Author, CredentialCommand};
 use crate::instance::{Forge, Source};
@@ -429,6 +431,7 @@ impl App {
 
     /// `self`, each call answered by `answerer` in this process with no
     /// connection: a test's fake GitHub.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn answered_by(mut self, answerer: Answerer) -> App {
         self.transport = Transport::Answered(answerer);
         self.client = std::cell::OnceCell::new();

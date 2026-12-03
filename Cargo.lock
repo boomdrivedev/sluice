@@ -5492,6 +5492,7 @@ dependencies = [
  "sha2 0.10.9",
  "sigstore-trust-root",
  "sigstore-verify",
+ "sluice",
  "sluice-conformance",
  "sluice-core",
  "sluice-fakes",

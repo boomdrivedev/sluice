@@ -98,8 +98,15 @@ path = "tests/profiles/forge.rs"
 [features]
 # The acceptance tests that need a real tool (git), the check-tools tier.
 tools = []
+# The fakes and hooks that the crate's own tests take, and no build of
+# the library or the binary holds: GitHub's fake, and the calls to
+# GitHub, to a credential command and to AWS answered in the test's own
+# process. Only the dev-dependency below turns it on.
+test-util = []
 
 [dev-dependencies]
+# The crate's own test binaries take its fakes and hooks (`test-util`).
+sluice = { path = ".", features = ["test-util"] }
 # A test of sluice host's edge pauses tokio's clock and moves it.
 tokio = { workspace = true, features = ["test-util"] }
 ssh-key.workspace = true
