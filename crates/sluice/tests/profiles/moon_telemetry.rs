@@ -8,7 +8,6 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use opentelemetry_sdk::logs::InMemoryLogExporter;
@@ -42,11 +41,8 @@ impl Asks for OneTask {
 
 #[test]
 fn moon_runs_with_otel_while_telemetry_is_on() {
-    // A collector no one answers at.
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    let nobody = format!("http://{}", free.local_addr().unwrap());
-    drop(free);
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", nobody);
+    // A collector no one answers at: no connection is made to port 0.
+    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:0");
     // This binary runs with the host's environment: a host, or a sluice
     // run, that turns OpenTelemetry's signals off would leave telemetry
     // off here.
