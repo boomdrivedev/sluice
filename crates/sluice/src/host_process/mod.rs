@@ -77,6 +77,7 @@ pub mod tasks;
 pub mod transaction;
 pub mod version;
 pub mod watch;
+pub mod worktrees;
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -456,6 +457,12 @@ pub(crate) struct Hosting {
     /// protection's hook is put back in (the change
     /// `the-git-hook-asks-sluice-host`, design D4).
     pub hooks: protection::Hooks,
+    /// The file events of each repository whose worktrees are followed,
+    /// and each folder's follow (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+    /// follows a worktree").
+    pub worktree_events: worktrees::Events,
+    pub worktree_follows: worktrees::Follows,
 }
 
 /// The connections open: each from its accept until its task ends, a
@@ -1362,6 +1369,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             reads: reads::Reads::new(connected.clone()),
             followed: Default::default(),
             hooks: Default::default(),
+            worktree_events: Default::default(),
+            worktree_follows: Default::default(),
             tasks,
             paths,
             named,
@@ -2186,6 +2195,9 @@ async fn act(
         let _ = w.repository(repository);
         hosting.tasks.event(repository);
     }
+    for repository in &seen.worktrees {
+        hosting.worktree_events.event(repository);
+    }
     None
 }
 
@@ -2644,6 +2656,8 @@ impl subscription::Serves for Subscribed {
     type Document = serde_json::Value;
     type Report = pass::Report;
     type Guard = tasks::Follower;
+    type Worktree = protocol::WorktreeLine;
+    type Following = worktrees::Following;
 
     async fn serve(
         &self,
@@ -2715,6 +2729,21 @@ impl subscription::Serves for Subscribed {
         serde_json::from_str(output.stdout.trim()).unwrap_or_else(|_| {
             crate::told::document(crate::told::Kind::Internal, &output.stderr.join("\n"), &[])
         })
+    }
+
+    /// The worktree that holds `folder`, followed (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+    /// follows a worktree").
+    async fn follow(
+        &self,
+        folder: PathBuf,
+    ) -> subscription::Followed<protocol::WorktreeLine, worktrees::Following> {
+        worktrees::follow(&self.0, folder)
+    }
+
+    /// A folder in no repository leaves the subscription after its line.
+    fn unfollowed(&self, line: &protocol::WorktreeLine) -> bool {
+        line.repository.is_none()
     }
 }
 

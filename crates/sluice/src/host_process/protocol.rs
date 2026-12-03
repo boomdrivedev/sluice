@@ -75,8 +75,32 @@ pub struct Added {
 pub type SubscriptionAsk = super::subscription::Ask<FollowKind>;
 
 /// A line `sluice host` sends on a subscription: a folder's `document`, a
-/// folder's `pass`, or an error (design D6).
-pub type SubscriptionLine = super::subscription::Sent<serde_json::Value, Report>;
+/// folder's `pass`, a forecast, a followed worktree's line, or an error
+/// (design D6).
+pub type SubscriptionLine = super::subscription::Sent<serde_json::Value, Report, WorktreeLine>;
+
+/// A followed worktree, as `sluice host` reads it with gix (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+/// follows a worktree").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeLine {
+    /// The folder the client follows, as it named it.
+    pub folder: PathBuf,
+    /// The repository's common folder, absolute with no links; `None` for
+    /// a folder in no repository, which then leaves the subscription.
+    pub repository: Option<PathBuf>,
+    /// The worktree's top; `None` in a bare repository or its git folder.
+    pub top: Option<PathBuf>,
+    /// The branch checked out; `None` for a detached head.
+    pub branch: Option<String>,
+    /// The commit of the head; `None` where the branch has no commit.
+    pub head: Option<String>,
+    /// For each branch the repository's overview lists at a revision, how
+    /// many commits of the head are not on that revision.
+    pub ahead: std::collections::BTreeMap<String, u64>,
+    /// Each remote's address as it is configured, before any rewrite.
+    pub remotes: std::collections::BTreeMap<String, String>,
+}
 
 /// A submission a wait follows: its number and its branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
