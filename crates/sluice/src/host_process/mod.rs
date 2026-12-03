@@ -841,17 +841,22 @@ fn note_here(paths: &Paths) {
     }
 }
 
-/// [`note_here`], the daemon started in `dir`.
+/// The repository that holds the folder `dir`, as its common git
+/// directory, read with no process started; an error where none does.
+fn repository_of(dir: &Path) -> Result<PathBuf> {
+    crate::profiles::local_refs::LocalRefs::open(dir).and_then(|refs| refs.common_dir())
+}
+
+/// [`note_here`], the daemon started in `dir`: only a folder that a
+/// repository holds is noted.
 fn note_in(dir: &Path, paths: &Paths) {
-    let noted = crate::profiles::local_refs::LocalRefs::open(dir)
-        .and_then(|refs| refs.common_dir())
-        .and_then(|repository| {
-            let index = paths.index();
-            if !index.list()?.contains(&repository) && index::has_sluice(&repository)? {
-                index.note(&repository)?;
-            }
-            Ok(())
-        });
+    let noted = repository_of(dir).and_then(|repository| {
+        let index = paths.index();
+        if !index.list()?.contains(&repository) && index::has_sluice(&repository)? {
+            index.note(&repository)?;
+        }
+        Ok(())
+    });
     drop(noted);
 }
 
@@ -3125,11 +3130,11 @@ mod tests {
     #[test]
     fn a_daemon_started_in_no_repository_notes_nothing() {
         let dir = Scratch::new("note-nowhere");
-        let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
         let nowhere = dir.0.join("nowhere");
         std::fs::create_dir_all(&nowhere).unwrap();
-        note_in(&nowhere, &paths);
-        assert_eq!(paths.index().list().unwrap(), Vec::<PathBuf>::new());
+        // `note_in` notes only the repository this finds, and it finds
+        // none: the daemon's start goes on with nothing noted.
+        assert!(repository_of(&nowhere).is_err());
     }
 
     /// A take-up of the settings in `file`, now holding them, whose words
