@@ -1,13 +1,7 @@
-//! A command line sluice cannot read exits 64, apart from a conflict's 2,
-//! and help and the version still exit 0. The command line is read before
-//! any repository is opened, so these run nothing else. Two scenarios run
-//! the binary for its exits; what a line reads as, refused or not, and
-//! what help says, is read in the test's own process, as the binary
-//! reads it with `Cli::try_parse`.
-
-mod support;
-
-use std::process::{Command, Output};
+//! What a command line reads as, refused or not, and what help says, read
+//! in the test's own process as the binary reads it with `Cli::try_parse`.
+//! The binary's exits for help, the version and a line it cannot read are
+//! the end-to-end set's (`end_to_end::forge::the_command_line_is_read_before_anything_runs`).
 
 use clap::error::ErrorKind;
 use clap::Parser as _;
@@ -31,22 +25,6 @@ fn refused(args: &[&str]) -> String {
             e.to_string()
         }
     }
-}
-
-fn sluice(args: &[&str]) -> Output {
-    support::isolated(&mut Command::new(env!("CARGO_BIN_EXE_sluice")))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-#[test]
-fn an_unknown_flag_exits_usage_on_stderr() {
-    let out = sluice(&["status", "--stat", "x"]);
-    assert_eq!(out.status.code(), Some(sluice::USAGE));
-    assert!(out.stdout.is_empty());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--stat"), "{err}");
 }
 
 #[test]
@@ -76,15 +54,6 @@ fn a_drive_with_check_or_status_is_refused() {
     for flag in ["--check", "--status"] {
         let err = refused(&["submit", "main", "--drive", "d1", flag]);
         assert!(err.contains("--drive"), "{err}");
-    }
-}
-
-#[test]
-fn help_and_version_exit_zero() {
-    for args in [&["--help"][..], &["submit", "--help"], &["--version"]] {
-        let out = sluice(args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(!out.stdout.is_empty(), "{args:?}");
     }
 }
 

@@ -6061,3 +6061,79 @@ fn a_one_shot_overview_lists_requests_taken_in_elsewhere() {
     assert!(under.join("\n").contains(&rows), "{said}");
     assert!(g.of(n).is_empty(), "A took nothing in");
 }
+
+/// A wait's every pause is a Ctrl-C: the wait stops at its first.
+struct Stopped;
+
+impl Pause for Stopped {
+    fn pause(&self) -> bool {
+        false
+    }
+}
+
+/// group-submit, "Stopped while both are open": a waiting act of two pull
+/// requests, every condition holding, neither decided since the runs are
+/// held. Stopped with Ctrl-C, it says each one still open with the wait
+/// that follows it by its number, and exits 130 (record 0130 D4).
+#[test]
+fn a_group_act_stopped_names_each_open_pull_requests_wait() {
+    let g = OnGitHub::new("");
+    g.f.world.hold_runs(true);
+    let ws = g.sessions(&["o1", "o2"]);
+    let mut args = vec!["submit", "main"];
+    for w in &ws {
+        args.extend(["--worktree", w.as_str()]);
+    }
+    let (code, said) = g.sluice_pausing(&args, &Stopped);
+    assert_eq!(code, sluice::STOPPED, "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    for name in ["o1", "o2"] {
+        let n = g.pull_of(name).number;
+        let still = format!("still open: #{n}; sluice wait main --pull-request {n}");
+        assert!(lines.contains(&still.as_str()), "{still:?} in {said}");
+    }
+}
+
+/// overview, "A watch reads none of them itself": host A follows its pull
+/// request, which host B holds. The overview a watch's subscription gets,
+/// made by one host process across its ticks, carries the request's row
+/// as A last kept it and reads nothing from GitHub for it; once what A
+/// keeps of the request moves, as another process's read would move it,
+/// the next carries it moved (core.31; design D25).
+#[test]
+fn the_overview_a_watch_gets_carries_a_followed_request_as_kept() {
+    let g = OnGitHub::unled("", "");
+    let (_w, pull) = g.opened_here_held_by_b("watched");
+    let n = pull.number;
+    g.held_there(n, &pull.head, 1406);
+    g.pass();
+    let reads = |g: &OnGitHub| {
+        (
+            g.calls(&format!("pull/{n}")),
+            g.calls(&format!("posted/{}", pull.head)),
+            g.calls("list"),
+        )
+    };
+    let before = reads(&g);
+    let row = |g: &OnGitHub| {
+        let (code, out) = g.sluice(&["overview", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        row_of(main_of(&doc), n).clone()
+    };
+    let first = row(&g);
+    assert_eq!(first["queue"]["submission"], 1406, "{first}");
+    assert_eq!(first["state"], "queued: next on main", "{first}");
+    let path = g
+        .host()
+        .dir
+        .path()
+        .join("state/forge/follows/o/r/main.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    kept["requests"][n.to_string()]["title"] = "Renamed while watched".into();
+    std::fs::write(&path, kept.to_string()).unwrap();
+    let moved = row(&g);
+    assert_eq!(moved["title"], "Renamed while watched", "{moved}");
+    assert_eq!(reads(&g), before, "the overview read GitHub");
+    assert!(g.of(n).is_empty(), "A took nothing in");
+}

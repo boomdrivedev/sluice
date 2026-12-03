@@ -264,6 +264,151 @@ mod tests {
         }
     }
 
+    /// 88, 107, 111: GitHub Actions as a pool, against the fake GitHub: a
+    /// run is one dispatch of the pool's workflow on the signer's branch,
+    /// with the runner of its system and its claim; a job is read from the
+    /// run of the workflow that bears its claim in its title, queued,
+    /// running since its run job's start, or ended, recorded where its sign
+    /// job succeeded, or none (record 0122; design D12). GitHub refuses a
+    /// dispatch carrying an input the workflow does not declare, so the
+    /// fake refuses one carrying any input `sluice.yml` does not; a wake
+    /// dispatches nothing, the workflow running no round (design D11).
+    #[test]
+    fn the_pools_calls() {
+        use crate::profiles::github::fake::api::testing::{skipping, KEY};
+        use crate::profiles::github::fake::api::{json as answer, Api};
+        use crate::scratch_repo::ScratchRepo;
+        let api = Api::start(|r| {
+            let path = r.path.as_str();
+            if path == "/repos/o/r/installation" {
+                return answer(200, json!({ "id": 7, "app_id": 4242, "permissions": {} }));
+            }
+            if path.ends_with("/access_tokens") {
+                let ends = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+                return answer(
+                    201,
+                    json!({ "token": "token-1", "expires_at": ends.to_rfc3339() }),
+                );
+            }
+            if path == "/repos/o/r/actions/workflows/sluice.yml/dispatches" && r.method == "POST" {
+                const DECLARED: [&str; 5] = ["claim", "branch", "combination", "system", "runner"];
+                let body: Value = serde_json::from_str(&r.body).unwrap_or_default();
+                let unexpected: Vec<&String> = body["inputs"]
+                    .as_object()
+                    .map(|o| {
+                        o.keys()
+                            .filter(|k| !DECLARED.contains(&k.as_str()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !unexpected.is_empty() {
+                    let message = format!("Unexpected inputs provided: {unexpected:?}");
+                    return answer(422, json!({ "message": message }));
+                }
+                return (204, vec![], String::new());
+            }
+            if path.starts_with("/repos/o/r/actions/workflows/sluice.yml/runs") {
+                return answer(
+                    200,
+                    json!({ "workflow_runs": [
+                        { "id": 1, "display_title": "sluice pool/forge/7", "status": "queued" },
+                        { "id": 2, "display_title": "sluice pool/forge/9", "status": "in_progress" },
+                        { "id": 3, "display_title": "sluice pool/forge/10", "status": "completed",
+                          "html_url": "https://github.com/o/r/actions/runs/3" },
+                        { "id": 4, "display_title": "sluice pool/forge/11", "status": "completed",
+                          "html_url": "https://github.com/o/r/actions/runs/4" },
+                    ] }),
+                );
+            }
+            let jobs = match path.split('?').next().unwrap_or_default() {
+                "/repos/o/r/actions/runs/2/jobs" => json!([
+                    { "name": "run", "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
+                    { "name": "sign", "status": "queued" },
+                ]),
+                "/repos/o/r/actions/runs/3/jobs" => json!([
+                    { "name": "run", "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
+                    { "name": "sign", "status": "completed", "conclusion": "success" },
+                ]),
+                "/repos/o/r/actions/runs/4/jobs" => json!([
+                    { "name": "run", "status": "completed", "conclusion": "cancelled" },
+                    { "name": "sign", "status": "completed", "conclusion": "skipped" },
+                ]),
+                _ => return answer(404, json!({ "message": "Not Found" })),
+            };
+            answer(200, json!({ "jobs": jobs }))
+        });
+        let dir = ScratchRepo::new("actions-pool");
+        dir.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+        let app = App::new(4242, KEY, api.url(), Box::new(chrono::Utc::now), skipping())
+            .unwrap()
+            .answered_by(api.answerer());
+        let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
+        let pool = Actions::new(Rc::new(app), dir.path());
+        pool.launch(&Launch {
+            pool: "forge".into(),
+            kind: kind.clone(),
+            signer: github(&[
+                ("workflow", ".github/workflows/sluice.yml"),
+                ("ref", "refs/heads/main"),
+            ]),
+            runner: "macos-15".into(),
+            remote: Some("origin".into()),
+            branch: "main".into(),
+            candidate: "c3".into(),
+            combination: sluice_seams::Rev::new("c0ffee"),
+            system: Some("macos-arm64".into()),
+            claim: "pool/forge/7".into(),
+        })
+        .unwrap();
+        let sent = api
+            .requests()
+            .into_iter()
+            .find(|r| r.path.ends_with("/dispatches"))
+            .unwrap();
+        let body: Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["ref"], "main");
+        assert_eq!(body["inputs"]["mode"], Value::Null);
+        assert_eq!(body["inputs"]["branch"], "main");
+        assert_eq!(body["inputs"]["system"], "macos-arm64");
+        assert_eq!(body["inputs"]["runner"], "macos-15");
+        assert_eq!(body["inputs"]["claim"], "pool/forge/7");
+        assert_eq!(body["inputs"]["combination"], "c0ffee");
+        // Record 0122 (design D12): where each claim's job stands.
+        let runners = BTreeMap::new();
+        let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
+        assert_eq!(job("pool/forge/7"), Job::Queued);
+        assert_eq!(
+            job("pool/forge/9"),
+            Job::Running {
+                since: "2026-11-16T09:00:00Z".into()
+            }
+        );
+        assert_eq!(
+            job("pool/forge/10"),
+            Job::Ended {
+                recorded: true,
+                why: None
+            }
+        );
+        // 115 as amended 2026-11-18 (record 0031 as amended 2026-11-18): a
+        // job lost names its workflow run, where GitHub keeps its log.
+        assert_eq!(
+            job("pool/forge/11"),
+            Job::Ended {
+                recorded: false,
+                why: Some(
+                    "pool/forge/11's job ended with no record of its run; its log is at \
+                     https://github.com/o/r/actions/runs/4"
+                        .into()
+                )
+            }
+        );
+        assert_eq!(job("pool/forge/8"), Job::None);
+        let sent = api.requests().len();
+        pool.wake(&kind, "main", Some("origin")).unwrap();
+        assert_eq!(api.requests().len(), sent, "a wake calls nothing");
+    }
+
     #[test]
     fn a_github_table_names_its_workflow_file() {
         let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);

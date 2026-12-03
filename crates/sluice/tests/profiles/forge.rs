@@ -1,25 +1,20 @@
-//! sluice's identity on GitHub, against a fake of GitHub's API on a port
-//! the system picks (C.4 pushed refs). The tests that need git are in
-//! the check-tools tier.
+//! sluice's identity on GitHub, against a fake of GitHub's API that
+//! answers each call in this process, with no connection (C.4 pushed
+//! refs). Nothing here starts a process or binds a socket.
 
 #[path = "../support/mod.rs"]
 mod support;
 
-#[path = "forge/github.rs"]
-mod github;
-
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
 use sluice::identity::{CredentialCommand, Identity};
 use sluice::profiles::github::check::{check, Finding};
-use sluice::profiles::github::{App, Bearer, Repo};
+use sluice::profiles::github::fake::api::{json, Answer, Api as Fake, Request};
+use sluice::profiles::github::{App, Repo};
 use sluice::retry::Policy;
-use support::http::{json, Answer, Fake, Request};
 
 const KEY: &[u8] = include_bytes!("forge/test-key.pem");
 const APP: u64 = 4242;
@@ -217,6 +212,7 @@ fn app(fake: &Fake, clock: &Clock) -> App {
         policy(),
     )
     .unwrap()
+    .answered_by(fake.answerer())
 }
 
 /// A credential command of the test's own (record 0108), answered in this
@@ -339,11 +335,11 @@ fn script_log(scratch: &support::Scratch) -> Vec<String> {
 
 /// The app whose tokens `command` gives, on the fake API, its clock `now`.
 fn commanded(
-    fake_url: &str,
+    fake: &Fake,
     command: CredentialCommand,
     now: sluice::profiles::github::app::Now,
 ) -> App {
-    App::commanded(APP, command, fake_url, now, policy())
+    App::commanded(APP, command, fake.url(), now, policy()).answered_by(fake.answerer())
 }
 
 fn minted(fake: &Fake) -> usize {
@@ -388,7 +384,7 @@ fn the_bot_under_a_command_is_the_viewers() {
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("command-bot");
     let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
     assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
     let asked: Vec<String> = fake
@@ -459,7 +455,7 @@ fn the_apps_author_under_a_command_is_the_viewers_bot() {
     let fake = Forge::new(&clock).start();
     let scratch = support::Scratch::new("author-command");
     let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
     let asked: Vec<String> = fake
         .requests()
@@ -501,7 +497,7 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
     forge.viewer_is("octocat");
     let scratch = support::Scratch::new("author-a-persons");
     let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     let e = format!("{:#}", app.author(&repo()).unwrap_err());
     assert!(e.contains("octocat, who is no app's bot"), "{e}");
     assert!(
@@ -589,7 +585,7 @@ fn a_commands_token_is_got_once_before_each_end() {
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
     let command = credential_script(&scratch, counting(End::Hourly));
     let at = clock.clone();
-    let app = commanded(fake.url(), command, Box::new(move || at.now()));
+    let app = commanded(&fake, command, Box::new(move || at.now()));
     let mut seen = Vec::new();
     for minute in 0..=120 {
         clock.set(start + TimeDelta::minutes(minute));
@@ -618,7 +614,7 @@ fn a_commands_token_with_no_end_is_held_until_refused() {
     let scratch = support::Scratch::new("command-no-end");
     let command = credential_script(&scratch, counting(End::None));
     let at = clock.clone();
-    let app = commanded(fake.url(), command, Box::new(move || at.now()));
+    let app = commanded(&fake, command, Box::new(move || at.now()));
     let start = clock.now();
     for minute in 0..=120 {
         clock.set(start + TimeDelta::minutes(minute));
@@ -640,7 +636,7 @@ fn a_commands_credentials_say_what_their_token_is() {
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
     let command = credential_script(&scratch, counting(End::After(3600)));
     let program = command.program().display().to_string();
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     let c = app.credentials("https://github.com/o/r.git").unwrap();
     assert_eq!(c.password, "token-1");
     assert!(
@@ -675,7 +671,7 @@ fn a_commands_token_for_another_repository_is_refused() {
     let scratch = support::Scratch::new("command-other");
     let command = credential_script(&scratch, counting(End::None));
     let program = command.program().display().to_string();
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     let err = format!("{:#}", app.token(&repo()).unwrap_err());
     assert!(err.contains(&program), "{err}");
     assert!(
@@ -726,7 +722,9 @@ fn ticking(clock: &Clock) -> sluice::profiles::github::app::Now {
 fn credentials_say_what_their_token_is_and_renew_buys_one() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let app = App::new(APP, KEY, fake.url(), ticking(&clock), policy()).unwrap();
+    let app = App::new(APP, KEY, fake.url(), ticking(&clock), policy())
+        .unwrap()
+        .answered_by(fake.answerer());
     let url = "https://github.com/o/r.git";
     let c = app.credentials(url).unwrap();
     assert_eq!(c.password, "token-1");
@@ -789,53 +787,6 @@ fn no_installation_withholds_the_credentials_and_says_what_to_do() {
         "{note}"
     );
     assert_eq!(fake.requests().len(), 1);
-}
-
-/// GitHub answers a renamed or transferred repository's old address with a
-/// redirect. The redirect is its answer, never followed, which would go
-/// without the token, and says to point the remote at the new address.
-fn a_redirect_is_githubs_answer_and_says_what_to_do() {
-    let clock = Clock::new();
-    let forge = Forge::new(&clock);
-    let minted = Mutex::new(0);
-    let fake = Fake::start(move |r: &Request| {
-        if !r.path.starts_with("/repos/o/r/pulls") {
-            return forge.answer(r, &minted);
-        }
-        let moved = "https://api.github.com/repositories/42/pulls";
-        let body = json!({ "message": "Moved Permanently", "url": moved });
-        (
-            301,
-            vec![
-                ("Location".into(), moved.into()),
-                ("Content-Type".into(), "application/json".into()),
-            ],
-            body.to_string(),
-        )
-    });
-    let app = app(&fake, &clock);
-    let err = format!(
-        "{:#}",
-        app.get("/repos/o/r/pulls", Bearer::Repo(&repo()))
-            .unwrap_err()
-    );
-    assert!(
-        err.starts_with("GET /repos/o/r/pulls: 301 Moved Permanently\nGitHub answers o/r from another address, as it does once a repository is renamed or transferred: point the remote that names o/r at the repository's new address"),
-        "{err}"
-    );
-    let asked: Vec<String> = fake.requests().into_iter().map(|r| r.path).collect();
-    assert_eq!(
-        asked
-            .iter()
-            .filter(|p| p.starts_with("/repos/o/r/pulls"))
-            .count(),
-        1,
-        "{asked:?}"
-    );
-    assert!(
-        asked.iter().all(|p| !p.starts_with("/repositories/")),
-        "{asked:?}"
-    );
 }
 
 fn failures(found: &[Finding]) -> Vec<&str> {
@@ -958,7 +909,7 @@ fn forge_check_names_each_failure() {
 fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (support::Scratch, App) {
     let scratch = support::Scratch::new(name);
     let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(fake.url(), command, ticking(clock)).serving_git(fake.url());
+    let app = commanded(fake, command, ticking(clock)).serving_git(fake.url());
     (scratch, app)
 }
 
@@ -1010,120 +961,6 @@ fn forge_check_with_a_command_names_each_failure() {
         f[1].contains("the token may not push to o/r")
             && f[1].contains("give the app Contents read and write"),
         "{f:?}"
-    );
-}
-
-/// The app's pull request calls against the fake API, answered from the
-/// file-backed fake: what a person does there reads back through the app
-/// as GitHub would show it, and what the app posts lands there.
-fn the_apps_pull_request_calls() {
-    use sluice::profiles::github::forge::{approvals, Forge as _, Posting, Standing, Status};
-    let dir = support::Scratch::new("forge-pulls");
-    let gh = github::GitHub::start(&github::file(dir.path()), None);
-    let app = App::new(APP, KEY, gh.url(), Box::new(Utc::now), policy()).unwrap();
-    let f = &gh.forge;
-    let r = repo();
-    let a = f
-        .open_by("ann", "main", "unit/a", "aaa", false, None)
-        .unwrap();
-    let d = f
-        .open_by("dan", "main", "unit/d", "ddd", true, Some("dan/r"))
-        .unwrap();
-    f.open_by("cat", "bolt/x", "unit/c", "ccc", false, None)
-        .unwrap();
-    let pulls = app.pulls(&r, "main").unwrap();
-    assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [a, d]);
-    assert_eq!(pulls[0].author, "ann");
-    assert_eq!(pulls[0].head, "aaa");
-    assert!(pulls[0].from_repo(&r) && !pulls[1].from_repo(&r) && pulls[1].draft);
-    assert_eq!(app.pull(&r, 99).unwrap(), None);
-
-    f.review(a, "bob", "APPROVED", "old").unwrap();
-    f.review(a, "cat", "APPROVED", "aaa").unwrap();
-    assert_eq!(approvals(&app.reviews(&r, a).unwrap(), "aaa"), 1);
-    f.check("aaa", "qa/approved", Standing::Passed).unwrap();
-    f.check("aaa", "ci", Standing::Pending).unwrap();
-    let checks = app.checks(&r, "aaa").unwrap();
-    assert!(checks
-        .iter()
-        .any(|c| c.name == "qa/approved" && c.standing == Standing::Passed));
-    assert!(checks
-        .iter()
-        .any(|c| c.name == "ci" && c.standing == Standing::Pending));
-    f.set_draft(d, false).unwrap();
-    assert_eq!(app.readied(&r, d).unwrap().len(), 1);
-
-    // sluice's own check run, added then updated in place, and never
-    // counted among other systems' checks.
-    assert_eq!(app.posted(&r, "aaa").unwrap(), None);
-    let waiting = Posting {
-        status: Status::Queued,
-        title: "waiting".into(),
-        summary: "needs qa/approved".into(),
-        text: None,
-    };
-    app.post(&r, "aaa", None, &waiting).unwrap();
-    let first = app.posted(&r, "aaa").unwrap().unwrap();
-    assert_eq!(first.posting, waiting);
-    let landed = Posting {
-        status: Status::Success,
-        title: "landed".into(),
-        summary: String::new(),
-        text: Some("## sluice: landed\n| | Check |".into()),
-    };
-    app.post(&r, "aaa", Some(first.id), &landed).unwrap();
-    assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
-    assert_eq!(f.held().unwrap().posts.len(), 2);
-    assert!(app
-        .checks(&r, "aaa")
-        .unwrap()
-        .iter()
-        .all(|c| c.name != "sluice"));
-
-    app.comment(&r, a, "blamed").unwrap();
-    assert_eq!(app.comments(&r, a).unwrap(), ["blamed"]);
-    // ADR 0044: the check's text reads back, a check per check is sluice's
-    // and no other system's, and a comment is edited in place.
-    app.post_named(&r, "aaa", "sluice / a:test (linux-x64)", None, &waiting)
-        .unwrap();
-    let names: Vec<String> = app
-        .posted_all(&r, "aaa")
-        .unwrap()
-        .into_iter()
-        .map(|p| p.name)
-        .collect();
-    assert!(
-        names.contains(&"sluice / a:test (linux-x64)".to_string()),
-        "{names:?}"
-    );
-    assert!(app
-        .checks(&r, "aaa")
-        .unwrap()
-        .iter()
-        .all(|c| !c.name.starts_with("sluice")));
-    let c = app.comment_list(&r, a).unwrap().remove(0);
-    assert!(
-        c.url.contains(&format!("issuecomment-{}", c.id)),
-        "{}",
-        c.url
-    );
-    app.edit_comment(&r, c.id, "edited").unwrap();
-    assert_eq!(app.comments(&r, a).unwrap(), ["edited"]);
-    let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
-    assert!(opened.open && !opened.draft && opened.title == "E");
-    let drafted = app.open(&r, "main", "unit/f", "F", "", true).unwrap();
-    assert!(drafted.open && drafted.draft);
-    app.edit(&r, opened.number, None, "new body").unwrap();
-    let edited = app.pull(&r, opened.number).unwrap().unwrap();
-    assert_eq!(
-        (edited.title.as_str(), edited.body.as_str()),
-        ("E", "new body")
-    );
-    app.edit(&r, opened.number, Some("E, retitled"), "new body")
-        .unwrap();
-    assert_eq!(
-        app.pull(&r, opened.number).unwrap().unwrap().title,
-        "E, retitled"
     );
 }
 
@@ -1203,212 +1040,6 @@ fn live_pull_request_calls() {
         .unwrap();
 }
 
-/// 88, 107, 111: GitHub Actions as a pool, against the fake API: a run is
-/// one dispatch of the pool's workflow on the signer's branch, with the
-/// runner of its system and its claim; a job is read from the run of the
-/// workflow that bears its claim in its title, queued, running since its
-/// run job's start, or ended, recorded where its sign job succeeded, or
-/// none (record 0122; design D12). GitHub refuses a dispatch carrying an
-/// input the workflow does not declare, so the fake refuses one carrying
-/// any input `sluice.yml` does not; a wake dispatches nothing, the
-/// workflow running no round (design D11).
-#[test]
-fn the_pools_calls() {
-    use sluice::profiles::checks::Launcher;
-    use sluice::profiles::github::actions::Actions;
-    use sluice_seams::{Launch, Rev, Setting};
-    use std::collections::BTreeMap;
-
-    let clock = Clock::new();
-    let tokens = Forge::new(&clock);
-    let fake = Fake::start(move |r: &Request| {
-        let path = r.path.as_str();
-        if path == "/repos/o/r/installation" || path.ends_with("/access_tokens") {
-            return if path.ends_with("/access_tokens") {
-                json(
-                    201,
-                    json!({ "token": "token-1", "expires_at": (tokens.clock.now() + TimeDelta::hours(1)).to_rfc3339() }),
-                )
-            } else {
-                json(
-                    200,
-                    json!({ "id": INSTALLATION, "app_id": APP, "permissions": tokens.permissions }),
-                )
-            };
-        }
-        if path == "/repos/o/r/actions/workflows/sluice.yml/dispatches" && r.method == "POST" {
-            const DECLARED: [&str; 5] = ["claim", "branch", "combination", "system", "runner"];
-            let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
-            let unexpected: Vec<&String> = body["inputs"]
-                .as_object()
-                .map(|o| {
-                    o.keys()
-                        .filter(|k| !DECLARED.contains(&k.as_str()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if !unexpected.is_empty() {
-                return json(
-                    422,
-                    json!({ "message": format!("Unexpected inputs provided: {unexpected:?}") }),
-                );
-            }
-            return (204, vec![], String::new());
-        }
-        if path.starts_with("/repos/o/r/actions/workflows/sluice.yml/runs") {
-            return json(
-                200,
-                json!({ "workflow_runs": [
-                    { "id": 1, "display_title": "sluice pool/forge/7", "status": "queued" },
-                    { "id": 2, "display_title": "sluice pool/forge/9", "status": "in_progress" },
-                    { "id": 3, "display_title": "sluice pool/forge/10", "status": "completed",
-                      "html_url": "https://github.com/o/r/actions/runs/3" },
-                    { "id": 4, "display_title": "sluice pool/forge/11", "status": "completed",
-                      "html_url": "https://github.com/o/r/actions/runs/4" },
-                ] }),
-            );
-        }
-        if path.starts_with("/repos/o/r/actions/runs/2/jobs") {
-            return json(
-                200,
-                json!({ "jobs": [
-                    { "name": "run", "status": "in_progress", "started_at": "2026-11-16T09:00:00Z" },
-                    { "name": "sign", "status": "queued" },
-                ] }),
-            );
-        }
-        if path.starts_with("/repos/o/r/actions/runs/3/jobs") {
-            return json(
-                200,
-                json!({ "jobs": [
-                    { "name": "run", "status": "completed", "conclusion": "success", "started_at": "2026-11-16T09:00:00Z" },
-                    { "name": "sign", "status": "completed", "conclusion": "success" },
-                ] }),
-            );
-        }
-        if path.starts_with("/repos/o/r/actions/runs/4/jobs") {
-            return json(
-                200,
-                json!({ "jobs": [
-                    { "name": "run", "status": "completed", "conclusion": "cancelled" },
-                    { "name": "sign", "status": "completed", "conclusion": "skipped" },
-                ] }),
-            );
-        }
-        json(404, json!({ "message": "Not Found" }))
-    });
-    let dir = support::Scratch::new("pool-repo");
-    for args in [
-        &["init", "-q", "."][..],
-        &["remote", "add", "origin", "https://github.com/o/r.git"][..],
-    ] {
-        let out = support::git_command()
-            .current_dir(dir.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-    }
-    let table = |pairs: &[(&str, &str)]| -> (String, Setting) {
-        let t: BTreeMap<String, Setting> = pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), Setting::Text(v.to_string())))
-            .collect();
-        ("github".into(), Setting::Tables(vec![t]))
-    };
-    let kind = table(&[("workflow", ".github/workflows/sluice.yml")]);
-    let pool = Actions::new(Rc::new(app(&fake, &clock)), dir.path());
-    pool.launch(&Launch {
-        pool: "forge".into(),
-        kind: kind.clone(),
-        signer: table(&[
-            ("workflow", ".github/workflows/sluice.yml"),
-            ("ref", "refs/heads/main"),
-        ]),
-        runner: "macos-15".into(),
-        remote: Some("origin".into()),
-        branch: "main".into(),
-        candidate: "c3".into(),
-        combination: Rev::new("c0ffee"),
-        system: Some("macos-arm64".into()),
-        claim: "pool/forge/7".into(),
-    })
-    .unwrap();
-    let sent = fake
-        .requests()
-        .into_iter()
-        .find(|r| r.path.ends_with("/dispatches"))
-        .unwrap();
-    let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
-    assert_eq!(body["ref"], "main");
-    assert_eq!(body["inputs"]["mode"], serde_json::Value::Null);
-    assert_eq!(body["inputs"]["branch"], "main");
-    assert_eq!(body["inputs"]["system"], "macos-arm64");
-    assert_eq!(body["inputs"]["runner"], "macos-15");
-    assert_eq!(body["inputs"]["claim"], "pool/forge/7");
-    assert_eq!(body["inputs"]["combination"], "c0ffee");
-    // Record 0122 (design D12): where each claim's job stands.
-    use sluice_seams::Job;
-    let runners = std::collections::BTreeMap::new();
-    let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
-    assert_eq!(job("pool/forge/7"), Job::Queued);
-    assert_eq!(
-        job("pool/forge/9"),
-        Job::Running {
-            since: "2026-11-16T09:00:00Z".into()
-        }
-    );
-    assert_eq!(
-        job("pool/forge/10"),
-        Job::Ended {
-            recorded: true,
-            why: None
-        }
-    );
-    // 115 as amended 2026-11-18 (record 0031 as amended 2026-11-18): a job
-    // lost names its workflow run, where GitHub keeps its log.
-    assert_eq!(
-        job("pool/forge/11"),
-        Job::Ended {
-            recorded: false,
-            why: Some(
-                "pool/forge/11's job ended with no record of its run; its log is at \
-                 https://github.com/o/r/actions/runs/4"
-                    .into()
-            )
-        }
-    );
-    assert_eq!(job("pool/forge/8"), Job::None);
-    let sent = fake.requests().len();
-    pool.wake(&kind, "main", Some("origin")).unwrap();
-    assert_eq!(fake.requests().len(), sent, "a wake calls nothing");
-}
-
-// 134; rule core.29: every call to GitHub's API under the retry policy.
-
-/// The fake GitHub holding one open pull request from `unit/a` at `aaa`,
-/// its number, and the app calling it under `policy`.
-fn on_github(name: &str, policy: Rc<Policy>) -> (support::Scratch, github::GitHub, App, u64) {
-    let dir = support::Scratch::new(name);
-    let gh = github::GitHub::start(&github::file(dir.path()), None);
-    let app = App::new(APP, KEY, gh.url(), Box::new(Utc::now), policy).unwrap();
-    let n = gh
-        .forge
-        .open_by("ann", "main", "unit/a", "aaa", false, None)
-        .unwrap();
-    (dir, gh, app, n)
-}
-
-fn waiting() -> sluice::profiles::github::forge::Posting {
-    use sluice::profiles::github::forge::{Posting, Status};
-    Posting {
-        status: Status::Queued,
-        title: "waiting".into(),
-        summary: "needs qa/approved".into(),
-        text: None,
-    }
-}
-
 /// The remote-retry spec's "The forge's API refuses a token": a call
 /// answered 401 on the token held is made again on one bought afresh,
 /// which sluice holds after.
@@ -1432,7 +1063,9 @@ fn a_call_refused_its_token_is_made_on_a_fresh_one() {
     });
     // A clock that moves on at each reading, so the fresh token is
     // settled at once.
-    let app = App::new(APP, KEY, fake.url(), ticking(&clock), policy()).unwrap();
+    let app = App::new(APP, KEY, fake.url(), ticking(&clock), policy())
+        .unwrap()
+        .answered_by(fake.answerer());
     assert_eq!(app.pull(&repo(), 7).unwrap().unwrap().number, 7);
     let asked: Vec<_> = fake
         .requests()
@@ -1486,7 +1119,7 @@ fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
     let command = credential_script(&scratch, counting(End::None));
     // A clock that moves on at each reading, so the fresh token is
     // settled at once.
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     assert_eq!(app.pull(&repo(), 7).unwrap().unwrap().number, 7);
     assert_eq!(pull_reads(&fake), ["Bearer token-1", "Bearer token-2"]);
     assert_eq!(script_log(&scratch), ["get", "erase token-1", "get"]);
@@ -1511,9 +1144,10 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
     let threads: Vec<_> = (0..8)
         .map(|_| {
             let (command, tokens, start) = (command.clone(), tokens.clone(), start.clone());
-            let url = fake.url().to_string();
+            let (url, answerer) = (fake.url().to_string(), fake.answerer());
             std::thread::spawn(move || {
                 let app = App::commanded(APP, command, &url, Box::new(Utc::now), policy())
+                    .answered_by(answerer)
                     .holding(tokens);
                 start.wait();
                 app.token(&repo()).unwrap()
@@ -1537,10 +1171,12 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
         Box::new(Utc::now),
         policy(),
     )
+    .answered_by(fake.answerer())
     .holding(tokens.clone());
     assert_eq!(again.token(&repo()).unwrap(), "token-1");
-    let other =
-        App::commanded(APP + 1, command, fake.url(), Box::new(Utc::now), policy()).holding(tokens);
+    let other = App::commanded(APP + 1, command, fake.url(), Box::new(Utc::now), policy())
+        .answered_by(fake.answerer())
+        .holding(tokens);
     assert_eq!(other.token(&repo()).unwrap(), "token-2");
     assert_eq!(script_log(&scratch), ["get", "get"]);
 }
@@ -1559,8 +1195,8 @@ fn a_token_got_afresh_is_the_one_another_refused_takes() {
     let scratch = support::Scratch::new("command-shared-renew");
     let command = credential_script(&scratch, counting(End::None));
     let tokens = Tokens::default();
-    let one = commanded(fake.url(), command.clone(), ticking(&clock)).holding(tokens.clone());
-    let two = commanded(fake.url(), command, ticking(&clock)).holding(tokens);
+    let one = commanded(&fake, command.clone(), ticking(&clock)).holding(tokens.clone());
+    let two = commanded(&fake, command, ticking(&clock)).holding(tokens);
     let url = "https://github.com/o/r.git";
     assert_eq!(two.credentials(url).unwrap().password, "token-1");
     assert_eq!(one.pull(&repo(), 7).unwrap().unwrap().number, 7);
@@ -1579,7 +1215,7 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
     let scratch = support::Scratch::new("command-same");
     let command = credential_script(&scratch, Answers::Fixed("token-1".into()));
-    let app = commanded(fake.url(), command, ticking(&clock));
+    let app = commanded(&fake, command, ticking(&clock));
     let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
     assert!(err.contains("401 Bad credentials"), "{err}");
     assert!(err.contains("no token could be got afresh"), "{err}");
@@ -1588,593 +1224,6 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
         "{err}"
     );
     assert_eq!(pull_reads(&fake), ["Bearer token-1"]);
-}
-
-/// The remote-retry spec's "A draft mark answered 502" and "A check run's
-/// update cut after it was sent": a write that sets a state is made again.
-#[test]
-fn a_write_that_sets_a_state_is_made_again() {
-    use github::Trouble;
-    use sluice::profiles::github::forge::{Forge as _, Posting, Status};
-    let (_dir, gh, app, n) = on_github("forge-set", policy());
-    let r = repo();
-    gh.trouble("POST", "/graphql", 1, Trouble::Status(502));
-    app.set_draft(&r, n, true).unwrap();
-    assert_eq!(gh.calls("POST", "/graphql"), 2);
-    assert!(app.pull(&r, n).unwrap().unwrap().draft);
-
-    app.post(&r, "aaa", None, &waiting()).unwrap();
-    let id = app.posted(&r, "aaa").unwrap().unwrap().id;
-    let landed = Posting {
-        status: Status::Success,
-        title: "landed".into(),
-        summary: String::new(),
-        text: None,
-    };
-    gh.trouble(
-        "PATCH",
-        "/repos/o/r/check-runs/",
-        1,
-        Trouble::Cut { taken: false },
-    );
-    app.post(&r, "aaa", Some(id), &landed).unwrap();
-    assert_eq!(gh.calls("PATCH", "/repos/o/r/check-runs/"), 2);
-    assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
-}
-
-/// The remote-retry spec's "A comment posted, its answer lost", "A
-/// comment not taken" and "A check run made, its answer lost": a write
-/// that makes something whose answer was not read is read back on GitHub,
-/// carried on when GitHub holds it and made once more when it does not.
-#[test]
-fn a_write_that_makes_something_is_read_back_before_it_is_made_again() {
-    use github::Trouble;
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, gh, app, n) = on_github("forge-make", policy());
-    let r = repo();
-    let comments = format!("/repos/o/r/issues/{n}/comments");
-
-    gh.trouble("POST", &comments, 1, Trouble::Taken(502));
-    app.comment(&r, n, "taken").unwrap();
-    assert_eq!(gh.calls("POST", &comments), 1);
-    assert_eq!(app.comments(&r, n).unwrap(), ["taken"]);
-
-    gh.trouble("POST", &comments, 1, Trouble::Status(502));
-    app.comment(&r, n, "not taken").unwrap();
-    assert_eq!(gh.calls("POST", &comments), 3);
-    assert_eq!(app.comments(&r, n).unwrap(), ["taken", "not taken"]);
-
-    gh.trouble(
-        "POST",
-        "/repos/o/r/check-runs",
-        1,
-        Trouble::Cut { taken: true },
-    );
-    app.post(&r, "aaa", None, &waiting()).unwrap();
-    assert_eq!(gh.calls("POST", "/repos/o/r/check-runs"), 1);
-    let names: Vec<String> = app
-        .posted_all(&r, "aaa")
-        .unwrap()
-        .into_iter()
-        .map(|p| p.name)
-        .collect();
-    assert_eq!(names, ["sluice"]);
-
-    gh.trouble("POST", "/repos/o/r/pulls", 1, Trouble::Taken(502));
-    let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
-    assert_eq!(
-        (opened.head_ref.as_str(), opened.title.as_str()),
-        ("unit/e", "E")
-    );
-    assert_eq!(gh.calls("POST", "/repos/o/r/pulls"), 1);
-    assert_eq!(app.pulls(&r, "main").unwrap().len(), 2);
-}
-
-/// The remote-retry spec's "A connection never made": a comment whose
-/// first try cannot connect is made again, and posted once.
-#[test]
-fn a_comment_whose_first_try_cannot_connect_is_posted_once() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, gh, app, n) = on_github("forge-unconnected", policy());
-    let unreachable = Unreachable::default();
-    let app = app.rerouting(unreachable.reroute());
-    app.token(&repo()).unwrap();
-    // The comment's first try is sent to port 0 of GitHub's host, where
-    // no socket listens or can: its connection is never made, whatever
-    // else the host runs.
-    unreachable.next(1);
-    app.comment(&repo(), n, "posted").unwrap();
-    assert_eq!(unreachable.left(), 0, "the first try was never sent");
-    // Never judged, the comment was made again blind: nothing read
-    // whether GitHub held it before it was made, and it was made once
-    // (core.29).
-    let methods = gh.methods(&format!("/repos/o/r/issues/{n}/comments"));
-    assert_eq!(methods, ["POST"]);
-    assert_eq!(app.comments(&repo(), n).unwrap(), ["posted"]);
-}
-
-/// Where each call's connection goes: for the next calls it is told of,
-/// the host at port 0, which no socket can listen on: a connection there
-/// is refused, or the address is not one a connection can be made to,
-/// and never reaches anything.
-#[derive(Clone, Debug, Default)]
-struct Unreachable(Arc<std::sync::atomic::AtomicUsize>);
-
-impl Unreachable {
-    /// Send the next `n` calls nowhere.
-    fn next(&self, n: usize) {
-        self.0.store(n, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// How many of them are still to be sent nowhere.
-    fn left(&self) -> usize {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl Unreachable {
-    /// Each call's address, at port 0 for the next calls it is told of.
-    fn reroute(&self) -> sluice::profiles::github::client::Reroute {
-        let left = self.0.clone();
-        std::sync::Arc::new(move |uri: http::Uri| {
-            use std::sync::atomic::Ordering::SeqCst;
-            if left
-                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-                .is_err()
-            {
-                return uri;
-            }
-            let mut parts = uri.into_parts();
-            let host = parts
-                .authority
-                .as_ref()
-                .map(|a| a.host().to_string())
-                .unwrap_or_default();
-            parts.authority = Some(format!("{host}:0").parse().unwrap());
-            http::Uri::from_parts(parts).unwrap()
-        })
-    }
-}
-
-// 134 as amended 2026-10-28, 136; rules core.29, core.32; ADR 0071: a
-// spent allowance pauses every process on the host, and every read is
-// conditional on the answer the host keeps.
-
-/// `policy`, its pauses kept and skipped, its clock moved on by each.
-fn pausing_as(policy: Policy) -> (Rc<Policy>, Rc<RefCell<Vec<Duration>>>) {
-    let pauses = Rc::new(RefCell::new(Vec::new()));
-    let clock = Rc::new(Cell::new(Instant::now()));
-    let (kept, moved) = (pauses.clone(), clock.clone());
-    let policy = policy.pausing(
-        move |d| {
-            kept.borrow_mut().push(d);
-            moved.set(moved.get() + d);
-            true
-        },
-        move || clock.get(),
-    );
-    (Rc::new(policy), pauses)
-}
-
-/// The app on `gh`, under `policy`, keeping its answers and pauses in
-/// `state`, as each process on one host does.
-fn kept_app(gh: &github::GitHub, state: &std::path::Path, policy: Rc<Policy>) -> App {
-    App::new(APP, KEY, gh.url(), Box::new(Utc::now), policy)
-        .unwrap()
-        .keeping(sluice::profiles::github::kept::Kept::new(state))
-}
-
-/// The fake GitHub holding one open pull request, its number, and the
-/// directory standing for the host's state.
-fn kept_github(name: &str) -> (support::Scratch, support::Scratch, github::GitHub, u64) {
-    let dir = support::Scratch::new(name);
-    let state = support::Scratch::new(&format!("{name}-state"));
-    let gh = github::GitHub::start(&github::file(dir.path()), None);
-    let n = gh
-        .forge
-        .open_by("ann", "main", "unit/a", "aaa", false, None)
-        .unwrap();
-    (dir, state, gh, n)
-}
-
-fn headers(pairs: &[(&str, String)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.clone()))
-        .collect()
-}
-
-/// GitHub's 403 for the primary allowance spent until `reset`.
-fn primary_spent(reset: DateTime<Utc>) -> github::Trouble {
-    github::Trouble::Limited {
-        status: 403,
-        headers: headers(&[
-            ("x-ratelimit-remaining", "0".into()),
-            ("x-ratelimit-reset", reset.timestamp().to_string()),
-            ("x-ratelimit-resource", "core".into()),
-        ]),
-        body: json!({ "message": "API rate limit exceeded for installation ID 7." }),
-    }
-}
-
-/// Whether `d` is `want` to within the second GitHub's reset is given in.
-fn about(d: Duration, want: Duration) -> bool {
-    d <= want && want - d <= Duration::from_secs(1)
-}
-
-/// The forge-allowance spec's "The primary allowance spent", and the
-/// remote-retry spec's "A spent allowance is no answer": a read answered
-/// 403 with no call remaining is not made again before the reset, and a
-/// waiting command reads again after it.
-#[test]
-fn a_spent_allowance_is_waited_out_to_its_reset() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("allowance-primary");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    let path = format!("/repos/o/r/pulls/{n}");
-    gh.trouble("GET", &path, 1, primary_spent(reset));
-    let (policy, pauses) = pausing_as(Policy::waiting(None));
-    let app = kept_app(&gh, state.path(), policy);
-    assert_eq!(app.pull(&repo(), n).unwrap().unwrap().number, n);
-    assert_eq!(gh.answered("GET", &path, 403), 1);
-    assert_eq!(gh.answered("GET", &path, 200), 1);
-    let pauses = pauses.borrow().clone();
-    assert_eq!(pauses.len(), 1, "the pause alone, no backoff: {pauses:?}");
-    // Until the reset, which GitHub gives to the second.
-    let twenty = Duration::from_secs(20 * 60);
-    assert!(
-        about(pauses[0], twenty) || about(pauses[0] + Duration::from_secs(1), twenty),
-        "{pauses:?}"
-    );
-}
-
-/// The forge-allowance spec's "One process meets it, another honours it":
-/// a round refused with the allowance spent makes no call after it, and
-/// another process on the host makes none before the reset either.
-#[test]
-fn every_process_on_the_host_honours_the_pause() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("allowance-host");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-    let run = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-    let e = run.pulls(&repo(), "main").unwrap_err();
-    let limited = sluice::retry::limited(&e).expect("a spent allowance");
-    assert_eq!(limited.until.timestamp(), reset.timestamp());
-    assert!(
-        limited
-            .words
-            .contains("API rate limit exceeded for installation ID 7."),
-        "{e:#}"
-    );
-    let (policy, pauses) = pausing_as(Policy::round());
-    let submit = kept_app(&gh, state.path(), policy);
-    let e = submit.pull(&repo(), n).unwrap_err();
-    assert!(sluice::retry::limited(&e).is_some(), "{e:#}");
-    assert_eq!(gh.calls("GET", "/repos/o/r/pulls"), 1, "one call, refused");
-    assert!(pauses.borrow().is_empty(), "a round waits no pause");
-}
-
-/// The forge-allowance spec's "A command's token honours the pause": a
-/// process whose token the host's credential command gives makes no call
-/// for a repository while a process on the app's key keeps the pause, and
-/// the pause is kept under the app and the repository's owner (134;
-/// record 0108).
-#[test]
-fn a_commands_token_honours_the_pause() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, _) = kept_github("allowance-command");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-    let run = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-    let e = run.pulls(&repo(), "main").unwrap_err();
-    assert!(sluice::retry::limited(&e).is_some(), "{e:#}");
-    let scratch = support::Scratch::new("allowance-command-script");
-    let command = credential_script(&scratch, Answers::Fixed(github::TOKEN.into()));
-    let submit = App::commanded(
-        APP,
-        command,
-        gh.url(),
-        Box::new(Utc::now),
-        Rc::new(Policy::round().recording()),
-    )
-    .keeping(sluice::profiles::github::kept::Kept::new(state.path()));
-    let e = submit.pulls(&repo(), "main").unwrap_err();
-    let limited = sluice::retry::limited(&e).expect("a spent allowance");
-    assert_eq!(limited.until.timestamp(), reset.timestamp());
-    assert_eq!(gh.calls("GET", "/repos/o/r/pulls"), 1, "one call, refused");
-    assert_eq!(gh.calls("GET", "/installation/repositories"), 0);
-    assert!(state
-        .path()
-        .join(format!("forge/pauses/{APP}-o-core.json"))
-        .is_file());
-}
-
-/// The forge-allowance spec's "The pause outlives the process": a process
-/// started again before the pause ends makes no call before it ends, and
-/// one waiting it out calls once it has.
-#[test]
-fn the_pause_outlives_the_process() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("allowance-restart");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    let path = format!("/repos/o/r/pulls/{n}");
-    gh.trouble("GET", &path, 1, primary_spent(reset));
-    {
-        let first = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-        assert!(first.pull(&repo(), n).is_err());
-    }
-    let (policy, pauses) = pausing_as(Policy::command());
-    let again = kept_app(&gh, state.path(), policy);
-    assert_eq!(again.pull(&repo(), n).unwrap().unwrap().number, n);
-    assert_eq!(
-        gh.calls("GET", &path),
-        2,
-        "one refused, one after the pause"
-    );
-    assert_eq!(pauses.borrow().len(), 1);
-}
-
-/// The forge-allowance spec's "GraphQL's allowance spent" and "GraphQL's
-/// allowance is its own": a query answered `RATE_LIMITED` pauses the
-/// GraphQL allowance alone, and a paused REST allowance stops no query.
-#[test]
-fn graphqls_allowance_is_its_own() {
-    use sluice::profiles::github::forge::Forge as _;
-    use sluice::profiles::github::Bearer;
-    let (_dir, state, gh, _) = kept_github("allowance-graphql");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    let query = json!({ "query": "query { viewer { login } }" }).to_string();
-    let app = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-    // REST spent: the query is made all the same.
-    gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-    assert!(app.pulls(&repo(), "main").is_err());
-    app.post_api(
-        sluice::profiles::github::Call::Read,
-        "/graphql",
-        Bearer::Repo(&repo()),
-        &query,
-    )
-    .unwrap();
-    assert_eq!(gh.calls("POST", "/graphql"), 1);
-
-    let (_dir, state, gh, n) = kept_github("allowance-graphql-spent");
-    gh.trouble(
-        "POST",
-        "/graphql",
-        1,
-        github::Trouble::Limited {
-            status: 200,
-            headers: headers(&[
-                ("x-ratelimit-remaining", "0".into()),
-                ("x-ratelimit-reset", reset.timestamp().to_string()),
-                ("x-ratelimit-resource", "graphql".into()),
-            ]),
-            body: json!({ "data": null, "errors": [{
-                "type": "RATE_LIMITED", "message": "API rate limit exceeded for installation ID 7."
-            }] }),
-        },
-    );
-    let app = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-    for _ in 0..2 {
-        let e = app
-            .post_api(
-                sluice::profiles::github::Call::Read,
-                "/graphql",
-                Bearer::Repo(&repo()),
-                &query,
-            )
-            .unwrap_err();
-        let l = sluice::retry::limited(&e).expect("limited");
-        assert_eq!(l.until.timestamp(), reset.timestamp());
-    }
-    assert_eq!(gh.calls("POST", "/graphql"), 1, "no query before the reset");
-    // REST is not paused by GraphQL's.
-    assert!(app.pull(&repo(), n).unwrap().is_some());
-}
-
-/// The forge-allowance spec's "A secondary limit with retry-after", and
-/// the remote-retry spec's "A 429 is no backoff": a 429 naming a time is
-/// not called again before it, whatever the backoff's pauses would be.
-#[test]
-fn a_429_waits_as_long_as_github_says() {
-    use sluice::profiles::github::forge::Forge as _;
-    for secs in [90u64, 120] {
-        let (_dir, state, gh, n) = kept_github(&format!("allowance-429-{secs}"));
-        let path = format!("/repos/o/r/pulls/{n}");
-        gh.trouble(
-            "GET",
-            &path,
-            1,
-            github::Trouble::Limited {
-                status: 429,
-                headers: headers(&[("retry-after", secs.to_string())]),
-                body: json!({ "message": "You have exceeded a secondary rate limit." }),
-            },
-        );
-        let (policy, pauses) = pausing_as(Policy::waiting(None));
-        let app = kept_app(&gh, state.path(), policy);
-        assert!(app.pull(&repo(), n).unwrap().is_some());
-        assert_eq!(gh.calls("GET", &path), 2);
-        assert_eq!(*pauses.borrow(), [Duration::from_secs(secs)]);
-    }
-}
-
-/// The forge-allowance spec's "A secondary limit naming no time": the
-/// first pause lasts a minute and the second, in a row, two.
-#[test]
-fn a_secondary_limit_naming_no_time_doubles() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("allowance-secondary");
-    let path = format!("/repos/o/r/pulls/{n}");
-    gh.trouble(
-        "GET",
-        &path,
-        2,
-        github::Trouble::Limited {
-            status: 403,
-            headers: vec![],
-            body: json!({ "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." }),
-        },
-    );
-    let (policy, pauses) = pausing_as(Policy::command());
-    let app = kept_app(&gh, state.path(), policy);
-    assert!(app.pull(&repo(), n).unwrap().is_some());
-    assert_eq!(gh.calls("GET", &path), 3);
-    assert_eq!(
-        *pauses.borrow(),
-        [Duration::from_secs(60), Duration::from_secs(120)]
-    );
-}
-
-/// The forge-allowance spec's "The last call": a read that succeeds with
-/// no call remaining is used, and the next call is not made before the
-/// reset.
-#[test]
-fn the_last_call_of_an_allowance_starts_the_pause() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("allowance-last");
-    let reset = Utc::now() + TimeDelta::minutes(20);
-    gh.trouble(
-        "GET",
-        "/repos/o/r/pulls",
-        1,
-        github::Trouble::With(headers(&[
-            ("x-ratelimit-remaining", "0".into()),
-            ("x-ratelimit-reset", reset.timestamp().to_string()),
-        ])),
-    );
-    let app = kept_app(&gh, state.path(), Rc::new(Policy::round().recording()));
-    assert_eq!(app.pulls(&repo(), "main").unwrap().len(), 1);
-    let e = app.pull(&repo(), n).unwrap_err();
-    assert_eq!(
-        sluice::retry::limited(&e).map(|l| l.until.timestamp()),
-        Some(reset.timestamp())
-    );
-    assert_eq!(gh.calls("GET", &format!("/repos/o/r/pulls/{n}")), 0);
-}
-
-/// The forge-reads spec's "An unchanged list", "Another process on the
-/// host" and "GitHub answers 200 to a kept ETag": every read carries the
-/// ETag kept for its address, whichever process kept it; a 304 is
-/// answered from what is kept, and a 200 replaces it.
-#[test]
-fn every_read_is_conditional() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, _) = kept_github("reads-conditional");
-    let list = "/repos/o/r/pulls?state=open";
-    let run = kept_app(&gh, state.path(), policy());
-    let first = run.pulls(&repo(), "main").unwrap();
-    let second = run.pulls(&repo(), "main").unwrap();
-    assert_eq!(first, second);
-    assert_eq!(gh.answered("GET", list, 200), 1);
-    assert_eq!(gh.answered("GET", list, 304), 1);
-    let sent: Vec<Option<String>> = gh
-        .fake
-        .requests()
-        .iter()
-        .filter(|r| r.path.starts_with(list))
-        .map(|r| r.header("If-None-Match").map(String::from))
-        .collect();
-    assert_eq!(sent.len(), 2);
-    assert!(sent[0].is_none() && sent[1].is_some(), "{sent:?}");
-
-    // Another process on the host carries the ETag the first kept.
-    let wait = kept_app(&gh, state.path(), policy());
-    assert_eq!(wait.pulls(&repo(), "main").unwrap(), first);
-    let last = gh
-        .fake
-        .requests()
-        .into_iter()
-        .rfind(|r| r.path.starts_with(list))
-        .unwrap();
-    assert_eq!(last.header("If-None-Match").map(String::from), sent[1]);
-    assert_eq!(gh.answered("GET", list, 304), 2);
-
-    // Changed on GitHub: a 200 with a new ETag, used and kept.
-    gh.forge
-        .open_by("bob", "main", "unit/b", "bbb", false, None)
-        .unwrap();
-    assert_eq!(wait.pulls(&repo(), "main").unwrap().len(), 2);
-    assert_eq!(gh.answered("GET", list, 200), 2);
-    assert_eq!(run.pulls(&repo(), "main").unwrap().len(), 2);
-    assert_eq!(gh.answered("GET", list, 304), 3);
-}
-
-/// The forge-reads spec's "No token on disk": after reading and posting
-/// as the app, no file under the host's state holds its token.
-#[test]
-fn no_token_is_kept_on_the_host() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, n) = kept_github("reads-no-token");
-    let app = kept_app(&gh, state.path(), policy());
-    app.pulls(&repo(), "main").unwrap();
-    app.comment(&repo(), n, "posted").unwrap();
-    app.comments(&repo(), n).unwrap();
-    assert_eq!(app.token(&repo()).unwrap(), github::TOKEN);
-    let mut files = 0;
-    let mut dirs = vec![state.path().to_path_buf()];
-    while let Some(d) = dirs.pop() {
-        for e in std::fs::read_dir(&d).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                dirs.push(p);
-            } else {
-                files += 1;
-                let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).to_string();
-                assert!(!text.contains(github::TOKEN), "{}", p.display());
-            }
-        }
-    }
-    assert!(files > 0, "answers were kept");
-}
-
-// 136; rule core.32: one query reads a branch's open pull requests whole.
-
-/// More open pull requests than a page holds are read fifty at a time,
-/// each page after the last one's cursor.
-#[test]
-fn the_query_reads_fifty_to_a_page() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, gh, app, _) = on_github("query-pages", policy());
-    for i in 0..50 {
-        gh.forge
-            .open_by("ann", "main", &format!("unit/p{i}"), "ppp", false, None)
-            .unwrap();
-    }
-    let whole = app.requests(&repo(), "main").unwrap();
-    assert_eq!(whole.len(), 51);
-    assert_eq!(gh.queries(), 2);
-    let afters: Vec<serde_json::Value> = gh
-        .fake
-        .requests()
-        .iter()
-        .filter(|q| q.path == "/graphql")
-        .map(|q| {
-            serde_json::from_str::<serde_json::Value>(&q.body).unwrap()["variables"]["after"]
-                .clone()
-        })
-        .collect();
-    assert_eq!(afters, [serde_json::Value::Null, json!("50")]);
-}
-
-/// 136: the list says whether it changed since the host last read it:
-/// not on GitHub's 304 for what the host keeps, and so on a 200.
-#[test]
-fn the_list_says_whether_it_changed() {
-    use sluice::profiles::github::forge::Forge as _;
-    let (_dir, state, gh, _) = kept_github("list-changed");
-    let app = kept_app(&gh, state.path(), policy());
-    assert!(app.listed(&repo()).unwrap().changed);
-    let again = app.listed(&repo()).unwrap();
-    assert!(!again.changed);
-    assert_eq!(again.pulls.len(), 1);
-    gh.forge
-        .open_by("bob", "main", "unit/b", "bbb", false, None)
-        .unwrap();
-    let moved = app.listed(&repo()).unwrap();
-    assert!(moved.changed);
-    assert_eq!(moved.pulls.len(), 2);
 }
 
 // 78, 79, 141; record 0119 (design D13): keyless bundles verified against
@@ -2441,336 +1490,4 @@ fn forge_check_names_an_environment_any_branch_may_use() {
         vec!["o/r's sluice environment may be used from dev, main: let only main deploy from it"]
     );
     assert!(check(custom_environment(), &["main"]).is_empty());
-}
-
-/// What needs git, run in the check-tools tier alone: its tests are
-/// `tools::`, which that tier selects of this binary.
-#[cfg(feature = "tools")]
-mod tools {
-    use super::*;
-
-    /// A repository whose `main` lives on GitHub as configured, and on a bare
-    /// repository on this host as git reaches it; the host's config and the
-    /// fake API are the test's own.
-    struct OnGitHub {
-        repo: support::Repo,
-        _bare: support::Scratch,
-        config: support::Scratch,
-        fake: Fake,
-    }
-
-    impl OnGitHub {
-        fn new(name: &str, forge: Forge) -> OnGitHub {
-            OnGitHub::with_policy(
-                name,
-                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\nremote = \"origin\"\n",
-                forge.start(),
-            )
-        }
-
-        /// A repository whose `main` holds `policy`, on GitHub as `fake`
-        /// answers.
-        fn with_policy(name: &str, policy: &str, fake: Fake) -> OnGitHub {
-            let repo = support::Repo::new(name);
-            repo.write(".config/sluice.toml", policy);
-            repo.git(&["add", "-A"]);
-            repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            let bare = repo.bare_origin();
-            repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
-            repo.git(&[
-                "config",
-                &format!("url.{}.insteadOf", bare.path().display()),
-                "https://github.com/o/r.git",
-            ]);
-            OnGitHub {
-                repo,
-                _bare: bare,
-                config: support::Scratch::new(&format!("{name}-config")),
-                fake,
-            }
-        }
-
-        /// The host's `[forge]` names the app, its key with mode `0600`.
-        fn give_forge(&self) {
-            use std::os::unix::fs::PermissionsExt;
-            let dir = self.config.path().join("sluice");
-            std::fs::create_dir_all(&dir).unwrap();
-            let key = dir.join("app.pem");
-            std::fs::write(&key, KEY).unwrap();
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-            std::fs::write(
-                dir.join("config.toml"),
-                format!(
-                    "[forge]\napp_id = {APP}\nkey = {:?}\n",
-                    key.display().to_string()
-                ),
-            )
-            .unwrap();
-        }
-
-        /// The host's `[forge]` names the app and, in place of its key, a
-        /// credential command of the test's own: a script in the config
-        /// directory that gives `token-1` (record 0108).
-        fn give_forge_command(&self) {
-            self.give_forge_command_running(
-                "cat > /dev/null\n[ \"$1\" = get ] && echo password=token-1\nexit 0\n",
-            );
-        }
-
-        /// The host's `[forge]` names the app and, in place of its key, a
-        /// credential command of the test's own: a script in the config
-        /// directory, mode `0755`, that runs `body` (record 0108).
-        fn give_forge_command_running(&self, body: &str) {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let dir = self.config.path().join("sluice");
-            std::fs::create_dir_all(&dir).unwrap();
-            let script = dir.join("token-helper");
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o755)
-                .open(&script)
-                .unwrap();
-            f.write_all(format!("#!/bin/sh\n{body}").as_bytes())
-                .unwrap();
-            f.sync_all().unwrap();
-            drop(f);
-            std::fs::write(
-                dir.join("config.toml"),
-                format!(
-                    "[forge]\napp_id = {APP}\ncredential = [{:?}]\n",
-                    script.display().to_string()
-                ),
-            )
-            .unwrap();
-        }
-
-        /// `sluice <args>`: its exit and what it said. The operator's token is
-        /// the fake's, so nothing asks gh for the user's.
-        fn sluice(&self, args: &[&str]) -> (i32, String) {
-            let out = support::isolated(&mut std::process::Command::new(env!(
-                "CARGO_BIN_EXE_sluice"
-            )))
-            .current_dir(self.repo.dir())
-            .args(args)
-            .env("XDG_CONFIG_HOME", self.config.path())
-            .env("XDG_STATE_HOME", self.config.path())
-            .env("SLUICE_FORGE_API", self.fake.url())
-            .env("GH_TOKEN", "operator")
-            .env_remove("GITHUB_TOKEN")
-            .env_remove("GIT_DIR")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).to_string()
-                + &String::from_utf8_lossy(&out.stderr);
-            (out.status.code().unwrap_or(-1), text)
-        }
-    }
-
-    /// `sluice status` on a branch whose `remote` is GitHub's: with no
-    /// `[forge]`, it says sluice has no identity of its own; with one, it
-    /// names the app. Neither fetches: a status reads the branch as the host
-    /// holds it since the host process last asked the remote, and asks GitHub
-    /// for no token of its own (129; design D16).
-    #[test]
-    fn status_says_who_pushes_the_branch() {
-        let s = OnGitHub::new("forge-status", Forge::new(&Clock::new()));
-        let (code, without) = s.sluice(&["status", "main"]);
-        assert_eq!(code, 0, "{without}");
-        assert!(
-            without.contains(
-                "pushed to origin with this host's own git credentials: \
-                 sluice has no identity of its own there"
-            ),
-            "{without}"
-        );
-        assert_eq!(minted(&s.fake), 0);
-
-        s.give_forge();
-        let (code, with) = s.sluice(&["status", "main"]);
-        assert_eq!(code, 0, "{with}");
-        assert!(
-            with.contains(&format!("pushed to origin as GitHub app {APP}")),
-            "{with}"
-        );
-        assert_eq!(minted(&s.fake), 0, "a status fetches nothing of its own");
-    }
-
-    /// `sluice forge check main` exits 1 without `[forge]` or with a second
-    /// bypass, naming it, and 0 when all is set.
-    #[test]
-    fn forge_check_exits_by_what_it_finds() {
-        let clock = Clock::new();
-        let s = OnGitHub::new("forge-check", Forge::new(&clock));
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(said.contains("no [forge] table"), "{said}");
-        let (code, said) = s.sluice(&["forge", "check", "main", "--json"]);
-        assert_eq!(code, 1, "{said}");
-        let doc: serde_json::Value = serde_json::from_str(&said).unwrap();
-        assert_eq!(
-            (&doc["branch"], &doc["ok"]),
-            (&json!("main"), &json!(false))
-        );
-        assert_eq!(doc["checks"][0]["ok"], false);
-        assert!(
-            doc["checks"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("no [forge] table"),
-            "{said}"
-        );
-
-        s.give_forge();
-        let (code, said) = s.sluice(&["forge", "check"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains(&format!("lets only app {APP} through")),
-            "{said}"
-        );
-        let (code, said) = s.sluice(&["forge", "check", "--json"]);
-        assert_eq!(code, 0, "{said}");
-        let doc: serde_json::Value = serde_json::from_str(&said).unwrap();
-        assert_eq!(doc["ok"], true);
-        let checks = doc["checks"].as_array().unwrap();
-        assert!(checks.iter().all(|c| c["ok"] == true), "{said}");
-        assert!(
-            checks.iter().any(|c| c["message"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("lets only app {APP} through"))),
-            "{said}"
-        );
-
-        let mut extra = Forge::new(&clock);
-        extra.rulesets[0].1 = json!([
-            { "actor_id": APP, "actor_type": "Integration", "bypass_mode": "always" },
-            { "actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always" },
-        ]);
-        let s = OnGitHub::new("forge-check-extra", extra);
-        s.give_forge();
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(
-            said.contains("lets more than the app through: OrganizationAdmin 1"),
-            "{said}"
-        );
-    }
-
-    /// The forge-identity spec's "A command, all set", from the command line:
-    /// `sluice forge check` on a host whose `[forge]` names a credential
-    /// command runs it, says it gives a token and the ruleset lets only the
-    /// app through, and says nothing of a key (record 0108).
-    #[test]
-    fn forge_check_runs_the_hosts_command() {
-        let s = OnGitHub::new("forge-check-command-host", Forge::new(&Clock::new()));
-        s.give_forge_command();
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(said.contains("gives a token for o/r"), "{said}");
-        assert!(
-            said.contains(&format!("lets only app {APP} through")),
-            "{said}"
-        );
-        assert!(!said.contains("[forge] key"), "{said}");
-    }
-
-    /// satisfies: record 0119 (design D14, as amended 2026-11-18); the
-    /// forge-identity spec's "The workflow and the policy disagree" and "A
-    /// policy forge check cannot read whole", from the command line: `sluice
-    /// forge check` reads the pool from the policy read whole at the branch's
-    /// revision, or at main's for a branch not yet made, and names each of its
-    /// lines, exiting 1 while main holds no workflow and 0 once it holds the
-    /// one init writes (boomdrivedev/sluice-actions-trial on 0.97.1,
-    /// 2026-11-18: seven lines, all ok, and none of the pool's, since routing's
-    /// reading of the policy passes its pools over).
-    #[test]
-    fn forge_check_reads_the_pool_the_policy_names() {
-        let clock = Clock::new();
-        let (pool, _) = actions_pool();
-        let wants = sluice::profiles::github::workflows::sluice(sluice::VERSION, &pool.runners);
-        let pools = [
-            "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
-            "ok      the app may run o/r's workflows",
-            "ok      only main may use o/r's sluice environment",
-        ];
-
-        let s = OnGitHub::with_policy(
-            "forge-check-pool",
-            POOL_POLICY,
-            pool_forge(&clock, None, custom_environment(), &["main"]),
-        );
-        s.give_forge();
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(
-            said.contains(
-                "failed  main holds no .github/workflows/sluice.yml: sluice init actions writes it, \
-                 to land on main"
-            ),
-            "{said}"
-        );
-        for line in pools {
-            assert!(said.contains(line), "{line}\n{said}");
-        }
-        // A branch not yet made: its pools are main's, which it is made from.
-        let (code, said) = s.sluice(&["forge", "check", "feature/x"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(
-            said.contains("feature/x is not made yet; main's policy puts it on its remote"),
-            "{said}"
-        );
-        assert!(
-            said.contains("failed  main holds no .github/workflows/sluice.yml"),
-            "{said}"
-        );
-
-        let s = OnGitHub::with_policy(
-            "forge-check-pool-set",
-            POOL_POLICY,
-            pool_forge(&clock, Some(&wants), custom_environment(), &["main"]),
-        );
-        s.give_forge();
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 0, "{said}");
-        assert!(
-            said.contains(
-                "ok      .github/workflows/sluice.yml on main is as sluice init actions writes it"
-            ),
-            "{said}"
-        );
-        for line in pools {
-            assert!(said.contains(line), "{line}\n{said}");
-        }
-
-        // A policy routing reads, refused whole: named, and its pools unread.
-        let s = OnGitHub::with_policy(
-            "forge-check-pool-refused",
-            &format!("{POOL_POLICY}\n[landing]\nsubject = \"{{nope}}\"\n"),
-            pool_forge(&clock, Some(&wants), custom_environment(), &["main"]),
-        );
-        s.give_forge();
-        let (code, said) = s.sluice(&["forge", "check", "main"]);
-        assert_eq!(code, 1, "{said}");
-        assert!(
-            said.contains("failed  main's policy at ")
-                && said.contains("is refused, so its pools are not read: ")
-                && said.contains("[landing] subject names {nope}"),
-            "{said}"
-        );
-        assert!(
-            !said.contains("verifies .github/workflows/sluice.yml"),
-            "{said}"
-        );
-    }
-}
-
-/// The forge's contract with GitHub over its fake HTTP server: the app's
-/// pull request calls, and a redirect as GitHub's answer.
-#[test]
-fn the_forge_over_githubs_http() {
-    the_apps_pull_request_calls();
-    a_redirect_is_githubs_answer_and_says_what_to_do();
 }
