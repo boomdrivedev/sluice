@@ -188,9 +188,10 @@ state folder, ends the process at its next look.
 sluice's host process runs every run on the host: a combination's tests,
 an agent's `sluice exec`, a preview's command, `sluice equip`'s steps
 and a worktree's release command. Each run is its child, in a process
-group of its own, named in `host/workers/` before it starts, and ends
+group of its own, named in `host/children/` before it starts, and ends
 when the host process stops, unless the host process starts afresh in
-place, which keeps them. `sluice exec`, `sluice preview` and `sluice
+place, which keeps them. A run's checks are named there too, under the
+host process. `sluice exec`, `sluice preview` and `sluice
 equip` send their folder and their arguments, and print what the host
 process sends as it comes; Ctrl-C on one ends its run, and a preview's
 command stays up until its release. `sluice release` in a worktree is
