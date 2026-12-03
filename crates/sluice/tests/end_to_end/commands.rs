@@ -1120,6 +1120,78 @@ mod overview {
             assert!(!log.contains("a connection:"), "{log}");
         });
     }
+
+    /// `sluice overview --json --watch --stdin` follows a worktree named
+    /// on its input (the change `sluices-clients-reach-sluice-host-alone`,
+    /// design "The watch command takes `worktree <folder>`"): a line
+    /// `worktree <folder>` prints the worktree's line, with its folder, its
+    /// branch and its head, and a commit there prints the new line; once
+    /// the folder is removed and its input ends, it ends, 0, having held
+    /// one connection to `sluice host`.
+    #[test]
+    fn the_watch_follows_a_worktree_named_on_its_input() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-watch-worktree", MAIN);
+            d.repo
+                .branch("work", "main", &[("work.txt", Some("work\n"))]);
+            let work = support::folder(&kit, "e2e-watch-worktree-work");
+            let at = work.join("w");
+            d.repo
+                .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
+            let errors = work.join("stderr");
+            let (given, mut input) = std::io::pipe().unwrap();
+            let (output, said) = std::io::pipe().unwrap();
+            let mut c = d.command(d.repo.dir());
+            c.args(["overview", "--json", "--watch", "--stdin"])
+                .stdin(given)
+                .stdout(said)
+                .stderr(File::create(&errors).unwrap());
+            let mut watch = support::started(&kit, "sluice", c);
+            let mut out = BufReader::new(output);
+            let mut next = || -> serde_json::Value {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 {
+                    panic!(
+                        "the watch ended: {}",
+                        std::fs::read_to_string(&errors).unwrap()
+                    );
+                }
+                serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))
+            };
+            let shown = |p: &Path| p.display().to_string();
+
+            writeln!(input, "worktree {}", shown(&at)).unwrap();
+            input.flush().unwrap();
+            let line = next();
+            assert_eq!(line["worktree"]["folder"], shown(&at), "{line}");
+            assert_eq!(line["worktree"]["branch"], "work", "{line}");
+            assert_eq!(line["worktree"]["head"], d.repo.rev("work"), "{line}");
+
+            std::fs::write(at.join("more.txt"), "more\n").unwrap();
+            d.repo.git(&["-C", at.to_str().unwrap(), "add", "-A"]);
+            d.repo
+                .git(&["-C", at.to_str().unwrap(), "commit", "-q", "-m", "more"]);
+            let head = d.repo.rev("work");
+            let line = loop {
+                let line = next();
+                if line["worktree"]["head"] == head.as_str() {
+                    break line;
+                }
+            };
+            assert_eq!(line["worktree"]["folder"], shown(&at), "{line}");
+
+            writeln!(input, "remove {}", shown(&at)).unwrap();
+            drop(input);
+            drop(next);
+            let mut rest = String::new();
+            out.read_to_string(&mut rest).unwrap();
+            let status = support::ended(&mut watch);
+            let errors = std::fs::read_to_string(&errors).unwrap();
+            assert!(status.success(), "{status}: {errors}");
+            let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default();
+            assert!(!log.contains("a connection:"), "{log}");
+        });
+    }
 }
 
 /// spec host-process, "No host process": `sluice host --stop` where no
