@@ -1,0 +1,50 @@
+# Spec Delta
+
+## ADDED Requirements
+
+### Requirement: A subscription follows a worktree
+
+A client SHALL follow a worktree on its subscription with a line `{"worktree": "<folder>"}`, and stop with `{"remove": "<folder>"}`. `sluice host` SHALL send one line `{"worktree": {...}}` with `folder`, `repository`, `top`, `branch`, `head`, `ahead` and `remotes` when it is asked, and again each time one of them changes. (`reads-go-through-the-resident@69134e5825d7`)
+
+#### Scenario: A worktree followed
+
+- **WHEN** a subscription follows a worktree of a repository whose `main` sluice lands on, on `unit/a`, two commits ahead of `main`, with `origin` at `https://github.com/o/r.git`
+- **THEN** the client gets one line whose `branch` is `unit/a`, whose `head` is the worktree's head, whose `ahead` is `{"main": 2}`, and whose `remotes` is `{"origin": "https://github.com/o/r.git"}`
+
+#### Scenario: A commit in the worktree
+
+- **WHEN** a subscription follows that worktree, and the worktree commits once
+- **THEN** within a second the client gets a line with the new `head` and `ahead` `{"main": 3}`
+
+#### Scenario: A folder in no repository
+
+- **WHEN** a subscription follows a folder that is in no git repository
+- **THEN** the client gets one line with that `folder` and `repository` null, and no other line for it
+
+### Requirement: A worktree's line is read from file events and once a minute
+
+`sluice host` SHALL read a followed worktree again when a file event comes for its repository's refs, its `packed-refs`, its config or the worktree's `HEAD`. Where no event came for it in a minute, `sluice host` SHALL read it once. It SHALL send a line only where the read differs from the last line sent. (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`)
+
+#### Scenario: A branch moved by another worktree
+
+- **WHEN** a subscription follows a worktree on `unit/a`, and `main` lands a submission from another worktree
+- **THEN** the client gets a line with the new `ahead` of `main`, and its `head` unchanged
+
+#### Scenario: An event missed
+
+- **WHEN** the system refuses a watch of the repository, and the worktree commits once
+- **THEN** within a minute and a second the client gets a line with the new `head`
+
+#### Scenario: Nothing changed
+
+- **WHEN** a subscription follows a worktree, and a minute passes with no change to it
+- **THEN** the client gets no line for it
+
+### Requirement: The watch command follows a worktree named on its input
+
+`sluice overview --json --watch --stdin` SHALL take a line `worktree <folder>` on its input, and follow that worktree on its subscription. It SHALL print each `worktree` line it gets as one line with `worktree` in it. `remove <folder>` SHALL stop it. (`one-subscription-per-plugin@57eb4dfbd366`)
+
+#### Scenario: A worktree on the watch's input
+
+- **WHEN** `sluice overview --json --watch --stdin` reads `add <repository>` and `worktree <worktree>`
+- **THEN** it prints the repository's overview and the worktree's line, and holds one connection to `sluice host`
