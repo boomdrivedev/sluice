@@ -273,15 +273,6 @@ fn main() {
             }),
             ..bound
         };
-        // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's
-        // release that no host process answered asks none.
-        let bound = match &cli.command {
-            Some(Command::Release { name: None, .. }) => sluice::profiles::Bound {
-                host_process: Box::new(sluice::host_process::ask::Unasked),
-                ..bound
-            },
-            _ => bound,
-        };
         // Record 0119 (design D11; rule core.49): a pool's job is its
         // runner's one work, and holds its run's room in its own process,
         // of no host's bound.

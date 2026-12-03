@@ -605,14 +605,61 @@ mod release {
         out
     }
 
+    /// A worktree's release asks only a `sluice host` that answers (the
+    /// change `sluices-clients-reach-sluice-host-alone`, design "A
+    /// worktree's release asks sluice host alone"): where none answers, it
+    /// says so, frees nothing and exits 0, in words or, with `--json`, as
+    /// the release's document with `released` false and why. It opens no
+    /// repository and starts no git, with a counting git first on its
+    /// path, and no host process.
+    #[test]
+    fn a_release_with_no_host_frees_nothing() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-release-no-host",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\nrelease = [\"true\"]\n\n\
+                 [branches.main]\ntimeout = \"1m\"\n",
+            );
+            let w = d.session("a");
+            let state = kept(&d.state);
+            let release = |args: &[&str]| {
+                let mut c = d.command(&w);
+                c.arg("release").args(args);
+                d.output(c)
+            };
+            let out = release(&[]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "no sluice host answers: nothing was released\n"
+            );
+            let out = release(&["--json"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["released"], false, "{doc}");
+            assert_eq!(
+                doc["reason"],
+                "no sluice host answers: nothing was released"
+            );
+            assert_eq!(doc["worktree"], w.display().to_string(), "{doc}");
+            assert_eq!(
+                d.git.starts(),
+                Vec::<String>::new(),
+                "the release started git"
+            );
+            assert_eq!(kept(&d.state), state, "a host process was started");
+        });
+    }
+
     /// `sluice release`'s main path against the real `sluice host`
     /// (session-runs-1 95; rule core.10; record 0120 as amended
-    /// 2026-11-17; resident-workers, "A worktree's release"): in a worktree
-    /// sluice holds nothing for, under a policy that names no release
-    /// command, it says `nothing to release`, exits 0, and makes nothing,
-    /// neither the user's scratch directory nor a record, a lock or a
-    /// folder under the repository's `sluice/`, and starts no host
-    /// process. Once the policy names a release command, a list, and a run
+    /// 2026-11-17; resident-workers, "A worktree's release"): where no
+    /// host process answers, it says that none answers and nothing was
+    /// released, exits 0, and makes nothing, neither the user's scratch
+    /// directory nor a record, a lock or a folder under the repository's
+    /// `sluice/`, and starts no host process. Once the policy names a
+    /// release command, a list, and a run
     /// of the checks holds the worktree's place, the command runs as a
     /// worker of `sluice host`, and the client runs no git but the branch
     /// protection's upkeep. The script's parent is read after the release
@@ -675,7 +722,10 @@ mod release {
                 .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
             let out = d.output(c);
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-            assert_eq!(String::from_utf8_lossy(&out.stdout), "nothing to release\n");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "no sluice host answers: nothing was released\n"
+            );
             assert!(!scratch.exists(), "{:?}", kept(&scratch));
             assert_eq!(kept(&sluice), before);
             assert_eq!(kept(&d.state), state, "a host process was started");
