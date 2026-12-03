@@ -110,7 +110,7 @@ async fn edge_runs(
         }),
     ));
     let programs =
-        sluice::programs::Programs::new(std::sync::Arc::new(children), None).starting(supervisors);
+        sluice::programs::Programs::new(std::sync::Arc::new(children), None, supervisors);
     (Runs::new(common, program, programs), told)
 }
 

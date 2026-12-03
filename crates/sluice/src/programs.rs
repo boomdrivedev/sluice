@@ -24,8 +24,8 @@ use weir_resident::children::{Call, Direct, Ended, Run};
 pub struct Programs {
     run: Arc<dyn Run>,
     host: Option<String>,
-    /// What starts a run's supervisor, where these programs start any.
-    supervisors: Option<Arc<dyn crate::runs::Supervisors>>,
+    /// What starts a run's supervisor.
+    supervisors: Arc<dyn crate::runs::Supervisors>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -38,27 +38,23 @@ impl std::fmt::Debug for Programs {
 
 impl Programs {
     /// The programs run through `run`, in the `sluice host` that `host`
-    /// names, where it is one.
-    pub fn new(run: Arc<dyn Run>, host: Option<String>) -> Programs {
+    /// names, where it is one, each run's supervisor started by
+    /// `supervisors`.
+    pub fn new(
+        run: Arc<dyn Run>,
+        host: Option<String>,
+        supervisors: Arc<dyn crate::runs::Supervisors>,
+    ) -> Programs {
         Programs {
             run,
             host,
-            supervisors: None,
+            supervisors,
         }
     }
 
-    /// The same programs, each run's supervisor started by `supervisors`.
-    pub fn starting(mut self, supervisors: Arc<dyn crate::runs::Supervisors>) -> Programs {
-        self.supervisors = Some(supervisors);
-        self
-    }
-
-    /// What starts a run's supervisor; an error where these programs were
-    /// given none.
-    pub fn supervisors(&self) -> anyhow::Result<&Arc<dyn crate::runs::Supervisors>> {
-        self.supervisors
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("these programs start no run's supervisor"))
+    /// What starts a run's supervisor.
+    pub fn supervisors(&self) -> &Arc<dyn crate::runs::Supervisors> {
+        &self.supervisors
     }
 
     /// The programs of a process with no runtime, a command, a run's
@@ -70,7 +66,7 @@ impl Programs {
     pub fn direct() -> anyhow::Result<Programs> {
         let first = OnFirstChild::default();
         let supervisors = Arc::new(crate::runs::DirectSupervisors::new(first.clone()));
-        Ok(Programs::new(Arc::new(first), None).starting(supervisors))
+        Ok(Programs::new(Arc::new(first), None, supervisors))
     }
 
     /// The child call that each program runs through.

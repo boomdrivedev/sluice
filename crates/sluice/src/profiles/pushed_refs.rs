@@ -1128,8 +1128,11 @@ mod tests {
     fn a_remote_calls_git_names_sluice_host_to_the_hook() {
         crate::in_kit(|kit, _| {
             let named = |host: Option<String>| {
-                let programs =
-                    crate::programs::Programs::new(std::sync::Arc::new(kit.scripted()), host);
+                let programs = crate::programs::Programs::new(
+                    std::sync::Arc::new(kit.scripted()),
+                    host,
+                    crate::runs::fake::Unscripted::given(),
+                );
                 let fetch = super::command(
                     &programs,
                     std::path::Path::new("/r/.git"),

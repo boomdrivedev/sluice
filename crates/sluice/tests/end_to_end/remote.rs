@@ -356,7 +356,10 @@ fn the_pushed_refs_against_real_git() {
         // must.
         let silent = Silent::start();
         let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
-        let direct = sluice::programs::Programs::new(std::sync::Arc::new(direct), None);
+        let supervisors =
+            std::sync::Arc::new(sluice::runs::DirectSupervisors::new(direct.clone().into()));
+        let direct =
+            sluice::programs::Programs::new(std::sync::Arc::new(direct), None, supervisors);
         let t = git_through(direct, &a, &silent.url, fetch, Duration::from_millis(300));
         assert!(t.stopped, "{:?}", said(&t));
         assert!(silent.let_go() > 0, "git reached the remote");

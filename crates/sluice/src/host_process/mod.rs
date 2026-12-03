@@ -847,7 +847,12 @@ fn host_programs(paths: &Paths) -> Result<crate::programs::Programs> {
         crate::protect::started(pid as i32).map(|start| crate::protect::host_name(pid, start));
     let direct = weir_resident::children::Direct::new(&paths.dir)
         .with_context(|| format!("the child call of {}", paths.dir.display()))?;
-    Ok(crate::programs::Programs::new(Arc::new(direct), name))
+    let supervisors = Arc::new(crate::runs::DirectSupervisors::new(direct.clone().into()));
+    Ok(crate::programs::Programs::new(
+        Arc::new(direct),
+        name,
+        supervisors,
+    ))
 }
 
 /// The first of `SIGTERM` and `SIGINT`, from now.
@@ -1265,8 +1270,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let programs = crate::programs::Programs::new(
             Arc::new(children.clone()),
             Some(crate::protect::host_name(owner.pid, owner.start)),
-        )
-        .starting(supervisors);
+            supervisors,
+        );
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();

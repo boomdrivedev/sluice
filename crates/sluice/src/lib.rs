@@ -235,7 +235,11 @@ pub(crate) fn in_kit<T: Send + 'static>(
 /// [`Kit::scripted`]: weir_resident::kit::Kit::scripted
 #[cfg(test)]
 pub(crate) fn kit_programs(kit: &weir_resident::kit::Kit) -> programs::Programs {
-    programs::Programs::new(std::sync::Arc::new(kit.scripted()), None)
+    programs::Programs::new(
+        std::sync::Arc::new(kit.scripted()),
+        None,
+        runs::fake::Unscripted::given(),
+    )
 }
 
 /// The kit's clock as sluice reads the time: its wall time on the paused

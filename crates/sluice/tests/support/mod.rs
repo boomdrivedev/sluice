@@ -155,9 +155,11 @@ pub fn programs(kit: &Kit) -> Programs {
     let children = tokio::runtime::Handle::current().block_on(kit.children());
     let direct = weir_resident::children::Direct::new(kit.state())
         .expect("a child call on the kit's state folder");
-    Programs::new(Arc::new(children), None).starting(Arc::new(
-        sluice::runs::DirectSupervisors::new(direct.into()),
-    ))
+    Programs::new(
+        Arc::new(children),
+        None,
+        Arc::new(sluice::runs::DirectSupervisors::new(direct.into())),
+    )
 }
 
 /// `command`, a child that the test calls `what`, started through the

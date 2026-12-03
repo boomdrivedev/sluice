@@ -830,7 +830,7 @@ impl Runs {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         self.programs
-            .supervisors()?
+            .supervisors()
             .start(
                 name,
                 &dir,
@@ -889,13 +889,11 @@ impl Runs {
             return Ok(RunState::Running);
         }
         // A start not yet heard: the run's files are read once it is.
-        if self.programs.supervisors().is_ok_and(|s| s.starting(&dir)) {
+        if self.programs.supervisors().starting(&dir) {
             return Ok(RunState::Starting);
         }
         if let Some(ended) = read_ended(&dir)? {
-            if let Ok(supervisors) = self.programs.supervisors() {
-                supervisors.ended(&dir);
-            }
+            self.programs.supervisors().ended(&dir);
             return Ok(RunState::Finished(ended));
         }
         self.end(name)?;
@@ -970,9 +968,7 @@ impl Runs {
         let dir = self.dir(name);
         // A supervisor still held, as one still starting, ends with its
         // whole group.
-        if let Ok(supervisors) = self.programs.supervisors() {
-            supervisors.end(&dir);
-        }
+        self.programs.supervisors().end(&dir);
         let grace = || self.request(name).map(|r| r.grace).unwrap_or(10);
         if read_ended(&dir)?.is_none() {
             if let Some(pgid) = read_pgid_at(&dir.join("pgid"))? {
@@ -2028,6 +2024,38 @@ pub(crate) mod fake {
         fn held(&mut self) {}
     }
 
+    /// The supervisors of a unit that starts no run: a start fails the
+    /// test, naming the run, as a unit starts no supervisor it did not
+    /// script.
+    pub(crate) struct Unscripted;
+
+    impl Unscripted {
+        pub(crate) fn given() -> Arc<dyn super::Supervisors> {
+            Arc::new(Unscripted)
+        }
+    }
+
+    impl super::Supervisors for Unscripted {
+        fn start(
+            &self,
+            name: &str,
+            _: &Path,
+            _: Call,
+            _: Duration,
+            _: &dyn Processes,
+        ) -> Result<()> {
+            panic!("a unit started the supervisor of {name} with none scripted");
+        }
+
+        fn starting(&self, _: &Path) -> bool {
+            false
+        }
+
+        fn end(&self, _: &Path) {}
+
+        fn ended(&self, _: &Path) {}
+    }
+
     /// What a supervisor that [`Host`] starts does.
     pub(crate) enum Supervises {
         /// It holds the run, its command going, until the run's group is
@@ -2230,7 +2258,7 @@ pub(crate) mod fake {
         /// answered as [`Host::running`] says, and each release command as
         /// [`Host::answering`] says.
         pub(crate) fn programs(self: &Arc<Self>) -> crate::programs::Programs {
-            crate::programs::Programs::new(self.clone(), None).starting(self.clone())
+            crate::programs::Programs::new(self.clone(), None, self.clone())
         }
 
         /// A release command run: kept, and answered by the next answer
@@ -2514,7 +2542,11 @@ mod tests {
             let runs = Runs::new(
                 kit.state(),
                 program,
-                programs.starting(Arc::new(super::DirectSupervisors::new(direct.into()))),
+                crate::programs::Programs::new(
+                    programs.run().clone(),
+                    None,
+                    Arc::new(super::DirectSupervisors::new(direct.into())),
+                ),
             );
             runs.start("p1", &request(&kit.state().join("place"), "true", None))
                 .unwrap();
@@ -2562,7 +2594,7 @@ mod tests {
             let runs = Runs::new(
                 kit.state(),
                 "sluice".into(),
-                crate::programs::Programs::new(reading.clone(), None).starting(Host::new()),
+                crate::programs::Programs::new(reading.clone(), None, Host::new()),
             );
             let request = Request {
                 limit: Some(30),
@@ -2609,7 +2641,11 @@ mod tests {
             let runs = Runs::new(
                 kit.state(),
                 program,
-                programs.starting(Arc::new(super::DirectSupervisors::new(direct.into()))),
+                crate::programs::Programs::new(
+                    programs.run().clone(),
+                    None,
+                    Arc::new(super::DirectSupervisors::new(direct.into())),
+                ),
             )
             .with_processes(host.clone());
             let e = runs
@@ -2839,7 +2875,7 @@ mod tests {
             let runs = Runs::new(
                 kit.state(),
                 "sluice".into(),
-                programs.starting(answering.clone()),
+                crate::programs::Programs::new(programs.run().clone(), None, answering.clone()),
             );
             runs.start("p1", &request(&kit.state().join("place"), "true", None))
                 .unwrap();

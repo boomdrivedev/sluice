@@ -1901,7 +1901,11 @@ mod tests {
             let submit = App::commanded(
                 fake::APP,
                 CredentialCommand::new("/opt/token-helper", Vec::new()),
-                crate::programs::Programs::new(Arc::new(scripted), None),
+                crate::programs::Programs::new(
+                    Arc::new(scripted),
+                    None,
+                    crate::runs::fake::Unscripted::given(),
+                ),
                 g.gh.url(),
                 Box::new(crate::kit_clock(&kit)),
                 Arc::new(Policy::round().recording()),

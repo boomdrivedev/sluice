@@ -249,6 +249,7 @@ fn credential_script(scratch: &Scratch, answers: Answers) -> Helper {
                 now: scratch.now.clone(),
             }),
             None,
+            crate::runs::fake::Unscripted::given(),
         ),
     }
 }
