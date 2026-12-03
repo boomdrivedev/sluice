@@ -2201,6 +2201,7 @@ mod tests {
         held: Hold,
         panics: bool,
         refused: Option<String>,
+        gone: Arc<AtomicBool>,
     }
 
     impl Worker for Fake {
@@ -2235,7 +2236,7 @@ mod tests {
         }
 
         fn gone(&mut self) -> bool {
-            false
+            self.gone.load(Ordering::SeqCst)
         }
     }
 
@@ -2251,13 +2252,15 @@ mod tests {
         panics: Option<PathBuf>,
         /// The words the remote refuses each ask with.
         remote: Option<String>,
+        /// The repositories' workers find them gone.
+        gone: Arc<AtomicBool>,
     }
 
     impl Fakes {
         fn bind(&self) -> Bind {
             let (seen, work, held) = (self.seen.clone(), self.work.clone(), self.held.clone());
             let (refused, panics) = (self.refused.clone(), self.panics.clone());
-            let remote = self.remote.clone();
+            let (remote, gone) = (self.remote.clone(), self.gone.clone());
             Arc::new(move |r: &Path| {
                 locked(&seen.binds).push(r.to_path_buf());
                 seen.moved.mark();
@@ -2272,6 +2275,7 @@ mod tests {
                     held: held.clone(),
                     panics: first && panics.as_deref() == Some(r),
                     refused: remote.clone(),
+                    gone: gone.clone(),
                 }) as Box<dyn Worker>)
             })
         }
@@ -3206,5 +3210,115 @@ mod tests {
         .await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(fakes.seen.passes(&repo).len(), before + 2, "no third");
+    }
+
+    /// 122, 123 (design D9): a follower is told of each pass begun after it
+    /// came, each report kept for it while it reads none, so a command that
+    /// followed before it submitted hears of the pass its submit started
+    /// however late it reads; a pass that ended before it came is not
+    /// told. The pass's number is the one its report carries, which a
+    /// wait's step that ends the wait names once no reading is in flight.
+    #[tokio::test(start_paused = true)]
+    async fn a_follower_is_told_of_each_pass_begun_after_it_came() {
+        let repo = PathBuf::from("/host/followed.git");
+        let fakes = Fakes::default();
+        let tasks = fakes.tasks().passes_when_asked();
+        let handle = tasks.handle(&repo);
+        let first = handle.pass(None).await.expect("a pass");
+        let mut follower = handle.follow(FollowKind::Run);
+        let second = handle.pass(None).await.expect("a pass");
+        let third = handle.pass(None).await.expect("a pass");
+        assert_eq!((first.pass, second.pass, third.pass), (1, 2, 3), "numbered");
+        let told = (follower.next().await, follower.next().await);
+        assert_eq!(
+            (told.0.map(|r| r.pass), told.1.map(|r| r.pass)),
+            (Some(2), Some(3)),
+            "each pass after it came, and not the one before"
+        );
+        assert_eq!(tasks.settled(&repo, Duration::from_secs(1)).await, Some(3));
+    }
+
+    /// resident-subscriptions, "A repository removed as a round writes in
+    /// it" (the change `a-gone-repository-is-told-as-gone`): a worker that
+    /// finds its repository gone at its next work is held no longer, and
+    /// its followers get the document that says the repository is gone. A
+    /// git folder made again at the repository's path by a round that
+    /// writes its records there holds no repository.
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_finds_its_repository_gone_says_so() {
+        let repo = PathBuf::from("/host/worker-gone.git");
+        let fakes = Fakes::default();
+        let tasks = fakes.tasks().passes_when_asked();
+        let mut documents = tasks.documents(&repo).expect("its channel");
+        let handle = tasks.handle(&repo);
+        let _follower = handle.following(FollowKind::Watch, false);
+        handle.pass(None).await.expect("a pass");
+        fakes.gone.store(true, Ordering::SeqCst);
+        assert!(
+            handle.pass(None).await.is_err(),
+            "no pass of a gone repository"
+        );
+        let still = Still::hold();
+        documents
+            .wait_for(|d| d.as_ref().is_some_and(|d| d["gone"] == true))
+            .await
+            .expect("the document that says it is gone");
+        drop(still);
+        assert!(!tasks.holds(&repo));
+
+        let dir = std::env::temp_dir().join(format!("sluice-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let git = dir.join("repo/.git");
+        std::fs::create_dir_all(git.join("objects")).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(!crate::profiles::repository_gone(&git));
+        std::fs::remove_dir_all(&git).unwrap();
+        std::fs::create_dir_all(git.join("sluice/main")).unwrap();
+        std::fs::write(git.join("sluice/main/branch.lock"), "").unwrap();
+        assert!(
+            crate::profiles::repository_gone(&git),
+            "a folder made again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// host-events, "Another process writes the records" (D4; design D6 of
+    /// `sluice-host-answers-every-read`): a file event under a repository
+    /// that no worker holds has it read, and its followers get the document
+    /// read after that reading, with no command and no timer.
+    #[tokio::test(start_paused = true)]
+    async fn an_event_has_the_repository_read_for_its_followers() {
+        let repo = PathBuf::from("/host/evented.git");
+        let fakes = Fakes::default();
+        let tasks = fakes.tasks();
+        let read = Arc::new(AtomicUsize::new(0));
+        let (n, moved) = (read.clone(), fakes.seen.moved.clone());
+        tasks.documenting(Arc::new(move |_, _| {
+            let (i, began) = (n.fetch_add(1, Ordering::SeqCst) + 1, Moment::now());
+            moved.mark();
+            Box::pin(async move { Some((began, serde_json::json!({"at": i.to_string(), "n": i}))) })
+        }));
+        let documents = tasks.documents(&repo).expect("its channel");
+        let _follower = tasks.handle(&repo).following(FollowKind::Watch, false);
+        // The watch's opening reads it: once no reading is in flight and
+        // each reading's document is read, nothing more is due.
+        let settled = || {
+            let passes = fakes.seen.passes(&repo).len();
+            passes > 0 && !reading(&tasks, &repo) && read.load(Ordering::SeqCst) == passes
+        };
+        until(&fakes.seen.moved, &[(&tasks, &repo)], settled).await;
+        let before = fakes.seen.passes(&repo).len();
+        tasks.event(&repo);
+        until(&fakes.seen.moved, &[], || {
+            read.load(Ordering::SeqCst) == before + 1
+        })
+        .await;
+        assert_eq!(
+            fakes.seen.passes(&repo).len(),
+            before + 1,
+            "the event's reading"
+        );
+        let newest = serde_json::Value::from(before + 1);
+        sent(&documents, |d| d.as_ref().is_some_and(|d| d["n"] == newest)).await;
     }
 }

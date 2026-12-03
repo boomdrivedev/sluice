@@ -451,23 +451,7 @@ impl Client {
     /// process that ends before it answers, or answers with an error, is
     /// an error, in its words.
     pub fn output(&self, request: &Request) -> Result<Output> {
-        let mut c = self.reach()?;
-        let named = c.named.clone();
-        send(&mut c.writer, request)?;
-        match receive::<Answer>(&mut c.reader) {
-            Ok(Answer::Output(output)) => Ok(output),
-            Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
-                named.pid
-            ),
-            Ok(other) => Err(unexpected(other)),
-            Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
-                named.pid
-            ),
-        }
+        self.reach()?.output(request)
     }
 
     /// A session's command (the change `sluice-host-runs-a-sessions-checks`,
@@ -511,6 +495,30 @@ impl Client {
 }
 
 impl Connection {
+    /// A read's output on this connection (the change
+    /// `sluice-host-answers-every-read`, design D1): what the command
+    /// prints and its exit code. A host process that ends before it
+    /// answers, or answers with an error, is an error, in its words and
+    /// naming its version.
+    fn output(&mut self, request: &Request) -> Result<Output> {
+        let named = self.named.clone();
+        send(&mut self.writer, request)?;
+        match receive::<Answer>(&mut self.reader) {
+            Ok(Answer::Output(output)) => Ok(output),
+            Ok(Answer::Error(words)) => bail!(
+                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
+                named.version,
+                named.pid
+            ),
+            Ok(other) => Err(unexpected(other)),
+            Err(e) => bail!(
+                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
+                named.version,
+                named.pid
+            ),
+        }
+    }
+
     /// A session's command's answer on this connection (design D1, D4):
     /// each `stdout` written to `out` and each `stderr` line to `err` as it
     /// comes, then its `output`'s, and its exit code. A host process that
@@ -1159,6 +1167,65 @@ mod tests {
                 program: Some(real),
                 ends: false
             }
+        );
+    }
+
+    /// A connection to a host process of `version` whose side of the
+    /// connection `host` runs on its own thread with the request it reads.
+    fn connected(
+        version: &str,
+        host: impl FnOnce(UnixStream, Request) + Send + 'static,
+    ) -> (Connection, std::thread::JoinHandle<()>) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let host = std::thread::spawn(move || {
+            let mut reader = BufReader::new(theirs.try_clone().unwrap());
+            let request = receive::<Request>(&mut reader).unwrap();
+            host(theirs, request);
+        });
+        let c = Connection {
+            reader: BufReader::new(ours.try_clone().unwrap()),
+            writer: ours,
+            named: named(version, 7, "2026-11-22T00:00:00Z"),
+        };
+        (c, host)
+    }
+
+    /// resident-reads, "No host process answers" (design D4), and "A newer
+    /// command at an older host process" (design D9): a read whose host
+    /// process closes the connection at its ask fails saying the host
+    /// process ended before it answered, which `main` says as sluice's host
+    /// process not answering and exits 3 for; one whose host process
+    /// answers with an error fails in its words, naming that host process's
+    /// version.
+    #[test]
+    fn a_read_its_host_process_does_not_answer_says_so() {
+        let ask = Request::Status {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            target: Some("main".into()),
+            all: false,
+            json: true,
+            branch: None,
+        };
+        let (mut closed, host) = connected("0.72.0", |theirs, _| drop(theirs));
+        let failed = closed.output(&ask).unwrap_err();
+        host.join().unwrap();
+        assert!(
+            format!("{failed:#}")
+                .contains("sluice's host process, sluice 0.72.0 (pid 7), ended before it answered"),
+            "{failed:#}"
+        );
+        let words = "sluice 0.72.0 asked what this host process, sluice 9.9.9, does not know";
+        let (mut older, host) = connected("9.9.9", move |mut theirs, request| {
+            assert!(matches!(request, Request::Status { .. }), "{request:?}");
+            send(&mut theirs, &Answer::Error(words.into())).unwrap();
+        });
+        let failed = older.output(&ask).unwrap_err();
+        host.join().unwrap();
+        assert!(
+            format!("{failed:#}")
+                .contains(&format!("sluice 9.9.9 (pid 7), did not answer: {words}")),
+            "{failed:#}"
         );
     }
 

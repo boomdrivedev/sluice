@@ -836,9 +836,14 @@ async fn signalled_to_stop() {
 /// every command notes its own (135). A folder in no repository, or one
 /// with no sluice, notes nothing, and the daemon starts all the same.
 fn note_here(paths: &Paths) {
-    let noted = std::env::current_dir()
-        .map_err(anyhow::Error::from)
-        .and_then(|dir| crate::profiles::local_refs::LocalRefs::open(&dir))
+    if let Ok(dir) = std::env::current_dir() {
+        note_in(&dir, paths);
+    }
+}
+
+/// [`note_here`], the daemon started in `dir`.
+fn note_in(dir: &Path, paths: &Paths) {
+    let noted = crate::profiles::local_refs::LocalRefs::open(dir)
         .and_then(|refs| refs.common_dir())
         .and_then(|repository| {
             let index = paths.index();
@@ -1792,11 +1797,7 @@ async fn serve(
         // lock, the holder connects to it, and its connection's end has it
         // look again.
         let idle_now = !hosting.named.daemon && idle(hosting);
-        ends_at = match (idle_now, ends_at) {
-            (false, _) => None,
-            (true, None) => Some(Instant::now() + IDLE_LINGER),
-            (true, at) => at,
-        };
+        ends_at = ending(hosting.named.daemon, idle_now, ends_at, Instant::now());
         if ends_at.is_some_and(|at| at <= Instant::now()) {
             if let Ok(Some(start)) = hosting.folder.try_lock(START_LOCK) {
                 if accept_queued(hosting, &listener) == 0 {
@@ -1980,6 +1981,19 @@ pub static EDGE: EdgeWakes = EdgeWakes {
 
 fn count(n: &std::sync::atomic::AtomicU64) {
     n.fetch_add(1, Ordering::Relaxed);
+}
+
+/// D6: when a host process ends for being idle, `ends_at` as it stood: a
+/// moment, [`IDLE_LINGER`], after it became `idle`, so a command that
+/// closes one connection and opens the next meets it; never while
+/// anything keeps it; and never for a `daemon`, which a host keeps running
+/// by its own choice (D1 of `sluice-runs-as-a-daemon`).
+fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> Option<Instant> {
+    match (!daemon && idle, ends_at) {
+        (false, _) => None,
+        (true, None) => Some(now + IDLE_LINGER),
+        (true, at) => at,
+    }
 }
 
 /// Whether nothing keeps a host process that is no daemon: no scheduler
@@ -3084,6 +3098,40 @@ mod tests {
         assert!(host.get_envs().all(|(k, _)| k != LOCK_FD_VAR));
     }
 
+    /// host-daemon, "Idle, it keeps running", and 135 (design D6): a host
+    /// process that is no daemon ends a moment after it became idle, and
+    /// not while anything keeps it; `sluice daemon` never ends for being
+    /// idle.
+    #[test]
+    fn only_a_host_process_that_is_no_daemon_ends_when_idle() {
+        let now = Instant::now();
+        let at = ending(false, true, None, now).expect("it ends");
+        assert_eq!(at, now + IDLE_LINGER);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            ending(false, true, Some(at), later),
+            Some(at),
+            "the moment kept"
+        );
+        assert_eq!(ending(false, false, Some(at), later), None, "kept again");
+        assert_eq!(ending(true, true, None, now), None, "a daemon");
+        assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
+    }
+
+    /// host-daemon, "Started in no repository" (design D8 of
+    /// `sluice-runs-as-a-daemon`): a daemon started in a folder that is in
+    /// no repository notes nothing in the host's index, and starts all the
+    /// same.
+    #[test]
+    fn a_daemon_started_in_no_repository_notes_nothing() {
+        let dir = Scratch::new("note-nowhere");
+        let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
+        let nowhere = dir.0.join("nowhere");
+        std::fs::create_dir_all(&nowhere).unwrap();
+        note_in(&nowhere, &paths);
+        assert_eq!(paths.index().list().unwrap(), Vec::<PathBuf>::new());
+    }
+
     /// A take-up of the settings in `file`, now holding them, whose words
     /// go to the returned lines.
     fn taking_up(file: &Path) -> (TakeUp, Arc<std::sync::Mutex<Vec<String>>>) {
@@ -3123,6 +3171,12 @@ mod tests {
         let (mut take_up, said) = taking_up(&file);
         let room = Shared::new(Room::new(1, 0));
         let settings = tasks::Settings::new(take_up.settings.held().clone());
+        // A run under test holds the one part of the bound it was started
+        // under; a second waits.
+        use sluice_seams::RunKind;
+        let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
+        let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
+        assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
 
         std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
         let two = Instance::from_host(Some(&file), 8, 8).unwrap();
@@ -3133,6 +3187,11 @@ mod tests {
         let taken = take_up.landed(&room, &settings, bound);
         assert!(matches!(taken, Taken::Done));
         assert_eq!(room.lock().bound(), 2);
+        // The first run keeps its part, and the next admission is under the
+        // bound taken up: the second starts beside it.
+        let second = room.hold(RunKind::Queue, b, "main").unwrap();
+        assert!(second.is_some(), "the next admission takes the new bound");
+        drop((first, second));
         let (taken_up, held) = settings.current();
         assert_eq!(
             (taken_up, held.bound),

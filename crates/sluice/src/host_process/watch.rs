@@ -742,6 +742,39 @@ mod tests {
         assert!(!missed.state && !missed.settings && missed.repositories.is_empty());
     }
 
+    /// host-events, "Another process writes the records" (D4): a write to
+    /// a repository's records that another process makes, with no command
+    /// telling the host process, comes as a burst of the system's file
+    /// events that the watch reads as that repository's change. The wait
+    /// is on the burst, on the paused clock, with no bound of its own.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_write_to_a_repositorys_records_is_read_as_its_change() {
+        let scratch = Scratch::new("records-write");
+        let common = scratch.0.join("repo.git");
+        for p in [common.join("refs"), common.join("sluice/main/submissions")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+        let (mut watch, mut bursts) = Watch::new().unwrap();
+        watch.repositories(std::slice::from_ref(&common));
+        while watch.stalled() {
+            watch.revive();
+        }
+        std::fs::write(common.join("sluice/main/submissions/3.json"), "{}").unwrap();
+        loop {
+            let burst = bursts.next().await.expect("the watch lives");
+            let Ok(events) = burst else { continue };
+            let seen = watch.seen(
+                events
+                    .iter()
+                    .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
+            );
+            if seen.repositories.contains(&common) {
+                break;
+            }
+        }
+    }
+
     /// D4: an event tells of a change to a repository's refs and records,
     /// and not of a lock, a run's file or another file of git's.
     #[test]
