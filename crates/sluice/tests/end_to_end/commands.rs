@@ -1600,3 +1600,48 @@ mod protect_list {
         });
     }
 }
+
+/// `sluice init actions` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+/// are asks of sluice host").
+#[cfg(feature = "tools")]
+mod init_actions {
+    use super::workers::text;
+    use crate::support::OnDisk;
+
+    /// `sluice init actions` is an `init` request: `sluice host` reads
+    /// `refs/remotes/origin/HEAD` with gix, names the branch it points at
+    /// as the ref the signer's workflow runs from, and writes the workflow
+    /// and the policy in the caller's working copy, not in its own folder.
+    /// No git starts, with a counting git first on the command's path.
+    #[test]
+    fn init_actions_reads_origins_head_with_no_git() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-init-actions",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            d.repo.bare_origin();
+            d.repo.git(&["branch", "trunk", "main"]);
+            d.repo.git(&[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ]);
+            let mut c = d.command(d.repo.dir());
+            c.args(["init", "actions"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let policy = std::fs::read_to_string(d.repo.dir().join(".config/sluice.toml")).unwrap();
+            assert!(policy.contains("ref = \"refs/heads/trunk\""), "{policy}");
+            let workflows = d.repo.dir().join(".github/workflows");
+            assert!(
+                std::fs::read_dir(&workflows).is_ok_and(|mut e| e.next().is_some()),
+                "no workflow written: {}",
+                text(&out)
+            );
+            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
+        });
+    }
+}
