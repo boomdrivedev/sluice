@@ -310,6 +310,25 @@ impl Settings {
         }
     }
 
+    /// Of the variables `names`, those of the caller's OTLP exporter
+    /// that a table's collector takes the place of: each
+    /// `OTEL_EXPORTER_OTLP_*` where the table names a collector, which the
+    /// exporters would otherwise read for their headers, timeout and
+    /// compression; none where it names none, so the exporters send where
+    /// the environment says (design D4).
+    fn callers_otlp(
+        &self,
+        names: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Vec<std::ffi::OsString> {
+        match self.collector {
+            Some(_) => names
+                .into_iter()
+                .filter(|n| n.to_string_lossy().starts_with("OTEL_EXPORTER_OTLP_"))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// The table's collector, where it names one: sluice's alone (design
     /// D4).
     pub fn collector(&self) -> Option<&str> {
@@ -607,12 +626,8 @@ impl Telemetry {
     /// any thread of sluice's runs; what sluice itself reads of the
     /// environment is read from the settings' snapshot (design D4).
     pub fn start(settings: &Settings) -> Result<Telemetry> {
-        if settings.collector.is_some() {
-            for (name, _) in std::env::vars_os() {
-                if name.to_string_lossy().starts_with("OTEL_EXPORTER_OTLP_") {
-                    std::env::remove_var(name);
-                }
-            }
+        for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
+            std::env::remove_var(name);
         }
         let spans = match settings.signals.traces {
             true => Some(
@@ -1525,6 +1540,47 @@ mod tests {
         env.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    /// 151: where the table names a collector, the caller's OTLP
+    /// variables are taken out before the exporters read them, so its
+    /// endpoint, headers and protocol reach nothing; where it names none,
+    /// `--otel` sends where the environment says, and none is taken out
+    /// (record 0106 as amended; design D4).
+    #[test]
+    fn a_tables_collector_takes_the_place_of_the_callers_otlp_settings() {
+        let caller = [
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_SERVICE_NAME",
+            "PATH",
+        ];
+        let names = || caller.iter().map(std::ffi::OsString::from);
+        let env: Vec<(&str, &str)> = caller.iter().map(|n| (*n, "x")).collect();
+        let sends = HostTelemetry {
+            send: Some(true),
+            collector: Some("http://localhost:4318".into()),
+            ..HostTelemetry::default()
+        };
+        let taken = choose(Choices::default(), Some(&sends), &env).callers_otlp(names());
+        assert_eq!(taken, names().take(4).collect::<Vec<_>>());
+
+        let otel = Choices {
+            otel: Some(true),
+            ..Choices::default()
+        };
+        let named = HostTelemetry {
+            service: Some("sluice-a".into()),
+            ..HostTelemetry::default()
+        };
+        for table in [None, Some(&named)] {
+            let chosen = choose(otel.clone(), table, &env);
+            assert!(chosen.send, "{table:?}");
+            assert_eq!(chosen.collector(), None, "{table:?}");
+            assert!(chosen.callers_otlp(names()).is_empty(), "{table:?}");
+        }
     }
 
     fn choose(choices: Choices, table: Option<&HostTelemetry>, env: &[(&str, &str)]) -> Settings {

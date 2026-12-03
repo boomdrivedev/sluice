@@ -2,17 +2,16 @@
 //! a failure's output as an OTLP log record under the span of the round
 //! that read the verdict, scrubbed, as much of it as the host asks and
 //! none at `off`; a failed preview's, and sluice's warnings; a round's
-//! spans, how they nest and what they carry; OTLP over HTTP to the
-//! collector, whose absence fails
-//! nothing; and each signal sent only while OpenTelemetry's own settings
-//! leave it on. Each test runs alone in a process of its own, since the
+//! spans, how they nest and what they carry; a collector whose absence
+//! fails nothing; and each signal made only while OpenTelemetry's own
+//! settings leave it on. What goes to a collector over HTTP is the
+//! contract test `tests/end_to_end/telemetry.rs`. Each test runs alone in a process of its own, since the
 //! exporters' subscriber is the process's.
 
 mod support;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::net::TcpListener;
 use std::process::Command;
 
 use clap::Parser;
@@ -21,7 +20,6 @@ use opentelemetry::trace::{SpanId, TraceId};
 use opentelemetry::Value;
 use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLogRecord};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use sluice::instance::HostTelemetry;
 use sluice::telemetry::{Caller, Choices, Logs, Settings as Chosen, Telemetry};
 use sluice::{run, Cli, Followed, Opened, Pause, PullRequests, FAILED, LANDED};
 use sluice_core::{Clock, Seams, SubmitHead, SubmitRefusal, OUTPUT};
@@ -64,10 +62,10 @@ fn alone() {
     std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", nobody());
 }
 
-/// A collector's address that no one answers at.
+/// A collector's address that no one answers at: no connection is made
+/// to port 0.
 fn nobody() -> String {
-    let free = TcpListener::bind("127.0.0.1:0").unwrap();
-    format!("http://{}", free.local_addr().unwrap())
+    "http://127.0.0.1:0".to_string()
 }
 
 /// The settings a command given `--otel` and `choices` chooses on a host
@@ -822,174 +820,13 @@ fn an_exec_s_command_is_one_check_named_scrubbed() {
     telemetry.finish();
 }
 
-/// What sluice exports goes as OTLP over HTTP, protobuf, to
-/// `OTEL_EXPORTER_OTLP_ENDPOINT`, as the service it is named and at its
-/// release.
-#[test]
-fn telemetry_goes_to_the_endpoint_as_otlp_over_http() {
-    alone();
-    let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
-    let telemetry = Telemetry::start(&asked(Choices {
-        service: Some("sluice-under-test".into()),
-        ..Choices::default()
-    }))
-    .unwrap();
-    let f = setup();
-    assert_eq!(
-        submit(&f, "unit/a", &[("tests/t_a.py", Some("broken"))]),
-        FAILED
-    );
-    telemetry.finish();
-
-    let seen = collector.requests();
-    for path in ["/v1/traces", "/v1/metrics", "/v1/logs"] {
-        let r = seen
-            .iter()
-            .find(|r| r.path == path)
-            .unwrap_or_else(|| panic!("nothing to {path}: {seen:?}"));
-        assert_eq!(r.method, "POST");
-        assert_eq!(r.header("content-type"), Some("application/x-protobuf"));
-    }
-    let traces = seen.iter().find(|r| r.path == "/v1/traces").unwrap();
-    for text in ["sluice-under-test", sluice::VERSION, "sluice.verdict"] {
-        assert!(traces.body.contains(text), "no {text} in the traces sent");
-    }
-}
-
-/// The paths a collector is sent to, by telemetry started as `main`
-/// starts it at `logs`, while a submission's combination fails its gate.
-fn sent(logs: Logs) -> Vec<String> {
-    let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
-    let telemetry = Telemetry::start(&at(logs)).unwrap();
-    let f = setup();
-    assert_eq!(
-        submit(&f, "unit/a", &[("tests/t_a.py", Some("broken"))]),
-        FAILED
-    );
-    telemetry.finish();
-    collector.requests().into_iter().map(|r| r.path).collect()
-}
-
-/// A host's `[telemetry]` sending to `collector`, as `table` sets the rest.
-fn sending(collector: &str, table: HostTelemetry) -> HostTelemetry {
-    HostTelemetry {
-        send: Some(true),
-        collector: Some(collector.to_string()),
-        ..table
-    }
-}
-
-/// 151: the table's collector takes every signal sluice sends, protobuf
-/// at `/v1/<signal>`, and none of the caller's OTLP settings reach it: a
-/// session's collector is sent nothing, and its headers go with nothing
-/// (record 0106; rule core.53; design D4).
-#[test]
-fn the_tables_collector_takes_sluices_telemetry_and_none_of_the_callers() {
-    alone();
-    let ok = |_: &support::http::Request| (200, Vec::new(), String::new());
-    let table = support::http::Fake::start(ok);
-    let session = support::http::Fake::start(ok);
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", session.url());
-    std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "x-session=s3cr3t-session");
-    std::env::set_var("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc");
-    let settings = Chosen::choose(
-        Choices::default(),
-        Some(&sending(table.url(), HostTelemetry::default())),
-        "host-a",
-        std::env::vars(),
-    );
-    assert!(settings.send);
-    let telemetry = Telemetry::start(&settings).unwrap();
-    let f = setup();
-    assert_eq!(
-        submit(&f, "unit/a", &[("tests/t_a.py", Some("broken"))]),
-        FAILED
-    );
-    telemetry.finish();
-
-    let seen = table.requests();
-    for path in ["/v1/traces", "/v1/metrics", "/v1/logs"] {
-        let r = seen
-            .iter()
-            .find(|r| r.path == path)
-            .unwrap_or_else(|| panic!("nothing to {path}: {seen:?}"));
-        assert_eq!(r.method, "POST");
-        assert_eq!(r.header("content-type"), Some("application/x-protobuf"));
-    }
-    for r in &seen {
-        assert_eq!(r.header("x-session"), None, "{r:?}");
-    }
-    let elsewhere = session.requests();
-    assert!(elsewhere.is_empty(), "{elsewhere:?}");
-}
-
-/// 151: a table names no collector only where it does not send by
-/// itself, since one whose `send` is `true` and names none is refused;
-/// a command's own `--otel` beside it sends where
-/// `OTEL_EXPORTER_OTLP_ENDPOINT` says, as a host with no table does
-/// (record 0106 as amended; design D4).
-#[test]
-fn with_no_collector_in_the_table_the_environment_names_it() {
-    alone();
-    let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
-    let table = HostTelemetry {
-        service: Some("sluice-a".into()),
-        ..HostTelemetry::default()
-    };
-    let otel = Choices {
-        otel: Some(true),
-        ..Choices::default()
-    };
-    let settings = Chosen::choose(otel, Some(&table), "host-a", std::env::vars());
-    assert!(settings.send);
-    let telemetry = Telemetry::start(&settings).unwrap();
-    let f = setup();
-    assert_eq!(
-        submit(&f, "unit/a", &[("tests/t_a.py", Some("broken"))]),
-        FAILED
-    );
-    telemetry.finish();
-    let seen: Vec<String> = collector.requests().into_iter().map(|r| r.path).collect();
-    for path in ["/v1/traces", "/v1/metrics", "/v1/logs"] {
-        assert!(
-            seen.iter().any(|p| p == path),
-            "nothing to {path}: {seen:?}"
-        );
-    }
-}
-
-/// That `seen` holds a request to each path of `to` and none to `not`.
-fn sent_to(seen: &[String], to: &[&str], not: &str) {
-    for path in to {
-        assert!(
-            seen.iter().any(|p| p == path),
-            "nothing to {path}: {seen:?}"
-        );
-    }
-    assert!(!seen.iter().any(|p| p == not), "sent to {not}: {seen:?}");
-}
-
-/// `OTEL_METRICS_EXPORTER=none` turns metrics alone off.
-#[test]
-fn with_metrics_off_traces_and_logs_still_go_to_the_endpoint() {
-    alone();
-    std::env::set_var("OTEL_METRICS_EXPORTER", "none");
-    let seen = sent(Logs::Summary);
-    sent_to(&seen, &["/v1/traces", "/v1/logs"], "/v1/metrics");
-}
-
 /// `OTEL_SDK_DISABLED=true` leaves telemetry off as if it were never asked
-/// for: nothing is sent, a run gets nothing of it, and a failure fails as
-/// it does with telemetry off.
+/// for: no signal has a provider, so nothing is made or sent, a run gets
+/// nothing of it, and a failure fails as it does with telemetry off.
 #[test]
 fn with_the_sdk_disabled_nothing_is_sent() {
     alone();
     std::env::set_var("OTEL_SDK_DISABLED", "true");
-    let collector = support::http::Fake::start(|_| (200, Vec::new(), String::new()));
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", collector.url());
     let telemetry = Telemetry::start(&at(Logs::Tail)).unwrap();
     assert!(!sluice::telemetry::on());
     assert!(sluice::telemetry::run_env(&[("sluice.place", "p")]).is_empty());
@@ -999,8 +836,6 @@ fn with_the_sdk_disabled_nothing_is_sent() {
         FAILED
     );
     telemetry.finish();
-    let seen = collector.requests();
-    assert!(seen.is_empty(), "{seen:?}");
 }
 
 /// With traces off no span is made, so a failure's record goes with no

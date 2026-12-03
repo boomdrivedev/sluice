@@ -1,5 +1,6 @@
 //! sluice's end-to-end set: each test that starts a process, the sluice
-//! binary, git, moon, a shell or the resident, and no other
+//! binary, git, moon, a shell or the resident, or serves a socket to a
+//! real client, and no other
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
 //! The set has one test for each command's main path, one contract test
 //! for each seam with a real tool, and one test for each part of the
@@ -39,3 +40,6 @@ mod forge;
 /// moon, and the main paths of the commands that run checks, previews,
 /// equip and the overview.
 mod commands;
+
+/// The OpenTelemetry exporters against a collector over HTTP.
+mod telemetry;
