@@ -111,6 +111,18 @@ impl sluice_seams::Driver for Drivers {
     }
 }
 
+/// What a binding is made with beside its folder and its settings: the
+/// `sluice` executable that supervises check runs, the policy of each call
+/// to a remote, the store of its identity's tokens, the drives' stores
+/// where it is given them, and the programs its profiles run.
+struct Parts<'a> {
+    program: PathBuf,
+    retry: Arc<retry::Policy>,
+    tokens: &'a Tokens,
+    stores: Option<&'a Arc<Stores>>,
+    programs: &'a crate::programs::Programs,
+}
+
 impl Bound {
     /// Bind the repository holding `dir`, a worktree or a git directory,
     /// for this executable and this instance's settings, every call to a
@@ -166,7 +178,16 @@ impl Bound {
         programs: &crate::programs::Programs,
     ) -> Result<Self> {
         Bound::bind(
-            dir, program, instance, false, retry, tokens, stores, programs,
+            dir,
+            instance,
+            false,
+            Parts {
+                program,
+                retry,
+                tokens,
+                stores,
+                programs,
+            },
         )
     }
 
@@ -177,7 +198,6 @@ impl Bound {
     /// its identity holding its tokens in `tokens` (record 0108 as amended
     /// 2026-11-19), and each write of its records committed to its drive's
     /// store among `stores`.
-    #[allow(clippy::too_many_arguments)]
     pub fn guarding(
         dir: &Path,
         program: PathBuf,
@@ -188,27 +208,26 @@ impl Bound {
     ) -> Result<Self> {
         Bound::bind(
             dir,
-            program,
             Instance::guarding()?,
             true,
-            retry,
-            tokens,
-            Some(stores),
-            programs,
+            Parts {
+                program,
+                retry,
+                tokens,
+                stores: Some(stores),
+                programs,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn bind(
-        dir: &Path,
-        program: PathBuf,
-        instance: Instance,
-        guarding: bool,
-        retry: Arc<retry::Policy>,
-        tokens: &Tokens,
-        stores: Option<&Arc<Stores>>,
-        programs: &crate::programs::Programs,
-    ) -> Result<Self> {
+    fn bind(dir: &Path, instance: Instance, guarding: bool, parts: Parts<'_>) -> Result<Self> {
+        let Parts {
+            program,
+            retry,
+            tokens,
+            stores,
+            programs,
+        } = parts;
         // C.4: the app the host names is sluice's identity on GitHub, and
         // C.5: what reads and posts pull requests there, holding its
         // tokens where `tokens` says (record 0108 as amended 2026-11-19).
