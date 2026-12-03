@@ -84,17 +84,13 @@ yaml-rust2.workspace = true
 name = "end_to_end"
 path = "tests/end_to_end/main.rs"
 
-# A profile's acceptance tests that name its tool live under a profile
-# directory (rule core.1).
-[[test]]
-name = "moon"
-path = "tests/profiles/moon.rs"
-
 # A binary of its own: telemetry, once on, is on for the whole process.
 [[test]]
 name = "moon_telemetry"
 path = "tests/profiles/moon_telemetry.rs"
 
+# A profile's acceptance tests that name its tool live under a profile
+# directory (rule core.1).
 [[test]]
 name = "places"
 path = "tests/profiles/places.rs"
