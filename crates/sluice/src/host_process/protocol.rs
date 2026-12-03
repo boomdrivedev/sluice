@@ -521,6 +521,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
+    /// `sluice guard`: why the Claude Code guard refuses the Bash call
+    /// `command`, run in `folder`, as `sluice host` judges it (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
+    /// guard asks sluice host through `sluice guard`").
+    Guard { folder: PathBuf, command: String },
+    /// `sluice protect --list`: the patterns of the policy committed at
+    /// `folder`'s head.
+    Protected {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
     /// `sluice previews`.
     Previews {
         folder: PathBuf,

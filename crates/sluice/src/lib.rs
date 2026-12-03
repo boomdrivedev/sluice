@@ -10,6 +10,7 @@ pub mod branch;
 pub mod caller;
 pub mod equip;
 pub mod exec;
+pub mod guard;
 pub mod hand_over;
 pub mod home;
 pub mod host_count;

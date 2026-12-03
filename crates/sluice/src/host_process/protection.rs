@@ -74,6 +74,8 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
             })
             .collect(),
         Request::Protect { .. }
+        | Request::Guard { .. }
+        | Request::Protected { .. }
         | Request::ReferenceTransaction { .. }
         | Request::Pass { .. }
         | Request::ReleaseWorktree { .. }

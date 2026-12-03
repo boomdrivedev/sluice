@@ -2493,6 +2493,24 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         let output = transaction::answer(hosting, folder, git_dir, by, lines).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
+    // The change `sluices-clients-reach-sluice-host-alone`: the guard's
+    // judgment and the policy's patterns, read with gix and the forge
+    // state the host keeps, with no binding and no wait for a reading.
+    if let Request::Guard { .. } | Request::Protected { .. } = &request {
+        let state = hosting.paths.state.clone();
+        let asked = request.clone();
+        let output = hosting
+            .connected
+            .core_caught(move || guarded(&state, asked))
+            .await
+            .unwrap_or_else(|panicked| protocol::Output {
+                stdout: String::new(),
+                stderr: vec![format!("sluice host: the read ended: {panicked}")],
+                code: 3,
+                pass: None,
+            });
+        return send(&mut writer, &Answer::Output(output)).await;
+    }
     // Design D4: `sluice host` puts back the hook in each repository it
     // binds for a request, by its own path.
     protection::put(hosting, &request).await;
@@ -2531,6 +2549,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Release { .. }
         | Request::Branch { .. }
         | Request::Protect { .. }
+        | Request::Guard { .. }
+        | Request::Protected { .. }
         | Request::ReferenceTransaction { .. } => Ok(()),
         Request::Wait {
             folder,
@@ -2627,6 +2647,50 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             });
             send(&mut writer, &Answer::Ok).await
         }
+    }
+}
+
+/// The answer to `request`, a `guard` or a `protected` request, of a host
+/// whose state folder is `state`: the guard's refusal, or nothing; or the
+/// policy's patterns, one a line or as one document (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
+/// asks sluice host through `sluice guard`" and "The session start note
+/// takes the patterns from `sluice protect --list --json`").
+fn guarded(state: &Path, request: Request) -> protocol::Output {
+    let output = |stdout: String| protocol::Output {
+        stdout,
+        stderr: Vec::new(),
+        code: 0,
+        pass: None,
+    };
+    match request {
+        Request::Guard { folder, command } => {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let found = crate::guard::destinations(&command, &folder, home.as_deref());
+            let reads = crate::guard::HostReads {
+                forge: crate::profiles::github::kept::Kept::new(state),
+            };
+            output(crate::guard::refusal(&found, &reads).unwrap_or_default())
+        }
+        Request::Protected { folder, json } => {
+            let patterns = crate::guard::policy_at_head(&folder)
+                .map(|p| crate::guard::patterns(&p))
+                .unwrap_or_default();
+            match json {
+                true => output(format!(
+                    "{}\n",
+                    serde_json::to_string(&patterns).unwrap_or_default()
+                )),
+                false => output(
+                    patterns
+                        .protected
+                        .iter()
+                        .map(|p| format!("{p}\n"))
+                        .collect(),
+                ),
+            }
+        }
+        _ => output(String::new()),
     }
 }
 
