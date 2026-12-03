@@ -7,7 +7,7 @@ from its line numbers. `<base>` below is `main`.
 
 ## 1. Claims
 
-- [ ] 1.1 Propose to Boom, by the boom:proposing-claims skill, the decisions this change makes that no accepted claim holds: a worktree's release with no `sluice host` answering frees nothing and exits 0; `sluice host` reads a worktree, a branch, a head and a remote's address in process, and starts git only to reach a remote or change the repository; a subscription follows a worktree's head, branch, commits ahead and remotes; a setup command runs in `sluice host` with the operator's token and AWS profile taken from the caller's environment; the guard's judgment runs in `sluice host`. Each names its provenance and the design's section. Check: `boom show <name>` gives each claim's version as proposed.
+- [x] 1.1 Propose to Boom, by the boom:proposing-claims skill, the decisions this change makes that no accepted claim holds: a worktree's release with no `sluice host` answering frees nothing and exits 0; `sluice host` reads a worktree, a branch, a head and a remote's address in process, and starts git only to reach a remote or change the repository; a subscription follows a worktree's head, branch, commits ahead and remotes; a setup command runs in `sluice host` with the operator's token and AWS profile taken from the caller's environment; the guard's judgment runs in `sluice host`. Each names its provenance and the design's section. Check: `boom show <name>` gives each claim's version as proposed.
 
 ## 2. sluice host reads with gix
 
