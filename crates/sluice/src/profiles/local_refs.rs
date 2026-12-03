@@ -792,31 +792,42 @@ impl Branch for LocalRefs {
         Ok(self.base(a, b)?.map(|id| Rev::new(id.to_string())))
     }
 
-    /// 122: the last of `git rev-list --first-parent --ancestry-path
-    /// rev..tip` is the oldest commit of the line descended from `rev`: the
-    /// commit that landed it, or, where its first parent is `rev`, the
-    /// commit after `rev` on the line, which then landed itself.
+    /// 122: the oldest commit of `tip`'s first-parent line that descends
+    /// from `rev`, as the last of `git rev-list --first-parent
+    /// --ancestry-path rev..tip` names it, found by a first-parent walk
+    /// with gix that stops at `rev` or at the first commit that does not
+    /// descend from it (the change
+    /// `sluices-clients-reach-sluice-host-alone`): the commit that landed
+    /// it, or, where its first parent is `rev`, the commit after `rev` on
+    /// the line, which then landed itself.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         if !self.contains(tip, rev)? {
             return Ok(None);
         }
         let (top, of) = (self.id(tip)?, self.id(rev)?);
-        let range = format!("{of}..{top}");
-        let out = self.git(&["rev-list", "--first-parent", "--ancestry-path", &range])?;
-        if !out.status.success() {
-            bail!(
-                "git rev-list {range} exited {:?}: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+        let repo = self.repo();
+        let first_parent = |id: ObjectId| -> Result<Option<ObjectId>> {
+            let commit = repo
+                .find_commit(id)
+                .map_err(|e| anyhow!("reading the commit {id}: {e}"))?;
+            let first = commit.parent_ids().next().map(gix::Id::detach);
+            Ok(first)
+        };
+        // The descendants of `rev` on the line are its newest commits, so
+        // the walk ends at the first that is none.
+        let mut oldest = None;
+        let mut at = Some(top);
+        while let Some(id) = at {
+            if id == of || self.base(of, id)? != Some(of) {
+                break;
+            }
+            oldest = Some(id);
+            at = first_parent(id)?;
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let Some(oldest) = text.lines().last() else {
+        let Some(oldest) = oldest else {
             return Ok(Some(rev.clone()));
         };
-        let parent = self.git(&["rev-parse", "--verify", "-q", &format!("{oldest}^1")])?;
-        let parent = String::from_utf8_lossy(&parent.stdout);
-        if ObjectId::from_hex(parent.trim().as_bytes()).is_ok_and(|p| p == of) {
+        if first_parent(oldest)? == Some(of) {
             return Ok(Some(rev.clone()));
         }
         Ok(Some(Rev::new(oldest.to_string())))

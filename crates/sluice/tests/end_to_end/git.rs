@@ -892,6 +892,68 @@ fn a_places_entry_and_cleanness_read_as_git_shows_them() {
     });
 }
 
+/// The commit that landed a revision is found by a first-parent walk with
+/// gix, as git's `rev-list --first-parent --ancestry-path` names it, with
+/// no git: the repository is opened with no child call, so a git started
+/// fails the read (the change `sluices-clients-reach-sluice-host-alone`).
+/// A head landed by a merge is landed by that merge, with later commits on
+/// the line; a revision landed by a fast-forward is on the line, and so
+/// landed itself; a revision the line does not hold is landed by none.
+#[test]
+fn the_commit_that_landed_a_revision_is_found_with_no_git() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "landed-by");
+        repo.git(&["switch", "-q", "main"]);
+        let head = repo.branch("unit/a", "main", &[("a", Some("1"))]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("m", "main moves\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "main moves"]);
+        repo.git(&["merge", "-q", "--no-ff", "-m", "land a", "unit/a"]);
+        let merge = repo.rev("main");
+        let quick = repo.branch("unit/b", "main", &[("b", Some("2"))]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "unit/b"]);
+        repo.write("later", "after both\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "later"]);
+        let tip = repo.rev("main");
+        let elsewhere = repo.branch("unit/c", &merge, &[("c", Some("3"))]);
+
+        // What git's walk names: the last of the line, or the revision
+        // where that commit's first parent is the revision.
+        let git_landed = |of: &str| {
+            let line = repo.git(&[
+                "rev-list",
+                "--first-parent",
+                "--ancestry-path",
+                &format!("{of}..{tip}"),
+            ]);
+            match line.lines().last() {
+                None => of.to_string(),
+                Some(oldest) if repo.rev(&format!("{oldest}^1")) == of => of.to_string(),
+                Some(oldest) => oldest.to_string(),
+            }
+        };
+        let r = LocalRefs::open(repo.dir()).expect("open");
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&head)).unwrap(),
+            Some(rev(&merge))
+        );
+        assert_eq!(git_landed(&head), merge);
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&quick)).unwrap(),
+            Some(rev(&quick))
+        );
+        assert_eq!(git_landed(&quick), quick);
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&tip)).unwrap(),
+            Some(rev(&tip))
+        );
+        assert_eq!(r.landed_by(&rev(&tip), &rev(&elsewhere)).unwrap(), None);
+    });
+}
+
 fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
