@@ -32,7 +32,7 @@ use std::task::{Context, Poll};
 
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use http::{HeaderMap, Request, Response, Uri};
+use http::{HeaderMap, Request, Response};
 use http_body_util::BodyExt;
 use hyper_util::client::legacy::connect::HttpConnector;
 use octocrab::{AuthState, Octocrab, OctocrabBuilder};
@@ -129,10 +129,6 @@ fn budgeted<B>(mut answer: Response<B>) -> Response<B> {
     answer
 }
 
-/// Where a call's connection goes in place of the address it names: a
-/// test's, which can send a call where no connection is ever made.
-pub type Reroute = Arc<dyn Fn(Uri) -> Uri + Send + Sync>;
-
 /// What a GitHub in this process does with a call it takes: answers it,
 /// or leaves it unanswered as a connection can.
 #[cfg(test)]
@@ -156,8 +152,6 @@ pub enum Transport {
     /// Over a connection to the address each call names.
     #[default]
     Network,
-    /// Over a connection, each address given to the reroute first.
-    Rerouted(Reroute),
     /// Answered in this process, with no connection: a test's fake.
     #[cfg(test)]
     Answered(Answerer),
@@ -221,32 +215,6 @@ impl Service<Request<octocrab::OctoBody>> for InProcess {
     }
 }
 
-/// hyper's connector, each address given to `reroute` first where one is
-/// set.
-#[derive(Clone)]
-struct Connector {
-    http: HttpConnector,
-    reroute: Option<Reroute>,
-}
-
-impl Service<Uri> for Connector {
-    type Response = <HttpConnector as Service<Uri>>::Response;
-    type Error = <HttpConnector as Service<Uri>>::Error;
-    type Future = <HttpConnector as Service<Uri>>::Future;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.http.poll_ready(cx)
-    }
-
-    fn call(&mut self, uri: Uri) -> Self::Future {
-        let uri = match &self.reroute {
-            Some(r) => r(uri),
-            None => uri,
-        };
-        self.http.call(uri)
-    }
-}
-
 /// One call's answer as it came: its status, its headers, its budget and
 /// its body's text.
 pub struct Raw {
@@ -270,9 +238,8 @@ impl Client {
             .enable_all()
             .build()
             .map_err(|e| anyhow!("making a runtime for GitHub's API: {e}"))?;
-        let reroute = match transport {
-            Transport::Network => None,
-            Transport::Rerouted(r) => Some(r),
+        match transport {
+            Transport::Network => {}
             #[cfg(test)]
             Transport::Answered(answerer) => {
                 let entered = runtime.enter();
@@ -280,7 +247,7 @@ impl Client {
                 drop(entered);
                 return Ok(Client { runtime, octocrab });
             }
-        };
+        }
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         http.set_connect_timeout(Some(TRY_FOR));
@@ -290,7 +257,7 @@ impl Client {
             .map_err(|e| anyhow!("TLS for GitHub's API: {e}"))?
             .https_or_http()
             .enable_http1()
-            .wrap_connector(Connector { http, reroute });
+            .wrap_connector(http);
         // octocrab's buffer starts its worker on the runtime it is made in,
         // which runs it while a call is waited for.
         let entered = runtime.enter();

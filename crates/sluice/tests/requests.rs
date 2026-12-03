@@ -151,7 +151,7 @@ impl RemoteRefs for FakeRemote<'_> {
 /// driver changes on GitHub and what it records are on one clock. While
 /// GitHub's allowance of calls is `spent`, every call is refused as the
 /// app refuses one under the pause it keeps, which makes no call (134;
-/// `tests/profiles/forge.rs`).
+/// `src/profiles/github/tests.rs`).
 struct Stamped {
     world: World,
     forge: Rc<FileForge>,

@@ -149,11 +149,24 @@ fn until_path(path: &Path, there: bool) {
     }
 }
 
-/// What the host process said, in its log and the one before it.
+/// What the host process said, in each log its folder keeps, the one
+/// before the current one first.
 fn host_logs(d: &OnDisk) -> String {
-    let paths = d.client(d.repo.dir()).paths().clone();
-    [paths.previous_log(), paths.log()]
-        .iter()
+    let log = d.client(d.repo.dir()).paths().log();
+    let name = log.file_name().unwrap().to_string_lossy().into_owned();
+    let mut logs: Vec<PathBuf> = std::fs::read_dir(log.parent().unwrap())
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(&name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    logs.sort_by(|a, b| b.cmp(a));
+    logs.iter()
         .map(|p| std::fs::read_to_string(p).unwrap_or_default())
         .collect()
 }
@@ -472,6 +485,23 @@ fn the_host_process_starts() {
     assert_eq!(answering(&d), Some(host.pid), "one host process throughout");
 }
 
+/// sluice's binary copied into `bin`: another sluice, at its own path.
+fn copied(bin: &Scratch) -> PathBuf {
+    let copy = bin.path().join("sluice");
+    std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
+    std::fs::canonicalize(&copy).unwrap()
+}
+
+/// `sluice hand-over` run by the sluice at `copy` in `d`'s repository.
+fn hand_over_from(d: &OnDisk, copy: &Path) -> std::process::Output {
+    let mut c = Command::new(copy);
+    c.current_dir(d.repo.dir())
+        .env_clear()
+        .envs(support::env_of(&d.command(d.repo.dir())))
+        .arg("hand-over");
+    child::output(c).unwrap()
+}
+
 /// The resident's hand-over, against the real `sluice host`, by `sluice
 /// hand-over` (135; D5 of `sluice-host-owns-its-workers`;
 /// `sluices-runs-end-with-its-host-process@e814b716f3b1`): with no host
@@ -492,17 +522,8 @@ fn the_host_process_hands_over() {
     let held = Held::new("host-hands-over-marks");
     let d = OnDisk::new("host-hands-over", &held.policy());
     let bin = Scratch::new("host-hands-over-bin");
-    let copy = bin.path().join("sluice");
-    std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
-    let copy = std::fs::canonicalize(&copy).unwrap();
-    let hand_over = || {
-        let mut c = Command::new(&copy);
-        c.current_dir(d.repo.dir())
-            .env_clear()
-            .envs(support::env_of(&d.command(d.repo.dir())))
-            .arg("hand-over");
-        child::output(c).unwrap()
-    };
+    let copy = copied(&bin);
+    let hand_over = || hand_over_from(&d, &copy);
 
     let none = hand_over();
     assert!(none.status.success(), "{}", text(&none));
@@ -580,7 +601,7 @@ fn the_host_process_hands_over() {
 /// `sluices-runs-end-with-its-host-process@e814b716f3b1`): a host process
 /// that a command started ends once its queues are empty and nothing
 /// follows it, and its socket with it. A `sluice host` running a
-/// combination's check, which a newer command had start afresh in place,
+/// combination's check, which another sluice had start afresh in place,
 /// stops on `SIGTERM`: it exits 0, its socket is gone, its log says so,
 /// and it has ended the run it took in the hand-over, whose group no
 /// record names after it; the run has no outcome, and the host process
@@ -612,14 +633,12 @@ fn the_host_process_ends() {
     assert_eq!(answering(&d), Some(host.pid()));
     held.began();
     let first = named(&d).unwrap();
-    let reached = d
-        .client(d.repo.dir())
-        .with_version("99.0.0")
-        .reach()
-        .expect("the newer command's own");
-    assert_eq!(reached.named.pid, first.pid, "{}", host_logs(&d));
-    assert_ne!(reached.named.since, first.since);
-    drop(reached);
+    let bin = Scratch::new("host-ends-bin");
+    let out = hand_over_from(&d, &copied(&bin));
+    assert!(out.status.success(), "{}{}", text(&out), host_logs(&d));
+    let now = named(&d).expect("it answers");
+    assert_eq!(now.pid, first.pid, "{}", host_logs(&d));
+    assert_ne!(now.since, first.since);
     let check = held.check().expect("the check goes on");
 
     let status = host.stop();

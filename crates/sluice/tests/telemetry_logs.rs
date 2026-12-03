@@ -90,7 +90,8 @@ fn at(logs: Logs) -> Chosen {
 fn start(logs: Logs) -> (Telemetry, InMemorySpanExporter, InMemoryLogExporter) {
     let spans = InMemorySpanExporter::default();
     let records = InMemoryLogExporter::default();
-    let telemetry = Telemetry::start_with(&at(logs), spans.clone(), Some(records.clone())).unwrap();
+    let telemetry =
+        Telemetry::start_with(&at(logs), Some(spans.clone()), Some(records.clone())).unwrap();
     (telemetry, spans, records)
 }
 

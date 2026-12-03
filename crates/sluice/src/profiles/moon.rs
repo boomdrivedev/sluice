@@ -1748,6 +1748,9 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod telemetry_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

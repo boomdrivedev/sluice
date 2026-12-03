@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use sluice::profiles::local_refs::LocalRefs;
-use sluice::profiles::places::{parse_worktree_list, GitWorktrees, Listed, Worktrees};
+use sluice::profiles::places::{GitWorktrees, Listed, Worktrees};
 use sluice::profiles::worktrunk::Worktrunk;
-use sluice_seams::{Branch, CoveringVerdict, Driver as _, Formed, LandingCommit, Rev};
+use sluice_seams::{Branch, CheckedOut, CoveringVerdict, Driver as _, Formed, LandingCommit, Rev};
 
 use crate::support::{child, Repo, Scratch};
 
@@ -852,4 +852,47 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
             .any(|l| l.contains("update-ref refs/heads/bolt/x") && l.contains(": refused in ")),
         "{log}"
     );
+}
+
+/// The worktrees `git worktree list --porcelain -z` names with a branch
+/// checked out: a bare entry, a detached one and one whose directory is
+/// gone (`prunable`) are left out. What `Checkout::checked_out` reads
+/// with no process is held to this.
+fn parse_worktree_list(out: &[u8]) -> Vec<CheckedOut> {
+    let mut found = Vec::new();
+    let mut fields: Vec<&[u8]> = Vec::new();
+    let mut flush = |fields: &mut Vec<&[u8]>| {
+        let mut worktree = None;
+        let mut head = None;
+        let mut branch = None;
+        let mut gone = false;
+        for f in fields.drain(..) {
+            let f = String::from_utf8_lossy(f);
+            if let Some(w) = f.strip_prefix("worktree ") {
+                worktree = Some(PathBuf::from(w));
+            } else if let Some(h) = f.strip_prefix("HEAD ") {
+                head = Some(Rev::new(h));
+            } else if let Some(b) = f.strip_prefix("branch refs/heads/") {
+                branch = Some(b.to_string());
+            } else if f.starts_with("prunable") {
+                gone = true;
+            }
+        }
+        if let (Some(worktree), Some(head), Some(branch), false) = (worktree, head, branch, gone) {
+            found.push(CheckedOut {
+                worktree,
+                branch,
+                head,
+            });
+        }
+    };
+    for f in out.split(|b| *b == 0) {
+        if f.is_empty() {
+            flush(&mut fields);
+        } else {
+            fields.push(f);
+        }
+    }
+    flush(&mut fields);
+    found
 }

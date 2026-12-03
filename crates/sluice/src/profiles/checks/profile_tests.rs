@@ -4,15 +4,38 @@
 //! engine's client reads over real sockets, is in the end-to-end binary
 //! (`tests/end_to_end/processes.rs`).
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sluice::instance::{HostCache, Instance};
-use sluice::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
+use crate::instance::{HostCache, Instance};
+use crate::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
 use sluice_seams::{Limits, Place, RunRequest, Setting, Settings, Tests};
-use support::Scratch;
+
+/// A folder of the test's own, removed when it drops.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        Scratch(
+            tempfile::Builder::new()
+                .prefix(&format!("sluice-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+/// A run of `request` started on a part held for `main`'s queue.
+fn start(tests: &dyn Tests, request: &RunRequest) -> anyhow::Result<sluice_seams::RunHandle> {
+    let part = tests
+        .hold(sluice_seams::RunKind::Queue, "main")?
+        .ok_or(sluice_seams::AtBound)?;
+    tests.start(request, part)
+}
 
 /// The check profile of a test that runs nothing, over `common`, a
 /// scratch directory standing for the repository's common directory:
@@ -26,7 +49,7 @@ fn profile(common: &Scratch) -> Checks {
 fn caching_at(common: &Path, caches: Vec<HostCache>) -> Checks {
     Checks::new(
         common,
-        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        PathBuf::from("sluice"),
         Instance {
             bound: 2,
             reserved: 0,
@@ -101,7 +124,7 @@ fn a_cache_holding_the_checkout_is_refused() {
         );
         let err = format!(
             "{:#}",
-            support::start(&c, &placed(repo.path(), at, name, command("touch ran"))).unwrap_err()
+            start(&c, &placed(repo.path(), at, name, command("touch ran"))).unwrap_err()
         );
         assert!(
             err.contains(&format!("dir {} {how} this run's checkout", dir.display())),
@@ -128,16 +151,16 @@ fn an_unknown_runner_is_refused() {
     std::fs::create_dir_all(&common).unwrap();
     let c = caching_at(&common, Vec::new());
     let at = "0123456789abcdef0123456789abcdef01234567";
-    assert!(support::start(&c, &placed(dir.path(), at, "p1", Settings::new())).is_err());
+    assert!(start(&c, &placed(dir.path(), at, "p1", Settings::new())).is_err());
     let tests = Settings::from([("runner".into(), Setting::Text("make".into()))]);
-    assert!(support::start(&c, &placed(dir.path(), at, "p2", tests)).is_err());
+    assert!(start(&c, &placed(dir.path(), at, "p2", tests)).is_err());
 }
 
 /// 84: a run that asks for no engine is met, with no socket looked at.
 #[test]
 fn a_run_that_asks_for_no_engine_is_met_with_none() {
     let repo = Scratch::new("checks-engine-unasked");
-    let dir = Scratch::short();
+    let dir = Scratch::new("e");
     let c = profile(&repo).with_engine_sockets(vec![dir.path().join("e.sock")]);
     assert_eq!(c.unmet(&Limits::default()).unwrap(), None);
 }
@@ -190,4 +213,79 @@ fn docker_host_names_a_unix_socket_or_a_tcp_address() {
     );
     assert_eq!(docker_host("ssh://me@build-engine", None), None);
     assert_eq!(docker_host("npipe:////./pipe/docker_engine", None), None);
+}
+
+/// A run directory whose lock is held, as a supervisor holds it, until
+/// the returned file is dropped.
+fn supervised(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
+    let run_dir = dir.join(name);
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(run_dir.join("lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    (run_dir, lock)
+}
+
+/// 71, 89: the check seam reports the host's running checks by kind,
+/// every repository's, from the host's registry of them: the count the
+/// core subtracts from the bound.
+#[test]
+fn the_check_seam_counts_the_hosts_running_checks() {
+    use crate::host_count::{Entry, Kind};
+    use crate::instance::Instance;
+    use crate::profiles::checks::Checks;
+    use sluice_seams::{Running, Tests};
+
+    let dir = Scratch::new("sessions-checks");
+    let checks = Checks::new(
+        dir.path(),
+        PathBuf::from("sluice"),
+        Instance {
+            bound: 2,
+            reserved: 0,
+            processors: 2,
+            forge: None,
+            signing: None,
+            peers: Default::default(),
+            systems: None,
+            caches: Vec::new(),
+            expire_after: sluice_core::EXPIRE_AFTER,
+            telemetry: None,
+            aws: Default::default(),
+            managed: false,
+        },
+    )
+    .with_sessions(dir.path().join("sessions"))
+    .with_running(dir.path().join("running"));
+    assert_eq!(checks.running().unwrap(), Running::default());
+    let (run_dir, a) = supervised(dir.path(), "run-a");
+    let entry = Entry {
+        kind: Kind::Session,
+        repository: dir.path().join("another.git"),
+        place: "session//work/a".into(),
+        run_dir,
+        pid: std::process::id(),
+        admitted: "2026-10-23T09:00:00Z".into(),
+        branch: None,
+    };
+    checks
+        .host_count()
+        .unwrap()
+        .admit(&entry, 2)
+        .unwrap()
+        .expect("room under the bound")
+        .started();
+    assert_eq!(
+        checks.running().unwrap(),
+        Running {
+            queue: 0,
+            sessions: 1
+        }
+    );
+    drop(a);
+    assert_eq!(checks.running().unwrap(), Running::default());
 }

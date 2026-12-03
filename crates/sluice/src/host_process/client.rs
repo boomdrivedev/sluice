@@ -141,12 +141,6 @@ impl Client {
         Client::new(&std::env::current_exe()?, std::env::vars_os().collect())
     }
 
-    /// The same client, saying it is sluice `version`.
-    pub fn with_version(mut self, version: &str) -> Client {
-        self.version = version.to_string();
-        self
-    }
-
     pub fn paths(&self) -> &Paths {
         &self.paths
     }

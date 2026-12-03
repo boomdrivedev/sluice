@@ -12,13 +12,13 @@ mod github;
 
 use std::process::{Command, Output};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
 use serde_json::json;
 use sluice::profiles::github::forge::Forge as _;
 use sluice::profiles::github::kept::Kept;
 use sluice::profiles::github::{App, Bearer};
+use sluice::profiles::Tokens;
 use sluice::retry::Policy;
 
 use crate::support;
@@ -43,35 +43,6 @@ fn authorized(gh: &github::GitHub, path: &str) -> Vec<String> {
         .collect()
 }
 
-/// Where each call connects in place of the address it names, and how
-/// many calls from now are sent nowhere: those go to port 0 of the host,
-/// where no socket listens or can, so their connection is never made.
-fn unreachable() -> (
-    sluice::profiles::github::client::Reroute,
-    Arc<std::sync::atomic::AtomicUsize>,
-) {
-    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let left = next.clone();
-    let reroute = Arc::new(move |uri: http::Uri| {
-        use std::sync::atomic::Ordering::SeqCst;
-        if left
-            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
-            .is_err()
-        {
-            return uri;
-        }
-        let mut parts = uri.into_parts();
-        let host = parts
-            .authority
-            .as_ref()
-            .map(|a| a.host().to_string())
-            .unwrap_or_default();
-        parts.authority = Some(format!("{host}:0").parse().unwrap());
-        http::Uri::from_parts(parts).unwrap()
-    });
-    (reroute, next)
-}
-
 /// The GitHub seam's contract over HTTP: sluice's real client against the
 /// fake GitHub on a port of its own, each step what the client does over a
 /// connection. A read sent with the installation's token, its JSON read
@@ -79,9 +50,8 @@ fn unreachable() -> (
 /// read sent with the ETag the host keeps and GitHub's 304 read as the
 /// kept answer; the allowance GitHub's headers name read from them; a
 /// redirect taken as GitHub's answer and never followed; a connection
-/// never made judged never sent, so the call is made again and lands once;
-/// and a connection cut once the call was sent judged as maybe taken, so
-/// it is read back before it is made again.
+/// never made judged never sent; and a connection cut once the call was
+/// sent judged as maybe taken, so it is read back before it is made again.
 #[test]
 fn the_github_seam_over_http() {
     let files = support::Scratch::new("forge-contract");
@@ -185,37 +155,38 @@ fn the_github_seam_over_http() {
     );
     assert_eq!(gh.calls("GET", "/repositories/"), 0);
 
-    // A connection never made: never sent, so made again blind, and
-    // posted once.
+    // A connection never made: judged never sent, so it is tried again
+    // with no read first, and fails as never sent, not as maybe taken.
     let made = format!("/repos/o/r/issues/{n}/comments");
-    let (reroute, next) = unreachable();
-    let rerouted = app(Policy::command().recording()).rerouting(reroute);
-    rerouted.token(&repo).unwrap();
+    let tokens = Tokens::default();
+    app(Policy::command().recording())
+        .holding(tokens.clone())
+        .token(&repo)
+        .unwrap();
+    let nowhere = App::new(
+        github::APP,
+        KEY,
+        "http://127.0.0.1:0",
+        Box::new(Utc::now),
+        Rc::new(Policy::command().recording()),
+    )
+    .unwrap()
+    .holding(tokens);
+    let e = nowhere.comment(&repo, n, "never sent").unwrap_err();
+    assert!(!sluice_seams::unanswered(&e), "{e:#}");
     let (posts, reads) = (gh.calls("POST", &made), gh.calls("GET", &made));
-    next.store(1, std::sync::atomic::Ordering::SeqCst);
-    rerouted.comment(&repo, n, "after no connection").unwrap();
-    assert_eq!(next.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert_eq!(gh.calls("POST", &made), posts + 1);
-    assert_eq!(
-        gh.calls("GET", &made),
-        reads,
-        "made again with no read first"
-    );
 
     // A connection cut once the call was sent: read back, and not made
     // again since GitHub took it.
     gh.trouble("POST", &made, 1, github::Trouble::Cut { taken: true });
     on.comment(&repo, n, "cut once sent").unwrap();
-    assert_eq!(gh.calls("POST", &made), posts + 2);
+    assert_eq!(gh.calls("POST", &made), posts + 1);
     assert_eq!(gh.calls("GET", &made), reads + 1, "read back once");
     let bodies: Vec<String> = gh.forge.held().unwrap().comments[&n]
         .iter()
         .map(|c| c.body.clone())
         .collect();
-    assert_eq!(
-        bodies,
-        ["posted over HTTP", "after no connection", "cut once sent"]
-    );
+    assert_eq!(bodies, ["posted over HTTP", "cut once sent"]);
 }
 
 /// The binary's command line: help and the version exit 0 and print

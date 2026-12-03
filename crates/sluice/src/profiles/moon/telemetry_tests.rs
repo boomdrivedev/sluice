@@ -1,20 +1,16 @@
 //! The `moon` runner while telemetry is on (ADR 0014): moon runs with
 //! `--otel`. Over a fake of what the runner asks moon before it runs
-//! anything, so it starts no process. A test binary of its own, since
-//! telemetry is the process's: the runner's units would otherwise all run
-//! with it.
-
-#[path = "../support/mod.rs"]
-mod support;
+//! anything, so it starts no process. Telemetry is the process's, so this
+//! unit runs in a process of its own, as nextest runs each test.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::profiles::checks::Context;
+use crate::profiles::moon::{Asks, Moon};
+use crate::telemetry::{Choices, Logs, Settings as Chosen, Telemetry};
 use opentelemetry_sdk::logs::InMemoryLogExporter;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use sluice::profiles::checks::Context;
-use sluice::profiles::moon::{Asks, Moon};
-use sluice::telemetry::{Choices, Logs, Settings as Chosen, Telemetry};
 use sluice_seams::{Limits, Place, Rev, RunRequest, Settings};
 
 /// What moon answers the runner's one ask before a run: its tasks.
@@ -68,12 +64,12 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
     );
     let telemetry = Telemetry::start_with(
         &settings,
-        InMemorySpanExporter::default(),
+        Some(InMemorySpanExporter::default()),
         None::<InMemoryLogExporter>,
     )
     .unwrap();
 
-    let scratch = support::Scratch::new("moon-telemetry");
+    let scratch = tempfile::tempdir().unwrap();
     let request = RunRequest {
         place: Place {
             name: "p1".into(),
@@ -100,7 +96,7 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
         env: &env,
         toolchain: None,
         jobs: 2,
-        processes: &sluice::runs::System,
+        processes: &crate::runs::System,
     };
     let argv = Moon.plan_by(&cx, &OneTask).unwrap().argv.expect("a run");
     assert_eq!(argv[..4], ["moon", "--otel", "exec", "a:test"], "{argv:?}");

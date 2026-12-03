@@ -439,7 +439,7 @@ fn the_command_runner_against_real_processes() {
 #[test]
 fn the_sandbox_against_real_processes() {
     use crate::support::{moon_checks, run_to_its_end, Repo};
-    use sluice::profiles::checks::{Checks, Endpoint};
+    use sluice::profiles::checks::{Checks, ENGINE_SOCKETS_VAR};
     use sluice_seams::{Limits, Network, Outcome, Refusals, RunReport, Source, Tests as _};
     let state = Scratch::new("e2e-sandbox-state");
     std::env::set_var("XDG_STATE_HOME", state.path());
@@ -450,14 +450,13 @@ fn the_sandbox_against_real_processes() {
     let port = listener.local_addr().unwrap().port();
     let engine_port = crate::support::tcp_engine("HTTP/1.0 200 OK");
     let engine_socket = crate::support::engine(short.path(), "HTTP/1.0 200 OK");
-    let checks = moon_checks(&repo.dir().join(".git")).with_engine_endpoints(vec![
-        Endpoint::Unix(engine_socket.clone()),
-        Endpoint::Tcp {
-            host: "127.0.0.1".into(),
-            port: engine_port,
-            tls: None,
-        },
-    ]);
+    // The engine where the host's environment names it alone: its socket
+    // and its TCP address.
+    std::env::set_var(
+        ENGINE_SOCKETS_VAR,
+        format!("{}:tcp://127.0.0.1:{engine_port}", engine_socket.display()),
+    );
+    let checks = moon_checks(&repo.dir().join(".git"));
     let request = |name: &str, cmd: &str, network: Option<Network>, docker: bool| {
         let mut req = run_request(&repo, name, command_tests(cmd, None));
         req.limits = Limits {
@@ -591,6 +590,24 @@ fn the_sandbox_against_real_processes() {
     assert!(tasks(&second).iter().all(|t| t.2), "{:?}", tasks(&second));
 }
 
+/// The host's settings of a check profile that holds no repository.
+fn instance() -> sluice::instance::Instance {
+    sluice::instance::Instance {
+        bound: 2,
+        reserved: 0,
+        processors: 2,
+        forge: None,
+        signing: None,
+        peers: Default::default(),
+        systems: None,
+        caches: Vec::new(),
+        expire_after: sluice_core::EXPIRE_AFTER,
+        telemetry: None,
+        aws: Default::default(),
+        managed: false,
+    }
+}
+
 /// The container engine's client against an engine's API over each of its
 /// transports (34, 84; records 0074 and 0121; design D2, D4, D5): over a
 /// unix socket, at a TCP address, and over TLS with the client's
@@ -607,8 +624,9 @@ fn the_sandbox_against_real_processes() {
 fn the_container_engine_over_its_sockets() {
     use crate::support::{container, REFUSED};
     use sluice::profiles::checks::{
-        end_containers, engine_unmet, Endpoint, EngineTls, PLACE_LABEL,
+        end_containers, Checks, Endpoint, EngineTls, ENGINE_SOCKETS_VAR, PLACE_LABEL,
     };
+    use sluice_seams::{Limits, Tests as _};
 
     let short = Scratch::short();
     let certs = Scratch::new("e2e-engine-certs");
@@ -646,8 +664,30 @@ fn the_container_engine_over_its_sockets() {
             container("refused", &[], &[], &label),
         ]));
         engine.refuse("refused", 1);
+        // The look a run that may reach the engine is held to, at the
+        // endpoints that the host's environment names alone.
+        std::env::set_var(ENGINE_SOCKETS_VAR, at.to_string());
+        match &at {
+            Endpoint::Tcp { tls: Some(t), .. } => {
+                std::env::set_var("DOCKER_TLS_VERIFY", "1");
+                std::env::set_var("DOCKER_CERT_PATH", &t.certs);
+            }
+            _ => {
+                std::env::remove_var("DOCKER_TLS_VERIFY");
+                std::env::remove_var("DOCKER_CERT_PATH");
+            }
+        }
+        let checks = Checks::new(
+            &short.path().join("common"),
+            PathBuf::from("sluice"),
+            instance(),
+        );
+        let docker = Limits {
+            docker: true,
+            ..Limits::default()
+        };
+        assert_eq!(checks.unmet(&docker).unwrap(), None, "{at}");
         let at = [at];
-        assert_eq!(engine_unmet(&at), None, "{}", at[0]);
 
         let e = end_containers(&at, &place).unwrap_err().to_string();
         assert_eq!(

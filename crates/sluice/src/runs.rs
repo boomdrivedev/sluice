@@ -221,7 +221,7 @@ pub trait Started {
 }
 
 /// The system's processes and clock.
-pub struct System;
+pub(crate) struct System;
 
 impl Processes for System {
     fn supervise(&self, mut command: Command) -> std::io::Result<Box<dyn Started>> {

@@ -77,6 +77,8 @@ use crate::runs::{Ended, Processes, Request, RunState, Runs, System};
 use crate::sessions::Sessions;
 
 mod engine;
+#[cfg(test)]
+mod profile_tests;
 
 pub use engine::{end_containers, PLACE_LABEL};
 
@@ -288,6 +290,7 @@ impl Checks {
     }
 
     /// The same profile, keeping the host's session runs under `dir`.
+    #[cfg(test)]
     pub fn with_sessions(mut self, dir: PathBuf) -> Self {
         self.sessions = Some(Sessions::new(dir));
         self
@@ -328,6 +331,7 @@ impl Checks {
     /// The same profile, looking for the container engine at the unix
     /// sockets `sockets` in place of where the sandbox lets a run reach it
     /// (design D2).
+    #[cfg(test)]
     pub fn with_engine_sockets(self, sockets: Vec<PathBuf>) -> Self {
         self.with_engine_endpoints(sockets.into_iter().map(Endpoint::Unix).collect())
     }
@@ -335,6 +339,7 @@ impl Checks {
     /// The same profile, looking for the container engine at `endpoints`,
     /// and letting a sandboxed run reach it there, in place of the host's
     /// (design D5).
+    #[cfg(test)]
     pub fn with_engine_endpoints(mut self, endpoints: Vec<Endpoint>) -> Self {
         self.engines = Some(endpoints);
         self
@@ -1410,12 +1415,7 @@ const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// (design D3): `no container engine answers: `, then each endpoint tried
 /// with what it said, or, where none was, the paths looked at. It runs as
 /// the process that would run the checks, so it finds what their run would
-/// reach.
-pub fn engine_unmet(endpoints: &[Endpoint]) -> Option<String> {
-    engine_unmet_over(&engine::Sockets, endpoints)
-}
-
-/// [`engine_unmet`], each ping reaching its engine by `transport`.
+/// reach. Each ping reaches its engine by `transport`.
 fn engine_unmet_over(transport: &dyn engine::Transport, endpoints: &[Endpoint]) -> Option<String> {
     let mut said = Vec::new();
     let mut looked = std::collections::BTreeSet::new();

@@ -88,11 +88,6 @@ yaml-rust2.workspace = true
 name = "end_to_end"
 path = "tests/end_to_end/main.rs"
 
-# A binary of its own: telemetry, once on, is on for the whole process.
-[[test]]
-name = "moon_telemetry"
-path = "tests/profiles/moon_telemetry.rs"
-
 [features]
 # The acceptance tests that need a real tool (git), the check-tools tier.
 tools = []

@@ -463,9 +463,9 @@ impl Drop for Repo {
             return;
         };
         let key = sluice::profiles::places::repository_key(&common);
-        let _ = std::fs::remove_dir_all(test_user_scratch().join(key));
-        if let Ok(dir) = sluice::profiles::places::repository_scratch(&common) {
-            let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(test_user_scratch().join(&key));
+        if let Ok(user) = sluice::profiles::places::user_scratch() {
+            let _ = std::fs::remove_dir_all(user.join(&key));
         }
     }
 }
@@ -732,6 +732,20 @@ pub fn fake_room(bound: usize, reserved: usize) -> sluice::host_process::room::S
         room.lock().bounds(bound, reserved);
         room
     })
+}
+
+/// The document that the fakes' host process sends a subscriber of the
+/// repository `h` binds: the overview that `sluice overview --json` prints,
+/// as sluice's host process reads it, or its error document where the read
+/// failed, naming the follower's tick of a second.
+fn overview_document(h: &sluice::host_process::Here<'_, '_>) -> serde_json::Value {
+    let mut out = Vec::new();
+    let mut doc = match sluice::overview::run(h.s, h.host, h.clock, h.pulls, true, &mut out) {
+        Ok(_) => serde_json::from_slice(&out).expect("the overview's JSON"),
+        Err(e) => sluice::told::document(sluice::told::Kind::Internal, &format!("{e:#}"), &[]),
+    };
+    doc["tick"] = 1.into();
+    doc
 }
 
 /// sluice's host process as the fakes' host answers it, in the test's own
@@ -1010,13 +1024,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
         // read failed with (design D6).
         let repository = h.host.repository()?;
         if h.host.repository_gone(&repository) {
-            let mut doc = sluice::overview::subscribed(
-                h.s,
-                h.host,
-                h.clock,
-                h.pulls,
-                std::time::Duration::from_secs(1),
-            );
+            let mut doc = overview_document(h);
             if doc.get("error").is_none() {
                 let words = format!("the repository at {repository} is gone");
                 doc = sluice::told::document(sluice::told::Kind::Internal, &words, &[]);
@@ -1041,15 +1049,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
             return Ok(None);
         }
         self.read_at = Some(passes);
-        let doc = sent.unwrap_or_else(|| {
-            sluice::overview::subscribed(
-                h.s,
-                h.host,
-                h.clock,
-                h.pulls,
-                std::time::Duration::from_secs(1),
-            )
-        });
+        let doc = sent.unwrap_or_else(|| overview_document(h));
         // A document not yet made: the first reading's follows.
         if doc.is_null() {
             return Ok(None);

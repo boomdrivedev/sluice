@@ -66,7 +66,7 @@ pub use sluice_forge::Repo;
 
 #[cfg(test)]
 use super::client::Answerer;
-use super::client::{Budget, Client, Reroute, Transport};
+use super::client::{Budget, Client, Transport};
 use super::kept::{self, Allowance, Bot, Kept, Pause};
 use crate::identity::{Asked, Author, CredentialCommand};
 use crate::instance::{Forge, Source};
@@ -379,14 +379,6 @@ impl App {
     /// `self`, keeping its answers and pauses in `kept`.
     pub fn keeping(mut self, kept: Kept) -> App {
         self.kept = Some(kept);
-        self
-    }
-
-    /// `self`, each connection given to `reroute` first: a test's, which
-    /// can send a call where no connection is ever made.
-    pub fn rerouting(mut self, reroute: Reroute) -> App {
-        self.transport = Transport::Rerouted(reroute);
-        self.client = std::cell::OnceCell::new();
         self
     }
 

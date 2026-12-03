@@ -267,11 +267,6 @@ impl Paths {
         self.dir.join(LOG)
     }
 
-    /// The process before's log.
-    pub fn previous_log(&self) -> PathBuf {
-        self.dir.join(PREVIOUS_LOG)
-    }
-
     /// A command's index, of the folder at `host/` as each call finds it.
     pub fn index(&self) -> index::Index {
         index::Index::at(&self.dir)

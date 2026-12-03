@@ -132,6 +132,8 @@ use sluice_seams::{
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
 
+#[cfg(test)]
+mod checkout_tests;
 mod worktrees;
 pub use worktrees::{GitWorktrees, Worktrees};
 
@@ -440,13 +442,6 @@ fn list_dirs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// The repository's directory under the user's, which holds the scratch
-/// of the checkouts the repository at the common directory `common` makes
-/// now: what a test's repository leaves there is removed through it.
-pub fn repository_scratch(common: &Path) -> Result<PathBuf> {
-    Ok(user_scratch()?.join(repository_key(common)))
 }
 
 /// Whether `dir` is named as [`scratch_name`] names a scratch directory.
@@ -789,6 +784,7 @@ impl Places {
 
     /// Read whether a port of the host is free with `free`, in place of
     /// the host's own listeners: a unit's table of the ports in use.
+    #[cfg(test)]
     pub fn probing_ports(mut self, free: impl Fn(u16) -> bool + 'static) -> Self {
         self.free = Rc::new(free);
         self
@@ -1171,6 +1167,7 @@ impl Places {
     }
 
     /// Hold ports in `dir` rather than the host's own.
+    #[cfg(test)]
     pub fn with_ports(mut self, dir: PathBuf) -> Self {
         self.ports = Some(dir);
         self
@@ -1660,49 +1657,6 @@ pub fn parse_worktree_entries(out: &[u8]) -> Vec<(PathBuf, Listed)> {
             found.push((at, listed));
         }
     }
-    found
-}
-
-/// The worktrees `git worktree list --porcelain -z` names with a branch
-/// checked out: a bare entry, a detached one and one whose directory is
-/// gone (`prunable`) are left out. What [`Checkout::checked_out`] reads
-/// with no process is this, which its tests compare it with.
-pub fn parse_worktree_list(out: &[u8]) -> Vec<CheckedOut> {
-    let mut found = Vec::new();
-    let mut fields: Vec<&[u8]> = Vec::new();
-    let mut flush = |fields: &mut Vec<&[u8]>| {
-        let mut worktree = None;
-        let mut head = None;
-        let mut branch = None;
-        let mut gone = false;
-        for f in fields.drain(..) {
-            let f = String::from_utf8_lossy(f);
-            if let Some(w) = f.strip_prefix("worktree ") {
-                worktree = Some(PathBuf::from(w));
-            } else if let Some(h) = f.strip_prefix("HEAD ") {
-                head = Some(Rev(h.to_string()));
-            } else if let Some(b) = f.strip_prefix("branch refs/heads/") {
-                branch = Some(b.to_string());
-            } else if f.starts_with("prunable") {
-                gone = true;
-            }
-        }
-        if let (Some(worktree), Some(head), Some(branch), false) = (worktree, head, branch, gone) {
-            found.push(CheckedOut {
-                worktree,
-                branch,
-                head,
-            });
-        }
-    };
-    for f in out.split(|b| *b == 0) {
-        if f.is_empty() {
-            flush(&mut fields);
-        } else {
-            fields.push(f);
-        }
-    }
-    flush(&mut fields);
     found
 }
 
@@ -2219,9 +2173,9 @@ impl Checkout for Places {
 #[cfg(test)]
 mod tests {
     use super::{
-        fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, parse_worktree_list,
-        repository, repository_key, scratch_name, slug, user_scratch, GitWorktrees, Kind, Listed,
-        Made, PlaceRuns, Places, Ports, Worktrees,
+        fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, repository,
+        repository_key, scratch_name, slug, user_scratch, GitWorktrees, Kind, Listed, Made,
+        PlaceRuns, Places, Ports, Worktrees,
     };
     use crate::runs::{dir_name, ReleaseWith, Runs};
     use sluice_seams::{
@@ -2905,26 +2859,6 @@ mod tests {
                 listed("/w/held", Some('4'), Some("away for now")),
                 listed("/w/gone", Some('5'), None),
                 listed("/b.git", None, None),
-            ]
-        );
-    }
-
-    /// ADR 0024, 129: the worktrees with a branch checked out are those
-    /// git lists on a branch, a locked one whose folder is gone among
-    /// them; a bare entry, a detached one and one git would prune are not.
-    #[test]
-    fn gits_list_names_the_worktrees_on_a_branch() {
-        let on = |worktree: &str, branch: &str, d: char| CheckedOut {
-            worktree: worktree.into(),
-            branch: branch.into(),
-            head: Rev(d.to_string().repeat(40)),
-        };
-        assert_eq!(
-            parse_worktree_list(LISTED),
-            [
-                on("/r", "main", '1'),
-                on("/w/linked", "unit/linked", '2'),
-                on("/w/held", "unit/held", '4'),
             ]
         );
     }

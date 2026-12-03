@@ -645,20 +645,18 @@ impl Telemetry {
             ),
             false => None,
         };
-        let metrics = match settings.signals.metrics {
-            true => Some(
-                settings
-                    .to(MetricExporter::builder().with_http(), "metrics")
-                    .build()?,
-            ),
-            false => None,
-        };
-        Telemetry::begin(settings, spans, metrics, exporter)
+        Telemetry::start_with(settings, spans, exporter)
     }
 
-    /// [`Telemetry::start`], with the spans sent to `spans` and the logs
-    /// to `exporter`, each dropped where its signal is off.
-    pub fn start_with<S, E>(settings: &Settings, spans: S, exporter: Option<E>) -> Result<Telemetry>
+    /// Telemetry that sends its spans to `spans` and its logs to
+    /// `exporter`, each dropped where its signal is off, and its metrics as
+    /// `settings` say: what [`Telemetry::start`] starts with the exporters
+    /// it builds.
+    pub fn start_with<S, E>(
+        settings: &Settings,
+        spans: Option<S>,
+        exporter: Option<E>,
+    ) -> Result<Telemetry>
     where
         S: opentelemetry_sdk::trace::SpanExporter + 'static,
         E: logs::LogExporter + 'static,
@@ -671,7 +669,7 @@ impl Telemetry {
             ),
             false => None,
         };
-        Telemetry::begin(settings, Some(spans), metrics, exporter)
+        Telemetry::begin(settings, spans, metrics, exporter)
     }
 
     /// The providers of the signals `settings` leave on, and a subscriber
