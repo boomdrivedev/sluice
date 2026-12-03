@@ -1146,7 +1146,9 @@ mod tests {
 
     /// 2, 43; rules core.6, core.17, core.58: a candidate is one commit of
     /// both revisions over the merge's tree, written by sluice at the
-    /// epoch, so one combination forms one commit whenever it is formed.
+    /// epoch, whatever identity the remote is pushed as, so one
+    /// combination forms one commit whenever and by whichever binding it
+    /// is formed.
     #[test]
     fn a_candidate_is_one_commit_of_both_by_sluice_at_the_epoch() {
         let (repo, main, x) = two_branches("candidate");
@@ -1161,6 +1163,20 @@ mod tests {
         let r = LocalRefs::open(repo.path()).unwrap();
         let c = r.candidate(tree, oid(&x), oid(&head)).unwrap();
         assert_eq!(r.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
+        // Another binding, whose landings are written as another author.
+        let other = LocalRefs::open(repo.path()).unwrap();
+        let author = Author {
+            name: "a fake".into(),
+            email: "fake@identity.invalid".into(),
+        };
+        let landing = LandingCommit {
+            tree_of: head.clone(),
+            parent: x.clone(),
+            head: head.clone(),
+            message: "Land #1\n".into(),
+        };
+        other.commit_as(&landing, &author).unwrap();
+        assert_eq!(other.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
         let commit = repo.repo.find_commit(oid(&c)).unwrap();
         let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
         assert_eq!(parents, [oid(&x), oid(&head)]);
