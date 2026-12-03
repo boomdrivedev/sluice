@@ -56,9 +56,9 @@ from its line numbers. `<base>` below is `main`.
 
 ## 8. The board
 
-- [ ] 8.1 The board starts `sluice overview --json --watch --stdin` with the input `add <cwd>` and `worktree <cwd>`, reads its overview lines as the documents it reads now, and keeps the worktree line. Check: `register.test.tsx` states that the watch's argv and input are these, and the band shows the queue: `sluice exec main -- moon run plugin-board:test`.
-- [ ] 8.2 `follow` takes the top and `origin` from the worktree line, and a recent row's remote from its `remotes`; the forecast's key takes the head and the branch's count ahead from the last worktree line, and a new worktree line runs the forecast's test. No git runs. Check: `register.test.tsx` and `board.test.ts` state a session that commits twice with no git on its process stub: `sluice exec main -- moon run plugin-board:test`.
-- [ ] 8.3 `tailOf` reads the log with `$.fs.read` and keeps its last 20 lines, and shows a log over 4 MiB as too large with its path. Check: `register.test.tsx` states both: `sluice exec main -- moon run plugin-board:test`.
+- [x] 8.1 The board starts `sluice overview --json --watch --stdin` with the input `add <cwd>` and `worktree <cwd>`, reads its overview lines as the documents it reads now, and keeps the worktree line. Check: `register.test.tsx` states that the watch's argv and input are these, and the band shows the queue: `sluice exec main -- moon run plugin-board:test`.
+- [x] 8.2 `follow` takes the top and `origin` from the worktree line, and a recent row's remote from its `remotes`; the forecast's key takes the head and the branch's count ahead from the last worktree line, and a new worktree line runs the forecast's test. No git runs. Check: `register.test.tsx` and `board.test.ts` state a session that commits twice with no git on its process stub: `sluice exec main -- moon run plugin-board:test`.
+- [x] 8.3 `tailOf` reads the log with `$.fs.read` and keeps its last 20 lines, and shows a log over 4 MiB as too large with its path. Check: `register.test.tsx` states both: `sluice exec main -- moon run plugin-board:test`.
 - [ ] 8.4 The board's README says what the board starts. Check: `sluice exec main -- moon run root:format`.
 
 ## 9. The herdr plugin

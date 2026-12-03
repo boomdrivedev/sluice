@@ -1,7 +1,25 @@
-import type { Overview, OverviewTask } from "../types";
+import type { Overview, OverviewTask, WatchedWorktree } from "../types";
 
 /** 2026-10-16T19:45:10Z: 130 s after the combination under test started. */
 export const NOW = Date.parse("2026-10-16T19:45:10Z");
+
+/**
+ * The worktree `/work/sluice/plugin-board` as `sluice overview --json --watch
+ * --stdin` follows it, `over` it: its branch at `h1`, with nothing ahead of
+ * main, and origin on GitHub.
+ */
+export function worktree(over: Partial<WatchedWorktree> = {}): WatchedWorktree {
+  return {
+    folder: "/work/sluice/plugin-board",
+    repository: "/work/sluice/sluice.git",
+    top: "/work/sluice/plugin-board",
+    branch: "plugin-board",
+    head: "h1",
+    ahead: { main: 0 },
+    remotes: { origin: "git@github.com:agentplot/sluice.git" },
+    ...over,
+  };
+}
 
 /** A repository with main testing #12 + #13, #14 queued, and a recent blame. */
 export function overview(): Overview {

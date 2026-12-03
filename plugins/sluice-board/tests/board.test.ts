@@ -1,6 +1,7 @@
 import { describe, expect, test } from "claude-code/testing";
 
 import {
+  aheadOf,
   bandLines,
   bar,
   cannotFollow,
@@ -33,6 +34,7 @@ import {
   hostsLine,
   isMine,
   isOverview,
+  lastLines,
   latest,
   learn,
   moving,
@@ -49,6 +51,7 @@ import {
   pullsOf,
   recentInWay,
   releaseOf,
+  remoteBases,
   rewatchWait,
   shown,
   signature,
@@ -59,9 +62,11 @@ import {
   unreadReason,
   unsupported,
   WATCH_SINCE,
+  watchedWorktree,
+  watchInput,
 } from "../hooks/board";
 import type { Flaky, Mine, Overview } from "../types";
-import { NOW, overview, withChecks, withHeld, withRelease, withTasks } from "./fixture";
+import { NOW, overview, withChecks, withHeld, withRelease, withTasks, worktree } from "./fixture";
 
 const ME: Mine = { root: "/work/sluice/plugin-board", ids: [], pulls: [] };
 
@@ -905,10 +910,31 @@ describe("forecasts", () => {
     expect(latest(free(), ME)).toBeNull();
   });
 
-  test("the key: the head, the branch's revision, the others waiting in order", () => {
+  test("the key: the head, its count ahead, the branch's revision, the others waiting in order", () => {
     const b = free().branches[0]!;
-    expect(forecastKey("h1", b, ME)).toBe("h1 9ecc34a1b2 12,14");
-    expect(forecastKey("h1", overview().branches[0]!, ME)).toBe("h1 9ecc34a1b2 12,14");
+    expect(forecastKey("h1", 4, b, ME)).toBe("h1 4 9ecc34a1b2 12,14");
+    expect(forecastKey("h1", 4, overview().branches[0]!, ME)).toBe("h1 4 9ecc34a1b2 12,14");
+  });
+
+  test("a session that commits twice: each commit's line gives a new key, its head and count ahead, with no git", () => {
+    const b = free().branches[0]!;
+    // The watch's lines of the worktree: as it started, then after each commit.
+    const lines = [
+      { worktree: worktree({ head: "h1", ahead: { main: 1, "bolt/x": 0 } }) },
+      { worktree: worktree({ head: "h2", ahead: { main: 2, "bolt/x": 1 } }) },
+      { worktree: worktree({ head: "h3", ahead: { main: 3, "bolt/x": 2 } }) },
+    ];
+    const keys = lines.map((line) => {
+      const t = watchedWorktree(JSON.parse(JSON.stringify(line)))!;
+      return forecastKey(t.head!, aheadOf(t, b.branch), b, ME);
+    });
+    expect(keys).toEqual([
+      "h1 1 9ecc34a1b2 12,14",
+      "h2 2 9ecc34a1b2 12,14",
+      "h3 3 9ecc34a1b2 12,14",
+    ]);
+    // A branch the line counts nothing against has nothing ahead.
+    expect(aheadOf(watchedWorktree(lines[0])!, "release")).toBe(0);
   });
 
   test("a conflict's signature: the files and the submissions, in any order", () => {
@@ -971,6 +997,63 @@ describe("forecasts", () => {
     expect(clearText("main", { id: 220, branch: "main", conflict: false, active: false })).toBe(
       "[sluice] Your work no longer conflicts with main or anything queued.",
     );
+  });
+});
+
+describe("the watch", () => {
+  test("its input: the session's folder to serve, and its worktree to follow", () => {
+    expect(watchInput("/w/a")).toBe("add /w/a\nworktree /w/a\n");
+  });
+
+  test("a worktree's line, as sluice prints it; nothing from an overview or an error", () => {
+    const line = {
+      worktree: {
+        folder: "/w/a",
+        repository: "/r/.git",
+        top: "/w/a",
+        branch: "unit/a",
+        head: "0123456789abcdef0123456789abcdef01234567",
+        ahead: { main: 2, "bolt/x": 0 },
+        remotes: { origin: "https://github.com/o/r.git" },
+      },
+    };
+    expect(watchedWorktree(line)).toEqual(line.worktree);
+    // A detached head in a folder of no repository: its nulls kept.
+    expect(
+      watchedWorktree({
+        worktree: { folder: "/w/b", repository: null, top: null, branch: null, head: null },
+      }),
+    ).toEqual({
+      folder: "/w/b",
+      repository: null,
+      top: null,
+      branch: null,
+      head: null,
+      ahead: {},
+      remotes: {},
+    });
+    expect(watchedWorktree({ folder: "/w/a", ...overview() })).toBeNull();
+    expect(watchedWorktree({ error: { message: "gone" } })).toBeNull();
+    expect(watchedWorktree(null)).toBeNull();
+  });
+
+  test("each remote's GitHub base, never its address", () => {
+    expect(
+      remoteBases({
+        origin: "git@github.com:agentplot/sluice.git",
+        upstream: "https://x-access-token:secret@github.com/agentplot/sluice.git",
+        mirror: "https://git.example.test/sluice.git",
+      }),
+    ).toEqual({ origin: "https://github.com/agentplot/sluice", upstream: null, mirror: null });
+  });
+});
+
+describe("a log's last lines", () => {
+  test("the last 20, as tail gives them, the empty ones left out", () => {
+    const text = `${Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n")}\n`;
+    expect(lastLines(text)).toEqual(Array.from({ length: 20 }, (_, i) => `line ${i + 11}`));
+    expect(lastLines("first\n\nlast line")).toEqual(["first", "last line"]);
+    expect(lastLines("")).toEqual([]);
   });
 });
 

@@ -3,6 +3,7 @@
 
 import type {
   Flaky,
+  Followed,
   Forecast,
   LastResult,
   Latest,
@@ -17,6 +18,7 @@ import type {
   OverviewTask,
   Recent,
   Room,
+  WatchedWorktree,
 } from "../types";
 
 /** Whether `v` is an overview document: one with branches. */
@@ -739,13 +741,88 @@ export function forecasts(b: OverviewBranch, mine: Mine): boolean {
   return b.at !== null && !b.submissions.some((s) => isMine(s, mine));
 }
 
-/** What a forecast rests on: the head, the branch's revision, the others waiting. */
-export function forecastKey(head: string, b: OverviewBranch, mine: Mine): string {
+/**
+ * What a forecast rests on: the head and how many of its commits aren't on
+ * the branch, as the worktree's line says them, the branch's revision, and
+ * the others waiting.
+ */
+export function forecastKey(head: string, ahead: number, b: OverviewBranch, mine: Mine): string {
   const others = b.submissions
     .filter((s) => !isMine(s, mine))
     .map((s) => s.id)
     .sort((x, y) => x - y);
-  return `${head} ${b.at ?? ""} ${others.join(",")}`;
+  return `${head} ${ahead} ${b.at ?? ""} ${others.join(",")}`;
+}
+
+/**
+ * How many commits of the worktree's head aren't on `branch`, as its line
+ * says; none where the line counts none against it.
+ */
+export function aheadOf(t: Followed, branch: string): number {
+  return t.ahead[branch] ?? 0;
+}
+
+/**
+ * What the board's watch, `sluice overview --json --watch --stdin`, is given
+ * on its input: the session's folder to serve, and its worktree to follow.
+ */
+export function watchInput(folder: string): string {
+  return `add ${folder}\nworktree ${folder}\n`;
+}
+
+/**
+ * The worktree of a watch's line `{"worktree": {...}}`, or null for any
+ * other line.
+ */
+export function watchedWorktree(v: unknown): WatchedWorktree | null {
+  const w = typeof v === "object" && v !== null ? (v as { worktree?: unknown }).worktree : null;
+  if (typeof w !== "object" || w === null) return null;
+  const t = w as Partial<WatchedWorktree>;
+  if (typeof t.folder !== "string") return null;
+  const text = (x: unknown) => (typeof x === "string" ? x : null);
+  const counts = (x: unknown) =>
+    Object.fromEntries(
+      Object.entries(typeof x === "object" && x !== null ? x : {}).filter(
+        (e): e is [string, number] => typeof e[1] === "number",
+      ),
+    );
+  const named = (x: unknown) =>
+    Object.fromEntries(
+      Object.entries(typeof x === "object" && x !== null ? x : {}).filter(
+        (e): e is [string, string] => typeof e[1] === "string",
+      ),
+    );
+  return {
+    folder: t.folder,
+    repository: text(t.repository),
+    top: text(t.top),
+    branch: text(t.branch),
+    head: text(t.head),
+    ahead: counts(t.ahead),
+    remotes: named(t.remotes),
+  };
+}
+
+/**
+ * Each remote's GitHub base, from its address as the worktree's line gives
+ * it: the address itself is never kept, so one carrying credentials leaves
+ * none in the board's state.
+ */
+export function remoteBases(remotes: Record<string, string>): Remotes {
+  return Object.fromEntries(Object.entries(remotes).map(([name, url]) => [name, githubBase(url)]));
+}
+
+/** The most the engine reads of a file at once: a read of more rejects. */
+export const READ_MOST = 4 * 1024 * 1024;
+
+/** How many of a log's last lines an opened failure shows. */
+export const TAIL = 20;
+
+/** A text's last `n` lines, as `tail -n` gives them, with the empty ones left out. */
+export function lastLines(text: string, n = TAIL): string[] {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.slice(-n).filter((l) => l !== "");
 }
 
 /** A conflict by its files and what they are contested with, or null for none. */

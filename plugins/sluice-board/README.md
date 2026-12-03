@@ -24,7 +24,9 @@ sluice's queue inside a Claude Code session.
   under test, its submissions with this session's
   marked and each pull request linked to GitHub, and recent landings,
   blames and conflicts with the blamed tests' logs (press one to copy its
-  path). A branch with nothing queued is left out once a quarter hour has
+  path). An opened failure shows each log's last 20 lines, which the board
+  reads itself; a log over 4 MiB shows its path and `too large to show: over
+  4 MiB`. A branch with nothing queued is left out once a quarter hour has
   passed since its last event. Branches come in the order the policy names
   them.
 - **A combination's tasks** fold under its row, which keeps their count and
@@ -103,8 +105,9 @@ sluice's queue inside a Claude Code session.
   list. A sluice built with no release (`0.0.0`) is run with.
 - **Forecast**: while this session's worktree has commits ahead of its
   branch and no submission of its own queued, the board runs `sluice
-  submit <branch> --check --json` whenever the head, the branch or the
-  submissions waiting on it move. When the work comes to conflict, a toast
+  submit <branch> --check --json` whenever the head, its count ahead of the
+  branch, the branch or the submissions waiting on it move, as the watch's
+  lines say them. When the work comes to conflict, a toast
   and a turn naming the files and what they are contested with, telling
   the session to merge the branch in now; when a conflict it told of
   clears with the head unchanged, because a submission ahead failed or
@@ -115,10 +118,39 @@ sluice's queue inside a Claude Code session.
   or start the session with `SLUICE_FORECAST=0` where something else
   forecasts for it.
 
-It reads everything from `sluice overview --json --watch` (sluice 0.12 or
-later), from the session's start: the first queue the watch prints is the
-board's first, and the board never runs a one-shot `sluice overview`,
-which would read sluice's records in the watch's place. When the watch
+## What the board starts
+
+The board starts nothing but `sluice`, which asks `sluice host`, and never
+git:
+
+- **`sluice overview --json --watch --stdin`**, its one subscription, from
+  the session's start for its life, one at a time, given the input `add
+  <folder>` and `worktree <folder>` for the session's folder. Its lines
+  are the folder's queue, the overview document with `folder` in it, and
+  the session's worktree, `{"worktree": {...}}`, printed at once and again
+  at each commit, checkout, remote set, or landing that moves a branch it
+  counts against. The board keeps the worktree's
+  last line: its top is the session's worktree, to which `from.path`
+  matches its submissions; its head and its count ahead of each branch are
+  what the forecast rests on; and its remotes give each link's GitHub
+  repository, origin's for pull requests. A remote's address is never
+  kept, only the GitHub repository it names.
+- **`sluice --version`** on its first queue, to check the release
+  `.claude-plugin/sluice.json` names, and where a watch is refused for
+  having none.
+- **`sluice inbox`** at its first queue and **`sluice inbox --new`** on a
+  new outcome of the session's, in the session's worktree.
+- **`sluice submit <branch> --check --json`**, the forecast, once each time
+  what it rests on moves.
+- **`sluice status <id> --branch <branch> --json`** when a blamed row
+  opens, for its failed tests.
+
+The logs an opened failure shows are read in the board's own process.
+
+It reads everything from that watch, from the session's start: the first
+queue the watch prints is the board's first, and the board never runs a
+one-shot `sluice overview`, which would read sluice's records in the
+watch's place. When the watch
 ends, or can't be started, the board starts it again, waiting a second
 and then twice as long each time, up to a minute; a watch that stayed
 open a minute or more is followed by a second's wait again. Nothing is
