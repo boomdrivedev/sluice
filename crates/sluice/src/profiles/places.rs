@@ -2202,11 +2202,14 @@ impl Checkout for Places {
 #[cfg(test)]
 mod tests {
     use super::{
-        fill, free_ports, hold_ports, label, own_dir, port_free, repository, repository_key,
-        scratch_name, slug, user_scratch, GitWorktrees, Kind, Made, Places, Ports,
+        fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, parse_worktree_list,
+        port_free, repository, repository_key, scratch_name, slug, user_scratch, GitWorktrees,
+        Kind, Listed, Made, PlaceRuns, Places, Ports, Worktrees,
     };
-    use crate::runs::{dir_name, Runs};
-    use sluice_seams::{Checkout, LastResult, Rev, RunOutcome, SessionRunKind};
+    use crate::runs::{dir_name, ReleaseWith, Runs};
+    use sluice_seams::{
+        CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
+    };
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::rc::Rc;
@@ -2653,6 +2656,245 @@ mod tests {
         assert!(
             format!("{e}").contains("[preview] addresses api names {name.api}"),
             "{e}"
+        );
+    }
+
+    /// A folder of the test's own, removed when dropped.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(what: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("sluice-places-{what}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(std::fs::canonicalize(&dir).unwrap())
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The repository's worktrees as git keeps them, in the test's own
+    /// process: a checkout added is a folder, and one locked is refused
+    /// removal in git's words, as `git worktree remove --force` refuses it.
+    #[derive(Default)]
+    struct Kept(std::cell::RefCell<BTreeMap<std::path::PathBuf, Listed>>);
+
+    impl Worktrees for Kept {
+        fn listed(&self, path: &Path) -> anyhow::Result<bool> {
+            Ok(self.0.borrow().contains_key(path))
+        }
+
+        fn entry(&self, path: &Path) -> anyhow::Result<Option<Listed>> {
+            Ok(self.0.borrow().get(path).cloned())
+        }
+
+        fn checked_out(&self) -> anyhow::Result<Vec<CheckedOut>> {
+            Ok(Vec::new())
+        }
+
+        fn add(&self, path: &Path, rev: &Rev) -> anyhow::Result<()> {
+            std::fs::create_dir_all(path)?;
+            self.0.borrow_mut().insert(
+                path.to_path_buf(),
+                Listed {
+                    head: Some(rev.clone()),
+                    locked: None,
+                },
+            );
+            Ok(())
+        }
+
+        fn clean(&self, _: &Path) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+
+        fn unlock(&self, path: &Path) -> anyhow::Result<()> {
+            if let Some(listed) = self.0.borrow_mut().get_mut(path) {
+                listed.locked = None;
+            }
+            Ok(())
+        }
+
+        fn remove(&self, path: &Path) -> anyhow::Result<Result<(), String>> {
+            if let Some(why) = self.0.borrow().get(path).and_then(|l| l.locked.clone()) {
+                return Ok(Err(format!(
+                    "fatal: cannot remove a locked working tree, lock reason: {why}"
+                )));
+            }
+            std::fs::remove_dir_all(path)?;
+            self.0.borrow_mut().remove(path);
+            Ok(Ok(()))
+        }
+
+        fn prune(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs of which none is going and none stored a release.
+    struct NoRuns;
+
+    impl PlaceRuns for NoRuns {
+        fn any_going(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn discard(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn discard_all(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn end_keeping(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn release_dir(&self, place: &str) -> std::path::PathBuf {
+            std::path::PathBuf::from(place)
+        }
+        fn release_gone(&self, _: &str, _: &Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn remove(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn release_keeping(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn remove_all_with(&self, _: &str, _: ReleaseWith) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The places of a repository whose common directory is `dir`, over
+    /// `kept` and no runs.
+    fn kept_places(dir: &Dir, kept: &Rc<Kept>) -> Places {
+        Places::new(&dir.0, kept.clone(), Rc::new(NoRuns)).with_scratch_root(dir.0.join("u"))
+    }
+
+    /// 123, record 0122 (design D4): a candidate's checkout locked for any
+    /// reason but git's own `initializing` is a hold sluice keeps: its
+    /// release fails naming the lock, or that it gives no reason, and
+    /// git's words; the checkout stays, and once unlocked it is released.
+    #[test]
+    fn a_checkout_locked_for_another_reason_is_held() {
+        let dir = Dir::new("locked-held");
+        let kept = Rc::new(Kept::default());
+        let p = kept_places(&dir, &kept);
+        let name = "sluice/try/bolt/x/1";
+        let rev = Rev("0123456789abcdef0123456789abcdef01234567".into());
+        for (reason, said) in [
+            ("a person looks at it", "reason: a person looks at it"),
+            ("", "no reason given"),
+        ] {
+            let place = p.materialize(name, &rev, &Settings::new()).unwrap();
+            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = Some(reason.into());
+            let err = format!("{:#}", p.release(name).unwrap_err());
+            assert!(
+                err.contains(&format!(
+                    "{} is locked ({said}), a hold sluice keeps: git worktree remove: \
+                     fatal: cannot remove a locked working tree",
+                    place.path.display()
+                )),
+                "{err}"
+            );
+            assert!(place.path.is_dir(), "the checkout stays");
+            assert_eq!(p.made().unwrap(), [name]);
+            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = None;
+            p.release(name).unwrap();
+            assert!(!place.path.exists());
+            assert!(p.made().unwrap().is_empty());
+        }
+    }
+
+    /// 97, 123, record 0115; rule core.16: a worktree's place is no place
+    /// sluice made, and is gone only once its folder is: git listing no
+    /// such worktree leaves it held.
+    #[test]
+    fn a_worktrees_place_is_gone_only_with_its_folder() {
+        let dir = Dir::new("session-gone");
+        let kept = Rc::new(Kept::default());
+        let p = kept_places(&dir, &kept);
+        let worktree = dir.0.join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let place = p
+            .adopt(
+                worktree.to_str().unwrap(),
+                "bolt/x",
+                &Settings::new(),
+                "now",
+            )
+            .unwrap();
+        assert!(!kept.listed(&worktree).unwrap());
+        assert!(!p.gone(&place.name).unwrap());
+        assert!(!p.session_places().unwrap()[0].gone);
+        std::fs::remove_dir_all(&worktree).unwrap();
+        assert!(p.gone(&place.name).unwrap());
+        assert!(p.session_places().unwrap()[0].gone);
+    }
+
+    /// `git worktree list --porcelain -z` as git writes it: the main
+    /// worktree, a linked one, a detached one locked with no reason, one
+    /// locked for a reason whose folder is gone, which git keeps, one
+    /// whose folder is gone and which git would prune, and a bare entry.
+    const LISTED: &[u8] = b"worktree /r\0HEAD 1111111111111111111111111111111111111111\0\
+        branch refs/heads/main\0\0\
+        worktree /w/linked\0HEAD 2222222222222222222222222222222222222222\0\
+        branch refs/heads/unit/linked\0\0\
+        worktree /w/detached\0HEAD 3333333333333333333333333333333333333333\0detached\0locked\0\0\
+        worktree /w/held\0HEAD 4444444444444444444444444444444444444444\0\
+        branch refs/heads/unit/held\0locked away for now\0\0\
+        worktree /w/gone\0HEAD 5555555555555555555555555555555555555555\0\
+        branch refs/heads/unit/gone\0prunable gitdir file points to non-existent location\0\0\
+        worktree /b.git\0bare\0\0";
+
+    /// Record 0122 (design D3, D4): each worktree git lists is read by its
+    /// folder, with the revision it holds and the reason git keeps it
+    /// locked, empty for a lock given none.
+    #[test]
+    fn gits_list_is_read_worktree_by_worktree() {
+        let listed = |at: &str, head: Option<char>, locked: Option<&str>| {
+            (
+                std::path::PathBuf::from(at),
+                Listed {
+                    head: head.map(|d| Rev(d.to_string().repeat(40))),
+                    locked: locked.map(str::to_string),
+                },
+            )
+        };
+        assert_eq!(
+            parse_worktree_entries(LISTED),
+            [
+                listed("/r", Some('1'), None),
+                listed("/w/linked", Some('2'), None),
+                listed("/w/detached", Some('3'), Some("")),
+                listed("/w/held", Some('4'), Some("away for now")),
+                listed("/w/gone", Some('5'), None),
+                listed("/b.git", None, None),
+            ]
+        );
+    }
+
+    /// ADR 0024, 129: the worktrees with a branch checked out are those
+    /// git lists on a branch, a locked one whose folder is gone among
+    /// them; a bare entry, a detached one and one git would prune are not.
+    #[test]
+    fn gits_list_names_the_worktrees_on_a_branch() {
+        let on = |worktree: &str, branch: &str, d: char| CheckedOut {
+            worktree: worktree.into(),
+            branch: branch.into(),
+            head: Rev(d.to_string().repeat(40)),
+        };
+        assert_eq!(
+            parse_worktree_list(LISTED),
+            [
+                on("/r", "main", '1'),
+                on("/w/linked", "unit/linked", '2'),
+                on("/w/held", "unit/held", '4'),
+            ]
         );
     }
 }

@@ -5,10 +5,13 @@
 
 #![cfg(feature = "tools")]
 
+use std::path::{Path, PathBuf};
+
 use sluice::profiles::local_refs::LocalRefs;
+use sluice::profiles::places::{parse_worktree_list, GitWorktrees, Listed, Worktrees};
 use sluice_seams::{Branch, CoveringVerdict, Formed, LandingCommit, Rev};
 
-use crate::support::Repo;
+use crate::support::{Repo, Scratch};
 
 fn rev(s: &str) -> Rev {
     Rev::new(s)
@@ -191,4 +194,150 @@ fn the_local_refs_against_real_git() {
     );
     assert_eq!(r.landed_by(&landed, &rev(&onto)).unwrap(), Some(rev(&onto)));
     assert_eq!(r.landed_by(&rev(&onto), &rev(&head)).unwrap(), None);
+}
+
+/// The worktrees git lists for the repository, by folder.
+fn worktree_folders(repo: &Repo) -> Vec<PathBuf> {
+    repo.git(&["worktree", "list", "--porcelain"])
+        .lines()
+        .filter_map(|l| l.strip_prefix("worktree ").map(PathBuf::from))
+        .collect()
+}
+
+/// `git worktree add` of a worktree on a new branch `branch` at `at`.
+fn add_worktree(repo: &Repo, branch: &str, at: &Path) {
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        branch,
+        at.to_str().unwrap(),
+        "main",
+    ]);
+}
+
+/// The git worktree places' contract with real git (C.1's git worktree
+/// row; 25, 33, 34, 123, 129; ADR 0024; records 0115, 0120, 0122; rule
+/// core.16): a checkout added holds exactly its revision, detached, with
+/// no hook run, and is clean until something is written in it; git lists
+/// it at its revision; the worktrees on a branch read with no process are
+/// git's own list; git keeps a lock's reason and refuses to remove a
+/// locked checkout in its own words; a checkout removed leaves nothing in
+/// git's worktrees, a prune lets go of a gone folder's entry and keeps a
+/// locked one's, and no other ref or worktree moves.
+#[test]
+fn the_git_worktree_places_against_real_git() {
+    let repo = Repo::new("places");
+    let cand = rev(&repo.branch("cand", "main", &[("src/lib", Some("candidate\n"))]));
+    repo.git(&["branch", "-D", "cand"]);
+    repo.git(&["switch", "-q", "main"]);
+    let at = Scratch::new("places-worktrees");
+    let session = at.path().join("session");
+    add_worktree(&repo, "unit/a", &session);
+    std::fs::write(session.join("work"), "uncommitted\n").unwrap();
+    let gone = at.path().join("gone");
+    add_worktree(&repo, "unit/gone", &gone);
+    std::fs::remove_dir_all(&gone).unwrap();
+    let held = at.path().join("held");
+    add_worktree(&repo, "unit/held", &held);
+    repo.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        "away",
+        held.to_str().unwrap(),
+    ]);
+    std::fs::remove_dir_all(&held).unwrap();
+    let common = repo.dir().join(".git");
+    let hook = common.join("hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\necho ran >> \"$(git rev-parse --git-common-dir)/post-checkout.log\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let others = || {
+        format!(
+            "{}\n{}",
+            repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]),
+            std::fs::read_to_string(session.join("work")).unwrap()
+        )
+    };
+    let before = others();
+    let w = GitWorktrees::new(&common);
+
+    // Exactly the candidate, as git made it, with no hook run in it.
+    let place = at.path().join("place");
+    w.add(&place, &cand).unwrap();
+    assert_eq!(
+        repo.git(&["-C", place.to_str().unwrap(), "rev-parse", "HEAD"]),
+        cand.as_str()
+    );
+    assert_eq!(
+        std::fs::read_to_string(place.join("src/lib")).unwrap(),
+        "candidate\n"
+    );
+    assert!(!common.join("post-checkout.log").exists());
+    assert!(w.clean(&place).unwrap());
+    std::fs::write(place.join("debris"), "x").unwrap();
+    assert!(!w.clean(&place).unwrap());
+    std::fs::remove_file(place.join("debris")).unwrap();
+    assert!(w.listed(&place).unwrap());
+    assert_eq!(
+        w.entry(&place).unwrap(),
+        Some(Listed {
+            head: Some(cand.clone()),
+            locked: None
+        })
+    );
+
+    // The worktrees on a branch, read with no process, are git's list.
+    let out = repo.git_raw(&["worktree", "list", "--porcelain", "-z"]);
+    assert!(out.status.success());
+    let mut listed = parse_worktree_list(&out.stdout);
+    for c in &mut listed {
+        if let Ok(p) = std::fs::canonicalize(&c.worktree) {
+            c.worktree = p;
+        }
+    }
+    listed.sort_by(|a, b| a.worktree.cmp(&b.worktree));
+    let mut read = w.checked_out().unwrap();
+    read.sort_by(|a, b| a.worktree.cmp(&b.worktree));
+    assert_eq!(read, listed);
+    let mut branches: Vec<&str> = read.iter().map(|c| c.branch.as_str()).collect();
+    branches.sort();
+    assert_eq!(branches, ["main", "unit/a", "unit/held"]);
+
+    // A lock: git lists its reason, and refuses the removal in its words.
+    let reason = "a person looks at it";
+    repo.git(&[
+        "worktree",
+        "lock",
+        "--reason",
+        reason,
+        place.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        w.entry(&place).unwrap().unwrap().locked.as_deref(),
+        Some(reason)
+    );
+    let refused = w.remove(&place).unwrap().unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(place.is_dir());
+    w.unlock(&place).unwrap();
+    assert_eq!(w.entry(&place).unwrap().unwrap().locked, None);
+
+    // Removed, nothing of it is left in git's worktrees; a prune lets go
+    // of the gone folder's entry and keeps the locked one's.
+    w.remove(&place).unwrap().unwrap();
+    assert!(!place.exists());
+    assert!(!w.listed(&place).unwrap());
+    assert_eq!(w.entry(&place).unwrap(), None);
+    w.prune().unwrap();
+    let folders = worktree_folders(&repo);
+    assert!(!folders.contains(&gone), "{folders:?}");
+    assert!(folders.contains(&held), "{folders:?}");
+    assert_eq!(others(), before);
 }
