@@ -1685,3 +1685,125 @@ pub fn container(
         "Mounts": mounts.iter().map(|m| serde_json::json!({"Type": "bind", "Source": m, "Destination": "/mnt", "RW": true})).collect::<Vec<_>>(),
     })
 }
+
+/// A moon workspace on `main` (moon 2.6 or later on the path): projects
+/// `alpha`, `beta` and `gamma`, each with a `test` task whose inputs are
+/// its `value.txt` and `notes.md`. `beta:test` depends on `alpha:test`,
+/// both tagged `check-fast`, and `alpha:test` fails unless its `value.txt`
+/// holds a line `ok`; `gamma:test` is tagged `check-tools`. moon's cache
+/// is ignored. A run of `#check-fast` ([`moon_request`]) runs `alpha:test`
+/// and `beta:test`, each passing.
+pub fn moon_workspace(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.write(
+        ".moon/workspace.yml",
+        "projects:\n  alpha: 'alpha'\n  beta: 'beta'\n  gamma: 'gamma'\n\
+         vcs:\n  client: 'git'\n  defaultBranch: 'main'\ntelemetry: false\n",
+    );
+    repo.write(
+        "alpha/moon.yml",
+        "tasks:\n  test:\n    command: 'sh test.sh'\n    inputs: ['test.sh', 'value.txt', 'notes.md']\n    tags: [check-fast]\n",
+    );
+    repo.write(
+        "alpha/test.sh",
+        "grep -qx ok value.txt || { echo \"alpha: $(cat value.txt)\"; exit 1; }\n",
+    );
+    repo.write(
+        "beta/moon.yml",
+        "dependsOn: ['alpha']\ntasks:\n  test:\n    command: 'sh test.sh'\n    inputs: ['test.sh', 'value.txt', 'notes.md', '/alpha/value.txt']\n    deps: ['alpha:test']\n    tags: [check-fast]\n",
+    );
+    repo.write("beta/test.sh", "grep -qx ok value.txt\n");
+    repo.write(
+        "gamma/moon.yml",
+        "tasks:\n  test:\n    command: 'true'\n    inputs: ['value.txt']\n    tags: [check-tools]\n",
+    );
+    for p in ["alpha", "beta", "gamma"] {
+        repo.write(&format!("{p}/value.txt"), "ok\n");
+        repo.write(&format!("{p}/notes.md"), "notes\n");
+    }
+    repo.write(".gitignore", ".moon/cache/\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "workspace"]);
+    repo
+}
+
+/// The check profile of the repository whose common directory is
+/// `common`, on a host of 8 cores whose bound is 2, holding its runs'
+/// parts as the host process holds them
+/// ([`sluice::profiles::checks::Checks::with_running`]).
+pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
+    sluice::profiles::checks::Checks::new(
+        common,
+        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        sluice::instance::Instance {
+            bound: 2,
+            reserved: 0,
+            processors: 8,
+            forge: None,
+            signing: None,
+            peers: Default::default(),
+            systems: None,
+            caches: Vec::new(),
+            expire_after: sluice_core::EXPIRE_AFTER,
+            telemetry: None,
+            aws: Default::default(),
+            managed: false,
+        },
+    )
+    .with_running(common.join("host-running"))
+}
+
+/// A run of moon's `required` in the place `name`, `repo`'s worktree at
+/// its `HEAD`, of what changed since `since` where it is given, replays
+/// allowed, under the open executor, its limit 2 minutes.
+pub fn moon_request(
+    repo: &Repo,
+    name: &str,
+    required: &[&str],
+    since: Option<&str>,
+) -> sluice_seams::RunRequest {
+    let tmp = repo.dir().join(".git/sluice/.tmp").join(name);
+    std::fs::create_dir_all(&tmp).unwrap();
+    sluice_seams::RunRequest {
+        place: sluice_seams::Place {
+            name: name.into(),
+            path: repo.dir().to_path_buf(),
+            tmp,
+            env: Default::default(),
+        },
+        revision: sluice_seams::Rev::new(repo.rev("HEAD")),
+        required: required.iter().map(|s| s.to_string()).collect(),
+        since: since.map(sluice_seams::Rev::new),
+        beyond: Vec::new(),
+        limit: Some(std::time::Duration::from_secs(120)),
+        limits: sluice_seams::Limits::default(),
+        tests: sluice_seams::Settings::from([(
+            "runner".into(),
+            sluice_seams::Setting::Text("moon".into()),
+        )]),
+        command: None,
+        replay: true,
+        system: None,
+    }
+}
+
+/// `request` started by `checks` and waited for to its end: the run's
+/// handle and its report. The wait is on the run's lock, which its
+/// supervisor holds from before [`start`] returns until it has written
+/// how the run ended, so the wait has no pause of its own.
+pub fn run_to_its_end(
+    checks: &sluice::profiles::checks::Checks,
+    request: &sluice_seams::RunRequest,
+) -> (sluice_seams::RunHandle, sluice_seams::RunReport) {
+    use sluice_seams::Tests as _;
+    let run = start(checks, request).unwrap();
+    let lock =
+        std::fs::File::open(checks.runs().dir(&run.0).join("lock")).expect("the supervisor's lock");
+    lock.lock()
+        .expect("the run's lock, once its supervisor let it go");
+    drop(lock);
+    match checks.progress(&run).unwrap() {
+        sluice_seams::Progress::Finished(report) => (run, report),
+        other => panic!("the run let go of its lock unfinished: {other:?}"),
+    }
+}
