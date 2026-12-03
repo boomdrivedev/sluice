@@ -258,13 +258,13 @@ fn unstarted(dir: &Path, words: &str) -> Result<()> {
 /// otherwise; the pool's job hands no supervisor to the system's first
 /// process).
 pub struct DirectSupervisors {
-    direct: Direct,
+    direct: crate::programs::OnFirstChild,
     held: std::sync::Mutex<BTreeMap<PathBuf, DirectChild>>,
 }
 
 impl DirectSupervisors {
     /// The supervisors started through `direct`.
-    pub fn new(direct: Direct) -> DirectSupervisors {
+    pub fn new(direct: crate::programs::OnFirstChild) -> DirectSupervisors {
         DirectSupervisors {
             direct,
             held: std::sync::Mutex::default(),
@@ -285,7 +285,7 @@ impl Supervisors for DirectSupervisors {
     /// One that ends first fails the start, as one that never holds the
     /// run does once `within` passes, ended.
     fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
-        let mut child = self.direct.start(call.with_grace(STOP_GRACE))?;
+        let mut child = self.direct.direct()?.start(call.with_grace(STOP_GRACE))?;
         let until = Instant::now() + within;
         loop {
             if supervised(dir)? || read_ended(dir)?.is_some() {

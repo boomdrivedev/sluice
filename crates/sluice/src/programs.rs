@@ -63,13 +63,14 @@ impl Programs {
 
     /// The programs of a process with no runtime, a command, a run's
     /// supervisor, a pool's job or the git hook: one `Direct` on sluice's
-    /// host state folder, which is made where it is not. Where the variable
+    /// host state folder, made at the first child they start or run, so a
+    /// command that runs none makes no folder. Where the variable
     /// `WEIR_RESIDENT_OWNER` names `sluice host`, the records go to its
     /// folder under its name.
     pub fn direct() -> anyhow::Result<Programs> {
-        let direct = direct()?;
-        let supervisors = Arc::new(crate::runs::DirectSupervisors::new(direct.clone()));
-        Ok(Programs::new(Arc::new(direct), None).starting(supervisors))
+        let first = OnFirstChild::default();
+        let supervisors = Arc::new(crate::runs::DirectSupervisors::new(first.clone()));
+        Ok(Programs::new(Arc::new(first), None).starting(supervisors))
     }
 
     /// The child call that each program runs through.
@@ -129,11 +130,50 @@ impl Programs {
 }
 
 /// The child call of a process with no runtime: one `Direct` on sluice's
-/// host state folder, which is made where it is not. A command makes one,
-/// and starts or runs each of its children through it.
+/// host state folder, `host/` in `$XDG_STATE_HOME/sluice`, which is made
+/// where it is not. It makes nothing in the user's short directory. A
+/// command makes one, and starts or runs each of its children through it.
 pub fn direct() -> anyhow::Result<Direct> {
-    let paths = crate::host_process::Paths::host()?;
-    Ok(Direct::new(&paths.dir)?)
+    let state = crate::host_process::Paths::state_from_env(|k| std::env::var_os(k))?;
+    let host = state.join("host");
+    std::fs::create_dir_all(&host)
+        .map_err(|e| anyhow::anyhow!("creating {}: {e}", host.display()))?;
+    Ok(Direct::new(&host)?)
+}
+
+/// The child call of a process with no runtime: its one `Direct` on
+/// sluice's host state folder, made at the first child it starts or runs,
+/// or given made. Its clones share the one `Direct`.
+#[derive(Clone, Default)]
+pub struct OnFirstChild(Arc<std::sync::Mutex<Option<Direct>>>);
+
+impl OnFirstChild {
+    /// Its `Direct`, made now where it was not.
+    pub fn direct(&self) -> io::Result<Direct> {
+        let mut made = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(direct) = made.as_ref() {
+            return Ok(direct.clone());
+        }
+        let direct = direct().map_err(|e| io::Error::other(format!("{e:#}")))?;
+        *made = Some(direct.clone());
+        Ok(direct)
+    }
+}
+
+impl From<Direct> for OnFirstChild {
+    /// The child call whose `Direct` is `direct`, made already.
+    fn from(direct: Direct) -> OnFirstChild {
+        OnFirstChild(Arc::new(std::sync::Mutex::new(Some(direct))))
+    }
+}
+
+impl Run for OnFirstChild {
+    fn output(&self, call: Call) -> io::Result<Ended> {
+        Run::output(&self.direct()?, call)
+    }
 }
 
 /// The program `command` runs, as its words name it.

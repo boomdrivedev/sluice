@@ -207,13 +207,7 @@ impl Paths {
     pub fn found_from_env(
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Option<Paths>> {
-        let state = match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => PathBuf::from(var("HOME").context("HOME is not set")?)
-                .join(".local")
-                .join("state"),
-        }
-        .join("sluice");
+        let state = Paths::state_from_env(&var)?;
         let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => user_scratch()?,
@@ -231,17 +225,23 @@ impl Paths {
         }))
     }
 
-    /// As a process whose environment `var` reads finds them: its state
-    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory
-    /// (record 0063), or the one the tests name in its stead.
-    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
-        let state = match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+    /// The state folder `$XDG_STATE_HOME/sluice` of a process whose
+    /// environment `var` reads, making nothing.
+    pub fn state_from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+        Ok(match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => PathBuf::from(var("HOME").context("HOME is not set")?)
                 .join(".local")
                 .join("state"),
         }
-        .join("sluice");
+        .join("sluice"))
+    }
+
+    /// As a process whose environment `var` reads finds them: its state
+    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory
+    /// (record 0063), or the one the tests name in its stead.
+    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
+        let state = Paths::state_from_env(&var)?;
         let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => user_scratch()?,

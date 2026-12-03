@@ -685,7 +685,19 @@ mod release {
             assert_eq!(String::from_utf8_lossy(&out.stdout), "nothing to release\n");
             assert!(!scratch.exists(), "{:?}", kept(&scratch));
             assert_eq!(kept(&sluice), before);
-            assert_eq!(kept(&d.state), state, "a host process was started");
+            // The command's own children are recorded under `host/children/`,
+            // none left once they end; a host process leaves its lock and its
+            // log beside them.
+            let made: Vec<String> = kept(&d.state)
+                .into_iter()
+                .filter(|p| !state.contains(p))
+                .collect();
+            assert!(
+                made.iter().all(
+                    |p| ["sluice", "sluice/host", "sluice/host/children"].contains(&p.as_str())
+                ),
+                "a host process was started: {made:?}"
+            );
 
             d.repo.write(
                 ".config/sluice.toml",
