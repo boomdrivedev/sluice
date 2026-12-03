@@ -21,6 +21,11 @@
 //! the state that each call read. A key with no receiver and no call in
 //! flight leaves the map.
 //!
+//! A call whose task ends with no answer, by a panic or a drop, leaves the
+//! map with its key: each ask that waits on it ends with no answer, and the
+//! next ask makes a call of its own. So no ask waits for ever on a call
+//! that is gone.
+//!
 //! This module names no type of sluice. It uses only tokio and tokio-util.
 
 use std::collections::HashMap;
@@ -177,16 +182,16 @@ where
         answer
     }
 
-    /// Start the call of `generation` for `key`, as a task of its tasks.
+    /// Start the call of `generation` for `key`, as a task of its tasks,
+    /// held in flight until the task ends.
     fn begin(&self, key: &K, entry: &mut Entry<V>, generation: u64, start: Start<V>) {
         entry.flight = Some((generation, Moment::now()));
         entry.last = generation;
         let call = start();
-        let joined = self.clone();
-        let key = key.clone();
+        let flight = Flight(Some((self.clone(), key.clone(), generation)));
         self.0.tasks.spawn(move |_| async move {
             let answer = call.await;
-            joined.ended(&key, generation, answer);
+            flight.answered(answer);
         });
     }
 
@@ -214,6 +219,19 @@ where
         }
     }
 
+    /// The call of `generation` for `key` ended with no answer: the key
+    /// leaves, so each ask that waits on it ends with no answer, and the
+    /// next ask makes a call of its own.
+    fn gone(&self, key: &K, generation: u64) {
+        let mut keys = self.keys();
+        if keys
+            .get(key)
+            .is_some_and(|e| e.flight.is_some_and(|(g, _)| g == generation))
+        {
+            keys.remove(key);
+        }
+    }
+
     /// Remove `key` where no call is in flight and no ask waits.
     fn leave_if_idle(&self, key: &K) {
         let mut keys = self.keys();
@@ -233,6 +251,38 @@ where
     /// Whether the map holds no key.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// A call in flight, held by its task until the task ends: with its
+/// answer, or on every other end, a panic too, with none.
+struct Flight<K, V>(Option<(Joined<K, V>, K, u64)>)
+where
+    K: Eq + Hash + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static;
+
+impl<K, V> Flight<K, V>
+where
+    K: Eq + Hash + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    /// The call ended with `answer`.
+    fn answered(mut self, answer: V) {
+        if let Some((joined, key, generation)) = self.0.take() {
+            joined.ended(&key, generation, answer);
+        }
+    }
+}
+
+impl<K, V> Drop for Flight<K, V>
+where
+    K: Eq + Hash + Clone + Send + 'static,
+    V: Clone + Send + Sync + 'static,
+{
+    fn drop(&mut self) {
+        if let Some((joined, key, generation)) = self.0.take() {
+            joined.gone(&key, generation);
+        }
     }
 }
 
@@ -361,6 +411,45 @@ mod tests {
             // The first ask reads late: the newest answer has replaced call 1's.
             assert_eq!(first.await, Some(2));
             assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    /// A call that panics ends each ask that waits on it with no answer,
+    /// and the next ask of its key makes a call of its own and answers: no
+    /// read of a folder waits for ever on a read that panicked.
+    #[test]
+    fn a_read_after_a_panicked_read_answers() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
+            let (gate, _) = watch::channel(false);
+            let mut open = gate.subscribe();
+            let first = {
+                let j = joined.clone();
+                tokio::spawn(async move {
+                    j.ask("main", None, None, move || async move {
+                        let _ = open.wait_for(|o| *o).await;
+                        panic!("a record the read cannot render")
+                    })
+                    .await
+                })
+            };
+            settle().await;
+            let joining = {
+                let j = joined.clone();
+                tokio::spawn(async move { j.ask("main", None, None, || async { 7 }).await })
+            };
+            settle().await;
+            gate.send_replace(true);
+            assert_eq!(
+                first.await.unwrap(),
+                None,
+                "the panicked read gives no answer"
+            );
+            assert_eq!(joining.await.unwrap(), None, "its joined ask ends too");
+            assert!(joined.is_empty(), "the key left with its call");
+            let calls = Arc::new(AtomicUsize::new(0));
+            let call = counted(&calls, &gate);
+            assert_eq!(joined.ask("main", None, None, call).await, Some(1));
         });
     }
 
