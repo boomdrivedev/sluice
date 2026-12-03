@@ -6,6 +6,12 @@
 //! makes a drive and takes two attach codes through the cloud's own routes,
 //! and each host's key is kept in a store in memory, so the run needs no
 //! credential and touches no keychain.
+//!
+//! It keeps a harness of its own, its runtime and its temporary folders,
+//! and does not take weir's test kit: it needs real time and a store that
+//! syncs with the cloud over real sockets, and the kit's clock is paused and
+//! its store never syncs (the change `sluice-runs-on-the-residents-skeleton`,
+//! design "Each test takes the kit").
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

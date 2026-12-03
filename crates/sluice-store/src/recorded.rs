@@ -450,6 +450,7 @@ mod tests {
     use sluice_fakes::Fakes;
     use tracing_subscriber::layer::{Context, SubscriberExt};
     use tracing_subscriber::Layer;
+    use weir_resident::kit::{self, Setup};
 
     use super::*;
 
@@ -561,27 +562,29 @@ mod tests {
         fakes: Fakes,
         recorded: Recorded<sluice_fakes::FakeState>,
         stores: Arc<Stores>,
-        host: tempfile::TempDir,
-        runtime: tokio::runtime::Runtime,
+        host: std::path::PathBuf,
     }
 
-    fn harness() -> Harness {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new({
-            let _entered = runtime.enter();
-            Stores::new(host.path(), &weir_resident::tasks::Tasks::new())
+    /// `test` run in the kit, off its runtime as sluice's core runs, over
+    /// the records of `o/r` in the fakes, with the stores of a host folder
+    /// in the kit's state folder on the kit's tasks, shut at its end.
+    fn in_harness(test: impl FnOnce(&Harness) + Send + 'static) {
+        kit::run(Setup::default(), |kit| async move {
+            let host = kit.state().join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let fakes = Fakes::new();
+            let records = Fakes::of(fakes.world.clone()).state;
+            let recorded = Recorded::new(records, "o/r", stores.clone());
+            let h = Harness {
+                fakes,
+                recorded,
+                stores: stores.clone(),
+                host,
+            };
+            kit.tasks().core(move || test(&h)).await;
+            stores.shut().await;
         });
-        let fakes = Fakes::new();
-        let records = Fakes::of(fakes.world.clone()).state;
-        let recorded = Recorded::new(records, "o/r", stores.clone());
-        Harness {
-            fakes,
-            recorded,
-            stores,
-            host,
-            runtime,
-        }
     }
 
     /// Writes `changes` to `main` from the version read, holding its lock.
@@ -607,34 +610,34 @@ mod tests {
     }
 
     fn opened(h: &Harness) -> bool {
-        h.host.path().join("stores/sluice_local").exists()
+        h.host.join("stores/sluice_local").exists()
     }
 
     #[test]
     fn a_write_taken_commits_its_events() {
-        let h = harness();
-        assert!(matches!(write(&h, submit(4)), Written::Written(_)));
-        assert!(h.fakes.world.files("main").contains_key(LOG_FILE));
-        assert_eq!(submissions(&h), [4]);
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            assert!(matches!(write(h, submit(4)), Written::Written(_)));
+            assert!(h.fakes.world.files("main").contains_key(LOG_FILE));
+            assert_eq!(submissions(h), [4]);
+        });
     }
 
     #[test]
     fn a_refused_write_commits_nothing() {
-        let h = harness();
-        h.fakes.world.interfere_next_write();
-        assert_eq!(write(&h, submit(4)), Written::Refused);
-        assert!(!opened(&h), "a refused write opens no store");
-        assert_eq!(submissions(&h), Vec::<i64>::new());
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            h.fakes.world.interfere_next_write();
+            assert_eq!(write(h, submit(4)), Written::Refused);
+            assert!(!opened(h), "a refused write opens no store");
+            assert_eq!(submissions(h), Vec::<i64>::new());
+        });
     }
 
     #[test]
     fn a_write_that_changes_nothing_commits_nothing() {
-        let h = harness();
-        write(&h, Changes::default());
-        assert!(!opened(&h), "a write that changes nothing opens no store");
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            write(h, Changes::default());
+            assert!(!opened(h), "a write that changes nothing opens no store");
+        });
     }
 
     /// Each event a warning carries, as its message and its fields.
@@ -661,19 +664,20 @@ mod tests {
 
     #[test]
     fn a_failing_store_leaves_the_write_standing() {
-        let h = harness();
-        std::fs::write(h.host.path().join("stores"), "not a folder").unwrap();
-        let warnings = Warnings::default();
-        let subscriber = tracing_subscriber::registry().with(warnings.clone());
-        let written = tracing::subscriber::with_default(subscriber, || write(&h, submit(4)));
-        assert!(matches!(written, Written::Written(_)));
-        let log = String::from_utf8(h.fakes.world.files("main")[LOG_FILE].clone()).unwrap();
-        assert!(log.contains("\"submitted\""), "{log}");
-        let warnings = warnings.0.lock().unwrap().clone();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        for named in ["sluice_local", "o/r", "main"] {
-            assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
-        }
+        in_harness(|h| {
+            std::fs::write(h.host.join("stores"), "not a folder").unwrap();
+            let warnings = Warnings::default();
+            let subscriber = tracing_subscriber::registry().with(warnings.clone());
+            let written = tracing::subscriber::with_default(subscriber, || write(h, submit(4)));
+            assert!(matches!(written, Written::Written(_)));
+            let log = String::from_utf8(h.fakes.world.files("main")[LOG_FILE].clone()).unwrap();
+            assert!(log.contains("\"submitted\""), "{log}");
+            let warnings = warnings.0.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            for named in ["sluice_local", "o/r", "main"] {
+                assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
+            }
+        });
     }
 
     /// The events of `drive`'s store, by name, each with the submissions
@@ -695,10 +699,7 @@ mod tests {
     }
 
     fn folder(h: &Harness, drive: &str) -> bool {
-        h.host
-            .path()
-            .join(format!("stores/sluice_{drive}"))
-            .exists()
+        h.host.join(format!("stores/sluice_{drive}")).exists()
     }
 
     /// Design decision 3 of `sluices-store-syncs-a-landing-live`: a
@@ -707,18 +708,18 @@ mod tests {
     /// held; and no other store opens.
     #[test]
     fn a_submissions_events_go_to_its_drive() {
-        let h = harness();
-        write(&h, submit_to(4, Some("d1")));
-        write(&h, appended(&[testing(&[4])], &[]));
-        assert_eq!(
-            held(&h, "d1"),
-            [
-                ("v1.Submitted".to_string(), json!(4)),
-                ("v1.Combined".to_string(), json!([4])),
-            ]
-        );
-        assert!(!folder(&h, "local"), "no event of the write is local's");
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            write(h, submit_to(4, Some("d1")));
+            write(h, appended(&[testing(&[4])], &[]));
+            assert_eq!(
+                held(h, "d1"),
+                [
+                    ("v1.Submitted".to_string(), json!(4)),
+                    ("v1.Combined".to_string(), json!([4])),
+                ]
+            );
+            assert!(!folder(h, "local"), "no event of the write is local's");
+        });
     }
 
     /// A combination of two drives' submissions puts its events once in
@@ -727,38 +728,39 @@ mod tests {
     /// `branch.json`, and a landing from the finished records it puts.
     #[test]
     fn a_combination_of_two_drives_goes_to_both() {
-        let h = harness();
-        write(&h, submit_to(4, Some("d1")));
-        write(&h, submit_to(5, None));
-        write(&h, appended(&[testing(&[4, 5])], &[branch(&[4, 5])]));
-        write(&h, appended(&[passed()], &[]));
-        let finished = |id: u64, drive: Option<&str>| {
-            let doc: serde_json::Value =
-                serde_json::from_slice(&submit_to(id, drive).put[&submission_file(id)]).unwrap();
-            (finished_file(id), doc)
-        };
-        write(
-            &h,
-            appended(
-                &[Line::Landed {
-                    ids: vec![4, 5],
-                    to: Rev::new(TO),
-                    beside: false,
-                }],
-                &[finished(4, Some("d1")), finished(5, None)],
-            ),
-        );
-        let shared = [
-            ("v1.Combined".to_string(), json!([4, 5])),
-            ("v1.Judged".to_string(), json!(null)),
-            ("v1.Landed".to_string(), json!([4, 5])),
-        ];
-        for (drive, own) in [("d1", 4), ("local", 5)] {
-            let mut expected = vec![("v1.Submitted".to_string(), json!(own))];
-            expected.extend(shared.iter().cloned());
-            assert_eq!(held(&h, drive), expected, "{drive}");
-        }
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            write(h, submit_to(4, Some("d1")));
+            write(h, submit_to(5, None));
+            write(h, appended(&[testing(&[4, 5])], &[branch(&[4, 5])]));
+            write(h, appended(&[passed()], &[]));
+            let finished = |id: u64, drive: Option<&str>| {
+                let doc: serde_json::Value =
+                    serde_json::from_slice(&submit_to(id, drive).put[&submission_file(id)])
+                        .unwrap();
+                (finished_file(id), doc)
+            };
+            write(
+                h,
+                appended(
+                    &[Line::Landed {
+                        ids: vec![4, 5],
+                        to: Rev::new(TO),
+                        beside: false,
+                    }],
+                    &[finished(4, Some("d1")), finished(5, None)],
+                ),
+            );
+            let shared = [
+                ("v1.Combined".to_string(), json!([4, 5])),
+                ("v1.Judged".to_string(), json!(null)),
+                ("v1.Landed".to_string(), json!([4, 5])),
+            ];
+            for (drive, own) in [("d1", 4), ("local", 5)] {
+                let mut expected = vec![("v1.Submitted".to_string(), json!(own))];
+                expected.extend(shared.iter().cloned());
+                assert_eq!(held(h, drive), expected, "{drive}");
+            }
+        });
     }
 
     /// drive-store, "Two repositories, one store": two repositories of one
@@ -769,72 +771,72 @@ mod tests {
     /// submission.
     #[test]
     fn two_repositories_landings_go_to_one_store_each_naming_its_own() {
-        let h = harness();
-        let other = Fakes::new();
-        let theirs = Recorded::new(
-            Fakes::of(other.world.clone()).state,
-            "o/b",
-            h.stores.clone(),
-        );
-        let both = [(&h.recorded, 4), (&theirs, 7)];
-        for (recorded, id) in both {
-            write_to(recorded, submit(id));
-        }
-        for (recorded, id) in both {
-            write_to(recorded, appended(&[testing(&[id])], &[branch(&[id])]));
-        }
-        for (recorded, _) in both {
-            write_to(recorded, appended(&[passed()], &[]));
-        }
-        for (recorded, id) in both {
-            let doc: serde_json::Value =
-                serde_json::from_slice(&submit(id).put[&submission_file(id)]).unwrap();
-            let landed = Line::Landed {
-                ids: vec![id],
-                to: Rev::new(TO),
-                beside: false,
-            };
-            write_to(recorded, appended(&[landed], &[(finished_file(id), doc)]));
-        }
-        let events = h.stores.events(&Drive::local()).unwrap();
-        assert_eq!(events.len(), 8, "{events:?}");
-        for (repository, id) in [("o/r", 4), ("o/b", 7)] {
-            let named: Vec<&(String, serde_json::Value)> = events
-                .iter()
-                .filter(|(_, args)| args["repository"] == repository)
-                .collect();
-            let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(
-                names,
-                ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-                "{repository}: {events:?}"
+        in_harness(|h| {
+            let other = Fakes::new();
+            let theirs = Recorded::new(
+                Fakes::of(other.world.clone()).state,
+                "o/b",
+                h.stores.clone(),
             );
-            assert_eq!(named[0].1["submission"], json!(id), "{repository}");
-            assert_eq!(named[1].1["submissions"], json!([id]), "{repository}");
-            assert_eq!(named[3].1["submissions"], json!([id]), "{repository}");
-        }
-        h.runtime.block_on(h.stores.shut());
+            let both = [(&h.recorded, 4), (&theirs, 7)];
+            for (recorded, id) in both {
+                write_to(recorded, submit(id));
+            }
+            for (recorded, id) in both {
+                write_to(recorded, appended(&[testing(&[id])], &[branch(&[id])]));
+            }
+            for (recorded, _) in both {
+                write_to(recorded, appended(&[passed()], &[]));
+            }
+            for (recorded, id) in both {
+                let doc: serde_json::Value =
+                    serde_json::from_slice(&submit(id).put[&submission_file(id)]).unwrap();
+                let landed = Line::Landed {
+                    ids: vec![id],
+                    to: Rev::new(TO),
+                    beside: false,
+                };
+                write_to(recorded, appended(&[landed], &[(finished_file(id), doc)]));
+            }
+            let events = h.stores.events(&Drive::local()).unwrap();
+            assert_eq!(events.len(), 8, "{events:?}");
+            for (repository, id) in [("o/r", 4), ("o/b", 7)] {
+                let named: Vec<&(String, serde_json::Value)> = events
+                    .iter()
+                    .filter(|(_, args)| args["repository"] == repository)
+                    .collect();
+                let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+                assert_eq!(
+                    names,
+                    ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+                    "{repository}: {events:?}"
+                );
+                assert_eq!(named[0].1["submission"], json!(id), "{repository}");
+                assert_eq!(named[1].1["submissions"], json!([id]), "{repository}");
+                assert_eq!(named[3].1["submissions"], json!([id]), "{repository}");
+            }
+        });
     }
 
     /// A submission whose record names no drive goes to the drive `local`.
     #[test]
     fn a_submission_with_no_drive_goes_to_local() {
-        let h = harness();
-        write(&h, submit(4));
-        write(&h, appended(&[testing(&[4])], &[]));
-        assert_eq!(
-            held(&h, "local"),
-            [
-                ("v1.Submitted".to_string(), json!(4)),
-                ("v1.Combined".to_string(), json!([4])),
-            ]
-        );
-        let stores: Vec<String> = std::fs::read_dir(h.host.path().join("stores"))
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(stores, ["sluice_local"]);
-        h.runtime.block_on(h.stores.shut());
+        in_harness(|h| {
+            write(h, submit(4));
+            write(h, appended(&[testing(&[4])], &[]));
+            assert_eq!(
+                held(h, "local"),
+                [
+                    ("v1.Submitted".to_string(), json!(4)),
+                    ("v1.Combined".to_string(), json!([4])),
+                ]
+            );
+            let stores: Vec<String> = std::fs::read_dir(h.host.join("stores"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(stores, ["sluice_local"]);
+        });
     }
 
     /// A submission or a candidate whose record cannot be read sends its
@@ -842,69 +844,69 @@ mod tests {
     /// log says so once, naming the branch and the number.
     #[test]
     fn a_record_that_cannot_be_read_goes_to_local() {
-        let h = harness();
-        write(&h, submit_to(4, Some("d1")));
-        let warnings = Warnings::default();
-        let subscriber = tracing_subscriber::registry().with(warnings.clone());
-        tracing::subscriber::with_default(subscriber, || {
-            write(&h, appended(&[testing(&[4, 9]), testing(&[9])], &[]));
-            write(&h, appended(&[passed()], &[]));
+        in_harness(|h| {
+            write(h, submit_to(4, Some("d1")));
+            let warnings = Warnings::default();
+            let subscriber = tracing_subscriber::registry().with(warnings.clone());
+            tracing::subscriber::with_default(subscriber, || {
+                write(h, appended(&[testing(&[4, 9]), testing(&[9])], &[]));
+                write(h, appended(&[passed()], &[]));
+            });
+            assert_eq!(
+                held(h, "d1"),
+                [
+                    ("v1.Submitted".to_string(), json!(4)),
+                    ("v1.Combined".to_string(), json!([4, 9])),
+                ]
+            );
+            assert_eq!(
+                held(h, "local"),
+                [
+                    ("v1.Combined".to_string(), json!([4, 9])),
+                    ("v1.Combined".to_string(), json!([9])),
+                    ("v1.Judged".to_string(), json!(null)),
+                ]
+            );
+            let warnings = warnings.0.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 2, "{warnings:?}");
+            for named in ["main", "#9", "sluice_local"] {
+                assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
+            }
+            assert_eq!(warnings[0].matches("#9").count(), 1, "{}", warnings[0]);
+            assert!(warnings[1].contains(COMBINATION), "{}", warnings[1]);
         });
-        assert_eq!(
-            held(&h, "d1"),
-            [
-                ("v1.Submitted".to_string(), json!(4)),
-                ("v1.Combined".to_string(), json!([4, 9])),
-            ]
-        );
-        assert_eq!(
-            held(&h, "local"),
-            [
-                ("v1.Combined".to_string(), json!([4, 9])),
-                ("v1.Combined".to_string(), json!([9])),
-                ("v1.Judged".to_string(), json!(null)),
-            ]
-        );
-        let warnings = warnings.0.lock().unwrap().clone();
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
-        for named in ["main", "#9", "sluice_local"] {
-            assert!(warnings[0].contains(named), "{named} in {}", warnings[0]);
-        }
-        assert_eq!(warnings[0].matches("#9").count(), 1, "{}", warnings[0]);
-        assert!(warnings[1].contains(COMBINATION), "{}", warnings[1]);
-        h.runtime.block_on(h.stores.shut());
     }
 
     /// A drive whose store fails holds back no other drive's commit of the
     /// same write, and is said once, naming its store.
     #[test]
     fn a_failing_drive_holds_back_no_other() {
-        let h = harness();
-        std::fs::create_dir_all(h.host.path().join("stores")).unwrap();
-        std::fs::write(h.host.path().join("stores/sluice_d1"), "not a folder").unwrap();
-        write(&h, submit(5));
-        let warnings = Warnings::default();
-        let subscriber = tracing_subscriber::registry().with(warnings.clone());
-        tracing::subscriber::with_default(subscriber, || {
-            let mut changes = submit_to(4, Some("d1"));
-            let both = appended(&[testing(&[4, 5])], &[]);
-            changes
-                .append
-                .get_mut(LOG_FILE)
-                .unwrap()
-                .extend(&both.append[LOG_FILE]);
-            write(&h, changes);
+        in_harness(|h| {
+            std::fs::create_dir_all(h.host.join("stores")).unwrap();
+            std::fs::write(h.host.join("stores/sluice_d1"), "not a folder").unwrap();
+            write(h, submit(5));
+            let warnings = Warnings::default();
+            let subscriber = tracing_subscriber::registry().with(warnings.clone());
+            tracing::subscriber::with_default(subscriber, || {
+                let mut changes = submit_to(4, Some("d1"));
+                let both = appended(&[testing(&[4, 5])], &[]);
+                changes
+                    .append
+                    .get_mut(LOG_FILE)
+                    .unwrap()
+                    .extend(&both.append[LOG_FILE]);
+                write(h, changes);
+            });
+            assert_eq!(
+                held(h, "local"),
+                [
+                    ("v1.Submitted".to_string(), json!(5)),
+                    ("v1.Combined".to_string(), json!([4, 5])),
+                ]
+            );
+            let warnings = warnings.0.lock().unwrap().clone();
+            assert_eq!(warnings.len(), 1, "{warnings:?}");
+            assert!(warnings[0].contains("sluice_d1"), "{}", warnings[0]);
         });
-        assert_eq!(
-            held(&h, "local"),
-            [
-                ("v1.Submitted".to_string(), json!(5)),
-                ("v1.Combined".to_string(), json!([4, 5])),
-            ]
-        );
-        let warnings = warnings.0.lock().unwrap().clone();
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("sluice_d1"), "{}", warnings[0]);
-        h.runtime.block_on(h.stores.shut());
     }
 }
