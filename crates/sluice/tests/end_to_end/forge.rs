@@ -414,7 +414,8 @@ mod tools {
                 "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
                  [signers.a]\nssh = \"{}\"\n\n[signers.b]\nssh = \"{}\"\n\n\
                  [branches.main]\nremote = \"origin\"\ntimeout = \"1m\"\ntrust = [\"a\", \"b\"]\n\n\
-                 [branches.main.pull_requests]\n",
+                 [branches.main.pull_requests]\n\n\
+                 [branches.local]\ntimeout = \"1m\"\n",
                 line("a", &keys[0]),
                 line("b", &keys[1])
             );
@@ -422,6 +423,7 @@ mod tools {
             repo.write(".config/sluice.toml", &policy);
             repo.git(&["add", "-A"]);
             repo.git(&["commit", "-q", "-m", "sluice's policy"]);
+            repo.git(&["branch", "local", "main"]);
             let bare = repo.bare_origin();
             repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
             repo.git(&[
@@ -481,9 +483,9 @@ mod tools {
             c
         }
 
-        /// A session's worktree on `unit/<name>` off `main`, with one
+        /// A session's worktree on `unit/<name>` off `base`, with one
         /// commit of `file`.
-        fn session(&self, name: &str, file: &str) -> std::path::PathBuf {
+        fn session(&self, name: &str, file: &str, base: &str) -> std::path::PathBuf {
             let dir = self.repo.dir().with_extension(format!("s-{name}"));
             let _ = std::fs::remove_dir_all(&dir);
             let branch = format!("unit/{name}");
@@ -494,7 +496,7 @@ mod tools {
                 "-b",
                 &branch,
                 dir.to_str().unwrap(),
-                "main",
+                base,
             ]);
             std::fs::write(dir.join(file), "x\n").unwrap();
             let at = dir.to_str().unwrap();
@@ -519,11 +521,13 @@ mod tools {
     /// naming an address that refuses every call, so the host process
     /// alone reaches GitHub (the change `sluice-host-makes-each-change`,
     /// design D2): the submit opens the request, and the wait ends as the
-    /// host process lands it.
+    /// host process lands it. A submit started under a caller's
+    /// `TRACEPARENT`, to the host process started under none, gives the
+    /// submission the host process writes that trace (153; design D1).
     #[test]
     fn sluice_host_reaches_github_through_one_token_store() {
         let g = OnGitHub::new("pr-submit");
-        let w = g.session("nf", "nf.txt");
+        let w = g.session("nf", "nf.txt", "main");
         // `sluice host`, started on the test's forge and kept running by a
         // watch's connection, so the commands meet it and start none of
         // their own on the refusing address.
@@ -560,6 +564,24 @@ mod tools {
         ]);
         let out = support::child::output(wait).unwrap();
         assert_eq!(out.status.code(), Some(sluice::LANDED), "{}", text(&out));
+
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let traced = g.session("traced", "traced.txt", "local");
+        let mut submit = g.command(env!("CARGO_BIN_EXE_sluice"), &traced);
+        submit
+            .env("TRACEPARENT", traceparent)
+            .args(["submit", "local", "--no-wait", "--json"]);
+        let out = support::child::output(submit).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+        let id = doc["id"].as_u64().expect("a submission").to_string();
+        let mut status = g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir());
+        status.args(["status", &id, "--branch", "local", "--json"]);
+        let out = support::child::output(status).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+        assert_eq!(doc["trace"], traceparent, "{doc}");
         let _ = watch.kill();
         let bought = format!("/app/installations/{}/access_tokens", github::INSTALLATION);
         assert_eq!(g.gh.calls("POST", &bought), 1, "{:?}", g.gh.api.requests());

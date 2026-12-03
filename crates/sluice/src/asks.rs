@@ -99,9 +99,18 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
 /// caller's session and trace context; `None` for a command that is no
 /// change (the change `sluice-host-makes-each-change`, design D1).
 pub fn change_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::protocol::Request> {
+    change_request_from(cli, folder, crate::caller::traced())
+}
+
+/// [`change_request`] from a caller whose session and trace context are
+/// `caller`.
+fn change_request_from(
+    cli: &Cli,
+    folder: &Path,
+    caller: std::collections::BTreeMap<String, String>,
+) -> Option<crate::host_process::protocol::Request> {
     use crate::host_process::protocol::{Request, SubmitAsk};
     let folder = folder.to_path_buf();
-    let caller = crate::caller::traced();
     Some(match &cli.command {
         Some(Command::Submit {
             branch,
@@ -398,6 +407,37 @@ mod tests {
                 .or_else(|| change_request(&c, folder))
                 .or_else(|| session_request(&c, folder));
             assert!(asked.is_some(), "{line:?} asks sluice host nothing");
+        }
+    }
+
+    /// 153 (the change `sluice-host-makes-each-change`, design D1): a
+    /// submit sends `sluice host` its caller's session and trace context,
+    /// `TRACEPARENT` among them, with the folder it runs in.
+    #[test]
+    fn a_submit_sends_its_callers_trace() {
+        use crate::host_process::protocol::Request;
+        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+        let caller = std::collections::BTreeMap::from([
+            ("TRACEPARENT".to_string(), traceparent.to_string()),
+            ("SLUICE_AGENT".to_string(), "agent-a".to_string()),
+        ]);
+        let folder = Path::new("/work/repo");
+        let asked = change_request_from(
+            &cli(&["submit", "main", "--no-wait"]),
+            folder,
+            caller.clone(),
+        );
+        match asked {
+            Some(Request::Submit {
+                folder: f,
+                caller: sent,
+                submit,
+            }) => {
+                assert_eq!(f, folder);
+                assert_eq!(sent, caller);
+                assert_eq!(submit.branch, "main");
+            }
+            other => panic!("{other:?}"),
         }
     }
 }
