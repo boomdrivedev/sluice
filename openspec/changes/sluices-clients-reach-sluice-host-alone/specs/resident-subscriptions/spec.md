@@ -4,7 +4,7 @@
 
 ### Requirement: A subscription follows a worktree
 
-A client SHALL follow a worktree on its subscription with a line `{"worktree": "<folder>"}`, and stop with `{"remove": "<folder>"}`. `sluice host` SHALL send one line `{"worktree": {...}}` with `folder`, `repository`, `top`, `branch`, `head`, `ahead` and `remotes` when it is asked, and again each time one of them changes. (`reads-go-through-the-resident@69134e5825d7`)
+A client SHALL follow a worktree on its subscription with a line `{"worktree": "<folder>"}`, and stop with `{"remove": "<folder>"}`. An `add` of the folder, and a document that ends the folder's documents, SHALL keep its worktree followed. `sluice host` SHALL send one line `{"worktree": {...}}` with `folder`, `repository`, `top`, `branch`, `head`, `ahead` and `remotes` when it is asked, and again each time one of them changes. (`reads-go-through-the-resident@69134e5825d7`)
 
 #### Scenario: A worktree followed
 
@@ -15,6 +15,11 @@ A client SHALL follow a worktree on its subscription with a line `{"worktree": "
 
 - **WHEN** a subscription follows that worktree, and the worktree commits once
 - **THEN** within a second the client gets a line with the new `head` and `ahead` `{"main": 3}`
+
+#### Scenario: The folder's documents added after its worktree
+
+- **WHEN** a subscription follows the worktree of a folder, then reads `{"add": "<folder>"}` for the same folder, and the worktree commits once
+- **THEN** the client gets the folder's document, and a line with the new `head`
 
 #### Scenario: A folder in no repository
 

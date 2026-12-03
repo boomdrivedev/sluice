@@ -140,7 +140,11 @@ that reaches the remote's server stays git.
 
 The subscription takes a new line from the client,
 `{"worktree": "<folder>"}`, and `{"remove": "<folder>"}` ends it, as for
-`add`. `sluice host` sends a new kind of line:
+`add`. A folder's worktree and its documents are two follows. An `add` of
+the folder, and a document that ends the folder, replace or end its
+documents alone, and keep its worktree followed: the herdr plugin follows a
+pane's worktree first and adds the worktree's top after. `remove` ends
+both. `sluice host` sends a new kind of line:
 
 ```json
 {"worktree": {"folder": "/w/a", "repository": "/r/.git", "top": "/w/a",

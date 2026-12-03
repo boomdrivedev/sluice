@@ -16,7 +16,9 @@
 //! differs from the last one it sent on the connection, until a `remove`
 //! of the folder, or a line that ends the follow (the change
 //! `sluices-clients-reach-sluice-host-alone`, design "A subscription
-//! follows a worktree").
+//! follows a worktree"). The folder's documents and its worktree are two
+//! follows: an `add` of the folder, and a document that ends it, replace
+//! or end its documents alone, and a `remove` ends both.
 //!
 //! The connection's task holds a `StreamMap` of `WatchStream`s of the
 //! documents and a `StreamMap` of the reports, each keyed by folder, and a
@@ -182,11 +184,18 @@ struct Held<S: Serves> {
 }
 
 impl<S: Serves> Held<S> {
+    /// End both of `folder`'s follows: its documents and its worktree.
     fn remove(&mut self, folder: &PathBuf) {
+        self.end_documents(folder);
+        self.unfollow(folder);
+    }
+
+    /// End `folder`'s documents and reports, and keep its worktree's
+    /// follow.
+    fn end_documents(&mut self, folder: &PathBuf) {
         self.documents.remove(folder);
         self.passes.remove(folder);
         self.guards.remove(folder);
-        self.unfollow(folder);
     }
 
     fn unfollow(&mut self, folder: &PathBuf) {
@@ -273,7 +282,7 @@ where
                 let sent = Sent::Document(Document { folder: folder.clone(), overview: document });
                 send::<S, _>(&mut sink, &sent).await?;
                 if ends {
-                    held.remove(&folder);
+                    held.end_documents(&folder);
                 }
             }
             Some(sent) = forecasts.next(), if !forecasts.is_empty() => {
@@ -312,15 +321,16 @@ async fn forecast_of<S: Serves>(
     })
 }
 
-/// Add `folder`, followed as `kind`, replacing what the loop held for it;
-/// where it cannot be served, the document to send for it.
+/// Add `folder`, followed as `kind`, replacing the documents and reports
+/// the loop held for it, and keeping its worktree's follow; where it
+/// cannot be served, the document to send for it.
 async fn add<S: Serves>(
     serves: &S,
     held: &mut Held<S>,
     folder: PathBuf,
     kind: S::Kind,
 ) -> Option<Sent<S::Document, S::Report, S::Worktree>> {
-    held.remove(&folder);
+    held.end_documents(&folder);
     match serves.serve(folder.clone(), kind).await {
         Ok(served) => {
             held.documents
@@ -785,5 +795,55 @@ mod tests {
         fake.worktree("/nowhere", "/nowhere in no repository, again");
         assert_eq!(c.next().await, None, "the follow ended");
         assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+    }
+
+    /// A folder's worktree followed first and its documents added after,
+    /// as the herdr plugin asks for a pane at its worktree's top: the
+    /// `add` keeps the worktree's follow, and so does a document that ends
+    /// the folder's documents. A `remove` ends both.
+    #[tokio::test(start_paused = true)]
+    async fn an_add_keeps_the_folders_worktree_followed() {
+        let fake = Arc::new(Fake::default());
+        fake.worktree("/w/a", "a at 1");
+        fake.document("/w/a", "a1");
+        let mut c = Client::start(fake.clone(), CancellationToken::new());
+        c.say(r#"{"worktree":"/w/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 1"})
+        );
+        c.say(r#"{"add":"/w/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap()["document"]["overview"],
+            serde_json::json!("a1")
+        );
+        fake.worktree("/w/a", "a at 2");
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 2"})
+        );
+        fake.document("/w/a", "gone");
+        assert_eq!(
+            c.next().await.unwrap()["document"]["overview"],
+            serde_json::json!("gone")
+        );
+        fake.worktree("/w/a", "a at 3");
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 3"})
+        );
+        c.say(r#"{"add":"/w/a"}"#).await;
+        assert!(c.next().await.is_some());
+        c.say(r#"{"remove":"/w/a"}"#).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while fake.alive.load(Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        fake.worktree("/w/a", "a at 4");
+        fake.document("/w/a", "a4");
+        assert_eq!(c.next().await, None, "a remove ends both follows");
     }
 }
