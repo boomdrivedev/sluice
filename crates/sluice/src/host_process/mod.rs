@@ -135,8 +135,9 @@ pub const READY_FD_VAR: &str = "SLUICE_READY_FD";
 /// at once, and a repository with work in play is asked at every pass
 /// (129 as amended 2026-11-19). It is also the minute's backstop: a
 /// reading of each idle repository at least this often, for a change no
-/// event reported.
-pub const IDLE_ASK: Duration = Duration::from_secs(60);
+/// event reported, the resident's one backstop
+/// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
+pub const IDLE_ASK: Duration = weir_resident::wait::BACKSTOP;
 
 /// The tick a reading is current within for a one-shot read (64, 129;
 /// design D16).
