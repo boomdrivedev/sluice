@@ -3482,10 +3482,10 @@ mod edge {
             edge.start("p1", &dir, call(), WITHIN, &super::System)
                 .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
+            // The end returns once the edge's task of the start has ended.
             kit.tasks().core(move || ending.end(&at)).await;
             assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
             assert!(!edge.starting(&dir));
-            tokio::task::yield_now().await;
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
         });

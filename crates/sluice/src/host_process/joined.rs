@@ -419,33 +419,23 @@ mod tests {
     /// read of a folder waits for ever on a read that panicked.
     #[test]
     fn a_read_after_a_panicked_read_answers() {
+        use futures_util::FutureExt as _;
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
             let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
             let (gate, _) = watch::channel(false);
             let mut open = gate.subscribe();
-            let first = {
-                let j = joined.clone();
-                tokio::spawn(async move {
-                    j.ask("main", None, None, move || async move {
-                        let _ = open.wait_for(|o| *o).await;
-                        panic!("a record the read cannot render")
-                    })
-                    .await
-                })
-            };
-            settle().await;
-            let joining = {
-                let j = joined.clone();
-                tokio::spawn(async move { j.ask("main", None, None, || async { 7 }).await })
-            };
-            settle().await;
+            let mut first = std::pin::pin!(joined.ask("main", None, None, move || async move {
+                let _ = open.wait_for(|o| *o).await;
+                panic!("a record the read cannot render")
+            }));
+            // An ask's first poll takes its place: the first's call is then
+            // in flight, and the second ask has joined it.
+            assert_eq!((&mut first).now_or_never(), None, "the read waits");
+            let mut joining = std::pin::pin!(joined.ask("main", None, None, || async { 7 }));
+            assert_eq!((&mut joining).now_or_never(), None, "its joined ask waits");
             gate.send_replace(true);
-            assert_eq!(
-                first.await.unwrap(),
-                None,
-                "the panicked read gives no answer"
-            );
-            assert_eq!(joining.await.unwrap(), None, "its joined ask ends too");
+            assert_eq!(first.await, None, "the panicked read gives no answer");
+            assert_eq!(joining.await, None, "its joined ask ends too");
             assert!(joined.is_empty(), "the key left with its call");
             let calls = Arc::new(AtomicUsize::new(0));
             let call = counted(&calls, &gate);
