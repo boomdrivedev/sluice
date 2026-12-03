@@ -51,79 +51,6 @@ fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
     sluice_with(f, 0, &Then(Cell::new(0), |_| true), args)
 }
 
-/// 35, 98: a preview's command is given the host's caches as any run is:
-/// the binary on a scratch repository, its host's config declaring one
-/// cache's variable.
-#[test]
-fn a_preview_gets_the_hosts_cache_environment() {
-    let repo = support::Repo::new("preview-cache-env");
-    let seen = repo.dir().with_extension("seen");
-    repo.write(
-        ".config/sluice.toml",
-        &format!(
-            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
-             [branches.\"bolt/*\"]\ntimeout = \"1m\"\n\n\
-             [preview]\ncommand = \"env > {}\"\n",
-            seen.display()
-        ),
-    );
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "a preview"]);
-    repo.git(&["branch", "bolt/x", "main"]);
-    let config = support::Scratch::new("preview-cache-env-config");
-    let state = support::Scratch::new("preview-cache-env-state");
-    std::fs::create_dir_all(config.path().join("sluice")).unwrap();
-    std::fs::write(
-        config.path().join("sluice/config.toml"),
-        format!(
-            "[[caches]]\ndir = {:?}\nenv = {{ SCCACHE_DIR = \"/caches/sccache\" }}\n",
-            config.path().join("cache").display().to_string()
-        ),
-    )
-    .unwrap();
-    // Record 0121: its release ends its containers at this engine of its
-    // own, never the host's.
-    let engine_dir = support::Scratch::short();
-    let engine = support::containers_engine(engine_dir.path());
-    let sluice = |args: &[&str]| {
-        support::isolated(&mut std::process::Command::new(env!(
-            "CARGO_BIN_EXE_sluice"
-        )))
-        .args(args)
-        .current_dir(repo.dir())
-        .env("XDG_CONFIG_HOME", config.path())
-        .env("XDG_STATE_HOME", state.path())
-        .env(
-            sluice::profiles::checks::ENGINE_SOCKETS_VAR,
-            engine.socket(),
-        )
-        .env_remove("SLUICE_AGENT")
-        .env_remove("SLUICE_OTEL")
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap()
-    };
-    let out = sluice(&["preview", "bolt/x", &repo.rev("bolt/x"), "--wait", "--json"]);
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
-    assert_eq!(doc["state"], "up", "{doc}");
-    let env = std::fs::read_to_string(&seen).unwrap();
-    assert!(
-        env.lines().any(|l| l == "SCCACHE_DIR=/caches/sccache"),
-        "{env}"
-    );
-    let out = sluice(&["release", doc["name"].as_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(engine.listings(), 1, "its release asked its own engine");
-}
-
 /// The arguments: a branch and a revision; `previews`; `release` with a
 /// preview or none.
 #[test]
@@ -355,4 +282,55 @@ fn a_preview_is_released_only_when_asked() {
     );
     assert_eq!(doc["released"], true);
     assert!(f.world.live_previews().is_empty());
+}
+
+/// 101: a preview's release is the one its run stored when its command
+/// started, so it is released after its branch is deleted: nothing of
+/// the branch or its policy is read, and it is listed no more.
+#[test]
+fn a_preview_is_released_after_its_branch_is_gone() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    let (_, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--json"]);
+    let name = serde_json::from_str::<serde_json::Value>(&out).unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.world.delete_branch(BRANCH);
+    let (code, out) = sluice(&f, &["release", &name]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.starts_with(&format!("released {name}: ")), "{out}");
+    assert_eq!(f.world.preview_releases(), vec![(name, false)]);
+    assert!(f.world.live_previews().is_empty());
+    assert_eq!(sluice(&f, &["previews"]).1, "no previews\n");
+}
+
+/// 101, 123: a preview whose checkout is removed by hand has the release
+/// its run stored run once by the next `sluice previews`, which says so,
+/// and is freed with its ports and names; no later listing runs that
+/// release again or asks for another.
+#[test]
+fn a_removed_checkout_is_freed_by_the_next_listing() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    let (_, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--json"]);
+    let name = serde_json::from_str::<serde_json::Value>(&out).unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    f.world.remove_preview_checkout(&name);
+    let (code, out) = sluice(&f, &["previews"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        out,
+        format!(
+            "freed {name}: its checkout no longer exists; its release ran once from its \
+             scratch directory; its ports and names free\nno previews\n"
+        )
+    );
+    assert_eq!(f.world.gone_releases(), std::slice::from_ref(&name));
+    assert_eq!(f.world.freed_places(), [name]);
+    assert_eq!(sluice(&f, &["previews"]).1, "no previews\n");
+    assert_eq!(f.world.gone_releases().len(), 1);
+    assert!(f.world.preview_releases().is_empty());
 }

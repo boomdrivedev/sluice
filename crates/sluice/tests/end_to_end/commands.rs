@@ -746,3 +746,142 @@ mod release {
         assert_eq!(listed(), Vec::<serde_json::Value>::new());
     }
 }
+
+#[cfg(feature = "tools")]
+mod previews {
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Command;
+
+    use super::workers::{a_worker_of_sluice_host, fifo, text};
+    use crate::support::{self, child, Engine, OnDisk, Scratch};
+
+    /// A policy of `main` whose preview's command is `command`.
+    fn policy(command: &str) -> String {
+        format!(
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [checkout]\nports = [\"web\"]\n\n\
+             [branches.main]\ntimeout = \"1m\"\n\n\
+             [preview]\ncommand = \"{command}\"\n"
+        )
+    }
+
+    /// The binary in `d`'s repository given `args`, its container engine
+    /// `engine`, never the host's (record 0121).
+    fn command(d: &OnDisk, engine: &Engine, args: &[&str]) -> Command {
+        let mut c = d.command(d.repo.dir());
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .env(
+                sluice::profiles::checks::ENGINE_SOCKETS_VAR,
+                engine.socket(),
+            )
+            .args(args);
+        c
+    }
+
+    /// `sluice preview`'s main path against the real `sluice host`
+    /// (previews-1 98, 101; 35; resident-workers, "A preview's command";
+    /// record 0121): the preview's command is given the host's caches as
+    /// any run is, runs as a worker of `sluice host`, and stays after the
+    /// client that asked for it ended, until `sluice release` ends it and
+    /// ends its containers at the engine sluice was given. The command
+    /// says its pid on a pipe it holds open, so the test waits on the pipe
+    /// for the command's start and for its end.
+    #[test]
+    fn a_previews_command_runs_in_sluice_host_until_its_release() {
+        let marks = Scratch::new("e2e-preview-marks");
+        let (env, alive) = (marks.path().join("env"), marks.path().join("alive"));
+        fifo(&alive);
+        let d = OnDisk::new(
+            "e2e-preview",
+            &policy(&format!(
+                "env > '{}'; exec 3> '{}'; echo $$ >&3; exec tail -f /dev/null",
+                env.display(),
+                alive.display()
+            )),
+        );
+        std::fs::create_dir_all(d.config.path().join("sluice")).unwrap();
+        std::fs::write(
+            d.config.path().join("sluice/config.toml"),
+            format!(
+                "[[caches]]\ndir = {:?}\nenv = {{ SCCACHE_DIR = \"/caches/sccache\" }}\n",
+                d.config.path().join("cache").display().to_string()
+            ),
+        )
+        .unwrap();
+        let engine_dir = Scratch::short();
+        let engine = support::containers_engine(engine_dir.path());
+
+        let rev = d.repo.rev("main");
+        let (said, errors) = (marks.path().join("stdout"), marks.path().join("stderr"));
+        let mut c = command(&d, &engine, &["preview", "main", &rev, "--json"]);
+        c.stdout(File::create(&said).unwrap())
+            .stderr(File::create(&errors).unwrap());
+        let mut client = child::spawn(c).unwrap();
+        let pid = client.id();
+        let status = client.wait().unwrap();
+        let said = std::fs::read_to_string(&said).unwrap();
+        let errors = std::fs::read_to_string(&errors).unwrap();
+        assert!(status.success(), "{said}{errors}");
+        let doc: serde_json::Value =
+            serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said}{errors}"));
+        let name = doc["name"].as_str().unwrap().to_string();
+
+        // Its client has ended; the command says its pid only now.
+        let mut alive = BufReader::new(File::open(&alive).unwrap());
+        let mut line = String::new();
+        alive.read_line(&mut line).unwrap();
+        let command_pid: u32 = line.trim().parse().unwrap();
+        a_worker_of_sluice_host(command_pid, d.state.path(), pid);
+        let seen = std::fs::read_to_string(&env).unwrap();
+        assert!(
+            seen.lines().any(|l| l == "SCCACHE_DIR=/caches/sccache"),
+            "{seen}"
+        );
+
+        let out = child::output(command(&d, &engine, &["release", &name])).unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        // The pipe ends once the command, its one writer, has ended.
+        let mut rest = String::new();
+        alive.read_to_string(&mut rest).unwrap();
+        assert_eq!(engine.listings(), 1, "its release asked its own engine");
+    }
+
+    /// `sluice previews`' main path against the real `sluice host` (the
+    /// change `sluice-host-makes-each-change`, design D1; resident-reads,
+    /// "The previews"): with a preview of `main` up, `sluice previews
+    /// --json` prints it as `sluice host` answers it, which its log names,
+    /// and exits 0.
+    #[test]
+    fn the_previews_are_answered_by_sluice_host() {
+        let d = OnDisk::new("e2e-previews", &policy("true"));
+        let engine_dir = Scratch::short();
+        let engine = support::containers_engine(engine_dir.path());
+        let rev = d.repo.rev("main");
+        let out = child::output(command(
+            &d,
+            &engine,
+            &["preview", "main", &rev, "--wait", "--json"],
+        ))
+        .unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(doc["state"], "up", "{doc}");
+        let name = doc["name"].as_str().unwrap().to_string();
+
+        let out = child::output(command(&d, &engine, &["previews", "--json"])).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        let listed: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(listed[0]["name"], name.as_str(), "{listed}");
+        let log =
+            std::fs::read_to_string(d.state.path().join("sluice/host/log")).unwrap_or_default();
+        assert!(
+            log.lines()
+                .any(|l| l.contains(": change {") && l.contains("\"ask\":\"previews\"")),
+            "{log}"
+        );
+        let out = child::output(command(&d, &engine, &["release", &name])).unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+}
