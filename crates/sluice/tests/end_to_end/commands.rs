@@ -1166,9 +1166,30 @@ fn host_stop_with_no_host_exits_at_once() {
     });
 }
 
+/// Each file named `name` in `folder`, at any depth.
+#[cfg(feature = "tools")]
+fn files_named(folder: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            match path.is_dir() {
+                true => files_named(&path, name),
+                false if entry.file_name() == name => vec![path],
+                false => Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// spec host-process, "A stop while a combination is under test": while
 /// `sluice host` runs a combination's check, `sluice host --stop` exits 0
 /// once the host process has exited, and no process of the check runs.
+/// The stop comes in the run's first minute, and leaves the run with no
+/// result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
 #[cfg(feature = "tools")]
 #[test]
 fn host_stop_waits_for_the_host_and_its_checks() {
@@ -1192,5 +1213,15 @@ fn host_stop_waits_for_the_host_and_its_checks() {
         );
         assert!(!alive(host), "the host process {host} runs");
         assert!(!alive(check), "the check {check} runs");
+        let runs = d.repo.dir().join(".git/sluice/.runs");
+        assert!(
+            !files_named(&runs, "request.json").is_empty(),
+            "no run in {}",
+            runs.display()
+        );
+        assert_eq!(
+            files_named(&runs, "result.json"),
+            Vec::<std::path::PathBuf>::new()
+        );
     });
 }

@@ -79,32 +79,23 @@ fn finished(runs: &Runs, name: &str) -> Ended {
     }
 }
 
-/// A `sluice` of a test's own at `path`, whose `supervise <dir>` runs
-/// `script` with `$2` the run's folder.
-fn a_sluice(path: &Path, script: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_path_buf()
-}
-
-/// The runs of `common` in the kit, their supervisors `program`, started
-/// on the edge as `sluice host` starts them: through the kit's children,
-/// as tasks of a scope of the kit's tasks, each start's outcome sent on
-/// the channel given back.
-async fn edge_runs(
-    kit: &weir_resident::kit::Kit,
+/// The runs of `common`, their supervisors `program`, started on the edge
+/// as `sluice host` starts them: through the host's `children`, as tasks
+/// of a scope of the host's tasks `host`, each start's outcome sent on the
+/// channel given back.
+fn edge_runs(
+    host: &weir_resident::tasks::Tasks,
+    children: weir_resident::children::Children,
     common: &Path,
     program: PathBuf,
 ) -> (
     Runs,
     tokio::sync::mpsc::UnboundedReceiver<(PathBuf, Result<(), String>)>,
 ) {
-    let children = kit.children().await;
     let (tell, told) = tokio::sync::mpsc::unbounded_channel();
     let supervisors = std::sync::Arc::new(sluice::runs::EdgeSupervisors::new(
-        sluice::runs::HostChildren::new(children.clone(), kit.tasks().token().clone()),
-        kit.tasks().scope(),
+        sluice::runs::HostChildren::new(children.clone(), host.token().clone()),
+        host.scope(),
         std::sync::Arc::new(move |dir: &Path, outcome| {
             let _ = tell.send((dir.to_path_buf(), outcome));
         }),
@@ -115,47 +106,64 @@ async fn edge_runs(
 }
 
 /// The change `sluice-runs-on-the-residents-skeleton`, design "The core
-/// answers that a run's supervisor starts": a supervisor that `sluice
-/// host`'s edge started and that never holds its run is ended once the
-/// run's time to start passes, and the run ends with the words of a
-/// supervisor that did not start.
+/// answers that a run's supervisor starts, and the edge starts it": the
+/// edge hears the real `sluice supervise` say that it holds its run, by
+/// its word and not at the run's time to start, and the run reads as
+/// running. A stop of the host in the run's first minute ends its checks
+/// and leaves the run with no result
+/// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
 #[test]
-fn a_supervisor_that_never_holds_its_run_is_ended() {
+fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
     weir_resident::kit::run(crate::support::setup(), |kit| async move {
         let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
         std::fs::create_dir_all(&common).unwrap();
         std::fs::create_dir_all(&place).unwrap();
-        let program = a_sluice(&kit.state().join("never-holds"), "exec sleep 600");
-        let (runs, mut told) = edge_runs(&kit, &common, program).await;
-        let starting = runs.clone();
-        let req = request(&place, "true", None);
-        kit.tasks()
-            .core(move || starting.start("p1", &req))
-            .await
-            .unwrap();
-        assert_eq!(runs.state("p1").unwrap(), RunState::Starting);
-        // The edge's task has started the supervisor, and set its time to
-        // start, once the kit counts it among its children.
-        let mut count = kit.children().await.count();
-        count.wait_for(|n| *n >= 1).await.unwrap();
-        // The kit's clock stands still while the supervisor runs: moved
-        // past the run's time to start.
-        tokio::time::advance(std::time::Duration::from_secs(61)).await;
-        let (dir, outcome) = told.recv().await.expect("the start's outcome");
-        assert_eq!(dir, runs.dir("p1"));
-        assert_eq!(
-            outcome,
-            Err("the supervisor of p1 did not start".to_string())
+        // The host: its tasks a scope of the kit's, and its children owned
+        // on a state folder of its own, as `sluice host` owns them.
+        let host = kit.tasks().scope();
+        let state = kit.state().join("host");
+        std::fs::create_dir_all(&state).unwrap();
+        let children = weir_resident::children::Children::own(
+            &state,
+            &host,
+            sluice::host_process::BLOCKING_THREADS,
+        )
+        .await
+        .unwrap();
+        let (runs, mut told) = edge_runs(&host, children, &common, support::kit_sluice(&kit));
+        let run = runs.dir("p1");
+        // The kit's clock stands still while a core call runs, so the edge
+        // hears the start by the supervisor's word alone, never at the
+        // run's time to start; and the host's stop gives the supervisor
+        // the time it takes to end its checks.
+        let (starting, watching) = (runs.clone(), kit.clone());
+        let (began, at) = (place.join("began"), run.clone());
+        let outcome = kit
+            .tasks()
+            .core(move || {
+                let req = request(&place, "echo $$ > began; exec sleep 600", None);
+                starting.start("p1", &req).unwrap();
+                let outcome = told.blocking_recv().expect("the start's outcome");
+                support::until_path(&watching, &began, true);
+                support::until_path(&watching, &at.join("pgid"), true);
+                outcome
+            })
+            .await;
+        assert_eq!(outcome, (run.clone(), Ok(())));
+        assert_eq!(runs.state("p1").unwrap(), RunState::Running);
+        let pgid = number(&run.join("pgid"));
+        assert!(!group_gone(pgid), "the run's checks run");
+        let handle = tokio::runtime::Handle::current();
+        kit.tasks().core(move || handle.block_on(host.stop())).await;
+        assert!(
+            group_gone(pgid),
+            "the run's checks outlived the host's stop"
         );
-        match runs.state("p1").unwrap() {
-            RunState::Finished(e) => {
-                assert_eq!(
-                    e.error.as_deref(),
-                    Some("the supervisor of p1 did not start")
-                )
-            }
-            other => panic!("{other:?}"),
-        }
+        assert!(
+            !run.join("result.json").exists(),
+            "the host's stop left a result"
+        );
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
     });
 }
 
