@@ -212,10 +212,17 @@ pub const STOP_GRACE: Duration = Duration::from_secs(15);
 /// holds the run. A unit test gives a fake.
 pub trait Supervisors: Send + Sync {
     /// Start `call`, the supervisor of the run `name` in `dir`, which has
-    /// `within` to hold the run. Fails where the start fails, or, where it
-    /// waits, where the supervisor ends first or never holds the run, in
-    /// the words a run's start gives.
-    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()>;
+    /// `within` to hold the run, on the clock of `processes`. Fails where
+    /// the start fails, or, where it waits, where the supervisor ends first
+    /// or never holds the run, in the words a run's start gives.
+    fn start(
+        &self,
+        name: &str,
+        dir: &Path,
+        call: Call,
+        within: Duration,
+        processes: &dyn Processes,
+    ) -> Result<()>;
     /// Whether the supervisor of the run in `dir` is still starting: its
     /// start not yet heard.
     fn starting(&self, dir: &Path) -> bool;
@@ -283,10 +290,17 @@ impl Supervisors for DirectSupervisors {
     /// ended it: the run is under way once its supervisor holds the lock,
     /// so no later read takes a supervisor still starting for a lost one.
     /// One that ends first fails the start, as one that never holds the
-    /// run does once `within` passes, ended.
-    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
+    /// run does once `within` passes on the clock of `processes`, ended.
+    fn start(
+        &self,
+        name: &str,
+        dir: &Path,
+        call: Call,
+        within: Duration,
+        processes: &dyn Processes,
+    ) -> Result<()> {
         let mut child = self.direct.direct()?.start(call.with_grace(STOP_GRACE))?;
-        let until = Instant::now() + within;
+        let until = processes.now() + within;
         loop {
             if supervised(dir)? || read_ended(dir)?.is_some() {
                 self.held().insert(dir.to_path_buf(), child);
@@ -301,11 +315,11 @@ impl Supervisors for DirectSupervisors {
                 }
                 bail!(ended_first(name, status));
             }
-            if Instant::now() >= until {
+            if processes.now() >= until {
                 let _ = child.end();
                 bail!(never_held(name));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            processes.pause(Duration::from_millis(10));
         }
     }
 
@@ -551,7 +565,15 @@ fn locked_table<T>(
 }
 
 impl<S: Starts> Supervisors for EdgeSupervisors<S> {
-    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
+    /// Returns at once: the edge's task times the start on tokio's clock.
+    fn start(
+        &self,
+        name: &str,
+        dir: &Path,
+        call: Call,
+        within: Duration,
+        _: &dyn Processes,
+    ) -> Result<()> {
         let call = call.with_grace(STOP_GRACE);
         let (starts, told, starting) = (
             self.starts.clone(),
@@ -793,7 +815,13 @@ impl Runs {
             .stderr(Stdio::null());
         self.programs
             .supervisors()?
-            .start(name, &dir, Call::new("supervisor", cmd), self.start_within)
+            .start(
+                name,
+                &dir,
+                Call::new("supervisor", cmd),
+                self.start_within,
+                &*self.processes,
+            )
             .with_context(|| format!("starting {} supervise", self.program.display()))
     }
 
@@ -1989,9 +2017,6 @@ pub(crate) mod fake {
         /// It runs the run in place to its end, its processes as the
         /// scripts say, through [`hold`].
         Runs(Vec<Script>),
-        /// It never takes the run: its start waits its time on the host's
-        /// clock, then it is ended.
-        NeverStarts,
     }
 
     /// A release command [`Host`] was given to run.
@@ -2099,7 +2124,14 @@ pub(crate) mod fake {
     /// waited on until it holds its run, each doing as the next
     /// [`Supervises`] says.
     impl super::Supervisors for Host {
-        fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
+        fn start(
+            &self,
+            _: &str,
+            dir: &Path,
+            call: Call,
+            _: Duration,
+            _: &dyn Processes,
+        ) -> Result<()> {
             let command = call.command();
             assert_eq!(
                 command.get_args().nth(1).map(Path::new),
@@ -2130,14 +2162,6 @@ pub(crate) mod fake {
                 Supervises::Runs(scripts) => {
                     drop(state);
                     hold(&dir, &mut Supervisor::new(scripts))
-                }
-                Supervises::NeverStarts => {
-                    // It waits its time on the host's clock, as a real
-                    // supervisor's start does, then is ended.
-                    state.at += within;
-                    drop(state);
-                    self.say("kill".into());
-                    bail!(super::never_held(name))
                 }
             }
         }
@@ -2448,23 +2472,37 @@ mod tests {
         write_atomic(&dir.join("result.json"), ended.as_bytes()).unwrap();
     }
 
-    /// `nothing-detached@f807c7f5fcea`: a supervisor that does not take
-    /// its run within its time is ended, and the start says so.
+    /// `nothing-detached@f807c7f5fcea`: a pool's job waits for its
+    /// supervisor to hold its run on the clock of the runs' `Processes`
+    /// seam, here the kit's, moved by each pause. A supervisor that never
+    /// takes its run fails the start with the words of one that did not
+    /// start once `start_within` has passed, ended: its record is gone.
     #[test]
-    fn a_supervisor_that_never_starts_is_ended() {
-        crate::in_kit(|kit, _| {
-            let root = scratch(kit.state(), "never-starts");
-            let (runs, host) = faked(&root);
-            host.supervising(Supervises::NeverStarts);
+    fn a_pool_supervisor_that_never_holds_its_run_is_ended() {
+        crate::in_kit(|kit, programs| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let program = kit.state().join("never-holds");
+            std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+            let host = Host::new();
+            let runs = Runs::new(
+                kit.state(),
+                program,
+                programs.starting(Arc::new(super::DirectSupervisors::new(direct.into()))),
+            )
+            .with_processes(host.clone());
             let e = runs
-                .start(
-                    "sluice/try/main/1",
-                    &request(&root.join("place"), "true", Some(10)),
-                )
+                .start("p1", &request(&kit.state().join("place"), "true", None))
                 .unwrap_err();
             assert!(format!("{e:#}").contains("did not start"), "{e:#}");
-            assert_eq!(host.log(), ["supervise", "kill"]);
             assert!(host.waited() >= runs.start_within, "{:?}", host.waited());
+            let records = kit.state().join(weir_resident::children::record::FOLDER);
+            let left: Vec<_> = std::fs::read_dir(&records)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            assert!(left.is_empty(), "the supervisor's record is left: {left:?}");
         })
     }
 
@@ -2665,6 +2703,7 @@ mod tests {
                 _: &Path,
                 _: weir_resident::children::Call,
                 _: Duration,
+                _: &dyn super::Processes,
             ) -> anyhow::Result<()> {
                 self.0.store(true, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
@@ -3189,7 +3228,8 @@ mod edge {
     #[test]
     fn a_supervisor_that_holds_its_run_is_heard_started() {
         edge(&[Does::Holds], false, async |edge, dir, told, log, _| {
-            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            edge.start("p1", &dir, call(), WITHIN, &super::System)
+                .unwrap();
             assert!(edge.starting(&dir), "starting until it is heard");
             assert_eq!(told.recv().await.unwrap(), (dir.clone(), Ok(())));
             assert!(!edge.starting(&dir));
@@ -3206,7 +3246,8 @@ mod edge {
             &[Does::EndsFirst(1)],
             false,
             async |edge, dir, told, _, _| {
-                edge.start("p1", &dir, call(), WITHIN).unwrap();
+                edge.start("p1", &dir, call(), WITHIN, &super::System)
+                    .unwrap();
                 let (_, outcome) = told.recv().await.unwrap();
                 let words = outcome.unwrap_err();
                 assert!(words.contains("exited at once"), "{words}");
@@ -3223,7 +3264,8 @@ mod edge {
     fn a_supervisor_that_never_holds_its_run_is_ended_at_its_time() {
         edge(&[Does::Never], false, async |edge, dir, told, log, _| {
             let began = tokio::time::Instant::now();
-            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            edge.start("p1", &dir, call(), WITHIN, &super::System)
+                .unwrap();
             let (_, outcome) = told.recv().await.unwrap();
             assert!(began.elapsed() >= WITHIN, "{:?}", began.elapsed());
             let words = outcome.unwrap_err();
@@ -3239,7 +3281,8 @@ mod edge {
     #[test]
     fn a_supervisor_that_the_stop_ends_leaves_its_run_with_no_result() {
         edge(&[Does::Stopped], true, async |edge, dir, told, _, _| {
-            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            edge.start("p1", &dir, call(), WITHIN, &super::System)
+                .unwrap();
             heard(&edge, &dir).await;
             tokio::task::yield_now().await;
             assert!(told.try_recv().is_err(), "an outcome was told");
@@ -3252,7 +3295,8 @@ mod edge {
     #[test]
     fn a_start_that_the_stop_refuses_leaves_its_run_with_no_result() {
         edge(&[], true, async |edge, dir, told, _, _| {
-            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            edge.start("p1", &dir, call(), WITHIN, &super::System)
+                .unwrap();
             heard(&edge, &dir).await;
             tokio::task::yield_now().await;
             assert!(told.try_recv().is_err(), "an outcome was told");
@@ -3266,7 +3310,8 @@ mod edge {
     #[test]
     fn a_supervisor_ended_while_it_starts_is_ended_with_its_grace() {
         edge(&[Does::Never], false, async |edge, dir, told, log, kit| {
-            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            edge.start("p1", &dir, call(), WITHIN, &super::System)
+                .unwrap();
             let (ending, at) = (edge.clone(), dir.clone());
             kit.tasks().core(move || ending.end(&at)).await;
             assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);

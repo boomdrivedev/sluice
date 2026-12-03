@@ -237,10 +237,13 @@ outlives its call from a synchronous caller, so the seam is sluice's.
 - The edge decides over a seam of what it starts: a start, and of each
   supervisor started its word, its end and its end asked. Units over a
   fake of the seam read each outcome in the kit.
-- In a pool's job, the seam starts the supervisor with `Direct::start`.
-  `Runs` holds the `DirectChild` until the run ends, and `began` looks at
-  it with `DirectChild::try_wait` and ends it with `DirectChild::end`. The job no longer hands the supervisor to the
-  system's first process.
+- In a pool's job, the seam starts the supervisor with `Direct::start`,
+  and waits for it to hold its run on the clock of the `Processes` seam
+  of `Runs`, its `now` and its `pause`, so a unit times it on the kit's
+  clock. It looks at the child with `DirectChild::try_wait`, and ends it
+  with `DirectChild::end` where it never holds its run. It holds the
+  `DirectChild` until the run ends. The job no longer hands the
+  supervisor to the system's first process.
 
 ### sluice host's tasks run on the skeleton's Tasks
 
