@@ -334,7 +334,10 @@ fn a_landing_reaches_a_second_host() {
     let folders = [stores.folder(&named), reader.folder().to_path_buf()];
     runtime.block_on(async {
         stores.shut().await;
-        reader.shut().await;
+        reader
+            .shut()
+            .await
+            .expect("the reader's store lets its locks go");
     });
     let given = tokens.given.lock().unwrap().clone();
     assert!(!given.is_empty(), "the second host was given no token");

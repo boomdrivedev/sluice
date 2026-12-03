@@ -258,7 +258,10 @@ impl Stores {
     /// so a host that attaches, or a drive that a `host.toml` adds or drops,
     /// takes effect at the drive's next commit, with no restart. A
     /// `host.toml` that does not read, where none that reads names the
-    /// drive, shuts the store and fails the call. `weir-resident` fixes a
+    /// drive, shuts the store and fails the call. A store whose shut
+    /// returns with LiveStore's lock still held fails the call where it
+    /// would open again, and is said where it only shuts, so no second
+    /// store opens on a held lock. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call (design decision 6 of
@@ -273,7 +276,9 @@ impl Stores {
             Ok(attaching) => attaching,
             Err(error) => {
                 if let Some(store) = open.remove(drive) {
-                    self.runtime.block_on(store.shut());
+                    if let Err(held) = self.runtime.block_on(store.shut()) {
+                        (self.say)(&held.to_string());
+                    }
                 }
                 return Err(error);
             }
@@ -286,7 +291,7 @@ impl Stores {
                 return Ok(store.clone());
             }
             let store = open.remove(drive).expect("just found");
-            self.runtime.block_on(store.shut());
+            self.runtime.block_on(store.shut())?;
         }
         let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
         opening.attached = attaching.map(|(attached, _)| attached);
@@ -338,11 +343,14 @@ impl Stores {
     /// Shuts each store opened, once its commits have returned, then waits
     /// for every store's end on the tracker: what the host process does
     /// before it ends or hands over, after every task's last round, so the
-    /// process after it finds every event committed.
+    /// process after it finds every event committed. A store whose end
+    /// let its lock go with LiveStore's still held is said.
     pub async fn shut(&self) {
         let stores = std::mem::take(&mut *self.open.lock().expect("no thread panics holding it"));
         for store in stores.values() {
-            store.shut().await;
+            if let Err(held) = store.shut().await {
+                (self.say)(&held.to_string());
+            }
         }
         drop(stores);
         self.tasks.close();

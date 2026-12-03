@@ -30,6 +30,9 @@ weir-bounded.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 weir-schema.workspace = true
+# The resident's test kit: the store harnesses open their store in it, on
+# tokio's paused clock (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
+weir-resident = { workspace = true, features = ["kit"] }
 
 [lib]
 doctest = false
