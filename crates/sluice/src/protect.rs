@@ -1071,16 +1071,22 @@ mod tests {
     }
 
     /// 1, S1, 148: `sluice host`'s judgment of a transaction says each
-    /// refusal and records it in the branch's log, with the ref, both
-    /// revisions and the command, and refuses; one that moves no
-    /// protected branch is let go with nothing said or recorded; one it
-    /// cannot read is let go, said once.
+    /// refusal and records it in the branch's log, one `protected` line
+    /// with the ref, both revisions, the command and the host that judged
+    /// it, and refuses; one that moves no protected branch is let go with
+    /// nothing said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
         let (f, tip, head) = protected();
         let common = Common::new("protect-judged");
         let repository = common.0.to_string_lossy().into_owned();
-        let s = f.sluice().guarding();
+        let s = f
+            .sluice()
+            .as_peer(sluice_core::Peer {
+                name: "deneb".into(),
+                ..sluice_core::Peer::default()
+            })
+            .guarding();
         let judged = |text: &str, by: &str| {
             crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
         };
@@ -1095,8 +1101,8 @@ mod tests {
                         from,
                         to,
                         by,
-                        ..
-                    } => Some((reference, from, to, by)),
+                        host,
+                    } => Some((reference, from, to, by, host)),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1121,7 +1127,8 @@ mod tests {
                 "refs/heads/bolt/x".into(),
                 tip.clone(),
                 Some(head.clone()),
-                by
+                by,
+                Some("deneb".to_string())
             )]
         );
 
