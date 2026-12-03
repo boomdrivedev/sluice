@@ -507,9 +507,12 @@ host`, or from the herdr server's segment and plugin runs, and counts
 them by program and by minute. The result gives both runs' processes
 started each minute, by program, says how they were counted, and holds
 the counting script as a block of code. The change holds where the
-second run's count is the lower and no client of it starts git, `gh`,
-`wt` or `jq`. The result is `measure.md` in the change's archived
-folder, beside its design.
+second run's count is the lower and no client of it starts git, `gh` or
+`wt`. `jq` stays a client's own: the session note starts it twice, and
+the herdr watcher on each worktree line, document and look, so the
+measure counts it beside every other program and holds no rule of its
+own for it. The result is `measure.md` in the change's archived folder,
+beside its design.
 
 `eslogger` needs root, and deneb's agents run `sudo` with no password.
 Where the system refuses `eslogger` its Endpoint Security client, the

@@ -88,3 +88,5 @@ from its line numbers. `<base>` below is `main`.
 
 The measure runs after the change lands, once a sluice release that
 holds it is installed on deneb, as design.md's section The measure says.
+
+- [x] 11.1 design.md's section The measure and the spec `host-clients` hold the change where the second run's count is the lower and no client starts git, `gh` or `wt`; `jq` is counted beside every other program, with no rule of its own. Check: `openspec validate sluices-clients-reach-sluice-host-alone --strict`.

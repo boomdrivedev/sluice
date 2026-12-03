@@ -31,9 +31,9 @@ Each `sluice` command but `sluice job`, `sluice supervise` and `sluice credentia
 
 ### Requirement: The processes an agent's session starts are measured
 
-A measure SHALL count the processes started each minute on deneb under one agent's session that commits, pushes and runs Bash calls, with main's sluice and plugins and with this change's. It SHALL say how it counted, and the change's count SHALL be the lower.
+A measure SHALL count the processes started each minute on deneb under one agent's session that commits, pushes and runs Bash calls, with main's sluice and plugins and with this change's. It SHALL say how it counted. The change's count SHALL be the lower, and no client of the change's run SHALL start git, `gh` or `wt`.
 
 #### Scenario: The two counts
 
 - **WHEN** one agent's session on deneb commits five times, pushes after each commit and runs twenty Bash calls, once under main's sluice and plugins and once under this change's
-- **THEN** the measure gives each run's processes started each minute, by program, and the change's run starts no git, `gh`, `wt` or `jq` from a client
+- **THEN** the measure gives each run's processes started each minute, by program, the change's count is the lower, and the change's run starts no git, `gh` or `wt` from a client
