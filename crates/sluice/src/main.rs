@@ -144,28 +144,12 @@ fn main() {
     // `the-git-hook-asks-sluice-host`, design D1). No command puts the
     // hook back: `sluice host` does, for each request (design D4).
     if let Some(Command::Hook { name, state }) = &cli.command {
-        let mut lines = String::new();
-        let read = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut lines);
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        let code = match (name.as_str(), state.as_str(), read) {
-            ("reference-transaction", "prepared", Ok(_)) => sluice::protect::ask(lines),
-            ("reference-transaction", "prepared", Err(e)) => {
-                eprintln!("{}", sluice::protect::no_answer(Some(&e.into())));
-                1
-            }
-            ("reference-transaction", _, _) => 0,
-            // A hook sluice runs none of passes, said once, as a
-            // transaction the protection cannot read does (124).
-            (other, "prepared", _) => {
-                eprintln!(
-                    "{}",
-                    sluice::protect::unread(&anyhow::anyhow!("sluice runs no {other} hook"))
-                );
-                0
-            }
-            (_, _, _) => 0,
-        };
-        std::process::exit(code);
+        std::process::exit(sluice::protect::hook(
+            name,
+            state,
+            &mut std::io::stdin().lock(),
+            sluice::protect::ask,
+        ));
     }
     // A read is answered by sluice's host process: the command sends its
     // folder and prints the answer, and binds no repository (the change

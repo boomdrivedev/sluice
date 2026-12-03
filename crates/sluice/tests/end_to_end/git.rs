@@ -576,3 +576,280 @@ fn the_worktrunk_driver_against_real_git() {
         Ok(())
     });
 }
+
+fn sluice_bin() -> &'static Path {
+    Path::new(env!("CARGO_BIN_EXE_sluice"))
+}
+
+/// A repository whose policy protects `bolt/*`, with `bolt/x` and a work
+/// branch `unit/a` one commit ahead of it.
+fn guarded(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.write(
+        ".config/sluice.toml",
+        "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+         [branches.\"bolt/*\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "policy"]);
+    repo.git(&["branch", "bolt/x", "main"]);
+    repo.branch("unit/a", "main", &[("a.txt", Some("a\n"))]);
+    repo
+}
+
+/// `program`, a sluice, in `repo` with `args`, its settings the test's
+/// own and its state the test's folder `.git/<state>`.
+fn sluice_in(repo: &Repo, program: &Path, state: &str, args: &[&str]) -> Output {
+    let mut c = Command::new(program);
+    crate::support::isolated(&mut c)
+        .current_dir(repo.dir())
+        .args(args)
+        .env("XDG_CONFIG_HOME", repo.dir().join(".git/no-config"))
+        .env("XDG_STATE_HOME", repo.dir().join(".git").join(state));
+    child::output(c).unwrap()
+}
+
+/// git in `dir`, as a session runs it.
+fn git_in(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
+    let mut all = vec!["-C", dir.to_str().unwrap()];
+    all.extend(args);
+    repo.git_raw(&all)
+}
+
+/// The `protected` lines of `bolt/x`'s log (148).
+fn protected_lines(repo: &Repo) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(repo.dir().join(".git/sluice/bolt/x/log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["event"] == "protected")
+        .collect()
+}
+
+/// The branch protection's contract with real git (1, 3, 124, 148, S1;
+/// rule core.4): git runs the hook already there after sluice's, with the
+/// same transaction, and its refusal refuses; every way git moves a
+/// protected branch runs the `reference-transaction` hook, which refuses
+/// it before git's own error, naming the command as git ran it and both
+/// revisions, and the branch stays; each is in the branch's log by the
+/// command git ran; and the system's own git runs the hook too.
+#[test]
+fn the_branch_protection_against_real_git() {
+    let repo = guarded("protect-git");
+    let hooks = repo.dir().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let theirs =
+        "#!/bin/sh\ninput=$(cat)\necho \"$input\" >> \"$(dirname \"$0\")/../theirs.log\"\n\
+                  [ \"$1\" = prepared ] && echo \"$input\" | grep -q refs/heads/refused && exit 1\n\
+                  exit 0\n";
+    std::fs::write(hooks.join("reference-transaction"), theirs).unwrap();
+    std::fs::set_permissions(
+        hooks.join("reference-transaction"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let out = sluice_in(&repo, sluice_bin(), "no-state", &["protect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let at = Scratch::new("protect-git-worktrees");
+    let held = at.path().join("bolt");
+    repo.git(&["worktree", "add", "-q", held.to_str().unwrap(), "bolt/x"]);
+
+    // The hook that was there runs after sluice's, and refuses.
+    repo.git(&["branch", "fine", "main"]);
+    let log = std::fs::read_to_string(repo.dir().join(".git/theirs.log")).unwrap();
+    assert!(log.contains("refs/heads/fine"), "{log}");
+    let out = repo.git_raw(&["branch", "refused", "main"]);
+    assert_eq!(out.status.code(), Some(128), "{}", text(&out));
+
+    let tip = repo.rev("bolt/x");
+    let head = repo.rev("unit/a");
+    let root = repo.dir().to_path_buf();
+    let attempts: Vec<(PathBuf, Vec<&str>)> = vec![
+        (held.clone(), vec!["merge", "-q", "unit/a"]),
+        (
+            held.clone(),
+            vec!["merge", "-q", "--no-ff", "-m", "m", "unit/a"],
+        ),
+        (
+            held.clone(),
+            vec!["commit", "-q", "--allow-empty", "-m", "on bolt"],
+        ),
+        (held.clone(), vec!["reset", "-q", "--hard", "unit/a"]),
+        (held.clone(), vec!["rebase", "-q", "unit/a"]),
+        (root.clone(), vec!["update-ref", "refs/heads/bolt/x", &head]),
+        (
+            root.clone(),
+            vec!["update-ref", "refs/heads/bolt/x", &head, &tip],
+        ),
+        (root.clone(), vec!["branch", "-f", "bolt/x", "unit/a"]),
+        (root.clone(), vec!["fetch", "-q", ".", "unit/a:bolt/x"]),
+    ];
+    for (dir, args) in &attempts {
+        // git refuses to force a checked-out branch itself; these reach
+        // the hook once no worktree holds it.
+        if args[0] == "branch" {
+            repo.git(&["worktree", "remove", "--force", held.to_str().unwrap()]);
+        }
+        let out = git_in(&repo, dir, args);
+        let t = text(&out);
+        assert_eq!(out.status.code(), Some(128), "git {args:?}: {t}");
+        let ours = t
+            .find("error: bolt/x is protected by sluice; submit the change to sluice instead")
+            .unwrap_or_else(|| panic!("git {args:?}: {t}"));
+        let gits = t.find("fatal:").unwrap_or(t.len());
+        assert!(ours < gits, "sluice's lines come first: {t}");
+        assert!(
+            t.contains(&format!("would move it from {}", Rev::new(&tip).short())),
+            "git {args:?}: {t}"
+        );
+        // The command as git ran it, and both revisions.
+        if args[..] == ["update-ref", "refs/heads/bolt/x", head.as_str()] {
+            assert!(
+                t.contains(&format!(
+                    "update-ref refs/heads/bolt/x {head}` would move it from {} to {}",
+                    Rev::new(&tip).short(),
+                    Rev::new(&head).short()
+                )),
+                "{t}"
+            );
+        }
+        assert_eq!(repo.rev("bolt/x"), tip, "git {args:?} moved it");
+        // Bring the worktree level again, as the refusal says.
+        if held.exists() {
+            let _ = git_in(&repo, &held, &["merge", "--abort"]);
+            let _ = git_in(&repo, &held, &["rebase", "--abort"]);
+            let out = git_in(&repo, &held, &["reset", "-q", "--hard"]);
+            assert!(out.status.success(), "{}", text(&out));
+        }
+    }
+    // Each command is in the log, as git ran it.
+    let lines = protected_lines(&repo);
+    assert_eq!(lines.len(), attempts.len(), "{lines:?}");
+    assert_eq!(lines[0]["ref"], "refs/heads/bolt/x");
+    assert_eq!(lines[0]["from"], tip.as_str());
+    assert!(
+        lines[0]["by"].as_str().unwrap().contains("git"),
+        "{}",
+        lines[0]
+    );
+
+    // The system's git, which ignores hooks named in config, runs the
+    // file hook.
+    if Path::new("/usr/bin/git").exists() {
+        let mut apple = Command::new("/usr/bin/git");
+        crate::support::isolated(&mut apple)
+            .args(["-c", "credential.helper="])
+            .current_dir(repo.dir())
+            .args(["update-ref", "refs/heads/bolt/x", "unit/a"])
+            .env_remove("GIT_DIR")
+            .env("XDG_CONFIG_HOME", repo.dir().join(".git/no-config"))
+            .env("XDG_STATE_HOME", repo.dir().join(".git/no-state"));
+        let out = child::output(apple).unwrap();
+        assert_eq!(out.status.code(), Some(128), "{}", text(&out));
+        assert_eq!(repo.rev("bolt/x"), tip);
+    }
+}
+
+/// `from` at `to` too, an executable at a path of its own: a hard link,
+/// or, where the two folders are on different file systems, a copy
+/// written, synced and closed before anything runs it.
+fn executable_at(from: &Path, to: &Path) {
+    if std::fs::hard_link(from, to).is_ok() {
+        return;
+    }
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut src = std::fs::File::open(from).unwrap();
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(to)
+        .unwrap();
+    std::io::copy(&mut src, &mut dst).unwrap();
+    dst.sync_all().unwrap();
+}
+
+/// `sluice protect`'s main path and `sluice hook`'s (ADR 0024; the changes
+/// `sluice-host-makes-each-change` and `the-git-hook-asks-sluice-host`,
+/// design D1, D2): `sluice host`, started by a sluice at another path,
+/// makes `sluice protect`, which installs the hook naming that sluice's
+/// path, says so and names a worktree that holds a protected branch;
+/// removes it, saying so; and installs it again under `--json`. Then a
+/// person's write to a protected branch, where no `sluice host` runs for
+/// their state folder, starts one through the hook, which refuses it.
+#[test]
+fn sluice_protect_and_its_hook_through_sluice_host() {
+    let repo = guarded("protect-host");
+    let at = Scratch::new("protect-host-worktrees");
+    let held = at.path().join("bolt");
+    repo.git(&["worktree", "add", "-q", held.to_str().unwrap(), "bolt/x"]);
+    let host = repo.dir().join(".git/host-sluice");
+    executable_at(sluice_bin(), &host);
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
+
+    // `sluice host`, started by a command of the sluice at `host`.
+    let out = sluice_in(&repo, &host, "host-state", &["status", "main"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let out = sluice_in(&repo, sluice_bin(), "host-state", &["protect"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("branch protection installed"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        text(&out).contains(&format!(
+            "warning: {} has bolt/x checked out: sluice moves bolt/x under it",
+            real(&held)
+        )),
+        "{}",
+        text(&out)
+    );
+    let hook = repo.dir().join(".git/hooks/reference-transaction");
+    let written = std::fs::read_to_string(&hook).unwrap();
+    assert!(written.contains(&real(&host)), "{written}");
+    assert!(!written.contains(&real(sluice_bin())), "{written}");
+
+    let out = sluice_in(&repo, sluice_bin(), "host-state", &["protect", "--remove"]);
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "branch protection removed\n"
+    );
+    assert!(!hook.exists());
+    let out = sluice_in(
+        &repo,
+        sluice_bin(),
+        "host-state",
+        &["protect", "--remove", "--json"],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!({"protection": "removed", "changed": false})
+    );
+    let out = sluice_in(&repo, sluice_bin(), "host-state", &["protect", "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["protection"], "installed", "{doc}");
+    assert_eq!(doc["changed"], true, "{doc}");
+    assert_eq!(doc["held"][0]["branch"], "bolt/x", "{doc}");
+
+    // A write where no `sluice host` runs for the writer's state folder.
+    let state = repo.dir().join(".git/hook-state");
+    repo.with_host(&repo.dir().join(".git/no-config"), &state);
+    let tip = repo.rev("bolt/x");
+    let head = repo.rev("unit/a");
+    let out = repo.git_raw(&["update-ref", "refs/heads/bolt/x", &head, &tip]);
+    let t = text(&out);
+    assert_eq!(out.status.code(), Some(128), "{t}");
+    assert!(t.contains("bolt/x is protected by sluice"), "{t}");
+    assert_eq!(repo.rev("bolt/x"), tip);
+    let log = std::fs::read_to_string(state.join("sluice/host/log")).unwrap_or_default();
+    assert!(log.contains(" started, pid "), "{log}");
+    assert!(
+        log.lines()
+            .any(|l| l.contains("update-ref refs/heads/bolt/x") && l.contains(": refused in ")),
+        "{log}"
+    );
+}
