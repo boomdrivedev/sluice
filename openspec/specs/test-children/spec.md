@@ -5,6 +5,43 @@ A test of sluice fails when it leaves a process that continues to run. So no tes
 
 ## Requirements
 
+### Requirement: A test fails when it leaves a process that runs
+
+When a test of sluice ends, a guard SHALL stop each `sluice host` that the test started. The guard SHALL then fail the test where a process of the test still runs. It SHALL name each such process by its pid and its command. A test that passes in its body SHALL fail all the same. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
+
+#### Scenario: A test that leaves a run
+
+- **WHEN** a test submits work, a combination's checks start, and the test ends while the checks run
+- **THEN** the guard stops the test's `sluice host`, the test fails, and its words name the pid and the command of the checks
+
+#### Scenario: A clean test
+
+- **WHEN** a test lands a submission, and its checks and git commands ended before the test ends
+- **THEN** the guard stops the test's `sluice host`, finds no other process, and the test passes
+
+### Requirement: The guard ends each process that it finds
+
+After the guard names the processes of a test, it SHALL end each of them. It SHALL send `SIGTERM` first, and `SIGKILL` after a grace of two seconds. No process of a test SHALL run after the guard is done. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
+
+#### Scenario: A check that ignores SIGTERM
+
+- **WHEN** a test leaves a check that ignores `SIGTERM`
+- **THEN** the test fails, and no process of that check runs three seconds after the test ends
+
+### Requirement: The guard finds a detached process of a test
+
+The guard SHALL find each process of a test, detached or not. A process of a test is one whose environment names the test's state folder. A process whose working folder is in one of the test's scratch folders is one too. Each test that starts `sluice host` SHALL give it a state folder of its own. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
+
+#### Scenario: A detached host process
+
+- **WHEN** a test's command starts `sluice host` in a session of its own, and the test ends with that host process running
+- **THEN** the guard finds it by the test's state folder and stops it
+
+#### Scenario: Another test's process
+
+- **WHEN** two tests run at one time, and the first ends while the second's `sluice host` runs
+- **THEN** the first test's guard does not name or end the second test's process
+
 ### Requirement: A test waits on a state that another process changes
 
 Another process can change a state that a test of sluice reads. The test SHALL read that state until it is the state that the test expects, up to a limit. It SHALL NOT read it one time and expect it. A test SHALL read such a state one time for each look, and SHALL keep the state that it read.
@@ -23,7 +60,7 @@ Another process can change a state that a test of sluice reads. The test SHALL r
 
 ### Requirement: The Rust test tasks report a leaked process
 
-The test tasks of each Rust crate of sluice SHALL run each test in a process of its own. Their runner SHALL report a test that leaves a process that holds its output. The runner SHALL NOT fail a test for that alone: the test's kit ends what the test started. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
+The test tasks of each Rust crate of sluice SHALL run each test in a process of its own. Their runner SHALL report a test that leaves a process that holds its output. The runner SHALL NOT fail a test for that alone: the guard fails a test that leaves a process. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
 
 #### Scenario: A leaked sleep
 
@@ -109,6 +146,22 @@ A test of sluice that reads the parents of a process SHALL read them where that 
 - **WHEN** `/bin/sh` is dash, and a test reads which process started a worktree's release
 - **THEN** the release is a list, its parent is `sluice host`, and the test finds `sluice host` among the parents (`a_worktrees_release_runs_in_sluice_host` in `crates/sluice/tests/exec.rs`)
 
+### Requirement: A test that a signal stops stops its host processes
+
+When a test process gets `SIGINT`, `SIGTERM` or `SIGHUP`, it SHALL send
+`SIGTERM` to each `sluice host` that its live folders name. Then the
+signal SHALL end the test process as before. A test runner sends these
+signals when a person or a tool interrupts a run, or when a test is
+past its time.
+(`a-leaked-child-fails-its-test@9a82a5147ba6`)
+
+#### Scenario: An interrupted run
+
+- **WHEN** a test submits work, its `sluice host` holds the submission,
+  and a person interrupts nextest while the test runs
+- **THEN** nextest reports the test as ended by `SIGINT`, and the test's
+  `sluice host` does not run one second after
+
 ### Requirement: The crate's test tasks run under the leak script
 
 The test tasks of the `cli` project SHALL run their tests under the
@@ -131,31 +184,3 @@ A test of sluice SHALL NOT open a file again and again in a folder that `sluice 
 
 - **WHEN** a daemon starts afresh in place on Linux, and a test asks for the host's lock all through the start
 - **THEN** the image started afresh answers, and the test never gets the lock (`a_daemon_starting_afresh_in_place_keeps_the_hosts_lock` in `crates/sluice/tests/host_process.rs`)
-
-### Requirement: No process of a test runs after the test ends
-
-At a test's end, the test's kit SHALL run the stop command of each `sluice host` that the test started. It SHALL then end each process group that the test's children still hold. It SHALL do so whether the test passed, failed or panicked. So no child of a test continues to run, and no guard reads the host's processes. (`a-leaked-child-fails-its-test@9a82a5147ba6`, `nothing-detached@f807c7f5fcea`)
-
-#### Scenario: A test that leaves a run
-
-- **WHEN** a test submits work, a combination's checks start, and the test ends while the checks run
-- **THEN** the kit runs the stop command of the test's `sluice host`, and no process of the checks or of the host runs after the test ends
-
-#### Scenario: A test that panics
-
-- **WHEN** a test starts `sluice host`, its checks start, and the test panics
-- **THEN** the test fails with its own panic, and no process of the checks or of the host runs after the test ends
-
-### Requirement: A test gives the kit the stop command of each sluice host it starts
-
-A test that starts `sluice host`, by itself or through a command, SHALL give its kit the command that stops that host. The host SHALL run in the kit's state folder. (`a-leaked-child-fails-its-test@9a82a5147ba6`)
-
-#### Scenario: A host in a session of its own
-
-- **WHEN** a test's command starts `sluice host` in a session of its own, and the test ends with that host running
-- **THEN** the kit runs the host's stop command, and the host has ended
-
-#### Scenario: Two tests at one time
-
-- **WHEN** two tests run at one time, and the first ends while the second's `sluice host` runs
-- **THEN** the first test's kit does not stop the second test's host
