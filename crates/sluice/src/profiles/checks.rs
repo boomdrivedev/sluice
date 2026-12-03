@@ -4423,7 +4423,6 @@ mod tests {
     /// change, and `git diff` the paths `changed`, each ended by a NUL.
     fn moon_answers(
         asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        changed: &'static str,
     ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
            + Send
            + 'static {
@@ -4436,7 +4435,6 @@ mod tests {
                 "moon --version" => "moon 2.6.1\n",
                 l if l.starts_with("moon query tasks --affected") => r#"{"tasks":{}}"#,
                 "moon query tasks" => TASKS,
-                l if l.starts_with("git diff") => changed,
                 _ => "",
             };
             Ok(std::process::Output {
@@ -4461,13 +4459,9 @@ mod tests {
 
     /// The commands `f` asked of `fake`, answered as [`moon_answers`]
     /// answers them.
-    fn asked_by(
-        fake: &crate::runs::fake::Host,
-        changed: &'static str,
-        f: impl FnOnce(),
-    ) -> Vec<String> {
+    fn asked_by(fake: &crate::runs::fake::Host, f: impl FnOnce()) -> Vec<String> {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        fake.running(moon_answers(asked.clone(), changed));
+        fake.running(moon_answers(asked.clone()));
         f();
         let asked = asked.lock().unwrap().clone();
         asked
@@ -4492,7 +4486,7 @@ mod tests {
             let request = moon_run(&host, "p1");
             let run = checks.runs().dir("p1").join("request.json");
             let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            let mut answer = moon_answers(asked.clone(), "");
+            let mut answer = moon_answers(asked.clone());
             let set_up_first = std::sync::Arc::new(AtomicBool::new(false));
             let first = set_up_first.clone();
             fake.running(move |c, input| {
@@ -4530,13 +4524,19 @@ mod tests {
                 since: Some(Rev::new("base")),
                 ..moon_run(&host, "p1")
             };
-            let asked = asked_by(&fake, "docs/note\0", || {
+            // The place's repository, whose `head` changes `docs/note`
+            // alone since `base`, read with gix.
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let base = repo.commit(&[], &[("README", "r\n")]);
+            let head = repo.commit(&[&base], &[("README", "r\n"), ("docs/note", "n\n")]);
+            repo.set_ref("refs/tags/base", &base);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
                 started(&checks, &request);
             });
             let mut want = TOOLCHAIN_AND_VERSION.to_vec();
             want.extend([
                 "moon query tasks",
-                "git diff --name-only -z --no-renames base head",
                 "moon query tasks --affected --downstream deep",
                 "env -0",
             ]);
@@ -4548,7 +4548,10 @@ mod tests {
                 since: Some(Rev::new("head")),
                 ..moon_run(&host, "p2")
             };
-            let asked = asked_by(&fake, "", || {
+            let repo = crate::scratch_repo::ScratchRepo::at(&request.place.path);
+            let head = repo.commit(&[], &[("README", "r\n")]);
+            repo.set_ref("refs/tags/head", &head);
+            let asked = asked_by(&fake, || {
                 started(&checks, &request);
             });
             assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
@@ -4572,7 +4575,7 @@ mod tests {
                 ..moon_run(&host, "p1")
             };
             let mut handle = None;
-            let asked = asked_by(&fake, "", || handle = Some(started(&checks, &request)));
+            let asked = asked_by(&fake, || handle = Some(started(&checks, &request)));
             let mut want = TOOLCHAIN_AND_VERSION.to_vec();
             want.push("moon setup");
             assert_eq!(asked, want);
@@ -4594,7 +4597,7 @@ mod tests {
             let checks = faked(&host, Vec::new(), fake.clone());
             let request = moon_run(&host, "p1");
             let mut kept = None;
-            let asked = asked_by(&fake, "", || {
+            let asked = asked_by(&fake, || {
                 kept = Some(
                     checks
                         .kept_out(&request.place.path, &request.tests, &["app:test".into()])
@@ -4620,7 +4623,7 @@ mod tests {
             let request = moon_run(&host, "p1");
             let tmp = std::sync::Arc::new(std::sync::Mutex::new(None));
             let seen = tmp.clone();
-            let mut answer = moon_answers(Default::default(), "");
+            let mut answer = moon_answers(Default::default());
             fake.running(move |c, input| {
                 if said(c).starts_with("devenv") {
                     *seen.lock().unwrap() = c

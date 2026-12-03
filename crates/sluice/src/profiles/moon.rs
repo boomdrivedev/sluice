@@ -34,7 +34,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Output;
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde_json::Value;
@@ -117,7 +117,7 @@ impl Asks for InPlace<'_, '_> {
     }
 
     fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        changed_files(&self.0.request.place.path, base, head, self.0.programs)
+        changed_files(&self.0.request.place.path, base, head)
     }
 }
 
@@ -954,36 +954,31 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The files that differ between two revisions, by git in the place, run
-/// through `programs`.
-fn changed_files(
-    place: &Path,
-    base: &str,
-    head: &str,
-    programs: &crate::programs::Programs,
-) -> Result<Vec<String>> {
-    let mut command = programs.git();
-    command
-        .current_dir(place)
-        .args(["diff", "--name-only", "-z", "--no-renames", base, head])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null());
-    let out = programs
-        .output("git", command)
-        .context("running git diff")?;
-    if !out.status.success() {
-        bail!(
-            "git diff {base} {head}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(out
-        .stdout
-        .split(|b| *b == 0)
-        .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
+/// The files that differ between two revisions, as `git diff --name-only
+/// --no-renames` names them, read with gix in the place's repository with
+/// no git (the change `sluices-clients-reach-sluice-host-alone`): each
+/// file added, deleted or changed, a move as its two paths.
+fn changed_files(place: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+    use gix::bstr::ByteSlice as _;
+    let repo = gix::open(place)
+        .with_context(|| format!("opening the repository at {}", place.display()))?;
+    let tree = |rev: &str| -> Result<gix::Tree<'_>> {
+        repo.rev_parse_single(rev)
+            .with_context(|| format!("reading {rev}"))?
+            .object()?
+            .peel_to_tree()
+            .with_context(|| format!("reading {rev}'s tree"))
+    };
+    let (old, new) = (tree(base)?, tree(head)?);
+    let mut options = gix::diff::Options::default();
+    options.track_path().track_rewrites(None);
+    let changes = repo
+        .diff_tree_to_tree(&old, &new, options)
+        .with_context(|| format!("the files that differ between {base} and {head}"))?;
+    Ok(changes
+        .iter()
+        .filter(|c| !c.entry_mode().is_tree())
+        .map(|c| c.location().to_str_lossy().into_owned())
         .collect())
 }
 

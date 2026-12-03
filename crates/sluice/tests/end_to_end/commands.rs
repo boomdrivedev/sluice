@@ -394,23 +394,16 @@ mod workers {
         assert!(record.exists(), "no record of its group at {record:?}");
     }
 
-    /// What the host process's own branch protection upkeep runs of git
-    /// in a client: `protect.rs`'s reads of where the hook goes (124).
-    const UPKEEP: [&str; 3] = [
-        "rev-parse --path-format=absolute --git-path hooks",
-        "rev-parse --path-format=absolute --git-common-dir",
-        "worktree list --porcelain",
-    ];
-
-    /// Each git the client `pid` ran is the branch protection's upkeep
-    /// (the change `sluice-host-runs-a-sessions-checks`, tasks).
-    pub fn ran_only_the_upkeep(git: &CountingGit, pid: u32) {
-        for (_, call) in git.parented().into_iter().filter(|(p, _)| *p == pid) {
-            assert!(
-                UPKEEP.iter().any(|u| call.ends_with(u)),
-                "the client ran git {call}"
-            );
-        }
+    /// The client `pid` ran no git: `sluice host` reads where the hook
+    /// goes with gix (the change `sluices-clients-reach-sluice-host-alone`).
+    pub fn ran_no_git(git: &CountingGit, pid: u32) {
+        let ran: Vec<String> = git
+            .parented()
+            .into_iter()
+            .filter(|(p, _)| *p == pid)
+            .map(|(_, call)| call)
+            .collect();
+        assert!(ran.is_empty(), "the client ran git: {ran:#?}");
     }
 
     /// A pipe at `path` in the file system: a read of it waits for its
@@ -425,7 +418,7 @@ mod exec {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
 
-    use super::workers::{a_worker_of_sluice_host, fifo, ran_only_the_upkeep};
+    use super::workers::{a_worker_of_sluice_host, fifo, ran_no_git};
     use crate::support::{self, OnDisk};
 
     const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"sh check.sh\"\n\n\
@@ -570,7 +563,7 @@ mod exec {
             let status = support::ended(&mut started);
             let errors = std::fs::read_to_string(at("stderr")).unwrap();
             assert!(status.success(), "{status}: {rest}{errors}");
-            ran_only_the_upkeep(&d.git, pid);
+            ran_no_git(&d.git, pid);
 
             let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
                 .unwrap_or_default();
@@ -589,7 +582,7 @@ mod exec {
 mod release {
     use std::path::Path;
 
-    use super::workers::{ran_only_the_upkeep, text};
+    use super::workers::{ran_no_git, text};
     use crate::support::{self, OnDisk};
 
     /// Every path kept under `dir`, walked whole, relative to it.
@@ -748,7 +741,7 @@ mod release {
                 !below.contains(&pid),
                 "the release command is under sluice release: {chain:?}"
             );
-            ran_only_the_upkeep(&d.git, pid);
+            ran_no_git(&d.git, pid);
             assert_eq!(listed(), Vec::<serde_json::Value>::new());
         });
     }
@@ -902,7 +895,7 @@ mod equip {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    use super::workers::ran_only_the_upkeep;
+    use super::workers::ran_no_git;
     use crate::support::{self, OnDisk};
 
     /// What every working copy a command runs in is equipped by, in order.
@@ -1017,7 +1010,7 @@ mod equip {
             assert_eq!(lines(&log), EQUIPPED);
             let top = w.display().to_string();
             assert!(lines(&at).iter().all(|d| *d == top), "{:?}", lines(&at));
-            ran_only_the_upkeep(&d.git, pid);
+            ran_no_git(&d.git, pid);
         });
     }
 }

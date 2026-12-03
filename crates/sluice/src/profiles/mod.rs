@@ -413,7 +413,7 @@ pub fn forge_check(
 ) -> Result<i32> {
     let branch = match branch {
         Some(b) => b.to_string(),
-        None => checked_out(dir, programs)?,
+        None => checked_out(dir)?,
     };
     let found = forge_findings(dir, &branch, retry, programs)?;
     told(&branch, &found, json, out)
@@ -665,19 +665,13 @@ pub fn revision_in(folder: &Path, rev: &str) -> Option<String> {
     Some(id.detach().to_string())
 }
 
-/// The branch checked out in `dir`, as git run through `programs` says.
-fn checked_out(dir: &Path, programs: &crate::programs::Programs) -> Result<String> {
-    let mut command = programs.git();
-    command
-        .current_dir(dir)
-        .args(["symbolic-ref", "--short", "-q", "HEAD"])
-        .stdin(Stdio::null());
-    let out = programs.output("git", command)?;
-    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() || name.is_empty() {
-        anyhow::bail!("no branch is checked out here: name one");
+/// The branch checked out in `dir`, read with gix.
+fn checked_out(dir: &Path) -> Result<String> {
+    let repo = git_read::open(dir)?;
+    match git_read::seen(&repo, dir)?.branch {
+        Some(name) if !name.is_empty() => Ok(name),
+        _ => anyhow::bail!("no branch is checked out here: name one"),
     }
-    Ok(name)
 }
 
 /// The operator's own GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or the one

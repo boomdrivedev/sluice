@@ -6,10 +6,9 @@
 //! remotes as [`PushedRefs`] does (129, 134).
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use sluice_seams::Rev;
 
 use crate::identity::Identity;
@@ -116,32 +115,37 @@ impl RequestRefs for GitRefs {
         self.local()?.branch_names()
     }
 
+    /// As `git log --reverse --format=%B tip..head` gives them, each
+    /// trimmed, read with gix with no git (the change
+    /// `sluices-clients-reach-sluice-host-alone`).
     fn messages(&self, tip: &Rev, head: &Rev) -> Result<Vec<String>> {
-        let mut command = self.programs.git();
-        command
-            .arg("--git-dir")
-            .arg(&self.dir)
-            .args([
-                "log",
-                "--reverse",
-                "--format=%B%x1e",
-                &format!("{tip}..{head}"),
-            ])
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .stdin(Stdio::null());
-        let out = self
-            .programs
-            .output("git", command)
-            .context("running git log")?;
-        if !out.status.success() {
-            bail!("git log: {}", String::from_utf8_lossy(&out.stderr).trim());
+        use gix::bstr::ByteSlice as _;
+        let repo = gix::open(&self.dir)
+            .with_context(|| format!("opening the repository at {}", self.dir.display()))?;
+        let id = |rev: &Rev| {
+            gix::ObjectId::from_hex(rev.as_str().as_bytes())
+                .with_context(|| format!("{rev} is not an object id"))
+        };
+        let walk = repo
+            .rev_walk([id(head)?])
+            .with_hidden([id(tip)?])
+            .sorting(gix::revision::walk::Sorting::ByCommitTime(
+                Default::default(),
+            ))
+            .all()
+            .with_context(|| format!("walking {tip}..{head}"))?;
+        let mut messages = Vec::new();
+        for info in walk {
+            let info = info.with_context(|| format!("walking {tip}..{head}"))?;
+            let commit = info.object().context("reading a commit")?;
+            let message = commit.message_raw().context("reading a commit's message")?;
+            let message = message.to_str_lossy().trim().to_string();
+            if !message.is_empty() {
+                messages.push(message);
+            }
         }
-        Ok(String::from_utf8_lossy(&out.stdout)
-            .split('\u{1e}')
-            .map(|m| m.trim().to_string())
-            .filter(|m| !m.is_empty())
-            .collect())
+        messages.reverse();
+        Ok(messages)
     }
 
     fn remote(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>> {
