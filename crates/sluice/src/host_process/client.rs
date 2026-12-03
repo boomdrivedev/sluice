@@ -25,6 +25,7 @@ use std::io::{BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -106,17 +107,28 @@ fn refused(answer: Result<Answer>) -> Result<()> {
     }
 }
 
+/// Whether this process is a client installed beside the `sluice` of its
+/// release, as `wt-submit` is, rather than that `sluice` itself.
+static BESIDE_SLUICE: AtomicBool = AtomicBool::new(false);
+
+/// Declares this process a client installed beside the `sluice` of its
+/// release, as `wt-submit` is: it starts that `sluice` as `sluice host`.
+/// The binary's `main` declares it before it asks anything.
+pub fn installed_beside_sluice() {
+    BESIDE_SLUICE.store(true, Ordering::Relaxed);
+}
+
 /// The `sluice` of this release, which a client starts as `sluice host`
-/// and names in a hand-over: this executable where it is `sluice`, else
-/// the `sluice` beside it, as `wt-submit` is installed beside it (the
-/// change `sluices-clients-reach-sluice-host-alone`: a client and its
-/// `sluice host` are one release).
+/// and names in a hand-over: this executable, whatever its name, unless
+/// the process is a client installed beside it, and then the `sluice`
+/// beside it (the change `sluices-clients-reach-sluice-host-alone`: a
+/// client and its `sluice host` are one release).
 fn own_sluice() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    if exe.file_name().is_some_and(|n| n == "sluice") {
-        return Ok(exe);
+    if BESIDE_SLUICE.load(Ordering::Relaxed) {
+        return Ok(exe.with_file_name("sluice"));
     }
-    Ok(exe.with_file_name("sluice"))
+    Ok(exe)
 }
 
 impl Client {

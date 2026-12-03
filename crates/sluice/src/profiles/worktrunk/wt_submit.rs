@@ -34,6 +34,7 @@ use sluice::profiles::worktrunk::{
 };
 
 fn main() {
+    sluice::host_process::client::installed_beside_sluice();
     let submit = Submit::parse(std::env::args_os().skip(1));
     std::process::exit(flow::run(&submit, &InProcess));
 }
