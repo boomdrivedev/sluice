@@ -316,6 +316,36 @@ impl Client {
         }
     }
 
+    /// `sluice host --stop` (spec host-process, "A command stops sluice
+    /// host and waits for its end"): asks the host process that answers to
+    /// end, as a daemon that takes its place asks, then takes the host's
+    /// lock, which a host process holds for as long as it lives, so it
+    /// returns once that process has exited, having ended its children.
+    /// Where none answers, it returns at once and starts none.
+    pub fn stop(&self) -> Result<()> {
+        let Some(mut c) = self.answering()? else {
+            return Ok(());
+        };
+        send(
+            &mut c.writer,
+            &Request::HandOver {
+                program: None,
+                ends: true,
+            },
+        )?;
+        refused(receive::<Answer>(&mut c.reader))?;
+        drop(c);
+        let lock = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(self.paths.lock())
+            .with_context(|| format!("opening {}", self.paths.lock().display()))?;
+        lock.lock()
+            .with_context(|| format!("taking {}", self.paths.lock().display()))?;
+        Ok(())
+    }
+
     /// The host's settings file, in the command's own environment.
     fn settings(&self) -> Option<PathBuf> {
         crate::instance::config_path_in(|k| {

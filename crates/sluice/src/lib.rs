@@ -647,7 +647,13 @@ pub enum Command {
     /// repository's queues on the host; started by the commands that need
     /// it (135).
     #[command(hide = true)]
-    Host,
+    Host {
+        /// Stop the host process of this state folder, which ends its
+        /// runs, and wait for its end; where none runs, exit at once and
+        /// start none.
+        #[arg(long)]
+        stop: bool,
+    },
     /// Keep this user's sluice host process running, on a machine that
     /// chooses to; nothing needs it.
     ///
@@ -1751,7 +1757,7 @@ impl Cli {
                 Command::Previews { .. } => "previews",
                 Command::Release { .. } => "release",
                 Command::Supervise { .. } => "supervise",
-                Command::Host => "host",
+                Command::Host { .. } => "host",
                 Command::Daemon => "daemon",
                 Command::HandOver => "hand-over",
                 Command::Protect { .. } => "protect",
@@ -2790,7 +2796,13 @@ fn dispatch(
             runs::supervise(&dir)?;
             Ok(0)
         }
-        Command::Host => host_process::run(telemetry::Choices::default(), Default::default()),
+        Command::Host { stop: true } => {
+            host_process::client::Client::host()?.stop()?;
+            Ok(0)
+        }
+        Command::Host { stop: false } => {
+            host_process::run(telemetry::Choices::default(), Default::default())
+        }
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
         // main answers it before any repository is read.
         Command::HandOver => Ok(0),

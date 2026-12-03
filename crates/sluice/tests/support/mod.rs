@@ -14,6 +14,62 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The environment of a `sluice` a test starts in the kit: this
+/// process's, with its state folder, its settings folder, its temporary
+/// folder and its user's short folder under the kit's state folder, so it
+/// reaches no host but its own and leaves nothing behind the kit.
+pub fn host_env(kit: &weir_resident::kit::Kit) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let at = |name: &str| {
+        let folder = kit.state().join(name);
+        std::fs::create_dir_all(&folder).expect("a folder of the kit's");
+        folder.into_os_string()
+    };
+    let mut env: Vec<_> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !["XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMPDIR"]
+                .iter()
+                .any(|v| k == v)
+                && k != sluice::profiles::places::USER_SCRATCH_VAR
+        })
+        .collect();
+    env.extend([
+        ("XDG_STATE_HOME".into(), at("state")),
+        ("XDG_CONFIG_HOME".into(), at("config")),
+        ("TMPDIR".into(), at("tmp")),
+        // Made by sluice, as a folder closed to everyone else.
+        (
+            sluice::profiles::places::USER_SCRATCH_VAR.into(),
+            kit.state().join("u").into_os_string(),
+        ),
+    ]);
+    env
+}
+
+/// `sluice` with `args`, in `env`, as a call of the kit's children.
+pub fn sluice_call(
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+    args: &[&str],
+) -> weir_resident::children::Call {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
+    command.args(args).env_clear().envs(env.iter().cloned());
+    weir_resident::children::Call::new("sluice", command)
+}
+
+/// `sluice host` in `env`, served through the kit with `sluice host
+/// --stop` as its stop command, which the kit runs at its end, so the
+/// host and its children end before the kit's end kills what is left.
+pub async fn serve_host(
+    kit: &weir_resident::kit::Kit,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> weir_resident::children::Child {
+    kit.serve(
+        sluice_call(env, &["host"]),
+        sluice_call(env, &["host", "--stop"]),
+    )
+    .await
+    .expect("sluice host started")
+}
+
 /// The programs of a test's own process, with no runtime: each started
 /// through one `Direct` on `folder`, a run's supervisor among them, as a
 /// pool's job starts it.

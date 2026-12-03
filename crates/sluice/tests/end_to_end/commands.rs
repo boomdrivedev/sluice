@@ -1111,3 +1111,55 @@ mod overview {
         assert!(!log.contains("a connection:"), "{log}");
     }
 }
+
+/// spec host-process, "No host process": `sluice host --stop` where no
+/// host process runs exits 0 at once, and no host process runs after it.
+#[test]
+fn host_stop_with_no_host_exits_at_once() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let env = crate::support::host_env(&kit);
+        let ended = kit
+            .children()
+            .await
+            .output(crate::support::sluice_call(&env, &["host", "--stop"]))
+            .await
+            .unwrap();
+        assert!(
+            ended.status.is_some_and(|s| s.success()) && ended.stopped.is_none(),
+            "{ended:?}"
+        );
+        let client = sluice::host_process::client::Client::new(
+            std::path::Path::new(env!("CARGO_BIN_EXE_sluice")),
+            env,
+        )
+        .unwrap();
+        assert!(client.answering().unwrap().is_none(), "a host process runs");
+    });
+}
+
+/// spec host-process, "A stop while a combination is under test": while
+/// `sluice host` runs a combination's check, `sluice host --stop` exits 0
+/// once the host process has exited, and no process of the check runs.
+#[cfg(feature = "tools")]
+#[test]
+fn host_stop_waits_for_the_host_and_its_checks() {
+    use crate::resident::{alive, answering, queued_live, Held};
+    let held = Held::new("host-stop-marks");
+    let d = crate::support::OnDisk::new("host-stop", &held.policy());
+    let a = d.session("a");
+    queued_live(&d, &a);
+    held.began();
+    let host = answering(&d).expect("the host process runs");
+    let check = held.check().expect("the check runs");
+    let mut stop = d.command(d.repo.dir());
+    stop.args(["host", "--stop"]);
+    let out = crate::support::child::output(stop).unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(!alive(host), "the host process {host} runs");
+    assert!(!alive(check), "the check {check} runs");
+}

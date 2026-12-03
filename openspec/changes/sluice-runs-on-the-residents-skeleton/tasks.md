@@ -32,7 +32,7 @@ file, read the claims that bind it with `boom query --path sluice:<file>`.
 
 ## 4. sluice host --stop
 
-- [ ] 4.1 `sluice host --stop` sends the host of the state folder the ask `hand-over` with `ends`, then takes `host/lock`, which it gets once the host has exited, and exits 0. Where no host answers, it exits 0 at once and starts none. Its help says that it stops the host process and waits for its end (spec `host-process`: "A command stops sluice host and waits for its end"). The tests `host_stop_waits_for_the_host_and_its_checks` and `host_stop_with_no_host_exits_at_once` in `tests/end_to_end/commands.rs` prove the two scenarios. Proved by `sluice exec main -- cargo test -p sluice --test end_to_end host_stop_`.
+- [x] 4.1 `sluice host --stop` sends the host of the state folder the ask `hand-over` with `ends`, then takes `host/lock`, which it gets once the host has exited, and exits 0. Where no host answers, it exits 0 at once and starts none. Its help says that it stops the host process and waits for its end (spec `host-process`: "A command stops sluice host and waits for its end"). The tests `host_stop_waits_for_the_host_and_its_checks` and `host_stop_with_no_host_exits_at_once` in `tests/end_to_end/commands.rs` prove the two scenarios. Proved by `sluice exec main -- cargo test -p sluice --test end_to_end host_stop_`.
 - [ ] 4.2 The site's `reference/commands.md` gives `sluice host --stop` a row: it stops sluice's host process for this state folder, which ends its runs, and returns once the process has exited. Proved by hand with `vale site/src/content/docs/reference/commands.md`, with no warning, as no task reads a site page.
 
 ## 5. Each test takes the kit

@@ -64,14 +64,26 @@ fn main() {
         }
         return;
     }
+    // `sluice host --stop` asks the host process of this state folder to
+    // end, and returns once it has exited (spec host-process, "A command
+    // stops sluice host and waits for its end").
+    if let Some(Command::Host { stop: true }) = &cli.command {
+        match sluice::host_process::client::Client::host().and_then(|c| c.stop()) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("sluice host --stop: {e:#}");
+                std::process::exit(3);
+            }
+        }
+    }
     // The host process needs no repository: it holds every repository its
     // index names (135; design D1).
-    if let Some(Command::Host | Command::Daemon) = &cli.command {
+    if let Some(Command::Host { .. } | Command::Daemon) = &cli.command {
         // A host process keeps no descriptor that its starter's caller
         // left open (`nothing-detached@f807c7f5fcea`).
         sluice::host_process::close_inherited();
     }
-    if let Some(Command::Host) = &cli.command {
+    if let Some(Command::Host { .. }) = &cli.command {
         match sluice::host_process::run(cli.choices(), carried) {
             Ok(code) => std::process::exit(code),
             Err(e) => {

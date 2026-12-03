@@ -47,7 +47,7 @@ fn sluice_in(d: &OnDisk, dir: &Path, args: &[&str]) -> std::process::Output {
 
 /// The worktree `dir` submitted to `main` without waiting, the host
 /// process it starts or reaches passing at its own tick: its number.
-fn queued_live(d: &OnDisk, dir: &Path) -> u64 {
+pub(crate) fn queued_live(d: &OnDisk, dir: &Path) -> u64 {
     submitted(sluice_in(
         d,
         dir,
@@ -93,13 +93,13 @@ fn named(d: &OnDisk) -> Option<Named> {
 }
 
 /// The host process that answers now: its pid.
-fn answering(d: &OnDisk) -> Option<u32> {
+pub(crate) fn answering(d: &OnDisk) -> Option<u32> {
     named(d).map(|n| n.pid)
 }
 
 /// Whether the process `pid` runs: it is there and has not ended, as an
 /// ended child its parent has not reaped yet has.
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
     let pid = Pid::from_u32(pid);
     let mut system = System::new();
@@ -225,12 +225,12 @@ fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
 /// it began, and waits for the test's word on the FIFO `go`: it runs
 /// until the test lets it end, or until the host process that owns it
 /// ends it.
-struct Held {
+pub(crate) struct Held {
     marks: Scratch,
 }
 
 impl Held {
-    fn new(name: &str) -> Held {
+    pub(crate) fn new(name: &str) -> Held {
         let marks = Scratch::new(name);
         for fifo in ["began", "go"] {
             nix::unistd::mkfifo(
@@ -247,7 +247,7 @@ impl Held {
     }
 
     /// The policy whose check is this one.
-    fn policy(&self) -> String {
+    pub(crate) fn policy(&self) -> String {
         format!(
             "[tests]\nrunner = \"command\"\n\
              command = \"echo run >> {runs}; echo began > {began}; read go < {go}\"\n\n\
@@ -259,12 +259,12 @@ impl Held {
     }
 
     /// Wait until a run's check begins.
-    fn began(&self) {
+    pub(crate) fn began(&self) {
         std::fs::read_to_string(self.path("began")).unwrap();
     }
 
     /// Let the check that runs end.
-    fn go(&self) {
+    pub(crate) fn go(&self) {
         std::fs::write(self.path("go"), "go\n").unwrap();
     }
 
@@ -279,7 +279,7 @@ impl Held {
     /// The pid of the check that runs: the shell whose command names these
     /// marks and that leads its process group, as the run's supervisor
     /// starts it; `None` where none runs.
-    fn check(&self) -> Option<u32> {
+    pub(crate) fn check(&self) -> Option<u32> {
         use sysinfo::{ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
         let go = self.path("go").display().to_string();
         let mut system = System::new();
