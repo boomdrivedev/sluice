@@ -111,7 +111,8 @@ impl CodeBuild {
         }
     }
 
-    /// The same pool, reading the time from `now`: for tests.
+    /// The same pool, reading the time from `now`.
+    #[cfg(test)]
     pub fn at(mut self, now: impl Fn() -> DateTime<Utc> + 'static) -> CodeBuild {
         self.now = Box::new(now);
         self

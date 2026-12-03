@@ -243,23 +243,6 @@ pub fn run(
     Ok(0)
 }
 
-/// The overview document that `sluice host` sends a subscription of the
-/// repository `s` binds, naming its tick (the change
-/// `sluice-host-answers-every-read`, design D6): as a one-shot overview
-/// prints it, a read it could not make its error document.
-pub fn subscribed(
-    s: &Sluice<'_>,
-    host: &dyn Host,
-    clock: &dyn Clock,
-    pulls: &dyn PullRequests,
-    tick: Duration,
-) -> serde_json::Value {
-    let doc = read_held(s, host, clock, Follows::Kept(pulls), &mut None).unwrap_or_else(|e| {
-        crate::told::document(crate::told::Kind::Internal, &format!("{e:#}"), &[])
-    });
-    ticked(doc, tick)
-}
-
 /// Whether `doc`, an overview document, says its repository has no
 /// sluice: `"set_up": false` (129).
 pub fn no_sluice(doc: &serde_json::Value) -> bool {

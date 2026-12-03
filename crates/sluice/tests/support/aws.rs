@@ -1,19 +1,24 @@
-//! AWS as a CodeBuild pool's commands reach it, on [`super::http::Fake`]:
-//! CodeBuild, S3, KMS and STS answering one address as each answers,
-//! holding builds, projects, fleets, objects and a P-256 key the test
-//! holds, so no test reaches AWS (design D9 of the change
-//! `a-codebuild-fleet-runs-a-queues-checks`).
+//! AWS as a CodeBuild pool's commands reach it: CodeBuild, S3, KMS and STS
+//! each answering as it answers, holding builds, projects, fleets, objects
+//! and a P-256 key the test holds, so no test reaches AWS (design D9 of
+//! the change `a-codebuild-fleet-runs-a-queues-checks`).
 //!
 //! A command reaches it through the AWS SDK, the tests' host on the test's
-//! thread pointing every service at it ([`FakeAws::point_here`]).
+//! thread making every call through a client the fake answers in the
+//! test's own process, with no connection ([`FakeAws::point_here`]). The
+//! end-to-end set's contract test of the SDK's calls over HTTP serves it
+//! on [`super::http::Fake`] instead ([`FakeAws::serve`]).
 
 use std::sync::{Arc, Mutex};
 
+use aws_smithy_http_client::test_util::infallible_client_fn;
+use aws_smithy_types::body::SdkBody;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use p256::ecdsa::signature::hazmat::PrehashSigner as _;
 use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{json, Value};
+use sluice::profiles::codebuild::sdk::Chain;
 
 use super::http::{self, Answer, Fake, Request};
 
@@ -43,20 +48,17 @@ pub struct Held {
 #[derive(Clone)]
 pub struct FakeAws {
     pub held: Arc<Mutex<Held>>,
-    fake: Arc<Fake>,
+    seen: Arc<Mutex<Vec<Request>>>,
 }
 
 impl FakeAws {
-    pub fn start() -> FakeAws {
-        let held = Arc::new(Mutex::new(Held {
-            identity: format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host"),
-            ..Held::default()
-        }));
-        let at = held.clone();
-        let fake = Fake::start(move |r| answer(&at, r));
+    pub fn new() -> FakeAws {
         FakeAws {
-            held,
-            fake: Arc::new(fake),
+            held: Arc::new(Mutex::new(Held {
+                identity: format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host"),
+                ..Held::default()
+            })),
+            seen: Arc::default(),
         }
     }
 
@@ -69,7 +71,7 @@ impl FakeAws {
 
     /// Every request it saw.
     pub fn requests(&self) -> Vec<Request> {
-        self.fake.requests()
+        self.seen.lock().unwrap().clone()
     }
 
     /// The operations asked of it, by CodeBuild's, KMS's and STS's target
@@ -78,12 +80,30 @@ impl FakeAws {
         self.requests().iter().map(operation).collect()
     }
 
-    /// The tests' host on this thread pointed at the fake: every service
-    /// a command reaches AWS for is answered here, with credentials of no
-    /// one and no AWS file read.
+    /// `r` kept, and the fake's answer to it.
+    fn take(&self, r: &Request) -> Answer {
+        self.seen.lock().unwrap().push(r.clone());
+        answer(&self.held, r)
+    }
+
+    /// The tests' host on this thread pointed at the fake: every call a
+    /// command makes to AWS is answered here, in this process with no
+    /// connection, with credentials of no one and no AWS file read.
     pub fn point_here(&self) {
-        let url = self.fake.url();
-        super::AWS_AT.with(|a| *a.borrow_mut() = Some(url.to_string()));
+        let aws = self.clone();
+        let client = infallible_client_fn(move |req| response(aws.take(&request(&req))));
+        let chain = Chain {
+            client,
+            ..as_no_one(None)
+        };
+        super::AWS_AT.with(|a| *a.borrow_mut() = Some(chain));
+    }
+
+    /// The fake served on HTTP at an address the system picks, as the
+    /// SDK's calls reach it over a connection: the end-to-end set's.
+    pub fn serve(&self) -> Fake {
+        let aws = self.clone();
+        Fake::start(move |r| aws.take(r))
     }
 
     /// A build of `project` the fake holds, ended `status`, its variables
@@ -194,6 +214,64 @@ pub fn operation(r: &Request) -> String {
         return action.to_string();
     }
     format!("{} {}", r.method, r.path)
+}
+
+/// A call the SDK made through the fake's client, as the fake takes it:
+/// its method, its path with its query, its headers, with the `Host` its
+/// address names as one sent over HTTP bears, and its body.
+fn request(req: &::http::Request<SdkBody>) -> Request {
+    let mut headers: Vec<(String, String)> = req
+        .headers()
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_string(),
+                String::from_utf8_lossy(v.as_bytes()).into(),
+            )
+        })
+        .collect();
+    if let Some(host) = req.uri().authority() {
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
+            headers.push(("host".into(), host.to_string()));
+        }
+    }
+    Request {
+        method: req.method().to_string(),
+        path: req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| "/".into(), |p| p.to_string()),
+        headers,
+        body: String::from_utf8_lossy(req.body().bytes().unwrap_or_default()).into(),
+    }
+}
+
+/// The fake's answer as its client gives it to the SDK, a body
+/// [`http::BYTES`] marks as the bytes its base64 says.
+fn response((status, headers, body): Answer) -> ::http::Response<SdkBody> {
+    let binary = headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case(http::BYTES));
+    let body = match binary {
+        true => STANDARD.decode(body.trim()).expect("a body of base64"),
+        false => body.into_bytes(),
+    };
+    use ::http::header::{HeaderName, HeaderValue, CONTENT_LENGTH};
+    let mut fields = ::http::HeaderMap::new();
+    for (k, v) in headers
+        .iter()
+        .filter(|(k, _)| !k.eq_ignore_ascii_case(http::BYTES))
+    {
+        fields.append(
+            HeaderName::try_from(k.as_str()).expect("a header's name"),
+            HeaderValue::try_from(v.as_str()).expect("a header's value"),
+        );
+    }
+    fields.insert(CONTENT_LENGTH, HeaderValue::from(body.len()));
+    let mut answer = ::http::Response::new(SdkBody::from(body));
+    *answer.status_mut() = status.try_into().expect("a status");
+    *answer.headers_mut() = fields;
+    answer
 }
 
 fn amz(status: u16, body: Value) -> Answer {
@@ -333,7 +411,13 @@ fn answer(held: &Mutex<Held>, r: &Request) -> Answer {
                 .next()
                 .unwrap_or_default()
                 .trim_start_matches('/');
-            match held.objects.iter().find(|(at, _)| at == path) {
+            // The bucket in the host where S3 is reached at its own
+            // address, else first in the path.
+            let at = match r.header("host").and_then(|h| h.split_once(".s3.")) {
+                Some((bucket, _)) => format!("{bucket}/{path}"),
+                None => path.to_string(),
+            };
+            match held.objects.iter().find(|(held, _)| *held == at) {
                 Some((_, bytes)) => http::bytes(200, "application/zip", bytes),
                 None => (
                     404,
@@ -358,6 +442,31 @@ pub fn public(key: &SigningKey) -> String {
     ];
     let point = key.verifying_key().to_encoded_point(false);
     STANDARD.encode([PREFIX, point.as_bytes()].concat())
+}
+
+/// The chain of a host whose `[aws] profile` names `fake`, a profile of
+/// AWS files given in place of the host's: its keys no one's, and every
+/// service reached at `endpoint` where one is named, as the AWS tools read
+/// a profile's `endpoint_url`.
+pub fn as_no_one(endpoint: Option<&str>) -> Chain {
+    use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
+    let config = match endpoint {
+        Some(url) => format!("[profile fake]\nendpoint_url = {url}\n"),
+        None => "[profile fake]\n".into(),
+    };
+    Chain {
+        aws: sluice::instance::Aws {
+            profile: Some("fake".into()),
+        },
+        files: EnvConfigFiles::builder()
+            .with_contents(EnvConfigFileKind::Config, config)
+            .with_contents(
+                EnvConfigFileKind::Credentials,
+                "[fake]\naws_access_key_id = AKIATEST\naws_secret_access_key = test\n",
+            )
+            .build(),
+        ..Chain::default()
+    }
 }
 
 /// The files under `dir`, zipped as CodeBuild zips an artifact.

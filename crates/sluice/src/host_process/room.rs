@@ -1380,6 +1380,51 @@ mod tests {
         assert_eq!(room.repositories(after).unwrap()[&idle].under_test, 1);
     }
 
+    /// Rule core.49 (71): three repositories share the host's bound of
+    /// three runs. Four combinations, two of one repository and one of
+    /// each other, never have more than three under test at once: the
+    /// fourth waits at the bound, takes the first run that frees, and so
+    /// each of the four is tested.
+    #[test]
+    fn three_repositories_share_the_hosts_bound_and_each_combination_is_tested() {
+        let now = Instant::now();
+        let [a, b, c] = ["/host/a.git", "/host/b.git", "/host/c.git"].map(PathBuf::from);
+        let mut room = Room::new(3, 0);
+        let mut tested = Vec::new();
+        for r in [&a, &b, &c] {
+            let id = held_for(&mut room, &Asker::Queue(r.clone()), r, now);
+            room.started(id);
+            tested.push((r.clone(), id));
+        }
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            refused_for(&mut room, &Asker::Queue(a.clone()), &a, later),
+            Why::AtBound
+        );
+        let under_test = |room: &mut Room, at| -> usize {
+            room.repositories(at)
+                .unwrap()
+                .values()
+                .map(|s| s.under_test)
+                .sum()
+        };
+        assert_eq!(under_test(&mut room, later), 3);
+        // b's run ends: the run it frees is owed to a's waiting fourth.
+        room.ended(tested[1].1);
+        let after = later + Duration::from_secs(1);
+        assert_eq!(room.owed(after).unwrap(), Some(a.clone()));
+        let fourth = held_for(&mut room, &Asker::Queue(a.clone()), &a, after);
+        room.started(fourth);
+        tested.push((a.clone(), fourth));
+        assert_eq!(under_test(&mut room, after), 3);
+        for (_, id) in &tested {
+            room.ended(*id);
+        }
+        assert_eq!(under_test(&mut room, after), 0);
+        assert_eq!(tested.len(), 4, "each combination took a run");
+        assert_eq!(room.owed(after).unwrap(), None);
+    }
+
     /// Record 0123 (D13): among repositories with as many runs under test,
     /// the one whose combination has waited longest takes the run that
     /// frees, though the other asks first.

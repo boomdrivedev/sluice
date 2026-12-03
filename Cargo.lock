@@ -5495,6 +5495,8 @@ dependencies = [
  "sluice-conformance",
  "sluice-core",
  "sluice-fakes",
+ "sluice-forge",
+ "sluice-forge-fake",
  "sluice-seams",
  "sluice-store",
  "ssh-key",
@@ -5554,6 +5556,27 @@ dependencies = [
  "serde_json",
  "sluice-core",
  "sluice-seams",
+]
+
+[[package]]
+name = "sluice-forge"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "sluice-core",
+]
+
+[[package]]
+name = "sluice-forge-fake"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sluice-forge",
 ]
 
 [[package]]

@@ -702,12 +702,10 @@ mod tests {
     #[test]
     fn a_streams_start_afresh_is_read_as_missed() {
         // A stream the system would not start, under load, is started
-        // again as the host process starts it.
+        // again until it starts: each try is the system's answer to a
+        // watch made afresh, and no try waits on a clock.
         let running = |watch: &mut Watch| {
-            let until = std::time::Instant::now() + Duration::from_secs(30);
             while watch.stalled() {
-                assert!(std::time::Instant::now() < until, "the stream starts");
-                std::thread::sleep(STALLED_FOR);
                 watch.revive();
             }
         };
@@ -742,6 +740,39 @@ mod tests {
         let missed = watch.missed();
         assert_eq!(missed.runs, RESTARTS);
         assert!(!missed.state && !missed.settings && missed.repositories.is_empty());
+    }
+
+    /// host-events, "Another process writes the records" (D4): a write to
+    /// a repository's records that another process makes, with no command
+    /// telling the host process, comes as a burst of the system's file
+    /// events that the watch reads as that repository's change. The wait
+    /// is on the burst, on the paused clock, with no bound of its own.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_write_to_a_repositorys_records_is_read_as_its_change() {
+        let scratch = Scratch::new("records-write");
+        let common = scratch.0.join("repo.git");
+        for p in [common.join("refs"), common.join("sluice/main/submissions")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+        let (mut watch, mut bursts) = Watch::new().unwrap();
+        watch.repositories(std::slice::from_ref(&common));
+        while watch.stalled() {
+            watch.revive();
+        }
+        std::fs::write(common.join("sluice/main/submissions/3.json"), "{}").unwrap();
+        loop {
+            let burst = bursts.next().await.expect("the watch lives");
+            let Ok(events) = burst else { continue };
+            let seen = watch.seen(
+                events
+                    .iter()
+                    .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
+            );
+            if seen.repositories.contains(&common) {
+                break;
+            }
+        }
     }
 
     /// D4: an event tells of a change to a repository's refs and records,

@@ -18,6 +18,9 @@ use sluice_seams::Place;
 
 use super::{Endpoint, EngineTls, ENGINE_WAIT};
 
+#[cfg(test)]
+pub(crate) mod fake;
+
 /// The label a container carries to be a place's whatever it mounts or
 /// publishes: its value, the place's `SLUICE_PLACE`.
 pub const PLACE_LABEL: &str = "sluice.place";
@@ -35,6 +38,55 @@ const LIST_MOST: u64 = 16 << 20;
 /// What an answer's head may take beyond its body, over a unix socket.
 const HEAD_MOST: u64 = 64 << 10;
 
+/// How the engine client's calls reach a container engine at an
+/// endpoint: the seam between what the client asks and decides of the
+/// answers, and the connection that carries each call (design D2, D5).
+/// [`Sockets`] is the host's. A unit test gives a fake in this process
+/// that binds no socket (`fake::Engines`).
+pub(crate) trait Transport: Send + Sync {
+    /// `GET /_ping` at `at`: `Ok` when it answers `200`, else what it did,
+    /// in words.
+    fn ping(&self, at: &Endpoint) -> std::result::Result<(), String>;
+
+    /// One call to the engine at `at`: its status and body, the body read
+    /// to at most `most` bytes, the answer waited for up to `wait`; else
+    /// what went wrong, in words.
+    fn call(
+        &self,
+        at: &Endpoint,
+        method: &str,
+        path: &str,
+        wait: Duration,
+        most: u64,
+    ) -> std::result::Result<(u16, Vec<u8>), String>;
+}
+
+/// The host's way to its engines: each endpoint's own unix socket, or its
+/// TCP address, plain or over TLS.
+pub(crate) struct Sockets;
+
+impl Transport for Sockets {
+    fn ping(&self, at: &Endpoint) -> std::result::Result<(), String> {
+        match at {
+            Endpoint::Unix(socket) => super::ping(socket),
+            Endpoint::Tcp { port, tls, .. } => {
+                super::ping_tcp(&at.host_part(), *port, tls.as_ref())
+            }
+        }
+    }
+
+    fn call(
+        &self,
+        at: &Endpoint,
+        method: &str,
+        path: &str,
+        wait: Duration,
+        most: u64,
+    ) -> std::result::Result<(u16, Vec<u8>), String> {
+        call(at, method, path, wait, most)
+    }
+}
+
 /// 34, previews-1 clause 101, record 0121 (decisions 2, 4, 5): remove every
 /// container `place` left at each engine of `endpoints` that answers, as
 /// [`owned`] tells them, each with its anonymous volumes, a running one
@@ -47,6 +99,15 @@ const HEAD_MOST: u64 = 64 << 10;
 /// listing or a removal fails, the rest go on, and then this fails with
 /// each container left, by its first name, and the engine's words.
 pub fn end_containers(endpoints: &[Endpoint], place: &Place) -> Result<()> {
+    end_containers_over(&Sockets, endpoints, place)
+}
+
+/// [`end_containers`], each call reaching its engine by `transport`.
+pub(crate) fn end_containers_over(
+    transport: &dyn Transport,
+    endpoints: &[Endpoint],
+    place: &Place,
+) -> Result<()> {
     let mut asked = BTreeSet::new();
     let mut left = Vec::new();
     for e in endpoints {
@@ -60,14 +121,11 @@ pub fn end_containers(endpoints: &[Endpoint], place: &Place) -> Result<()> {
                 continue;
             }
         }
-        let answers = match e {
-            Endpoint::Unix(socket) => super::ping(socket),
-            Endpoint::Tcp { port, tls, .. } => super::ping_tcp(&e.host_part(), *port, tls.as_ref()),
-        };
-        if answers.is_err() {
+        if transport.ping(e).is_err() {
             continue;
         }
-        let listed = match call(e, "GET", "/containers/json?all=true", LIST_WAIT, LIST_MOST) {
+        let listing = transport.call(e, "GET", "/containers/json?all=true", LIST_WAIT, LIST_MOST);
+        let listed = match listing {
             Ok((200, body)) => match serde_json::from_slice::<serde_json::Value>(&body) {
                 Ok(serde_json::Value::Array(all)) => all,
                 _ => {
@@ -101,7 +159,7 @@ pub fn end_containers(endpoints: &[Endpoint], place: &Place) -> Result<()> {
                 continue;
             };
             let path = format!("/containers/{id}?force=true&v=true");
-            match call(e, "DELETE", &path, REMOVE_WAIT, HEAD_MOST) {
+            match transport.call(e, "DELETE", &path, REMOVE_WAIT, HEAD_MOST) {
                 // 404: gone already, which is what was asked.
                 Ok((204 | 404, _)) => tracing::info!(
                     sluice.place = %place.name,
@@ -149,9 +207,9 @@ fn words(status: u16, body: &[u8]) -> String {
     }
 }
 
-/// One call to the engine at `e`: its status and body, the body read to
-/// at most `most` bytes, the answer waited for up to `wait`; else what
-/// went wrong, in words.
+/// [`Sockets`]' call to the engine at `e`: its status and body, the body
+/// read to at most `most` bytes, the answer waited for up to `wait`; else
+/// what went wrong, in words.
 fn call(
     e: &Endpoint,
     method: &str,
@@ -478,6 +536,38 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// An engine's connection that gives its answer and holds open after it, as
+    /// one host's engine did (2026-11-11): a read past the answer would
+    /// wait, so this one fails the test.
+    struct HeldOpen<'a>(&'a [u8]);
+
+    impl std::io::Read for HeldOpen<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0.is_empty(), "read past the answer's end");
+            // A few bytes a read, so an answer comes in parts.
+            let n = buf.len().min(self.0.len()).min(7);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+
+    /// Record 0121 (design D4): an answer is read to the end it gives
+    /// itself, its last chunk, its `Content-Length` or a `204`, and never
+    /// to the close of a connection the engine holds open.
+    #[test]
+    fn an_answer_is_read_to_the_end_it_gives_itself() {
+        for answer in [
+            "HTTP/1.1 409 Conflict\r\nTransfer-Encoding: chunked\r\n\r\n\
+             1a\r\n{\"message\":\"it is in use\"}\r\n0\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nServer: Docker\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK",
+        ] {
+            let got = read_answer(&mut HeldOpen(answer.as_bytes()), 1 << 20).unwrap();
+            assert_eq!(String::from_utf8(got).unwrap(), answer);
+        }
+    }
+
     /// A preview's place under `dir`: its checkout, its scratch, its `web`
     /// port 20000 and its `SLUICE_PLACE`.
     fn place(dir: &Path) -> Place {
@@ -578,6 +668,112 @@ mod tests {
         };
         assert!(!owned(&mounting(Path::new("/")), &bare));
         assert!(!owned(&mounting(&sibling), &bare));
+    }
+
+    /// Record 0121's four containers for `p`, a [`place`] under `dir`: one
+    /// mounting a file of its checkout, one publishing its `web` port, one
+    /// labelled with its `SLUICE_PLACE`, and one of another checkout that
+    /// does none of these.
+    fn four_containers(p: &Place, dir: &Path) -> serde_json::Value {
+        let other = dir.join("previews/preview+2F0123456789ab-other/tls");
+        serde_json::json!([
+            fake::container("mounts", &[&p.path.join("tls/cert.pem")], &[], &[]),
+            fake::container("publishes", &[], &[20000], &[]),
+            fake::container("labelled", &[], &[], &[(PLACE_LABEL, "sluice-0a1b2c3d4e")]),
+            fake::container(
+                "other",
+                &[&other],
+                &[20001],
+                &[(PLACE_LABEL, "sluice-ffffffffff")]
+            ),
+        ])
+    }
+
+    /// 34, previews-1 clause 101, record 0121 (design D2, D4), the
+    /// preview-release spec's "Another checkout's container is left" at the
+    /// check profile's level: a container that mounts the checkout, one
+    /// that publishes its port and one labelled with its place are removed,
+    /// and one of another checkout is left; a link to the engine's socket
+    /// is the same engine, asked once.
+    #[test]
+    fn the_places_containers_are_removed_and_no_other() {
+        let dir = tempdir();
+        let p = place(&dir);
+        let engines = fake::Engines::default();
+        let socket = fake::socket_at(dir.join("e.sock"));
+        let engine = engines.serve(Endpoint::Unix(socket.clone()));
+        engine.hold(four_containers(&p, &dir));
+        let link = dir.join("l.sock");
+        std::os::unix::fs::symlink(&socket, &link).unwrap();
+
+        let both = [Endpoint::Unix(link), Endpoint::Unix(socket)];
+        end_containers_over(&engines, &both, &p).unwrap();
+        assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
+        assert_eq!(engine.listings(), 1, "one engine, asked once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Record 0121 (design D5): a removal the engine refuses is named with
+    /// the engine's words, the other containers are removed all the same,
+    /// and one the engine says is gone counts as removed; the next try
+    /// removes the one refused.
+    #[test]
+    fn a_removal_the_engine_refuses_is_named_and_the_rest_go_on() {
+        let dir = tempdir();
+        let p = place(&dir);
+        let engines = fake::Engines::default();
+        let at = Endpoint::Unix(fake::socket_at(dir.join("e.sock")));
+        let engine = engines.serve(at.clone());
+        let shown = four_containers(&p, &dir);
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        engine.hold_with(move || {
+            let mut all = shown.clone();
+            // Listed, then gone before its removal: the engine answers 404.
+            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                let vanished = fake::container("vanished", &[], &[20000], &[]);
+                all.as_array_mut().unwrap().push(vanished);
+            }
+            all
+        });
+        engine.refuse("mounts", 1);
+
+        let e = end_containers_over(&engines, std::slice::from_ref(&at), &p)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            e,
+            format!(
+                "could not remove the containers preview/0123456789ab left: mounts: {}",
+                fake::REFUSED.1
+            )
+        );
+        assert_eq!(engine.removed(), ["publishes", "labelled"]);
+
+        end_containers_over(&engines, &[at], &p).unwrap();
+        assert_eq!(engine.removed(), ["publishes", "labelled", "mounts"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Record 0121 (design D4): where no engine answers, there is nothing
+    /// to end: no endpoint, a socket path with nothing at it, and an engine
+    /// that answers its ping with a 500 are each passed over, the last
+    /// asked nothing past its ping.
+    #[test]
+    fn a_host_with_no_engine_has_no_container_to_end() {
+        let dir = tempdir();
+        let p = place(&dir);
+        let engines = fake::Engines::default();
+        let end = |endpoints: &[Endpoint]| end_containers_over(&engines, endpoints, &p);
+        end(&[]).unwrap();
+        end(&[Endpoint::Unix(dir.join("none.sock"))]).unwrap();
+        let failing = fake::socket_at(dir.join("e.sock"));
+        engines
+            .serve(Endpoint::Unix(failing.clone()))
+            .failing_ping("answered HTTP/1.0 500 Internal Server Error")
+            .hold(four_containers(&p, &dir));
+        end(&[Endpoint::Unix(failing.clone())]).unwrap();
+        assert_eq!(engines.asked(), [format!("{} ping", failing.display())]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A directory of the test's own, resolved.

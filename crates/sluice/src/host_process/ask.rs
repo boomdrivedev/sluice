@@ -322,31 +322,36 @@ pub fn note(here: &Here<'_, '_>) {
 /// words (133), the records read as last fetched. With `afresh`, the
 /// reading is one begun after the ask.
 pub fn read(here: &Here<'_, '_>, afresh: bool) -> Option<Reading> {
-    match here.host.host_process().read(here, afresh) {
-        Ok(r) if r.current => {
-            if let Some(words) = &r.refused {
-                crate::telemetry::warn(&format!(
-                    "sluice: warning: sluice's host process could not read the repository's remote, so this reads it as last fetched: {words}"
-                ));
-            }
-            Some(r)
-        }
+    let read = here.host.host_process().read(here, afresh);
+    if let Some(words) = read_said(&read) {
+        crate::telemetry::warn(&words);
+    }
+    read.ok()
+}
+
+/// What a read says on stderr of the reading `read` it was answered with
+/// ([`read`]): the remote's refusal of a current reading; of one that is
+/// not current, when `sluice host` last read the repository; of none,
+/// why; `None` where it says nothing.
+fn read_said(read: &Result<Reading>) -> Option<String> {
+    match read {
+        Ok(r) if r.current => r.refused.as_ref().map(|words| {
+            format!(
+                "sluice: warning: sluice's host process could not read the repository's remote, so this reads it as last fetched: {words}"
+            )
+        }),
         Ok(r) => {
             let when = match &r.ended {
                 Some(at) => format!("last read it at {at}"),
                 None => "has not read it yet".to_string(),
             };
-            crate::telemetry::warn(&format!(
+            Some(format!(
                 "sluice: warning: sluice's host process {when}; this reads the repository as the host holds it"
-            ));
-            Some(r)
+            ))
         }
-        Err(e) => {
-            crate::telemetry::warn(&format!(
-                "sluice: warning: sluice's host process could not be reached; this reads the repository as the host holds it: {e:#}"
-            ));
-            None
-        }
+        Err(e) => Some(format!(
+            "sluice: warning: sluice's host process could not be reached; this reads the repository as the host holds it: {e:#}"
+        )),
     }
 }
 
@@ -512,5 +517,48 @@ impl HostProcess for Unasked {
         _: &super::protocol::WaitAsk,
     ) -> Result<super::protocol::WaitStep> {
         Err(anyhow!("no host process is asked"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(current: bool, ended: Option<&str>, refused: Option<&str>) -> Reading {
+        Reading {
+            current,
+            ended: ended.map(str::to_string),
+            refused: refused.map(str::to_string),
+            looked: false,
+            stale: Default::default(),
+        }
+    }
+
+    /// 129 (design D16; the change `sluice-host-answers-every-read`,
+    /// design D4): a read whose reading did not come within its bound is
+    /// answered all the same, and says when `sluice host` last read the
+    /// repository, or that it has not; a current reading says nothing but
+    /// a remote's refusal, in the remote's words (133); a host process
+    /// that could not be reached is said with why.
+    #[test]
+    fn a_read_says_when_the_host_process_last_read_the_repository() {
+        let late = read_said(&Ok(reading(false, Some("2026-12-02T10:00:00Z"), None))).unwrap();
+        assert!(
+            late.contains("sluice's host process last read it at 2026-12-02T10:00:00Z")
+                && late.contains("reads the repository as the host holds it"),
+            "{late}"
+        );
+        let never = read_said(&Ok(reading(false, None, None))).unwrap();
+        assert!(never.contains("has not read it yet"), "{never}");
+        assert_eq!(read_said(&Ok(reading(true, Some("now"), None))), None);
+        let refused = read_said(&Ok(reading(true, Some("now"), Some("origin: 503")))).unwrap();
+        assert!(
+            refused.ends_with("as last fetched: origin: 503"),
+            "{refused}"
+        );
+        let unreached = read_said(&Err(anyhow!("connecting: refused"))).unwrap();
+        assert!(
+            unreached.contains("could not be reached") && unreached.contains("connecting: refused")
+        );
     }
 }

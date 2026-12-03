@@ -132,6 +132,8 @@ use sluice_seams::{
 
 use crate::runs::{dir_name, flat_name, ReleaseWith, Request, Runs, SESSION};
 
+#[cfg(test)]
+mod checkout_tests;
 mod worktrees;
 pub use worktrees::{GitWorktrees, Worktrees};
 
@@ -442,13 +444,6 @@ fn list_dirs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// The repository's directory under the user's, which holds the scratch
-/// of the checkouts the repository at the common directory `common` makes
-/// now: what a test's repository leaves there is removed through it.
-pub fn repository_scratch(common: &Path) -> Result<PathBuf> {
-    Ok(user_scratch()?.join(repository_key(common)))
-}
-
 /// Whether `dir` is named as [`scratch_name`] names a scratch directory.
 fn is_scratch_name(dir: &OsString) -> bool {
     dir.to_str()
@@ -686,7 +681,12 @@ fn held_by_another(held: &Path, port: u32, record: &Path) -> Result<bool> {
 /// record is `record`, the lowest run of as many ports as `ports` names,
 /// from its `ports_from`, in which no port is held by a live place and
 /// each port is free; each name's `SLUICE_PORT_<NAME>` and its port.
-fn hold_ports(dir: &Path, ports: &Ports, record: &Path) -> Result<BTreeMap<String, String>> {
+fn hold_ports(
+    dir: &Path,
+    ports: &Ports,
+    record: &Path,
+    free: &dyn Fn(u16) -> bool,
+) -> Result<BTreeMap<String, String>> {
     let _lock = lock_ports(dir)?;
     let held = dir.join("held");
     std::fs::create_dir_all(&held).with_context(|| format!("creating {}", held.display()))?;
@@ -695,7 +695,7 @@ fn hold_ports(dir: &Path, ports: &Ports, record: &Path) -> Result<BTreeMap<Strin
     while first + n <= 65536 {
         let mut taken = None;
         for port in first..first + n {
-            if held_by_another(&held, port, record)? || !port_free(port as u16) {
+            if held_by_another(&held, port, record)? || !free(port as u16) {
                 taken = Some(port);
                 break;
             }
@@ -757,6 +757,10 @@ pub struct Places {
     containers: Option<ContainerEnd>,
     /// The repository's worktrees, as git keeps them.
     worktrees: Rc<dyn Worktrees>,
+    /// Whether a port of the host is free, as [`port_free`] reads the
+    /// host's own: the one reading of the host's listeners a place's ports
+    /// are held against.
+    free: Rc<dyn Fn(u16) -> bool>,
     /// The repository's key, [`repository_key`], once made.
     key: std::cell::OnceCell<String>,
 }
@@ -773,8 +777,17 @@ impl Places {
             scratch_root: None,
             release: None,
             containers: None,
+            free: Rc::new(port_free),
             key: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Read whether a port of the host is free with `free`, in place of
+    /// the host's own listeners: a unit's table of the ports in use.
+    #[cfg(test)]
+    pub fn probing_ports(mut self, free: impl Fn(u16) -> bool + 'static) -> Self {
+        self.free = Rc::new(free);
+        self
     }
 
     /// Read whether a policy names a session's place's release command
@@ -1154,6 +1167,7 @@ impl Places {
     }
 
     /// Hold ports in `dir` rather than the host's own.
+    #[cfg(test)]
     pub fn with_ports(mut self, dir: PathBuf) -> Self {
         self.ports = Some(dir);
         self
@@ -1646,49 +1660,6 @@ pub fn parse_worktree_entries(out: &[u8]) -> Vec<(PathBuf, Listed)> {
     found
 }
 
-/// The worktrees `git worktree list --porcelain -z` names with a branch
-/// checked out: a bare entry, a detached one and one whose directory is
-/// gone (`prunable`) are left out. What [`Checkout::checked_out`] reads
-/// with no process is this, which its tests compare it with.
-pub fn parse_worktree_list(out: &[u8]) -> Vec<CheckedOut> {
-    let mut found = Vec::new();
-    let mut fields: Vec<&[u8]> = Vec::new();
-    let mut flush = |fields: &mut Vec<&[u8]>| {
-        let mut worktree = None;
-        let mut head = None;
-        let mut branch = None;
-        let mut gone = false;
-        for f in fields.drain(..) {
-            let f = String::from_utf8_lossy(f);
-            if let Some(w) = f.strip_prefix("worktree ") {
-                worktree = Some(PathBuf::from(w));
-            } else if let Some(h) = f.strip_prefix("HEAD ") {
-                head = Some(Rev(h.to_string()));
-            } else if let Some(b) = f.strip_prefix("branch refs/heads/") {
-                branch = Some(b.to_string());
-            } else if f.starts_with("prunable") {
-                gone = true;
-            }
-        }
-        if let (Some(worktree), Some(head), Some(branch), false) = (worktree, head, branch, gone) {
-            found.push(CheckedOut {
-                worktree,
-                branch,
-                head,
-            });
-        }
-    };
-    for f in out.split(|b| *b == 0) {
-        if f.is_empty() {
-            flush(&mut fields);
-        } else {
-            fields.push(f);
-        }
-    }
-    flush(&mut fields);
-    found
-}
-
 /// The names of a preview begin so (previews-1 clause 98).
 pub const PREVIEW: &str = "preview/";
 
@@ -1747,7 +1718,7 @@ impl Checkout for Places {
             format!("sluice-{}", &blob_hash(&record.to_string_lossy())?[..10]),
         )]);
         if let Some(ports) = &ports {
-            made.ports = hold_ports(&self.ports()?, ports, &record)?;
+            made.ports = hold_ports(&self.ports()?, ports, &record, &*self.free)?;
             self.write_record(name, &made)?;
             env.extend(made.ports.clone());
         }
@@ -2027,7 +1998,7 @@ impl Checkout for Places {
                 // release reads.
                 self.write_record(&name, &made)?;
                 if let Some(ports) = Ports::read(checkout)? {
-                    made.ports = hold_ports(&self.ports()?, &ports, &record)?;
+                    made.ports = hold_ports(&self.ports()?, &ports, &record, &*self.free)?;
                     self.write_record(&name, &made)?;
                 }
                 (made, None)
@@ -2106,7 +2077,7 @@ impl Checkout for Places {
         self.write_record(name, &made)?;
         if let Some(ports) = &ports {
             made.names = self.preview_names(ports, rev, branch)?;
-            made.ports = hold_ports(&self.ports()?, ports, &record)?;
+            made.ports = hold_ports(&self.ports()?, ports, &record, &*self.free)?;
             self.write_record(name, &made)?;
         }
         for (label, template) in addresses {
@@ -2202,11 +2173,14 @@ impl Checkout for Places {
 #[cfg(test)]
 mod tests {
     use super::{
-        fill, free_ports, hold_ports, label, own_dir, port_free, repository, repository_key,
-        scratch_name, slug, user_scratch, GitWorktrees, Kind, Made, Places, Ports,
+        fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, repository,
+        repository_key, scratch_name, slug, user_scratch, GitWorktrees, Kind, Listed, Made,
+        PlaceRuns, Places, Ports, Worktrees,
     };
-    use crate::runs::{dir_name, Runs};
-    use sluice_seams::{Checkout, LastResult, Rev, RunOutcome, SessionRunKind};
+    use crate::runs::{dir_name, ReleaseWith, Runs};
+    use sluice_seams::{
+        CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
+    };
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::rc::Rc;
@@ -2224,17 +2198,22 @@ mod tests {
     }
 
     /// A directory of the test's own for held ports and the records that
-    /// hold them, and the first of `n` free ports from `from`, so tests
-    /// beside each other and the host's own listeners keep apart.
-    fn ports_scratch(test: &str, from: u32, n: u32) -> (std::path::PathBuf, u32) {
-        let root = std::env::temp_dir().join(format!("sluice-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let from = from + std::process::id() % 500;
-        let base = (from..60000)
-            .find(|b| (*b..*b + n).all(|p| port_free(p as u16)))
-            .expect("a free run of ports");
-        (root, base)
+    /// hold them, and the first port of its runs: the host's listeners are
+    /// a table of the test's (`in_use`), so no port of the host is bound.
+    fn ports_scratch(test: &str, from: u32, _n: u32) -> (std::path::PathBuf, u32) {
+        let root = tempfile::Builder::new()
+            .prefix(&format!("sluice-{test}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
+        (root, from)
+    }
+
+    /// The host's listeners as a test sets them: each port of `in_use` is
+    /// listened on, and every other is free.
+    fn in_use(ports: &[u32]) -> impl Fn(u16) -> bool {
+        let taken: std::collections::BTreeSet<u16> = ports.iter().map(|p| *p as u16).collect();
+        move |port| !taken.contains(&port)
     }
 
     fn ports(n: usize, from: u32) -> Ports {
@@ -2261,9 +2240,9 @@ mod tests {
     fn policies_of_different_lengths_hold_no_port_twice() {
         let (root, base) = ports_scratch("ports-lengths", 30000, 60);
         let dir = root.join("ports");
-        let a = hold_ports(&dir, &ports(21, base), &record(&root, "a")).unwrap();
+        let a = hold_ports(&dir, &ports(21, base), &record(&root, "a"), &in_use(&[])).unwrap();
         assert_eq!(held(&a), (base..base + 21).collect());
-        let b = hold_ports(&dir, &ports(19, base), &record(&root, "b")).unwrap();
+        let b = hold_ports(&dir, &ports(19, base), &record(&root, "b"), &in_use(&[])).unwrap();
         assert_eq!(b.len(), 19);
         assert!(held(&a).is_disjoint(&held(&b)), "{a:?} {b:?}");
         assert_eq!(held(&b), (base + 21..base + 40).collect());
@@ -2277,20 +2256,26 @@ mod tests {
         let (root, base) = ports_scratch("ports-gone", 33000, 10);
         let dir = root.join("ports");
         let first = record(&root, "first");
-        let a = hold_ports(&dir, &ports(3, base), &first).unwrap();
+        let a = hold_ports(&dir, &ports(3, base), &first, &in_use(&[])).unwrap();
         assert_eq!(held(&a), (base..base + 3).collect());
         std::fs::remove_file(&first).unwrap();
         let second = record(&root, "second");
-        let b = hold_ports(&dir, &ports(3, base), &second).unwrap();
+        let b = hold_ports(&dir, &ports(3, base), &second, &in_use(&[])).unwrap();
         assert_eq!(held(&b), (base..base + 3).collect());
         // Freed by its release, they go to the next place.
         free_ports(&dir, &b, &second).unwrap();
-        let c = hold_ports(&dir, &ports(3, base), &record(&root, "third")).unwrap();
+        let c = hold_ports(&dir, &ports(3, base), &record(&root, "third"), &in_use(&[])).unwrap();
         assert_eq!(held(&c), (base..base + 3).collect());
         // A release of a place whose ports went to another frees none of
         // them.
         free_ports(&dir, &a, &first).unwrap();
-        let d = hold_ports(&dir, &ports(3, base), &record(&root, "fourth")).unwrap();
+        let d = hold_ports(
+            &dir,
+            &ports(3, base),
+            &record(&root, "fourth"),
+            &in_use(&[]),
+        )
+        .unwrap();
         assert!(held(&c).is_disjoint(&held(&d)), "{c:?} {d:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2301,10 +2286,13 @@ mod tests {
     fn a_port_in_use_is_passed_by() {
         let (root, base) = ports_scratch("ports-in-use", 36000, 10);
         let dir = root.join("ports");
-        let _listening =
-            std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, (base + 1) as u16))
-                .unwrap();
-        let a = hold_ports(&dir, &ports(2, base), &record(&root, "a")).unwrap();
+        let a = hold_ports(
+            &dir,
+            &ports(2, base),
+            &record(&root, "a"),
+            &in_use(&[base + 1]),
+        )
+        .unwrap();
         assert_eq!(held(&a), [base + 2, base + 3].into());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2368,8 +2356,10 @@ mod tests {
         places.write_record(&name, &made).unwrap();
         let held = places.lock_records().unwrap();
         std::thread::scope(|s| {
+            // While the test holds the lock, the keeper keeps nothing,
+            // however far it has gone: it waits for the lock, or has not
+            // reached it.
             let keeping = s.spawn(|| open().ran(&name, &last()));
-            std::thread::sleep(std::time::Duration::from_millis(300));
             assert!(
                 places
                     .read_record(&name)
@@ -2651,6 +2641,225 @@ mod tests {
         assert!(
             format!("{e}").contains("[preview] addresses api names {name.api}"),
             "{e}"
+        );
+    }
+
+    /// A folder of the test's own, removed when dropped.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(what: &str) -> Dir {
+            let dir =
+                std::env::temp_dir().join(format!("sluice-places-{what}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(std::fs::canonicalize(&dir).unwrap())
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The repository's worktrees as git keeps them, in the test's own
+    /// process: a checkout added is a folder, and one locked is refused
+    /// removal in git's words, as `git worktree remove --force` refuses it.
+    #[derive(Default)]
+    struct Kept(std::cell::RefCell<BTreeMap<std::path::PathBuf, Listed>>);
+
+    impl Worktrees for Kept {
+        fn listed(&self, path: &Path) -> anyhow::Result<bool> {
+            Ok(self.0.borrow().contains_key(path))
+        }
+
+        fn entry(&self, path: &Path) -> anyhow::Result<Option<Listed>> {
+            Ok(self.0.borrow().get(path).cloned())
+        }
+
+        fn checked_out(&self) -> anyhow::Result<Vec<CheckedOut>> {
+            Ok(Vec::new())
+        }
+
+        fn add(&self, path: &Path, rev: &Rev) -> anyhow::Result<()> {
+            std::fs::create_dir_all(path)?;
+            self.0.borrow_mut().insert(
+                path.to_path_buf(),
+                Listed {
+                    head: Some(rev.clone()),
+                    locked: None,
+                },
+            );
+            Ok(())
+        }
+
+        fn clean(&self, _: &Path) -> anyhow::Result<bool> {
+            Ok(true)
+        }
+
+        fn unlock(&self, path: &Path) -> anyhow::Result<()> {
+            if let Some(listed) = self.0.borrow_mut().get_mut(path) {
+                listed.locked = None;
+            }
+            Ok(())
+        }
+
+        fn remove(&self, path: &Path) -> anyhow::Result<Result<(), String>> {
+            if let Some(why) = self.0.borrow().get(path).and_then(|l| l.locked.clone()) {
+                return Ok(Err(format!(
+                    "fatal: cannot remove a locked working tree, lock reason: {why}"
+                )));
+            }
+            std::fs::remove_dir_all(path)?;
+            self.0.borrow_mut().remove(path);
+            Ok(Ok(()))
+        }
+
+        fn prune(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Runs of which none is going and none stored a release.
+    struct NoRuns;
+
+    impl PlaceRuns for NoRuns {
+        fn any_going(&self, _: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn discard(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn discard_all(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn end_keeping(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn release_dir(&self, place: &str) -> std::path::PathBuf {
+            std::path::PathBuf::from(place)
+        }
+        fn release_gone(&self, _: &str, _: &Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+        fn remove(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn release_keeping(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn remove_all_with(&self, _: &str, _: ReleaseWith) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The places of a repository whose common directory is `dir`, over
+    /// `kept` and no runs.
+    fn kept_places(dir: &Dir, kept: &Rc<Kept>) -> Places {
+        Places::new(&dir.0, kept.clone(), Rc::new(NoRuns)).with_scratch_root(dir.0.join("u"))
+    }
+
+    /// 123, record 0122 (design D4): a candidate's checkout locked for any
+    /// reason but git's own `initializing` is a hold sluice keeps: its
+    /// release fails naming the lock, or that it gives no reason, and
+    /// git's words; the checkout stays, and once unlocked it is released.
+    #[test]
+    fn a_checkout_locked_for_another_reason_is_held() {
+        let dir = Dir::new("locked-held");
+        let kept = Rc::new(Kept::default());
+        let p = kept_places(&dir, &kept);
+        let name = "sluice/try/bolt/x/1";
+        let rev = Rev("0123456789abcdef0123456789abcdef01234567".into());
+        for (reason, said) in [
+            ("a person looks at it", "reason: a person looks at it"),
+            ("", "no reason given"),
+        ] {
+            let place = p.materialize(name, &rev, &Settings::new()).unwrap();
+            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = Some(reason.into());
+            let err = format!("{:#}", p.release(name).unwrap_err());
+            assert!(
+                err.contains(&format!(
+                    "{} is locked ({said}), a hold sluice keeps: git worktree remove: \
+                     fatal: cannot remove a locked working tree",
+                    place.path.display()
+                )),
+                "{err}"
+            );
+            assert!(place.path.is_dir(), "the checkout stays");
+            assert_eq!(p.made().unwrap(), [name]);
+            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = None;
+            p.release(name).unwrap();
+            assert!(!place.path.exists());
+            assert!(p.made().unwrap().is_empty());
+        }
+    }
+
+    /// 97, 123, record 0115; rule core.16: a worktree's place is no place
+    /// sluice made, and is gone only once its folder is: git listing no
+    /// such worktree leaves it held.
+    #[test]
+    fn a_worktrees_place_is_gone_only_with_its_folder() {
+        let dir = Dir::new("session-gone");
+        let kept = Rc::new(Kept::default());
+        let p = kept_places(&dir, &kept);
+        let worktree = dir.0.join("wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let place = p
+            .adopt(
+                worktree.to_str().unwrap(),
+                "bolt/x",
+                &Settings::new(),
+                "now",
+            )
+            .unwrap();
+        assert!(!kept.listed(&worktree).unwrap());
+        assert!(!p.gone(&place.name).unwrap());
+        assert!(!p.session_places().unwrap()[0].gone);
+        std::fs::remove_dir_all(&worktree).unwrap();
+        assert!(p.gone(&place.name).unwrap());
+        assert!(p.session_places().unwrap()[0].gone);
+    }
+
+    /// `git worktree list --porcelain -z` as git writes it: the main
+    /// worktree, a linked one, a detached one locked with no reason, one
+    /// locked for a reason whose folder is gone, which git keeps, one
+    /// whose folder is gone and which git would prune, and a bare entry.
+    const LISTED: &[u8] = b"worktree /r\0HEAD 1111111111111111111111111111111111111111\0\
+        branch refs/heads/main\0\0\
+        worktree /w/linked\0HEAD 2222222222222222222222222222222222222222\0\
+        branch refs/heads/unit/linked\0\0\
+        worktree /w/detached\0HEAD 3333333333333333333333333333333333333333\0detached\0locked\0\0\
+        worktree /w/held\0HEAD 4444444444444444444444444444444444444444\0\
+        branch refs/heads/unit/held\0locked away for now\0\0\
+        worktree /w/gone\0HEAD 5555555555555555555555555555555555555555\0\
+        branch refs/heads/unit/gone\0prunable gitdir file points to non-existent location\0\0\
+        worktree /b.git\0bare\0\0";
+
+    /// Record 0122 (design D3, D4): each worktree git lists is read by its
+    /// folder, with the revision it holds and the reason git keeps it
+    /// locked, empty for a lock given none.
+    #[test]
+    fn gits_list_is_read_worktree_by_worktree() {
+        let listed = |at: &str, head: Option<char>, locked: Option<&str>| {
+            (
+                std::path::PathBuf::from(at),
+                Listed {
+                    head: head.map(|d| Rev(d.to_string().repeat(40))),
+                    locked: locked.map(str::to_string),
+                },
+            )
+        };
+        assert_eq!(
+            parse_worktree_entries(LISTED),
+            [
+                listed("/r", Some('1'), None),
+                listed("/w/linked", Some('2'), None),
+                listed("/w/detached", Some('3'), Some("")),
+                listed("/w/held", Some('4'), Some("away for now")),
+                listed("/w/gone", Some('5'), None),
+                listed("/b.git", None, None),
+            ]
         );
     }
 }

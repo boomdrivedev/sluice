@@ -1117,8 +1117,40 @@ fn passed(report: &RunReport) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::changed_text;
+    use super::{changed_text, opening};
+    use sluice_core::session::SessionWork;
     use sluice_seams::Rev;
+
+    /// The exec-checks spec's "A worktree behind its branch" and "No
+    /// history in common" (36, 70; design D6): a run opens with where the
+    /// worktree left its branch, and the branch's revision where it moved
+    /// on past it; a head that shares no history with the branch runs
+    /// every required check, and says so.
+    #[test]
+    fn a_run_opens_with_where_the_worktree_left_its_branch() {
+        let (cut, now) = (Rev("1a2b3c4d5e".into()), Rev("9f8e7d6c5b".into()));
+        let checks = |since: Option<&Rev>| SessionWork::Checks {
+            since: since.cloned(),
+            beyond: Vec::new(),
+        };
+        assert_eq!(
+            opening(&checks(Some(&cut)), "bolt/x", &cut),
+            "running the checks the worktree's own changes affect since 1a2b3c4 on bolt/x"
+        );
+        assert_eq!(
+            opening(&checks(Some(&cut)), "bolt/x", &now),
+            "running the checks the worktree's own changes affect since 1a2b3c4 on bolt/x, \
+             now at 9f8e7d6"
+        );
+        assert_eq!(
+            opening(&checks(None), "bolt/x", &now),
+            "running every required check: the worktree's head shares no history with bolt/x"
+        );
+        assert_eq!(
+            opening(&SessionWork::Again(vec!["a:test".into()]), "bolt/x", &now),
+            "replayed with no result sluice recorded: a:test; running them again"
+        );
+    }
 
     /// 92: a run not recorded because its worktree changed names what
     /// changed, up to five paths, and says a check may have written them.

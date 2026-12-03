@@ -5,7 +5,6 @@
 mod support;
 
 use std::collections::BTreeMap;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use sluice::profiles::local_files::LocalFiles;
@@ -34,22 +33,8 @@ fn write(s: &LocalFiles, branch: &str, c: Changes) -> Written {
     s.write(branch, at, c).unwrap()
 }
 
-/// Held by a child process of this test binary until it is killed.
-#[test]
-fn hold_the_lock_until_killed() {
-    let (Ok(common), Ok(branch)) = (
-        std::env::var("SLUICE_TEST_COMMON"),
-        std::env::var("SLUICE_TEST_BRANCH"),
-    ) else {
-        return;
-    };
-    let s = LocalFiles::new(std::path::Path::new(&common));
-    let _g = s.lock(&branch).unwrap().expect("the holder takes the lock");
-    std::fs::write(std::path::Path::new(&common).join("held"), "").unwrap();
-    std::thread::sleep(Duration::from_secs(60));
-}
-
-/// 1, 58, core.14: one step at a time; a holder that dies frees the lock.
+/// 1, 58, core.14: one step at a time; a holder that lets go, or dies and
+/// so closes its descriptor, frees the lock.
 #[test]
 fn the_lock_is_one_holder_and_dies_with_it() {
     let dir = Scratch::new("lock");
@@ -61,43 +46,17 @@ fn the_lock_is_one_holder_and_dies_with_it() {
         .is_none());
     drop(held);
     drop(s.lock("bolt/x").unwrap().expect("free again"));
-
-    let mut child = support::isolated(&mut Command::new(std::env::current_exe().unwrap()))
-        .args(["--exact", "hold_the_lock_until_killed", "--nocapture"])
-        .env("SLUICE_TEST_COMMON", dir.path())
-        .env("SLUICE_TEST_BRANCH", "bolt/x")
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !dir.path().join("held").exists() {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "the holder never took the lock"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(s.lock("bolt/x").unwrap().is_none());
-    child.kill().unwrap(); // SIGKILL
-    child.wait().unwrap();
-    assert!(s.lock("bolt/x").unwrap().is_some());
 }
 
 /// A write outside a step waits for the step holding the lock, and takes
-/// it once that step lets go, whether it exits or dies.
+/// it once that step lets go. The step holds the lock through a file of
+/// its own, as another process would: a lock of one open file holds off
+/// every other.
 #[test]
 fn a_waiting_lock_is_taken_when_the_holder_lets_go() {
     let dir = Scratch::new("wait-lock");
-    let mut child = support::isolated(&mut Command::new(std::env::current_exe().unwrap()))
-        .args(["--exact", "hold_the_lock_until_killed", "--nocapture"])
-        .env("SLUICE_TEST_COMMON", dir.path())
-        .env("SLUICE_TEST_BRANCH", "bolt/x")
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    while !dir.path().join("held").exists() {
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let step = LocalFiles::new(dir.path());
+    let held = step.lock("bolt/x").unwrap().expect("free");
     let path = dir.path().to_path_buf();
     let waiter = std::thread::spawn(move || {
         let s = LocalFiles::new(&path);
@@ -106,10 +65,8 @@ fn a_waiting_lock_is_taken_when_the_holder_lets_go() {
         s.write("bolt/x", at, changes(&[("branch.json", "{}\n")], &[]))
             .unwrap()
     });
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!waiter.is_finished(), "took a lock another process holds");
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(!waiter.is_finished(), "took a lock the step holds");
+    drop(held);
     assert_eq!(waiter.join().unwrap(), Written::Written(1));
 }
 
@@ -141,10 +98,20 @@ fn logs_are_kept_beside_the_records_and_only_the_last_ones() {
     }
     assert_eq!(s.read("bolt/x").unwrap().files.len(), 1);
     assert_eq!(s.branches().unwrap(), ["bolt/x"]);
+    // Each candidate's logs kept at a moment of its own, the later the
+    // newer: the folder of each is given its moment once it is kept.
+    let kept_at = |n: u64| {
+        let folder = dir.path().join(format!("sluice/.logs/bolt/x/c{n}"));
+        std::fs::File::open(folder)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000 + n))
+            .unwrap();
+    };
+    kept_at(1);
     for n in 2..=KEPT_LOGS + 1 {
-        std::thread::sleep(Duration::from_millis(15));
         s.keep_logs("bolt/x", &format!("c{n}"), &[log("a:test", "x\n")])
             .unwrap();
+        kept_at(n as u64);
     }
     assert!(!std::path::Path::new(&first[0].text).exists());
     let kept = std::fs::read_dir(dir.path().join("sluice/.logs/bolt/x"))

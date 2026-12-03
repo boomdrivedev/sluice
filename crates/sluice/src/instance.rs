@@ -1045,6 +1045,37 @@ mod tests {
         on(text, processors, processors)
     }
 
+    /// `text` written as the host's settings, at a path of the test's own.
+    fn settings(what: &str, text: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("sluice-settings-{what}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    /// 124: every command but the hook reads the host's settings in full,
+    /// and refuses a field it does not know, naming the file and the
+    /// field; the hook reads what it guards by, passing over settings it
+    /// does not know, so they change nothing it guards; settings it cannot
+    /// read at all are refused naming the file, which the hook says once
+    /// and lets the transaction through.
+    #[test]
+    fn the_hook_reads_past_settings_it_does_not_know_and_no_other_command_does() {
+        let path = settings("later", "[runs]\nlater = 1\n");
+        let e = format!("{:#}", Instance::from_file(Some(&path), 4).unwrap_err());
+        assert!(
+            e.contains(&path.display().to_string()) && e.contains("later"),
+            "{e}"
+        );
+        let path = settings("known", "[runs]\ncores = 12\n\n[later]\nx = 1\n");
+        Instance::guarding_from(Some(&path)).unwrap();
+        let path = settings("unread", "[runs\nnot toml");
+        let e = format!("{:#}", Instance::guarding_from(Some(&path)).unwrap_err());
+        assert!(e.contains(&path.display().to_string()), "{e}");
+    }
+
     /// The settings `text` gives on a host of `all` cores that gives sluice
     /// `given` of them.
     fn on(text: &str, given: usize, all: usize) -> Result<Instance> {
@@ -1200,7 +1231,7 @@ mod tests {
         let made_as = |aws: &Aws, env: &[(&str, &str)]| -> String {
             let chain = crate::profiles::codebuild::sdk::Chain {
                 aws: aws.clone(),
-                files: Some(files.clone()),
+                files: files.clone(),
                 ..Default::default()
             };
             let loaded =

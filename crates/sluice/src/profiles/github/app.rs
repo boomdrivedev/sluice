@@ -62,7 +62,11 @@ use serde::Serialize;
 use serde_json::Value;
 use sluice_seams::Unanswered;
 
-use super::client::{Budget, Client, Reroute};
+pub use sluice_forge::Repo;
+
+#[cfg(test)]
+use super::client::Answerer;
+use super::client::{Budget, Client, Transport};
 use super::kept::{self, Allowance, Bot, Kept, Pause};
 use crate::identity::{Asked, Author, CredentialCommand};
 use crate::instance::{Forge, Source};
@@ -97,47 +101,6 @@ const BOT_FOR: TimeDelta = TimeDelta::days(1);
 
 /// The time now; a test's own clock in tests.
 pub type Now = Box<dyn Fn() -> DateTime<Utc>>;
-
-/// A repository on github.com.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Repo {
-    pub owner: String,
-    pub name: String,
-}
-
-impl Repo {
-    /// The repository a remote's URL names on github.com, in its HTTPS,
-    /// `ssh://` or `git@github.com:` form; `None` for any other host.
-    pub fn from_url(url: &str) -> Option<Repo> {
-        let path = [
-            "https://github.com/",
-            "ssh://git@github.com/",
-            "git@github.com:",
-        ]
-        .iter()
-        .find_map(|p| url.strip_prefix(p))?;
-        let path = path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        let (owner, name) = path.split_once('/')?;
-        if owner.is_empty() || name.is_empty() || name.contains('/') {
-            return None;
-        }
-        Some(Repo {
-            owner: owner.into(),
-            name: name.into(),
-        })
-    }
-
-    pub fn https(&self) -> String {
-        format!("https://github.com/{}/{}.git", self.owner, self.name)
-    }
-}
-
-impl std::fmt::Display for Repo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.owner, self.name)
-    }
-}
 
 /// The app's installation on a repository.
 pub struct Installation {
@@ -280,9 +243,9 @@ pub struct App {
     /// The client its calls go through, made at its first call
     /// ([`super::client`]).
     client: std::cell::OnceCell<Client>,
-    /// Where its connections go in place of the address a call names: a
-    /// test's; none, where the call names.
-    reroute: Option<Reroute>,
+    /// How its calls reach GitHub: over a connection to the address each
+    /// call names, or a test's way.
+    transport: Transport,
     /// The tokens it holds, its own or shared with the process's other
     /// apps ([`App::holding`]).
     tokens: Tokens,
@@ -347,7 +310,7 @@ impl App {
             git: GIT.into(),
             now,
             client: std::cell::OnceCell::new(),
-            reroute: None,
+            transport: Transport::Network,
             tokens: Tokens::default(),
             login: RefCell::default(),
             bot: RefCell::default(),
@@ -419,10 +382,11 @@ impl App {
         self
     }
 
-    /// `self`, each connection given to `reroute` first: a test's, which
-    /// can send a call where no connection is ever made.
-    pub fn rerouting(mut self, reroute: Reroute) -> App {
-        self.reroute = Some(reroute);
+    /// `self`, each call answered by `answerer` in this process with no
+    /// connection: a test's fake GitHub.
+    #[cfg(test)]
+    pub fn answered_by(mut self, answerer: Answerer) -> App {
+        self.transport = Transport::Answered(answerer);
         self.client = std::cell::OnceCell::new();
         self
     }
@@ -1289,7 +1253,7 @@ impl App {
         if let Some(c) = self.client.get() {
             return Ok(c);
         }
-        let c = Client::new(self.reroute.clone()).map_err(|e| Failed::new(Judged::Never, e))?;
+        let c = Client::new(self.transport.clone()).map_err(|e| Failed::new(Judged::Never, e))?;
         Ok(self.client.get_or_init(|| c))
     }
 
@@ -1556,95 +1520,45 @@ mod tests {
         assert!(iat <= at.timestamp() && exp > at.timestamp());
     }
 
-    /// Requests a server on this host answers, each with what `answer`
-    /// gives for its method, path and body, until the test ends; and each
-    /// request's method, path and body as it came.
-    fn serve(
-        answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
-    ) {
-        use std::io::{BufRead, BufReader, Read, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let kept = seen.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { return };
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                if reader.read_line(&mut line).is_err() {
-                    continue;
-                }
-                let mut words = line.split_whitespace();
-                let (method, path) = (
-                    words.next().unwrap_or_default().to_string(),
-                    words.next().unwrap_or_default().to_string(),
-                );
-                let mut length = 0;
-                loop {
-                    let mut header = String::new();
-                    reader.read_line(&mut header).unwrap();
-                    if header.trim().is_empty() {
-                        break;
-                    }
-                    if let Some((k, v)) = header.split_once(':') {
-                        if k.eq_ignore_ascii_case("content-length") {
-                            length = v.trim().parse().unwrap();
-                        }
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let body = String::from_utf8(body).unwrap();
-                let (status, text) = answer(&method, &path, &body);
-                kept.lock().unwrap().push((method, path, body));
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 {status} OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
-                    text.len()
-                );
-            }
-        });
-        (address, seen)
-    }
-
     /// Record 0119 (design D4): the token a run build reads its repository
     /// with is asked of GitHub with `contents: read` on that repository
     /// alone, bought for each start and held by none; one GitHub gave more
     /// than that is refused.
     #[test]
     fn a_reading_token_asks_to_read_one_repository() {
+        use crate::profiles::github::fake::Answering;
         let ends = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
         let wider = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let widened = wider.clone();
-        let (api, seen) = serve(move |method, path, _| match (method, path) {
-            ("GET", "/repos/acme/widgets/installation") => (
-                200,
-                r#"{"id": 99, "permissions": {"contents": "write"}}"#.into(),
-            ),
-            ("POST", "/app/installations/99/access_tokens") => {
-                let contents = match widened.load(std::sync::atomic::Ordering::SeqCst) {
-                    true => "write",
-                    false => "read",
-                };
-                (
-                    201,
-                    serde_json::json!({
-                        "token": "ghs_reads",
-                        "expires_at": ends,
-                        "permissions": { "contents": contents, "metadata": "read" },
-                        "repositories": [{ "full_name": "acme/widgets" }],
-                    })
-                    .to_string(),
-                )
+        let api = crate::profiles::github::fake::api::Api::start(move |r| {
+            use crate::profiles::github::fake::api::json;
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", "/repos/acme/widgets/installation") => json(
+                    200,
+                    serde_json::json!({"id": 99, "permissions": {"contents": "write"}}),
+                ),
+                ("POST", "/app/installations/99/access_tokens") => {
+                    let contents = match widened.load(std::sync::atomic::Ordering::SeqCst) {
+                        true => "write",
+                        false => "read",
+                    };
+                    json(
+                        201,
+                        serde_json::json!({
+                            "token": "ghs_reads",
+                            "expires_at": ends,
+                            "permissions": { "contents": contents, "metadata": "read" },
+                            "repositories": [{ "full_name": "acme/widgets" }],
+                        }),
+                    )
+                }
+                _ => json(404, serde_json::json!({"message": "Not Found"})),
             }
-            _ => (404, r#"{"message": "Not Found"}"#.into()),
         });
         let policy = Rc::new(Policy::command().recording());
-        let app = App::new(4242, KEY, &api, Box::new(Utc::now), policy).unwrap();
+        let app = App::new(4242, KEY, api.url(), Box::new(Utc::now), policy)
+            .unwrap()
+            .answered_by(api.answerer());
         let repo = Repo {
             owner: "acme".into(),
             name: "widgets".into(),
@@ -1653,15 +1567,14 @@ mod tests {
         assert_eq!(token.secret, "ghs_reads");
         assert!(token.ends > Utc::now());
         app.reading(&repo).unwrap();
-        let asked: Vec<(String, String, String)> = seen
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(_, path, _)| path.ends_with("/access_tokens"))
-            .cloned()
+        let asked: Vec<String> = api
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.ends_with("/access_tokens"))
+            .map(|r| r.body)
             .collect();
         assert_eq!(asked.len(), 2, "bought for each start, held by none");
-        let body: Value = serde_json::from_str(&asked[0].2).unwrap();
+        let body: Value = serde_json::from_str(&asked[0]).unwrap();
         assert_eq!(
             body,
             serde_json::json!({ "repositories": ["widgets"], "permissions": { "contents": "read" } })
@@ -1721,28 +1634,514 @@ mod tests {
         assert_eq!(e.to_string(), format!("GET {path}: 404 Not Found"));
     }
 
+    // The calls an app makes to the fake GitHub in this process: the retry
+    // policy around each, the pause of a spent allowance that every
+    // process on the host honours, and the answers the host keeps (134 as
+    // amended 2026-10-28, 136; rules core.29, core.32; ADR 0071).
+
+    use crate::profiles::github::fake::api::testing::{pausing_as, skipping, OnGitHub};
+    use crate::profiles::github::fake::api::{self as fake, Answering, Trouble};
+    use crate::profiles::github::forge::Forge as _;
+
+    fn o_r() -> Repo {
+        fake::repo()
+    }
+
+    fn headers(pairs: &[(&str, String)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect()
+    }
+
+    /// GitHub's 403 for the primary allowance spent until `reset`.
+    fn primary_spent(reset: DateTime<Utc>) -> Trouble {
+        Trouble::Limited {
+            status: 403,
+            headers: headers(&[
+                ("x-ratelimit-remaining", "0".into()),
+                ("x-ratelimit-reset", reset.timestamp().to_string()),
+                ("x-ratelimit-resource", "core".into()),
+            ]),
+            body: serde_json::json!({ "message": "API rate limit exceeded for installation ID 7." }),
+        }
+    }
+
+    /// Whether `d` is `want` to within the second GitHub's reset is given
+    /// in.
+    fn about(d: std::time::Duration, want: std::time::Duration) -> bool {
+        d <= want && want - d <= std::time::Duration::from_secs(1)
+    }
+
+    /// The remote-retry spec's "GitHub cannot answer a read" and "A read of
+    /// something GitHub does not hold": a read answered 503 is made again
+    /// until GitHub answers it, and a read answered 404 is made once and
+    /// reads as absent.
     #[test]
-    fn a_remote_on_github_and_others() {
-        let r = Repo {
+    fn a_read_github_could_not_answer_is_made_again() {
+        let g = OnGitHub::new();
+        let app = g.app(skipping());
+        let path = format!("/repos/o/r/pulls/{}", g.n);
+        g.gh.unavailable(2);
+        assert_eq!(app.pull(&o_r(), g.n).unwrap().unwrap().number, g.n);
+        assert_eq!(g.gh.answered("GET", &path, 503), 2);
+        assert_eq!(g.gh.answered("GET", &path, 200), 1);
+        assert_eq!(app.pull(&o_r(), 99).unwrap(), None);
+        assert_eq!(g.gh.calls("GET", "/repos/o/r/pulls/99"), 1);
+    }
+
+    /// GitHub answers a renamed or transferred repository's old address
+    /// with a redirect. The redirect is its answer, never followed, which
+    /// would go without the token, and says to point the remote at the new
+    /// address.
+    #[test]
+    fn a_redirect_is_githubs_answer_and_says_what_to_do() {
+        let g = OnGitHub::new();
+        g.gh.trouble(
+            "GET",
+            "/repos/o/r/pulls",
+            1,
+            Trouble::Limited {
+                status: 301,
+                headers: headers(&[(
+                    "Location",
+                    "https://api.github.com/repositories/42/pulls".into(),
+                )]),
+                body: serde_json::json!({ "message": "Moved Permanently" }),
+            },
+        );
+        let app = g.app(skipping());
+        let err = format!(
+            "{:#}",
+            app.get("/repos/o/r/pulls", Bearer::Repo(&o_r()))
+                .unwrap_err()
+        );
+        assert!(
+            err.starts_with(
+                "GET /repos/o/r/pulls: 301 Moved Permanently\nGitHub answers o/r from another \
+                 address, as it does once a repository is renamed or transferred: point the \
+                 remote that names o/r at the repository's new address"
+            ),
+            "{err}"
+        );
+        assert_eq!(g.gh.calls("GET", "/repos/o/r/pulls"), 1);
+        assert_eq!(g.gh.calls("GET", "/repositories/"), 0);
+    }
+
+    /// The forge-allowance spec's "The primary allowance spent", and the
+    /// remote-retry spec's "A spent allowance is no answer": a read
+    /// answered 403 with no call remaining is not made again before the
+    /// reset, and a waiting command reads again after it.
+    #[test]
+    fn a_spent_allowance_is_waited_out_to_its_reset() {
+        let g = OnGitHub::new();
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        let path = format!("/repos/o/r/pulls/{}", g.n);
+        g.gh.trouble("GET", &path, 1, primary_spent(reset));
+        let (policy, pauses) = pausing_as(Policy::waiting(None));
+        let app = g.kept(policy);
+        assert_eq!(app.pull(&o_r(), g.n).unwrap().unwrap().number, g.n);
+        assert_eq!(g.gh.answered("GET", &path, 403), 1);
+        assert_eq!(g.gh.answered("GET", &path, 200), 1);
+        let pauses = pauses.borrow().clone();
+        assert_eq!(pauses.len(), 1, "the pause alone, no backoff: {pauses:?}");
+        // Until the reset, which GitHub gives to the second.
+        let twenty = std::time::Duration::from_secs(20 * 60);
+        assert!(
+            about(pauses[0], twenty)
+                || about(pauses[0] + std::time::Duration::from_secs(1), twenty),
+            "{pauses:?}"
+        );
+    }
+
+    /// The forge-allowance spec's "A waiting submit meets the pause": where
+    /// the host keeps a pause another process met, a waiting command's
+    /// call says once, on stderr, until when GitHub's allowance is spent,
+    /// in the host's time and GitHub's words, waits it out and calls GitHub
+    /// once it has passed; a later step of the same wait, a binding of its
+    /// own meeting the same pause, waits it out too and says nothing more
+    /// (134 as amended 2026-10-28; the change `sluice-host-makes-each-change`,
+    /// design D2).
+    #[test]
+    fn a_waiting_call_says_once_until_when_the_allowance_is_spent() {
+        let g = OnGitHub::new();
+        let until = Utc::now() + TimeDelta::minutes(20);
+        let spent = "API rate limit exceeded for installation ID 7.";
+        let allowance = Allowance {
+            app: fake::APP,
             owner: "o".into(),
-            name: "r".into(),
+            resource: "core".into(),
         };
-        for url in [
-            "https://github.com/o/r.git",
-            "https://github.com/o/r",
-            "git@github.com:o/r.git",
-            "ssh://git@github.com/o/r.git",
-        ] {
-            assert_eq!(Repo::from_url(url), Some(r.clone()), "{url}");
+        Kept::new(g.state.path())
+            .put_pause(
+                &allowance,
+                Pause {
+                    until,
+                    words: spent.into(),
+                    streak: 1,
+                },
+            )
+            .unwrap();
+        let path = format!("/repos/o/r/pulls/{}", g.n);
+        let step = |told| {
+            crate::caller::telling(told, || {
+                let (policy, pauses) = pausing_as(Policy::waiting(None));
+                let read = g.kept(policy).pull(&o_r(), g.n).unwrap();
+                assert_eq!(read.map(|p| p.number), Some(g.n));
+                assert_eq!(pauses.borrow().len(), 1, "the pause waited out");
+            })
+        };
+        let (told, said) = crate::telemetry::capturing(|| {
+            let ((), told) = step(None);
+            let ((), told) = step(told);
+            told
+        });
+        assert_eq!(told, Some(until));
+        assert_eq!(
+            said,
+            [format!(
+                "sluice: GitHub's allowance of calls is spent until {}; waiting: {spent}",
+                crate::retry::clock(until)
+            )]
+        );
+        assert_eq!(g.gh.calls("GET", &path), 2, "one call after each wait");
+    }
+
+    /// The forge-allowance spec's "One process meets it, another honours
+    /// it": a round refused with the allowance spent makes no call after
+    /// it, and another process on the host, one more app keeping its pauses
+    /// in the host's state, makes none before the reset either.
+    #[test]
+    fn every_process_on_the_host_honours_the_pause() {
+        let g = OnGitHub::new();
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
+        let run = g.kept(Rc::new(Policy::round().recording()));
+        let e = run.pulls(&o_r(), "main").unwrap_err();
+        let limited = crate::retry::limited(&e).expect("a spent allowance");
+        assert_eq!(limited.until.timestamp(), reset.timestamp());
+        assert!(
+            limited
+                .words
+                .contains("API rate limit exceeded for installation ID 7."),
+            "{e:#}"
+        );
+        let (policy, pauses) = pausing_as(Policy::round());
+        let submit = g.kept(policy);
+        let e = submit.pull(&o_r(), g.n).unwrap_err();
+        assert!(crate::retry::limited(&e).is_some(), "{e:#}");
+        assert_eq!(
+            g.gh.calls("GET", "/repos/o/r/pulls"),
+            1,
+            "one call, refused"
+        );
+        assert!(pauses.borrow().is_empty(), "a round waits no pause");
+    }
+
+    /// The forge-allowance spec's "A command's token honours the pause": a
+    /// process whose token the host's credential command gives makes no
+    /// call for a repository while a process on the app's key keeps the
+    /// pause, and the pause is kept under the app and the repository's
+    /// owner (134; record 0108).
+    #[test]
+    fn a_commands_token_honours_the_pause() {
+        struct Fixed;
+        impl crate::identity::CredentialRun for Fixed {
+            fn run(&self, _: &str, _: &str) -> std::io::Result<weir_bounded::Ended> {
+                use std::os::unix::process::ExitStatusExt as _;
+                Ok(weir_bounded::Ended {
+                    status: Some(std::process::ExitStatus::from_raw(0)),
+                    stopped: None,
+                    stdout: format!("password={}\n", fake::TOKEN).into_bytes(),
+                    stderr: Vec::new(),
+                    stdout_cut: false,
+                    stderr_cut: false,
+                })
+            }
         }
-        assert_eq!(r.https(), "https://github.com/o/r.git");
-        for url in [
-            "https://gitlab.com/o/r.git",
-            "/srv/git/r.git",
-            "https://github.com/o",
-            "https://github.com/o/r/x",
-        ] {
-            assert_eq!(Repo::from_url(url), None, "{url}");
+        let g = OnGitHub::new();
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
+        let run = g.kept(Rc::new(Policy::round().recording()));
+        let e = run.pulls(&o_r(), "main").unwrap_err();
+        assert!(crate::retry::limited(&e).is_some(), "{e:#}");
+        let command = CredentialCommand::answered_by("/opt/token-helper", Arc::new(Fixed));
+        let submit = App::commanded(
+            fake::APP,
+            command,
+            g.gh.url(),
+            Box::new(Utc::now),
+            Rc::new(Policy::round().recording()),
+        )
+        .answered_by(g.gh.answerer())
+        .keeping(Kept::new(g.state.path()));
+        let e = submit.pulls(&o_r(), "main").unwrap_err();
+        let limited = crate::retry::limited(&e).expect("a spent allowance");
+        assert_eq!(limited.until.timestamp(), reset.timestamp());
+        assert_eq!(
+            g.gh.calls("GET", "/repos/o/r/pulls"),
+            1,
+            "one call, refused"
+        );
+        assert_eq!(g.gh.calls("GET", "/installation/repositories"), 0);
+        let file = format!("forge/pauses/{}-o-core.json", fake::APP);
+        assert!(g.state.path().join(file).is_file());
+    }
+
+    /// The forge-allowance spec's "The pause outlives the process": a
+    /// process started again before the pause ends makes no call before it
+    /// ends, and one waiting it out calls once it has.
+    #[test]
+    fn the_pause_outlives_the_process() {
+        let g = OnGitHub::new();
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        let path = format!("/repos/o/r/pulls/{}", g.n);
+        g.gh.trouble("GET", &path, 1, primary_spent(reset));
+        {
+            let first = g.kept(Rc::new(Policy::round().recording()));
+            assert!(first.pull(&o_r(), g.n).is_err());
         }
+        let (policy, pauses) = pausing_as(Policy::command());
+        let again = g.kept(policy);
+        assert_eq!(again.pull(&o_r(), g.n).unwrap().unwrap().number, g.n);
+        assert_eq!(
+            g.gh.calls("GET", &path),
+            2,
+            "one refused, one after the pause"
+        );
+        assert_eq!(pauses.borrow().len(), 1);
+    }
+
+    /// The forge-allowance spec's "GraphQL's allowance spent" and
+    /// "GraphQL's allowance is its own": a query answered `RATE_LIMITED`
+    /// pauses the GraphQL allowance alone, and a paused REST allowance
+    /// stops no query.
+    #[test]
+    fn graphqls_allowance_is_its_own() {
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        let query = serde_json::json!({ "query": "query { viewer { login } }" }).to_string();
+        let g = OnGitHub::new();
+        let app = g.kept(Rc::new(Policy::round().recording()));
+        // REST spent: the query is made all the same.
+        g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
+        assert!(app.pulls(&o_r(), "main").is_err());
+        app.post_api(Call::Read, "/graphql", Bearer::Repo(&o_r()), &query)
+            .unwrap();
+        assert_eq!(g.gh.calls("POST", "/graphql"), 1);
+
+        let g = OnGitHub::new();
+        g.gh.trouble(
+            "POST",
+            "/graphql",
+            1,
+            Trouble::Limited {
+                status: 200,
+                headers: headers(&[
+                    ("x-ratelimit-remaining", "0".into()),
+                    ("x-ratelimit-reset", reset.timestamp().to_string()),
+                    ("x-ratelimit-resource", "graphql".into()),
+                ]),
+                body: serde_json::json!({ "data": null, "errors": [{
+                    "type": "RATE_LIMITED", "message": "API rate limit exceeded for installation ID 7."
+                }] }),
+            },
+        );
+        let app = g.kept(Rc::new(Policy::round().recording()));
+        for _ in 0..2 {
+            let e = app
+                .post_api(Call::Read, "/graphql", Bearer::Repo(&o_r()), &query)
+                .unwrap_err();
+            let l = crate::retry::limited(&e).expect("limited");
+            assert_eq!(l.until.timestamp(), reset.timestamp());
+        }
+        assert_eq!(
+            g.gh.calls("POST", "/graphql"),
+            1,
+            "no query before the reset"
+        );
+        // REST is not paused by GraphQL's.
+        assert!(app.pull(&o_r(), g.n).unwrap().is_some());
+    }
+
+    /// The forge-allowance spec's "A secondary limit with retry-after", and
+    /// the remote-retry spec's "A 429 is no backoff": a 429 naming a time is
+    /// not called again before it, whatever the backoff's pauses would be.
+    #[test]
+    fn a_429_waits_as_long_as_github_says() {
+        for secs in [90u64, 120] {
+            let g = OnGitHub::new();
+            let path = format!("/repos/o/r/pulls/{}", g.n);
+            g.gh.trouble(
+                "GET",
+                &path,
+                1,
+                Trouble::Limited {
+                    status: 429,
+                    headers: headers(&[("retry-after", secs.to_string())]),
+                    body: serde_json::json!({ "message": "You have exceeded a secondary rate limit." }),
+                },
+            );
+            let (policy, pauses) = pausing_as(Policy::waiting(None));
+            let app = g.kept(policy);
+            assert!(app.pull(&o_r(), g.n).unwrap().is_some());
+            assert_eq!(g.gh.calls("GET", &path), 2);
+            assert_eq!(*pauses.borrow(), [std::time::Duration::from_secs(secs)]);
+        }
+    }
+
+    /// The forge-allowance spec's "A secondary limit naming no time": the
+    /// first pause lasts a minute and the second, in a row, two.
+    #[test]
+    fn a_secondary_limit_naming_no_time_doubles() {
+        let g = OnGitHub::new();
+        let path = format!("/repos/o/r/pulls/{}", g.n);
+        g.gh.trouble(
+            "GET",
+            &path,
+            2,
+            Trouble::Limited {
+                status: 403,
+                headers: vec![],
+                body: serde_json::json!({ "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." }),
+            },
+        );
+        let (policy, pauses) = pausing_as(Policy::command());
+        let app = g.kept(policy);
+        assert!(app.pull(&o_r(), g.n).unwrap().is_some());
+        assert_eq!(g.gh.calls("GET", &path), 3);
+        assert_eq!(
+            *pauses.borrow(),
+            [
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(120)
+            ]
+        );
+    }
+
+    /// The forge-allowance spec's "The last call": a read that succeeds
+    /// with no call remaining is used, and the next call is not made
+    /// before the reset.
+    #[test]
+    fn the_last_call_of_an_allowance_starts_the_pause() {
+        let g = OnGitHub::new();
+        let reset = Utc::now() + TimeDelta::minutes(20);
+        g.gh.trouble(
+            "GET",
+            "/repos/o/r/pulls",
+            1,
+            Trouble::With(headers(&[
+                ("x-ratelimit-remaining", "0".into()),
+                ("x-ratelimit-reset", reset.timestamp().to_string()),
+            ])),
+        );
+        let app = g.kept(Rc::new(Policy::round().recording()));
+        assert_eq!(app.pulls(&o_r(), "main").unwrap().len(), 1);
+        let e = app.pull(&o_r(), g.n).unwrap_err();
+        assert_eq!(
+            crate::retry::limited(&e).map(|l| l.until.timestamp()),
+            Some(reset.timestamp())
+        );
+        assert_eq!(g.gh.calls("GET", &format!("/repos/o/r/pulls/{}", g.n)), 0);
+    }
+
+    /// The forge-reads spec's "An unchanged list", "Another process on the
+    /// host" and "GitHub answers 200 to a kept ETag": every read carries
+    /// the ETag kept for its address, whichever process kept it; a 304 is
+    /// answered from what is kept, and a 200 replaces it.
+    #[test]
+    fn every_read_is_conditional() {
+        let g = OnGitHub::new();
+        let list = "/repos/o/r/pulls?state=open";
+        let run = g.kept(skipping());
+        let first = run.pulls(&o_r(), "main").unwrap();
+        let second = run.pulls(&o_r(), "main").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(g.gh.answered("GET", list, 200), 1);
+        assert_eq!(g.gh.answered("GET", list, 304), 1);
+        let sent: Vec<Option<String>> =
+            g.gh.requests()
+                .iter()
+                .filter(|r| r.path.starts_with(list))
+                .map(|r| r.header("If-None-Match").map(String::from))
+                .collect();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].is_none() && sent[1].is_some(), "{sent:?}");
+
+        // Another process on the host carries the ETag the first kept.
+        let wait = g.kept(skipping());
+        assert_eq!(wait.pulls(&o_r(), "main").unwrap(), first);
+        let last =
+            g.gh.requests()
+                .into_iter()
+                .rfind(|r| r.path.starts_with(list))
+                .unwrap();
+        assert_eq!(last.header("If-None-Match").map(String::from), sent[1]);
+        assert_eq!(g.gh.answered("GET", list, 304), 2);
+
+        // Changed on GitHub: a 200 with a new ETag, used and kept.
+        g.gh.forge
+            .open_by("bob", "main", "unit/b", "bbb", false, None)
+            .unwrap();
+        assert_eq!(wait.pulls(&o_r(), "main").unwrap().len(), 2);
+        assert_eq!(g.gh.answered("GET", list, 200), 2);
+        assert_eq!(run.pulls(&o_r(), "main").unwrap().len(), 2);
+        assert_eq!(g.gh.answered("GET", list, 304), 3);
+    }
+
+    /// The forge-reads spec's "No token on disk": after reading and
+    /// posting as the app, no file under the host's state holds its token.
+    #[test]
+    fn no_token_is_kept_on_the_host() {
+        let g = OnGitHub::new();
+        let app = g.kept(skipping());
+        app.pulls(&o_r(), "main").unwrap();
+        app.comment(&o_r(), g.n, "posted").unwrap();
+        app.comments(&o_r(), g.n).unwrap();
+        assert_eq!(app.token(&o_r()).unwrap(), fake::TOKEN);
+        let mut files = 0;
+        let mut dirs = vec![g.state.path().to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else {
+                    files += 1;
+                    let text = String::from_utf8_lossy(&std::fs::read(&p).unwrap()).to_string();
+                    assert!(!text.contains(fake::TOKEN), "{}", p.display());
+                }
+            }
+        }
+        assert!(files > 0, "answers were kept");
+    }
+
+    /// The forge-identity spec's "The host process gets a repository's
+    /// token once for its hour": apps holding one store, as each binding
+    /// the host process makes for a look at a repository holds the host
+    /// process's, buy `o/r`'s token once across their looks, and an app of
+    /// another id holding the same store buys its own (record 0108 as
+    /// amended 2026-11-19).
+    #[test]
+    fn apps_holding_one_store_buy_a_repositorys_token_once() {
+        let g = OnGitHub::new();
+        let tokens = Tokens::default();
+        for _ in 0..4 {
+            let look = g.app(skipping()).holding(tokens.clone());
+            look.pull(&o_r(), g.n).unwrap();
+        }
+        let bought = format!("/app/installations/{}/access_tokens", fake::INSTALLATION);
+        assert_eq!(g.gh.calls("POST", &bought), 1);
+        let other = App::new(
+            fake::APP + 1,
+            crate::profiles::github::fake::api::testing::KEY,
+            g.gh.url(),
+            Box::new(Utc::now),
+            skipping(),
+        )
+        .unwrap()
+        .answered_by(g.gh.answerer())
+        .holding(tokens);
+        other.token(&o_r()).unwrap();
+        assert_eq!(g.gh.calls("POST", &bought), 2);
     }
 }

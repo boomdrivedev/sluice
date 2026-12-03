@@ -310,6 +310,25 @@ impl Settings {
         }
     }
 
+    /// Of the variables `names`, those of the caller's OTLP exporter
+    /// that a table's collector takes the place of: each
+    /// `OTEL_EXPORTER_OTLP_*` where the table names a collector, which the
+    /// exporters would otherwise read for their headers, timeout and
+    /// compression; none where it names none, so the exporters send where
+    /// the environment says (design D4).
+    fn callers_otlp(
+        &self,
+        names: impl IntoIterator<Item = std::ffi::OsString>,
+    ) -> Vec<std::ffi::OsString> {
+        match self.collector {
+            Some(_) => names
+                .into_iter()
+                .filter(|n| n.to_string_lossy().starts_with("OTEL_EXPORTER_OTLP_"))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// The table's collector, where it names one: sluice's alone (design
     /// D4).
     pub fn collector(&self) -> Option<&str> {
@@ -607,12 +626,8 @@ impl Telemetry {
     /// any thread of sluice's runs; what sluice itself reads of the
     /// environment is read from the settings' snapshot (design D4).
     pub fn start(settings: &Settings) -> Result<Telemetry> {
-        if settings.collector.is_some() {
-            for (name, _) in std::env::vars_os() {
-                if name.to_string_lossy().starts_with("OTEL_EXPORTER_OTLP_") {
-                    std::env::remove_var(name);
-                }
-            }
+        for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
+            std::env::remove_var(name);
         }
         let spans = match settings.signals.traces {
             true => Some(
@@ -630,20 +645,18 @@ impl Telemetry {
             ),
             false => None,
         };
-        let metrics = match settings.signals.metrics {
-            true => Some(
-                settings
-                    .to(MetricExporter::builder().with_http(), "metrics")
-                    .build()?,
-            ),
-            false => None,
-        };
-        Telemetry::begin(settings, spans, metrics, exporter)
+        Telemetry::start_with(settings, spans, exporter)
     }
 
-    /// [`Telemetry::start`], with the spans sent to `spans` and the logs
-    /// to `exporter`, each dropped where its signal is off.
-    pub fn start_with<S, E>(settings: &Settings, spans: S, exporter: Option<E>) -> Result<Telemetry>
+    /// Telemetry that sends its spans to `spans` and its logs to
+    /// `exporter`, each dropped where its signal is off, and its metrics as
+    /// `settings` say: what [`Telemetry::start`] starts with the exporters
+    /// it builds.
+    pub fn start_with<S, E>(
+        settings: &Settings,
+        spans: Option<S>,
+        exporter: Option<E>,
+    ) -> Result<Telemetry>
     where
         S: opentelemetry_sdk::trace::SpanExporter + 'static,
         E: logs::LogExporter + 'static,
@@ -656,7 +669,7 @@ impl Telemetry {
             ),
             false => None,
         };
-        Telemetry::begin(settings, Some(spans), metrics, exporter)
+        Telemetry::begin(settings, spans, metrics, exporter)
     }
 
     /// The providers of the signals `settings` leave on, and a subscriber
@@ -1527,6 +1540,47 @@ mod tests {
             .collect()
     }
 
+    /// 151: where the table names a collector, the caller's OTLP
+    /// variables are taken out before the exporters read them, so its
+    /// endpoint, headers and protocol reach nothing; where it names none,
+    /// `--otel` sends where the environment says, and none is taken out
+    /// (record 0106 as amended; design D4).
+    #[test]
+    fn a_tables_collector_takes_the_place_of_the_callers_otlp_settings() {
+        let caller = [
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_PROTOCOL",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_SERVICE_NAME",
+            "PATH",
+        ];
+        let names = || caller.iter().map(std::ffi::OsString::from);
+        let env: Vec<(&str, &str)> = caller.iter().map(|n| (*n, "x")).collect();
+        let sends = HostTelemetry {
+            send: Some(true),
+            collector: Some("http://localhost:4318".into()),
+            ..HostTelemetry::default()
+        };
+        let taken = choose(Choices::default(), Some(&sends), &env).callers_otlp(names());
+        assert_eq!(taken, names().take(4).collect::<Vec<_>>());
+
+        let otel = Choices {
+            otel: Some(true),
+            ..Choices::default()
+        };
+        let named = HostTelemetry {
+            service: Some("sluice-a".into()),
+            ..HostTelemetry::default()
+        };
+        for table in [None, Some(&named)] {
+            let chosen = choose(otel.clone(), table, &env);
+            assert!(chosen.send, "{table:?}");
+            assert_eq!(chosen.collector(), None, "{table:?}");
+            assert!(chosen.callers_otlp(names()).is_empty(), "{table:?}");
+        }
+    }
+
     fn choose(choices: Choices, table: Option<&HostTelemetry>, env: &[(&str, &str)]) -> Settings {
         Settings::choose(choices, table, "host-a", pairs(env))
     }
@@ -1853,6 +1907,83 @@ mod tests {
             }
         }
         assert!(ways[0].signals.metrics && !ways[1].signals.metrics);
+    }
+
+    /// 151 (design D6): a run's checks join the round: with no table they
+    /// get the caller's `OTEL_*`, metrics off, `host.name` added where
+    /// sluice named the host, the round's trace and span ids and the run's
+    /// own attributes each encoded, and the span that started the run as
+    /// `TRACEPARENT`; with a table, its collector, `http/protobuf`, its
+    /// attributes before the round's, and none of the caller's OTLP
+    /// settings; with traces off, no `TRACEPARENT` and no ids.
+    #[test]
+    fn a_run_s_checks_join_the_round() {
+        use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
+        let ids = SpanContext::new(
+            TraceId::from_bytes([1; 16]),
+            SpanId::from_bytes([2; 8]),
+            TraceFlags::SAMPLED,
+            false,
+            TraceState::default(),
+        );
+        let (trace, span) = (ids.trace_id().to_string(), ids.span_id().to_string());
+        let run = [("sluice.place", "p 1"), ("sluice.revision", "c0ffee")];
+        let on = Choices {
+            otel: Some(true),
+            ..Choices::default()
+        };
+        let caller = [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://caller:4318"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-session=s3cr3t-session"),
+            ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test"),
+        ];
+
+        let env = variables(&choose(on.clone(), None, &caller), &ids, &run);
+        assert_eq!(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://caller:4318");
+        assert_eq!(env["OTEL_METRICS_EXPORTER"], "none");
+        assert_eq!(env["TRACEPARENT"], format!("00-{trace}-{span}-01"));
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            format!(
+                "deployment.environment=test,host.name=host-a,sluice.trace_id={trace},\
+                 sluice.span_id={span},sluice.place=p%201,sluice.revision=c0ffee"
+            )
+        );
+
+        let table = HostTelemetry {
+            send: Some(true),
+            collector: Some("http://collector:4318".into()),
+            metrics: Some(false),
+            attributes: [("deployment.environment".into(), "prod".into())].into(),
+            ..HostTelemetry::default()
+        };
+        let env = variables(
+            &choose(Choices::default(), Some(&table), &caller),
+            &ids,
+            &run,
+        );
+        assert_eq!(env["OTEL_EXPORTER_OTLP_ENDPOINT"], "http://collector:4318");
+        assert_eq!(env["OTEL_EXPORTER_OTLP_PROTOCOL"], "http/protobuf");
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            format!(
+                "host.name=host-a,deployment.environment=prod,sluice.trace_id={trace},\
+                 sluice.span_id={span},sluice.place=p%201,sluice.revision=c0ffee"
+            )
+        );
+        assert!(!env.contains_key("OTEL_EXPORTER_OTLP_HEADERS"), "{env:?}");
+        assert!(env.values().all(|v| !v.contains("session")), "{env:?}");
+
+        // With traces off, no span starts the run: its context is empty.
+        let mut off = caller.to_vec();
+        off.push(("OTEL_TRACES_EXPORTER", "none"));
+        let env = variables(&choose(on, None, &off), &SpanContext::empty_context(), &run);
+        assert_eq!(env["OTEL_TRACES_EXPORTER"], "none");
+        assert!(!env.contains_key("TRACEPARENT"), "{env:?}");
+        assert_eq!(
+            env["OTEL_RESOURCE_ATTRIBUTES"],
+            "deployment.environment=test,host.name=host-a,sluice.place=p%201,sluice.revision=c0ffee"
+        );
     }
 
     #[test]

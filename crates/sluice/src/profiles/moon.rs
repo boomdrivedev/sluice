@@ -32,7 +32,6 @@
 //! moon is only asked a question in is equipped up to the version check;
 //! one moon runs a task in, through the setup.
 
-use crate::workers::Run as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -96,12 +95,43 @@ pub struct Read {
     pub detail: Option<RunDetail>,
 }
 
+/// What the moon runner asks of a working copy before any run: moon's
+/// queries, and the files git says differ between two revisions. [`Moon`]
+/// asks them of the place ([`InPlace`]); a unit gives their answers as
+/// moon and git print them.
+pub trait Asks {
+    /// What `moon <args>` printed on its output, with `env` beside the
+    /// run's environment and `input` on its stdin where it is given.
+    fn moon(&self, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<Vec<u8>>;
+    /// The files that differ between the revisions `base` and `head`.
+    fn changed(&self, base: &str, head: &str) -> Result<Vec<String>>;
+}
+
+/// The asks of the place `cx` names: moon there with the toolchain sourced
+/// and the run's environment, and git there.
+pub struct InPlace<'a, 'b>(pub &'a Context<'b>);
+
+impl Asks for InPlace<'_, '_> {
+    fn moon(&self, args: &[&str], env: &[(&str, &str)], input: Option<&[u8]>) -> Result<Vec<u8>> {
+        Moon.command(self.0, args, env, input)
+    }
+
+    fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
+        changed_files(&self.0.request.place.path, base, head, self.0.processes)
+    }
+}
+
 impl Moon {
     pub fn plan(&self, cx: &Context) -> Result<Plan> {
+        self.plan_by(cx, &InPlace(cx))
+    }
+
+    /// [`Moon::plan`], moon and git asked through `asks`.
+    pub fn plan_by(&self, cx: &Context, asks: &dyn Asks) -> Result<Plan> {
         let request = cx.request;
         let place = &request.place.path;
         let cold = cold_tests(&request.tests)?;
-        let tasks = self.tasks(cx, Affected::All)?;
+        let tasks = self.tasks(asks, Affected::All)?;
         let mut wanted = BTreeSet::new();
         for r in &request.required {
             match r.strip_prefix('#') {
@@ -125,7 +155,7 @@ impl Moon {
         // tasks and what depends on them (the change
         // `the-gate-runs-in-five-minutes`, design D1).
         if let Some(since) = &request.since {
-            let mut changed = changed_files(place, since.as_str(), request.revision.as_str())?;
+            let mut changed = asks.changed(since.as_str(), request.revision.as_str())?;
             for path in &request.beyond {
                 if !changed.contains(path) {
                     changed.push(path.clone());
@@ -133,10 +163,10 @@ impl Moon {
             }
             if !changed.iter().any(|p| own_setting(p)) {
                 let mut affected: BTreeSet<String> = self
-                    .tasks(cx, Affected::Files(&changed))?
+                    .tasks(asks, Affected::Files(&changed))?
                     .into_keys()
                     .collect();
-                affected.extend(self.settings_affect(cx, &tasks, &changed)?);
+                affected.extend(self.settings_affect(asks, &tasks, &changed)?);
                 wanted.retain(|t| affected.contains(t));
             }
         }
@@ -188,7 +218,7 @@ impl Moon {
     /// `moon query tasks` in a working copy equipped up to the version
     /// check (147). Runs no task.
     pub fn kept_out(&self, cx: &Context) -> Result<Vec<KeptOutTask>> {
-        let tasks = self.tasks(cx, Affected::All)?;
+        let tasks = self.tasks(&InPlace(cx), Affected::All)?;
         Ok(kept_out(&tasks, &cx.request.required))
     }
 
@@ -199,9 +229,18 @@ impl Moon {
     /// first revision differs from the place's in one, since the graph
     /// the place holds is then not that change's. Runs no task.
     pub fn reads(&self, cx: &Context, pairs: &[(Rev, Rev)]) -> Result<Vec<Reads>> {
-        let place = &cx.request.place.path;
+        self.reads_by(cx, &InPlace(cx), pairs)
+    }
+
+    /// [`Moon::reads`], moon and git asked through `asks`.
+    pub fn reads_by(
+        &self,
+        cx: &Context,
+        asks: &dyn Asks,
+        pairs: &[(Rev, Rev)],
+    ) -> Result<Vec<Reads>> {
         let at = cx.request.revision.as_str();
-        let tasks = self.tasks(cx, Affected::All)?;
+        let tasks = self.tasks(asks, Affected::All)?;
         let mut wanted = BTreeSet::new();
         for r in &cx.request.required {
             match r.strip_prefix('#') {
@@ -219,18 +258,18 @@ impl Moon {
         let mut reads = Vec::new();
         for (from, to) in pairs {
             let own = |a: &str, b: &str| -> Result<bool> {
-                Ok(changed_files(place, a, b)?.iter().any(|p| own_setting(p)))
+                Ok(asks.changed(a, b)?.iter().any(|p| own_setting(p)))
             };
             if own(from.as_str(), to.as_str())? || own(from.as_str(), at)? {
                 reads.push(Reads::Every);
                 continue;
             }
             let mut affected: BTreeSet<String> = self
-                .tasks(cx, Affected::Range(from.as_str(), to.as_str()))?
+                .tasks(asks, Affected::Range(from.as_str(), to.as_str()))?
                 .into_keys()
                 .collect();
-            let changed = changed_files(place, from.as_str(), to.as_str())?;
-            affected.extend(self.settings_affect(cx, &tasks, &changed)?);
+            let changed = asks.changed(from.as_str(), to.as_str())?;
+            affected.extend(self.settings_affect(asks, &tasks, &changed)?);
             reads.push(Reads::Checks(
                 wanted
                     .iter()
@@ -493,10 +532,7 @@ impl Moon {
             .env_clear()
             .envs(cx.env)
             .envs(env.iter().copied());
-        match input {
-            None => command.worker_output(),
-            Some(input) => command.worker_output_with(input.to_vec()),
-        }
+        cx.processes.output(command, input.map(<[u8]>::to_vec))
     }
 
     /// The moon the toolchain puts first, refused below `FLOOR`. Its
@@ -522,7 +558,7 @@ impl Moon {
     /// `moon.yml` changed.
     fn settings_affect(
         &self,
-        cx: &Context,
+        asks: &dyn Asks,
         tasks: &BTreeMap<String, Task>,
         changed: &[String],
     ) -> Result<BTreeSet<String>> {
@@ -536,7 +572,7 @@ impl Moon {
         if dirs.is_empty() {
             return Ok(BTreeSet::new());
         }
-        let out = self.command(cx, &["query", "projects"], &[], None)?;
+        let out = asks.moon(&["query", "projects"], &[], None)?;
         let json: Value = serde_json::from_slice(&out).context("reading moon query projects")?;
         let projects: BTreeSet<&str> = json["projects"]
             .as_array()
@@ -550,22 +586,22 @@ impl Moon {
 
     /// The tasks moon knows in the place, with their tags, or those
     /// `affected` names as affected, dependents included.
-    fn tasks(&self, cx: &Context, affected: Affected) -> Result<BTreeMap<String, Task>> {
+    fn tasks(&self, asks: &dyn Asks, affected: Affected) -> Result<BTreeMap<String, Task>> {
         let mut args = vec!["query", "tasks"];
         if !matches!(affected, Affected::All) {
             args.extend(["--affected", "--downstream", "deep"]);
         }
         let out = match affected {
-            Affected::All => self.command(cx, &args, &[], None)?,
+            Affected::All => asks.moon(&args, &[], None)?,
             Affected::Range(base, head) => {
-                self.command(cx, &args, &[("MOON_BASE", base), ("MOON_HEAD", head)], None)?
+                asks.moon(&args, &[("MOON_BASE", base), ("MOON_HEAD", head)], None)?
             }
             // moon reads no file it is handed from an empty list, as from
             // an empty diff; it is asked nothing.
             Affected::Files([]) => return Ok(BTreeMap::new()),
             Affected::Files(files) => {
                 let input = serde_json::to_vec(&serde_json::json!({ "files": files }))?;
-                self.command(cx, &args, &[], Some(&input))?
+                asks.moon(&args, &[], Some(&input))?
             }
         };
         let json: Value = serde_json::from_slice(&out).context("reading moon query tasks")?;
@@ -817,31 +853,27 @@ pub fn file_at(place: &Path, revision: &str, path: &str) -> Option<Vec<u8>> {
     Tree::new(place, revision).file(path)
 }
 
-/// `revision`'s tree in a place, each file read as [`file_at`] reads it.
-/// The repository is opened and the tree found once, by gix, and a file
-/// the tree holds as a plain blob is read by gix with no process started:
-/// a proof reads every input of every key it walks, and a git started for
-/// each was most of `sluice daemon`'s time on deneb on 2026-11-27. Any
-/// other path, a link or one through a link, which gix does not follow,
-/// a path the tree does not hold among them, is read by `git cat-file
-/// --follow-symlinks`, as git follows it.
+/// `revision`'s tree in a place, each file read as [`file_at`] reads it,
+/// by gix with no process started: a proof reads every input of every key
+/// it walks, and a git started for each was most of `sluice daemon`'s time
+/// on deneb on 2026-11-27. The repository is opened and the tree found
+/// once. A path is walked a folder at a time, a link on the way followed
+/// as `git cat-file --follow-symlinks` follows one: its target read from
+/// the link's own folder, at most [`LINKS`] of them, and a target that is
+/// absolute or climbs out of the tree no file of it.
 pub struct Tree {
-    git: std::ffi::OsString,
     place: PathBuf,
     revision: String,
     found: std::cell::OnceCell<Option<(gix::Repository, gix::ObjectId)>>,
 }
 
+/// The most links a path is followed through, as git's
+/// `GET_TREE_ENTRY_FOLLOW_SYMLINKS_MAX_LINKS`: past it, a loop.
+const LINKS: usize = 40;
+
 impl Tree {
     pub fn new(place: &Path, revision: &str) -> Tree {
-        Tree::by("git", place, revision)
-    }
-
-    /// The tree as `git`, a program that runs as git does, reads what gix
-    /// does not.
-    fn by(git: impl Into<std::ffi::OsString>, place: &Path, revision: &str) -> Tree {
         Tree {
-            git: git.into(),
             place: place.to_path_buf(),
             revision: revision.to_string(),
             found: std::cell::OnceCell::new(),
@@ -850,16 +882,8 @@ impl Tree {
 
     /// The file at `path`, followed within the tree, as [`file_at`] says.
     pub fn file(&self, path: &str) -> Option<Vec<u8>> {
-        match self.blob(path) {
-            Some(bytes) => Some(bytes),
-            None => file_by_git(&self.git, &self.place, &self.revision, path),
-        }
-    }
-
-    /// The blob the tree holds at `path` as a plain file, by gix; `None`
-    /// for anything else, which git reads.
-    fn blob(&self, path: &str) -> Option<Vec<u8>> {
-        let (repo, tree) = self
+        use gix::object::tree::EntryKind;
+        let (repo, root) = self
             .found
             .get_or_init(|| {
                 let repo = gix::open(&self.place).ok()?;
@@ -874,64 +898,77 @@ impl Tree {
                 Some((repo, tree))
             })
             .as_ref()?;
-        let entry = repo
-            .find_tree(*tree)
-            .ok()?
-            .lookup_entry_by_path(path)
-            .ok()??;
-        if !matches!(
-            entry.mode().kind(),
-            gix::object::tree::EntryKind::Blob | gix::object::tree::EntryKind::BlobExecutable
-        ) {
-            return None;
+        // The folders walked down to where the walk stands, the root first,
+        // and the parts of the path still to walk, the next last.
+        let mut folders = vec![*root];
+        let mut rest: Vec<Vec<u8>> = parts(path.as_bytes());
+        let mut links = 0;
+        while let Some(part) = rest.pop() {
+            match part.as_slice() {
+                b"." => continue,
+                b".." => {
+                    folders.pop();
+                    if folders.is_empty() {
+                        return None;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let folder = repo.find_tree(*folders.last()?).ok()?;
+            let entry = folder.find_entry(part.as_slice())?;
+            match entry.kind() {
+                EntryKind::Tree => folders.push(entry.object_id()),
+                EntryKind::Blob | EntryKind::BlobExecutable => {
+                    return match rest.is_empty() {
+                        true => Some(entry.object().ok()?.detach().data),
+                        false => None,
+                    };
+                }
+                EntryKind::Link => {
+                    links += 1;
+                    let target = entry.object().ok()?.detach().data;
+                    if links > LINKS || target.starts_with(b"/") {
+                        return None;
+                    }
+                    rest.extend(parts(&target));
+                }
+                EntryKind::Commit => return None,
+            }
         }
-        Some(entry.object().ok()?.detach().data)
+        // The path ends at a folder.
+        None
     }
 }
 
-/// A file of `revision`'s tree, read by `git cat-file --batch
-/// --follow-symlinks` in the place, as [`file_at`] says.
-fn file_by_git(git: &std::ffi::OsStr, place: &Path, revision: &str, path: &str) -> Option<Vec<u8>> {
-    let out = crate::workers::command(git, "git")
-        .current_dir(place)
-        .args(["cat-file", "--batch", "--follow-symlinks", "-Z"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .worker_output_with(format!("{revision}:{path}\0").into_bytes())
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    blob_of_batch(&out.stdout)
+/// The parts of `path` between its `/`s, the first last, an empty one
+/// left out.
+fn parts(path: &[u8]) -> Vec<Vec<u8>> {
+    path.split(|b| *b == b'/')
+        .filter(|p| !p.is_empty())
+        .rev()
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
-/// The content `git cat-file --batch -Z` answers for one object,
-/// `<oid> blob <size>\0<content>\0`; `None` for any other answer, an
-/// object missing, a tree, or a link `--follow-symlinks` could not follow
-/// within the tree.
-fn blob_of_batch(out: &[u8]) -> Option<Vec<u8>> {
-    let end = out.iter().position(|b| *b == 0)?;
-    let header = std::str::from_utf8(&out[..end]).ok()?;
-    let mut words = header.split(' ');
-    let (_, kind, size) = (words.next()?, words.next()?, words.next()?);
-    if kind != "blob" || words.next().is_some() {
-        return None;
-    }
-    let size: usize = size.parse().ok()?;
-    out.get(end + 1..end + 1 + size).map(<[u8]>::to_vec)
-}
-
-/// The files that differ between two revisions, by git, in the place.
-fn changed_files(place: &Path, base: &str, head: &str) -> Result<Vec<String>> {
-    let out = crate::workers::command("git", "git")
+/// The files that differ between two revisions, by git in the place, run
+/// by `processes`.
+fn changed_files(
+    place: &Path,
+    base: &str,
+    head: &str,
+    processes: &dyn crate::runs::Processes,
+) -> Result<Vec<String>> {
+    let mut command = crate::workers::command("git", "git");
+    command
         .current_dir(place)
         .args(["diff", "--name-only", "-z", "--no-renames", base, head])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .worker_output()
+        .stdin(Stdio::null());
+    let out = processes
+        .output(command, None)
         .context("running git diff")?;
     if !out.status.success() {
         bail!(
@@ -1318,7 +1355,7 @@ fn timestamp(ms: i64) -> String {
 /// record 0105): a manifest a key needs is missing from the store, the
 /// key's own or a dependency's at any depth, so the run kept no proof of
 /// the key. `task` is the task whose manifest is missing, `key` its key.
-/// Every other failure of [`check_key`] is a key the tree does not bear
+/// Every other failure of [`Walk::check`] is a key the tree does not bear
 /// out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoManifest {
@@ -1368,20 +1405,10 @@ impl std::error::Error for NotHeld {}
 pub const DEPENDENCY_MARKS: [&str; 4] =
     ["ignored", "passthrough", "outputs", "outputs-passthrough"];
 
-/// Design D9 (C.6): whether `key` is moon's key for `task` on the
-/// combination's tree, checked without running anything. moon keeps each
-/// task's hash manifest in its blob store under its key, the key the
-/// sha256 of the manifest; the manifest names the task, every input with
-/// the sha256 of its content, and each dependency's key or one of the
-/// four marks moon 2.6.1's `dep_hash_input` writes for a dependency that
-/// gives the task no key ([`DEPENDENCY_MARKS`]), which names no manifest
-/// and is walked no further (design D2 of the change
-/// `a-signed-run-without-a-sandbox-proves-its-passes`). Any other value
-/// that is not a key is refused. `blob` reads the store, `tree` a path of
-/// the combination's tree. A signer signs only keys this passes. Where a
-/// manifest the walk needs is missing, it fails with [`NoManifest`]; where
-/// a manifest names an input the tree does not hold, with [`NotHeld`].
-pub fn check_key(
+/// Whether `key` is moon's key for `task` on the tree `tree` reads, over
+/// the store `blob` reads ([`Walk::check`]): the units' one check.
+#[cfg(test)]
+fn check_key(
     key: &str,
     task: &str,
     blob: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -1390,10 +1417,10 @@ pub fn check_key(
     Walk::new(blob, tree).check(key, task)
 }
 
-/// [`check_key`] for each key of one run, over one store and one tree:
-/// a manifest walked whole and borne out is not walked again for another
-/// key that depends on it, and each input of the tree is read and hashed
-/// once, however many manifests name it.
+/// The check of each key of one run, over one store and one tree
+/// ([`Walk::check`]): a manifest walked whole and borne out is not walked
+/// again for another key that depends on it, and each input of the tree is
+/// read and hashed once, however many manifests name it.
 pub struct Walk<'a> {
     blob: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     tree: &'a dyn Fn(&str) -> Option<Vec<u8>>,
@@ -1414,7 +1441,20 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// [`check_key`] of `key` for `task`.
+    /// Design D9 (C.6): whether `key` is moon's key for `task` on the
+    /// combination's tree, checked without running anything. moon keeps each
+    /// task's hash manifest in its blob store under its key, the key the
+    /// sha256 of the manifest; the manifest names the task, every input with
+    /// the sha256 of its content, and each dependency's key or one of the
+    /// four marks moon 2.6.1's `dep_hash_input` writes for a dependency that
+    /// gives the task no key ([`DEPENDENCY_MARKS`]), which names no manifest
+    /// and is walked no further (design D2 of the change
+    /// `a-signed-run-without-a-sandbox-proves-its-passes`). Any other value
+    /// that is not a key is refused. The walk's `blob` reads the store, and
+    /// its `tree` a path of the combination's tree. A signer signs only keys
+    /// this passes. Where a
+    /// manifest the walk needs is missing, it fails with [`NoManifest`]; where
+    /// a manifest names an input the tree does not hold, with [`NotHeld`].
     pub fn check(&self, key: &str, task: &str) -> Result<()> {
         self.go(key, task, 0)
     }
@@ -1711,8 +1751,31 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+mod telemetry_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The exec-checks spec's "The toolchain" (36, 140): a change to a
+    /// file the toolchain is set up from, or to moon's workspace, is the
+    /// repository's own and affects every required check; a project's own
+    /// `moon.yml`, and any other file, is not.
+    #[test]
+    fn the_toolchains_files_affect_every_check() {
+        for path in [
+            "devenv.nix",
+            "devenv.lock",
+            ".prototools",
+            "flake.lock",
+            ".moon/workspace.yml",
+        ] {
+            assert!(own_setting(path), "{path}");
+        }
+        for path in ["a/moon.yml", "a/lib", "docs/devenv.nix.md"] {
+            assert!(!own_setting(path), "{path}");
+        }
+    }
 
     /// ADR 0050: a task kept out of CI is named with the entry that names
     /// it, its own name before a tag; one in CI, or not required, is not.
@@ -2057,80 +2120,82 @@ mod tests {
         }
     }
 
-    /// How [`file_at`] reads a revision's tree, over a repository git made.
+    /// How [`file_at`] reads a revision's tree, over a repository built
+    /// with gix in the test's own process, so no git runs.
     mod tree {
         use super::super::*;
+        use crate::scratch_repo::ScratchRepo;
+        use gix::objs::tree::EntryKind;
         use std::collections::BTreeMap;
 
-        /// A repository holding a file, a link to it from another folder,
-        /// and links out of the tree, to nothing, to a folder and in a
-        /// loop; removed when the test ends.
-        struct Links(PathBuf);
-
-        impl Links {
-            fn new(name: &str) -> Links {
-                let dir =
-                    std::env::temp_dir().join(format!("sluice-moon-{name}-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&dir);
-                std::fs::create_dir_all(dir.join("docs/arch")).unwrap();
-                std::fs::create_dir_all(dir.join(".claude/rules")).unwrap();
-                let at = |p: &str| dir.join(p);
-                std::fs::write(at("docs/arch/core.md"), "the rules\n").unwrap();
-                let link = |to: &str, p: &str| std::os::unix::fs::symlink(to, at(p)).unwrap();
-                link("../../docs/arch/core.md", ".claude/rules/core.md");
-                link("/etc/hosts", "out");
-                link("../../../../outside", ".claude/rules/leaves.md");
-                link("nothing", "dangling");
-                link("docs", "folder");
-                link("loop-b", "loop-a");
-                link("loop-a", "loop-b");
-                let git = |args: &[&str]| {
-                    let out = std::process::Command::new("git")
-                        .current_dir(&dir)
-                        .args(args)
-                        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                        .env("GIT_CONFIG_NOSYSTEM", "1")
-                        .env_remove("GIT_DIR")
-                        .env_remove("GIT_WORK_TREE")
-                        .env_remove("GIT_INDEX_FILE")
-                        .stdin(Stdio::null())
-                        .output()
-                        .unwrap();
-                    assert!(out.status.success(), "git {args:?}: {out:?}");
-                };
-                git(&["init", "-q"]);
-                git(&["add", "-A"]);
-                git(&[
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "commit",
-                    "-q",
-                    "-m",
-                    "links",
-                ]);
-                Links(dir)
+        /// A repository whose one commit holds a file, a link to it from
+        /// another folder, and links out of the tree, to nothing, to a
+        /// folder and in a loop, each written as git writes a tracked
+        /// link: a blob of its target under mode `120000`. The commit's id.
+        fn links(name: &str) -> (ScratchRepo, String) {
+            let r = ScratchRepo::new(name);
+            let mut tree = r
+                .repo
+                .edit_tree(gix::ObjectId::empty_tree(gix::hash::Kind::Sha1))
+                .unwrap();
+            let entries = [
+                ("docs/arch/core.md", EntryKind::Blob, "the rules\n"),
+                (
+                    ".claude/rules/core.md",
+                    EntryKind::Link,
+                    "../../docs/arch/core.md",
+                ),
+                ("out", EntryKind::Link, "/etc/hosts"),
+                (
+                    ".claude/rules/leaves.md",
+                    EntryKind::Link,
+                    "../../../../outside",
+                ),
+                ("dangling", EntryKind::Link, "nothing"),
+                ("folder", EntryKind::Link, "docs"),
+                ("loop-a", EntryKind::Link, "loop-b"),
+                ("loop-b", EntryKind::Link, "loop-a"),
+            ];
+            for (path, kind, content) in entries {
+                let blob = r.repo.write_blob(content.as_bytes()).unwrap().detach();
+                tree.upsert(path, kind, blob).unwrap();
             }
-        }
-
-        impl Drop for Links {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+            let tree = tree.write().unwrap().detach();
+            let who = gix::actor::Signature {
+                name: "sluice".into(),
+                email: "sluice@localhost".into(),
+                time: gix::date::Time {
+                    seconds: 0,
+                    offset: 0,
+                },
+            };
+            let commit = gix::objs::Commit {
+                tree,
+                parents: Default::default(),
+                author: who.clone(),
+                committer: who,
+                encoding: None,
+                message: "links".into(),
+                extra_headers: vec![],
+            };
+            let id = r.repo.write_object(&commit).unwrap().detach().to_string();
+            (r, id)
         }
 
         /// Record 0129 (C.2 moon row, C.6): moon hashes a task's input
         /// through a tracked link, so the tree is read through it, from the
-        /// link's own folder: flume's `.claude/rules/core-details.md`, a
-        /// link to `docs/architecture/core-details.md`, read as the link's
-        /// own text refused root:format's key on 2026-11-19. A link that
-        /// leaves the tree, or names a path the tree does not hold, is no
-        /// file of the tree, and a key naming it is still refused.
+        /// link's own folder, as git's `--follow-symlinks` reads it:
+        /// flume's `.claude/rules/core-details.md`, a link to
+        /// `docs/architecture/core-details.md`, read as the link's own text
+        /// refused root:format's key on 2026-11-19. A link that leaves the
+        /// tree, names a path the tree does not hold, loops, or names a
+        /// folder is no file of the tree, nor is a folder or a path the
+        /// tree lacks, and a key naming it is still refused. Every file is
+        /// read by gix, with no process started.
         #[test]
         fn a_tracked_link_is_read_as_the_file_it_names() {
-            let r = Links::new("links");
-            let read = |p: &str| file_at(&r.0, "HEAD", p);
+            let (r, at) = links("moon-links");
+            let read = |p: &str| file_at(r.path(), &at, p);
             assert_eq!(
                 read("docs/arch/core.md").as_deref(),
                 Some(&b"the rules\n"[..])
@@ -2151,6 +2216,7 @@ mod tests {
                 "loop-a",
                 "missing",
                 "docs",
+                "docs/arch/core.md/more",
             ] {
                 assert_eq!(read(p), None, "{p}");
             }
@@ -2178,55 +2244,6 @@ mod tests {
                     format!("root:format: {link} is not in the tree")
                 );
             }
-        }
-
-        /// A tree's plain files are read with no process started, however
-        /// many are read; a link, a path through one and a path the tree
-        /// does not hold are read by git, as [`file_at`] answers them
-        /// (deneb, 2026-11-27: a git started for each input of each key a
-        /// proof walked, most of `sluice daemon`'s time).
-        #[test]
-        fn a_trees_plain_files_are_read_with_no_git() {
-            let r = Links::new("no-git");
-            let starts = r.0.join("starts");
-            let git = r.0.join("counting-git");
-            std::fs::write(
-                &git,
-                format!(
-                    "#!/bin/sh\necho started >> '{}'\nexec git \"$@\"\n",
-                    starts.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-            let started = || {
-                std::fs::read_to_string(&starts)
-                    .unwrap_or_default()
-                    .lines()
-                    .count()
-            };
-            let tree = Tree::by(&git, &r.0, "HEAD");
-            for _ in 0..5 {
-                assert_eq!(
-                    tree.file("docs/arch/core.md").as_deref(),
-                    Some(&b"the rules\n"[..])
-                );
-            }
-            assert_eq!(started(), 0, "a plain file read by git");
-            let by_git = [
-                (".claude/rules/core.md", Some(&b"the rules\n"[..])),
-                ("folder/arch/core.md", Some(&b"the rules\n"[..])),
-                ("out", None),
-                ("dangling", None),
-                ("loop-a", None),
-                ("docs", None),
-                ("missing", None),
-            ];
-            for (p, want) in by_git {
-                assert_eq!(tree.file(p).as_deref(), want, "{p}");
-            }
-            assert_eq!(started(), by_git.len());
         }
     }
 
@@ -3291,12 +3308,14 @@ mod tests {
             Copy { dir, request, env }
         }
 
-        fn cx(&self) -> Context<'_> {
+        /// Its context, each command run by `processes`.
+        fn cx<'a>(&'a self, processes: &'a dyn crate::runs::Processes) -> Context<'a> {
             Context {
                 request: &self.request,
                 env: &self.env,
                 toolchain: None,
                 jobs: 1,
+                processes,
             }
         }
     }
@@ -3352,7 +3371,13 @@ mod tests {
     fn a_step_whose_program_could_not_be_run_says_why() {
         let copy = Copy::new("unrun");
         let missing = copy.dir.join("no-such-proto");
-        let (step, out) = Moon.step(&copy.cx(), "proto install", &[missing.to_str().unwrap()]);
+        let none = crate::runs::fake::Host::new();
+        none.running(|_, _| Err(std::io::ErrorKind::NotFound.into()));
+        let (step, out) = Moon.step(
+            &copy.cx(&*none),
+            "proto install",
+            &[missing.to_str().unwrap()],
+        );
         assert!(out.is_none());
         assert!(!step.passed);
         assert!(
@@ -3402,5 +3427,772 @@ mod tests {
             Some(r#"moon --version said "not a version""#)
         );
         assert_eq!(refused_version(b"moon 2.6.1\n"), None);
+    }
+
+    /// The runner's plans and readings over moon's and git's answers in a
+    /// workspace of `alpha`, `beta` and `gamma`, as moon 2.6.1 printed
+    /// them there: [`Answers`], a fake of [`Asks`].
+    mod plans {
+        use super::super::*;
+        use crate::profiles::checks::Context;
+        use sluice_seams::{Place, RunRequest, Setting, Settings};
+        use std::cell::RefCell;
+
+        /// `moon query tasks` of the workspace, the fields the runner
+        /// reads as moon prints them: `beta:test` depends on `alpha:test`,
+        /// both tagged `check-fast`; `gamma:test` is tagged `check-tools`;
+        /// `docs:build` carries no tag.
+        const TASKS: &str = r#"{"tasks":{
+          "alpha":{"test":{"target":"alpha:test","tags":["check-fast"],
+            "options":{"runInCI":true},"deps":[]}},
+          "beta":{"test":{"target":"beta:test","tags":["check-fast"],
+            "options":{"runInCI":true},
+            "deps":[{"args":[],"env":{},"target":"alpha:test","cacheStrategy":"ignored"}]}},
+          "docs":{"build":{"target":"docs:build","tags":[],
+            "options":{"runInCI":true},"deps":[]}},
+          "gamma":{"test":{"target":"gamma:test","tags":["check-tools"],
+            "options":{"runInCI":true},"deps":[]}}},
+         "options":{"affected":null}}"#;
+
+        /// `moon query projects`: each project's id and its folder.
+        const PROJECTS: &str = r#"{"projects":[
+          {"id":"alpha","source":"alpha"},{"id":"beta","source":"beta"},
+          {"id":"docs","source":"docs"},{"id":"gamma","source":"gamma"}]}"#;
+
+        /// `moon query tasks --affected` of files that affect no task, as
+        /// moon answers for a project's `moon.yml` that no task names.
+        const NONE: &str = r#"{"tasks":{},"options":{"affected":{}}}"#;
+
+        /// `moon query tasks --affected --downstream deep` of
+        /// `alpha/notes.md`: `alpha:test`, and `beta:test` downstream.
+        const ALPHA: &str = r#"{"tasks":{
+          "alpha":{"test":{"target":"alpha:test","tags":["check-fast"],"options":{"runInCI":true},"deps":[]}},
+          "beta":{"test":{"target":"beta:test","tags":["check-fast"],"options":{"runInCI":true},
+            "deps":[{"args":[],"env":{},"target":"alpha:test","cacheStrategy":"ignored"}]}}},
+         "options":{"affected":{"tasks":{"alpha:test":{"files":["alpha/notes.md"]},
+           "beta:test":{"upstream":["alpha:test"]}}}}}"#;
+
+        /// The same of `beta/value.txt`: `beta:test` alone.
+        const BETA: &str = r#"{"tasks":{
+          "beta":{"test":{"target":"beta:test","tags":["check-fast"],"options":{"runInCI":true},
+            "deps":[{"args":[],"env":{},"target":"alpha:test","cacheStrategy":"ignored"}]}}},
+         "options":{"affected":{"tasks":{"beta:test":{"files":["beta/value.txt"]}}}}}"#;
+
+        /// What git and moon answer: a line of revisions, each with the
+        /// files it changed from the one before, and moon's affected tasks
+        /// by the files an ask comes to, joined by spaces. Each ask of
+        /// moon is kept, and one it holds no answer for fails, naming it.
+        #[derive(Default)]
+        struct Answers {
+            history: Vec<(&'static str, Vec<&'static str>)>,
+            affected: BTreeMap<&'static str, &'static str>,
+            asked: RefCell<Vec<String>>,
+        }
+
+        impl Answers {
+            fn new(history: &[(&'static str, &[&'static str])]) -> Answers {
+                Answers {
+                    history: history.iter().map(|(r, f)| (*r, f.to_vec())).collect(),
+                    ..Answers::default()
+                }
+            }
+
+            fn affects(mut self, files: &'static str, answer: &'static str) -> Answers {
+                self.affected.insert(files, answer);
+                self
+            }
+
+            /// The asks of moon made since the last look.
+            fn asked(&self) -> Vec<String> {
+                std::mem::take(&mut *self.asked.borrow_mut())
+            }
+        }
+
+        impl Asks for Answers {
+            fn moon(
+                &self,
+                args: &[&str],
+                env: &[(&str, &str)],
+                input: Option<&[u8]>,
+            ) -> Result<Vec<u8>> {
+                let mut ask = args.join(" ");
+                for (k, v) in env {
+                    ask.push_str(&format!(" {k}={v}"));
+                }
+                if let Some(input) = input {
+                    ask.push_str(&format!(" < {}", String::from_utf8_lossy(input)));
+                }
+                self.asked.borrow_mut().push(ask.clone());
+                let answer = match (args, env, input) {
+                    (["query", "tasks"], [], None) => TASKS,
+                    (["query", "projects"], [], None) => PROJECTS,
+                    (["query", "tasks", "--affected", "--downstream", "deep"], _, _) => {
+                        let files: Vec<String> = match (env, input) {
+                            ([], Some(input)) => serde_json::from_slice::<Value>(input)?["files"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|f| f.as_str().map(String::from))
+                                .collect(),
+                            ([("MOON_BASE", base), ("MOON_HEAD", head)], None) => {
+                                self.changed(base, head)?
+                            }
+                            _ => bail!("no answer for moon {ask}"),
+                        };
+                        let files = files.join(" ");
+                        self.affected
+                            .get(files.as_str())
+                            .copied()
+                            .ok_or_else(|| anyhow!("no answer for moon {ask}"))?
+                    }
+                    _ => bail!("no answer for moon {ask}"),
+                };
+                Ok(answer.as_bytes().to_vec())
+            }
+
+            fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
+                let at = |rev: &str| {
+                    self.history
+                        .iter()
+                        .position(|(r, _)| *r == rev)
+                        .ok_or_else(|| anyhow!("no revision {rev}"))
+                };
+                let (a, b) = (at(base)?, at(head)?);
+                let mut files: Vec<String> = self.history[a.min(b) + 1..=a.max(b)]
+                    .iter()
+                    .flat_map(|(_, f)| f.iter().map(|f| f.to_string()))
+                    .collect();
+                files.sort();
+                files.dedup();
+                Ok(files)
+            }
+        }
+
+        /// A place in a folder of the test's own, removed when it drops.
+        struct Scratch(PathBuf);
+
+        impl Scratch {
+            fn new(name: &str) -> Scratch {
+                let dir = std::env::temp_dir()
+                    .join(format!("sluice-moon-plan-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                Scratch(dir)
+            }
+        }
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        /// A run of moon's `required` in `place` at the revision `at`, of
+        /// what changed since `since` where it is given.
+        fn request(place: &Path, required: &[&str], at: &str, since: Option<&str>) -> RunRequest {
+            RunRequest {
+                place: Place {
+                    name: "p1".into(),
+                    path: place.to_path_buf(),
+                    tmp: place.join("tmp"),
+                    env: Default::default(),
+                },
+                revision: Rev::new(at),
+                required: required.iter().map(|r| r.to_string()).collect(),
+                since: since.map(Rev::new),
+                beyond: Vec::new(),
+                limit: None,
+                limits: Default::default(),
+                tests: Settings::from([("runner".into(), Setting::Text("moon".into()))]),
+                command: None,
+                replay: true,
+                system: None,
+            }
+        }
+
+        fn plan(asks: &Answers, request: &RunRequest) -> Plan {
+            let env = BTreeMap::new();
+            let none = crate::runs::fake::Host::new();
+            let cx = Context {
+                request,
+                env: &env,
+                toolchain: None,
+                jobs: 4,
+                processes: &*none,
+            };
+            Moon.plan_by(&cx, asks).unwrap()
+        }
+
+        fn reads(asks: &Answers, request: &RunRequest, pairs: &[(&str, &str)]) -> Vec<Reads> {
+            let env = BTreeMap::new();
+            let none = crate::runs::fake::Host::new();
+            let cx = Context {
+                request,
+                env: &env,
+                toolchain: None,
+                jobs: 4,
+                processes: &*none,
+            };
+            let pairs: Vec<(Rev, Rev)> = pairs
+                .iter()
+                .map(|(a, b)| (Rev::new(*a), Rev::new(*b)))
+                .collect();
+            Moon.reads_by(&cx, asks, &pairs).unwrap()
+        }
+
+        const EVERY: [&str; 2] = ["#check-fast", "#check-tools"];
+
+        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "A
+        /// project's moon.yml": a project's own `moon.yml`, which moon reads
+        /// as affecting no task, runs every task of its project and what
+        /// depends on them, and no other task: the project read from `moon
+        /// query projects` by the folder the file is in.
+        #[test]
+        fn a_projects_moon_yml_runs_its_project_and_its_dependents() {
+            let place = Scratch::new("own-moon-yml");
+            let asks = Answers::new(&[
+                ("base", &[]),
+                ("alpha", &["alpha/moon.yml"]),
+                ("gamma", &["gamma/moon.yml"]),
+            ])
+            .affects("alpha/moon.yml", NONE)
+            .affects("gamma/moon.yml", NONE);
+            let p = plan(&asks, &request(&place.0, &EVERY, "alpha", Some("base")));
+            assert_eq!(p.targets, ["alpha:test", "beta:test"]);
+            assert!(asks.asked().contains(&"query projects".to_string()));
+            let p = plan(&asks, &request(&place.0, &EVERY, "gamma", Some("alpha")));
+            assert_eq!(p.targets, ["gamma:test"]);
+        }
+
+        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "The
+        /// workspace's settings" and "The branch's policy" (140): a change
+        /// to a setting every check reads runs every required check, and
+        /// moon is asked nothing of what it affects.
+        #[test]
+        fn the_workspaces_settings_and_the_policy_run_every_check() {
+            let place = Scratch::new("own-settings");
+            let asks = Answers::new(&[
+                ("base", &[]),
+                ("workspace", &[".moon/workspace.yml"]),
+                ("policy", &[sluice_core::policy::POLICY_PATH]),
+            ]);
+            for (at, since) in [("workspace", "base"), ("policy", "workspace")] {
+                let p = plan(&asks, &request(&place.0, &EVERY, at, Some(since)));
+                assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"], "{at}");
+                assert_eq!(asks.asked(), ["query tasks"], "{at}");
+            }
+        }
+
+        /// 36; design D2, D3: the paths a worktree holds beyond its
+        /// revision count among what it changed, handed to moon on its
+        /// stdin, so an edit not yet committed affects what reads it.
+        #[test]
+        fn a_plan_reads_the_paths_a_worktree_holds_beyond_its_revision() {
+            let place = Scratch::new("beyond");
+            let asks = Answers::new(&[("head", &[])]).affects("beta/value.txt", BETA);
+            let mut req = request(&place.0, &["#check-fast"], "head", Some("head"));
+            req.beyond = vec!["beta/value.txt".into()];
+            let p = plan(&asks, &req);
+            assert_eq!(p.targets, ["beta:test"]);
+            assert_eq!(p.deps["beta:test"], ["alpha:test"]);
+            assert!(asks.asked().contains(
+                &r#"query tasks --affected --downstream deep < {"files":["beta/value.txt"]}"#
+                    .to_string()
+            ),);
+        }
+
+        /// 15, 37: a candidate that affects no required task plans no
+        /// command and no target, so it passes with nothing run; a report
+        /// an earlier run left in the place is removed, and the place,
+        /// holding none, reads no result.
+        #[test]
+        fn an_unaffected_candidate_runs_nothing() {
+            let place = Scratch::new("unaffected");
+            let report = place.0.join(REPORT);
+            std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+            std::fs::write(&report, "{\"actions\":[]}").unwrap();
+            let asks =
+                Answers::new(&[("base", &[]), ("readme", &["README"])]).affects("README", NONE);
+            let p = plan(
+                &asks,
+                &request(&place.0, &["#check-fast"], "readme", Some("base")),
+            );
+            assert_eq!(p.argv, None);
+            assert!(p.targets.is_empty() && p.kept_out.is_empty() && !p.cold);
+            assert!(!report.exists(), "an earlier run's report stays");
+            let read = Moon.read(&place.0, &p.targets, &p.deps, &[], "h").unwrap();
+            assert!(read.tasks.is_empty() && read.not_run.is_empty() && read.failed_by.is_empty());
+        }
+
+        /// 70: with no revision to read changes since, every required task
+        /// runs, and moon is asked only its tasks: two tags run the union of
+        /// their tasks, a tag no task carries adds none, and a task named
+        /// alone runs alone, in moon's CI mode on the run's share of the
+        /// cores.
+        #[test]
+        fn every_required_task_of_every_tag() {
+            let place = Scratch::new("every-tag");
+            let asks = Answers::new(&[("head", &[])]);
+            let required = ["#check-fast", "#check-tools", "#check-none"];
+            let p = plan(&asks, &request(&place.0, &required, "head", None));
+            assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"]);
+            assert_eq!(asks.asked(), ["query tasks"]);
+            let p = plan(&asks, &request(&place.0, &["gamma:test"], "head", None));
+            assert_eq!(p.targets, ["gamma:test"]);
+            let argv = p.argv.expect("a run");
+            assert_eq!(
+                argv[argv.len() - 6..],
+                [
+                    "gamma:test",
+                    "--ci",
+                    "--on-failure",
+                    "continue",
+                    "--concurrency",
+                    "4"
+                ]
+            );
+        }
+
+        /// 140: the affected reading, asked outside any run, by the range
+        /// of each change: a file no task reads reads no check, an input
+        /// reads its task and its dependents, and moon's own configuration
+        /// every check. A change whose first revision differs from the
+        /// place's in a setting of moon's reads every check, since the
+        /// graph the place holds is not that change's.
+        #[test]
+        fn the_reading_names_the_checks_a_change_reads() {
+            let place = Scratch::new("reading");
+            let asks = Answers::new(&[
+                ("base", &[]),
+                ("docs", &["README.md"]),
+                ("input", &["alpha/notes.md"]),
+                ("config", &[".moon/workspace.yml"]),
+            ])
+            .affects("README.md", NONE)
+            .affects("alpha/notes.md", ALPHA);
+            let at_docs = request(&place.0, &["#check-fast"], "docs", None);
+            assert_eq!(
+                reads(
+                    &asks,
+                    &at_docs,
+                    &[("base", "docs"), ("docs", "input"), ("input", "config")]
+                ),
+                [
+                    Reads::Checks(Vec::new()),
+                    Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
+                    Reads::Every,
+                ]
+            );
+            assert!(asks.asked().contains(
+                &"query tasks --affected --downstream deep MOON_BASE=docs MOON_HEAD=input"
+                    .to_string()
+            ));
+            let at_config = request(&place.0, &["#check-fast"], "config", None);
+            assert_eq!(
+                reads(&asks, &at_config, &[("base", "docs")]),
+                [Reads::Every]
+            );
+        }
+
+        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "Work
+        /// beside the chain" (140): a project's `moon.yml` reads only that
+        /// project's checks and what depends on them, so the `moon.yml` of a
+        /// project no required check names or depends on reads none.
+        #[test]
+        fn a_moon_yml_no_check_reads_lands_beside() {
+            let place = Scratch::new("beside");
+            let asks = Answers::new(&[
+                ("base", &[]),
+                ("docs", &["docs/moon.yml"]),
+                ("alpha", &["alpha/moon.yml"]),
+            ])
+            .affects("docs/moon.yml", NONE)
+            .affects("alpha/moon.yml", NONE);
+            let req = request(&place.0, &["#check-fast"], "docs", None);
+            assert_eq!(
+                reads(&asks, &req, &[("base", "docs"), ("docs", "alpha")]),
+                [
+                    Reads::Checks(Vec::new()),
+                    Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
+                ]
+            );
+        }
+    }
+
+    /// How the check profile proves a moon run's keys (design D9; record
+    /// 0105, 0119): [`crate::profiles::checks::Checks`]'s `proven`,
+    /// `keep_proof` and `proven_from`, over a run's folder as a run leaves
+    /// it, the run's revision in a repository built with gix, and moon's
+    /// store holding manifests written as moon writes them. Nothing runs.
+    mod proofs {
+        use super::super::*;
+        use crate::instance::Instance;
+        use crate::profiles::checks::Checks;
+        use crate::scratch_repo::ScratchRepo;
+        use sluice_seams::{
+            Enforced, Refused, RunHandle, RunReport, Setting, Settings, TaskResult, Tests as _,
+        };
+
+        /// What the run's revision holds of `alpha` and `beta`.
+        const FILES: [(&str, &str); 4] = [
+            ("alpha/value.txt", "ok\n"),
+            ("alpha/notes.md", "notes\n"),
+            ("beta/value.txt", "ok\n"),
+            ("beta/notes.md", "notes\n"),
+        ];
+
+        /// A run of `alpha:test` and `beta:test`, which depends on it, in a
+        /// repository's worktree: the check profile, the place, its
+        /// revision, and each task's key.
+        struct Run {
+            repo: ScratchRepo,
+            checks: Checks,
+            revision: Rev,
+            alpha: String,
+            beta: String,
+        }
+
+        impl Run {
+            /// The run, recorded with no store of its own, so moon keeps its
+            /// manifests in the place's `.moon/cache`, where moon's
+            /// manifests of both tasks are.
+            fn new(name: &str) -> Run {
+                let repo = ScratchRepo::new(name);
+                let revision = repo.commit(&[], &FILES);
+                let checks = Checks::new(
+                    &repo.git_dir(),
+                    PathBuf::from("sluice"),
+                    Instance::from_file(None, 4).unwrap(),
+                );
+                let kept = repo.path().join(".moon/cache");
+                let alpha = manifest(
+                    &kept,
+                    "alpha:test",
+                    &[("alpha/value.txt", "ok\n"), ("alpha/notes.md", "notes\n")],
+                    &[],
+                );
+                let beta = manifest(
+                    &kept,
+                    "beta:test",
+                    &[("beta/value.txt", "ok\n"), ("beta/notes.md", "notes\n")],
+                    &[("alpha:test", "ignored")],
+                );
+                let run = Run {
+                    repo,
+                    checks,
+                    revision,
+                    alpha,
+                    beta,
+                };
+                run.record(None);
+                run
+            }
+
+            fn place(&self) -> &Path {
+                self.repo.path()
+            }
+
+            /// moon's own store in the place.
+            fn own(&self) -> PathBuf {
+                self.place().join(".moon/cache")
+            }
+
+            /// The run's request, as the profile writes it when the run
+            /// starts.
+            fn record(&self, store: Option<&Path>) {
+                let dir = self.checks.runs().dir("p1");
+                std::fs::create_dir_all(&dir).unwrap();
+                let mut meta = serde_json::json!({
+                    "runner": "moon",
+                    "revision": self.revision.as_str(),
+                    "place": self.place(),
+                    "targets": ["alpha:test", "beta:test"],
+                    "executor": {"kind": "open", "confined": false},
+                    "host": "h",
+                });
+                if let Some(store) = store {
+                    meta["store"] = serde_json::json!(store);
+                }
+                let request = crate::runs::Request {
+                    argv: vec!["moon".into()],
+                    cwd: self.place().to_path_buf(),
+                    env: BTreeMap::new(),
+                    limit: None,
+                    grace: 1,
+                    meta,
+                    release: None,
+                    watch: None,
+                };
+                std::fs::write(
+                    dir.join("request.json"),
+                    serde_json::to_vec(&request).unwrap(),
+                )
+                .unwrap();
+            }
+
+            fn handle(&self) -> RunHandle {
+                RunHandle("p1".into())
+            }
+
+            /// The run's report: both tasks ran and passed, under their
+            /// keys.
+            fn report(&self) -> RunReport {
+                report(vec![
+                    ran("alpha:test", &self.alpha, Outcome::Pass),
+                    ran("beta:test", &self.beta, Outcome::Pass),
+                ])
+            }
+        }
+
+        /// moon's hash manifest of `task`: each of `inputs` with the sha256
+        /// of its content, and `deps`, each a key or a mark; written to
+        /// moon's blob store at `store` under its key, the sha256 of the
+        /// manifest. The key.
+        fn manifest(
+            store: &Path,
+            task: &str,
+            inputs: &[(&str, &str)],
+            deps: &[(&str, &str)],
+        ) -> String {
+            let inputs: BTreeMap<&str, String> = inputs
+                .iter()
+                .map(|(p, c)| (*p, sha256_hex(c.as_bytes())))
+                .collect();
+            let deps: BTreeMap<&str, &str> = deps.iter().copied().collect();
+            let bytes = serde_json::to_vec(&serde_json::json!([{
+                "command": "sh", "args": ["test.sh"], "deps": deps, "env": {},
+                "inputs": inputs, "inputEnv": {}, "outputs": [], "projectDeps": [],
+                "target": task, "toolchains": ["system"], "version": "3"
+            }]))
+            .unwrap();
+            let key = sha256_hex(&bytes);
+            let at = blob(store, &key);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, bytes).unwrap();
+            key
+        }
+
+        /// Where moon's store at `store` keeps the blob of `key`.
+        fn blob(store: &Path, key: &str) -> PathBuf {
+            store.join("blobs").join(&key[..2]).join(&key[2..])
+        }
+
+        /// The manifest of `key` in `store` changed after the run, as a
+        /// check that lies about its key would leave it.
+        fn forge(store: &Path, key: &str) {
+            let at = blob(store, key);
+            let forged = std::fs::read_to_string(&at)
+                .unwrap()
+                .replace("alpha/value.txt", "alpha/other.txt");
+            std::fs::write(at, forged).unwrap();
+        }
+
+        fn ran(task: &str, key: &str, outcome: Outcome) -> TaskResult {
+            TaskResult {
+                task: task.into(),
+                hash: key.into(),
+                outcome,
+                source: Source::Ran { host: "h".into() },
+                took_ms: None,
+                attempts: None,
+            }
+        }
+
+        fn report(tasks: Vec<TaskResult>) -> RunReport {
+            RunReport {
+                tasks,
+                executor: Enforced {
+                    kind: "open".into(),
+                    confined: false,
+                    processors: None,
+                    memory: None,
+                    network: None,
+                    docker: false,
+                    grant: None,
+                },
+                missing: Vec::new(),
+                not_run: Vec::new(),
+                dependencies: Vec::new(),
+                failed_by: Vec::new(),
+                timed_out: false,
+                detail: None,
+                kept_out: Vec::new(),
+                refusals_unread: None,
+                refused: None,
+            }
+        }
+
+        fn sorted(mut tasks: Vec<String>) -> Vec<String> {
+            tasks.sort();
+            tasks
+        }
+
+        /// Design D9: the profile's `proven` keeps every task whose key the
+        /// candidate's tree bears out, and drops one whose manifest was
+        /// changed after the run. Design D5 of
+        /// `a-signed-run-without-a-sandbox-proves-its-passes`, the
+        /// pass-proof spec's "The check profile says why": the dropped task
+        /// is answered among the refused with its key and the words
+        /// `check_key` gave, blaming it, since a manifest that does not
+        /// hash to its key names no file the tree lacks.
+        #[test]
+        fn proven_drops_a_key_the_tree_does_not_bear_out() {
+            let r = Run::new("moon-proven");
+            let report = r.report();
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+
+            forge(&r.own(), &r.alpha);
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            assert_eq!(proof.proven, ["beta:test"]);
+            assert_eq!(proof.unkept, []);
+            let words = check_key(&r.alpha, "alpha:test", &|k| blob_in(&r.own(), k), &|p| {
+                file_at(r.place(), r.revision.as_str(), p)
+            })
+            .unwrap_err();
+            assert_eq!(
+                proof.refused,
+                [Refused {
+                    task: "alpha:test".into(),
+                    key: r.alpha.clone(),
+                    why: format!("{words:#}"),
+                    file: None,
+                }]
+            );
+            assert!(
+                proof.refused[0].why.starts_with("alpha:test: "),
+                "{proof:?}"
+            );
+        }
+
+        /// Record 0119 (design D11; 78, 109): what a pool's run job keeps of
+        /// its run proves its keys to the sign job, which runs nothing:
+        /// `keep_proof` keeps each manifest the keys' walk reads, and
+        /// `proven_from` holds each key to the combination's tree by those
+        /// alone, refusing one whose kept manifest was changed, and leaving
+        /// unkept a pass whose manifest the job did not keep.
+        #[test]
+        fn a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one() {
+            let r = Run::new("moon-kept-proof");
+            let report = r.report();
+            let kept = r.place().join(".git/sluice/.tmp/kept");
+            r.checks.keep_proof(&r.handle(), &report, &kept).unwrap();
+            let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+            let proof = r
+                .checks
+                .proven_from(&kept, &r.revision, &moon, &report)
+                .unwrap();
+            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+
+            forge(&kept, &r.alpha);
+            let proof = r
+                .checks
+                .proven_from(&kept, &r.revision, &moon, &report)
+                .unwrap();
+            assert_eq!(proof.proven, ["beta:test"]);
+            assert_eq!(proof.refused.len(), 1, "{proof:?}");
+            assert_eq!(proof.refused[0].task, "alpha:test");
+            assert!(
+                proof.refused[0].why.starts_with("alpha:test: "),
+                "{proof:?}"
+            );
+
+            std::fs::remove_file(blob(&kept, &r.alpha)).unwrap();
+            let proof = r
+                .checks
+                .proven_from(&kept, &r.revision, &moon, &report)
+                .unwrap();
+            assert!(!proof.proven.iter().any(|t| t == "alpha:test"), "{proof:?}");
+            assert!(
+                proof.unkept.iter().any(|u| u.task == "alpha:test"),
+                "{proof:?}"
+            );
+        }
+
+        /// Record 0105, design D2 to D4 of the change
+        /// `a-pass-nothing-proves-blames-no-one` (114): a pass whose
+        /// manifest is gone from the store the profile reads is neither
+        /// proven nor dropped as a key the tree does not bear out. It is
+        /// unkept, saying why and naming the store, read from the file's
+        /// absence alone. Design D3 of
+        /// `a-signed-run-without-a-sandbox-proves-its-passes`, the
+        /// pass-proof spec's "A manifest gone from the store": it names the
+        /// missing manifest's key, and what the store says of itself, which
+        /// kept `beta:test`'s.
+        #[test]
+        fn a_pass_whose_manifest_is_gone_is_unkept_naming_the_store() {
+            let r = Run::new("moon-unkept");
+            let report = r.report();
+            std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            assert_eq!(proof.proven, ["beta:test"]);
+            assert_eq!(
+                proof.unkept,
+                [NotRun {
+                    task: "alpha:test".into(),
+                    reason: format!(
+                        "it passed, but nothing the run kept proves it ran: \
+                         moon's manifest of it is not in {}, \
+                         where moon kept others of the run's manifests",
+                        r.own().display()
+                    ),
+                    key: Some(r.alpha.clone()),
+                }]
+            );
+        }
+
+        /// Design D3 of the change `a-pass-nothing-proves-blames-no-one`
+        /// (114): only a pass is unkept. A check that failed and whose
+        /// manifest is gone from the store is named neither proven nor
+        /// unkept, read as before.
+        #[test]
+        fn a_failed_task_whose_manifest_is_gone_is_not_unkept() {
+            let r = Run::new("moon-failed-unkept");
+            let gone = format!("{:064x}", 7);
+            let mut report = r.report();
+            report.tasks.push(ran("gamma:test", &gone, Outcome::Fail));
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            assert!(!proof.proven.iter().any(|t| t == "gamma:test"), "{proof:?}");
+            assert!(
+                !proof.unkept.iter().any(|n| n.task == "gamma:test"),
+                "{proof:?}"
+            );
+            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+        }
+
+        /// Design D1 of the change `a-signed-run-without-a-sandbox-proves-
+        /// its-passes` (C.2 moon row; rule core.9), the pass-proof spec's
+        /// "moon kept the manifest in the checkout" and "Neither store holds
+        /// it": a manifest moon kept in the checkout's own `.moon/cache` and
+        /// not in the shared store the run's record names proves its key;
+        /// one in neither is a pass the run kept no proof of, naming the
+        /// shared store.
+        #[test]
+        fn a_manifest_moon_kept_in_the_checkout_proves_its_key() {
+            let shared = std::env::temp_dir()
+                .join(format!("sluice-unit-moon-shared-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&shared);
+            std::fs::create_dir_all(shared.join("blobs")).unwrap();
+            let r = Run::new("moon-checkout-store");
+            r.record(Some(&shared));
+            let report = r.report();
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+            assert_eq!(proof.unkept, []);
+
+            std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+            let proof = r.checks.proven(&r.handle(), &report).unwrap();
+            let _ = std::fs::remove_dir_all(&shared);
+            assert_eq!(proof.proven, ["beta:test"]);
+            assert_eq!(proof.unkept.len(), 1, "{proof:?}");
+            assert_eq!(proof.unkept[0].task, "alpha:test");
+            assert!(
+                proof.unkept[0].reason.contains(&format!(
+                    "moon's manifest of it is not in {}",
+                    shared.display()
+                )),
+                "{proof:?}"
+            );
+        }
     }
 }

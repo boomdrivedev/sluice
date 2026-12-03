@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod aws;
+pub mod child;
 pub mod guard;
 pub mod http;
 
@@ -117,12 +118,9 @@ pub fn git_command() -> Command {
 /// the git sluice's profiles run in it reaches none of the user's.
 fn no_credentials(dir: &Path) {
     for (key, value) in [("credential.helper", ""), ("core.askPass", "")] {
-        let out = git_command()
-            .arg("--git-dir")
-            .arg(dir)
-            .args(["config", key, value])
-            .output()
-            .expect("run git");
+        let mut git = git_command();
+        git.arg("--git-dir").arg(dir).args(["config", key, value]);
+        let out = child::output(git).expect("run git");
         assert!(out.status.success(), "git config {key}");
     }
 }
@@ -138,26 +136,6 @@ pub fn start(
         .hold(sluice_seams::RunKind::Queue, "main")?
         .ok_or(sluice_seams::AtBound)?;
     tests.start(request, part)
-}
-
-/// Whether `free` holds within two seconds. A lock a process let go may
-/// still be held for a moment by a process another thread of this binary
-/// starts meanwhile, until it runs its program: a check that a lock is
-/// free allows that moment, and a check that one is held allows nothing
-/// (129). The check's own try of the lock is such a letting go, so it
-/// gives that a moment too before it answers.
-pub fn soon(mut free: impl FnMut() -> bool) -> bool {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        if free() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            return true;
-        }
-        if std::time::Instant::now() >= until {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
 }
 
 /// A directory removed when the test ends.
@@ -354,11 +332,9 @@ impl OnDisk {
     /// The binary run in the repository with `args`, its pauses between
     /// rounds skipped.
     pub fn sluice(&self, args: &[&str]) -> std::process::Output {
-        self.command(self.repo.dir())
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(args)
-            .output()
-            .unwrap()
+        let mut c = self.command(self.repo.dir());
+        c.env("SLUICE_ROUND_SLEEP", "record").args(args);
+        child::output(c).unwrap()
     }
 
     /// A session's worktree on `unit/<name>` off `main`, with one commit
@@ -399,12 +375,10 @@ impl OnDisk {
     /// landed.
     pub fn land_with(&self, name: &str, files: &[(&str, &str)]) {
         let dir = self.session_with(name, files);
-        let out = self
-            .command(&dir)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["submit", "main"])
-            .output()
-            .unwrap();
+        let mut c = self.command(&dir);
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["submit", "main"]);
+        let out = child::output(c).unwrap();
         assert!(
             out.status.success(),
             "{}{}",
@@ -457,12 +431,10 @@ impl OnDisk {
     /// The repository holding `dir`, as sluice names it: its common git
     /// directory, as the overview's `repository` gives it.
     pub fn repository(&self, dir: &Path) -> String {
-        let out = self
-            .command(dir)
-            .env("SLUICE_ROUND_SLEEP", "record")
-            .args(["overview", "--json"])
-            .output()
-            .unwrap();
+        let mut c = self.command(dir);
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["overview", "--json"]);
+        let out = child::output(c).unwrap();
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
         doc["repository"]
@@ -491,9 +463,9 @@ impl Drop for Repo {
             return;
         };
         let key = sluice::profiles::places::repository_key(&common);
-        let _ = std::fs::remove_dir_all(test_user_scratch().join(key));
-        if let Ok(dir) = sluice::profiles::places::repository_scratch(&common) {
-            let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(test_user_scratch().join(&key));
+        if let Ok(user) = sluice::profiles::places::user_scratch() {
+            let _ = std::fs::remove_dir_all(user.join(&key));
         }
     }
 }
@@ -579,8 +551,8 @@ impl Repo {
                 self.dir().join(".git/no-state"),
             )
         });
-        git_command()
-            .current_dir(self.dir())
+        let mut git = git_command();
+        git.current_dir(self.dir())
             .args(args)
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
@@ -590,10 +562,8 @@ impl Repo {
             .env("GIT_AUTHOR_NAME", "test")
             .env("GIT_AUTHOR_EMAIL", "test@localhost")
             .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@localhost")
-            .stdin(Stdio::null())
-            .output()
-            .expect("run git")
+            .env("GIT_COMMITTER_EMAIL", "test@localhost");
+        child::output(git).expect("run git")
     }
 
     pub fn write(&self, path: &str, content: &str) {
@@ -689,9 +659,11 @@ impl FakeHost {
 }
 
 thread_local! {
-    /// The address of the fake of AWS the tests' host on this thread
-    /// reaches AWS at, where a test points it there ([`aws::FakeAws::point_here`]).
-    pub(crate) static AWS_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The chain the tests' host on this thread reaches AWS through, where
+    /// a test points it at the fake of AWS, which answers each call in the
+    /// test's own process ([`aws::FakeAws::point_here`]).
+    pub(crate) static AWS_AT: RefCell<Option<sluice::profiles::codebuild::sdk::Chain>> =
+        const { RefCell::new(None) };
     /// A document the fakes' host process on this thread sends its
     /// subscribers in place of its own reading's, as a test sets it (the
     /// change `sluice-host-answers-every-read`, design D6).
@@ -709,34 +681,6 @@ thread_local! {
     /// each command a test runs, as sluice's host process outlives the
     /// commands that reach it (record 0087; design D12).
     static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
-}
-
-/// The host process the overview `c` runs reaches, where one answers,
-/// killed and waited for: one keeps the settings it read until it ends,
-/// so the next command starts one from its own environment that reads the
-/// host's configuration as it then stands (135; rule core.51; design D13).
-pub fn kill_host_process(c: &mut Command) {
-    let out = c.args(["overview", "--json"]).output().unwrap();
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
-        panic!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-    });
-    let Some(pid) = doc["host_process"]["pid"].as_i64() else {
-        return;
-    };
-    let pid = nix::unistd::Pid::from_raw(pid as i32);
-    let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while nix::sys::signal::kill(pid, None).is_ok() {
-        assert!(
-            std::time::Instant::now() < until,
-            "the host process lives on"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
 }
 
 /// The fakes' host process on this thread sends `doc` to its subscribers,
@@ -788,6 +732,20 @@ pub fn fake_room(bound: usize, reserved: usize) -> sluice::host_process::room::S
         room.lock().bounds(bound, reserved);
         room
     })
+}
+
+/// The document that the fakes' host process sends a subscriber of the
+/// repository `h` binds: the overview that `sluice overview --json` prints,
+/// as sluice's host process reads it, or its error document where the read
+/// failed, naming the follower's tick of a second.
+fn overview_document(h: &sluice::host_process::Here<'_, '_>) -> serde_json::Value {
+    let mut out = Vec::new();
+    let mut doc = match sluice::overview::run(h.s, h.host, h.clock, h.pulls, true, &mut out) {
+        Ok(_) => serde_json::from_slice(&out).expect("the overview's JSON"),
+        Err(e) => sluice::told::document(sluice::told::Kind::Internal, &format!("{e:#}"), &[]),
+    };
+    doc["tick"] = 1.into();
+    doc
 }
 
 /// sluice's host process as the fakes' host answers it, in the test's own
@@ -1066,13 +1024,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
         // read failed with (design D6).
         let repository = h.host.repository()?;
         if h.host.repository_gone(&repository) {
-            let mut doc = sluice::overview::subscribed(
-                h.s,
-                h.host,
-                h.clock,
-                h.pulls,
-                std::time::Duration::from_secs(1),
-            );
+            let mut doc = overview_document(h);
             if doc.get("error").is_none() {
                 let words = format!("the repository at {repository} is gone");
                 doc = sluice::told::document(sluice::told::Kind::Internal, &words, &[]);
@@ -1097,15 +1049,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
             return Ok(None);
         }
         self.read_at = Some(passes);
-        let doc = sent.unwrap_or_else(|| {
-            sluice::overview::subscribed(
-                h.s,
-                h.host,
-                h.clock,
-                h.pulls,
-                std::time::Duration::from_secs(1),
-            )
-        });
+        let doc = sent.unwrap_or_else(|| overview_document(h));
         // A document not yet made: the first reading's follows.
         if doc.is_null() {
             return Ok(None);
@@ -1169,12 +1113,12 @@ impl sluice::exec::Host for FakeHost {
         self.reserved
     }
 
-    /// The fake of AWS a test on this thread pointed its host at, else
-    /// the host's settings, as sluice's own host reaches AWS.
+    /// The chain to the fake of AWS a test on this thread pointed its
+    /// host at, else the host's settings, as sluice's own host reaches AWS.
     fn aws(&self, settings: &sluice::instance::Aws) -> sluice::profiles::codebuild::sdk::Chain {
         use sluice::profiles::codebuild::sdk::Chain;
         match AWS_AT.with(|a| a.borrow().clone()) {
-            Some(url) => Chain::reaching(&url),
+            Some(chain) => chain,
             None => Chain::of(settings),
         }
     }
@@ -1319,133 +1263,6 @@ pub fn tcp_engine(status: &'static str) -> u16 {
         for conn in listener.incoming() {
             let Ok(mut c) = conn else { continue };
             answer_ping(&mut c, status);
-        }
-    });
-    port
-}
-
-/// A local TCP port nothing listens on, as far as the test can tell: bound
-/// and let go, so the kernel may hand it to the next bind on the host
-/// before the test connects.
-pub fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
-/// What `probe` makes of a local port nothing listens on: the first of a
-/// few such ports at which `refused` holds of it, or else the last tried.
-/// A port let go may be bound by another socket on the host before the
-/// probe connects, which then answers in the refusal's place (the queue's
-/// cli:test, 2026-11-05: a test's TLS engine beside this one resetting the
-/// connection); a port held bound cannot stand in, since macOS drops a
-/// connection to it where Linux refuses it.
-pub fn at_a_closed_port<T>(
-    mut probe: impl FnMut(u16) -> T,
-    refused: impl Fn(u16, &T) -> bool,
-) -> (u16, T) {
-    let mut tried = None;
-    for _ in 0..5 {
-        let port = closed_port();
-        let seen = probe(port);
-        if refused(port, &seen) {
-            return (port, seen);
-        }
-        tried = Some((port, seen));
-    }
-    tried.unwrap()
-}
-
-/// What `probe` makes of a Unix socket in `dir` that nothing listens on:
-/// the first of a few such sockets, each bound and let go, at which
-/// `refused` holds of it, or else the last tried. On macOS a socket is
-/// made close-on-exec only after it is made, so a child another test
-/// spawns between the two keeps it listening for the child's life, and a
-/// connection to it is taken and dropped in the refusal's place (the
-/// queue's cli:test, 2026-11-05: `closed the connection unanswered`).
-pub fn at_a_closed_socket<T>(
-    dir: &Path,
-    mut probe: impl FnMut(&Path) -> T,
-    refused: impl Fn(&Path, &T) -> bool,
-) -> (PathBuf, T) {
-    let mut tried = None;
-    for n in 0..5 {
-        let socket = dir.join(format!("e{n}.sock"));
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
-        let seen = probe(&socket);
-        if refused(&socket, &seen) {
-            return (socket, seen);
-        }
-        tried = Some((socket, seen));
-    }
-    tried.unwrap()
-}
-
-/// A fake container engine over TLS on a local TCP port, answering `200`
-/// to a `GET /_ping` only from a client whose certificate its own CA
-/// signed (design D5). The CA's certificate, and a client certificate and
-/// key it signed, are written to `dir` as `ca.pem`, `cert.pem` and
-/// `key.pem`, as `DOCKER_CERT_PATH` holds them: its port.
-pub fn tls_engine(dir: &Path) -> u16 {
-    use std::sync::Arc;
-
-    use rcgen::{
-        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
-        KeyPair, KeyUsagePurpose,
-    };
-    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-
-    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca.key_usages = vec![
-        KeyUsagePurpose::KeyCertSign,
-        KeyUsagePurpose::DigitalSignature,
-    ];
-    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
-    let signed = |names: Vec<String>, usage| {
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(names).unwrap();
-        params.extended_key_usages = vec![usage];
-        (params.signed_by(&key, &ca).unwrap(), key)
-    };
-    let (server, server_key) = signed(
-        vec!["127.0.0.1".into(), "localhost".into()],
-        ExtendedKeyUsagePurpose::ServerAuth,
-    );
-    let (client, client_key) = signed(Vec::new(), ExtendedKeyUsagePurpose::ClientAuth);
-    std::fs::write(dir.join("ca.pem"), ca.pem()).unwrap();
-    std::fs::write(dir.join("cert.pem"), client.pem()).unwrap();
-    std::fs::write(dir.join("key.pem"), client_key.serialize_pem()).unwrap();
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(ca.der().clone()).unwrap();
-    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
-        Arc::new(roots),
-        provider.clone(),
-    )
-    .build()
-    .unwrap();
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der()));
-    let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![server.der().clone()], key)
-            .unwrap(),
-    );
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            let Ok(tcp) = conn else { continue };
-            let Ok(tls) = rustls::ServerConnection::new(config.clone()) else {
-                continue;
-            };
-            let mut c = rustls::StreamOwned::new(tls, tcp);
-            answer_ping(&mut c, "HTTP/1.0 200 OK");
-            c.conn.send_close_notify();
-            let _ = std::io::Write::flush(&mut c);
         }
     });
     port
@@ -1693,4 +1510,201 @@ pub fn container(
         "Ports": ports.iter().map(|p| serde_json::json!({"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": p, "Type": "tcp"})).collect::<Vec<_>>(),
         "Mounts": mounts.iter().map(|m| serde_json::json!({"Type": "bind", "Source": m, "Destination": "/mnt", "RW": true})).collect::<Vec<_>>(),
     })
+}
+
+/// A moon workspace on `main` (moon 2.6 or later on the path): projects
+/// `alpha`, `beta` and `gamma`, each with a `test` task whose inputs are
+/// its `value.txt` and `notes.md`. `beta:test` depends on `alpha:test`,
+/// both tagged `check-fast`, and `alpha:test` fails unless its `value.txt`
+/// holds a line `ok`; `gamma:test` is tagged `check-tools`. moon's cache
+/// is ignored. A run of `#check-fast` ([`moon_request`]) runs `alpha:test`
+/// and `beta:test`, each passing.
+pub fn moon_workspace(name: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.write(
+        ".moon/workspace.yml",
+        "projects:\n  alpha: 'alpha'\n  beta: 'beta'\n  gamma: 'gamma'\n\
+         vcs:\n  client: 'git'\n  defaultBranch: 'main'\ntelemetry: false\n",
+    );
+    repo.write(
+        "alpha/moon.yml",
+        "tasks:\n  test:\n    command: 'sh test.sh'\n    inputs: ['test.sh', 'value.txt', 'notes.md']\n    tags: [check-fast]\n",
+    );
+    repo.write(
+        "alpha/test.sh",
+        "grep -qx ok value.txt || { echo \"alpha: $(cat value.txt)\"; exit 1; }\n",
+    );
+    repo.write(
+        "beta/moon.yml",
+        "dependsOn: ['alpha']\ntasks:\n  test:\n    command: 'sh test.sh'\n    inputs: ['test.sh', 'value.txt', 'notes.md', '/alpha/value.txt']\n    deps: ['alpha:test']\n    tags: [check-fast]\n",
+    );
+    repo.write("beta/test.sh", "grep -qx ok value.txt\n");
+    repo.write(
+        "gamma/moon.yml",
+        "tasks:\n  test:\n    command: 'true'\n    inputs: ['value.txt']\n    tags: [check-tools]\n",
+    );
+    for p in ["alpha", "beta", "gamma"] {
+        repo.write(&format!("{p}/value.txt"), "ok\n");
+        repo.write(&format!("{p}/notes.md"), "notes\n");
+    }
+    repo.write(".gitignore", ".moon/cache/\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-q", "-m", "workspace"]);
+    repo
+}
+
+/// The check profile of the repository whose common directory is
+/// `common`, on a host of 8 cores whose bound is 2, holding its runs'
+/// parts as the host process holds them
+/// ([`sluice::profiles::checks::Checks::with_running`]).
+pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
+    sluice::profiles::checks::Checks::new(
+        common,
+        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        sluice::instance::Instance {
+            bound: 2,
+            reserved: 0,
+            processors: 8,
+            forge: None,
+            signing: None,
+            peers: Default::default(),
+            systems: None,
+            caches: Vec::new(),
+            expire_after: sluice_core::EXPIRE_AFTER,
+            telemetry: None,
+            aws: Default::default(),
+            managed: false,
+        },
+    )
+    .with_running(common.join("host-running"))
+}
+
+/// A run of moon's `required` in the place `name`, `repo`'s worktree at
+/// its `HEAD`, of what changed since `since` where it is given, replays
+/// allowed, under the open executor, its limit 2 minutes.
+pub fn moon_request(
+    repo: &Repo,
+    name: &str,
+    required: &[&str],
+    since: Option<&str>,
+) -> sluice_seams::RunRequest {
+    let tmp = repo.dir().join(".git/sluice/.tmp").join(name);
+    std::fs::create_dir_all(&tmp).unwrap();
+    sluice_seams::RunRequest {
+        place: sluice_seams::Place {
+            name: name.into(),
+            path: repo.dir().to_path_buf(),
+            tmp,
+            env: Default::default(),
+        },
+        revision: sluice_seams::Rev::new(repo.rev("HEAD")),
+        required: required.iter().map(|s| s.to_string()).collect(),
+        since: since.map(sluice_seams::Rev::new),
+        beyond: Vec::new(),
+        limit: Some(std::time::Duration::from_secs(120)),
+        limits: sluice_seams::Limits::default(),
+        tests: sluice_seams::Settings::from([(
+            "runner".into(),
+            sluice_seams::Setting::Text("moon".into()),
+        )]),
+        command: None,
+        replay: true,
+        system: None,
+    }
+}
+
+/// `request` started by `checks` and waited for to its end: the run's
+/// handle and its report. The wait is on the run's lock, which its
+/// supervisor holds from before [`start`] returns until it has written
+/// how the run ended, so the wait has no pause of its own.
+pub fn run_to_its_end(
+    checks: &sluice::profiles::checks::Checks,
+    request: &sluice_seams::RunRequest,
+) -> (sluice_seams::RunHandle, sluice_seams::RunReport) {
+    use sluice_seams::Tests as _;
+    let run = start(checks, request).unwrap();
+    let lock =
+        std::fs::File::open(checks.runs().dir(&run.0).join("lock")).expect("the supervisor's lock");
+    lock.lock()
+        .expect("the run's lock, once its supervisor let it go");
+    drop(lock);
+    match checks.progress(&run).unwrap() {
+        sluice_seams::Progress::Finished(report) => (run, report),
+        other => panic!("the run let go of its lock unfinished: {other:?}"),
+    }
+}
+
+/// A fake [`Engine`] over TLS on a local TCP port, taking a connection
+/// only from a client whose certificate its own CA signed (design D5). The
+/// CA's certificate, and a client certificate and key it signed, are
+/// written to `dir` as `ca.pem`, `cert.pem` and `key.pem`, as
+/// `DOCKER_CERT_PATH` holds them.
+pub fn tls_containers_engine(dir: &Path) -> Engine {
+    use std::sync::Arc;
+
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
+        KeyPair, KeyUsagePurpose,
+    };
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let signed = |names: Vec<String>, usage| {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(names).unwrap();
+        params.extended_key_usages = vec![usage];
+        (params.signed_by(&key, &ca).unwrap(), key)
+    };
+    let (server, server_key) = signed(
+        vec!["127.0.0.1".into(), "localhost".into()],
+        ExtendedKeyUsagePurpose::ServerAuth,
+    );
+    let (client, client_key) = signed(Vec::new(), ExtendedKeyUsagePurpose::ClientAuth);
+    std::fs::write(dir.join("ca.pem"), ca.pem()).unwrap();
+    std::fs::write(dir.join("cert.pem"), client.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), client_key.serialize_pem()).unwrap();
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+    let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(server_key.serialize_der()));
+    let config = Arc::new(
+        rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![server.der().clone()], key)
+            .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let engine = Engine {
+        port: Some(listener.local_addr().unwrap().port()),
+        ..Engine::new()
+    };
+    let serving = engine.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(tcp) = conn else { continue };
+            let Ok(tls) = rustls::ServerConnection::new(config.clone()) else {
+                continue;
+            };
+            let mut c = rustls::StreamOwned::new(tls, tcp);
+            serving.answer(&mut c);
+            c.conn.send_close_notify();
+            let _ = std::io::Write::flush(&mut c);
+        }
+    });
+    engine
 }

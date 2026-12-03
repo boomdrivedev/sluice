@@ -32,7 +32,7 @@ use std::task::{Context, Poll};
 
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use http::{HeaderMap, Request, Response, Uri};
+use http::{HeaderMap, Request, Response};
 use http_body_util::BodyExt;
 use hyper_util::client::legacy::connect::HttpConnector;
 use octocrab::{AuthState, Octocrab, OctocrabBuilder};
@@ -129,33 +129,89 @@ fn budgeted<B>(mut answer: Response<B>) -> Response<B> {
     answer
 }
 
-/// Where a call's connection goes in place of the address it names: a
-/// test's, which can send a call where no connection is ever made.
-pub type Reroute = Arc<dyn Fn(Uri) -> Uri + Send + Sync>;
-
-/// hyper's connector, each address given to `reroute` first where one is
-/// set.
-#[derive(Clone)]
-struct Connector {
-    http: HttpConnector,
-    reroute: Option<Reroute>,
+/// What a GitHub in this process does with a call it takes: answers it,
+/// or leaves it unanswered as a connection can.
+#[cfg(test)]
+pub enum Answered {
+    /// GitHub's answer.
+    Answer(Response<String>),
+    /// No connection was made, so the call was never sent.
+    Unconnected,
+    /// The connection was cut once the call was sent, with no answer.
+    Cut,
 }
 
-impl Service<Uri> for Connector {
-    type Response = <HttpConnector as Service<Uri>>::Response;
-    type Error = <HttpConnector as Service<Uri>>::Error;
-    type Future = <HttpConnector as Service<Uri>>::Future;
+/// A GitHub that answers each call in this process, in place of one over
+/// a connection: a test's fake.
+#[cfg(test)]
+pub type Answerer = Arc<dyn Fn(Request<String>) -> Answered + Send + Sync>;
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.http.poll_ready(cx)
+/// How a [`Client`]'s calls reach GitHub.
+#[derive(Clone, Default)]
+pub enum Transport {
+    /// Over a connection to the address each call names.
+    #[default]
+    Network,
+    /// Answered in this process, with no connection: a test's fake.
+    #[cfg(test)]
+    Answered(Answerer),
+}
+
+/// octocrab over `service`, under the stack's three layers: one stack for
+/// a connection's service and for one in this process.
+macro_rules! stacked {
+    ($service:expr) => {
+        OctocrabBuilder::new_empty()
+            .with_service($service)
+            .with_layer(&BudgetLayer)
+            .with_layer(&TimeoutLayer::new(TRY_FOR))
+            .with_layer(&GlobalConcurrencyLimitLayer::with_semaphore(GITHUB.clone()))
+            .with_auth(AuthState::None)
+            .build()
+            .map_err(|e| anyhow!("a client of GitHub's API: {e}"))
+    };
+}
+
+/// The service that gives each call to an [`Answerer`] in this process.
+#[cfg(test)]
+#[derive(Clone)]
+struct InProcess(Answerer);
+
+#[cfg(test)]
+impl Service<Request<octocrab::OctoBody>> for InProcess {
+    type Response = Response<http_body_util::Full<tokio_util::bytes::Bytes>>;
+    type Error = std::io::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+    >;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, uri: Uri) -> Self::Future {
-        let uri = match &self.reroute {
-            Some(r) => r(uri),
-            None => uri,
-        };
-        self.http.call(uri)
+    fn call(&mut self, req: Request<octocrab::OctoBody>) -> Self::Future {
+        use std::io::{Error, ErrorKind};
+        let answerer = self.0.clone();
+        Box::pin(async move {
+            let (parts, body) = req.into_parts();
+            let bytes = body
+                .collect()
+                .await
+                .map_err(|e| Error::other(e.to_string()))?
+                .to_bytes();
+            let req = Request::from_parts(parts, String::from_utf8_lossy(&bytes).into_owned());
+            match answerer(req) {
+                Answered::Answer(a) => Ok(a.map(|b| http_body_util::Full::new(b.into()))),
+                Answered::Unconnected => Err(Error::new(
+                    ErrorKind::ConnectionRefused,
+                    "no connection was made",
+                )),
+                Answered::Cut => Err(Error::new(
+                    ErrorKind::ConnectionReset,
+                    "the connection was cut with no answer",
+                )),
+            }
+        })
     }
 }
 
@@ -175,13 +231,23 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client, each connection given to `reroute` first where one is
-    /// set. Each call names its whole address.
-    pub fn new(reroute: Option<Reroute>) -> Result<Client> {
+    /// A client whose calls go as `transport` says. Each call names its
+    /// whole address.
+    pub fn new(transport: Transport) -> Result<Client> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| anyhow!("making a runtime for GitHub's API: {e}"))?;
+        match transport {
+            Transport::Network => {}
+            #[cfg(test)]
+            Transport::Answered(answerer) => {
+                let entered = runtime.enter();
+                let octocrab = stacked!(InProcess(answerer))?;
+                drop(entered);
+                return Ok(Client { runtime, octocrab });
+            }
+        }
         let mut http = HttpConnector::new();
         http.enforce_http(false);
         http.set_connect_timeout(Some(TRY_FOR));
@@ -191,21 +257,14 @@ impl Client {
             .map_err(|e| anyhow!("TLS for GitHub's API: {e}"))?
             .https_or_http()
             .enable_http1()
-            .wrap_connector(Connector { http, reroute });
+            .wrap_connector(http);
         // octocrab's buffer starts its worker on the runtime it is made in,
         // which runs it while a call is waited for.
         let entered = runtime.enter();
         let client =
             hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
                 .build(https);
-        let octocrab = OctocrabBuilder::new_empty()
-            .with_service(client)
-            .with_layer(&BudgetLayer)
-            .with_layer(&TimeoutLayer::new(TRY_FOR))
-            .with_layer(&GlobalConcurrencyLimitLayer::with_semaphore(GITHUB.clone()))
-            .with_auth(AuthState::None)
-            .build()
-            .map_err(|e| anyhow!("a client of GitHub's API: {e}"))?;
+        let octocrab = stacked!(client)?;
         drop(entered);
         Ok(Client { runtime, octocrab })
     }
@@ -278,58 +337,46 @@ mod tests {
     use super::*;
 
     /// forge-client, "Six calls at one time": six threads, each with a
-    /// client of its own, call at one time. GitHub holds each call it
-    /// takes until four are in flight, so a fifth would show beside them;
-    /// four reach it at one time at most, and all six are answered.
+    /// client of its own, call at one time a GitHub in this process, under
+    /// the stack's layers as a connection's calls are. GitHub holds each
+    /// call it takes until four are in flight, so a fifth would show beside
+    /// them; four reach it at one time at most, and all six are answered.
     #[test]
     fn six_calls_at_one_time_reach_github_four_at_a_time() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let api = format!("http://{}", listener.local_addr().unwrap());
-        let (arrived, in_flight, most) = (
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-        );
-        {
-            let (arrived, in_flight, most) = (arrived.clone(), in_flight.clone(), most.clone());
-            std::thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let Ok(mut stream) = stream else { return };
-                    let (arrived, in_flight, most) =
-                        (arrived.clone(), in_flight.clone(), most.clone());
-                    std::thread::spawn(move || {
-                        use std::io::{BufRead, BufReader, Write};
-                        let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut line = String::new();
-                        while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
-                            if line == "\r\n" {
-                                break;
-                            }
-                            line.clear();
-                        }
-                        let n = arrived.fetch_add(1, Ordering::SeqCst) + 1;
-                        let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                        most.fetch_max(now, Ordering::SeqCst);
-                        // The first four wait until all four are in flight.
-                        while n <= AT_ONCE && arrived.load(Ordering::SeqCst) < AT_ONCE {
-                            std::thread::yield_now();
-                        }
-                        in_flight.fetch_sub(1, Ordering::SeqCst);
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
-                        );
-                    });
-                }
-            });
+        use std::sync::{Condvar, Mutex};
+        /// How many calls arrived, how many are in flight, and the most
+        /// that were in flight at one time.
+        #[derive(Default)]
+        struct Seen {
+            arrived: usize,
+            in_flight: usize,
+            most: usize,
         }
+        let seen = Arc::new((Mutex::new(Seen::default()), Condvar::new()));
+        let held = seen.clone();
+        let answerer: Answerer = Arc::new(move |_| {
+            let (lock, arrival) = &*held;
+            let mut s = lock.lock().unwrap();
+            s.arrived += 1;
+            s.in_flight += 1;
+            s.most = s.most.max(s.in_flight);
+            let n = s.arrived;
+            arrival.notify_all();
+            // The first four wait until all four are in flight.
+            while n <= AT_ONCE && s.arrived < AT_ONCE {
+                s = arrival.wait(s).unwrap();
+            }
+            s.in_flight -= 1;
+            Answered::Answer(Response::new("{}".into()))
+        });
         let calls: Vec<_> = (0..AT_ONCE + 2)
             .map(|_| {
-                let url = format!("{api}/app");
+                let answerer = answerer.clone();
                 std::thread::spawn(move || {
-                    let client = Client::new(None).unwrap();
-                    let req = Request::get(url).body(String::new()).unwrap();
+                    let client = Client::new(Transport::Answered(answerer)).unwrap();
+                    let req = Request::get("http://api.github.fake/app")
+                        .body(String::new())
+                        .unwrap();
                     client.send(req).map(|raw| raw.status)
                 })
             })
@@ -337,9 +384,27 @@ mod tests {
         for call in calls {
             assert_eq!(call.join().unwrap().map_err(|f| f.error).unwrap(), 200);
         }
-        assert_eq!(arrived.load(Ordering::SeqCst), AT_ONCE + 2);
-        assert_eq!(most.load(Ordering::SeqCst), AT_ONCE);
+        let s = seen.0.lock().unwrap();
+        assert_eq!(s.arrived, AT_ONCE + 2);
+        assert_eq!(s.most, AT_ONCE);
         assert_eq!(GITHUB.available_permits(), AT_ONCE);
+    }
+
+    /// A call that made no connection was never judged, so any call is
+    /// made again; one whose connection was cut once it was sent may have
+    /// been taken (134; rule core.29).
+    #[test]
+    fn a_call_with_no_connection_was_never_judged() {
+        let answering = |answered: fn() -> Answered| {
+            let answerer: Answerer = Arc::new(move |_| answered());
+            let client = Client::new(Transport::Answered(answerer)).unwrap();
+            let req = Request::get("http://api.github.fake/app")
+                .body(String::new())
+                .unwrap();
+            client.send(req).err().map(|f| f.judged)
+        };
+        assert_eq!(answering(|| Answered::Unconnected), Some(Judged::Never));
+        assert_eq!(answering(|| Answered::Cut), Some(Judged::Unknown));
     }
 
     /// The budget layer reads what GitHub says of its allowance from an

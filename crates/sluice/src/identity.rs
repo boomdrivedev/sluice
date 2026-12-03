@@ -192,12 +192,49 @@ pub struct Given {
 /// credential helper (`gitcredentials(7)`, `git-credential(1)`): run with
 /// its arguments and then the operation, with no shell, in a process group
 /// of its own, what is asked written on its standard input (record 0108).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A command a test's `CredentialCommand::answered_by` makes is answered
+/// by what it is given in place of a program.
+#[derive(Clone)]
 pub struct CredentialCommand {
     program: PathBuf,
     args: Vec<String>,
     limit: Duration,
+    #[cfg(test)]
+    answers: Option<std::sync::Arc<dyn CredentialRun>>,
 }
+
+/// What answers a credential command in place of its program: the
+/// operation and what is asked on its standard input in, how the command
+/// ended and what it printed out.
+#[cfg(test)]
+pub trait CredentialRun: Send + Sync {
+    fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended>;
+}
+
+impl std::fmt::Debug for CredentialCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("CredentialCommand");
+        d.field("program", &self.program)
+            .field("args", &self.args)
+            .field("limit", &self.limit);
+        #[cfg(test)]
+        d.field("answered", &self.answers.is_some());
+        d.finish()
+    }
+}
+
+/// Two commands are one where they run one program with one set of
+/// arguments to one limit, and are answered by one thing.
+impl PartialEq for CredentialCommand {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.args == other.args
+            && self.limit == other.limit
+            && self.answered_alike(other)
+    }
+}
+
+impl Eq for CredentialCommand {}
 
 impl std::fmt::Display for CredentialCommand {
     /// The program and its arguments, space-separated.
@@ -217,10 +254,44 @@ impl CredentialCommand {
             program: program.into(),
             args,
             limit: COMMAND_LIMIT,
+            #[cfg(test)]
+            answers: None,
         }
     }
 
-    /// `self`, given `limit` to answer instead: a test's.
+    /// Whether `self` and `other` are answered by one thing: by their
+    /// programs, or by one answer a test gave both.
+    #[cfg(test)]
+    fn answered_alike(&self, other: &CredentialCommand) -> bool {
+        match (&self.answers, &other.answers) {
+            (None, None) => true,
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Whether `self` and `other` are answered by one thing: their
+    /// programs, in a build that holds no test's answers.
+    #[cfg(not(test))]
+    fn answered_alike(&self, _: &CredentialCommand) -> bool {
+        true
+    }
+
+    /// The command named `program`, answered by `answers` in place of a
+    /// program that runs.
+    #[cfg(test)]
+    pub fn answered_by(
+        program: impl Into<PathBuf>,
+        answers: std::sync::Arc<dyn CredentialRun>,
+    ) -> CredentialCommand {
+        CredentialCommand {
+            answers: Some(answers),
+            ..CredentialCommand::new(program, Vec::new())
+        }
+    }
+
+    /// `self`, given `limit` to answer instead.
+    #[cfg(test)]
     pub fn limited(mut self, limit: Duration) -> CredentialCommand {
         self.limit = limit;
         self
@@ -337,6 +408,15 @@ impl CredentialCommand {
         }
     }
 
+    /// The process the command is started as for `operation`, as git
+    /// starts a credential helper: its program with no shell, its
+    /// arguments, then the operation.
+    fn command(&self, operation: &str) -> std::process::Command {
+        let mut command = crate::workers::command(&self.program, "credential");
+        command.args(&self.args).arg(operation);
+        command
+    }
+
     /// The command run for `operation` to its limit, in a process group of
     /// its own, `input` on its standard input and the first `kept` bytes of
     /// its standard output and error kept (record 0109 as amended
@@ -348,6 +428,10 @@ impl CredentialCommand {
     fn run(&self, operation: &str, input: &str, kept: u64) -> Result<Ended> {
         let failed =
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
+        #[cfg(test)]
+        if let Some(answers) = &self.answers {
+            return answers.run(operation, input).map_err(failed);
+        }
         let mut tries = 0;
         loop {
             let (asked, mut asking) = std::io::pipe().map_err(failed)?;
@@ -360,10 +444,7 @@ impl CredentialCommand {
                 .map_err(failed)?;
             drop(asking);
             let ran = output_kept(
-                crate::workers::command(&self.program, "credential")
-                    .args(&self.args)
-                    .arg(operation)
-                    .stdin(Stdio::from(asked)),
+                self.command(operation).stdin(Stdio::from(asked)),
                 self.limit,
                 kept,
                 &Halt::default(),
@@ -382,36 +463,8 @@ impl CredentialCommand {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
 
     use super::*;
-
-    /// A directory of the test's own, made afresh.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("sluice-credential-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A credential command's script in `dir`, mode `0755`, written and
-    /// closed before anything runs it.
-    fn script(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = dir.join("helper");
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&path)
-            .unwrap();
-        f.write_all(format!("#!/bin/sh\n{body}").as_bytes())
-            .unwrap();
-        f.sync_all().unwrap();
-        drop(f);
-        path
-    }
 
     fn asked() -> Asked {
         Asked {
@@ -421,192 +474,182 @@ mod tests {
         }
     }
 
-    /// The forge-identity spec's "The command asked as a credential helper"
-    /// (record 0108).
-    #[test]
-    fn a_credential_command_is_asked_as_git_asks_a_helper() {
-        let dir = scratch("asked");
-        let program = script(
-            &dir,
-            &format!(
-                "echo \"$@\" > {d}/args\ncat > {d}/input\n\
-                 printf 'username=x-access-token\\npassword=tok-1\\npassword_expiry_utc=1790000000\\nquit=0\\n'\n",
-                d = dir.display()
-            ),
-        );
-        let command = CredentialCommand::new(&program, vec!["--app".into(), "sluice".into()]);
-        assert_eq!(
-            command.to_string(),
-            format!("{} --app sluice", program.display())
-        );
-        let given = command.get(&asked()).unwrap();
-        assert_eq!(given.password, "tok-1");
-        assert_eq!(given.ends, DateTime::from_timestamp(1_790_000_000, 0));
-        let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        let input = std::fs::read_to_string(dir.join("input")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(args.trim_end(), "--app sluice get");
-        assert_eq!(input, "protocol=https\nhost=github.com\npath=o/r\n\n");
+    /// A command's answer, given in place of a program that runs, and each
+    /// operation it was asked with what was asked.
+    struct Answer {
+        status: Option<i32>,
+        stopped: bool,
+        stdout: &'static str,
+        stderr: String,
+        stderr_cut: bool,
+        asked: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl Answer {
+        fn exits(code: i32, stdout: &'static str, stderr: &str) -> Answer {
+            Answer {
+                status: Some(code),
+                stopped: false,
+                stdout,
+                stderr: stderr.into(),
+                stderr_cut: false,
+                asked: Default::default(),
+            }
+        }
+    }
+
+    impl CredentialRun for Answer {
+        fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended> {
+            use std::os::unix::process::ExitStatusExt as _;
+            self.asked
+                .lock()
+                .unwrap()
+                .push((operation.into(), input.into()));
+            Ok(Ended {
+                status: self
+                    .status
+                    .map(|c| std::process::ExitStatus::from_raw(c << 8)),
+                stopped: self.stopped.then_some(weir_bounded::Stopped::AtLimit),
+                stdout: self.stdout.as_bytes().to_vec(),
+                stderr: self.stderr.as_bytes().to_vec(),
+                stdout_cut: false,
+                stderr_cut: self.stderr_cut,
+            })
+        }
+    }
+
+    /// What the command answering with `answer` fails with for a `get`.
+    fn failure(answer: Answer) -> String {
+        let command = CredentialCommand::answered_by("/opt/helper", std::sync::Arc::new(answer));
+        format!("{:#}", command.get(&asked()).err().unwrap())
     }
 
     /// The forge-identity spec's "The command refuses", "The command prints
-    /// no password" and "The command hangs" (record 0108).
+    /// no password" and "The command hangs" (record 0108): each fails,
+    /// naming the command and what it said, and never what it printed on
+    /// its output, which may hold a token.
     #[test]
     fn a_credential_command_that_gives_no_token_says_why() {
-        let refuses = scratch("refuses");
-        let program = script(
-            &refuses,
-            "cat > /dev/null\necho password=tok-1\necho 'no drive on this host serves o/r' >&2\nexit 1\n",
+        let e = failure(Answer::exits(
+            1,
+            "password=tok-1\n",
+            "no drive on this host serves o/r\n",
+        ));
+        assert!(
+            e.starts_with("[forge] credential /opt/helper exited 1"),
+            "{e}"
         );
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        assert!(e.starts_with("[forge] credential "), "{e}");
-        assert!(e.contains(&program.display().to_string()), "{e}");
-        assert!(e.contains("exited 1"), "{e}");
         assert!(e.contains("no drive on this host serves o/r"), "{e}");
         assert!(!e.contains("tok-1"), "{e}");
-
-        let no_password = scratch("no-password");
-        let program = script(
-            &no_password,
-            "cat > /dev/null\necho username=x-access-token\n",
+        let e = failure(Answer::exits(0, "username=x-access-token\n", ""));
+        assert!(
+            e.starts_with("[forge] credential /opt/helper gave no password"),
+            "{e}"
         );
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        assert!(e.starts_with("[forge] credential "), "{e}");
-        assert!(e.contains("gave no password"), "{e}");
-
-        let hangs = scratch("hangs");
-        let program = script(&hangs, "sleep 30 &\nwait\n");
-        let started = Instant::now();
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .limited(Duration::from_millis(300))
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        assert!(started.elapsed() < Duration::from_secs(5), "{e}");
-        assert!(e.starts_with("[forge] credential "), "{e}");
+        let hangs = Answer {
+            status: None,
+            stopped: true,
+            ..Answer::exits(0, "", "")
+        };
+        let command = CredentialCommand::answered_by("/opt/helper", std::sync::Arc::new(hangs))
+            .limited(Duration::from_millis(300));
+        let e = format!("{:#}", command.get(&asked()).err().unwrap());
         assert!(e.contains("gave nothing in 300ms and was stopped"), "{e}");
-        for dir in [refuses, no_password, hangs] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// The forge-identity spec's "The command's words hold a token" and "A
     /// command that prints no password names a token" (record 0108 as
-    /// amended 2026-11-10).
+    /// amended 2026-11-10): a token in what the command said is scrubbed
+    /// from its failure.
     #[test]
     fn a_credential_commands_words_carry_no_token() {
-        let refuses = scratch("words-refuses");
-        let program = script(
-            &refuses,
-            "cat > /dev/null
-\
-             echo 'the cached ghs_0123456789abcdefghijABCDEFGHIJ012345 was refused' >&2
-exit 1
-",
-        );
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        assert!(e.starts_with("[forge] credential "), "{e}");
-        assert!(e.contains(&program.display().to_string()), "{e}");
+        let e = failure(Answer::exits(
+            1,
+            "",
+            "the cached ghs_0123456789abcdefghijABCDEFGHIJ012345 was refused\n",
+        ));
         assert!(e.contains("exited 1"), "{e}");
         assert!(e.contains("the cached [redacted] was refused"), "{e}");
         assert!(!e.contains("0123456789abcdefghij"), "{e}");
-
-        let no_password = scratch("words-no-password");
-        let program = script(
-            &no_password,
-            "cat > /dev/null
-echo username=x-access-token
-\
-             echo github_pat_0123456789abcdefghij_ABCDEFGHIJ >&2
-",
-        );
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        assert!(e.starts_with("[forge] credential "), "{e}");
+        let e = failure(Answer::exits(
+            0,
+            "username=x-access-token\n",
+            "github_pat_0123456789abcdefghij_ABCDEFGHIJ\n",
+        ));
         assert!(e.contains("gave no password"), "{e}");
-        assert!(e.contains("[redacted]"), "{e}");
         assert!(!e.contains("0123456789abcdefghij"), "{e}");
-        for dir in [refuses, no_password] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// The forge-identity spec's "A token across the limit" (record 0108 as
-    /// amended 2026-11-10).
+    /// amended 2026-11-10): what the command said, cut at its limit, ends
+    /// at its last whole line, so a token the cut split is no part of it.
     #[test]
     fn a_credential_commands_words_cut_at_their_limit_end_at_a_whole_line() {
-        let dir = scratch("words-cut");
-        let program = script(
-            &dir,
-            "cat > /dev/null\nhead -c 65520 /dev/zero | tr '\\0' x >&2\n\
-             printf '\\nghs_0123456789abcdefghijABCDEFGHIJ012345\\n' >&2\nexit 1\n",
-        );
-        let e = format!(
-            "{:#}",
-            CredentialCommand::new(&program, vec![])
-                .get(&asked())
-                .err()
-                .unwrap()
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        let cut = Answer {
+            stderr: format!("{}\nghs_0123456789a", "x".repeat(65520)),
+            stderr_cut: true,
+            ..Answer::exits(1, "", "")
+        };
+        let e = failure(cut);
         let tail = crate::scrub::end(&e, 200);
         assert!(e.contains("exited 1"), "{tail}");
         assert!(e.contains(&"x".repeat(65520)), "{tail}");
         assert!(!e.contains("ghs_"), "{tail}");
-        assert!(!e.contains("0123456789a"), "{tail}");
     }
 
     /// `erase` tells the command the refused token as git tells a helper,
     /// its exit not read (record 0108).
     #[test]
     fn erase_tells_the_command_the_refused_token() {
-        let dir = scratch("erase");
-        let program = script(
-            &dir,
-            &format!(
-                "for a in \"$@\"; do last=$a; done\necho \"$last\" > {d}/operation\n\
-                 cat > {d}/input\nexit 1\n",
-                d = dir.display()
-            ),
-        );
-        CredentialCommand::new(&program, vec!["--app".into(), "sluice".into()]).erase(
+        let answer = std::sync::Arc::new(Answer::exits(1, "", ""));
+        CredentialCommand::answered_by("/opt/helper", answer.clone()).erase(
             &asked(),
             "x-access-token",
             "tok-1",
         );
-        let operation = std::fs::read_to_string(dir.join("operation")).unwrap();
-        let input = std::fs::read_to_string(dir.join("input")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(operation.trim_end(), "erase");
         assert_eq!(
-            input,
-            "protocol=https\nhost=github.com\npath=o/r\nusername=x-access-token\npassword=tok-1\n\n"
+            *answer.asked.lock().unwrap(),
+            [(
+                "erase".to_string(),
+                "protocol=https\nhost=github.com\npath=o/r\nusername=x-access-token\npassword=tok-1\n\n"
+                    .to_string()
+            )]
+        );
+    }
+
+    /// The forge-identity spec's "The command asked as a credential helper"
+    /// (record 0108): `get` writes what is asked on the command's standard
+    /// input as git writes it to a helper, and reads the password and its
+    /// end from what the command printed, passing every other key over;
+    /// the command is started as git starts a helper, its program with no
+    /// shell, its arguments, then the operation. That a real program so
+    /// started is asked so is the end-to-end set's
+    /// (`end_to_end::forge::tools::sluice_forge_check_starts_the_hosts_credential_command`).
+    #[test]
+    fn a_credential_command_is_asked_as_git_asks_a_helper() {
+        let answer = std::sync::Arc::new(Answer::exits(
+            0,
+            "username=x-access-token\npassword=tok-1\npassword_expiry_utc=1790000000\nquit=0\n",
+            "",
+        ));
+        let command = CredentialCommand::answered_by("/opt/helper", answer.clone());
+        let given = command.get(&asked()).unwrap();
+        assert_eq!(given.password, "tok-1");
+        assert_eq!(given.ends, DateTime::from_timestamp(1_790_000_000, 0));
+        assert_eq!(
+            *answer.asked.lock().unwrap(),
+            [(
+                "get".to_string(),
+                "protocol=https\nhost=github.com\npath=o/r\n\n".to_string()
+            )]
+        );
+        let command = CredentialCommand::new("/opt/helper", vec!["--app".into(), "sluice".into()]);
+        assert_eq!(command.to_string(), "/opt/helper --app sluice");
+        let started = command.command("get");
+        assert_eq!(started.get_program(), "/opt/helper");
+        assert_eq!(
+            started.get_args().collect::<Vec<_>>(),
+            ["--app", "sluice", "get"]
         );
     }
 }

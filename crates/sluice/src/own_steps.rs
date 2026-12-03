@@ -73,6 +73,7 @@ pub enum Reading {
 
 impl Reading {
     /// Whether the file holds anything of the repository's own.
+    #[cfg(test)]
     pub fn holds_own(&self) -> bool {
         matches!(self, Reading::AsWritten { rooms, own_line } if !rooms.is_empty() || *own_line)
     }

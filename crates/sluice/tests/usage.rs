@@ -1,13 +1,7 @@
-//! A command line sluice cannot read exits 64, apart from a conflict's 2,
-//! and help and the version still exit 0. The command line is read before
-//! any repository is opened, so these run nothing else. Two scenarios run
-//! the binary for its exits; what a line reads as, refused or not, and
-//! what help says, is read in the test's own process, as the binary
-//! reads it with `Cli::try_parse`.
-
-mod support;
-
-use std::process::{Command, Output};
+//! What a command line reads as, refused or not, and what help says, read
+//! in the test's own process as the binary reads it with `Cli::try_parse`.
+//! The binary's exits for help, the version and a line it cannot read are
+//! the end-to-end set's (`end_to_end::forge::the_command_line_is_read_before_anything_runs`).
 
 use clap::error::ErrorKind;
 use clap::Parser as _;
@@ -31,22 +25,6 @@ fn refused(args: &[&str]) -> String {
             e.to_string()
         }
     }
-}
-
-fn sluice(args: &[&str]) -> Output {
-    support::isolated(&mut Command::new(env!("CARGO_BIN_EXE_sluice")))
-        .args(args)
-        .output()
-        .unwrap()
-}
-
-#[test]
-fn an_unknown_flag_exits_usage_on_stderr() {
-    let out = sluice(&["status", "--stat", "x"]);
-    assert_eq!(out.status.code(), Some(sluice::USAGE));
-    assert!(out.stdout.is_empty());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--stat"), "{err}");
 }
 
 #[test]
@@ -76,15 +54,6 @@ fn a_drive_with_check_or_status_is_refused() {
     for flag in ["--check", "--status"] {
         let err = refused(&["submit", "main", "--drive", "d1", flag]);
         assert!(err.contains("--drive"), "{err}");
-    }
-}
-
-#[test]
-fn help_and_version_exit_zero() {
-    for args in [&["--help"][..], &["submit", "--help"], &["--version"]] {
-        let out = sluice(args);
-        assert_eq!(out.status.code(), Some(0), "{args:?}");
-        assert!(!out.stdout.is_empty(), "{args:?}");
     }
 }
 
@@ -191,4 +160,80 @@ fn the_root_help_names_the_hosts_telemetry_table() {
 #[test]
 fn a_command_still_takes_the_telemetry_flags() {
     parsed(&["submit", "main", "--check", "--otel-logs", "tail"]).expect("read");
+}
+
+/// 151 (record 0106; design D2): a command chooses of telemetry only what
+/// its flags give it, each `None` where it was given none, so the host's
+/// `[telemetry]` holds; each flag is read from its `SLUICE_OTEL*`
+/// variable where the line gives none, and `SLUICE_OTEL` takes each word
+/// `--otel=` takes. What a run gets while telemetry is off is
+/// `telemetry::tests::a_run_gets_nothing_while_telemetry_is_off`.
+#[test]
+fn the_telemetry_flags_and_variables_choose_for_the_command_alone() {
+    use clap::CommandFactory as _;
+    use sluice::telemetry::{Choices, Logs};
+    let choices = |args: &[&str]| {
+        let mut line = vec!["step", "bolt/telemetry"];
+        line.extend(args);
+        parsed(&line).unwrap().choices()
+    };
+    // Read with none of the variables set, as `support::isolated` gives a
+    // command none of the host's; cargo-nextest runs each test in a
+    // process of its own.
+    for name in [
+        "SLUICE_OTEL",
+        "SLUICE_OTEL_SERVICE_NAME",
+        "SLUICE_OTEL_LOGS",
+        "SLUICE_OTEL_LOGS_LIMIT",
+    ] {
+        std::env::remove_var(name);
+    }
+    assert_eq!(choices(&[]), Choices::default());
+    assert_eq!(
+        choices(&[
+            "--otel",
+            "--otel-service-name",
+            "ci-sluice",
+            "--otel-logs",
+            "tail",
+            "--otel-logs-limit",
+            "100",
+        ]),
+        Choices {
+            otel: Some(true),
+            service: Some("ci-sluice".into()),
+            logs: Some(Logs::Tail),
+            logs_limit: Some(100),
+        }
+    );
+    assert_eq!(choices(&["--otel-logs", "off"]).logs, Some(Logs::Off));
+    for (word, on) in [
+        ("1", true),
+        ("true", true),
+        ("yes", true),
+        ("on", true),
+        ("0", false),
+        ("false", false),
+        ("no", false),
+        ("off", false),
+    ] {
+        let flag = format!("--otel={word}");
+        assert_eq!(choices(&[flag.as_str()]).otel, Some(on), "{flag}");
+    }
+    let command = Cli::command();
+    let variable = |id: &str| {
+        command
+            .get_arguments()
+            .find(|a| a.get_id() == id)
+            .and_then(|a| a.get_env())
+            .map(|v| v.to_string_lossy().into_owned())
+    };
+    for (id, name) in [
+        ("otel", "SLUICE_OTEL"),
+        ("otel_service_name", "SLUICE_OTEL_SERVICE_NAME"),
+        ("otel_logs", "SLUICE_OTEL_LOGS"),
+        ("otel_logs_limit", "SLUICE_OTEL_LOGS_LIMIT"),
+    ] {
+        assert_eq!(variable(id).as_deref(), Some(name), "{id}");
+    }
 }
