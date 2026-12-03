@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The plugin's hooks on a scratch repository: the guard refuses a push,
-# merge, ref update or pull request merge onto a protected branch and lets
-# everything else through; the session note names the protected branches.
-# git runs isolated from the user's config and credentials, and `gh` is a
-# stand-in, so nothing reaches a network or asks anyone anything.
+# The plugin's hooks on a scratch repository: the guard starts no program
+# for a call that names no push, merge, ref update or pull request merge,
+# and hands each other call whole to `sluice guard`, whose cases are
+# sluice's own units (crates/sluice/src/guard.rs); the session note names
+# the protected branches. git runs isolated from the user's config and
+# credentials, and `sluice` is a stand-in, so nothing reaches a network or
+# asks anyone anything.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,16 +21,6 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_ASKPASS SSH_ASKPASS
-
-# A stand-in gh: `gh pr view` answers the base the test sets.
-mkdir -p "$scratch/bin"
-cat >"$scratch/bin/gh" <<'EOF'
-#!/bin/sh
-[ -n "${FAKE_GH_BASE:-}" ] || exit 1
-echo "$FAKE_GH_BASE"
-EOF
-chmod +x "$scratch/bin/gh"
-export PATH="$scratch/bin:$PATH"
 
 repo=$scratch/repo
 git init -q -b main "$repo"
@@ -57,61 +49,84 @@ git init -q -b main "$plain"
 git -C "$plain" commit -q --allow-empty -m root
 
 failures=0
-
-run_guard() { # dir command
-  jq -n --arg c "$2" --arg d "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | "$guard"
-}
-
-denies() { # dir command
-  local out
-  out=$(run_guard "$1" "$2")
-  if printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 &&
-    printf '%s' "$out" | grep -q 'sluice submit'; then
-    echo "ok    denies: $2"
-  else
-    echo "FAIL  should deny: $2 (in $1) -> ${out:-nothing}"
-    failures=$((failures + 1))
-  fi
-}
-
-allows() { # dir command
-  local out
-  out=$(run_guard "$1" "$2")
-  if [ -z "$out" ]; then
-    echo "ok    allows: $2"
-  else
-    echo "FAIL  should allow: $2 (in $1) -> $out"
-    failures=$((failures + 1))
-  fi
-}
-
 wt=$scratch/unit-x
 
-denies "$wt" 'git push origin HEAD:main'
-denies "$wt" 'git push origin main'
-denies "$wt" 'git push -f origin unit/x:refs/heads/main'
-denies "$wt" 'git push origin unit/x:feature/y'
-denies "$wt" 'git push --all origin'
-denies "$wt" "git -C $repo merge unit/x"
-denies "$wt" "cd $repo && git merge --no-ff unit/x"
-denies "$wt" 'git update-ref refs/heads/main HEAD'
-denies "$wt" 'git status; git push origin HEAD:main'
-FAKE_GH_BASE=main denies "$wt" 'gh pr merge 5 --merge'
-denies "$wt" 'gh pr merge 5'
+# The guard's only path: stand-ins for every program it could start, each
+# noting its start, and a stand-in sluice that keeps its words and its
+# input and answers as sluice host refusing.
+stubs=$scratch/stubs
+mkdir -p "$stubs"
+for program in cat jq grep git gh sed awk sort paste head dirname; do
+  printf '#!/bin/sh\necho %s >> "%s/started"\n' "$program" "$scratch" >"$stubs/$program"
+  chmod +x "$stubs/$program"
+done
+cat >"$stubs/sluice" <<EOF
+#!/bin/sh
+echo "sluice \$*" >> "$scratch/started"
+while IFS= read -r line || [ -n "\$line" ]; do printf '%s\\n' "\$line"; done > "$scratch/given"
+echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'
+EOF
+chmod +x "$stubs/sluice"
+nosluice=$scratch/nosluice
+mkdir -p "$nosluice"
 
-allows "$wt" 'sluice status --all'
-allows "$wt" 'sluice exec main -- cargo test'
-allows "$wt" 'git push origin unit/x'
-allows "$wt" 'git push -u origin HEAD'
-allows "$wt" 'git push'
-allows "$wt" 'git merge main'
-allows "$repo" 'git merge --abort'
-allows "$wt" 'git update-ref refs/heads/unit/x HEAD'
-FAKE_GH_BASE=feature allows "$wt" 'gh pr merge 5'
-allows "$wt" 'echo "git push origin main"'
-allows "$wt" 'ls -la'
-allows "$plain" 'git push origin main'
-allows "$plain" 'git merge topic'
+input_of() { # dir command
+  jq -n --arg c "$2" --arg d "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}'
+}
+
+run_guard() { # path input
+  rm -f "$scratch/started" "$scratch/given"
+  printf '%s' "$2" | PATH=$1 /bin/bash "$guard"
+}
+
+starts_nothing() { # command
+  local input out
+  input=$(input_of "$wt" "$1")
+  out=$(run_guard "$stubs" "$input")
+  if [ -z "$out" ] && [ ! -e "$scratch/started" ]; then
+    echo "ok    starts nothing: $1"
+  else
+    echo "FAIL  started $(tr '\n' ' ' <"$scratch/started" 2>/dev/null)for: $1 -> ${out:-nothing}"
+    failures=$((failures + 1))
+  fi
+}
+
+asks_sluice() { # command
+  local input out
+  input=$(input_of "$wt" "$1")
+  out=$(run_guard "$stubs" "$input")
+  if [ "$(cat "$scratch/started" 2>/dev/null)" = "sluice guard" ] &&
+    [ "$(cat "$scratch/given" 2>/dev/null)" = "$input" ] &&
+    [ "$out" = '{"hookSpecificOutput":{"permissionDecision":"deny"}}' ]; then
+    echo "ok    asks sluice guard with the input whole: $1"
+  else
+    echo "FAIL  should ask sluice guard: $1 -> started: $(cat "$scratch/started" 2>/dev/null) out: ${out:-nothing}"
+    failures=$((failures + 1))
+  fi
+}
+
+starts_nothing 'sluice status --all'
+starts_nothing 'sluice exec main -- cargo test'
+starts_nothing 'git status'
+starts_nothing 'git log --oneline -3'
+starts_nothing 'ls -la'
+starts_nothing 'gh pr view 5'
+
+asks_sluice 'git push origin HEAD:main'
+asks_sluice 'git -C ../repo merge unit/x'
+asks_sluice 'git update-ref refs/heads/main HEAD'
+asks_sluice 'gh pr merge 5 --merge'
+asks_sluice 'git status &&
+git push origin main'
+
+# A call it would ask of sluice, with no sluice on the path: let through.
+out=$(run_guard "$nosluice" "$(input_of "$wt" 'git push origin HEAD:main')")
+if [ -z "$out" ] && [ ! -e "$scratch/started" ]; then
+  echo "ok    no sluice, nothing said"
+else
+  echo "FAIL  with no sluice: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
 
 # The session note.
 out=$(jq -n --arg d "$wt" '{cwd: $d}' | "$note")
