@@ -535,7 +535,7 @@ fn the_host_process_hands_over() {
     held.began();
     let first = named(&d).expect("the host process answers");
     let check = held.check().expect("the check runs");
-    let supervisor = sluice::workers::parent(check as i32).expect("its supervisor");
+    let supervisor = sluice::protect::parent(check as i32).expect("its supervisor");
     let socket = d.client(d.repo.dir()).paths().socket.clone();
     let inode = std::fs::metadata(&socket).unwrap().ino();
 
@@ -577,7 +577,7 @@ fn the_host_process_hands_over() {
     );
     assert!(alive(check), "the check goes on");
     assert_eq!(
-        sluice::workers::parent(supervisor),
+        sluice::protect::parent(supervisor),
         Some(first.pid as i32),
         "its supervisor is the host process's child"
     );
@@ -682,9 +682,9 @@ fn the_host_process_owns_its_workers() {
     held.began();
     let host = answering(&d).expect("the host process runs");
     let check = held.check().expect("the check runs");
-    let supervisor = sluice::workers::parent(check as i32).expect("its parent");
+    let supervisor = sluice::protect::parent(check as i32).expect("its parent");
     assert_eq!(
-        sluice::workers::parent(supervisor),
+        sluice::protect::parent(supervisor),
         Some(host as i32),
         "the check's parent chain reaches sluice host"
     );

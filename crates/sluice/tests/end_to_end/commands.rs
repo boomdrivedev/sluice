@@ -351,7 +351,7 @@ mod workers {
         let mut at = pid as i32;
         while at > 1 {
             chain.push(at as u32);
-            at = sluice::workers::parent(at).unwrap_or(0);
+            at = sluice::protect::parent(at).unwrap_or(0);
         }
         chain
     }

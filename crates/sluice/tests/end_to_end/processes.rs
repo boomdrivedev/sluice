@@ -257,17 +257,17 @@ async fn the_workers_against_real_processes() {
     sleep.arg("30");
     let child = crate::support::child::spawn(sleep).unwrap();
     let pid = child.id() as i32;
-    assert_eq!(workers::parent(pid), Some(me));
-    let started = workers::started(pid).expect("the child's start");
+    assert_eq!(sluice::protect::parent(pid), Some(me));
+    let started = sluice::protect::started(pid).expect("the child's start");
     assert!((before..=workers::now()).contains(&started), "{started}");
     assert_eq!(
-        workers::arguments(pid),
+        sluice::protect::arguments(pid),
         Some(vec!["sleep".to_string(), "30".to_string()])
     );
     kill(Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL).unwrap();
     until_ended_unwaited(pid);
-    assert_eq!(workers::started(pid), None, "a zombie runs no more");
-    assert_eq!(workers::parent(pid), None, "a zombie runs no more");
+    assert_eq!(sluice::protect::started(pid), None, "a zombie runs no more");
+    assert_eq!(sluice::protect::parent(pid), None, "a zombie runs no more");
 
     // The sweep at start reaps it, a child this image left unwaited.
     let (told, mut ended) = tokio::sync::mpsc::unbounded_channel();

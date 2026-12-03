@@ -320,8 +320,8 @@ pub fn unread(why: &anyhow::Error) -> String {
 /// running `ps`, which a sandbox refuses to start (it is setuid on macOS).
 pub fn caller() -> String {
     let shim = nix::unistd::getppid().as_raw();
-    crate::workers::parent(shim)
-        .and_then(crate::workers::arguments)
+    parent(shim)
+        .and_then(arguments)
         .filter(|args| !args.is_empty())
         .map_or_else(|| "unknown".into(), |args| args.join(" "))
 }
@@ -377,7 +377,7 @@ pub fn host_name(pid: u32, start: u64) -> String {
 /// Called before any thread starts.
 pub fn name_this_host() {
     let pid = std::process::id();
-    match crate::workers::started(pid as i32) {
+    match started(pid as i32) {
         Some(start) => std::env::set_var(HOST_VAR, host_name(pid, start)),
         None => std::env::remove_var(HOST_VAR),
     }
@@ -395,7 +395,55 @@ pub fn names_a_live_host(value: &str) -> bool {
     let (Ok(pid), Ok(start)) = (pid.parse::<i32>(), start.parse::<u64>()) else {
         return false;
     };
-    pid > 0 && crate::workers::started(pid) == Some(start)
+    pid > 0 && started(pid) == Some(start)
+}
+
+/// The start time of the process `pid`, in seconds since the epoch, where
+/// it runs. No process started at the epoch.
+pub fn started(pid: i32) -> Option<u64> {
+    process(
+        pid,
+        sysinfo::ProcessRefreshKind::nothing(),
+        sysinfo::Process::start_time,
+    )
+    .filter(|s| *s > 0)
+}
+
+/// The parent of the process `pid`, where it runs.
+pub fn parent(pid: i32) -> Option<i32> {
+    process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())
+        .flatten()
+        .and_then(|p| i32::try_from(p.as_u32()).ok())
+}
+
+/// The arguments of the process `pid`, where it runs and this process may
+/// read them.
+pub fn arguments(pid: i32) -> Option<Vec<String>> {
+    let cmd = sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always);
+    process(pid, cmd, |p| {
+        p.cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+/// What `read` takes from the process `pid`, as sysinfo reads it from the
+/// system, where it runs: a zombie runs no more. Each read asks afresh,
+/// so no answer is kept from an earlier read of a pid that the system gave
+/// to another process.
+fn process<T>(
+    pid: i32,
+    kind: sysinfo::ProcessRefreshKind,
+    read: impl FnOnce(&sysinfo::Process) -> T,
+) -> Option<T> {
+    let pid = sysinfo::Pid::from_u32(u32::try_from(pid).ok()?);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, kind);
+    system
+        .process(pid)
+        .filter(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+        .map(read)
 }
 
 /// What the hook says where `sluice host` did not judge the transaction
@@ -770,7 +818,7 @@ mod tests {
     #[test]
     fn a_host_is_named_only_while_it_runs() {
         let me = std::process::id();
-        let start = crate::workers::started(me as i32).unwrap();
+        let start = started(me as i32).unwrap();
         assert!(names_a_live_host(&host_name(me, start)));
         assert!(
             !names_a_live_host(&host_name(me, start + 1)),

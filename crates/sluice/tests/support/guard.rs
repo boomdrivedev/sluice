@@ -343,7 +343,7 @@ fn host_worker(pid: u32) -> bool {
         return false;
     };
     let leader = group.as_raw();
-    let Some(parent) = sluice::workers::parent(leader) else {
+    let Some(parent) = sluice::protect::parent(leader) else {
         return false;
     };
     let words = |pid: i32| -> Vec<String> {
@@ -375,7 +375,7 @@ fn host_worker(pid: u32) -> bool {
 
 fn runs(pid: u32) -> bool {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_ok()
-        && sluice::workers::started(pid as i32).is_some()
+        && sluice::protect::started(pid as i32).is_some()
 }
 
 fn signal(pid: u32, signal: libc::c_int) {
