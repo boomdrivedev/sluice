@@ -285,8 +285,16 @@ mod tools {
             );
             repo.git(&["add", "-A"]);
             repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            let _bare = repo.bare_origin();
+            // GitHub's address, rewritten to the bare clone, so a read of
+            // the remote that `sluice host` makes after the check reaches
+            // no network.
+            let bare = repo.bare_origin();
             repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+            repo.git(&[
+                "config",
+                &format!("url.{}.insteadOf", bare.display()),
+                "https://github.com/o/r.git",
+            ]);
             let config = support::folder(&kit, "forge-check-config");
             let dir = config.join("sluice");
             std::fs::create_dir_all(&dir).unwrap();
@@ -363,8 +371,16 @@ mod tools {
             );
             repo.git(&["add", "-A"]);
             repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            let _bare = repo.bare_origin();
+            // GitHub's address, rewritten to the bare clone, so a read of
+            // the remote that `sluice host` makes after the check reaches
+            // no network.
+            let bare = repo.bare_origin();
             repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+            repo.git(&[
+                "config",
+                &format!("url.{}.insteadOf", bare.display()),
+                "https://github.com/o/r.git",
+            ]);
             let config = support::folder(&kit, "forge-in-host-config");
             let dir = config.join("sluice");
             std::fs::create_dir_all(&dir).unwrap();
