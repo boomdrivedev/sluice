@@ -1,64 +1,94 @@
 # Verify: sluices-clients-reach-sluice-host-alone
 
 The verify stage's report on `change/sluices-clients-reach-sluice-host-alone`,
-cut from `main`, at `300149e5a`.
+cut from `main`, at `e69598bbc`.
 
 ## The whole checks
 
-`sluice exec main`, once, on `300149e5a`: **passed, exit 0.** sluice ran
-the checks the worktree's changes affect since `4b71454` on main, then
-at `2cb88a2`. It ended:
+`sluice exec main`, once, on `e69598bbc`: **failed, exit 3. The checks
+did not finish.** sluice began the checks the worktree's changes affect
+since `2cb88a2` on main at 23:23:32Z, and the command ended eight seconds
+later with:
 
 ```
-passed: 26 tasks (10 replayed)
-recorded 16 results under their keys for 300149e
+sluice: sluice's host process, sluice 0.112.4 (pid 3325), ended before the command did: the host process closed the connection
 ```
 
-- `cli:tools`: 62 tests run, 62 passed, 3 skipped. Among them
-  `git::sluice_protect_and_its_hook_through_sluice_host`,
-  `commands::wt_submit::wt_submit_lands_and_removes_the_worktree`,
-  `resident::a_followed_worktree_gets_its_line`,
-  `resident::a_followed_worktree_gets_each_change_once`,
-  `remote::sluice_submit_lands_on_the_remote` and the tests of
-  `forge::tools`.
-- `cli:test`: 1319 tests run, 1319 passed. `cli:e2e`, `conformance:test`
-  (440 passed), `core:test` (186 passed), `store:test`, `seams:test`,
-  `forge:test`, `fakes:test`, `forge-fake:test`, `root:lint`,
-  `root:format`, `root:changes`, `root:versions`,
-  `root:screenshots-scene`, `nix:test`, `nix:typecheck`,
-  `plugin-board:test`, `plugin-board:typecheck`,
-  `plugin-board:validate`, `plugin-sluice:hooks` (0 failed),
-  `plugin-sluice:validate`, `plugin-sluice:lay-out`,
-  `plugin-herdr:manifest`, `plugin-herdr:test-sh` and
-  `plugin-herdr:test-dash` passed.
-- "watch: a watcher stopped as its source starts leaves no process"
-  passed under sh and under dash.
-- sluice replayed `plugin-board:test`, `plugin-herdr:test-sh` and
-  `plugin-sluice:hooks` with no result it had recorded, and ran them
-  again; each passed.
-- The run names no refusal by sluice's sandbox.
+The cause is the host, not the change. deneb's `sluice daemon`, pid 3325,
+ran sluice 0.112.4, as the `sluice` on this place's `PATH` does
+(`/etc/profiles/per-user/chuck/bin/sluice`). At 23:23:38Z a command of
+sluice 0.115.1, the one other places' toolchains put on their `PATH`,
+reached it and asked it to hand over. Its log,
+`~/.local/state/sluice/host/log.1`, ends:
 
-The site's build is in no gate (`site/moon.yml`). Tasks 3.6, 3.8, 3.9,
-5.3, 7.6 and 10.5 name it as their check: `sluice exec main -- moon run
-site:build` built 21 pages, all internal links valid, exit 0.
+```
+2026-12-03T23:23:38Z sluice daemon: sluice 0.115.1 asked this one to hand over; it starts afresh in place
+2026-12-03T23:23:38Z sluice daemon: it starts afresh in its own process, keeping its pid
+```
+
+and `~/.local/state/sluice/host/log` begins:
+
+```
+2026-12-03T23:23:40Z sluice daemon 0.115.1 started afresh in place as /nix/store/m0xgs3sqva7m6rsm331g89g72y2nfnxr-sluice-0.115.1/bin/sluice, pid 3325
+```
+
+The command whose host process ended before it did exits 3 and says why,
+as sluice is built to do (`a_command_its_host_process_left_exits_3_saying_why`
+in `crates/sluice/src/asks.rs`). sluice did what the requirement "A
+newer sluice's command has a daemon start afresh in place" of
+`openspec/specs/host-daemon/spec.md` states. This run was in its way.
+
+Before it ended, these tasks passed, none failed, and no line of the run
+names a refusal by sluice's sandbox:
+
+- run: `root:changes`, `root:format`, `root:screenshots-scene` and
+  `nix:typecheck`;
+- replayed: `plugin-board:validate`, `plugin-board:test` (0 fail),
+  `plugin-board:typecheck`, `plugin-herdr:manifest`,
+  `plugin-herdr:test-sh` and `plugin-herdr:test-dash` (each group
+  passed), `plugin-sluice:validate`, `plugin-sluice:hooks` (0 failed),
+  `plugin-sluice:lay-out` (0 failed), `nix:test`, `seams:test`
+  (5 passed), `core:test`, `fakes:test`, `forge:test` and `root:lint`.
+
+These tasks of main's gate gave no line and no outcome: `cli:test`,
+`cli:tools`, `cli:e2e`, `conformance:test`, `store:test`,
+`forge-fake:test` and `root:versions`. `cli:test` holds task 10.7's test,
+`two_equips_at_once_in_one_process_each_have_their_own_scratch`. sluice
+recorded no result for `e69598bbc`.
+
+Under the stage's brief the checks run once, so they were not run again.
 
 ## OpenSpec
 
 - **Tasks.** `openspec instructions apply --change
   sluices-clients-reach-sluice-host-alone --json` gives the state
-  `all_done`: every task of sections 1 to 11 is done, none remaining.
+  `all_done`: 54 tasks, 54 complete, 0 remaining.
 - **Validation.** `openspec validate sluices-clients-reach-sluice-host-alone
   --strict`: "Change 'sluices-clients-reach-sluice-host-alone' is
   valid", exit 0.
-- **Claims.** Each claim the change's specs cite stands accepted in
-  Boom: `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`,
+- **Claims.** `boom show` gives each claim the change's specs cite as
+  accepted at the version cited:
+  `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`,
   `residents-do-the-network-and-git-work@a2d68cf95ffe`,
   `reads-go-through-the-resident@69134e5825d7`,
   `a-refused-read-ends-no-watch@ea8e09104f65`,
   `one-subscription-per-plugin@57eb4dfbd366` and
   `a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process@654dbdd80fb0`.
   Task 1.1's guard decision is
-  `the-guards-judgment-runs-in-sluice-host@b04938df0b0c`.
+  `the-guards-judgment-runs-in-sluice-host@b04938df0b0c`, accepted.
+
+## Tasks 10.7 and 10.8
+
+- **10.7.** The merge of main, `871aeab2a`, gives
+  `two_equips_at_once_in_one_process_each_have_their_own_scratch`
+  (`crates/sluice/src/profiles/checks.rs`) the call
+  `moon_answers(Default::default())`, the one argument `moon_answers`
+  takes. Its check is `cli:test` and `root:lint`: `root:lint` passed,
+  and `cli:test` did not finish in this run.
+- **10.8.** `plugins/screenshots-scene.sh` writes a git configuration
+  that names the scene's user and points `GIT_CONFIG_GLOBAL` at it
+  (`e69598bbc`). `root:screenshots-scene` passed in this run, and no
+  line of it names a refusal by sluice's sandbox.
 
 ## The specs against the work
 
@@ -242,8 +272,15 @@ counts the programs a command starts.
 
 ## Outcome
 
-**Archived.** The whole checks pass, every task is done, the change
-validates under `--strict`, and each requirement of its specs has its
-code and its test, but for the measure, which design.md runs on deneb
-after landing and which writes `measure.md` in the archived change's
-folder.
+**Not archived.** The whole checks did not finish: sluice host handed
+over to sluice 0.115.1 eight seconds into the run, and `sluice exec main`
+exited 3. Seven tasks of main's gate, `cli:test` among them, have no
+outcome on `e69598bbc`. Every task is done, the change validates under
+`--strict`, and each requirement of its specs has its code and its test,
+except the measure, which design.md runs on deneb after landing. No
+check of the change failed.
+
+The change needs the whole checks run once more on `e69598bbc`, by a
+`sluice exec main` that no hand-over ends. That run reaches a host of
+0.115.1 with a client of 0.112.4, which asks for no hand-over, but
+another place's newer sluice can end it the same way.
