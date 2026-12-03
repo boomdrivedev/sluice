@@ -265,21 +265,28 @@ while IFS= read -r line || [ -n "$line" ]; do
 "
 done
 d=${0%/*}
-if [ "$1" = prepared ]; then
+case "$1 $input" in
+prepared*" refs/heads/"*)
   if [ -x '<sluice>' ]; then
     printf '%s' "$input" | '<sluice>' hook reference-transaction "$1" || exit $?
   else
     echo "warning: sluice's branch protection is installed but <sluice> is missing" >&2
   fi
-fi
+  ;;
+esac
 [ -x "$d/reference-transaction.pre-sluice" ] || exit 0
 printf '%s' "$input" | "$d/reference-transaction.pre-sluice" "$@"
 ```
 
-`read`, `printf`, `[` and the parameter expansion are the shell's own.
-git runs a hook by its path, so `${0%/*}` is the hooks folder. One ref
-transaction then starts three shells and one `sluice`, where it started
-three shells, three `cat`, three `dirname` and three `sluice`. `sluice
+`read`, `printf`, `[`, `case` and the parameter expansion are the
+shell's own. git runs a hook by its path, so `${0%/*}` is the hooks
+folder. The shim starts `sluice` only where the prepared transaction
+names a branch, `refs/heads/`, the one kind of ref the protection
+judges: git 2.54 deletes `AUTO_MERGE` in a second transaction at each
+commit, and a commit on a detached head names `HEAD` alone, and neither
+can move a protected branch. One commit on a branch then starts three
+shells for each transaction and one `sluice`, where it started three
+shells, three `cat`, three `dirname` and three `sluice` for each. `sluice
 host` puts the new shim in place at its first request in each
 repository, as it puts back any shim whose text differs; no code is
 added for the older shim.

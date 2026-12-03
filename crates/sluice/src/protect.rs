@@ -131,10 +131,12 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
 /// The hook sluice installs for the sluice at `program`: it reads its
 /// input and finds its folder with the shell's own `read` and parameter
 /// expansion, starts `program` only in the `prepared` state, where git asks
-/// for a decision, and gives the hook it chains the whole transaction in
-/// every state (the change `sluices-clients-reach-sluice-host-alone`,
-/// design "The git hook's script starts sluice only to decide"). git runs
-/// a hook by its path, so `${0%/*}` is the hooks folder.
+/// for a decision, and only where the transaction names a branch, the one
+/// kind of ref the protection judges; and it gives the hook it chains the
+/// whole transaction in every state (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The git hook's
+/// script starts sluice only to decide"). git runs a hook by its path, so
+/// `${0%/*}` is the hooks folder.
 fn shim(program: &Path) -> String {
     let p = program.display().to_string().replace('\'', "'\\''");
     format!(
@@ -143,13 +145,15 @@ fn shim(program: &Path) -> String {
          \x20 input=\"$input$line\n\"\n\
          done\n\
          d=${{0%/*}}\n\
-         if [ \"$1\" = prepared ]; then\n\
+         case \"$1 $input\" in\n\
+         prepared*\" refs/heads/\"*)\n\
          \x20 if [ -x '{p}' ]; then\n\
          \x20   printf '%s' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
          \x20 else\n\
          \x20   echo \"warning: sluice's branch protection is installed but {p} is missing\" >&2\n\
          \x20 fi\n\
-         fi\n\
+         \x20 ;;\n\
+         esac\n\
          [ -x \"$d/{CHAINED}\" ] || exit 0\n\
          printf '%s' \"$input\" | \"$d/{CHAINED}\" \"$@\"\n"
     )
@@ -789,8 +793,8 @@ mod tests {
     /// input with the shell's `read`, keeping each line and its newline,
     /// finds its folder with `${0%/*}`, and starts no `cat` and no
     /// `dirname`; it starts the installed sluice only where the state is
-    /// `prepared`, and gives the hook it chains the whole transaction in
-    /// every state.
+    /// `prepared` and a line of the transaction names a branch, and gives
+    /// the hook it chains the whole transaction in every state.
     #[test]
     fn the_shim_starts_sluice_only_to_decide() {
         let hook = shim(Path::new("/opt/sluice/bin/sluice"));
@@ -805,13 +809,13 @@ mod tests {
         assert!(hook.contains("  input=\"$input$line\n\"\n"), "{hook}");
         assert!(hook.contains("d=${0%/*}\n"), "{hook}");
         let decides = hook
-            .find("if [ \"$1\" = prepared ]; then")
-            .expect("the state's test");
+            .find("case \"$1 $input\" in\nprepared*\" refs/heads/\"*)\n")
+            .expect("the state's and the branch's test");
         let sluice = hook
             .find("| '/opt/sluice/bin/sluice' hook reference-transaction \"$1\" || exit $?")
             .expect("sluice's call");
         let ends = hook[decides..]
-            .find("\nfi\n[ -x")
+            .find("\nesac\n[ -x")
             .map(|n| n + decides)
             .expect("its end");
         assert!(decides < sluice && sluice < ends, "{hook}");
