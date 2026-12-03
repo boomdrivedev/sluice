@@ -22,8 +22,15 @@ docker = true
 [signers.sessions]
 ssh = "deneb ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHGx/Ip3yodP/Rg3DdMAjJXoYuBmMxTLpPrka3ei69M/ sluice deneb"
 
+# Every branch requires the tasks tagged check-static alone, each
+# project's format, lint and typecheck, for the projects a candidate
+# affects: no test, and no cargo, nix or site build, runs in any gate of a
+# boomdrive kit. The user, 2026-12-03, through afterthought-design and
+# boomdrive-design: "We still want Crew, Flume, and Sluice running but we
+# do not want the slow tests running anywhere." The tiers' tags stay on
+# their tasks for agents and people to run by hand.
 [branches."bolt/*"]
-required = ["#check-fast"]
+required = ["#check-static"]
 # A replay counts when a run deneb signed recorded a pass for its key (108).
 trust = ["sessions"]
 # Bolts live on GitHub, as main does: crew pushes each new one there, and
@@ -33,7 +40,7 @@ remote = "origin"
 # main counts the runs deneb signs, sandboxed until runs are confined. A
 # replay counts only when such a run recorded a pass for its key (108).
 [branches.main]
-required = ["#check-fast", "#check-tools", "#check-e2e"]
+required = ["#check-static"]
 batch = true
 trust = ["sessions"]
 # main lives on GitHub: fetched every round, landed by a leased push.

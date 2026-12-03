@@ -36,12 +36,12 @@ tasks:
       - '!/.mcp.json'
       - '!/.claude/settings.json'
       - '!/.ruff_cache/**'
-    tags: [check-fast]
+    tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
   lint:
     command: 'cargo clippy --workspace --all-targets -- -D warnings'
     inputs: ['/crates/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock', '/.prototools', '/rust-toolchain.toml']
-    tags: [check-fast]
+    tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
   # rustc, cargo, clippy and rustfmt are the build .prototools pins, on
   # whichever host runs the gate (core.24). It reads the tools it checks

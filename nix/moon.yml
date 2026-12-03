@@ -12,14 +12,14 @@ tasks:
   lint:
     script: 'statix check flake.nix && statix check nix'
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock']
-    tags: [check-fast]
+    tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
   # Every system's package evaluates, and each module in a system of its
   # platform, against no store.
   typecheck:
     command: 'sh nix/check.sh typecheck'
     inputs: ['/flake.nix', '/flake.lock', '/nix/**/*', '/devenv.nix', '/devenv.lock', '/Cargo.toml', '/Cargo.lock', '/.prototools', '/crates/**/*']
-    tags: [check-fast]
+    tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
   # The evaluated cases under nix/tests, then the activation's. The
   # package's version is read from Cargo.toml, and its evaluation reads the

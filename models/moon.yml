@@ -15,5 +15,5 @@ tasks:
   typecheck:
     command: 'allium check models'
     inputs: ['**/*.allium', '/devenv.nix', '/devenv.lock']
-    tags: [check-fast]
+    tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}

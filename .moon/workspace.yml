@@ -1,7 +1,12 @@
 # moon runs sluice's checks: one project per crate, per plugin, for the
 # site and for the flake's nix/, each holding its own checks (core.21);
-# the root holds what spans the tree. Each check is tagged with its tier,
-# which a branch's policy requires by tag:
+# the root holds what spans the tree. A branch's policy requires checks by
+# tag:
+#   check-static  each project's format, lint and typecheck tasks, which
+#                 run no test and build nothing: the one tag every branch
+#                 of every boomdrive kit requires (the user, 2026-12-03)
+# Each check is tagged with its tier too, which agents and people run by
+# hand and no gate requires:
 #   check-fast    the cargo tests over the fakes, format and lint: seconds
 #   check-tools   the profiles against real git, moon and worktrunk on
 #                 scratch repositories, and the conformance suite over them
