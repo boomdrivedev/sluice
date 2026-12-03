@@ -443,7 +443,9 @@ Total time: 4m 12s | Comparison time: 9m 40s | Estimated savings: 5m 28s (56% fa
 - **One row per test on each system,** failed first. A row says whether
   the test ran, and where, or was replayed from a pass the branch
   trusts. It also says how long it took, how many times your task
-  runner tried it, whether it is flaky, and why it could not run.
+  runner tried it, whether it is flaky, and why it could not run. A test
+  that failed because the combination's tree doesn't bear out its key
+  says why not.
 - **The runner's own figures.** The total time, the comparison time and
   the savings come from your task runner, moon today. They decide
   nothing: a test that passed on its second try is a pass, never flaky.

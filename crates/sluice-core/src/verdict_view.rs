@@ -270,6 +270,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
                     .map(|k| contradicted(&k.other)),
                 not_run: None,
                 failed_by: Vec::new(),
+                unsigned: failed.and_then(|f| f.unsigned.clone()),
                 log: failed.and_then(|f| f.log.clone()),
             }
         })
@@ -309,6 +310,7 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
             flaky: f.flaky.as_ref().map(|k| contradicted(&k.other)),
             not_run: f.not_run.clone(),
             failed_by: f.failed_by.clone(),
+            unsigned: f.unsigned.clone(),
             log: f.log.clone(),
         });
     }
@@ -464,6 +466,26 @@ mod tests {
         assert_eq!(check.key, None);
         assert_eq!(check.failed_by, ["api:integration"]);
         assert!(check.log.is_none() && check.host.is_none());
+    }
+
+    /// C.6, 20: a check failed under a key the combination's tree does
+    /// not bear out, which no result line holds, is failed with its key
+    /// and the check profile's words for why; a check failed on its
+    /// result has none.
+    #[test]
+    fn a_check_whose_key_the_tree_does_not_bear_out_says_why() {
+        let why = "a:test: the manifest under its key does not hash to it";
+        let s = sub(serde_json::json!({"failed": [
+            {"task": "a:test", "hash": "a:test-k", "unsigned": why},
+            {"task": "b:test", "hash": "b:test-k"}
+        ]}));
+        let v = verdict_view(&s, &[], &[line("b:test", None, "ran", "fail")], &[]);
+        let by = |t: &str| v.rows.iter().find(|r| r.task == t).unwrap();
+        let check = by("a:test");
+        assert_eq!(check.result, RowResult::Failed);
+        assert_eq!(check.key.as_deref(), Some("a:test-k"));
+        assert_eq!(check.unsigned.as_deref(), Some(why));
+        assert_eq!(by("b:test").unsigned, None);
     }
 
     /// Behind a blamed submission: formed again, and nothing of the

@@ -11,7 +11,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, LostRun, ResultKind, ResultLine, State};
 use sluice_core::{Peer, Sluice};
-use sluice_seams::{Decided, NotRun, Outcome};
+use sluice_seams::{Decided, NotRun, Outcome, RowResult};
 
 /// Where the fakes say they looked for the run's record of a pass.
 const STORE: &str = "/the/store";
@@ -384,6 +384,38 @@ fn a_key_the_tree_does_not_bear_out_is_blamed_with_why() {
             Some("a:test: the manifest under its key does not hash to it".to_string())
         )]
     );
+}
+
+/// satisfies: C.6, 20; the verdict-report spec's "A key the tree does
+/// not bear out": the report's row of a check blamed under a key the
+/// combination's tree does not bear out is failed, with its key and the
+/// check profile's words for why, as its record keeps them.
+#[test]
+fn the_report_says_why_the_tree_does_not_bear_a_key_out() {
+    let h = rig();
+    h.w().forges("a:test");
+    h.work(
+        "unit/a",
+        "agent-a",
+        &[("a/lib", Some("a2")), ("b/lib", Some("b2"))],
+    );
+    let one = h.submit("unit/a");
+    settle(&h);
+    assert_eq!(h.sub(one).state, State::Failed);
+
+    let v = h.sluice().verdict_of(BRANCH, one).unwrap().unwrap();
+    let row = v.rows.iter().find(|r| r.task == "a:test").unwrap();
+    assert_eq!(row.result, RowResult::Failed);
+    assert_eq!(row.key.as_deref(), Some(key_of(&h, "a:test").as_str()));
+    assert_eq!(
+        row.unsigned.as_deref(),
+        Some("a:test: the manifest under its key does not hash to it")
+    );
+    assert!(v
+        .rows
+        .iter()
+        .filter(|r| r.task != "a:test")
+        .all(|r| r.unsigned.is_none()));
 }
 
 /// satisfies: 78; record 0105; the pass-proof spec's "Its runs keep no
