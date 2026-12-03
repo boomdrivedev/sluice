@@ -144,6 +144,7 @@ fn docker() -> Limits {
 /// 84, record 0074 (design D2): an engine that answers `200` to `GET
 /// /_ping` at a socket the run would reach meets a run that asks for one;
 /// a path with no socket beside it is passed over.
+#[test]
 fn an_engine_that_answers_meets_a_run_that_asks_for_one() {
     let repo = Scratch::new("checks-engine");
     let dir = Scratch::short();
@@ -248,6 +249,7 @@ fn an_engine_at_a_tcp_address_is_looked_for_there() {
 /// that takes only a client certificate its own CA signed is found with
 /// the certificate and key `DOCKER_CERT_PATH` holds, verified against its
 /// `ca.pem`; without them, or verified against another CA, it is not.
+#[test]
 fn an_engine_over_tls_is_found_with_the_clients_certificate() {
     let repo = Scratch::new("checks-engine-tls");
     let certs = Scratch::new("checks-engine-tls-certs");
@@ -430,6 +432,7 @@ fn four_containers(place: &Place, dir: &Path) -> serde_json::Value {
 /// publishes its port and one labelled with its place are removed, and
 /// one of another checkout is left; a link to the engine's socket is the
 /// same engine, asked once.
+#[test]
 fn the_places_containers_are_removed_and_no_other() {
     let dir = Scratch::short();
     let engine = support::containers_engine(dir.path());
@@ -502,6 +505,7 @@ fn a_host_with_no_engine_has_no_container_to_end() {
 
 /// Record 0121 (design D4): an engine at a TCP address is listed and its
 /// containers removed as one on a socket is.
+#[test]
 fn a_tcp_engine_is_asked_as_a_socket_is() {
     let dir = Scratch::short();
     let engine = support::tcp_containers_engine();
@@ -524,16 +528,4 @@ fn a_tcp_engine_is_asked_as_a_socket_is() {
     sluice::profiles::checks::end_containers(&[at], &place).unwrap();
     assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
     assert_eq!(engine.listings(), 2);
-}
-
-/// The container engine's contract over its API: an engine that answers
-/// meets a run that asks for one, over a socket, over TLS with the
-/// client's certificate and over TCP, and a place's containers are removed
-/// and no other.
-#[test]
-fn the_container_engine_over_its_api() {
-    an_engine_that_answers_meets_a_run_that_asks_for_one();
-    an_engine_over_tls_is_found_with_the_clients_certificate();
-    a_tcp_engine_is_asked_as_a_socket_is();
-    the_places_containers_are_removed_and_no_other();
 }
