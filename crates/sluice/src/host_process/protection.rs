@@ -132,11 +132,12 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
         let (writing, naming) = (hooks.clone(), program.clone());
         let written = hosting
             .connected
-            .core(move || match put {
+            .core_caught(move || match put {
                 Put::Install => crate::protect::install_at(&writing, &naming),
                 Put::Back => crate::protect::reinstall_at(&writing, &naming),
             })
-            .await;
+            .await
+            .unwrap_or_else(|panicked| Err(anyhow::anyhow!("writing the hook: {panicked}")));
         match written {
             Ok(true) => super::log(&format!(
                 "sluice host: {}: branch protection's hook names {}",
@@ -156,7 +157,8 @@ impl Hooks {
     /// `folder`'s hooks folder: the one kept, or the one `find` finds as a
     /// core call of `tasks`, kept where it is found. One finding of a
     /// folder goes at a time, and a request that comes while it goes takes
-    /// what it found.
+    /// what it found. A panic of the finding answers its words, and the
+    /// next request finds again.
     async fn found<F>(
         &self,
         tasks: &weir_resident::tasks::Tasks,
@@ -178,7 +180,12 @@ impl Hooks {
             return Ok(hooks.clone());
         }
         let finding = folder.to_path_buf();
-        let hooks = tasks.core(move || find(finding)).await?;
+        let hooks = tasks
+            .core_caught(move || find(finding))
+            .await
+            .unwrap_or_else(|panicked| {
+                Err(anyhow::anyhow!("finding the hooks folder: {panicked}"))
+            })?;
         *kept = Some(hooks.clone());
         Ok(hooks)
     }
@@ -241,6 +248,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found, Path::new("/w/x/.git/hooks"));
+    }
+
+    /// A finding that panics answers its words, and the next request for
+    /// the folder finds its hooks folder: the panic ends its own finding
+    /// alone, and lets the folder's slot go.
+    #[test]
+    fn a_finding_that_panics_answers_its_words_and_is_found_again() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let hooks = Hooks::default();
+            let folder = Path::new("/w/x");
+            let panicked = hooks
+                .found(kit.tasks(), folder, |_| panic!("a config git cannot read"))
+                .await
+                .expect_err("the finding panicked");
+            assert_eq!(
+                format!("{panicked:#}"),
+                "finding the hooks folder: the core call panicked: a config git cannot read"
+            );
+            let found = hooks
+                .found(kit.tasks(), folder, |f| Ok(f.join(".git/hooks")))
+                .await
+                .expect("found again");
+            assert_eq!(found, Path::new("/w/x/.git/hooks"));
+        });
     }
 
     /// design D4: a submit, a wait, a step and `sluice run` install the

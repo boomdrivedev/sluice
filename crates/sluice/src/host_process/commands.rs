@@ -197,6 +197,7 @@ fn call_of(request: Request) -> Option<Call> {
 /// Answer the session's command `request` on its connection (design D1
 /// to D4): the lines it writes as they come, then its `output`; nothing
 /// more where the client closed the connection or the host process stops.
+/// A panic of the command answers its words.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
@@ -216,13 +217,14 @@ pub(crate) async fn answer(
             let programs = hosting.programs.clone();
             hosting
                 .connected
-                .core(move || {
+                .core_caught(move || {
                     crate::profiles::worktree_top(&folder, &programs)
                         .ok()
                         .flatten()
                         .map_or(folder, PathBuf::from)
                 })
                 .await
+                .unwrap_or_else(|_| call.folder.clone())
         }
         false => call.folder.clone(),
     };
@@ -245,8 +247,9 @@ pub(crate) async fn answer(
         let tasks = hosting.connected.clone();
         hosting.connected.spawn(move |_| async move {
             tasks
-                .core(move || run(&held, &repository, &dir, call, sender, stopped, runtime))
+                .core_caught(move || run(&held, &repository, &dir, call, sender, stopped, runtime))
                 .await
+                .unwrap_or_else(|panicked| failed(&format!("the command ended: {panicked}"), json))
         })
     };
     relay(

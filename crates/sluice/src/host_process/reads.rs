@@ -119,7 +119,7 @@ pub fn failed(words: &str, json: bool) -> Output {
 }
 
 /// The repository that holds `folder`, joined by the host's map of
-/// folders (design D2, D5).
+/// folders (design D2, D5). A panic of the resolve answers its words.
 pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf, String> {
     let resolving = folder.to_path_buf();
     let tasks = hosting.connected.clone();
@@ -127,13 +127,17 @@ pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf
         .reads
         .folders
         .ask(folder.to_path_buf(), None, None, move || async move {
-            tasks.core(move || resolve(&resolving)).await
+            tasks
+                .core_caught(move || resolve(&resolving))
+                .await
+                .unwrap_or_else(|panicked| Err(format!("resolving the folder: {panicked}")))
         })
         .await
         .unwrap_or_else(|| Err("resolving the folder ended with no answer".to_string()))
 }
 
-/// Answer the read `request` (design D1 to D5).
+/// Answer the read `request` (design D1 to D5). A panic of the read
+/// answers its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
     let (folder, json) = folder_of(&request);
     let tracker = hosting.connected.clone();
@@ -163,8 +167,9 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
             let runtime = tokio::runtime::Handle::current();
             let tasks = held.connected.clone();
             tasks
-                .core(move || render(&held, &repository, &folder, request, reading, runtime))
+                .core_caught(move || render(&held, &repository, &folder, request, reading, runtime))
                 .await
+                .unwrap_or_else(|panicked| failed(&format!("the read ended: {panicked}"), json))
         })
         .await
         .unwrap_or_else(|| failed("the read ended with no answer", json))
@@ -203,8 +208,9 @@ pub(crate) async fn document(
             let runtime = tokio::runtime::Handle::current();
             let tasks = held.connected.clone();
             tasks
-                .core(move || render(&held, &repository, &folder, request, reading, runtime))
+                .core_caught(move || render(&held, &repository, &folder, request, reading, runtime))
                 .await
+                .unwrap_or_else(|panicked| failed(&format!("the read ended: {panicked}"), true))
         })
         .await?;
     Some((began, serde_json::from_str(output.stdout.trim()).ok()?))
@@ -436,8 +442,9 @@ pub(crate) fn answering(
 }
 
 /// Answer a wait's step (design D8): the folder resolved and the
-/// repository read as a read's are, then one call on the pool for
-/// blocking work that binds the folder and takes the step.
+/// repository read as a read's are, then one core call that binds the
+/// folder and takes the step. A panic of the step ends the wait with its
+/// words.
 pub(crate) async fn wait(
     hosting: &Arc<Hosting>,
     folder: PathBuf,
@@ -473,8 +480,8 @@ pub(crate) async fn wait(
     // the wait's own time, as its passes are.
     let at = hosting.named.asked_only.then_some(ask.at);
     let tasks = held.connected.clone();
-    let (ran, mut stderr) = tasks
-        .core(move || {
+    let stepped = tasks
+        .core_caught(move || {
             let (ran, stderr) = crate::telemetry::capturing(|| {
                 let within = Some(folder.clone());
                 crate::caller::in_folder(
@@ -530,6 +537,15 @@ pub(crate) async fn wait(
             (ran, stderr)
         })
         .await;
+    let (ran, mut stderr) = match stepped {
+        Ok(stepped) => stepped,
+        Err(panicked) => {
+            return Answer::Waited(WaitStep::Ended(failed(
+                &format!("the wait ended: {panicked}"),
+                json,
+            )))
+        }
+    };
     match ran {
         // 122, 123: a step that ends the wait may have read the records
         // in the middle of a pass, its landing written and what follows

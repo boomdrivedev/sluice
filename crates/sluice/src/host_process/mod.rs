@@ -1638,10 +1638,14 @@ fn binds(
 }
 
 /// The start lock, once whatever holds it lets go, waited for as a core
-/// call of `tasks`.
+/// call of `tasks`. A panic of the wait answers its words, and the start
+/// afresh does not go on.
 async fn start_lock(tasks: &Resident, folder: &Arc<Folder>) -> Result<File> {
     let folder = folder.clone();
-    tasks.core(move || folder.lock(START_LOCK)).await
+    tasks
+        .core_caught(move || folder.lock(START_LOCK))
+        .await
+        .unwrap_or_else(|panicked| Err(anyhow::anyhow!("waiting for the start lock: {panicked}")))
 }
 
 /// Send what telemetry holds, on this thread, which may block.
@@ -2532,8 +2536,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             let held = hosting.clone();
             let results = hosting
                 .connected
-                .core(move || results_of(&held, &repository, &branch, &wants))
-                .await;
+                .core_caught(move || results_of(&held, &repository, &branch, &wants))
+                .await
+                .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match results {
                 Ok(lines) => Answer::Results(String::from_utf8_lossy(&lines).into_owned()),
                 Err(e) => Answer::Error(format!("{e:#}")),

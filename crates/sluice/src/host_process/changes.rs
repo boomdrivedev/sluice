@@ -116,7 +116,8 @@ fn answered(submit: bool, output: Output) -> Answer {
     }
 }
 
-/// Make the change `request` (design D1).
+/// Make the change `request` (design D1). A panic of the change answers
+/// its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
@@ -136,13 +137,19 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let changing = hosting.tasks.changing(&repository);
     let made = hosting
         .connected
-        .core(move || {
+        .core_caught(move || {
             // The repository's pass in flight ends first, and none begins
             // until the change is made.
             let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
             make(&held, &made_in, request, runtime)
         })
-        .await;
+        .await
+        .unwrap_or_else(|panicked| {
+            answered(
+                submit,
+                failed(&format!("the change ended: {panicked}"), json),
+            )
+        });
     // In place of `serve`: the repository noted, once the change is made,
     // so the watch that takes it in reads it after the change; no reading
     // begun before the change is current; and the repository is passed at

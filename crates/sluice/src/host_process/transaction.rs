@@ -60,7 +60,9 @@ pub(crate) async fn answer(
 }
 
 /// [`answer`], each transaction that names a branch judged by `judge` as a
-/// core call of `tasks`, with no wait for a round or a reading.
+/// core call of `tasks`, with no wait for a round or a reading. A panic of
+/// the judgment is said to the hook, which lets the transaction go, as a
+/// transaction it cannot read is (124).
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     folder: PathBuf,
@@ -76,7 +78,17 @@ async fn answered(
         true => {
             let judging = dir.clone();
             let said = by.clone();
-            tasks.core(move || judge(&judging, &said, &lines)).await
+            tasks
+                .core_caught(move || judge(&judging, &said, &lines))
+                .await
+                .unwrap_or_else(|panicked| Output {
+                    stdout: String::new(),
+                    stderr: vec![crate::protect::unread(&anyhow::anyhow!(
+                        "the judgment ended: {panicked}"
+                    ))],
+                    code: 0,
+                    pass: None,
+                })
         }
     };
     super::log(&format!(
@@ -91,7 +103,7 @@ async fn answered(
     output
 }
 
-/// The call on the pool for blocking work: bind `dir` for guarding as the
+/// The core call: bind `dir` for guarding as the
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is (124).
@@ -154,6 +166,46 @@ mod tests {
         assert!(!names_a_branch(&format!("{zero} a refs/tags/v1\n")));
         assert!(!names_a_branch(&format!("{zero} a HEAD\n")));
         assert!(names_a_branch(&format!("{zero} a refs/heads/main\n")));
+    }
+
+    /// A judgment that panics is said to the hook, which lets its
+    /// transaction go, and the host judges the next transaction: the panic
+    /// ends its own judgment alone.
+    #[test]
+    fn a_judgment_that_panics_is_said_and_the_next_is_judged() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let zero = "0".repeat(40);
+            let lines = format!("{zero} {} refs/heads/unit/s\n", "1".repeat(40));
+            let ended = answered(
+                kit.tasks(),
+                PathBuf::from("/host/held"),
+                None,
+                "git commit".to_string(),
+                lines.clone(),
+                |_, _, _| panic!("a record the judgment cannot read"),
+            )
+            .await;
+            assert_eq!(ended.code, 0, "the hook lets the transaction go");
+            assert_eq!(
+                ended.stderr,
+                vec![crate::protect::unread(&anyhow::anyhow!(
+                    "the judgment ended: the core call panicked: a record the judgment cannot read"
+                ))]
+            );
+            let next = answered(
+                kit.tasks(),
+                PathBuf::from("/host/held"),
+                None,
+                "git commit".to_string(),
+                lines,
+                |_, _, _| Output {
+                    code: 1,
+                    ..Output::default()
+                },
+            )
+            .await;
+            assert_eq!(next.code, 1, "the next transaction is judged");
+        });
     }
 
     /// A worker whose pass says it began, then waits until the test lets

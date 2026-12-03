@@ -24,6 +24,7 @@ file, read the claims that bind it with `boom query --path sluice:<file>`.
 - [x] 2.8 Each core call in `host_process/` that runs on `tokio::task::spawn_blocking` runs through `Tasks::core`, in `commands.rs`, `reads.rs`, `changes.rs`, `mod.rs`, `protection.rs` and `transaction.rs`. Proved by `sluice exec main -- moon run cli:test`.
 - [x] 2.9 One struct of a binding's parts replaces the two `#[allow(clippy::too_many_arguments)]` in `profiles/mod.rs`. Proved by `sluice exec main -- moon run root:lint`.
 - [x] 2.10 `LocalRefs` holds gix's `ThreadSafeRepository` in place of a `Mutex` around a `gix::Repository`, and reads through a local handle of it. Proved by `sluice exec main -- moon run cli:test`.
+- [x] 2.11 Each core call of `sluice host` that answers a client or a hook runs through `Tasks::core_caught`, and answers its `Panicked` with the words that main gave: the read, the overview document, the wait, the change, the command and its worktree's top, the folder's resolve, the hooks folder's finding and the hook's write, the hook's judgment, the results and the start lock. sluice writes no `catch_unwind` of its own (design.md, "A core call's panic ends its request alone"). The unit tests `a_judgment_that_panics_is_said_and_the_next_is_judged` and `a_finding_that_panics_answers_its_words_and_is_found_again` read that a panicking core call answers its words and that the next request is answered. Proved by `sluice exec main -- moon run cli:test`.
 
 ## 3. Each process starts through the skeleton's child call
 
