@@ -1837,6 +1837,11 @@ pub struct Row {
     /// check that ran, or was left without a result, on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
+    /// C.6, 20: for a check failed under a key the combination's tree
+    /// does not bear out, the check profile's words for why, as its
+    /// record keeps them under `unsigned`; `None` for any other row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsigned: Option<String>,
     /// 20: where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
