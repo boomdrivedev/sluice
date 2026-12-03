@@ -288,7 +288,11 @@ fn a_landing_reaches_a_second_host() {
     // The first host's stores, attached through its accounts folder, back
     // the records of a life that lands a submission naming the drive.
     let stores = Arc::new(
-        Stores::new(first.state.path(), runtime.handle().clone()).attached(Accounts {
+        {
+            let _entered = runtime.enter();
+            Stores::new(first.state.path(), &weir_resident::tasks::Tasks::new())
+        }
+        .attached(Accounts {
             folder: first.accounts.path().to_path_buf(),
             keys: first.keys.clone(),
             words: host_calls(),

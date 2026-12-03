@@ -210,7 +210,10 @@ mod tests {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let host = tempfile::tempdir().unwrap();
             Open {
-                stores: Stores::new(host.path(), runtime.handle().clone()),
+                stores: {
+                    let _entered = runtime.enter();
+                    Stores::new(host.path(), &weir_resident::tasks::Tasks::new())
+                },
                 _host: host,
                 runtime,
             }

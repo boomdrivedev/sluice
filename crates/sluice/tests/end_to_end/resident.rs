@@ -733,10 +733,13 @@ fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value
         .enable_all()
         .build()
         .unwrap();
-    let stores = sluice_store::drive::Stores::new(
-        &d.state.path().join("sluice/host"),
-        runtime.handle().clone(),
-    );
+    let stores = {
+        let _entered = runtime.enter();
+        sluice_store::drive::Stores::new(
+            &d.state.path().join("sluice/host"),
+            &weir_resident::tasks::Tasks::new(),
+        )
+    };
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");

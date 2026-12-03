@@ -1158,11 +1158,15 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // environment names it, names the drive, its tokens signed by the key
     // the host's credential store keeps (design decision 5 of
     // `sluices-store-syncs-a-landing-live`).
-    let stores =
-        crate::profiles::Stores::new(&paths.dir, runtime.handle().clone()).saying(|line| {
+    // The host process's tasks, of which the stores' are a scope.
+    let resident = Resident::new();
+    let stores = {
+        let _entered = runtime.enter();
+        crate::profiles::Stores::new(&paths.dir, &resident).saying(|line| {
             log(&format!("sluice host: {line}"));
             tracing::warn!("{line}");
-        });
+        })
+    };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
             .env
@@ -1187,7 +1191,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     })
     .context("taking the host's workers")?;
     let ending = runtime.block_on(async {
-        let resident = Resident::new();
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
