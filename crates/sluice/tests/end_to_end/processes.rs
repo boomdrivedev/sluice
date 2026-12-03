@@ -1,11 +1,13 @@
 //! See the module's line in `main.rs`.
 //!
 //! Each test here checks the real side of a seam: what real processes,
-//! their groups and the sandbox do at each of the seam's calls. What
-//! sluice decides at each call is a unit over the seam's fake, in the
-//! module that holds the logic (`src/runs.rs`, `src/workers.rs`,
-//! `src/profiles/checks.rs`). No test here waits a fixed time: each waits
-//! on the fact, a lock let go or a file made.
+//! their groups and the sandbox do at each of the seam's calls, and what
+//! the container engine's client reads over real sockets. What sluice
+//! decides at each call is a unit over the seam's fake, in the module that
+//! holds the logic (`src/runs.rs`, `src/workers.rs`,
+//! `src/profiles/checks.rs`, `src/profiles/checks/engine.rs`). No test
+//! here waits a fixed time: each waits on the fact, a lock let go or a
+//! file made.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -587,4 +589,71 @@ fn the_sandbox_against_real_processes() {
     req.place.name = "p2".into();
     let (_, second) = run_to_its_end(&moon, &req);
     assert!(tasks(&second).iter().all(|t| t.2), "{:?}", tasks(&second));
+}
+
+/// The container engine's client against an engine's API over each of its
+/// transports (34, 84; records 0074 and 0121; design D2, D4, D5): over a
+/// unix socket, at a TCP address, and over TLS with the client's
+/// certificate and the engine verified against its CA, the client's ping
+/// is answered, the engine's containers are listed, a place's container is
+/// removed, and a removal the engine refuses is read with the engine's
+/// words; the next try removes it. What sluice decides of each answer is a
+/// unit over the engine's fake, in `src/profiles/checks.rs` and
+/// `src/profiles/checks/engine.rs`.
+#[test]
+fn the_container_engine_over_its_sockets() {
+    use crate::support::{container, REFUSED};
+    use sluice::profiles::checks::{
+        end_containers, engine_unmet, Endpoint, EngineTls, PLACE_LABEL,
+    };
+
+    let short = Scratch::short();
+    let certs = Scratch::new("e2e-engine-certs");
+    let place = sluice_seams::Place {
+        name: "preview/0123456789ab".into(),
+        path: short.path().join("checkout"),
+        tmp: short.path().join("scratch"),
+        env: BTreeMap::from([("SLUICE_PLACE".into(), "sluice-0a1b2c3d4e".into())]),
+    };
+    let tcp = |port, tls| Endpoint::Tcp {
+        host: "127.0.0.1".into(),
+        port,
+        tls,
+    };
+    let unix = crate::support::containers_engine(short.path());
+    let plain = crate::support::tcp_containers_engine();
+    let tls = crate::support::tls_containers_engine(certs.path());
+    let client = EngineTls {
+        verify: true,
+        certs: certs.path().to_path_buf(),
+    };
+    for (engine, at) in [
+        (&unix, Endpoint::Unix(unix.socket())),
+        (&plain, tcp(plain.port(), None)),
+        (&tls, tcp(tls.port(), Some(client))),
+    ] {
+        let label = [(PLACE_LABEL, "sluice-0a1b2c3d4e")];
+        engine.hold(serde_json::json!([
+            container("ended", &[], &[], &label),
+            container("refused", &[], &[], &label),
+        ]));
+        engine.refuse("refused", 1);
+        let at = [at];
+        assert_eq!(engine_unmet(&at), None, "{}", at[0]);
+
+        let e = end_containers(&at, &place).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            format!(
+                "could not remove the containers preview/0123456789ab left: refused: {}",
+                REFUSED.1
+            ),
+            "{}",
+            at[0]
+        );
+        assert_eq!(engine.removed(), ["ended"], "{}", at[0]);
+        end_containers(&at, &place).unwrap();
+        assert_eq!(engine.removed(), ["ended", "refused"], "{}", at[0]);
+        assert_eq!(engine.listings(), 2, "{}", at[0]);
+    }
 }

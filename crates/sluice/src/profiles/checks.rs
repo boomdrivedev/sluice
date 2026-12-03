@@ -248,6 +248,9 @@ pub struct Checks {
     /// Where the container engine is looked for, when not where the
     /// sandbox lets a run reach it.
     engines: Option<Vec<Endpoint>>,
+    /// How the look's calls reach the container engine: its sockets, or a
+    /// unit test's fake.
+    engine: Box<dyn engine::Transport>,
     /// The link the active system is read from, when not the host's.
     system_link: Option<PathBuf>,
     /// The program a sandboxed run's reports are streamed with, when not
@@ -267,6 +270,7 @@ impl Checks {
             room: std::cell::OnceCell::new(),
             pools: BTreeMap::new(),
             engines: None,
+            engine: Box::new(engine::Sockets),
             system_link: None,
             log: None,
         }
@@ -328,6 +332,14 @@ impl Checks {
     /// (design D5).
     pub fn with_engine_endpoints(mut self, endpoints: Vec<Endpoint>) -> Self {
         self.engines = Some(endpoints);
+        self
+    }
+
+    /// The same profile, its look's calls reaching the container engine
+    /// by `transport`: a unit test's fake.
+    #[cfg(test)]
+    pub(crate) fn with_engine_transport(mut self, transport: Box<dyn engine::Transport>) -> Self {
+        self.engine = transport;
         self
     }
 
@@ -1366,24 +1378,25 @@ const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// the process that would run the checks, so it finds what their run would
 /// reach.
 pub fn engine_unmet(endpoints: &[Endpoint]) -> Option<String> {
+    engine_unmet_over(&engine::Sockets, endpoints)
+}
+
+/// [`engine_unmet`], each ping reaching its engine by `transport`.
+fn engine_unmet_over(transport: &dyn engine::Transport, endpoints: &[Endpoint]) -> Option<String> {
     let mut said = Vec::new();
     let mut looked = std::collections::BTreeSet::new();
     for e in endpoints {
-        let answer = match e {
-            Endpoint::Unix(socket) => {
-                if !socket.exists() {
-                    continue;
-                }
-                // A path and the path it resolves to are one socket.
-                let real = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.clone());
-                if !looked.insert(real) {
-                    continue;
-                }
-                ping(socket)
+        if let Endpoint::Unix(socket) = e {
+            if !socket.exists() {
+                continue;
             }
-            Endpoint::Tcp { port, tls, .. } => ping_tcp(&e.host_part(), *port, tls.as_ref()),
-        };
-        match answer {
+            // A path and the path it resolves to are one socket.
+            let real = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.clone());
+            if !looked.insert(real) {
+                continue;
+            }
+        }
+        match transport.ping(e) {
             Ok(()) => return None,
             Err(why) => said.push(format!("{e} {why}")),
         }
@@ -1435,13 +1448,28 @@ fn ping(socket: &Path) -> Result<(), String> {
         Err(_) => return Err(format!("took no connection within {wait}")),
     };
     match said {
-        Ok(status) => match status.split_whitespace().nth(1) {
-            Some("200") => Ok(()),
-            Some(_) => Err(format!("answered {}", status.trim())),
-            None if status.trim().is_empty() => Err("closed the connection unanswered".into()),
-            None => Err(format!("answered {:?}", status.trim())),
-        },
+        Ok(status) => ping_said(&status),
         Err(e) => Err(io_words(&e, &wait)),
+    }
+}
+
+/// What an engine's answer to `GET /_ping` over a unix socket says, by the
+/// status line it began with: `Ok` for `200`, else what it did, in words.
+fn ping_said(status: &str) -> Result<(), String> {
+    match status.split_whitespace().nth(1) {
+        Some("200") => Ok(()),
+        Some(_) => Err(format!("answered {}", status.trim())),
+        None if status.trim().is_empty() => Err("closed the connection unanswered".into()),
+        None => Err(format!("answered {:?}", status.trim())),
+    }
+}
+
+/// What an engine's answer to `GET /_ping` at a TCP address says, by its
+/// `status`: `Ok` for `200`, else what it did, in words.
+fn ping_status(status: ureq::http::StatusCode) -> Result<(), String> {
+    match status.as_u16() {
+        200 => Ok(()),
+        _ => Err(format!("answered {status}")),
     }
 }
 
@@ -1477,8 +1505,7 @@ fn ping_tcp(host: &str, port: u16, tls: Option<&EngineTls>) -> Result<(), String
     };
     let agent: ureq::Agent = config.build().into();
     match agent.get(&format!("{scheme}://{host}:{port}/_ping")).call() {
-        Ok(r) if r.status() == 200 => Ok(()),
-        Ok(r) => Err(format!("answered {}", r.status())),
+        Ok(r) => ping_status(r.status()),
         Err(e) => Err(tcp_words(e, &wait)),
     }
 }
@@ -2153,7 +2180,7 @@ impl Tests for Checks {
         if !limits.docker {
             return Ok(None);
         }
-        Ok(engine_unmet(&self.engines()))
+        Ok(engine_unmet_over(self.engine.as_ref(), &self.engines()))
     }
 
     /// 84, 114, record 0097 (design D3, D4): the system the run noted as
@@ -4420,5 +4447,288 @@ mod tests {
             "{local}"
         );
         assert!(!local.contains(resolver), "{local}");
+    }
+
+    /// The limits of a run that may reach the container engine.
+    fn docker() -> Limits {
+        Limits {
+            docker: true,
+            ..Limits::default()
+        }
+    }
+
+    /// The check profile of `host`'s repository, looking for the container
+    /// engine at `sockets` and reaching it through `engines`, the fake.
+    fn engine_faked(host: &Host, sockets: Vec<PathBuf>, engines: &engine::fake::Engines) -> Checks {
+        Checks::new(&host.dir("repo.git"), "sluice".into(), instance(Vec::new()))
+            .with_engine_sockets(sockets)
+            .with_engine_transport(Box::new(engines.clone()))
+    }
+
+    /// 84, record 0074 (design D2): an engine that answers `200` to `GET
+    /// /_ping` at a socket the run would reach meets a run that asks for
+    /// one; a path with no socket beside it is passed over, unasked.
+    #[test]
+    fn an_engine_that_answers_meets_a_run_that_asks_for_one() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("engine-answers");
+        let dir = host.dir("engine");
+        let socket = engine::fake::socket_at(dir.join("e.sock"));
+        let engines = engine::fake::Engines::default();
+        engines.serve(Endpoint::Unix(socket.clone()));
+        let checks = engine_faked(&host, vec![dir.join("none.sock"), socket.clone()], &engines);
+        assert_eq!(checks.unmet(&docker()).unwrap(), None);
+        assert_eq!(engines.asked(), [format!("{} ping", socket.display())]);
+    }
+
+    /// 84, 87 (design D2): a limit the executor cannot hold leaves a run
+    /// unmet in the words its start refuses it with, the open executor's
+    /// and the macOS sandbox's, before any socket is looked at, though an
+    /// engine answers there; limits the executor holds are met.
+    #[test]
+    fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("limits-unmet");
+        let socket = engine::fake::socket_at(host.dir("engine").join("e.sock"));
+        let engines = engine::fake::Engines::default();
+        engines.serve(Endpoint::Unix(socket.clone()));
+        let c = engine_faked(&host, vec![socket], &engines);
+        let gig = Some(1 << 30);
+        let open = Limits {
+            memory: gig,
+            ..docker()
+        };
+        assert_eq!(
+            c.unmet(&open).unwrap().as_deref(),
+            Some("[executor] memory = 1073741824 bytes: the open executor cannot hold a memory limit")
+        );
+        let offline = Limits {
+            network: Some(Network::Denied),
+            ..docker()
+        };
+        assert_eq!(
+            c.unmet(&offline).unwrap().as_deref(),
+            Some("[executor] network = Denied: the open executor cannot hold a run's network")
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                c.unmet(&Limits {
+                    memory: gig,
+                    ..sandbox(None, true)
+                })
+                .unwrap()
+                .as_deref(),
+                Some(
+                    "[executor] memory = 1073741824 bytes: the sandbox executor on macOS cannot \
+                     hold a memory limit"
+                )
+            );
+            assert_eq!(
+                c.unmet(&sandbox(Some(Network::Denied), false)).unwrap(),
+                None
+            );
+        }
+        assert!(engines.asked().is_empty(), "{:?}", engines.asked());
+    }
+
+    /// 84, record 0074 (design D2, D3): a socket whose engine answers
+    /// anything but `200`, one nothing listens on, and none at all each
+    /// leave a run that asks for an engine unmet, saying where the look
+    /// found none and what it found there, each endpoint in turn; the
+    /// socket nothing listens on stays.
+    #[test]
+    fn a_host_whose_engine_does_not_answer_does_not_meet_it() {
+        let host = Host::new("engine-unanswered");
+        let dir = host.dir("engine");
+        let engines = engine::fake::Engines::default();
+        let failing = engine::fake::socket_at(dir.join("f.sock"));
+        engines
+            .serve(Endpoint::Unix(failing.clone()))
+            .failing_ping("answered HTTP/1.0 500 Internal Server Error");
+        let closed = engine::fake::socket_at(dir.join("c.sock"));
+        let none = dir.join("n.sock");
+        let unmet = |sockets: &[&PathBuf]| {
+            let endpoints: Vec<_> = sockets
+                .iter()
+                .map(|s| Endpoint::Unix(s.to_path_buf()))
+                .collect();
+            engine_unmet_over(&engines, &endpoints)
+        };
+        assert_eq!(
+            unmet(&[&failing, &closed]),
+            Some(format!(
+                "no container engine answers: {} answered HTTP/1.0 500 Internal Server Error; \
+                 {} refused the connection",
+                failing.display(),
+                closed.display()
+            ))
+        );
+        assert!(closed.exists(), "the socket nothing listens on stays");
+        assert_eq!(
+            unmet(&[&none]),
+            Some(format!(
+                "no container engine answers: no socket at {}",
+                none.display()
+            ))
+        );
+    }
+
+    /// Design D5; the host-requirements spec's "An engine at a TCP address"
+    /// and "Nothing answers at the TCP address": an engine answering `200`
+    /// at a TCP address meets a run that asks for one, with no file looked
+    /// for; an address nothing listens on, and one answering `500`, leave it
+    /// unmet, naming the address and what it did.
+    #[test]
+    fn an_engine_at_a_tcp_address_is_looked_for_there() {
+        let at = |port| Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            tls: None,
+        };
+        let engines = engine::fake::Engines::default();
+        engines.serve(at(2375));
+        engines
+            .serve(at(2377))
+            .failing_ping("answered 500 Internal Server Error");
+        assert_eq!(engine_unmet_over(&engines, &[at(2375)]), None);
+        assert_eq!(
+            engine_unmet_over(&engines, &[at(2376)]).as_deref(),
+            Some("no container engine answers: tcp://127.0.0.1:2376 refused the connection")
+        );
+        assert_eq!(
+            engine_unmet_over(&engines, &[at(2377)]).as_deref(),
+            Some("no container engine answers: tcp://127.0.0.1:2377 answered 500 Internal Server Error")
+        );
+    }
+
+    /// 84, record 0074 (design D2, D5): an engine's answer to `GET /_ping`
+    /// is read by its status, `200` alone answering; any other is told by
+    /// what it said, over a unix socket its status line, at a TCP address
+    /// its status; a connection closed before a status line is told so.
+    #[test]
+    fn a_ping_is_answered_by_its_status() {
+        use ureq::http::StatusCode;
+        assert_eq!(ping_said("HTTP/1.0 200 OK\r\n"), Ok(()));
+        assert_eq!(
+            ping_said("HTTP/1.0 500 Internal Server Error\r\n"),
+            Err("answered HTTP/1.0 500 Internal Server Error".into())
+        );
+        assert_eq!(
+            ping_said(""),
+            Err("closed the connection unanswered".into())
+        );
+        assert_eq!(ping_said("OK\r\n"), Err("answered \"OK\"".into()));
+        assert_eq!(ping_status(StatusCode::OK), Ok(()));
+        assert_eq!(
+            ping_status(StatusCode::INTERNAL_SERVER_ERROR),
+            Err("answered 500 Internal Server Error".into())
+        );
+    }
+
+    /// 84, record 0074 (design D2, D5; the host-requirements spec's
+    /// "Nothing answers at the TCP address"): a connection that fails is
+    /// told in words, a unix socket's and a TCP address's alike: refused,
+    /// refused this user, no connection taken or no answer within its
+    /// wait, a host that does not resolve, and a TLS failure in TLS's own
+    /// words.
+    #[test]
+    fn a_failed_connection_is_told_in_words() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::ConnectionRefused), "2s"),
+            "refused the connection"
+        );
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::PermissionDenied), "2s"),
+            "refused this user"
+        );
+        for kind in [ErrorKind::WouldBlock, ErrorKind::TimedOut] {
+            assert_eq!(
+                io_words(&Error::from(kind), "4s"),
+                "gave no answer within 4s"
+            );
+        }
+        for refused in [
+            ureq::Error::Io(Error::from(ErrorKind::ConnectionRefused)),
+            ureq::Error::ConnectionFailed,
+        ] {
+            assert_eq!(tcp_words(refused, "6s"), "refused the connection");
+        }
+        assert_eq!(
+            tcp_words(ureq::Error::Timeout(ureq::Timeout::Connect), "6s"),
+            "took no connection within 2s"
+        );
+        assert_eq!(
+            tcp_words(ureq::Error::Timeout(ureq::Timeout::Global), "6s"),
+            "gave no answer within 6s"
+        );
+        assert_eq!(
+            tcp_words(ureq::Error::HostNotFound, "6s"),
+            "names no host that resolves"
+        );
+        let tls = Error::other("invalid peer certificate: UnknownIssuer");
+        assert_eq!(
+            tcp_words(ureq::Error::Io(tls), "6s"),
+            "invalid peer certificate: UnknownIssuer"
+        );
+    }
+
+    /// Design D5; the host-requirements spec's "An engine over TLS": the
+    /// engine's client speaks TLS with the certificate and key
+    /// `DOCKER_CERT_PATH` holds, where it holds both, and verifies the
+    /// engine against its `ca.pem` alone, so an engine another CA signed is
+    /// not trusted; under `DOCKER_TLS` without `DOCKER_TLS_VERIFY` it
+    /// verifies nothing, and a verify with no `ca.pem` is refused, naming
+    /// the file.
+    #[test]
+    fn the_engines_tls_is_the_clients_certificate_verified_by_its_ca() {
+        use ureq::tls::RootCerts;
+        let host = Host::new("engine-tls");
+        let certs = host.dir("certs");
+        let made = |name: &str| {
+            let made = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+            (made.cert, made.signing_key)
+        };
+        let (ca, _) = made("ca");
+        let (client, key) = made("client");
+        std::fs::write(certs.join("ca.pem"), ca.pem()).unwrap();
+        std::fs::write(certs.join("cert.pem"), client.pem()).unwrap();
+        std::fs::write(certs.join("key.pem"), key.serialize_pem()).unwrap();
+        let config = |verify, certs: &Path| {
+            engine_tls_config(&EngineTls {
+                verify,
+                certs: certs.to_path_buf(),
+            })
+        };
+        let ders = |certs: &[ureq::tls::Certificate<'static>]| -> Vec<Vec<u8>> {
+            certs.iter().map(|c| c.der().to_vec()).collect()
+        };
+
+        let verified = config(true, &certs).unwrap();
+        let presented = verified.client_cert().expect("the client's certificate");
+        assert_eq!(ders(presented.certs()), [client.der().to_vec()]);
+        match verified.root_certs() {
+            RootCerts::Specific(roots) => assert_eq!(ders(roots), [ca.der().to_vec()]),
+            other => panic!("{other:?}"),
+        }
+        assert!(!verified.disable_verification());
+
+        let unverified = config(false, &certs).unwrap();
+        assert!(unverified.disable_verification());
+        assert!(unverified.client_cert().is_some());
+
+        let bare = host.dir("bare");
+        std::fs::copy(certs.join("ca.pem"), bare.join("ca.pem")).unwrap();
+        assert!(config(true, &bare).unwrap().client_cert().is_none());
+
+        let none = host.dir("none");
+        let refused = config(true, &none).map(|_| ()).unwrap_err();
+        assert!(
+            refused.starts_with(&format!(
+                "could not read {}: ",
+                none.join("ca.pem").display()
+            )),
+            "{refused}"
+        );
     }
 }
