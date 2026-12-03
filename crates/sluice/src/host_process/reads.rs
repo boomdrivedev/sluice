@@ -704,26 +704,28 @@ mod tests {
     /// first step, steps as asked.
     #[test]
     fn a_pull_step_past_its_waits_time_reads_no_forge() {
-        let now = chrono::Utc::now();
-        let ask = |deadline: chrono::DateTime<chrono::Utc>, pull: bool| WaitAsk {
-            pull: pull.then(|| Box::new(PullWait::default())),
-            deadline: Some(deadline.to_rfc3339()),
-            ..Default::default()
-        };
-        let late = past_its_time(ask(now - chrono::TimeDelta::seconds(1), true), now);
-        assert_eq!(late.stopped, Some(crate::WAITING));
-        let within = past_its_time(ask(now + chrono::TimeDelta::seconds(1), true), now);
-        assert_eq!(within.stopped, None);
-        let first = past_its_time(ask(now - chrono::TimeDelta::seconds(1), false), now);
-        assert_eq!(
-            first.stopped, None,
-            "a wait's first step is taken whatever its time"
-        );
-        let stopped = WaitAsk {
-            stopped: Some(crate::STOPPED),
-            ..ask(now - chrono::TimeDelta::seconds(1), true)
-        };
-        assert_eq!(past_its_time(stopped, now).stopped, Some(crate::STOPPED));
+        crate::in_kit(|kit, _| {
+            let now = crate::kit_now(&kit);
+            let ask = |deadline: chrono::DateTime<chrono::Utc>, pull: bool| WaitAsk {
+                pull: pull.then(|| Box::new(PullWait::default())),
+                deadline: Some(deadline.to_rfc3339()),
+                ..Default::default()
+            };
+            let late = past_its_time(ask(now - chrono::TimeDelta::seconds(1), true), now);
+            assert_eq!(late.stopped, Some(crate::WAITING));
+            let within = past_its_time(ask(now + chrono::TimeDelta::seconds(1), true), now);
+            assert_eq!(within.stopped, None);
+            let first = past_its_time(ask(now - chrono::TimeDelta::seconds(1), false), now);
+            assert_eq!(
+                first.stopped, None,
+                "a wait's first step is taken whatever its time"
+            );
+            let stopped = WaitAsk {
+                stopped: Some(crate::STOPPED),
+                ..ask(now - chrono::TimeDelta::seconds(1), true)
+            };
+            assert_eq!(past_its_time(stopped, now).stopped, Some(crate::STOPPED));
+        })
     }
 
     /// Record 0114 as amended 2026-11-26: a status of a number is run as

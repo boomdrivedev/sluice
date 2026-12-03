@@ -184,53 +184,46 @@ mod tests {
     /// and another is made at its path, and the other is written nothing.
     #[test]
     fn a_folder_held_is_written_where_it_went() {
-        let base = std::env::temp_dir().join(format!(
-            "sluice-folder-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        let (dir, aside) = (base.join("host"), base.join("aside"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let folder = Folder::open(&dir).unwrap();
-        folder.write("version", b"1").unwrap();
-        std::fs::rename(&dir, &aside).unwrap();
-        std::fs::create_dir(&dir).unwrap();
-        folder.write("repositories", b"[]").unwrap();
-        folder.try_lock("start.lock").unwrap().unwrap();
-        folder.file("log", How::Append).unwrap();
-        let mut moved: Vec<_> = std::fs::read_dir(&aside)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        moved.sort();
-        assert_eq!(moved, ["log", "repositories", "start.lock", "version"]);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        assert_eq!(folder.read("version").unwrap(), b"1");
-        let _ = std::fs::remove_dir_all(&base);
+        crate::in_kit(|kit, _| {
+            let base = kit.state().join("folder");
+            let (dir, aside) = (base.join("host"), base.join("aside"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = Folder::open(&dir).unwrap();
+            folder.write("version", b"1").unwrap();
+            std::fs::rename(&dir, &aside).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            folder.write("repositories", b"[]").unwrap();
+            folder.try_lock("start.lock").unwrap().unwrap();
+            folder.file("log", How::Append).unwrap();
+            let mut moved: Vec<_> = std::fs::read_dir(&aside)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            moved.sort();
+            assert_eq!(moved, ["log", "repositories", "start.lock", "version"]);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+            assert_eq!(folder.read("version").unwrap(), b"1");
+        })
     }
 
     /// 135 (design D6): the folder held tells of its own move and of its
     /// removal, each as it comes, so the host process looks at once
     /// whether its folder is gone; where the system tells of neither, the
     /// minute's backstop looks.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_folder_held_tells_of_its_move_and_its_removal() {
-        let base = std::env::temp_dir().join(format!(
-            "sluice-folder-moves-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        let (dir, aside) = (base.join("host"), base.join("aside"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let folder = Folder::open(&dir).unwrap();
-        let Some(mut moves) = folder.moves().unwrap() else {
-            let _ = std::fs::remove_dir_all(&base);
-            return;
-        };
-        std::fs::rename(&dir, &aside).unwrap();
-        moves.recv().await.expect("its move");
-        std::fs::remove_dir_all(&aside).unwrap();
-        moves.recv().await.expect("its removal");
-        let _ = std::fs::remove_dir_all(&base);
+    #[test]
+    fn a_folder_held_tells_of_its_move_and_its_removal() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let base = kit.state().join("folder-moves");
+            let (dir, aside) = (base.join("host"), base.join("aside"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let folder = Folder::open(&dir).unwrap();
+            let Some(mut moves) = folder.moves().unwrap() else {
+                return;
+            };
+            std::fs::rename(&dir, &aside).unwrap();
+            moves.recv().await.expect("its move");
+            std::fs::remove_dir_all(&aside).unwrap();
+            moves.recv().await.expect("its removal");
+        });
     }
 }

@@ -289,34 +289,36 @@ mod tests {
 
     /// Asks that come after a change, while a call that began before the
     /// change is in flight, make one more call, and no third.
-    #[tokio::test(start_paused = true)]
-    async fn an_ask_after_a_change_makes_one_more_call() {
-        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (gate, _) = watch::channel(false);
-        let first = {
-            let j = joined.clone();
-            let call = counted(&calls, &gate);
-            tokio::spawn(async move { j.ask("main", None, None, call).await })
-        };
-        settle().await;
-        let changed = Moment::now();
-        let mut later = Vec::new();
-        for _ in 0..20 {
-            let j = joined.clone();
-            let call = counted(&calls, &gate);
-            later.push(tokio::spawn(async move {
-                j.ask("main", Some(changed), None, call).await
-            }));
+    #[test]
+    fn an_ask_after_a_change_makes_one_more_call() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (gate, _) = watch::channel(false);
+            let first = {
+                let j = joined.clone();
+                let call = counted(&calls, &gate);
+                tokio::spawn(async move { j.ask("main", None, None, call).await })
+            };
             settle().await;
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        gate.send_replace(true);
-        assert_eq!(first.await.unwrap(), Some(1));
-        for a in later {
-            assert_eq!(a.await.unwrap(), Some(2));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+            let changed = Moment::now();
+            let mut later = Vec::new();
+            for _ in 0..20 {
+                let j = joined.clone();
+                let call = counted(&calls, &gate);
+                later.push(tokio::spawn(async move {
+                    j.ask("main", Some(changed), None, call).await
+                }));
+                settle().await;
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            gate.send_replace(true);
+            assert_eq!(first.await.unwrap(), Some(1));
+            for a in later {
+                assert_eq!(a.await.unwrap(), Some(2));
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
     }
 
     /// The channel holds the newest answer alone.
@@ -335,47 +337,51 @@ mod tests {
 
     /// An ask that needs call 1, and reads only after call 2 ended, reads
     /// call 2's answer.
-    #[tokio::test(start_paused = true)]
-    async fn a_late_ask_reads_the_newest_answer() {
-        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (gate, _) = watch::channel(false);
-        let mut first = Box::pin(joined.ask("main", None, None, counted(&calls, &gate)));
-        // Polled once: it needs call 1, which is now in flight.
-        assert!(tokio::time::timeout(Duration::ZERO, &mut first)
-            .await
-            .is_err());
-        // A change makes call 2 due after call 1.
-        let changed = Moment::now();
-        let second = {
-            let j = joined.clone();
-            let call = counted(&calls, &gate);
-            tokio::spawn(async move { j.ask("main", Some(changed), None, call).await })
-        };
-        settle().await;
-        gate.send_replace(true);
-        assert_eq!(second.await.unwrap(), Some(2));
-        // The first ask reads late: the newest answer has replaced call 1's.
-        assert_eq!(first.await, Some(2));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    #[test]
+    fn a_late_ask_reads_the_newest_answer() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (gate, _) = watch::channel(false);
+            let mut first = Box::pin(joined.ask("main", None, None, counted(&calls, &gate)));
+            // Polled once: it needs call 1, which is now in flight.
+            assert!(tokio::time::timeout(Duration::ZERO, &mut first)
+                .await
+                .is_err());
+            // A change makes call 2 due after call 1.
+            let changed = Moment::now();
+            let second = {
+                let j = joined.clone();
+                let call = counted(&calls, &gate);
+                tokio::spawn(async move { j.ask("main", Some(changed), None, call).await })
+            };
+            settle().await;
+            gate.send_replace(true);
+            assert_eq!(second.await.unwrap(), Some(2));
+            // The first ask reads late: the newest answer has replaced call 1's.
+            assert_eq!(first.await, Some(2));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
     }
 
     /// A key with no ask and no call in flight leaves the map; an ask whose
     /// bound passes gives nothing, and its key leaves once its call ends.
-    #[tokio::test(start_paused = true)]
-    async fn a_key_with_no_ask_leaves_the_map() {
-        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (gate, _) = watch::channel(false);
-        let call = counted(&calls, &gate);
-        let until = Instant::now() + Duration::from_secs(1);
-        assert_eq!(joined.ask("main", None, Some(until), call).await, None);
-        assert_eq!(joined.len(), 1, "its call is still in flight");
-        gate.send_replace(true);
-        settle().await;
-        assert!(joined.is_empty());
-        let call = counted(&calls, &gate);
-        assert_eq!(joined.ask("main", None, None, call).await, Some(2));
-        assert!(joined.is_empty());
+    #[test]
+    fn a_key_with_no_ask_leaves_the_map() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let (gate, _) = watch::channel(false);
+            let call = counted(&calls, &gate);
+            let until = Instant::now() + Duration::from_secs(1);
+            assert_eq!(joined.ask("main", None, Some(until), call).await, None);
+            assert_eq!(joined.len(), 1, "its call is still in flight");
+            gate.send_replace(true);
+            settle().await;
+            assert!(joined.is_empty());
+            let call = counted(&calls, &gate);
+            assert_eq!(joined.ask("main", None, None, call).await, Some(2));
+            assert!(joined.is_empty());
+        });
     }
 }

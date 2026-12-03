@@ -868,8 +868,8 @@ mod tests {
 
     /// A repository whose `main` is a root commit, with `bolt/x` one
     /// commit on from it: the repository, `main` and `bolt/x`.
-    fn two_branches(name: &str) -> (ScratchRepo, Rev, Rev) {
-        let repo = ScratchRepo::new(name);
+    fn two_branches(state: &Path, name: &str) -> (ScratchRepo, Rev, Rev) {
+        let repo = ScratchRepo::new(state, name);
         let main = repo.commit(&[], &[("README", "scratch\n")]);
         let x = repo.commit(&[&main], &[("README", "scratch\n"), ("a", "1\n")]);
         repo.set_ref("refs/heads/main", &main);
@@ -880,23 +880,25 @@ mod tests {
     /// 1, 42: an existing, a missing and a packed branch are read.
     #[test]
     fn read_existing_missing_and_packed() {
-        let (repo, _, x) = two_branches("read");
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(r.read("bolt/x").unwrap(), Some(x.clone()));
-        assert_eq!(r.read("bolt/none").unwrap(), None);
-        std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
-        std::fs::write(
-            repo.git_dir().join("packed-refs"),
-            format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/bolt/x\n"),
-        )
-        .unwrap();
-        assert_eq!(
-            LocalRefs::open(repo.path())
-                .unwrap()
-                .read("bolt/x")
-                .unwrap(),
-            Some(x)
-        );
+        crate::in_kit(|kit, _| {
+            let (repo, _, x) = two_branches(kit.state(), "read");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.read("bolt/x").unwrap(), Some(x.clone()));
+            assert_eq!(r.read("bolt/none").unwrap(), None);
+            std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
+            std::fs::write(
+                repo.git_dir().join("packed-refs"),
+                format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/bolt/x\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                LocalRefs::open(repo.path())
+                    .unwrap()
+                    .read("bolt/x")
+                    .unwrap(),
+                Some(x)
+            );
+        })
     }
 
     /// Rule core.66 (design D3): a repository is named by the `origin` it
@@ -904,41 +906,47 @@ mod tests {
     /// with no fetch; with no origin, by its folder.
     #[test]
     fn a_repository_is_named_by_the_origin_it_configures() {
-        let repo = ScratchRepo::new("app");
-        let folder = repo
-            .path()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(
-            LocalRefs::open(repo.path())
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "app");
+            let folder = repo
+                .path()
+                .file_name()
                 .unwrap()
-                .repository_name()
-                .unwrap(),
-            folder
-        );
-        repo.config("[remote \"origin\"]\n\turl = https://user:token@git.example/acme/app.git\n");
-        assert_eq!(
-            LocalRefs::open(repo.path())
+                .to_str()
                 .unwrap()
-                .repository_name()
-                .unwrap(),
-            "acme/app"
-        );
-        assert!(!repo.git_dir().join("FETCH_HEAD").exists());
+                .to_string();
+            assert_eq!(
+                LocalRefs::open(repo.path())
+                    .unwrap()
+                    .repository_name()
+                    .unwrap(),
+                folder
+            );
+            repo.config(
+                "[remote \"origin\"]\n\turl = https://user:token@git.example/acme/app.git\n",
+            );
+            assert_eq!(
+                LocalRefs::open(repo.path())
+                    .unwrap()
+                    .repository_name()
+                    .unwrap(),
+                "acme/app"
+            );
+            assert!(!repo.git_dir().join("FETCH_HEAD").exists());
+        })
     }
 
     /// 124: a branch in this host's refs is its own copy, and a levelling
     /// of it is refused, moving nothing.
     #[test]
     fn a_branch_in_this_hosts_refs_has_no_copy_apart() {
-        let (repo, main, x) = two_branches("itself");
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
-        assert!(r.level("bolt/x", Some(&x), &main).is_err());
-        assert_eq!(r.read("bolt/x").unwrap(), Some(x));
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "itself");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.copy("bolt/x").unwrap(), HostCopy::Itself);
+            assert!(r.level("bolt/x", Some(&x), &main).is_err());
+            assert_eq!(r.read("bolt/x").unwrap(), Some(x));
+        })
     }
 
     /// 7, S8, 24, 45: a branch moves from the expected revision, with
@@ -947,55 +955,60 @@ mod tests {
     /// again by a later step; a deleted branch is reported.
     #[test]
     fn move_to_from_expected_only() {
-        let (repo, _, old) = two_branches("move");
-        let new = repo.commit(&[&old], &[("b", "2\n")]);
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
-        assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
-        let log = std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
-        assert!(log.contains("sluice: land on bolt/x"), "{log}");
-        assert_eq!(
-            r.move_to("bolt/x", &old, &old).unwrap(),
-            Moved::Elsewhere(Some(new.clone()))
-        );
-        assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
-        let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
-        std::fs::write(&lock, "").unwrap();
-        assert!(r.move_to("bolt/x", &new, &old).is_err());
-        std::fs::remove_file(&lock).unwrap();
-        std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
-        assert_eq!(
-            r.move_to("bolt/x", &new, &old).unwrap(),
-            Moved::Elsewhere(None)
-        );
-        assert_eq!(r.read("bolt/x").unwrap(), None);
+        crate::in_kit(|kit, _| {
+            let (repo, _, old) = two_branches(kit.state(), "move");
+            let new = repo.commit(&[&old], &[("b", "2\n")]);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            let log =
+                std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/bolt/x")).unwrap();
+            assert!(log.contains("sluice: land on bolt/x"), "{log}");
+            assert_eq!(
+                r.move_to("bolt/x", &old, &old).unwrap(),
+                Moved::Elsewhere(Some(new.clone()))
+            );
+            assert_eq!(r.read("bolt/x").unwrap(), Some(new.clone()));
+            let lock = repo.git_dir().join("refs/heads/bolt/x.lock");
+            std::fs::write(&lock, "").unwrap();
+            assert!(r.move_to("bolt/x", &new, &old).is_err());
+            std::fs::remove_file(&lock).unwrap();
+            std::fs::remove_file(repo.git_dir().join("refs/heads/bolt/x")).unwrap();
+            assert_eq!(
+                r.move_to("bolt/x", &new, &old).unwrap(),
+                Moved::Elsewhere(None)
+            );
+            assert_eq!(r.read("bolt/x").unwrap(), None);
+        })
     }
 
     /// 8, 46: two moves from one expected revision at once; exactly one
     /// succeeds.
     #[test]
     fn two_moves_from_one_revision_one_wins() {
-        let (repo, _, old) = two_branches("race");
-        let a = repo.commit(&[&old], &[("b", "2\n")]);
-        let b = repo.commit(&[&old], &[("c", "3\n")]);
-        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
-        let moves: Vec<_> = [a, b]
-            .into_iter()
-            .map(|to| {
-                let (dir, old, start) = (repo.path().to_path_buf(), old.clone(), start.clone());
-                std::thread::spawn(move || {
-                    let r = LocalRefs::open(&dir).unwrap();
-                    start.wait();
-                    r.move_to("bolt/x", &old, &to)
+        crate::in_kit(|kit, _| {
+            let (repo, _, old) = two_branches(kit.state(), "race");
+            let a = repo.commit(&[&old], &[("b", "2\n")]);
+            let b = repo.commit(&[&old], &[("c", "3\n")]);
+            let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let moves: Vec<_> = [a, b]
+                .into_iter()
+                .map(|to| {
+                    let (dir, old, start) = (repo.path().to_path_buf(), old.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        let r = LocalRefs::open(&dir).unwrap();
+                        start.wait();
+                        r.move_to("bolt/x", &old, &to)
+                    })
                 })
-            })
-            .collect();
-        let results: Vec<_> = moves.into_iter().map(|h| h.join().unwrap()).collect();
-        let moved = results
-            .iter()
-            .filter(|r| matches!(r, Ok(Moved::Moved)))
-            .count();
-        assert_eq!(moved, 1, "{results:?}");
+                .collect();
+            let results: Vec<_> = moves.into_iter().map(|h| h.join().unwrap()).collect();
+            let moved = results
+                .iter()
+                .filter(|r| matches!(r, Ok(Moved::Moved)))
+                .count();
+            assert_eq!(moved, 1, "{results:?}");
+        })
     }
 
     /// 9: gix runs no hooks, so a refusing reference-transaction hook, as
@@ -1003,35 +1016,39 @@ mod tests {
     /// move.
     #[test]
     fn a_refusing_hook_does_not_stop_move_to() {
-        let (repo, _, old) = two_branches("hook");
-        let new = repo.commit(&[&old], &[("b", "2\n")]);
-        let hooks = repo.git_dir().join("hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        let hook = hooks.join("reference-transaction");
-        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+        crate::in_kit(|kit, _| {
+            let (repo, _, old) = two_branches(kit.state(), "hook");
+            let new = repo.commit(&[&old], &[("b", "2\n")]);
+            let hooks = repo.git_dir().join("hooks");
+            std::fs::create_dir_all(&hooks).unwrap();
+            let hook = hooks.join("reference-transaction");
+            std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.move_to("bolt/x", &old, &new).unwrap(), Moved::Moved);
+        })
     }
 
     /// 10, 56, S12: a file is read from the branch's revision, never from
     /// a worktree holding another version of it.
     #[test]
     fn read_file_reads_the_revision_not_the_worktree() {
-        let repo = ScratchRepo::new("policy");
-        let on_branch = repo.commit(&[], &[(".config/sluice.toml", "on the branch\n")]);
-        repo.set_ref("refs/heads/bolt/x", &on_branch);
-        std::fs::create_dir_all(repo.path().join(".config")).unwrap();
-        std::fs::write(repo.path().join(".config/sluice.toml"), "in the worktree\n").unwrap();
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(
-            r.read_file(&on_branch, ".config/sluice.toml")
-                .unwrap()
-                .as_deref(),
-            Some(&b"on the branch\n"[..])
-        );
-        assert_eq!(r.read_file(&on_branch, ".config/none.toml").unwrap(), None);
+        crate::in_kit(|kit, _| {
+            let repo = ScratchRepo::new(kit.state(), "policy");
+            let on_branch = repo.commit(&[], &[(".config/sluice.toml", "on the branch\n")]);
+            repo.set_ref("refs/heads/bolt/x", &on_branch);
+            std::fs::create_dir_all(repo.path().join(".config")).unwrap();
+            std::fs::write(repo.path().join(".config/sluice.toml"), "in the worktree\n").unwrap();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(
+                r.read_file(&on_branch, ".config/sluice.toml")
+                    .unwrap()
+                    .as_deref(),
+                Some(&b"on the branch\n"[..])
+            );
+            assert_eq!(r.read_file(&on_branch, ".config/none.toml").unwrap(), None);
+        })
     }
 
     /// 24, 121: a landing found under a branch moved again since is in its
@@ -1039,22 +1056,24 @@ mod tests {
     /// nothing read here.
     #[test]
     fn contains_answers_ancestry() {
-        let (repo, main, a) = two_branches("contains");
-        let b = repo.commit(&[&a], &[("b", "2\n")]);
-        let other = repo.commit(&[&main], &[("c", "3\n")]);
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert!(r.contains(&b, &a).unwrap());
-        assert!(r.contains(&b, &b).unwrap());
-        assert!(!r.contains(&a, &b).unwrap());
-        assert!(!r.contains(&b, &other).unwrap());
-        // A merge holds what either of its parents holds.
-        let merge = repo.commit(&[&other, &b], &[("m", "4\n")]);
-        assert!(r.contains(&merge, &a).unwrap());
-        assert!(!r.contains(&other, &a).unwrap());
-        let unknown = Rev::new("0123456789abcdef0123456789abcdef01234567");
-        assert!(!r.contains(&a, &unknown).unwrap());
-        let blob = Rev::new(repo.repo.write_blob(b"1\n").unwrap().detach().to_string());
-        assert!(!r.contains(&a, &blob).unwrap());
+        crate::in_kit(|kit, _| {
+            let (repo, main, a) = two_branches(kit.state(), "contains");
+            let b = repo.commit(&[&a], &[("b", "2\n")]);
+            let other = repo.commit(&[&main], &[("c", "3\n")]);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert!(r.contains(&b, &a).unwrap());
+            assert!(r.contains(&b, &b).unwrap());
+            assert!(!r.contains(&a, &b).unwrap());
+            assert!(!r.contains(&b, &other).unwrap());
+            // A merge holds what either of its parents holds.
+            let merge = repo.commit(&[&other, &b], &[("m", "4\n")]);
+            assert!(r.contains(&merge, &a).unwrap());
+            assert!(!r.contains(&other, &a).unwrap());
+            let unknown = Rev::new("0123456789abcdef0123456789abcdef01234567");
+            assert!(!r.contains(&a, &unknown).unwrap());
+            let blob = Rev::new(repo.repo.write_blob(b"1\n").unwrap().detach().to_string());
+            assert!(!r.contains(&a, &blob).unwrap());
+        })
     }
 
     /// 36, 70: a worktree's own changes are read from where its head left
@@ -1062,15 +1081,17 @@ mod tests {
     /// roots.
     #[test]
     fn a_merge_base_is_where_two_revisions_part() {
-        let (repo, root, a) = two_branches("merge-base");
-        let b = repo.commit(&[&root], &[("b", "2\n")]);
-        let c = repo.commit(&[&a], &[("c", "3\n")]);
-        let other = repo.commit(&[], &[("other", "4\n")]);
-        let r = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(r.merge_base(&a, &b).unwrap(), Some(root.clone()));
-        assert_eq!(r.merge_base(&c, &b).unwrap(), Some(root));
-        assert_eq!(r.merge_base(&c, &a).unwrap(), Some(a.clone()));
-        assert_eq!(r.merge_base(&a, &other).unwrap(), None);
+        crate::in_kit(|kit, _| {
+            let (repo, root, a) = two_branches(kit.state(), "merge-base");
+            let b = repo.commit(&[&root], &[("b", "2\n")]);
+            let c = repo.commit(&[&a], &[("c", "3\n")]);
+            let other = repo.commit(&[], &[("other", "4\n")]);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(r.merge_base(&a, &b).unwrap(), Some(root.clone()));
+            assert_eq!(r.merge_base(&c, &b).unwrap(), Some(root));
+            assert_eq!(r.merge_base(&c, &a).unwrap(), Some(a.clone()));
+            assert_eq!(r.merge_base(&a, &other).unwrap(), None);
+        })
     }
 
     /// 129: the default branch, read with no process, is the branch the
@@ -1078,22 +1099,24 @@ mod tests {
     /// detached; the branches are every branch, packed or loose.
     #[test]
     fn the_default_branch_and_the_branches_are_read_as_git_names_them() {
-        let (repo, main, x) = two_branches("named");
-        repo.set_ref("refs/heads/unit/y", &x);
-        let r = LocalRefs::open(repo.path()).unwrap();
-        std::fs::write(repo.git_dir().join("HEAD"), format!("{main}\n")).unwrap();
-        assert_eq!(r.default_branch().unwrap(), None);
-        std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
-        std::fs::remove_file(repo.git_dir().join("refs/heads/unit/y")).unwrap();
-        std::fs::write(
-            repo.git_dir().join("packed-refs"),
-            format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/unit/y\n"),
-        )
-        .unwrap();
-        let mut read = r.branch_names().unwrap();
-        read.sort();
-        assert_eq!(read, ["bolt/x", "main", "unit/y"]);
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "named");
+            repo.set_ref("refs/heads/unit/y", &x);
+            let r = LocalRefs::open(repo.path()).unwrap();
+            std::fs::write(repo.git_dir().join("HEAD"), format!("{main}\n")).unwrap();
+            assert_eq!(r.default_branch().unwrap(), None);
+            std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
+            std::fs::remove_file(repo.git_dir().join("refs/heads/unit/y")).unwrap();
+            std::fs::write(
+                repo.git_dir().join("packed-refs"),
+                format!("# pack-refs with: peeled fully-peeled sorted \n{x} refs/heads/unit/y\n"),
+            )
+            .unwrap();
+            let mut read = r.branch_names().unwrap();
+            read.sort();
+            assert_eq!(read, ["bolt/x", "main", "unit/y"]);
+        })
     }
 
     /// 129: the remotes and a remote's fetch address are read with no
@@ -1102,28 +1125,30 @@ mod tests {
     /// unapplied; a remote the repository lacks has no address.
     #[test]
     fn the_remotes_and_their_addresses_read_as_git_answers_them() {
-        let repo = crate::scratch_repo::ScratchRepo::new("remotes-read");
-        repo.config(
-            "[remote \"origin\"]\n\turl = /srv/origin.git\n\
-             [remote \"web\"]\n\turl = https://github.com/acme/widgets\n\
-             [remote \"forge\"]\n\turl = git@github.com:acme/widgets.git\n\
-             [url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n",
-        );
-        let local = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(local.remotes().unwrap(), ["forge", "origin", "web"]);
-        assert_eq!(
-            local.remote_url("forge").unwrap(),
-            "git@github.com:acme/widgets.git"
-        );
-        assert_eq!(
-            local.remote_url("web").unwrap(),
-            "https://github.com/acme/widgets"
-        );
-        assert_eq!(
-            crate::profiles::pushed_refs::remote_url(repo.path(), "origin").unwrap(),
-            "/srv/origin.git"
-        );
-        assert!(local.remote_url("nowhere").is_err());
+        crate::in_kit(|kit, _| {
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "remotes-read");
+            repo.config(
+                "[remote \"origin\"]\n\turl = /srv/origin.git\n\
+                 [remote \"web\"]\n\turl = https://github.com/acme/widgets\n\
+                 [remote \"forge\"]\n\turl = git@github.com:acme/widgets.git\n\
+                 [url \"https://github.com/\"]\n\tinsteadOf = git@github.com:\n",
+            );
+            let local = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(local.remotes().unwrap(), ["forge", "origin", "web"]);
+            assert_eq!(
+                local.remote_url("forge").unwrap(),
+                "git@github.com:acme/widgets.git"
+            );
+            assert_eq!(
+                local.remote_url("web").unwrap(),
+                "https://github.com/acme/widgets"
+            );
+            assert_eq!(
+                crate::profiles::pushed_refs::remote_url(repo.path(), "origin").unwrap(),
+                "/srv/origin.git"
+            );
+            assert!(local.remote_url("nowhere").is_err());
+        })
     }
 
     #[test]
@@ -1186,55 +1211,59 @@ mod tests {
     /// is formed.
     #[test]
     fn a_candidate_is_one_commit_of_both_by_sluice_at_the_epoch() {
-        let (repo, main, x) = two_branches("candidate");
-        let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
-        let tree = repo
-            .repo
-            .find_commit(oid(&head))
-            .unwrap()
-            .tree_id()
-            .unwrap()
-            .detach();
-        let r = LocalRefs::open(repo.path()).unwrap();
-        let c = r.candidate(tree, oid(&x), oid(&head)).unwrap();
-        assert_eq!(r.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
-        // Another binding, whose landings are written as another author.
-        let other = LocalRefs::open(repo.path()).unwrap();
-        let author = Author {
-            name: "a fake".into(),
-            email: "fake@identity.invalid".into(),
-        };
-        let landing = LandingCommit {
-            tree_of: head.clone(),
-            parent: x.clone(),
-            head: head.clone(),
-            message: "Land #1\n".into(),
-        };
-        other.commit_as(&landing, &author).unwrap();
-        assert_eq!(other.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
-        let commit = repo.repo.find_commit(oid(&c)).unwrap();
-        let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
-        assert_eq!(parents, [oid(&x), oid(&head)]);
-        assert_eq!(commit.tree_id().unwrap().detach(), tree);
-        for who in [commit.author().unwrap(), commit.committer().unwrap()] {
-            assert_eq!(
-                (who.name.to_string(), who.email.to_string()),
-                ("sluice".to_string(), "sluice@localhost".to_string())
-            );
-            assert_eq!(who.time, "0 +0000");
-        }
-        assert_eq!(commit.message_raw().unwrap(), "sluice candidate\n");
+        crate::in_kit(|kit, _| {
+            let (repo, main, x) = two_branches(kit.state(), "candidate");
+            let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
+            let tree = repo
+                .repo
+                .find_commit(oid(&head))
+                .unwrap()
+                .tree_id()
+                .unwrap()
+                .detach();
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let c = r.candidate(tree, oid(&x), oid(&head)).unwrap();
+            assert_eq!(r.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
+            // Another binding, whose landings are written as another author.
+            let other = LocalRefs::open(repo.path()).unwrap();
+            let author = Author {
+                name: "a fake".into(),
+                email: "fake@identity.invalid".into(),
+            };
+            let landing = LandingCommit {
+                tree_of: head.clone(),
+                parent: x.clone(),
+                head: head.clone(),
+                message: "Land #1\n".into(),
+            };
+            other.commit_as(&landing, &author).unwrap();
+            assert_eq!(other.candidate(tree, oid(&x), oid(&head)).unwrap(), c);
+            let commit = repo.repo.find_commit(oid(&c)).unwrap();
+            let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+            assert_eq!(parents, [oid(&x), oid(&head)]);
+            assert_eq!(commit.tree_id().unwrap().detach(), tree);
+            for who in [commit.author().unwrap(), commit.committer().unwrap()] {
+                assert_eq!(
+                    (who.name.to_string(), who.email.to_string()),
+                    ("sluice".to_string(), "sluice@localhost".to_string())
+                );
+                assert_eq!(who.time, "0 +0000");
+            }
+            assert_eq!(commit.message_raw().unwrap(), "sluice candidate\n");
+        })
     }
 
     /// 5: a revision this host lacks is an error before anything is
     /// merged, never a conflict.
     #[test]
     fn a_revision_this_host_lacks_forms_nothing() {
-        let (repo, main, _) = two_branches("form-missing");
-        let r = LocalRefs::open(repo.path()).unwrap();
-        let missing = Rev::new("0123456789abcdef0123456789abcdef01234567");
-        assert!(r.form(&main, &missing).is_err());
-        assert!(r.form(&missing, &main).is_err());
+        crate::in_kit(|kit, _| {
+            let (repo, main, _) = two_branches(kit.state(), "form-missing");
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let missing = Rev::new("0123456789abcdef0123456789abcdef01234567");
+            assert!(r.form(&main, &missing).is_err());
+            assert!(r.form(&missing, &main).is_err());
+        })
     }
 
     /// 6, 23, 44; record 0019 as amended 2026-11-18; rule core.43: a
@@ -1244,48 +1273,50 @@ mod tests {
     /// committer both.
     #[test]
     fn a_landing_is_written_over_the_tested_tree_as_its_author() {
-        let (repo, main, onto) = two_branches("landing");
-        let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
-        let tested = repo.commit(
-            &[&onto, &head],
-            &[("README", "scratch\n"), ("a", "1\n"), ("b", "2\n")],
-        );
-        let r = LocalRefs::open(repo.path()).unwrap();
-        let landing = LandingCommit {
-            tree_of: tested.clone(),
-            parent: onto.clone(),
-            head: head.clone(),
-            message: "Land #12: unit/u\n\nSluice-Submission: 12\nSluice-From: agent (unit/u)\n"
-                .into(),
-        };
-        let author = Author {
-            name: "a fake".into(),
-            email: "fake@identity.invalid".into(),
-        };
-        let tree = |rev: &Rev| {
-            repo.repo
-                .find_commit(oid(rev))
-                .unwrap()
-                .tree_id()
-                .unwrap()
-                .detach()
-        };
-        for (landed, by) in [
-            (r.commit("bolt/x", &landing).unwrap(), Author::sluice()),
-            (r.commit_as(&landing, &author).unwrap(), author.clone()),
-        ] {
-            let commit = repo.repo.find_commit(oid(&landed)).unwrap();
-            let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
-            assert_eq!(parents, [oid(&onto), oid(&head)], "{}", by.name);
-            assert_eq!(tree(&landed), tree(&tested), "{}", by.name);
-            for who in [commit.author().unwrap(), commit.committer().unwrap()] {
-                assert_eq!(
-                    (who.name.to_string(), who.email.to_string()),
-                    (by.name.clone(), by.email.clone())
-                );
+        crate::in_kit(|kit, _| {
+            let (repo, main, onto) = two_branches(kit.state(), "landing");
+            let head = repo.commit(&[&main], &[("README", "scratch\n"), ("b", "2\n")]);
+            let tested = repo.commit(
+                &[&onto, &head],
+                &[("README", "scratch\n"), ("a", "1\n"), ("b", "2\n")],
+            );
+            let r = LocalRefs::open(repo.path()).unwrap();
+            let landing = LandingCommit {
+                tree_of: tested.clone(),
+                parent: onto.clone(),
+                head: head.clone(),
+                message: "Land #12: unit/u\n\nSluice-Submission: 12\nSluice-From: agent (unit/u)\n"
+                    .into(),
+            };
+            let author = Author {
+                name: "a fake".into(),
+                email: "fake@identity.invalid".into(),
+            };
+            let tree = |rev: &Rev| {
+                repo.repo
+                    .find_commit(oid(rev))
+                    .unwrap()
+                    .tree_id()
+                    .unwrap()
+                    .detach()
+            };
+            for (landed, by) in [
+                (r.commit("bolt/x", &landing).unwrap(), Author::sluice()),
+                (r.commit_as(&landing, &author).unwrap(), author.clone()),
+            ] {
+                let commit = repo.repo.find_commit(oid(&landed)).unwrap();
+                let parents: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
+                assert_eq!(parents, [oid(&onto), oid(&head)], "{}", by.name);
+                assert_eq!(tree(&landed), tree(&tested), "{}", by.name);
+                for who in [commit.author().unwrap(), commit.committer().unwrap()] {
+                    assert_eq!(
+                        (who.name.to_string(), who.email.to_string()),
+                        (by.name.clone(), by.email.clone())
+                    );
+                }
+                assert_eq!(commit.message_raw().unwrap(), landing.message.as_str());
             }
-            assert_eq!(commit.message_raw().unwrap(), landing.message.as_str());
-        }
+        })
     }
 
     /// The files `git worktree add` writes for a worktree of the
@@ -1309,13 +1340,15 @@ mod tests {
     /// same, canonicalized, from the main worktree and from a linked one.
     #[test]
     fn the_common_dir_is_one_from_every_worktree() {
-        let (repo, _, x) = two_branches("common");
-        let at = repo.path().join("linked");
-        linked(&repo.git_dir(), "linked", &at, x.as_str());
-        let from_main = LocalRefs::open(repo.path()).unwrap().common_dir().unwrap();
-        let from_linked = LocalRefs::open(&at).unwrap().common_dir().unwrap();
-        assert_eq!(from_main, from_linked);
-        assert_eq!(from_main, std::fs::canonicalize(repo.git_dir()).unwrap());
+        crate::in_kit(|kit, _| {
+            let (repo, _, x) = two_branches(kit.state(), "common");
+            let at = repo.path().join("linked");
+            linked(&repo.git_dir(), "linked", &at, x.as_str());
+            let from_main = LocalRefs::open(repo.path()).unwrap().common_dir().unwrap();
+            let from_linked = LocalRefs::open(&at).unwrap().common_dir().unwrap();
+            assert_eq!(from_main, from_linked);
+            assert_eq!(from_main, std::fs::canonicalize(repo.git_dir()).unwrap());
+        })
     }
 
     /// 129: in a bare repository with worktrees, the default branch is the
@@ -1323,36 +1356,38 @@ mod tests {
     /// checked out, and the branches are the repository's.
     #[test]
     fn a_bare_repositorys_default_branch_is_its_own_heads() {
-        let scratch = ScratchRepo::new("bare-heads");
-        let bare = scratch.path().join("bare.git");
-        let held = gix::init_bare(&bare).unwrap();
-        let tree = held
-            .write_object(gix::objs::Tree::empty())
-            .unwrap()
-            .detach();
-        let who = signature(&Author::sluice(), 0);
-        let root = gix::objs::Commit {
-            tree,
-            parents: Default::default(),
-            author: who.clone(),
-            committer: who,
-            encoding: None,
-            message: "root".into(),
-            extra_headers: vec![],
-        };
-        let root = held.write_object(&root).unwrap().detach().to_string();
-        for branch in ["main", "bolt/x"] {
-            let path = bare.join("refs/heads").join(branch);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, format!("{root}\n")).unwrap();
-        }
-        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let wt = scratch.path().join("bolt");
-        linked(&bare, "bolt", &wt, "ref: refs/heads/bolt/x");
-        let r = LocalRefs::open(&wt).unwrap();
-        assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
-        let mut read = r.branch_names().unwrap();
-        read.sort();
-        assert_eq!(read, ["bolt/x", "main"]);
+        crate::in_kit(|kit, _| {
+            let scratch = ScratchRepo::new(kit.state(), "bare-heads");
+            let bare = scratch.path().join("bare.git");
+            let held = gix::init_bare(&bare).unwrap();
+            let tree = held
+                .write_object(gix::objs::Tree::empty())
+                .unwrap()
+                .detach();
+            let who = signature(&Author::sluice(), 0);
+            let root = gix::objs::Commit {
+                tree,
+                parents: Default::default(),
+                author: who.clone(),
+                committer: who,
+                encoding: None,
+                message: "root".into(),
+                extra_headers: vec![],
+            };
+            let root = held.write_object(&root).unwrap().detach().to_string();
+            for branch in ["main", "bolt/x"] {
+                let path = bare.join("refs/heads").join(branch);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("{root}\n")).unwrap();
+            }
+            std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            let wt = scratch.path().join("bolt");
+            linked(&bare, "bolt", &wt, "ref: refs/heads/bolt/x");
+            let r = LocalRefs::open(&wt).unwrap();
+            assert_eq!(r.default_branch().unwrap().as_deref(), Some("main"));
+            let mut read = r.branch_names().unwrap();
+            read.sort();
+            assert_eq!(read, ["bolt/x", "main"]);
+        })
     }
 }

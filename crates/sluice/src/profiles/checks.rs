@@ -3121,9 +3121,9 @@ mod tests {
     /// runs its checks again, and never fails for it.
     #[test]
     fn a_run_whose_folder_is_gone_reads_as_lost() {
-        crate::in_kit(|_kit, programs| {
+        crate::in_kit(|kit, programs| {
             use sluice_seams::Tests as _;
-            let host = Host::new("run-gone");
+            let host = Host::new(kit.state(), "run-gone");
             let checks = Checks::new(
                 &host.dir("repo.git"),
                 PathBuf::from("sluice"),
@@ -3144,9 +3144,9 @@ mod tests {
     /// run's mark refuses nothing.
     #[test]
     fn a_runs_refusals_are_read_from_its_watch() {
-        crate::in_kit(|_kit, programs| {
+        crate::in_kit(|kit, programs| {
             use sluice_seams::Tests as _;
-            let host = Host::new("refusals-read");
+            let host = Host::new(kit.state(), "refusals-read");
             let checks = Checks::new(
                 &host.dir("repo.git"),
                 PathBuf::from("sluice"),
@@ -3208,20 +3208,22 @@ mod tests {
     /// and the `ttys` it gives.
     #[test]
     fn the_seatbelt_profile_lets_a_command_open_a_pseudo_terminal() {
-        let host = Host::new("pseudo-terminal");
-        let place = host.place("a");
-        let reach = sandbox_reach(
-            &place,
-            &sandbox(Some(Network::Denied), false),
-            &[],
-            &[],
-            &[],
-            Vec::new(),
-            None,
-        );
-        let profile = seatbelt(&reach, false);
-        assert!(profile.contains("(literal \"/dev/ptmx\")"), "{profile}");
-        assert!(profile.contains("(regex #\"^/dev/ttys\")"), "{profile}");
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "pseudo-terminal");
+            let place = host.place("a");
+            let reach = sandbox_reach(
+                &place,
+                &sandbox(Some(Network::Denied), false),
+                &[],
+                &[],
+                &[],
+                Vec::new(),
+                None,
+            );
+            let profile = seatbelt(&reach, false);
+            assert!(profile.contains("(literal \"/dev/ptmx\")"), "{profile}");
+            assert!(profile.contains("(regex #\"^/dev/ttys\")"), "{profile}");
+        })
     }
 
     /// A launcher that says which it is in `calls` at each call.
@@ -3383,17 +3385,17 @@ mod tests {
     }
 
     /// A host's paths for a sandboxed run, made under a directory of the
-    /// test's own and reached through a link, so each given path differs
-    /// from where it resolves, as `/tmp` is `/private/tmp`.
+    /// test's own in the kit's state folder and reached through a link, so
+    /// each given path differs from where it resolves, as `/tmp` is
+    /// `/private/tmp`.
     struct Host {
         root: PathBuf,
         link: PathBuf,
     }
 
     impl Host {
-        fn new(name: &str) -> Host {
-            let root = std::env::temp_dir().join(format!("sluice-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
+        fn new(state: &Path, name: &str) -> Host {
+            let root = state.join(name);
             std::fs::create_dir_all(root.join("real")).unwrap();
             let link = root.join("link");
             std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
@@ -3431,12 +3433,6 @@ mod tests {
         }
     }
 
-    impl Drop for Host {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
     fn sandbox(network: Option<Network>, docker: bool) -> Limits {
         Limits {
             executor: Some("sandbox".into()),
@@ -3456,61 +3452,64 @@ mod tests {
     /// never the other's, and both runs are given one grant.
     #[test]
     fn two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places() {
-        let host = Host::new("two-stacks");
-        let engine = host.dir("engine").join("docker.sock");
-        let user_tmp = std::fs::canonicalize(host.dir("user-tmp")).unwrap();
-        let profile = |place: &Place| {
-            sandbox_reach(
-                place,
-                &sandbox(Some(Network::Localhost), true),
-                &[],
-                &[],
-                &[],
-                vec![Endpoint::Unix(engine.clone())],
-                Some(user_tmp.clone()),
-            )
-            .profile()
-        };
-        let (a, b) = (host.place("a"), host.place("b"));
-        let (of_a, of_b) = (profile(&a), profile(&b));
-        let named = |p: &Path| [p.to_path_buf(), resolved(p)];
-        for (own, other, p) in [(&a, &b, &of_a), (&b, &a, &of_b)] {
-            let text = &p.text;
-            assert!(
-                text.contains(&format!(
-                    "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
-                    engine.display()
-                )),
-                "the engine's socket: {text}"
-            );
-            assert!(
-                text.contains("(allow network-bind network-inbound (local ip \"localhost:*\"))")
-                    && text.contains("(allow network-outbound (remote ip \"localhost:*\"))"),
-                "localhost: {text}"
-            );
-            assert!(
-                text.contains(&format!(
-                    "(regex #\"^{}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)",
-                    regex_quote(&user_tmp.to_string_lossy())
-                )),
-                "the browser's socket: {text}"
-            );
-            for dir in [&own.path, &own.tmp] {
-                let real = resolved(dir);
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "two-stacks");
+            let engine = host.dir("engine").join("docker.sock");
+            let user_tmp = std::fs::canonicalize(host.dir("user-tmp")).unwrap();
+            let profile = |place: &Place| {
+                sandbox_reach(
+                    place,
+                    &sandbox(Some(Network::Localhost), true),
+                    &[],
+                    &[],
+                    &[],
+                    vec![Endpoint::Unix(engine.clone())],
+                    Some(user_tmp.clone()),
+                )
+                .profile()
+            };
+            let (a, b) = (host.place("a"), host.place("b"));
+            let (of_a, of_b) = (profile(&a), profile(&b));
+            let named = |p: &Path| [p.to_path_buf(), resolved(p)];
+            for (own, other, p) in [(&a, &b, &of_a), (&b, &a, &of_b)] {
+                let text = &p.text;
                 assert!(
-                    text.contains(&format!("(subpath \"{}\")", real.display())),
-                    "{text}"
+                    text.contains(&format!(
+                        "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
+                        engine.display()
+                    )),
+                    "the engine's socket: {text}"
                 );
-            }
-            for dir in [&other.path, &other.tmp].into_iter().flat_map(|d| named(d)) {
                 assert!(
-                    !text.contains(&*dir.to_string_lossy()),
-                    "{}: {text}",
-                    dir.display()
+                    text.contains(
+                        "(allow network-bind network-inbound (local ip \"localhost:*\"))"
+                    ) && text.contains("(allow network-outbound (remote ip \"localhost:*\"))"),
+                    "localhost: {text}"
                 );
+                assert!(
+                    text.contains(&format!(
+                        "(regex #\"^{}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)",
+                        regex_quote(&user_tmp.to_string_lossy())
+                    )),
+                    "the browser's socket: {text}"
+                );
+                for dir in [&own.path, &own.tmp] {
+                    let real = resolved(dir);
+                    assert!(
+                        text.contains(&format!("(subpath \"{}\")", real.display())),
+                        "{text}"
+                    );
+                }
+                for dir in [&other.path, &other.tmp].into_iter().flat_map(|d| named(d)) {
+                    assert!(
+                        !text.contains(&*dir.to_string_lossy()),
+                        "{}: {text}",
+                        dir.display()
+                    );
+                }
             }
-        }
-        assert_eq!(of_a.grant, of_b.grant);
+            assert_eq!(of_a.grant, of_b.grant);
+        })
     }
 
     /// 83, 138, design D1 (the check-grant spec's "The grant is the
@@ -3519,99 +3518,101 @@ mod tests {
     /// put back for its paths gives the written profile's rules.
     #[test]
     fn the_grant_renders_the_profile_the_run_writes() {
-        let host = Host::new("grant-renders");
-        let place = host.place("a");
-        let caches = host.caches(2);
-        let store = host.dir("home/.moon/cache/shared");
-        let engines = vec![
-            Endpoint::Unix(host.dir("engine").join("docker.sock")),
-            Endpoint::Tcp {
-                host: "localhost".into(),
-                port: 2375,
-                tls: None,
-            },
-            Endpoint::Tcp {
-                host: "engine.example".into(),
-                port: 2376,
-                tls: None,
-            },
-        ];
-        let reach = sandbox_reach(
-            &place,
-            &sandbox(Some(Network::Localhost), true),
-            &[".last-used"],
-            &caches,
-            &[&store],
-            engines,
-            Some(std::fs::canonicalize(host.dir("user-tmp")).unwrap()),
-        );
-        let written = seatbelt(&reach, false);
-        let roles = seatbelt(&reach, true);
-        for path in [&place.path, &place.tmp, &caches[0].dir, &store] {
-            let real = std::fs::canonicalize(path).unwrap();
-            assert!(written.contains(&*real.to_string_lossy()), "{written}");
-            assert!(!roles.contains(&*real.to_string_lossy()), "{roles}");
-        }
-
-        let back = |role: Role| -> Vec<String> {
-            match role {
-                Role::UserTmp => reach
-                    .user_tmp
-                    .iter()
-                    .map(|t| regex_quote(&t.to_string_lossy()))
-                    .collect(),
-                Role::EngineTcp => vec!["localhost:2375".into(), "*:2376".into()],
-                _ => reach
-                    .writable
-                    .iter()
-                    .chain(&reach.sockets)
-                    .filter(|(r, _)| *r == role)
-                    .map(|(_, p)| p.to_string_lossy().into_owned())
-                    .collect(),
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "grant-renders");
+            let place = host.place("a");
+            let caches = host.caches(2);
+            let store = host.dir("home/.moon/cache/shared");
+            let engines = vec![
+                Endpoint::Unix(host.dir("engine").join("docker.sock")),
+                Endpoint::Tcp {
+                    host: "localhost".into(),
+                    port: 2375,
+                    tls: None,
+                },
+                Endpoint::Tcp {
+                    host: "engine.example".into(),
+                    port: 2376,
+                    tls: None,
+                },
+            ];
+            let reach = sandbox_reach(
+                &place,
+                &sandbox(Some(Network::Localhost), true),
+                &[".last-used"],
+                &caches,
+                &[&store],
+                engines,
+                Some(std::fs::canonicalize(host.dir("user-tmp")).unwrap()),
+            );
+            let written = seatbelt(&reach, false);
+            let roles = seatbelt(&reach, true);
+            for path in [&place.path, &place.tmp, &caches[0].dir, &store] {
+                let real = std::fs::canonicalize(path).unwrap();
+                assert!(written.contains(&*real.to_string_lossy()), "{written}");
+                assert!(!roles.contains(&*real.to_string_lossy()), "{roles}");
             }
-        };
-        let all = [
-            Role::Place,
-            Role::Scratch,
-            Role::Cache,
-            Role::CacheSocket,
-            Role::EngineSocket,
-            Role::EngineTcp,
-            Role::UserTmp,
-        ];
-        let mut put_back = std::collections::BTreeSet::new();
-        for line in roles.lines() {
-            let named: Vec<Role> = all
-                .into_iter()
-                .filter(|r| line.contains(r.token()))
-                .collect();
-            match named.as_slice() {
-                [] => {
-                    put_back.insert(line.to_string());
+
+            let back = |role: Role| -> Vec<String> {
+                match role {
+                    Role::UserTmp => reach
+                        .user_tmp
+                        .iter()
+                        .map(|t| regex_quote(&t.to_string_lossy()))
+                        .collect(),
+                    Role::EngineTcp => vec!["localhost:2375".into(), "*:2376".into()],
+                    _ => reach
+                        .writable
+                        .iter()
+                        .chain(&reach.sockets)
+                        .filter(|(r, _)| *r == role)
+                        .map(|(_, p)| p.to_string_lossy().into_owned())
+                        .collect(),
                 }
-                [role] => {
-                    let paths = back(*role);
-                    assert!(!paths.is_empty(), "{role:?} names no path");
-                    for p in paths {
-                        put_back.insert(line.replace(role.token(), &p));
+            };
+            let all = [
+                Role::Place,
+                Role::Scratch,
+                Role::Cache,
+                Role::CacheSocket,
+                Role::EngineSocket,
+                Role::EngineTcp,
+                Role::UserTmp,
+            ];
+            let mut put_back = std::collections::BTreeSet::new();
+            for line in roles.lines() {
+                let named: Vec<Role> = all
+                    .into_iter()
+                    .filter(|r| line.contains(r.token()))
+                    .collect();
+                match named.as_slice() {
+                    [] => {
+                        put_back.insert(line.to_string());
                     }
+                    [role] => {
+                        let paths = back(*role);
+                        assert!(!paths.is_empty(), "{role:?} names no path");
+                        for p in paths {
+                            put_back.insert(line.replace(role.token(), &p));
+                        }
+                    }
+                    more => panic!("{line} names {more:?}"),
                 }
-                more => panic!("{line} names {more:?}"),
             }
-        }
-        let rules: std::collections::BTreeSet<String> =
-            written.lines().map(str::to_string).collect();
-        assert_eq!(put_back, rules);
+            let rules: std::collections::BTreeSet<String> =
+                written.lines().map(str::to_string).collect();
+            assert_eq!(put_back, rules);
 
-        let profile = reach.profile();
-        assert_eq!(profile.text, written);
-        use sha2::{Digest, Sha256};
-        let hex: String = Sha256::digest(roles.as_bytes())[..16]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        assert_eq!(profile.grant, format!("sb1:{hex}"));
-        assert_eq!(profile.grant.len(), "sb1:".len() + 32);
+            let profile = reach.profile();
+            assert_eq!(profile.text, written);
+            use sha2::{Digest, Sha256};
+            let hex: String = Sha256::digest(roles.as_bytes())[..16]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            assert_eq!(profile.grant, format!("sb1:{hex}"));
+            assert_eq!(profile.grant.len(), "sb1:".len() + 32);
+        })
     }
 
     /// 138, design D1 (the check-grant spec's "Two places, two hosts, one
@@ -3621,30 +3622,35 @@ mod tests {
     /// a store in the checkout gives the grant of a run given none.
     #[test]
     fn one_profile_gives_one_grant_wherever_it_runs() {
-        let (one, two) = (Host::new("grant-one"), Host::new("grant-two"));
-        let limits = sandbox(Some(Network::Localhost), false);
-        let grant = |host: &Host, at: &str, caches: usize, store: Option<&Path>| {
-            sandbox_reach(
-                &host.place(at),
-                &limits,
-                &[".last-used"],
-                &host.caches(caches),
-                store.as_slice(),
-                Vec::new(),
-                Some(std::fs::canonicalize(host.dir(&format!("{at}/user-tmp"))).unwrap()),
-            )
-            .profile()
-        };
-        let a = grant(&one, "a", 2, Some(&one.dir("home-a/.moon/cache/shared")));
-        let b = grant(&two, "b", 3, Some(&two.dir("b-home/cache/shared")));
-        assert_ne!(a.text, b.text);
-        assert_eq!(a.grant, b.grant);
-        assert!(a.grant.starts_with("sb1:"), "{}", a.grant);
+        crate::in_kit(|kit, _| {
+            let (one, two) = (
+                Host::new(kit.state(), "grant-one"),
+                Host::new(kit.state(), "grant-two"),
+            );
+            let limits = sandbox(Some(Network::Localhost), false);
+            let grant = |host: &Host, at: &str, caches: usize, store: Option<&Path>| {
+                sandbox_reach(
+                    &host.place(at),
+                    &limits,
+                    &[".last-used"],
+                    &host.caches(caches),
+                    store.as_slice(),
+                    Vec::new(),
+                    Some(std::fs::canonicalize(host.dir(&format!("{at}/user-tmp"))).unwrap()),
+                )
+                .profile()
+            };
+            let a = grant(&one, "a", 2, Some(&one.dir("home-a/.moon/cache/shared")));
+            let b = grant(&two, "b", 3, Some(&two.dir("b-home/cache/shared")));
+            assert_ne!(a.text, b.text);
+            assert_eq!(a.grant, b.grant);
+            assert!(a.grant.starts_with("sb1:"), "{}", a.grant);
 
-        let none = grant(&one, "c", 0, None);
-        let inside = grant(&two, "d", 0, Some(&two.dir("d/checkout/.moon/cache")));
-        assert_eq!(inside.grant, none.grant);
-        assert_ne!(none.grant, a.grant);
+            let none = grant(&one, "c", 0, None);
+            let inside = grant(&two, "d", 0, Some(&two.dir("d/checkout/.moon/cache")));
+            assert_eq!(inside.grant, none.grant);
+            assert_ne!(none.grant, a.grant);
+        })
     }
 
     /// 138, design D1 (the check-grant spec's "A profile that reaches
@@ -3652,29 +3658,31 @@ mod tests {
     /// and whether it is given any cache each give another grant.
     #[test]
     fn a_profile_that_reaches_more_gives_another_grant() {
-        let host = Host::new("grant-more");
-        let place = host.place("a");
-        let caches = host.caches(1);
-        let engines = vec![Endpoint::Unix(host.dir("engine").join("docker.sock"))];
-        let grant = |limits: Limits, caches: &[HostCache]| {
-            sandbox_reach(&place, &limits, &[], caches, &[], engines.clone(), None)
-                .profile()
-                .grant
-        };
-        let networks: std::collections::BTreeSet<String> =
-            [Network::Denied, Network::Localhost, Network::Allowed]
-                .into_iter()
-                .map(|n| grant(sandbox(Some(n), false), &caches))
-                .collect();
-        assert_eq!(networks.len(), 3, "{networks:?}");
-        assert_ne!(
-            grant(sandbox(None, true), &caches),
-            grant(sandbox(None, false), &caches)
-        );
-        assert_ne!(
-            grant(sandbox(None, false), &caches),
-            grant(sandbox(None, false), &[])
-        );
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "grant-more");
+            let place = host.place("a");
+            let caches = host.caches(1);
+            let engines = vec![Endpoint::Unix(host.dir("engine").join("docker.sock"))];
+            let grant = |limits: Limits, caches: &[HostCache]| {
+                sandbox_reach(&place, &limits, &[], caches, &[], engines.clone(), None)
+                    .profile()
+                    .grant
+            };
+            let networks: std::collections::BTreeSet<String> =
+                [Network::Denied, Network::Localhost, Network::Allowed]
+                    .into_iter()
+                    .map(|n| grant(sandbox(Some(n), false), &caches))
+                    .collect();
+            assert_eq!(networks.len(), 3, "{networks:?}");
+            assert_ne!(
+                grant(sandbox(None, true), &caches),
+                grant(sandbox(None, false), &caches)
+            );
+            assert_ne!(
+                grant(sandbox(None, false), &caches),
+                grant(sandbox(None, false), &[])
+            );
+        })
     }
 
     /// 139, design D4 (the run-outcome spec's "Every refusal rule carries
@@ -3683,59 +3691,61 @@ mod tests {
     /// which reports nothing; two marks give one grant.
     #[test]
     fn each_refusal_of_the_profile_carries_the_runs_mark() {
-        let host = Host::new("grant-mark");
-        let place = host.place("a");
-        let mark = "sluice-run:0123456789abcdef";
-        for network in [
-            None,
-            Some(Network::Denied),
-            Some(Network::Localhost),
-            Some(Network::Allowed),
-        ] {
-            let reach = Reach {
-                mark: Some(mark.into()),
-                ..sandbox_reach(
-                    &place,
-                    &sandbox(network, false),
-                    &[],
-                    &host.caches(1),
-                    &[],
-                    Vec::new(),
-                    None,
-                )
-            };
-            let text = reach.profile().text;
-            let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
-            let want = match network {
-                Some(Network::Denied | Network::Localhost) => 3,
-                _ => 2,
-            };
-            assert_eq!(denies.len(), want, "{network:?}: {text}");
-            for d in denies {
-                if d.contains("/dev/dtracehelper") {
-                    assert_eq!(
-                        d,
-                        "(deny file-write-data (literal \"/dev/dtracehelper\") (with no-report))"
-                    );
-                } else {
-                    assert!(
-                        d.ends_with(&format!("(with message \"{mark}\"))")),
-                        "{network:?}: {d}"
-                    );
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "grant-mark");
+            let place = host.place("a");
+            let mark = "sluice-run:0123456789abcdef";
+            for network in [
+                None,
+                Some(Network::Denied),
+                Some(Network::Localhost),
+                Some(Network::Allowed),
+            ] {
+                let reach = Reach {
+                    mark: Some(mark.into()),
+                    ..sandbox_reach(
+                        &place,
+                        &sandbox(network, false),
+                        &[],
+                        &host.caches(1),
+                        &[],
+                        Vec::new(),
+                        None,
+                    )
+                };
+                let text = reach.profile().text;
+                let denies: Vec<&str> = text.lines().filter(|l| l.starts_with("(deny")).collect();
+                let want = match network {
+                    Some(Network::Denied | Network::Localhost) => 3,
+                    _ => 2,
+                };
+                assert_eq!(denies.len(), want, "{network:?}: {text}");
+                for d in denies {
+                    if d.contains("/dev/dtracehelper") {
+                        assert_eq!(
+                            d,
+                            "(deny file-write-data (literal \"/dev/dtracehelper\") (with no-report))"
+                        );
+                    } else {
+                        assert!(
+                            d.ends_with(&format!("(with message \"{mark}\"))")),
+                            "{network:?}: {d}"
+                        );
+                    }
                 }
+                assert!(seatbelt(&reach, true).contains("(with message \"<mark>\")"));
+                let other = Reach {
+                    mark: Some("sluice-run:fedcba9876543210".into()),
+                    ..reach.clone()
+                };
+                assert_ne!(other.profile().text, reach.profile().text);
+                assert_eq!(other.profile().grant, reach.profile().grant);
             }
-            assert!(seatbelt(&reach, true).contains("(with message \"<mark>\")"));
-            let other = Reach {
-                mark: Some("sluice-run:fedcba9876543210".into()),
-                ..reach.clone()
-            };
-            assert_ne!(other.profile().text, reach.profile().text);
-            assert_eq!(other.profile().grant, reach.profile().grant);
-        }
-        let dir = Path::new("/tmp/sluice/.runs/p");
-        assert_ne!(run_mark(dir, 1), run_mark(dir, 2));
-        assert!(run_mark(dir, 1).starts_with("sluice-run:"));
-        assert_eq!(run_mark(dir, 1).len(), "sluice-run:".len() + 16);
+            let dir = Path::new("/tmp/sluice/.runs/p");
+            assert_ne!(run_mark(dir, 1), run_mark(dir, 2));
+            assert!(run_mark(dir, 1).starts_with("sluice-run:"));
+            assert_eq!(run_mark(dir, 1).len(), "sluice-run:".len() + 16);
+        })
     }
 
     /// Design D2 of the change `the-gate-sandbox-lets-the-tools-write` (the
@@ -3759,60 +3769,60 @@ mod tests {
     /// add nothing where they lie in the checkout.
     #[test]
     fn the_profile_opens_moons_archives_where_their_link_leads() {
-        let root = std::env::temp_dir().join(format!("sluice-archives-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let (checkout, tmp, common) = (
-            root.join("checkout"),
-            root.join("tmp"),
-            root.join("repo.git"),
-        );
-        for d in [
-            &checkout.join(".moon/cache"),
-            &tmp,
-            &common.join("moon-outputs"),
-        ] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let place = Place {
-            name: "p".into(),
-            path: checkout.clone(),
-            tmp,
-            env: BTreeMap::new(),
-        };
-        let opened = |shared: &[&Path]| -> std::collections::BTreeSet<PathBuf> {
-            sandbox_profile(
-                &place,
-                &Limits::default(),
-                &[],
-                &[],
-                shared,
-                Vec::new(),
-                None,
-                None,
-            )
-            .text
-            .split("(subpath \"")
-            .skip(1)
-            .filter_map(|s| s.split("\")").next())
-            .map(PathBuf::from)
-            .collect()
-        };
-        let archives = super::super::moon::archives(&checkout);
-        assert_eq!(archives, checkout.join(".moon/cache/outputs"));
-        // In the checkout: the profile is the one given none.
-        std::fs::create_dir_all(&archives).unwrap();
-        assert_eq!(opened(&[&archives]), opened(&[]));
-        // A link out of the checkout: opened where it leads.
-        std::fs::remove_dir_all(&archives).unwrap();
-        std::os::unix::fs::symlink(common.join("moon-outputs"), &archives).unwrap();
-        let with = opened(&[&archives]);
-        let real = std::fs::canonicalize(common.join("moon-outputs")).unwrap();
-        assert!(with.contains(&real), "{with:?}");
-        assert!(
-            !with.contains(&std::fs::canonicalize(&common).unwrap()),
-            "{with:?}"
-        );
-        let _ = std::fs::remove_dir_all(&root);
+        crate::in_kit(|kit, _| {
+            let root = kit.state().join("archives");
+            let (checkout, tmp, common) = (
+                root.join("checkout"),
+                root.join("tmp"),
+                root.join("repo.git"),
+            );
+            for d in [
+                &checkout.join(".moon/cache"),
+                &tmp,
+                &common.join("moon-outputs"),
+            ] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let place = Place {
+                name: "p".into(),
+                path: checkout.clone(),
+                tmp,
+                env: BTreeMap::new(),
+            };
+            let opened = |shared: &[&Path]| -> std::collections::BTreeSet<PathBuf> {
+                sandbox_profile(
+                    &place,
+                    &Limits::default(),
+                    &[],
+                    &[],
+                    shared,
+                    Vec::new(),
+                    None,
+                    None,
+                )
+                .text
+                .split("(subpath \"")
+                .skip(1)
+                .filter_map(|s| s.split("\")").next())
+                .map(PathBuf::from)
+                .collect()
+            };
+            let archives = super::super::moon::archives(&checkout);
+            assert_eq!(archives, checkout.join(".moon/cache/outputs"));
+            // In the checkout: the profile is the one given none.
+            std::fs::create_dir_all(&archives).unwrap();
+            assert_eq!(opened(&[&archives]), opened(&[]));
+            // A link out of the checkout: opened where it leads.
+            std::fs::remove_dir_all(&archives).unwrap();
+            std::os::unix::fs::symlink(common.join("moon-outputs"), &archives).unwrap();
+            let with = opened(&[&archives]);
+            let real = std::fs::canonicalize(common.join("moon-outputs")).unwrap();
+            assert!(with.contains(&real), "{with:?}");
+            assert!(
+                !with.contains(&std::fs::canonicalize(&common).unwrap()),
+                "{with:?}"
+            );
+        })
     }
 
     /// The host-caches spec's "Only the store is opened", "A store moon has
@@ -3825,87 +3835,88 @@ mod tests {
     /// scratch leaves the profile the one written with none.
     #[test]
     fn the_profile_opens_the_runners_store_outside_the_place() {
-        let root = std::env::temp_dir().join(format!("sluice-store-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let real = root.join("real");
-        let (checkout, tmp, home) = (real.join("checkout"), real.join("tmp"), real.join("home"));
-        for d in [
-            &checkout,
-            &tmp,
-            &home.join("cache/shared"),
-            &home.join("cache/beside"),
-        ] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        // The home reached through a link, as `/tmp` is `/private/tmp`.
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
-        let place = Place {
-            name: "p".into(),
-            path: checkout.clone(),
-            tmp: tmp.clone(),
-            env: BTreeMap::new(),
-        };
-        let profile = |store: Option<&Path>| {
-            sandbox_profile(
-                &place,
-                &Limits::default(),
-                &[],
-                &[],
-                store.as_slice(),
-                Vec::new(),
-                None,
-                None,
-            )
-            .text
-        };
-        let opened = |p: &str| -> std::collections::BTreeSet<PathBuf> {
-            p.split("(subpath \"")
-                .skip(1)
-                .filter_map(|s| s.split("\")").next())
-                .map(PathBuf::from)
-                .collect()
-        };
-        let none = opened(&profile(None));
-
-        // Only the store is opened, by its path and where it resolves.
-        let store = link.join("home/cache/shared");
-        let with = opened(&profile(Some(&store)));
-        let added: Vec<_> = with.difference(&none).cloned().collect();
-        let mut want = vec![store.clone(), canon(&real).join("home/cache/shared")];
-        want.sort();
-        assert_eq!(added, want);
-        for not in [&home, &home.join("cache"), &home.join("cache/beside")] {
-            for p in [not.clone(), canon(not)] {
-                assert!(!with.contains(&p), "{} is opened", p.display());
+        crate::in_kit(|kit, _| {
+            let root = kit.state().join("store");
+            let real = root.join("real");
+            let (checkout, tmp, home) =
+                (real.join("checkout"), real.join("tmp"), real.join("home"));
+            for d in [
+                &checkout,
+                &tmp,
+                &home.join("cache/shared"),
+                &home.join("cache/beside"),
+            ] {
+                std::fs::create_dir_all(d).unwrap();
             }
-        }
+            // The home reached through a link, as `/tmp` is `/private/tmp`.
+            let link = root.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let canon = |p: &Path| std::fs::canonicalize(p).unwrap();
+            let place = Place {
+                name: "p".into(),
+                path: checkout.clone(),
+                tmp: tmp.clone(),
+                env: BTreeMap::new(),
+            };
+            let profile = |store: Option<&Path>| {
+                sandbox_profile(
+                    &place,
+                    &Limits::default(),
+                    &[],
+                    &[],
+                    store.as_slice(),
+                    Vec::new(),
+                    None,
+                    None,
+                )
+                .text
+            };
+            let opened = |p: &str| -> std::collections::BTreeSet<PathBuf> {
+                p.split("(subpath \"")
+                    .skip(1)
+                    .filter_map(|s| s.split("\")").next())
+                    .map(PathBuf::from)
+                    .collect()
+            };
+            let none = opened(&profile(None));
 
-        // A store moon has not made yet, under the link.
-        let fresh = link.join("fresh/cache/shared");
-        let with = opened(&profile(Some(&fresh)));
-        let added: Vec<_> = with.difference(&none).cloned().collect();
-        let mut want = vec![fresh.clone(), canon(&real).join("fresh/cache/shared")];
-        want.sort();
-        assert_eq!(added, want);
-        assert!(!real.join("fresh").exists(), "sluice made the store");
+            // Only the store is opened, by its path and where it resolves.
+            let store = link.join("home/cache/shared");
+            let with = opened(&profile(Some(&store)));
+            let added: Vec<_> = with.difference(&none).cloned().collect();
+            let mut want = vec![store.clone(), canon(&real).join("home/cache/shared")];
+            want.sort();
+            assert_eq!(added, want);
+            for not in [&home, &home.join("cache"), &home.join("cache/beside")] {
+                for p in [not.clone(), canon(not)] {
+                    assert!(!with.contains(&p), "{} is opened", p.display());
+                }
+            }
 
-        // A store in the checkout, or in its scratch, by any path, adds
-        // nothing.
-        for inside in [
-            checkout.join(".moon/cache"),
-            link.join("checkout/.moon/cache"),
-            tmp.join("store"),
-        ] {
-            assert_eq!(
-                profile(Some(&inside)),
-                profile(None),
-                "{}",
-                inside.display()
-            );
-        }
-        let _ = std::fs::remove_dir_all(&root);
+            // A store moon has not made yet, under the link.
+            let fresh = link.join("fresh/cache/shared");
+            let with = opened(&profile(Some(&fresh)));
+            let added: Vec<_> = with.difference(&none).cloned().collect();
+            let mut want = vec![fresh.clone(), canon(&real).join("fresh/cache/shared")];
+            want.sort();
+            assert_eq!(added, want);
+            assert!(!real.join("fresh").exists(), "sluice made the store");
+
+            // A store in the checkout, or in its scratch, by any path, adds
+            // nothing.
+            for inside in [
+                checkout.join(".moon/cache"),
+                link.join("checkout/.moon/cache"),
+                tmp.join("store"),
+            ] {
+                assert_eq!(
+                    profile(Some(&inside)),
+                    profile(None),
+                    "{}",
+                    inside.display()
+                );
+            }
+        })
     }
 
     /// A run's request under `tests`, its place `p` at `/w` with the port
@@ -3965,51 +3976,57 @@ mod tests {
     /// run again.
     #[test]
     fn equipping_runs_the_toolchain_then_the_runners_steps_each_to_its_stop() {
-        let request = run_request(equipped_by("moon", true));
-        let env = BTreeMap::new();
-        let script = Path::new("/w-tmp/toolchain.sh");
-        let fake = crate::runs::fake::Host::new().programs();
-        let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
-        e.runner = Moon::sequence(true);
-        assert_eq!(
-            walk(&mut e, Through::Reading, ""),
-            ["toolchain", "proto install", "moon --version"]
-        );
-        assert_eq!(
-            walk(&mut e, Through::Running, ""),
-            ["toolchain", "proto install", "moon --version", "moon setup"]
-        );
+        crate::in_kit(|_kit, programs| {
+            let request = run_request(equipped_by("moon", true));
+            let env = BTreeMap::new();
+            let script = Path::new("/w-tmp/toolchain.sh");
+            let fake = programs.clone();
+            let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
+            e.runner = Moon::sequence(true);
+            assert_eq!(
+                walk(&mut e, Through::Reading, ""),
+                ["toolchain", "proto install", "moon --version"]
+            );
+            assert_eq!(
+                walk(&mut e, Through::Running, ""),
+                ["toolchain", "proto install", "moon --version", "moon setup"]
+            );
+        })
     }
 
     /// 147; rule core.46: a working copy with no `.prototools` runs no
     /// `proto install`, `moon --version` following the toolchain.
     #[test]
     fn a_working_copy_that_pins_nothing_installs_nothing() {
-        let request = run_request(equipped_by("moon", true));
-        let env = BTreeMap::new();
-        let script = Path::new("/w-tmp/toolchain.sh");
-        let fake = crate::runs::fake::Host::new().programs();
-        let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
-        e.runner = Moon::sequence(false);
-        assert_eq!(
-            walk(&mut e, Through::Running, ""),
-            ["toolchain", "moon --version", "moon setup"]
-        );
+        crate::in_kit(|_kit, programs| {
+            let request = run_request(equipped_by("moon", true));
+            let env = BTreeMap::new();
+            let script = Path::new("/w-tmp/toolchain.sh");
+            let fake = programs.clone();
+            let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
+            e.runner = Moon::sequence(false);
+            assert_eq!(
+                walk(&mut e, Through::Running, ""),
+                ["toolchain", "moon --version", "moon setup"]
+            );
+        })
     }
 
     /// 147; rule core.46: under the command runner the toolchain is the one
     /// step; with no toolchain there is none.
     #[test]
     fn the_command_runner_is_equipped_by_its_toolchain_alone() {
-        let env = BTreeMap::new();
-        let script = Path::new("/w-tmp/toolchain.sh");
-        let fake_programs = crate::runs::fake::Host::new().programs();
-        let request = run_request(equipped_by("command", true));
-        let mut e = Equipping::new(&request, &env, 1, script, &fake_programs).unwrap();
-        assert_eq!(walk(&mut e, Through::Running, ""), ["toolchain"]);
-        let request = run_request(equipped_by("command", false));
-        let mut e = Equipping::new(&request, &env, 1, script, &fake_programs).unwrap();
-        assert!(walk(&mut e, Through::Running, "").is_empty());
+        crate::in_kit(|_kit, programs| {
+            let env = BTreeMap::new();
+            let script = Path::new("/w-tmp/toolchain.sh");
+            let fake_programs = programs.clone();
+            let request = run_request(equipped_by("command", true));
+            let mut e = Equipping::new(&request, &env, 1, script, &fake_programs).unwrap();
+            assert_eq!(walk(&mut e, Through::Running, ""), ["toolchain"]);
+            let request = run_request(equipped_by("command", false));
+            let mut e = Equipping::new(&request, &env, 1, script, &fake_programs).unwrap();
+            assert!(walk(&mut e, Through::Running, "").is_empty());
+        })
     }
 
     /// 147, 114; rule core.46: no step runs after one that failed, a
@@ -4017,26 +4034,28 @@ mod tests {
     /// not be equipped fails its start with the step's name and words.
     #[test]
     fn no_step_runs_after_one_that_failed() {
-        let request = run_request(equipped_by("moon", true));
-        let env = BTreeMap::new();
-        let script = Path::new("/w-tmp/toolchain.sh");
-        let fake = crate::runs::fake::Host::new().programs();
-        let fresh = || {
-            let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
-            e.runner = Moon::sequence(true);
-            e
-        };
-        assert_eq!(
-            walk(&mut fresh(), Through::Running, "toolchain"),
-            ["toolchain"]
-        );
-        let mut e = fresh();
-        assert_eq!(
-            walk(&mut e, Through::Running, "proto install"),
-            ["toolchain", "proto install"]
-        );
-        let err = e.ready(Through::Running).unwrap_err();
-        assert_eq!(format!("{err:#}"), "proto install: exited 1");
+        crate::in_kit(|_kit, programs| {
+            let request = run_request(equipped_by("moon", true));
+            let env = BTreeMap::new();
+            let script = Path::new("/w-tmp/toolchain.sh");
+            let fake = programs.clone();
+            let fresh = || {
+                let mut e = Equipping::new(&request, &env, 1, script, &fake).unwrap();
+                e.runner = Moon::sequence(true);
+                e
+            };
+            assert_eq!(
+                walk(&mut fresh(), Through::Running, "toolchain"),
+                ["toolchain"]
+            );
+            let mut e = fresh();
+            assert_eq!(
+                walk(&mut e, Through::Running, "proto install"),
+                ["toolchain", "proto install"]
+            );
+            let err = e.ready(Through::Running).unwrap_err();
+            assert_eq!(format!("{err:#}"), "proto install: exited 1");
+        })
     }
 
     /// 35, 31, 147; rule core.46: a run's command and each step that
@@ -4123,56 +4142,56 @@ mod tests {
     /// nothing.
     #[test]
     fn a_release_is_built_in_its_place_with_its_environment() {
-        let dir = std::env::temp_dir().join(format!("sluice-release-built-{}", std::process::id()));
-        let place = Place {
-            name: "session//w".into(),
-            path: dir.join("w"),
-            tmp: dir.join("tmp"),
-            env: BTreeMap::from([
-                ("SLUICE_PORT_WEB".to_string(), "20001".to_string()),
-                ("SLUICE_PLACE".to_string(), "sluice-0123456789".to_string()),
-            ]),
-        };
-        let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
-        let host = crate::runs::fake::Host::new();
-        let built = release_request(
-            &place,
-            &tests,
-            &Limits::default(),
-            2,
-            &[],
-            &dir.join("r"),
-            &host.programs(),
-        )
-        .unwrap()
-        .expect("the policy names a release");
-        assert_eq!(built.cwd, place.path);
-        assert_eq!(
-            built.release.as_deref(),
-            Some(&["/bin/sh".to_string(), "-c".into(), "scripts/down".into()][..])
-        );
-        for (k, v) in [
-            ("SLUICE_PORT_WEB", "20001"),
-            ("SLUICE_PLACE", "sluice-0123456789"),
-            ("SLUICE_JOBS", "2"),
-        ] {
-            assert_eq!(built.env.get(k).map(String::as_str), Some(v), "{k}");
-        }
-        assert_eq!(
-            built.env["SLUICE_CHECKOUT"],
-            place.path.to_string_lossy().as_ref()
-        );
-        let none = release_request(
-            &place,
-            &Settings::new(),
-            &Limits::default(),
-            2,
-            &[],
-            &dir.join("r"),
-            &host.programs(),
-        );
-        assert!(none.unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("release-built");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::from([
+                    ("SLUICE_PORT_WEB".to_string(), "20001".to_string()),
+                    ("SLUICE_PLACE".to_string(), "sluice-0123456789".to_string()),
+                ]),
+            };
+            let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
+            let built = release_request(
+                &place,
+                &tests,
+                &Limits::default(),
+                2,
+                &[],
+                &dir.join("r"),
+                &programs,
+            )
+            .unwrap()
+            .expect("the policy names a release");
+            assert_eq!(built.cwd, place.path);
+            assert_eq!(
+                built.release.as_deref(),
+                Some(&["/bin/sh".to_string(), "-c".into(), "scripts/down".into()][..])
+            );
+            for (k, v) in [
+                ("SLUICE_PORT_WEB", "20001"),
+                ("SLUICE_PLACE", "sluice-0123456789"),
+                ("SLUICE_JOBS", "2"),
+            ] {
+                assert_eq!(built.env.get(k).map(String::as_str), Some(v), "{k}");
+            }
+            assert_eq!(
+                built.env["SLUICE_CHECKOUT"],
+                place.path.to_string_lossy().as_ref()
+            );
+            let none = release_request(
+                &place,
+                &Settings::new(),
+                &Limits::default(),
+                2,
+                &[],
+                &dir.join("r"),
+                &programs,
+            );
+            assert!(none.unwrap().is_none());
+        })
     }
 
     /// 95: a release enters its toolchain alone, through the host's
@@ -4180,75 +4199,77 @@ mod tests {
     /// under, and a toolchain that fails refuses the release in its words.
     #[test]
     fn a_releases_toolchain_is_entered_through_the_hosts_processes() {
-        use std::os::unix::process::ExitStatusExt;
-        let dir = tempfile::tempdir().unwrap();
-        let place = Place {
-            name: "session//w".into(),
-            path: dir.path().join("w"),
-            tmp: dir.path().join("tmp"),
-            env: BTreeMap::new(),
-        };
-        let tests = Settings::from([
-            ("release".into(), Setting::Text("scripts/down".into())),
-            (
-                "toolchain".into(),
-                Setting::List(vec!["devenv".into(), "print-dev-env".into()]),
-            ),
-        ]);
-        let host = crate::runs::fake::Host::new();
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let seen = asked.clone();
-        host.running(move |c, _| {
-            let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
-            seen.lock().unwrap().push(args);
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(0),
-                stdout: b"export PATH=/tools\n".to_vec(),
-                stderr: Vec::new(),
-            })
-        });
-        let built = release_request(
-            &place,
-            &tests,
-            &Limits::default(),
-            2,
-            &[],
-            &dir.path().join("r"),
-            &host.programs(),
-        )
-        .unwrap()
-        .expect("the policy names a release");
-        let asked = asked.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1, "{asked:?}");
-        assert!(asked[0].iter().any(|a| a == "print-dev-env"), "{asked:?}");
-        let script = dir.path().join("r/toolchain.sh");
-        assert_eq!(
-            std::fs::read_to_string(&script).unwrap(),
-            "export PATH=/tools\n"
-        );
-        let release = built.release.expect("a release command").join(" ");
-        assert!(release.contains(&*script.to_string_lossy()), "{release}");
+        crate::in_kit(|kit, _| {
+            use std::os::unix::process::ExitStatusExt;
+            let dir = kit.state().join("release-toolchain");
+            let place = Place {
+                name: "session//w".into(),
+                path: dir.join("w"),
+                tmp: dir.join("tmp"),
+                env: BTreeMap::new(),
+            };
+            let tests = Settings::from([
+                ("release".into(), Setting::Text("scripts/down".into())),
+                (
+                    "toolchain".into(),
+                    Setting::List(vec!["devenv".into(), "print-dev-env".into()]),
+                ),
+            ]);
+            let host = crate::runs::fake::Host::new();
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            host.running(move |c, _| {
+                let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
+                seen.lock().unwrap().push(args);
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: b"export PATH=/tools\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            });
+            let built = release_request(
+                &place,
+                &tests,
+                &Limits::default(),
+                2,
+                &[],
+                &dir.join("r"),
+                &host.programs(),
+            )
+            .unwrap()
+            .expect("the policy names a release");
+            let asked = asked.lock().unwrap().clone();
+            assert_eq!(asked.len(), 1, "{asked:?}");
+            assert!(asked[0].iter().any(|a| a == "print-dev-env"), "{asked:?}");
+            let script = dir.join("r/toolchain.sh");
+            assert_eq!(
+                std::fs::read_to_string(&script).unwrap(),
+                "export PATH=/tools\n"
+            );
+            let release = built.release.expect("a release command").join(" ");
+            assert!(release.contains(&*script.to_string_lossy()), "{release}");
 
-        host.running(|_, _| {
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(1 << 8),
-                stdout: Vec::new(),
-                stderr: b"devenv: no such shell\n".to_vec(),
-            })
-        });
-        let e = release_request(
-            &place,
-            &tests,
-            &Limits::default(),
-            2,
-            &[],
-            &dir.path().join("r"),
-            &host.programs(),
-        )
-        .unwrap_err();
-        let e = format!("{e:#}");
-        assert!(e.starts_with("toolchain: "), "{e}");
-        assert!(e.contains("devenv: no such shell"), "{e}");
+            host.running(|_, _| {
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(1 << 8),
+                    stdout: Vec::new(),
+                    stderr: b"devenv: no such shell\n".to_vec(),
+                })
+            });
+            let e = release_request(
+                &place,
+                &tests,
+                &Limits::default(),
+                2,
+                &[],
+                &dir.join("r"),
+                &host.programs(),
+            )
+            .unwrap_err();
+            let e = format!("{e:#}");
+            assert!(e.starts_with("toolchain: "), "{e}");
+            assert!(e.contains("devenv: no such shell"), "{e}");
+        })
     }
 
     /// A host of 8 cores whose bound is 2, declaring `caches`.
@@ -4322,56 +4343,60 @@ mod tests {
     /// is given them.
     #[test]
     fn a_cold_command_gets_no_cache() {
-        let host = Host::new("cold-command");
-        let caches = vec![HostCache {
-            dir: "/caches/sccache".into(),
-            socket: None,
-            env: [("SCCACHE_DIR".to_string(), "/caches/sccache".to_string())].into(),
-        }];
-        let checks = faked(&host, caches, crate::runs::fake::Host::new());
-        let probe = "env > \"$SLUICE_TMP/env\"";
-        let given = |name: &str, cold: &str| {
-            let mut tests = command_tests(probe);
-            tests.insert("cold".into(), Setting::List(vec![cold.to_string()]));
-            let run = started(&checks, &placed(&host, name, tests));
-            checks.runs().request(&run.0).unwrap().env
-        };
-        assert!(
-            !given("p1", probe).contains_key("SCCACHE_DIR"),
-            "a cold command got the cache"
-        );
-        assert_eq!(
-            given("p2", "tests/bench")
-                .get("SCCACHE_DIR")
-                .map(String::as_str),
-            Some("/caches/sccache"),
-            "a warm command got no cache"
-        );
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "cold-command");
+            let caches = vec![HostCache {
+                dir: "/caches/sccache".into(),
+                socket: None,
+                env: [("SCCACHE_DIR".to_string(), "/caches/sccache".to_string())].into(),
+            }];
+            let checks = faked(&host, caches, crate::runs::fake::Host::new());
+            let probe = "env > \"$SLUICE_TMP/env\"";
+            let given = |name: &str, cold: &str| {
+                let mut tests = command_tests(probe);
+                tests.insert("cold".into(), Setting::List(vec![cold.to_string()]));
+                let run = started(&checks, &placed(&host, name, tests));
+                checks.runs().request(&run.0).unwrap().env
+            };
+            assert!(
+                !given("p1", probe).contains_key("SCCACHE_DIR"),
+                "a cold command got the cache"
+            );
+            assert_eq!(
+                given("p2", "tests/bench")
+                    .get("SCCACHE_DIR")
+                    .map(String::as_str),
+                Some("/caches/sccache"),
+                "a warm command got no cache"
+            );
+        })
     }
 
     /// 66: a run over its time limit is held to it, ended at it, and
     /// reported timed out with no outcome observed.
     #[test]
     fn a_command_over_its_limit_times_out() {
-        use crate::runs::fake::{Script, Supervises};
-        let host = Host::new("command-limit");
-        let fake = crate::runs::fake::Host::new();
-        fake.supervising(Supervises::Runs(vec![Script::runs()]));
-        let checks = faked(&host, Vec::new(), fake);
-        let mut request = placed(&host, "p1", command_tests("sleep 300"));
-        request.limit = Some(std::time::Duration::from_secs(1));
-        let run = started(&checks, &request);
-        assert_eq!(checks.runs().request(&run.0).unwrap().limit, Some(1));
-        match checks.progress(&run).unwrap() {
-            Progress::Finished(report) => {
-                assert!(report.timed_out, "{report:?}");
-                assert!(
-                    report.tasks.is_empty() && report.missing.is_empty(),
-                    "{report:?}"
-                );
+        crate::in_kit(|kit, _| {
+            use crate::runs::fake::{Script, Supervises};
+            let host = Host::new(kit.state(), "command-limit");
+            let fake = crate::runs::fake::Host::new();
+            fake.supervising(Supervises::Runs(vec![Script::runs()]));
+            let checks = faked(&host, Vec::new(), fake);
+            let mut request = placed(&host, "p1", command_tests("sleep 300"));
+            request.limit = Some(std::time::Duration::from_secs(1));
+            let run = started(&checks, &request);
+            assert_eq!(checks.runs().request(&run.0).unwrap().limit, Some(1));
+            match checks.progress(&run).unwrap() {
+                Progress::Finished(report) => {
+                    assert!(report.timed_out, "{report:?}");
+                    assert!(
+                        report.tasks.is_empty() && report.missing.is_empty(),
+                        "{report:?}"
+                    );
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
-        }
+        })
     }
 
     /// What `moon query tasks` answers: one task, `app:test`, run in CI.
@@ -4459,32 +4484,34 @@ mod tests {
     /// which runs the check.
     #[test]
     fn a_run_that_runs_a_check_is_set_up() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let host = Host::new("equip-run-set-up");
-        let fake = crate::runs::fake::Host::new();
-        let checks = faked(&host, Vec::new(), fake.clone());
-        let request = moon_run(&host, "p1");
-        let run = checks.runs().dir("p1").join("request.json");
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut answer = moon_answers(asked.clone(), "");
-        let set_up_first = std::sync::Arc::new(AtomicBool::new(false));
-        let first = set_up_first.clone();
-        fake.running(move |c, input| {
-            if said(c) == "moon setup" {
-                first.store(!run.exists(), Ordering::SeqCst);
-            }
-            answer(c, input)
-        });
-        let handle = started(&checks, &request);
-        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-        want.extend(["moon query tasks", "moon setup", "env -0"]);
-        assert_eq!(*asked.lock().unwrap(), want);
-        assert!(
-            set_up_first.load(Ordering::SeqCst),
-            "the run started before its setup"
-        );
-        let argv = checks.runs().request(&handle.0).unwrap().argv;
-        assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+        crate::in_kit(|kit, _| {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let host = Host::new(kit.state(), "equip-run-set-up");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            let run = checks.runs().dir("p1").join("request.json");
+            let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut answer = moon_answers(asked.clone(), "");
+            let set_up_first = std::sync::Arc::new(AtomicBool::new(false));
+            let first = set_up_first.clone();
+            fake.running(move |c, input| {
+                if said(c) == "moon setup" {
+                    first.store(!run.exists(), Ordering::SeqCst);
+                }
+                answer(c, input)
+            });
+            let handle = started(&checks, &request);
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend(["moon query tasks", "moon setup", "env -0"]);
+            assert_eq!(*asked.lock().unwrap(), want);
+            assert!(
+                set_up_first.load(Ordering::SeqCst),
+                "the run started before its setup"
+            );
+            let argv = checks.runs().request(&handle.0).unwrap().argv;
+            assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+        })
     }
 
     /// 147; rule core.46: a run that affects no required check passes
@@ -4495,36 +4522,38 @@ mod tests {
     /// D3).
     #[test]
     fn a_run_that_runs_nothing_is_never_set_up() {
-        let host = Host::new("equip-run-nothing");
-        let fake = crate::runs::fake::Host::new();
-        let checks = faked(&host, Vec::new(), fake.clone());
-        let request = RunRequest {
-            since: Some(Rev::new("base")),
-            ..moon_run(&host, "p1")
-        };
-        let asked = asked_by(&fake, "docs/note\0", || {
-            started(&checks, &request);
-        });
-        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-        want.extend([
-            "moon query tasks",
-            "git diff --name-only -z --no-renames base head",
-            "moon query tasks --affected --downstream deep",
-            "env -0",
-        ]);
-        assert_eq!(asked, want);
-        let argv = checks.runs().request("p1").unwrap().argv;
-        assert_eq!(argv, ["/usr/bin/true"]);
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "equip-run-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = RunRequest {
+                since: Some(Rev::new("base")),
+                ..moon_run(&host, "p1")
+            };
+            let asked = asked_by(&fake, "docs/note\0", || {
+                started(&checks, &request);
+            });
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.extend([
+                "moon query tasks",
+                "git diff --name-only -z --no-renames base head",
+                "moon query tasks --affected --downstream deep",
+                "env -0",
+            ]);
+            assert_eq!(asked, want);
+            let argv = checks.runs().request("p1").unwrap().argv;
+            assert_eq!(argv, ["/usr/bin/true"]);
 
-        let request = RunRequest {
-            since: Some(Rev::new("head")),
-            ..moon_run(&host, "p2")
-        };
-        let asked = asked_by(&fake, "", || {
-            started(&checks, &request);
-        });
-        assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
-        assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+            let request = RunRequest {
+                since: Some(Rev::new("head")),
+                ..moon_run(&host, "p2")
+            };
+            let asked = asked_by(&fake, "", || {
+                started(&checks, &request);
+            });
+            assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
+            assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+        })
     }
 
     /// 89, 98, 147, S72; rule core.46: a session's or a preview's command
@@ -4533,23 +4562,25 @@ mod tests {
     /// is asked nothing of its checks.
     #[test]
     fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
-        let host = Host::new("equip-command");
-        let fake = crate::runs::fake::Host::new();
-        let checks = faked(&host, Vec::new(), fake.clone());
-        let command = "echo command";
-        let request = RunRequest {
-            command: Some(command.into()),
-            ..moon_run(&host, "p1")
-        };
-        let mut handle = None;
-        let asked = asked_by(&fake, "", || handle = Some(started(&checks, &request)));
-        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-        want.push("moon setup");
-        assert_eq!(asked, want);
-        let run = checks.runs().request(&handle.unwrap().0).unwrap();
-        assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
-        assert_eq!(run.meta["targets"], serde_json::json!([command]));
-        assert_eq!(run.meta["runner"], "command");
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "equip-command");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let command = "echo command";
+            let request = RunRequest {
+                command: Some(command.into()),
+                ..moon_run(&host, "p1")
+            };
+            let mut handle = None;
+            let asked = asked_by(&fake, "", || handle = Some(started(&checks, &request)));
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.push("moon setup");
+            assert_eq!(asked, want);
+            let run = checks.runs().request(&handle.unwrap().0).unwrap();
+            assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
+            assert_eq!(run.meta["targets"], serde_json::json!([command]));
+            assert_eq!(run.meta["runner"], "command");
+        })
     }
 
     /// 147, record 0050; rule core.46: a submitter's worktree, read for the
@@ -4557,22 +4588,24 @@ mod tests {
     /// never set up.
     #[test]
     fn the_submitters_read_is_never_set_up() {
-        let host = Host::new("equip-submitters-read");
-        let fake = crate::runs::fake::Host::new();
-        let checks = faked(&host, Vec::new(), fake.clone());
-        let request = moon_run(&host, "p1");
-        let mut kept = None;
-        let asked = asked_by(&fake, "", || {
-            kept = Some(
-                checks
-                    .kept_out(&request.place.path, &request.tests, &["app:test".into()])
-                    .unwrap(),
-            );
-        });
-        assert!(kept.unwrap().is_empty());
-        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
-        want.push("moon query tasks");
-        assert_eq!(asked, want);
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "equip-submitters-read");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            let mut kept = None;
+            let asked = asked_by(&fake, "", || {
+                kept = Some(
+                    checks
+                        .kept_out(&request.place.path, &request.tests, &["app:test".into()])
+                        .unwrap(),
+                );
+            });
+            assert!(kept.unwrap().is_empty());
+            let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+            want.push("moon query tasks");
+            assert_eq!(asked, want);
+        })
     }
 
     /// 147, 71; rule core.46: an equip keeps nothing once it answers: the
@@ -4580,42 +4613,44 @@ mod tests {
     /// is gone, and nothing of its own is left there.
     #[test]
     fn equip_keeps_nothing() {
-        let host = Host::new("equip-keeps-nothing");
-        let fake = crate::runs::fake::Host::new();
-        let checks = faked(&host, Vec::new(), fake.clone());
-        let request = moon_run(&host, "p1");
-        let tmp = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let seen = tmp.clone();
-        let mut answer = moon_answers(Default::default(), "");
-        fake.running(move |c, input| {
-            if said(c).starts_with("devenv") {
-                *seen.lock().unwrap() = c
-                    .get_envs()
-                    .find(|(k, _)| *k == "SLUICE_TMP")
-                    .and_then(|(_, v)| v.map(PathBuf::from));
-            }
-            answer(c, input)
-        });
-        let equipped = checks
-            .equip(&Equip {
-                working_copy: request.place.path.clone(),
-                tests: request.tests.clone(),
-                through: Through::Running,
-            })
-            .unwrap();
-        assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
-        let tmp = tmp
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("the toolchain's SLUICE_TMP");
-        let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
-        assert!(tmp.starts_with(&runs), "{}", tmp.display());
-        assert!(!tmp.exists(), "{} is left", tmp.display());
-        let left: Vec<_> = std::fs::read_dir(&runs)
-            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
-            .unwrap_or_default();
-        assert!(left.is_empty(), "{left:?}");
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "equip-keeps-nothing");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let request = moon_run(&host, "p1");
+            let tmp = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let seen = tmp.clone();
+            let mut answer = moon_answers(Default::default(), "");
+            fake.running(move |c, input| {
+                if said(c).starts_with("devenv") {
+                    *seen.lock().unwrap() = c
+                        .get_envs()
+                        .find(|(k, _)| *k == "SLUICE_TMP")
+                        .and_then(|(_, v)| v.map(PathBuf::from));
+                }
+                answer(c, input)
+            });
+            let equipped = checks
+                .equip(&Equip {
+                    working_copy: request.place.path.clone(),
+                    tests: request.tests.clone(),
+                    through: Through::Running,
+                })
+                .unwrap();
+            assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
+            let tmp = tmp
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("the toolchain's SLUICE_TMP");
+            let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
+            assert!(tmp.starts_with(&runs), "{}", tmp.display());
+            assert!(!tmp.exists(), "{} is left", tmp.display());
+            let left: Vec<_> = std::fs::read_dir(&runs)
+                .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{left:?}");
+        })
     }
 
     /// Design D5: a run that may reach the container engine is given the
@@ -4646,17 +4681,19 @@ mod tests {
     /// recorded so.
     #[test]
     fn a_run_is_given_its_share_of_the_hosts_cores() {
-        let host = Host::new("share-of-cores");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
-        let run = started(&checks, &placed(&host, "p1", command_tests("true")));
-        let request = checks.runs().request(&run.0).unwrap();
-        assert_eq!(checks.instance().jobs(), 4);
-        assert_eq!(
-            request.env.get("SLUICE_JOBS").map(String::as_str),
-            Some("4")
-        );
-        let meta: Meta = serde_json::from_value(request.meta).unwrap();
-        assert_eq!(meta.executor.processors, None);
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "share-of-cores");
+            let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+            let run = started(&checks, &placed(&host, "p1", command_tests("true")));
+            let request = checks.runs().request(&run.0).unwrap();
+            assert_eq!(checks.instance().jobs(), 4);
+            assert_eq!(
+                request.env.get("SLUICE_JOBS").map(String::as_str),
+                Some("4")
+            );
+            let meta: Meta = serde_json::from_value(request.meta).unwrap();
+            assert_eq!(meta.executor.processors, None);
+        })
     }
 
     /// Design D12; the change `sluice-host-runs-a-sessions-checks`, design
@@ -4688,38 +4725,40 @@ mod tests {
     /// resolver.
     #[test]
     fn an_engine_named_by_its_host_is_opened_on_its_port_with_the_resolver() {
-        let host = Host::new("engine-named");
-        let place = host.place("a");
-        let profile = |engine: &str| {
-            let engines = vec![Endpoint::Tcp {
-                host: engine.into(),
-                port: 2376,
-                tls: None,
-            }];
-            let reach = sandbox_reach(
-                &place,
-                &sandbox(Some(Network::Denied), true),
-                &[],
-                &[],
-                &[],
-                engines,
-                None,
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "engine-named");
+            let place = host.place("a");
+            let profile = |engine: &str| {
+                let engines = vec![Endpoint::Tcp {
+                    host: engine.into(),
+                    port: 2376,
+                    tls: None,
+                }];
+                let reach = sandbox_reach(
+                    &place,
+                    &sandbox(Some(Network::Denied), true),
+                    &[],
+                    &[],
+                    &[],
+                    engines,
+                    None,
+                );
+                seatbelt(&reach, false)
+            };
+            let resolver = "/private/var/run/mDNSResponder";
+            let named = profile("build-engine");
+            assert!(
+                named.contains("(allow network-outbound (remote tcp \"*:2376\"))"),
+                "{named}"
             );
-            seatbelt(&reach, false)
-        };
-        let resolver = "/private/var/run/mDNSResponder";
-        let named = profile("build-engine");
-        assert!(
-            named.contains("(allow network-outbound (remote tcp \"*:2376\"))"),
-            "{named}"
-        );
-        assert!(named.contains(resolver), "{named}");
-        let local = profile("127.0.0.1");
-        assert!(
-            local.contains("(allow network-outbound (remote tcp \"localhost:2376\"))"),
-            "{local}"
-        );
-        assert!(!local.contains(resolver), "{local}");
+            assert!(named.contains(resolver), "{named}");
+            let local = profile("127.0.0.1");
+            assert!(
+                local.contains("(allow network-outbound (remote tcp \"localhost:2376\"))"),
+                "{local}"
+            );
+            assert!(!local.contains(resolver), "{local}");
+        })
     }
 
     /// The limits of a run that may reach the container engine.
@@ -4753,9 +4792,9 @@ mod tests {
     /// one; a path with no socket beside it is passed over, unasked.
     #[test]
     fn an_engine_that_answers_meets_a_run_that_asks_for_one() {
-        crate::in_kit(|_kit, programs| {
+        crate::in_kit(|kit, programs| {
             use sluice_seams::Tests as _;
-            let host = Host::new("engine-answers");
+            let host = Host::new(kit.state(), "engine-answers");
             let dir = host.dir("engine");
             let socket = engine::fake::socket_at(dir.join("e.sock"));
             let engines = engine::fake::Engines::default();
@@ -4777,9 +4816,9 @@ mod tests {
     /// engine answers there; limits the executor holds are met.
     #[test]
     fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
-        crate::in_kit(|_kit, programs| {
+        crate::in_kit(|kit, programs| {
             use sluice_seams::Tests as _;
-            let host = Host::new("limits-unmet");
+            let host = Host::new(kit.state(), "limits-unmet");
             let socket = engine::fake::socket_at(host.dir("engine").join("e.sock"));
             let engines = engine::fake::Engines::default();
             engines.serve(Endpoint::Unix(socket.clone()));
@@ -4830,39 +4869,41 @@ mod tests {
     /// socket nothing listens on stays.
     #[test]
     fn a_host_whose_engine_does_not_answer_does_not_meet_it() {
-        let host = Host::new("engine-unanswered");
-        let dir = host.dir("engine");
-        let engines = engine::fake::Engines::default();
-        let failing = engine::fake::socket_at(dir.join("f.sock"));
-        engines
-            .serve(Endpoint::Unix(failing.clone()))
-            .failing_ping("answered HTTP/1.0 500 Internal Server Error");
-        let closed = engine::fake::socket_at(dir.join("c.sock"));
-        let none = dir.join("n.sock");
-        let unmet = |sockets: &[&PathBuf]| {
-            let endpoints: Vec<_> = sockets
-                .iter()
-                .map(|s| Endpoint::Unix(s.to_path_buf()))
-                .collect();
-            engine_unmet_over(&engines, &endpoints)
-        };
-        assert_eq!(
-            unmet(&[&failing, &closed]),
-            Some(format!(
-                "no container engine answers: {} answered HTTP/1.0 500 Internal Server Error; \
-                 {} refused the connection",
-                failing.display(),
-                closed.display()
-            ))
-        );
-        assert!(closed.exists(), "the socket nothing listens on stays");
-        assert_eq!(
-            unmet(&[&none]),
-            Some(format!(
-                "no container engine answers: no socket at {}",
-                none.display()
-            ))
-        );
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "engine-unanswered");
+            let dir = host.dir("engine");
+            let engines = engine::fake::Engines::default();
+            let failing = engine::fake::socket_at(dir.join("f.sock"));
+            engines
+                .serve(Endpoint::Unix(failing.clone()))
+                .failing_ping("answered HTTP/1.0 500 Internal Server Error");
+            let closed = engine::fake::socket_at(dir.join("c.sock"));
+            let none = dir.join("n.sock");
+            let unmet = |sockets: &[&PathBuf]| {
+                let endpoints: Vec<_> = sockets
+                    .iter()
+                    .map(|s| Endpoint::Unix(s.to_path_buf()))
+                    .collect();
+                engine_unmet_over(&engines, &endpoints)
+            };
+            assert_eq!(
+                unmet(&[&failing, &closed]),
+                Some(format!(
+                    "no container engine answers: {} answered HTTP/1.0 500 Internal Server Error; \
+                     {} refused the connection",
+                    failing.display(),
+                    closed.display()
+                ))
+            );
+            assert!(closed.exists(), "the socket nothing listens on stays");
+            assert_eq!(
+                unmet(&[&none]),
+                Some(format!(
+                    "no container engine answers: no socket at {}",
+                    none.display()
+                ))
+            );
+        })
     }
 
     /// Design D5; the host-requirements spec's "An engine at a TCP address"
@@ -4974,53 +5015,55 @@ mod tests {
     /// the file.
     #[test]
     fn the_engines_tls_is_the_clients_certificate_verified_by_its_ca() {
-        use ureq::tls::RootCerts;
-        let host = Host::new("engine-tls");
-        let certs = host.dir("certs");
-        let made = |name: &str| {
-            let made = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
-            (made.cert, made.signing_key)
-        };
-        let (ca, _) = made("ca");
-        let (client, key) = made("client");
-        std::fs::write(certs.join("ca.pem"), ca.pem()).unwrap();
-        std::fs::write(certs.join("cert.pem"), client.pem()).unwrap();
-        std::fs::write(certs.join("key.pem"), key.serialize_pem()).unwrap();
-        let config = |verify, certs: &Path| {
-            engine_tls_config(&EngineTls {
-                verify,
-                certs: certs.to_path_buf(),
-            })
-        };
-        let ders = |certs: &[ureq::tls::Certificate<'static>]| -> Vec<Vec<u8>> {
-            certs.iter().map(|c| c.der().to_vec()).collect()
-        };
+        crate::in_kit(|kit, _| {
+            use ureq::tls::RootCerts;
+            let host = Host::new(kit.state(), "engine-tls");
+            let certs = host.dir("certs");
+            let made = |name: &str| {
+                let made = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+                (made.cert, made.signing_key)
+            };
+            let (ca, _) = made("ca");
+            let (client, key) = made("client");
+            std::fs::write(certs.join("ca.pem"), ca.pem()).unwrap();
+            std::fs::write(certs.join("cert.pem"), client.pem()).unwrap();
+            std::fs::write(certs.join("key.pem"), key.serialize_pem()).unwrap();
+            let config = |verify, certs: &Path| {
+                engine_tls_config(&EngineTls {
+                    verify,
+                    certs: certs.to_path_buf(),
+                })
+            };
+            let ders = |certs: &[ureq::tls::Certificate<'static>]| -> Vec<Vec<u8>> {
+                certs.iter().map(|c| c.der().to_vec()).collect()
+            };
 
-        let verified = config(true, &certs).unwrap();
-        let presented = verified.client_cert().expect("the client's certificate");
-        assert_eq!(ders(presented.certs()), [client.der().to_vec()]);
-        match verified.root_certs() {
-            RootCerts::Specific(roots) => assert_eq!(ders(roots), [ca.der().to_vec()]),
-            other => panic!("{other:?}"),
-        }
-        assert!(!verified.disable_verification());
+            let verified = config(true, &certs).unwrap();
+            let presented = verified.client_cert().expect("the client's certificate");
+            assert_eq!(ders(presented.certs()), [client.der().to_vec()]);
+            match verified.root_certs() {
+                RootCerts::Specific(roots) => assert_eq!(ders(roots), [ca.der().to_vec()]),
+                other => panic!("{other:?}"),
+            }
+            assert!(!verified.disable_verification());
 
-        let unverified = config(false, &certs).unwrap();
-        assert!(unverified.disable_verification());
-        assert!(unverified.client_cert().is_some());
+            let unverified = config(false, &certs).unwrap();
+            assert!(unverified.disable_verification());
+            assert!(unverified.client_cert().is_some());
 
-        let bare = host.dir("bare");
-        std::fs::copy(certs.join("ca.pem"), bare.join("ca.pem")).unwrap();
-        assert!(config(true, &bare).unwrap().client_cert().is_none());
+            let bare = host.dir("bare");
+            std::fs::copy(certs.join("ca.pem"), bare.join("ca.pem")).unwrap();
+            assert!(config(true, &bare).unwrap().client_cert().is_none());
 
-        let none = host.dir("none");
-        let refused = config(true, &none).map(|_| ()).unwrap_err();
-        assert!(
-            refused.starts_with(&format!(
-                "could not read {}: ",
-                none.join("ca.pem").display()
-            )),
-            "{refused}"
-        );
+            let none = host.dir("none");
+            let refused = config(true, &none).map(|_| ()).unwrap_err();
+            assert!(
+                refused.starts_with(&format!(
+                    "could not read {}: ",
+                    none.join("ca.pem").display()
+                )),
+                "{refused}"
+            );
+        })
     }
 }

@@ -350,8 +350,8 @@ mod tests {
     }
 
     /// A repository on `main`, its one commit: the repository and it.
-    fn on_main(name: &str) -> (ScratchRepo, Rev) {
-        let repo = ScratchRepo::new(name);
+    fn on_main(state: &Path, name: &str) -> (ScratchRepo, Rev) {
+        let repo = ScratchRepo::new(state, name);
         let main = repo.commit(&[], &[("README", "scratch\n")]);
         repo.set_ref("refs/heads/main", &main);
         std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -366,55 +366,57 @@ mod tests {
     /// gone and which git would prune, are not.
     #[test]
     fn the_worktrees_on_a_branch_are_read_as_git_keeps_them() {
-        let (repo, main) = on_main("worktrees-on-a-branch");
-        let common = repo.git_dir();
-        for branch in ["unit/linked", "unit/gone", "unit/locked"] {
-            repo.set_ref(&format!("refs/heads/{branch}"), &main);
-        }
-        let at = |name: &str| repo.path().join(name);
-        linked(
-            &common,
-            "linked",
-            &at("linked"),
-            "ref: refs/heads/unit/linked",
-        );
-        linked(&common, "detached", &at("detached"), main.as_str());
-        linked(&common, "gone", &at("gone"), "ref: refs/heads/unit/gone");
-        std::fs::remove_dir_all(at("gone")).unwrap();
-        linked(
-            &common,
-            "locked",
-            &at("locked"),
-            "ref: refs/heads/unit/locked",
-        );
-        std::fs::write(common.join("worktrees/locked/locked"), "away").unwrap();
-        std::fs::remove_dir_all(at("locked")).unwrap();
-        linked(
-            &common,
-            "unborn",
-            &at("unborn"),
-            "ref: refs/heads/unit/unborn",
-        );
+        crate::in_kit(|kit, programs| {
+            let (repo, main) = on_main(kit.state(), "worktrees-on-a-branch");
+            let common = repo.git_dir();
+            for branch in ["unit/linked", "unit/gone", "unit/locked"] {
+                repo.set_ref(&format!("refs/heads/{branch}"), &main);
+            }
+            let at = |name: &str| repo.path().join(name);
+            linked(
+                &common,
+                "linked",
+                &at("linked"),
+                "ref: refs/heads/unit/linked",
+            );
+            linked(&common, "detached", &at("detached"), main.as_str());
+            linked(&common, "gone", &at("gone"), "ref: refs/heads/unit/gone");
+            std::fs::remove_dir_all(at("gone")).unwrap();
+            linked(
+                &common,
+                "locked",
+                &at("locked"),
+                "ref: refs/heads/unit/locked",
+            );
+            std::fs::write(common.join("worktrees/locked/locked"), "away").unwrap();
+            std::fs::remove_dir_all(at("locked")).unwrap();
+            linked(
+                &common,
+                "unborn",
+                &at("unborn"),
+                "ref: refs/heads/unit/unborn",
+            );
 
-        let mut read = GitWorktrees::new(&common, crate::runs::fake::Host::new().programs())
-            .checked_out()
-            .unwrap();
-        read.sort_by(|a, b| a.branch.cmp(&b.branch));
-        let on = |worktree: PathBuf, branch: &str, head: &Rev| CheckedOut {
-            worktree,
-            branch: branch.into(),
-            head: head.clone(),
-        };
-        let null = Rev("0".repeat(40));
-        assert_eq!(
-            read,
-            [
-                on(repo.path().to_path_buf(), "main", &main),
-                on(at("linked"), "unit/linked", &main),
-                on(at("locked"), "unit/locked", &main),
-                on(at("unborn"), "unit/unborn", &null),
-            ]
-        );
+            let mut read = GitWorktrees::new(&common, programs.clone())
+                .checked_out()
+                .unwrap();
+            read.sort_by(|a, b| a.branch.cmp(&b.branch));
+            let on = |worktree: PathBuf, branch: &str, head: &Rev| CheckedOut {
+                worktree,
+                branch: branch.into(),
+                head: head.clone(),
+            };
+            let null = Rev("0".repeat(40));
+            assert_eq!(
+                read,
+                [
+                    on(repo.path().to_path_buf(), "main", &main),
+                    on(at("linked"), "unit/linked", &main),
+                    on(at("locked"), "unit/locked", &main),
+                    on(at("unborn"), "unit/unborn", &null),
+                ]
+            );
+        })
     }
 
     /// Records 0120 and 0115: a folder is listed by what it is on disk,
@@ -424,24 +426,26 @@ mod tests {
     /// dropped with the folder left among them.
     #[test]
     fn a_folder_is_listed_whatever_spells_its_path() {
-        let (repo, main) = on_main("worktrees-listed");
-        let common = repo.git_dir();
-        let at = |name: &str| repo.path().join(name);
-        linked(&common, "linked", &at("linked"), main.as_str());
-        linked(&common, "gone", &at("gone"), main.as_str());
-        std::fs::remove_dir_all(at("gone")).unwrap();
-        std::os::unix::fs::symlink(repo.path(), at("link")).unwrap();
-        std::fs::create_dir_all(at("other")).unwrap();
-        let w = GitWorktrees::new(&common, crate::runs::fake::Host::new().programs());
+        crate::in_kit(|kit, programs| {
+            let (repo, main) = on_main(kit.state(), "worktrees-listed");
+            let common = repo.git_dir();
+            let at = |name: &str| repo.path().join(name);
+            linked(&common, "linked", &at("linked"), main.as_str());
+            linked(&common, "gone", &at("gone"), main.as_str());
+            std::fs::remove_dir_all(at("gone")).unwrap();
+            std::os::unix::fs::symlink(repo.path(), at("link")).unwrap();
+            std::fs::create_dir_all(at("other")).unwrap();
+            let w = GitWorktrees::new(&common, programs.clone());
 
-        assert!(w.listed(repo.path()).unwrap());
-        assert!(w.listed(&at("linked")).unwrap());
-        assert!(w.listed(&at("link").join("linked")).unwrap());
-        assert!(w.listed(&at("gone")).unwrap());
-        assert!(!w.listed(&at("other")).unwrap());
-        std::fs::remove_dir_all(common.join("worktrees/linked")).unwrap();
-        assert!(at("linked").is_dir());
-        assert!(!w.listed(&at("linked")).unwrap());
-        assert!(!w.listed(&at("link").join("linked")).unwrap());
+            assert!(w.listed(repo.path()).unwrap());
+            assert!(w.listed(&at("linked")).unwrap());
+            assert!(w.listed(&at("link").join("linked")).unwrap());
+            assert!(w.listed(&at("gone")).unwrap());
+            assert!(!w.listed(&at("other")).unwrap());
+            std::fs::remove_dir_all(common.join("worktrees/linked")).unwrap();
+            assert!(at("linked").is_dir());
+            assert!(!w.listed(&at("linked")).unwrap());
+            assert!(!w.listed(&at("link").join("linked")).unwrap());
+        })
     }
 }

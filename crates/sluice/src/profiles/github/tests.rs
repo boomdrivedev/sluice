@@ -13,21 +13,28 @@ use serde_json::json;
 
 const KEY: &[u8] = include_bytes!("../../../tests/profiles/forge/test-key.pem");
 
-/// A folder of the test's own, removed when it drops.
-struct Scratch(tempfile::TempDir);
+/// The kit's clock, as a counting command reads the time.
+type Now = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// A folder of the test's own, `name` under the kit's state folder, and
+/// the kit's clock.
+struct Scratch {
+    path: std::path::PathBuf,
+    now: Now,
+}
 
 impl Scratch {
-    fn new(name: &str) -> Scratch {
-        Scratch(
-            tempfile::Builder::new()
-                .prefix(&format!("sluice-{name}-"))
-                .tempdir()
-                .unwrap(),
-        )
+    fn new(kit: &weir_resident::kit::Kit, name: &str) -> Scratch {
+        let path = kit.state().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Scratch {
+            path,
+            now: Arc::new(crate::kit_clock(kit)),
+        }
     }
 
     fn path(&self) -> &std::path::Path {
-        self.0.path()
+        &self.path
     }
 }
 const APP: u64 = 4242;
@@ -239,6 +246,7 @@ fn credential_script(scratch: &Scratch, answers: Answers) -> Helper {
             std::sync::Arc::new(Script {
                 here: scratch.path().to_path_buf(),
                 answers,
+                now: scratch.now.clone(),
             }),
             None,
         ),
@@ -263,7 +271,8 @@ enum Answers {
 }
 
 /// The end a counting command gives its token: none, `n` hours after the
-/// time in `base`, a number of seconds after it, or after now.
+/// time in `base`, a number of seconds after it, or after now on the kit's
+/// clock.
 enum End {
     None,
     Hourly,
@@ -279,6 +288,7 @@ fn counting(end: End) -> Answers {
 struct Script {
     here: std::path::PathBuf,
     answers: Answers,
+    now: Now,
 }
 
 /// The child call that stands in for the helper's program: it answers by
@@ -323,7 +333,7 @@ impl weir_resident::children::Run for Script {
                     End::None => None,
                     End::Hourly => Some(base() + n as i64 * 3600),
                     End::After(s) => Some(base() + s),
-                    End::FromNow(s) => Some(Utc::now().timestamp() + s),
+                    End::FromNow(s) => Some((self.now)().timestamp() + s),
                 };
                 if let Some(at) = ends {
                     out.push_str(&format!("password_expiry_utc={at}\n"));
@@ -419,26 +429,28 @@ fn the_apps_login_is_read_once() {
 /// never asked (C.5 pull request, 120; record 0108).
 #[test]
 fn the_bot_under_a_command_is_the_viewers() {
-    use crate::profiles::github::forge::Forge as _;
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("command-bot");
-    let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(&fake, command, ticking(&clock));
-    assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
-    assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
-    let asked: Vec<String> = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.path == "/graphql")
-        .map(|r| r.header("Authorization").unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(asked, ["Bearer token-1"]);
-    assert!(
-        fake.requests().iter().all(|r| r.path != "/app"),
-        "{:?}",
-        fake.requests()
-    );
+    crate::in_kit(|kit, _| {
+        use crate::profiles::github::forge::Forge as _;
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-bot");
+        let command = credential_script(&scratch, counting(End::None));
+        let app = commanded(&fake, command, ticking(&clock));
+        assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
+        assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
+        let asked: Vec<String> = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.path == "/graphql")
+            .map(|r| r.header("Authorization").unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(asked, ["Bearer token-1"]);
+        assert!(
+            fake.requests().iter().all(|r| r.path != "/app"),
+            "{:?}",
+            fake.requests()
+        );
+    })
 }
 
 /// The author a commit pushed as the fake's app names.
@@ -465,23 +477,25 @@ fn kept_on(fake: &Fake, clock: &Clock, state: &std::path::Path) -> App {
 /// 2026-11-18; rule core.43).
 #[test]
 fn the_apps_author_is_its_bot_kept_on_the_host() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let state = Scratch::new("author-kept");
-    let first = kept_on(&fake, &clock, state.path());
-    let second = kept_on(&fake, &clock, state.path());
-    assert_eq!(first.author(&repo()).unwrap().to_string(), AUTHOR);
-    assert_eq!(second.author(&repo()).unwrap().to_string(), AUTHOR);
-    let user = "/users/sluice-test%5Bbot%5D";
-    assert_eq!(took(&fake, "GET", "/app"), 1);
-    assert_eq!(took(&fake, "GET", user), 1);
-    assert!(state.path().join("forge/authors/4242.json").is_file());
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let state = Scratch::new(&kit, "author-kept");
+        let first = kept_on(&fake, &clock, state.path());
+        let second = kept_on(&fake, &clock, state.path());
+        assert_eq!(first.author(&repo()).unwrap().to_string(), AUTHOR);
+        assert_eq!(second.author(&repo()).unwrap().to_string(), AUTHOR);
+        let user = "/users/sluice-test%5Bbot%5D";
+        assert_eq!(took(&fake, "GET", "/app"), 1);
+        assert_eq!(took(&fake, "GET", user), 1);
+        assert!(state.path().join("forge/authors/4242.json").is_file());
 
-    clock.set(clock.now() + TimeDelta::days(1) + TimeDelta::minutes(1));
-    let third = kept_on(&fake, &clock, state.path());
-    assert_eq!(third.author(&repo()).unwrap().to_string(), AUTHOR);
-    assert_eq!(took(&fake, "GET", "/app"), 2);
-    assert_eq!(took(&fake, "GET", user), 2);
+        clock.set(clock.now() + TimeDelta::days(1) + TimeDelta::minutes(1));
+        let third = kept_on(&fake, &clock, state.path());
+        assert_eq!(third.author(&repo()).unwrap().to_string(), AUTHOR);
+        assert_eq!(took(&fake, "GET", "/app"), 2);
+        assert_eq!(took(&fake, "GET", user), 2);
+    })
 }
 
 /// The forge-identity spec's "The bot under a command": under a credential
@@ -491,20 +505,22 @@ fn the_apps_author_is_its_bot_kept_on_the_host() {
 /// 2026-11-18; record 0108).
 #[test]
 fn the_apps_author_under_a_command_is_the_viewers_bot() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("author-command");
-    let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(&fake, command, ticking(&clock));
-    assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
-    let asked: Vec<String> = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.method == "GET" && r.path == "/users/sluice-test%5Bbot%5D")
-        .map(|r| r.header("Authorization").unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(asked, ["Bearer token-1"]);
-    assert_eq!(took(&fake, "GET", "/app"), 0, "{:?}", fake.requests());
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "author-command");
+        let command = credential_script(&scratch, counting(End::None));
+        let app = commanded(&fake, command, ticking(&clock));
+        assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
+        let asked: Vec<String> = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == "GET" && r.path == "/users/sluice-test%5Bbot%5D")
+            .map(|r| r.header("Authorization").unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(asked, ["Bearer token-1"]);
+        assert_eq!(took(&fake, "GET", "/app"), 0, "{:?}", fake.requests());
+    })
 }
 
 /// The forge-identity spec's "GitHub does not give the bot's user" and "A
@@ -514,39 +530,41 @@ fn the_apps_author_under_a_command_is_the_viewers_bot() {
 /// the next asking reads GitHub again (record 0019 as amended 2026-11-18).
 #[test]
 fn an_author_github_did_not_give_is_kept_nowhere() {
-    let clock = Clock::new();
-    let forge = Forge::new(&clock);
-    let fake = forge.clone().start();
-    let state = Scratch::new("author-not-given");
-    let user = "/users/sluice-test%5Bbot%5D";
-    forge.user_answers(404);
-    let app = kept_on(&fake, &clock, state.path());
-    let e = format!("{:#}", app.author(&repo()).unwrap_err());
-    assert!(e.contains(&format!("GET {user}: 404 Not Found")), "{e}");
-    assert!(!state.path().join("forge/authors/4242.json").exists());
-    assert!(app.author(&repo()).is_err());
-    assert_eq!(took(&fake, "GET", user), 2);
-    forge.user_answers(200);
-    assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
-    assert_eq!(took(&fake, "GET", user), 3);
-    assert!(state.path().join("forge/authors/4242.json").is_file());
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let forge = Forge::new(&clock);
+        let fake = forge.clone().start();
+        let state = Scratch::new(&kit, "author-not-given");
+        let user = "/users/sluice-test%5Bbot%5D";
+        forge.user_answers(404);
+        let app = kept_on(&fake, &clock, state.path());
+        let e = format!("{:#}", app.author(&repo()).unwrap_err());
+        assert!(e.contains(&format!("GET {user}: 404 Not Found")), "{e}");
+        assert!(!state.path().join("forge/authors/4242.json").exists());
+        assert!(app.author(&repo()).is_err());
+        assert_eq!(took(&fake, "GET", user), 2);
+        forge.user_answers(200);
+        assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
+        assert_eq!(took(&fake, "GET", user), 3);
+        assert!(state.path().join("forge/authors/4242.json").is_file());
 
-    let clock = Clock::new();
-    let forge = Forge::new(&clock);
-    let fake = forge.clone().start();
-    forge.viewer_is("octocat");
-    let scratch = Scratch::new("author-a-persons");
-    let command = credential_script(&scratch, counting(End::None));
-    let app = commanded(&fake, command, ticking(&clock));
-    let e = format!("{:#}", app.author(&repo()).unwrap_err());
-    assert!(e.contains("octocat, who is no app's bot"), "{e}");
-    assert!(
-        fake.requests()
-            .iter()
-            .all(|r| !r.path.starts_with("/users/")),
-        "{:?}",
-        fake.requests()
-    );
+        let clock = Clock::new();
+        let forge = Forge::new(&clock);
+        let fake = forge.clone().start();
+        forge.viewer_is("octocat");
+        let scratch = Scratch::new(&kit, "author-a-persons");
+        let command = credential_script(&scratch, counting(End::None));
+        let app = commanded(&fake, command, ticking(&clock));
+        let e = format!("{:#}", app.author(&repo()).unwrap_err());
+        assert!(e.contains("octocat, who is no app's bot"), "{e}");
+        assert!(
+            fake.requests()
+                .iter()
+                .all(|r| !r.path.starts_with("/users/")),
+            "{:?}",
+            fake.requests()
+        );
+    })
 }
 
 /// The forge-identity spec's "A kept bot stands while GitHub cannot be
@@ -556,35 +574,38 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
 /// with its new time (record 0019 as amended 2026-11-18).
 #[test]
 fn a_kept_author_stands_while_github_cannot_be_read() {
-    let clock = Clock::new();
-    let forge = Forge::new(&clock);
-    let fake = forge.clone().start();
-    let state = Scratch::new("author-stands");
-    let user = "/users/sluice-test%5Bbot%5D";
-    let file = state.path().join("forge/authors/4242.json");
-    assert_eq!(
-        kept_on(&fake, &clock, state.path())
-            .author(&repo())
-            .unwrap()
-            .to_string(),
-        AUTHOR
-    );
-    let kept = std::fs::read(&file).unwrap();
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let forge = Forge::new(&clock);
+        let fake = forge.clone().start();
+        let state = Scratch::new(&kit, "author-stands");
+        let user = "/users/sluice-test%5Bbot%5D";
+        let file = state.path().join("forge/authors/4242.json");
+        assert_eq!(
+            kept_on(&fake, &clock, state.path())
+                .author(&repo())
+                .unwrap()
+                .to_string(),
+            AUTHOR
+        );
+        let kept = std::fs::read(&file).unwrap();
 
-    clock.set(clock.now() + TimeDelta::days(1) + TimeDelta::minutes(1));
-    forge.user_answers(500);
-    let app = kept_on(&fake, &clock, state.path());
-    assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
-    assert!(took(&fake, "GET", user) > 2, "{:?}", fake.requests());
-    assert_eq!(std::fs::read(&file).unwrap(), kept);
+        clock.set(clock.now() + TimeDelta::days(1) + TimeDelta::minutes(1));
+        forge.user_answers(500);
+        let app = kept_on(&fake, &clock, state.path());
+        assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
+        assert!(took(&fake, "GET", user) > 2, "{:?}", fake.requests());
+        assert_eq!(std::fs::read(&file).unwrap(), kept);
 
-    forge.user_answers(200);
-    let read = took(&fake, "GET", user);
-    assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
-    assert_eq!(took(&fake, "GET", user), read + 1);
-    let now: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let read_at = DateTime::parse_from_rfc3339(now["read_at"].as_str().unwrap()).unwrap();
-    assert_eq!(read_at, clock.now());
+        forge.user_answers(200);
+        let read = took(&fake, "GET", user);
+        assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
+        assert_eq!(took(&fake, "GET", user), read + 1);
+        let now: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let read_at = DateTime::parse_from_rfc3339(now["read_at"].as_str().unwrap()).unwrap();
+        assert_eq!(read_at, clock.now());
+    })
 }
 
 /// A token is bought once and kept until five minutes before its hour
@@ -618,49 +639,53 @@ fn a_token_is_bought_once_an_hour() {
 /// the app's key is asked (record 0108).
 #[test]
 fn a_commands_token_is_got_once_before_each_end() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("command-hourly");
-    let start = clock.now();
-    std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
-    let command = credential_script(&scratch, counting(End::Hourly));
-    let at = clock.clone();
-    let app = commanded(&fake, command, Box::new(move || at.now()));
-    let mut seen = Vec::new();
-    for minute in 0..=120 {
-        clock.set(start + TimeDelta::minutes(minute));
-        let t = app.token(&repo()).unwrap();
-        if seen.last() != Some(&t) {
-            seen.push(t);
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-hourly");
+        let start = clock.now();
+        std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
+        let command = credential_script(&scratch, counting(End::Hourly));
+        let at = clock.clone();
+        let app = commanded(&fake, command, Box::new(move || at.now()));
+        let mut seen = Vec::new();
+        for minute in 0..=120 {
+            clock.set(start + TimeDelta::minutes(minute));
+            let t = app.token(&repo()).unwrap();
+            if seen.last() != Some(&t) {
+                seen.push(t);
+            }
         }
-    }
-    assert_eq!(seen, ["token-1", "token-2", "token-3"]);
-    assert_eq!(runs(&scratch), 3);
-    let asked: Vec<String> = fake.requests().into_iter().map(|r| r.path).collect();
-    assert!(
-        asked.iter().all(|p| !p.ends_with("/access_tokens")
-            && p != "/app"
-            && p != "/repos/o/r/installation"),
-        "{asked:?}"
-    );
+        assert_eq!(seen, ["token-1", "token-2", "token-3"]);
+        assert_eq!(runs(&scratch), 3);
+        let asked: Vec<String> = fake.requests().into_iter().map(|r| r.path).collect();
+        assert!(
+            asked.iter().all(|p| !p.ends_with("/access_tokens")
+                && p != "/app"
+                && p != "/repos/o/r/installation"),
+            "{asked:?}"
+        );
+    })
 }
 
 /// The forge-identity spec's "A token with no end": a token the command
 /// gives with no end is held until GitHub refuses it (record 0108).
 #[test]
 fn a_commands_token_with_no_end_is_held_until_refused() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("command-no-end");
-    let command = credential_script(&scratch, counting(End::None));
-    let at = clock.clone();
-    let app = commanded(&fake, command, Box::new(move || at.now()));
-    let start = clock.now();
-    for minute in 0..=120 {
-        clock.set(start + TimeDelta::minutes(minute));
-        assert_eq!(app.token(&repo()).unwrap(), "token-1");
-    }
-    assert_eq!(runs(&scratch), 1);
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-no-end");
+        let command = credential_script(&scratch, counting(End::None));
+        let at = clock.clone();
+        let app = commanded(&fake, command, Box::new(move || at.now()));
+        let start = clock.now();
+        for minute in 0..=120 {
+            clock.set(start + TimeDelta::minutes(minute));
+            assert_eq!(app.token(&repo()).unwrap(), "token-1");
+        }
+        assert_eq!(runs(&scratch), 1);
+    })
 }
 
 /// The forge-identity spec's "A command's token described": the
@@ -669,34 +694,36 @@ fn a_commands_token_with_no_end_is_held_until_refused() {
 /// once with the token, and never the token (134 as amended 2026-11-09).
 #[test]
 fn a_commands_credentials_say_what_their_token_is() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("command-about");
-    let start = clock.now();
-    std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
-    let command = credential_script(&scratch, counting(End::After(3600)));
-    let program = command.command.program().display().to_string();
-    let app = commanded(&fake, command, ticking(&clock));
-    let c = app.credentials("https://github.com/o/r.git").unwrap();
-    assert_eq!(c.password, "token-1");
-    assert!(
-        c.about
-            .starts_with("app 4242's token for o/r from [forge] credential "),
-        "{}",
-        c.about
-    );
-    assert!(c.about.contains(&program), "{}", c.about);
-    assert!(c.about.contains("reaching o/r"), "{}", c.about);
-    let end = (start + TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    assert!(c.about.ends_with(&format!("ending {end}")), "{}", c.about);
-    assert!(!c.about.contains("token-1"), "{}", c.about);
-    let reads: Vec<String> = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.path.starts_with("/installation/repositories"))
-        .map(|r| r.header("Authorization").unwrap_or_default().to_string())
-        .collect();
-    assert_eq!(reads, ["Bearer token-1"]);
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-about");
+        let start = clock.now();
+        std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
+        let command = credential_script(&scratch, counting(End::After(3600)));
+        let program = command.command.program().display().to_string();
+        let app = commanded(&fake, command, ticking(&clock));
+        let c = app.credentials("https://github.com/o/r.git").unwrap();
+        assert_eq!(c.password, "token-1");
+        assert!(
+            c.about
+                .starts_with("app 4242's token for o/r from [forge] credential "),
+            "{}",
+            c.about
+        );
+        assert!(c.about.contains(&program), "{}", c.about);
+        assert!(c.about.contains("reaching o/r"), "{}", c.about);
+        let end = (start + TimeDelta::hours(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        assert!(c.about.ends_with(&format!("ending {end}")), "{}", c.about);
+        assert!(!c.about.contains("token-1"), "{}", c.about);
+        let reads: Vec<String> = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/installation/repositories"))
+            .map(|r| r.header("Authorization").unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(reads, ["Bearer token-1"]);
+    })
 }
 
 /// The forge-identity spec's "A token for another repository": a token
@@ -704,27 +731,29 @@ fn a_commands_credentials_say_what_their_token_is() {
 /// refused, naming the command and both, and nothing is called with it.
 #[test]
 fn a_commands_token_for_another_repository_is_refused() {
-    let clock = Clock::new();
-    let mut forge = Forge::new(&clock);
-    forge.reaches = json!([{ "full_name": "o/other" }]);
-    let fake = forge.start();
-    let scratch = Scratch::new("command-other");
-    let command = credential_script(&scratch, counting(End::None));
-    let program = command.command.program().display().to_string();
-    let app = commanded(&fake, command, ticking(&clock));
-    let err = format!("{:#}", app.token(&repo()).unwrap_err());
-    assert!(err.contains(&program), "{err}");
-    assert!(
-        err.contains("gave a token for o/r that GitHub says reaches o/other, not o/r"),
-        "{err}"
-    );
-    let asked: Vec<String> = fake
-        .requests()
-        .into_iter()
-        .filter(|r| r.header("Authorization") == Some("Bearer token-1"))
-        .map(|r| r.path)
-        .collect();
-    assert_eq!(asked, ["/installation/repositories?per_page=100"]);
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let mut forge = Forge::new(&clock);
+        forge.reaches = json!([{ "full_name": "o/other" }]);
+        let fake = forge.start();
+        let scratch = Scratch::new(&kit, "command-other");
+        let command = credential_script(&scratch, counting(End::None));
+        let program = command.command.program().display().to_string();
+        let app = commanded(&fake, command, ticking(&clock));
+        let err = format!("{:#}", app.token(&repo()).unwrap_err());
+        assert!(err.contains(&program), "{err}");
+        assert!(
+            err.contains("gave a token for o/r that GitHub says reaches o/other, not o/r"),
+            "{err}"
+        );
+        let asked: Vec<String> = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.header("Authorization") == Some("Bearer token-1"))
+            .map(|r| r.path)
+            .collect();
+        assert_eq!(asked, ["/installation/repositories?per_page=100"]);
+    })
 }
 
 /// A failure GitHub reports is an error that names it.
@@ -946,8 +975,13 @@ fn forge_check_names_each_failure() {
 
 /// The app on `fake` whose tokens a script the test writes gives, each
 /// `token-<n>`, reaching the fake's git there too.
-fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (Scratch, App) {
-    let scratch = Scratch::new(name);
+fn commanded_on(
+    kit: &weir_resident::kit::Kit,
+    fake: &Fake,
+    name: &str,
+    clock: &Clock,
+) -> (Scratch, App) {
+    let scratch = Scratch::new(kit, name);
     let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake, command, ticking(clock)).serving_git(fake.url());
     (scratch, app)
@@ -959,23 +993,26 @@ fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (Scratch, App) {
 /// or permission (record 0108).
 #[test]
 fn forge_check_with_a_command_all_set() {
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let (_scratch, app) = commanded_on(&fake, "forge-check-command", &clock);
-    let found = check(&app, &repo(), "main", Some("operator"));
-    assert!(failures(&found).is_empty(), "{found:?}");
-    let said: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
-    assert_eq!(said.len(), 4, "{said:?}");
-    assert!(
-        said[0].starts_with("[forge] credential ") && said[0].ends_with(" gives a token for o/r"),
-        "{said:?}"
-    );
-    assert_eq!(said[1], "the token is app 4242's");
-    assert_eq!(said[2], "the token may push to o/r");
-    assert!(said[3].contains("lets only app 4242 through"), "{said:?}");
-    for word in ["key", "installation", "permission"] {
-        assert!(said.iter().all(|s| !s.contains(word)), "{word}: {said:?}");
-    }
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let (_scratch, app) = commanded_on(&kit, &fake, "forge-check-command", &clock);
+        let found = check(&app, &repo(), "main", Some("operator"));
+        assert!(failures(&found).is_empty(), "{found:?}");
+        let said: Vec<&str> = found.iter().map(|f| f.what.as_str()).collect();
+        assert_eq!(said.len(), 4, "{said:?}");
+        assert!(
+            said[0].starts_with("[forge] credential ")
+                && said[0].ends_with(" gives a token for o/r"),
+            "{said:?}"
+        );
+        assert_eq!(said[1], "the token is app 4242's");
+        assert_eq!(said[2], "the token may push to o/r");
+        assert!(said[3].contains("lets only app 4242 through"), "{said:?}");
+        for word in ["key", "installation", "permission"] {
+            assert!(said.iter().all(|s| !s.contains(word)), "{word}: {said:?}");
+        }
+    })
 }
 
 /// The forge-identity spec's "A command that gives another app's token,
@@ -984,24 +1021,26 @@ fn forge_check_with_a_command_all_set() {
 /// 0108).
 #[test]
 fn forge_check_with_a_command_names_each_failure() {
-    let clock = Clock::new();
-    let mut forge = Forge::new(&clock);
-    forge.app = 99;
-    forge.push = 403;
-    let fake = forge.start();
-    let (_scratch, app) = commanded_on(&fake, "forge-check-command-fails", &clock);
-    let found = check(&app, &repo(), "main", Some("operator"));
-    let f = failures(&found);
-    assert_eq!(f.len(), 2, "{found:?}");
-    assert!(
-        f[0].contains("is app 99's (sluice-test), not app 4242's"),
-        "{f:?}"
-    );
-    assert!(
-        f[1].contains("the token may not push to o/r")
-            && f[1].contains("give the app Contents read and write"),
-        "{f:?}"
-    );
+    crate::in_kit(|kit, _| {
+        let clock = Clock::new();
+        let mut forge = Forge::new(&clock);
+        forge.app = 99;
+        forge.push = 403;
+        let fake = forge.start();
+        let (_scratch, app) = commanded_on(&kit, &fake, "forge-check-command-fails", &clock);
+        let found = check(&app, &repo(), "main", Some("operator"));
+        let f = failures(&found);
+        assert_eq!(f.len(), 2, "{found:?}");
+        assert!(
+            f[0].contains("is app 99's (sluice-test), not app 4242's"),
+            "{f:?}"
+        );
+        assert!(
+            f[1].contains("the token may not push to o/r")
+                && f[1].contains("give the app Contents read and write"),
+            "{f:?}"
+        );
+    })
 }
 
 /// The same calls against GitHub itself, as a scratch app on a scratch
@@ -1152,18 +1191,20 @@ fn pull_reads(fake: &Fake) -> Vec<String> {
 /// holds the fresh one after (134; rule core.29; record 0108).
 #[test]
 fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
-    use crate::profiles::github::forge::Forge as _;
-    let clock = Clock::new();
-    let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = Scratch::new("command-renew");
-    let command = credential_script(&scratch, counting(End::None));
-    // A clock that moves on at each reading, so the fresh token is
-    // settled at once.
-    let app = commanded(&fake, command, ticking(&clock));
-    assert_eq!(app.pull(&repo(), 7).unwrap().unwrap().number, 7);
-    assert_eq!(pull_reads(&fake), ["Bearer token-1", "Bearer token-2"]);
-    assert_eq!(script_log(&scratch), ["get", "erase token-1", "get"]);
-    assert_eq!(app.token(&repo()).unwrap(), "token-2");
+    crate::in_kit(|kit, _| {
+        use crate::profiles::github::forge::Forge as _;
+        let clock = Clock::new();
+        let fake = refusing(Forge::new(&clock), "Bearer token-1");
+        let scratch = Scratch::new(&kit, "command-renew");
+        let command = credential_script(&scratch, counting(End::None));
+        // A clock that moves on at each reading, so the fresh token is
+        // settled at once.
+        let app = commanded(&fake, command, ticking(&clock));
+        assert_eq!(app.pull(&repo(), 7).unwrap().unwrap().number, 7);
+        assert_eq!(pull_reads(&fake), ["Bearer token-1", "Bearer token-2"]);
+        assert_eq!(script_log(&scratch), ["get", "erase token-1", "get"]);
+        assert_eq!(app.token(&repo()).unwrap(), "token-2");
+    })
 }
 
 /// The forge-identity spec's "Bindings on several threads share one
@@ -1174,66 +1215,69 @@ fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
 /// 2026-11-19).
 #[test]
 fn apps_holding_one_store_get_a_repositorys_token_once() {
-    use crate::profiles::Tokens;
-    let clock = Clock::new();
-    let fake = Forge::new(&clock).start();
-    let scratch = Scratch::new("command-shared");
-    let command = credential_script(&scratch, counting(End::FromNow(3600)));
-    let tokens = Tokens::default();
-    let start = Arc::new(std::sync::Barrier::new(8));
-    let threads: Vec<_> = (0..8)
-        .map(|_| {
-            let (command, tokens, start) = (command.clone(), tokens.clone(), start.clone());
-            let (url, answerer) = (fake.url().to_string(), fake.answerer());
-            std::thread::spawn(move || {
-                let app = App::commanded(
-                    APP,
-                    command.command,
-                    command.programs,
-                    &url,
-                    Box::new(Utc::now),
-                    policy(),
-                )
-                .answered_by(answerer)
-                .holding(tokens);
-                start.wait();
-                app.token(&repo()).unwrap()
+    crate::in_kit(|kit, _| {
+        use crate::profiles::Tokens;
+        let now = crate::kit_clock(&kit);
+        let clock = Clock::new();
+        let fake = Forge::new(&clock).start();
+        let scratch = Scratch::new(&kit, "command-shared");
+        let command = credential_script(&scratch, counting(End::FromNow(3600)));
+        let tokens = Tokens::default();
+        let start = Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (command, tokens, start) = (command.clone(), tokens.clone(), start.clone());
+                let (url, answerer) = (fake.url().to_string(), fake.answerer());
+                std::thread::spawn(move || {
+                    let app = App::commanded(
+                        APP,
+                        command.command,
+                        command.programs,
+                        &url,
+                        Box::new(now),
+                        policy(),
+                    )
+                    .answered_by(answerer)
+                    .holding(tokens);
+                    start.wait();
+                    app.token(&repo()).unwrap()
+                })
             })
-        })
-        .collect();
-    let got: Vec<String> = threads.into_iter().map(|t| t.join().unwrap()).collect();
-    assert_eq!(got, vec!["token-1"; 8]);
-    assert_eq!(script_log(&scratch), ["get"]);
-    let reaches = || {
-        fake.requests()
-            .iter()
-            .filter(|r| r.path.starts_with("/installation/repositories"))
-            .count()
-    };
-    assert_eq!(reaches(), 1);
-    let again = App::commanded(
-        APP,
-        command.command.clone(),
-        command.programs.clone(),
-        fake.url(),
-        Box::new(Utc::now),
-        policy(),
-    )
-    .answered_by(fake.answerer())
-    .holding(tokens.clone());
-    assert_eq!(again.token(&repo()).unwrap(), "token-1");
-    let other = App::commanded(
-        APP + 1,
-        command.command,
-        command.programs,
-        fake.url(),
-        Box::new(Utc::now),
-        policy(),
-    )
-    .answered_by(fake.answerer())
-    .holding(tokens);
-    assert_eq!(other.token(&repo()).unwrap(), "token-2");
-    assert_eq!(script_log(&scratch), ["get", "get"]);
+            .collect();
+        let got: Vec<String> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(got, vec!["token-1"; 8]);
+        assert_eq!(script_log(&scratch), ["get"]);
+        let reaches = || {
+            fake.requests()
+                .iter()
+                .filter(|r| r.path.starts_with("/installation/repositories"))
+                .count()
+        };
+        assert_eq!(reaches(), 1);
+        let again = App::commanded(
+            APP,
+            command.command.clone(),
+            command.programs.clone(),
+            fake.url(),
+            Box::new(now),
+            policy(),
+        )
+        .answered_by(fake.answerer())
+        .holding(tokens.clone());
+        assert_eq!(again.token(&repo()).unwrap(), "token-1");
+        let other = App::commanded(
+            APP + 1,
+            command.command,
+            command.programs,
+            fake.url(),
+            Box::new(now),
+            policy(),
+        )
+        .answered_by(fake.answerer())
+        .holding(tokens);
+        assert_eq!(other.token(&repo()).unwrap(), "token-2");
+        assert_eq!(script_log(&scratch), ["get", "get"]);
+    })
 }
 
 /// The forge-identity spec's "A token got afresh by one binding is the
@@ -1243,21 +1287,23 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
 /// asked again (record 0108 as amended 2026-11-19).
 #[test]
 fn a_token_got_afresh_is_the_one_another_refused_takes() {
-    use crate::profiles::github::forge::Forge as _;
-    use crate::profiles::Tokens;
-    let clock = Clock::new();
-    let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = Scratch::new("command-shared-renew");
-    let command = credential_script(&scratch, counting(End::None));
-    let tokens = Tokens::default();
-    let one = commanded(&fake, command.clone(), ticking(&clock)).holding(tokens.clone());
-    let two = commanded(&fake, command, ticking(&clock)).holding(tokens);
-    let url = "https://github.com/o/r.git";
-    assert_eq!(two.credentials(url).unwrap().password, "token-1");
-    assert_eq!(one.pull(&repo(), 7).unwrap().unwrap().number, 7);
-    assert_eq!(pull_reads(&fake), ["Bearer token-1", "Bearer token-2"]);
-    assert_eq!(two.renew(url, "token-1").unwrap().password, "token-2");
-    assert_eq!(script_log(&scratch), ["get", "erase token-1", "get"]);
+    crate::in_kit(|kit, _| {
+        use crate::profiles::github::forge::Forge as _;
+        use crate::profiles::Tokens;
+        let clock = Clock::new();
+        let fake = refusing(Forge::new(&clock), "Bearer token-1");
+        let scratch = Scratch::new(&kit, "command-shared-renew");
+        let command = credential_script(&scratch, counting(End::None));
+        let tokens = Tokens::default();
+        let one = commanded(&fake, command.clone(), ticking(&clock)).holding(tokens.clone());
+        let two = commanded(&fake, command, ticking(&clock)).holding(tokens);
+        let url = "https://github.com/o/r.git";
+        assert_eq!(two.credentials(url).unwrap().password, "token-1");
+        assert_eq!(one.pull(&repo(), 7).unwrap().unwrap().number, 7);
+        assert_eq!(pull_reads(&fake), ["Bearer token-1", "Bearer token-2"]);
+        assert_eq!(two.renew(url, "token-1").unwrap().password, "token-2");
+        assert_eq!(script_log(&scratch), ["get", "erase token-1", "get"]);
+    })
 }
 
 /// The forge-identity spec's "The command gives the refused token back":
@@ -1265,20 +1311,22 @@ fn a_token_got_afresh_is_the_one_another_refused_takes() {
 /// and the read is not made again (record 0108).
 #[test]
 fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
-    use crate::profiles::github::forge::Forge as _;
-    let clock = Clock::new();
-    let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = Scratch::new("command-same");
-    let command = credential_script(&scratch, Answers::Fixed("token-1".into()));
-    let app = commanded(&fake, command, ticking(&clock));
-    let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
-    assert!(err.contains("401 Bad credentials"), "{err}");
-    assert!(err.contains("no token could be got afresh"), "{err}");
-    assert!(
-        err.contains("gave again the token GitHub refused for o/r"),
-        "{err}"
-    );
-    assert_eq!(pull_reads(&fake), ["Bearer token-1"]);
+    crate::in_kit(|kit, _| {
+        use crate::profiles::github::forge::Forge as _;
+        let clock = Clock::new();
+        let fake = refusing(Forge::new(&clock), "Bearer token-1");
+        let scratch = Scratch::new(&kit, "command-same");
+        let command = credential_script(&scratch, Answers::Fixed("token-1".into()));
+        let app = commanded(&fake, command, ticking(&clock));
+        let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
+        assert!(err.contains("401 Bad credentials"), "{err}");
+        assert!(err.contains("no token could be got afresh"), "{err}");
+        assert!(
+            err.contains("gave again the token GitHub refused for o/r"),
+            "{err}"
+        );
+        assert_eq!(pull_reads(&fake), ["Bearer token-1"]);
+    })
 }
 
 // 78, 79, 141; record 0119 (design D13): keyless bundles verified against

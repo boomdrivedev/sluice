@@ -223,10 +223,47 @@ pub(crate) fn in_kit<T: Send + 'static>(
     test: impl FnOnce(weir_resident::kit::Kit, programs::Programs) -> T + Send + 'static,
 ) -> T {
     weir_resident::kit::run(kit_setup(), |kit| async move {
-        let programs = programs::Programs::new(std::sync::Arc::new(kit.scripted()), None);
+        let programs = kit_programs(&kit);
         let given = kit.clone();
         kit.tasks().core(move || test(given, programs)).await
     })
+}
+
+/// The programs of `kit`'s scripted child call, which starts no process:
+/// each call answered as the test scripts it on [`Kit::scripted`].
+///
+/// [`Kit::scripted`]: weir_resident::kit::Kit::scripted
+#[cfg(test)]
+pub(crate) fn kit_programs(kit: &weir_resident::kit::Kit) -> programs::Programs {
+    programs::Programs::new(std::sync::Arc::new(kit.scripted()), None)
+}
+
+/// The kit's clock as sluice reads the time: its wall time on the paused
+/// clock, which moves only as the test moves it.
+#[cfg(test)]
+pub(crate) fn kit_clock(
+    kit: &weir_resident::kit::Kit,
+) -> impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + Copy + 'static {
+    let clock = kit.clock();
+    move || {
+        let now = clock.now();
+        chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
+            .expect("the kit's clock reads a time chrono holds")
+    }
+}
+
+/// The kit's clock now, as sluice reads the time.
+#[cfg(test)]
+pub(crate) fn kit_now(kit: &weir_resident::kit::Kit) -> chrono::DateTime<chrono::Utc> {
+    kit_clock(kit)()
+}
+
+/// The instant now on the kit's paused clock, as sluice's waits read one,
+/// for a test that runs in the kit: the instant the kit's clock moves on
+/// from, which moves only as the test moves it.
+#[cfg(test)]
+pub(crate) fn kit_instant() -> std::time::Instant {
+    tokio::time::Instant::now().into_std()
 }
 
 /// A lock of a part of a repository's bound core, which a thread's panic
@@ -8212,58 +8249,63 @@ mod tests {
     /// anything, so a status gets no token of its own.
     #[test]
     fn status_says_who_pushes_the_branch() {
-        use crate::profiles::github::fake::api::testing::{skipping, KEY};
-        use crate::profiles::github::fake::Answering;
-        let repo = crate::scratch_repo::ScratchRepo::new("status-pusher");
-        let policy = "[branches.main]\nremote = \"origin\"\n";
-        let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
-        repo.set_ref("refs/heads/main", &main);
-        repo.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
-        let api = crate::profiles::github::fake::api::Api::start(|_| (500, vec![], String::new()));
-        let app = crate::profiles::github::App::new(
-            4242,
-            KEY,
-            api.url(),
-            Box::new(chrono::Utc::now),
-            skipping(),
-        )
-        .unwrap()
-        .answered_by(api.answerer());
-        let status = Status {
-            branch: "main".into(),
-            ..Status::default()
-        };
-        let said = |identity: Option<(std::sync::Arc<dyn crate::identity::Identity>, PathBuf)>| {
-            let branches = crate::profiles::branches::Branches::open_as(
-                repo.path(),
-                identity,
+        crate::in_kit(|kit, programs| {
+            use crate::profiles::github::fake::api::testing::{skipping, KEY};
+            use crate::profiles::github::fake::Answering;
+            let repo = crate::scratch_repo::ScratchRepo::new(kit.state(), "status-pusher");
+            let policy = "[branches.main]\nremote = \"origin\"\n";
+            let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
+            repo.set_ref("refs/heads/main", &main);
+            repo.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+            let api =
+                crate::profiles::github::fake::api::Api::start(|_| (500, vec![], String::new()));
+            let app = crate::profiles::github::App::new(
+                4242,
+                KEY,
+                api.url(),
+                Box::new(crate::kit_clock(&kit)),
                 skipping(),
-                crate::runs::fake::Host::new().programs(),
             )
-            .unwrap();
-            let pusher = branches.pusher("main").unwrap();
-            let mut out = Vec::new();
-            let names = status_names(&status, &[]);
-            write_status(&status, pusher.as_ref(), &[], &[], &names, None, &mut out).unwrap();
-            String::from_utf8(out).unwrap()
-        };
-        let without = said(None);
-        assert!(
-            without.contains(
-                "pushed to origin with this host's own git credentials: \
-                 sluice has no identity of its own there"
-            ),
-            "{without}"
-        );
-        let with = said(Some((
-            std::sync::Arc::new(app),
-            PathBuf::from("/bin/sluice"),
-        )));
-        assert!(
-            with.contains("pushed to origin as GitHub app 4242"),
-            "{with}"
-        );
-        assert!(api.requests().is_empty(), "{:?}", api.requests());
+            .unwrap()
+            .answered_by(api.answerer());
+            let status = Status {
+                branch: "main".into(),
+                ..Status::default()
+            };
+            let said =
+                |identity: Option<(std::sync::Arc<dyn crate::identity::Identity>, PathBuf)>| {
+                    let branches = crate::profiles::branches::Branches::open_as(
+                        repo.path(),
+                        identity,
+                        skipping(),
+                        programs.clone(),
+                    )
+                    .unwrap();
+                    let pusher = branches.pusher("main").unwrap();
+                    let mut out = Vec::new();
+                    let names = status_names(&status, &[]);
+                    write_status(&status, pusher.as_ref(), &[], &[], &names, None, &mut out)
+                        .unwrap();
+                    String::from_utf8(out).unwrap()
+                };
+            let without = said(None);
+            assert!(
+                without.contains(
+                    "pushed to origin with this host's own git credentials: \
+                     sluice has no identity of its own there"
+                ),
+                "{without}"
+            );
+            let with = said(Some((
+                std::sync::Arc::new(app),
+                PathBuf::from("/bin/sluice"),
+            )));
+            assert!(
+                with.contains("pushed to origin as GitHub app 4242"),
+                "{with}"
+            );
+            assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
     }
 
     /// branches-1 104: a branch whose revision cannot be read is refused,

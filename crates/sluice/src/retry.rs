@@ -515,7 +515,7 @@ mod tests {
     /// `policy`, its pauses recorded and skipped as [`recorded`]'s are.
     fn recorded_as(policy: Policy) -> (Policy, Arc<Mutex<Vec<Duration>>>, Arc<Mutex<Instant>>) {
         let pauses = Arc::new(Mutex::new(Vec::new()));
-        let clock = Arc::new(Mutex::new(Instant::now()));
+        let clock = Arc::new(Mutex::new(crate::kit_instant()));
         let (p, c) = (pauses.clone(), clock.clone());
         let now = clock.clone();
         let policy = policy.seeded(7).pausing(
@@ -552,90 +552,100 @@ mod tests {
 
     #[test]
     fn never_judged_and_a_refused_credential_are_tried_again_for_every_kind() {
-        for kind in [Kind::Read, Kind::Push, Kind::Write] {
-            for judged in [Judged::Never, Judged::Credential] {
-                let (policy, pauses, _) = recorded(COMMAND_FOR);
-                let (made, r) = call(&policy, kind, judged, 2);
-                assert!(r.is_ok(), "{kind:?} {judged:?}");
-                assert_eq!(made, 3, "{kind:?} {judged:?}");
-                assert_eq!(pauses.locked().len(), 2);
+        crate::in_kit(|_kit, _| {
+            for kind in [Kind::Read, Kind::Push, Kind::Write] {
+                for judged in [Judged::Never, Judged::Credential] {
+                    let (policy, pauses, _) = recorded(COMMAND_FOR);
+                    let (made, r) = call(&policy, kind, judged, 2);
+                    assert!(r.is_ok(), "{kind:?} {judged:?}");
+                    assert_eq!(made, 3, "{kind:?} {judged:?}");
+                    assert_eq!(pauses.locked().len(), 2);
+                }
             }
-        }
+        })
     }
 
     #[test]
     fn a_failure_not_known_is_tried_again_for_a_read_alone() {
-        let (policy, _, _) = recorded(COMMAND_FOR);
-        let (made, r) = call(&policy, Kind::Read, Judged::Unknown, 2);
-        assert!(r.is_ok());
-        assert_eq!(made, 3);
-        for kind in [Kind::Push, Kind::Write] {
-            let (policy, pauses, _) = recorded(COMMAND_FOR);
-            let (made, r) = call(&policy, kind, Judged::Unknown, 2);
-            let e = r.expect_err("not tried again");
-            assert_eq!(
-                (made, e.judged, e.error.as_str()),
-                (1, Judged::Unknown, "try 1")
-            );
-            assert!(e.spent.is_none(), "the class ended it, not the policy");
-            assert!(pauses.locked().is_empty());
-        }
+        crate::in_kit(|_kit, _| {
+            let (policy, _, _) = recorded(COMMAND_FOR);
+            let (made, r) = call(&policy, Kind::Read, Judged::Unknown, 2);
+            assert!(r.is_ok());
+            assert_eq!(made, 3);
+            for kind in [Kind::Push, Kind::Write] {
+                let (policy, pauses, _) = recorded(COMMAND_FOR);
+                let (made, r) = call(&policy, kind, Judged::Unknown, 2);
+                let e = r.expect_err("not tried again");
+                assert_eq!(
+                    (made, e.judged, e.error.as_str()),
+                    (1, Judged::Unknown, "try 1")
+                );
+                assert!(e.spent.is_none(), "the class ended it, not the policy");
+                assert!(pauses.locked().is_empty());
+            }
+        })
     }
 
     #[test]
     fn an_answered_call_is_made_once() {
-        for kind in [Kind::Read, Kind::Push, Kind::Write] {
-            let (policy, pauses, _) = recorded(COMMAND_FOR);
-            let (made, r) = call(&policy, kind, Judged::Answered, 5);
-            let e = r.expect_err("answered");
-            assert_eq!((made, e.judged), (1, Judged::Answered));
-            assert!(e.spent.is_none());
-            assert!(pauses.locked().is_empty());
-        }
+        crate::in_kit(|_kit, _| {
+            for kind in [Kind::Read, Kind::Push, Kind::Write] {
+                let (policy, pauses, _) = recorded(COMMAND_FOR);
+                let (made, r) = call(&policy, kind, Judged::Answered, 5);
+                let e = r.expect_err("answered");
+                assert_eq!((made, e.judged), (1, Judged::Answered));
+                assert!(e.spent.is_none());
+                assert!(pauses.locked().is_empty());
+            }
+        })
     }
 
     #[test]
     fn a_try_is_told_how_the_one_before_failed() {
-        let (policy, _, _) = recorded(COMMAND_FOR);
-        let mut seen = Vec::new();
-        let _ = policy.run(Kind::Read, |t| {
-            seen.push((t.after, t.renew()));
-            match t.number {
-                1 => Err(Failed::new(Judged::Credential, ())),
-                2 => Err(Failed::new(Judged::Never, ())),
-                _ => Ok(()),
-            }
-        });
-        assert_eq!(
-            seen,
-            [
-                (None, false),
-                (Some(Judged::Credential), true),
-                (Some(Judged::Never), false)
-            ]
-        );
+        crate::in_kit(|_kit, _| {
+            let (policy, _, _) = recorded(COMMAND_FOR);
+            let mut seen = Vec::new();
+            let _ = policy.run(Kind::Read, |t| {
+                seen.push((t.after, t.renew()));
+                match t.number {
+                    1 => Err(Failed::new(Judged::Credential, ())),
+                    2 => Err(Failed::new(Judged::Never, ())),
+                    _ => Ok(()),
+                }
+            });
+            assert_eq!(
+                seen,
+                [
+                    (None, false),
+                    (Some(Judged::Credential), true),
+                    (Some(Judged::Never), false)
+                ]
+            );
+        })
     }
 
     #[test]
     fn the_pauses_grow_and_stay_within_the_bound() {
-        for bound in [COMMAND_FOR, Duration::from_secs(300)] {
-            let (policy, pauses, _) = recorded(bound);
-            let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
-            let e = r.expect_err("never answered");
-            let pauses = pauses.locked();
-            assert_eq!(made as usize, pauses.len() + 1);
-            assert!(pauses.len() >= 3, "{bound:?}: {pauses:?}");
-            assert!(pauses[0] >= FIRST && pauses[0] < 2 * FIRST, "{pauses:?}");
-            // Each pause is longer than the one before while the backoff
-            // grows: jitter adds less than the pause itself.
-            for w in pauses.windows(2).take_while(|w| w[0] < LONGEST) {
-                assert!(w[1] > w[0], "{pauses:?}");
+        crate::in_kit(|_kit, _| {
+            for bound in [COMMAND_FOR, Duration::from_secs(300)] {
+                let (policy, pauses, _) = recorded(bound);
+                let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
+                let e = r.expect_err("never answered");
+                let pauses = pauses.locked();
+                assert_eq!(made as usize, pauses.len() + 1);
+                assert!(pauses.len() >= 3, "{bound:?}: {pauses:?}");
+                assert!(pauses[0] >= FIRST && pauses[0] < 2 * FIRST, "{pauses:?}");
+                // Each pause is longer than the one before while the backoff
+                // grows: jitter adds less than the pause itself.
+                for w in pauses.windows(2).take_while(|w| w[0] < LONGEST) {
+                    assert!(w[1] > w[0], "{pauses:?}");
+                }
+                assert!(pauses.iter().all(|p| *p < 2 * LONGEST), "{pauses:?}");
+                let total: Duration = pauses.iter().sum();
+                assert!(total <= bound, "{total:?} past {bound:?}");
+                assert!(e.spent.is_some());
             }
-            assert!(pauses.iter().all(|p| *p < 2 * LONGEST), "{pauses:?}");
-            let total: Duration = pauses.iter().sum();
-            assert!(total <= bound, "{total:?} past {bound:?}");
-            assert!(e.spent.is_some());
-        }
+        })
     }
 
     /// 134, record 0109: no try starts once the call's time is spent,
@@ -644,85 +654,93 @@ mod tests {
     /// the bound has room for.
     #[test]
     fn no_try_starts_once_the_calls_time_is_spent() {
-        let (policy, pauses, clock) = recorded(COMMAND_FOR);
-        let r: Result<(), _> = policy.run(Kind::Read, |t| {
-            *clock.locked() += Duration::from_secs(20);
-            Err(Failed::new(Judged::Unknown, t.number))
-        });
-        let e = r.expect_err("never answered");
-        assert_eq!(e.error, 2, "a second try, begun 21s in, and no third");
-        assert_eq!(pauses.locked().len(), 1);
-        assert_eq!(e.spent.map(|s| s.tries), Some(2));
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, clock) = recorded(COMMAND_FOR);
+            let r: Result<(), _> = policy.run(Kind::Read, |t| {
+                *clock.locked() += Duration::from_secs(20);
+                Err(Failed::new(Judged::Unknown, t.number))
+            });
+            let e = r.expect_err("never answered");
+            assert_eq!(e.error, 2, "a second try, begun 21s in, and no third");
+            assert_eq!(pauses.locked().len(), 1);
+            assert_eq!(e.spent.map(|s| s.tries), Some(2));
+        })
     }
 
     #[test]
     fn the_end_instant_stops_the_tries() {
-        let (policy, pauses, clock) = recorded(Duration::from_secs(300));
-        let policy = policy.until(Some(*clock.locked() + Duration::from_secs(10)));
-        let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
-        let e = r.expect_err("never answered");
-        let total: Duration = pauses.locked().iter().sum();
-        assert_eq!(
-            total,
-            Duration::from_secs(10),
-            "the last pause ends at the instant"
-        );
-        assert_eq!(made as usize, pauses.locked().len() + 1);
-        assert_eq!(e.spent.map(|s| s.lasted), Some(Duration::from_secs(10)));
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, clock) = recorded(Duration::from_secs(300));
+            let policy = policy.until(Some(*clock.locked() + Duration::from_secs(10)));
+            let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
+            let e = r.expect_err("never answered");
+            let total: Duration = pauses.locked().iter().sum();
+            assert_eq!(
+                total,
+                Duration::from_secs(10),
+                "the last pause ends at the instant"
+            );
+            assert_eq!(made as usize, pauses.locked().len() + 1);
+            assert_eq!(e.spent.map(|s| s.lasted), Some(Duration::from_secs(10)));
+        })
     }
 
     #[test]
     fn a_sleeper_that_says_stop_stops_at_once() {
-        let made = Cell::new(0);
-        let pauses = Arc::new(Mutex::new(0));
-        let p = pauses.clone();
-        let policy = Policy::new(COMMAND_FOR).pausing(
-            move |_| {
-                *p.locked() += 1;
-                false
-            },
-            Instant::now,
-        );
-        let r: Result<(), _> = policy.run(Kind::Read, |_| {
-            made.set(made.get() + 1);
-            Err(Failed::new(Judged::Never, "unanswered"))
-        });
-        let e = r.expect_err("stopped");
-        assert_eq!((made.get(), *pauses.locked()), (1, 1));
-        assert_eq!((e.judged, e.error), (Judged::Never, "unanswered"));
-        assert_eq!(e.spent.map(|s| s.tries), Some(1));
+        crate::in_kit(|_kit, _| {
+            let made = Cell::new(0);
+            let pauses = Arc::new(Mutex::new(0));
+            let p = pauses.clone();
+            let policy = Policy::new(COMMAND_FOR).pausing(
+                move |_| {
+                    *p.locked() += 1;
+                    false
+                },
+                crate::kit_instant,
+            );
+            let r: Result<(), _> = policy.run(Kind::Read, |_| {
+                made.set(made.get() + 1);
+                Err(Failed::new(Judged::Never, "unanswered"))
+            });
+            let e = r.expect_err("stopped");
+            assert_eq!((made.get(), *pauses.locked()), (1, 1));
+            assert_eq!((e.judged, e.error), (Judged::Never, "unanswered"));
+            assert_eq!(e.spent.map(|s| s.tries), Some(1));
+        })
     }
 
     #[test]
     fn the_spent_error_carries_its_tries_and_how_long() {
-        let (policy, pauses, _) = recorded(COMMAND_FOR);
-        let r: Result<(), _> = policy.run(Kind::Read, |t| {
-            Err(Failed::new(
-                Judged::Never,
-                anyhow::anyhow!("503 on try {}", t.number),
-            ))
-        });
-        let stopped = r.expect_err("never answered");
-        let spent = stopped.spent.expect("ran out");
-        let slept: Duration = pauses.locked().iter().sum();
-        assert_eq!(spent.tries as usize, pauses.locked().len() + 1);
-        assert_eq!(spent.lasted, slept);
-        let e = stopped.into_error();
-        assert_eq!(lasted(&e), slept);
-        let words = format!("{e:#}");
-        assert!(
-            words.ends_with(&format!("503 on try {}", spent.tries)),
-            "{words}"
-        );
-        assert_eq!(unspent(&e), format!("503 on try {}", spent.tries));
-        let e = e.context("following #7");
-        assert_eq!(lasted(&e), slept);
-        assert_eq!(
-            unspent(&e),
-            format!("following #7: 503 on try {}", spent.tries)
-        );
-        assert_eq!(lasted(&anyhow::anyhow!("a fake's")), Duration::ZERO);
-        assert_eq!(unspent(&anyhow::anyhow!("a fake's")), "a fake's");
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, _) = recorded(COMMAND_FOR);
+            let r: Result<(), _> = policy.run(Kind::Read, |t| {
+                Err(Failed::new(
+                    Judged::Never,
+                    anyhow::anyhow!("503 on try {}", t.number),
+                ))
+            });
+            let stopped = r.expect_err("never answered");
+            let spent = stopped.spent.expect("ran out");
+            let slept: Duration = pauses.locked().iter().sum();
+            assert_eq!(spent.tries as usize, pauses.locked().len() + 1);
+            assert_eq!(spent.lasted, slept);
+            let e = stopped.into_error();
+            assert_eq!(lasted(&e), slept);
+            let words = format!("{e:#}");
+            assert!(
+                words.ends_with(&format!("503 on try {}", spent.tries)),
+                "{words}"
+            );
+            assert_eq!(unspent(&e), format!("503 on try {}", spent.tries));
+            let e = e.context("following #7");
+            assert_eq!(lasted(&e), slept);
+            assert_eq!(
+                unspent(&e),
+                format!("following #7: 503 on try {}", spent.tries)
+            );
+            assert_eq!(lasted(&anyhow::anyhow!("a fake's")), Duration::ZERO);
+            assert_eq!(unspent(&anyhow::anyhow!("a fake's")), "a fake's");
+        })
     }
 
     /// A call met by a spent allowance until `ahead` from the policy's
@@ -753,81 +771,93 @@ mod tests {
 
     #[test]
     fn a_wait_with_no_deadline_sleeps_to_the_allowance_and_tries_again() {
-        let (policy, pauses, _) = recorded_as(Policy::waiting(None));
-        let (made, r) = limited_call(&policy, PAUSE, 1);
-        assert!(r.is_ok());
-        assert_eq!(made, 2);
-        assert_eq!(*pauses.locked(), [PAUSE], "no backoff, the pause alone");
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, _) = recorded_as(Policy::waiting(None));
+            let (made, r) = limited_call(&policy, PAUSE, 1);
+            assert!(r.is_ok());
+            assert_eq!(made, 2);
+            assert_eq!(*pauses.locked(), [PAUSE], "no backoff, the pause alone");
+        })
     }
 
     #[test]
     fn a_command_sleeps_to_the_allowance_without_end() {
-        let (policy, pauses, _) = recorded_as(Policy::command());
-        let (made, r) = limited_call(&policy, Duration::from_secs(3600), 2);
-        assert!(r.is_ok());
-        assert_eq!(made, 3);
-        assert_eq!(pauses.locked().len(), 2);
-        assert!(pauses
-            .locked()
-            .iter()
-            .all(|p| *p == Duration::from_secs(3600)));
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, _) = recorded_as(Policy::command());
+            let (made, r) = limited_call(&policy, Duration::from_secs(3600), 2);
+            assert!(r.is_ok());
+            assert_eq!(made, 3);
+            assert_eq!(pauses.locked().len(), 2);
+            assert!(pauses
+                .locked()
+                .iter()
+                .all(|p| *p == Duration::from_secs(3600)));
+        })
     }
 
     #[test]
     fn a_wait_whose_deadline_comes_first_stops_at_it_with_no_try() {
-        let (policy, pauses, clock) = recorded_as(Policy::waiting(None));
-        let policy = policy.until(Some(*clock.locked() + Duration::from_secs(300)));
-        let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
-        let e = r.expect_err("the deadline came first");
-        assert_eq!(made, 1);
-        assert_eq!(*pauses.locked(), [Duration::from_secs(300)]);
-        assert!(matches!(e.judged, Judged::Limited { .. }));
-        assert_eq!(
-            e.spent,
-            Some(Spent {
-                tries: 1,
-                lasted: Duration::from_secs(300)
-            })
-        );
+        crate::in_kit(|_kit, _| {
+            let (policy, pauses, clock) = recorded_as(Policy::waiting(None));
+            let policy = policy.until(Some(*clock.locked() + Duration::from_secs(300)));
+            let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
+            let e = r.expect_err("the deadline came first");
+            assert_eq!(made, 1);
+            assert_eq!(*pauses.locked(), [Duration::from_secs(300)]);
+            assert!(matches!(e.judged, Judged::Limited { .. }));
+            assert_eq!(
+                e.spent,
+                Some(Spent {
+                    tries: 1,
+                    lasted: Duration::from_secs(300)
+                })
+            );
+        })
     }
 
     #[test]
     fn a_round_stops_at_once_on_a_spent_allowance() {
-        for policy in [Policy::round(), Policy::command().unpaused()] {
-            let (policy, pauses, _) = recorded_as(policy);
-            let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
-            let e = r.expect_err("no wait");
-            assert_eq!((made, e.error.as_str()), (1, "try 1"));
-            assert!(matches!(e.judged, Judged::Limited { .. }));
-            assert!(e.spent.is_none());
-            assert!(pauses.locked().is_empty());
-        }
+        crate::in_kit(|_kit, _| {
+            for policy in [Policy::round(), Policy::command().unpaused()] {
+                let (policy, pauses, _) = recorded_as(policy);
+                let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
+                let e = r.expect_err("no wait");
+                assert_eq!((made, e.error.as_str()), (1, "try 1"));
+                assert!(matches!(e.judged, Judged::Limited { .. }));
+                assert!(e.spent.is_none());
+                assert!(pauses.locked().is_empty());
+            }
+        })
     }
 
     #[test]
     fn ctrl_c_stops_the_wait_for_an_allowance() {
-        let slept = Arc::new(Mutex::new(Vec::new()));
-        let s = slept.clone();
-        let policy = Policy::waiting(None).pausing(
-            move |d| {
-                s.locked().push(d);
-                false
-            },
-            Instant::now,
-        );
-        let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
-        let e = r.expect_err("stopped");
-        assert_eq!(made, 1);
-        assert_eq!(slept.locked().len(), 1);
-        assert!(e.spent.is_some());
+        crate::in_kit(|_kit, _| {
+            let slept = Arc::new(Mutex::new(Vec::new()));
+            let s = slept.clone();
+            let policy = Policy::waiting(None).pausing(
+                move |d| {
+                    s.locked().push(d);
+                    false
+                },
+                crate::kit_instant,
+            );
+            let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
+            let e = r.expect_err("stopped");
+            assert_eq!(made, 1);
+            assert_eq!(slept.locked().len(), 1);
+            assert!(e.spent.is_some());
+        })
     }
 
     #[test]
     fn the_policys_time_moves_with_its_pauses() {
-        let (policy, _, clock) = recorded(COMMAND_FOR);
-        let before = policy.wall();
-        *clock.locked() += Duration::from_secs(90);
-        assert_eq!(policy.wall() - before, chrono::TimeDelta::seconds(90));
+        crate::in_kit(|_kit, _| {
+            let (policy, _, clock) = recorded(COMMAND_FOR);
+            let before = policy.wall();
+            *clock.locked() += Duration::from_secs(90);
+            assert_eq!(policy.wall() - before, chrono::TimeDelta::seconds(90));
+        })
     }
 
     #[test]

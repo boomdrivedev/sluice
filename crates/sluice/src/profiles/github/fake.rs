@@ -20,15 +20,17 @@ pub mod api {
     pub use sluice_forge_fake::api::*;
 
     /// What the forge's units share: the app's key, a fake GitHub holding one
-    /// open pull request in a folder of the test's own, the folder standing
-    /// for the host's state, and the retry policies they call under.
+    /// open pull request in a folder under the kit's state folder, the
+    /// folder standing for the host's state, the kit's clock, and the retry
+    /// policies they call under.
     pub(crate) mod testing {
         use crate::Locked as _;
+        use std::path::PathBuf;
         use std::sync::Arc;
         use std::sync::Mutex;
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
-        use chrono::Utc;
+        use chrono::{DateTime, Utc};
 
         use super::{Answering, GitHub};
         use crate::profiles::github::kept::Kept;
@@ -39,43 +41,58 @@ pub mod api {
         pub const KEY: &[u8] = include_bytes!("../../../tests/profiles/forge/test-key.pem");
 
         /// A fake GitHub holding one open pull request from `unit/a` at
-        /// `aaa`, the folder that holds its file, and the folder that stands
-        /// for the host's state; both go with it.
+        /// `aaa`, its file in a folder of its own under the kit's state
+        /// folder, the folder that stands for the host's state, and the
+        /// kit's clock, which the app reads.
         pub struct OnGitHub {
             pub gh: GitHub,
             /// The open pull request's number.
             pub n: u64,
-            pub state: tempfile::TempDir,
-            _dir: tempfile::TempDir,
+            pub state: PathBuf,
+            now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
         }
 
         impl OnGitHub {
-            pub fn new() -> OnGitHub {
-                let dir = tempfile::tempdir().unwrap();
-                let gh = GitHub::start(&dir.path().join("github.json"));
+            pub fn new(kit: &weir_resident::kit::Kit) -> OnGitHub {
+                static MADE: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = kit.state().join(format!("github-{made}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let gh = GitHub::start(&dir.join("github.json"));
                 let n = gh
                     .forge
                     .open_by("ann", "main", "unit/a", "aaa", false, None)
                     .unwrap();
+                let state = kit.state().join(format!("host-{made}"));
+                std::fs::create_dir_all(&state).unwrap();
                 OnGitHub {
                     gh,
                     n,
-                    state: tempfile::tempdir().unwrap(),
-                    _dir: dir,
+                    state,
+                    now: Arc::new(crate::kit_clock(kit)),
                 }
             }
 
-            /// The app on the fake under `policy`, keeping nothing on the host.
+            /// The app on the fake under `policy`, keeping nothing on the
+            /// host, reading the kit's clock.
             pub fn app(&self, policy: Arc<Policy>) -> App {
-                App::new(super::APP, KEY, self.gh.url(), Box::new(Utc::now), policy)
-                    .unwrap()
-                    .answered_by(self.gh.answerer())
+                let now = self.now.clone();
+                App::new(
+                    super::APP,
+                    KEY,
+                    self.gh.url(),
+                    Box::new(move || now()),
+                    policy,
+                )
+                .unwrap()
+                .answered_by(self.gh.answerer())
             }
 
             /// The app on the fake under `policy`, keeping its answers and
             /// pauses in the host's state, as each process on one host does.
             pub fn kept(&self, policy: Arc<Policy>) -> App {
-                self.app(policy).keeping(Kept::new(self.state.path()))
+                self.app(policy).keeping(Kept::new(&self.state))
             }
         }
 
@@ -84,10 +101,11 @@ pub mod api {
             Arc::new(Policy::command().recording())
         }
 
-        /// `policy`, each pause kept and skipped, its clock moved on by each.
+        /// `policy`, each pause kept and skipped, its clock the kit's, moved
+        /// on by each.
         pub fn pausing_as(policy: Policy) -> (Arc<Policy>, Arc<Mutex<Vec<Duration>>>) {
             let pauses = Arc::new(Mutex::new(Vec::new()));
-            let clock = Arc::new(Mutex::new(Instant::now()));
+            let clock = Arc::new(Mutex::new(crate::kit_instant()));
             let (kept, moved) = (pauses.clone(), clock.clone());
             let policy = policy.pausing(
                 move |d| {

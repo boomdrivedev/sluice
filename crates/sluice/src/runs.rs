@@ -1676,7 +1676,7 @@ pub(crate) mod fake {
     impl Supervisor {
         pub(crate) fn new(scripts: impl IntoIterator<Item = Script>) -> Supervisor {
             Supervisor {
-                base: Instant::now(),
+                base: crate::kit_instant(),
                 at: Rc::new(Cell::new(Duration::ZERO)),
                 scripts: scripts.into_iter().collect(),
                 procs: Vec::new(),
@@ -1770,7 +1770,8 @@ pub(crate) mod fake {
         /// It runs the run in place to its end, its processes as the
         /// scripts say, through [`hold`].
         Runs(Vec<Script>),
-        /// It never takes the run.
+        /// It never takes the run: its start waits its time on the host's
+        /// clock, then it is ended.
         NeverStarts,
     }
 
@@ -1814,7 +1815,7 @@ pub(crate) mod fake {
         pub(crate) fn new() -> Arc<Host> {
             Arc::new(Host {
                 state: Mutex::new(State {
-                    base: Instant::now(),
+                    base: crate::kit_instant(),
                     at: Duration::ZERO,
                     supervises: VecDeque::new(),
                     answers: VecDeque::new(),
@@ -1879,7 +1880,7 @@ pub(crate) mod fake {
     /// waited on until it holds its run, each doing as the next
     /// [`Supervises`] says.
     impl super::Supervisors for Host {
-        fn start(&self, name: &str, dir: &Path, call: Call, _within: Duration) -> Result<()> {
+        fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
             let command = call.command();
             assert_eq!(
                 command.get_args().nth(1).map(Path::new),
@@ -1912,6 +1913,9 @@ pub(crate) mod fake {
                     hold(&dir, &mut Supervisor::new(scripts))
                 }
                 Supervises::NeverStarts => {
+                    // It waits its time on the host's clock, as a real
+                    // supervisor's start does, then is ended.
+                    state.at += within;
                     drop(state);
                     self.say("kill".into());
                     bail!(super::never_held(name))
@@ -2156,8 +2160,8 @@ mod tests {
     /// supervisor let go with no result is lost.
     #[test]
     fn a_runs_state_and_start_are_read_from_its_supervisors_files() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("state");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "state");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             assert_eq!(runs.found("p1").unwrap(), None);
             assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
@@ -2198,7 +2202,6 @@ mod tests {
             std::fs::remove_dir_all(runs.dir("p1")).unwrap();
             assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
             assert_eq!(runs.found("p1").unwrap(), None);
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2230,19 +2233,20 @@ mod tests {
     /// its run within its time is ended, and the start says so.
     #[test]
     fn a_supervisor_that_never_starts_is_ended() {
-        let root = scratch("never-starts");
-        let (runs, host) = faked(&root);
-        host.supervising(Supervises::NeverStarts);
-        let e = runs
-            .start(
-                "sluice/try/main/1",
-                &request(&root.join("place"), "true", Some(10)),
-            )
-            .unwrap_err();
-        assert!(format!("{e:#}").contains("did not start"), "{e:#}");
-        assert_eq!(host.log(), ["supervise", "kill"]);
-        assert!(host.waited() >= runs.start_within, "{:?}", host.waited());
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "never-starts");
+            let (runs, host) = faked(&root);
+            host.supervising(Supervises::NeverStarts);
+            let e = runs
+                .start(
+                    "sluice/try/main/1",
+                    &request(&root.join("place"), "true", Some(10)),
+                )
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("did not start"), "{e:#}");
+            assert_eq!(host.log(), ["supervise", "kill"]);
+            assert!(host.waited() >= runs.start_within, "{:?}", host.waited());
+        })
     }
 
     /// ADR 0042: the supervisor notes when the output grew, as its length
@@ -2250,8 +2254,8 @@ mod tests {
     /// once more as it ends; a run whose supervisor noted none has none.
     #[test]
     fn a_run_notes_when_its_output_grew() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("times");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "times");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let place = root.join("place");
             let dir = laid(
@@ -2269,7 +2273,6 @@ mod tests {
             assert_eq!(lens, [6, 13], "{times:?}");
             assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
             assert_eq!(runs.times("none").unwrap(), []);
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2277,8 +2280,8 @@ mod tests {
     /// is recorded as timed out, which is no pass.
     #[test]
     fn a_run_over_its_limit_is_ended_and_timed_out() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("limit");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "limit");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let dir = laid(
                 &runs,
@@ -2293,7 +2296,6 @@ mod tests {
             assert_eq!((e.exit, e.signal), (None, Some(libc::SIGTERM)), "{e:?}");
             assert_eq!(supervisor.log(), ["0ns spawn /bin/sh", "1s end 100"]);
             assert_eq!(apart(&e.started, &e.ended), 1000, "{e:?}");
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2301,8 +2303,8 @@ mod tests {
     /// no pass, and its watch is ended.
     #[test]
     fn a_command_that_cannot_start_fails_with_its_reason() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("missing");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "missing");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let mut req = watched(&root.join("place"), "", "echo ready; exec sleep 300");
             req.argv = vec!["/nonexistent/check".into()];
@@ -2324,7 +2326,6 @@ mod tests {
                     "0ns end 100"
                 ]
             );
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2335,8 +2336,8 @@ mod tests {
     /// group.
     #[test]
     fn a_watch_is_ready_before_the_command_starts_and_ends_after_it() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("watch-ready");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "watch-ready");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let dir = runs.dir("p1");
             let out = dir.join("watch.out");
@@ -2378,7 +2379,6 @@ mod tests {
                 (read("watch.pgid"), read("pgid")),
                 ("100\n".into(), "101\n".into())
             );
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2389,8 +2389,8 @@ mod tests {
     /// same.
     #[test]
     fn a_watch_that_never_gets_ready_is_said_and_the_run_goes_on() {
-        crate::in_kit(|_kit, programs| {
-            let root = scratch("watch-never");
+        crate::in_kit(|kit, programs| {
+            let root = scratch(kit.state(), "watch-never");
             let runs = Runs::new(&root, "sluice".into(), programs.clone());
             let place = root.join("place");
             let watch = "echo 'no log here' >&2; exit 1";
@@ -2427,7 +2427,6 @@ mod tests {
                 supervisor.log(),
                 ["0ns spawn /bin/sh", "10s end 100", "10s spawn /bin/sh"]
             );
-            std::fs::remove_dir_all(&root).unwrap();
         })
     }
 
@@ -2481,19 +2480,20 @@ mod tests {
     /// group and its watch's are ended.
     #[test]
     fn a_run_whose_supervisor_died_is_lost_and_ended() {
-        let root = scratch("lost");
-        let (runs, host) = faked(&root);
-        let dir = laid(
-            &runs,
-            "p1",
-            &request(&root.join("place"), "sleep 300", None),
-        );
-        std::fs::write(dir.join("lock"), "4100\n").unwrap();
-        std::fs::write(dir.join("pgid"), "4101\n").unwrap();
-        std::fs::write(dir.join("watch.pgid"), "4102\n").unwrap();
-        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
-        assert_eq!(host.log(), ["end 4101", "end 4102"]);
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "lost");
+            let (runs, host) = faked(&root);
+            let dir = laid(
+                &runs,
+                "p1",
+                &request(&root.join("place"), "sleep 300", None),
+            );
+            std::fs::write(dir.join("lock"), "4100\n").unwrap();
+            std::fs::write(dir.join("pgid"), "4101\n").unwrap();
+            std::fs::write(dir.join("watch.pgid"), "4102\n").unwrap();
+            assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+            assert_eq!(host.log(), ["end 4101", "end 4102"]);
+        })
     }
 
     /// ADR 0016: removing a run runs its release command once, after its
@@ -2501,27 +2501,28 @@ mod tests {
     /// that fails is an error, and the next removal runs it again.
     #[test]
     fn removing_a_run_runs_its_release_once() {
-        let root = scratch("release");
-        let place = root.join("place");
-        let (runs, host) = faked(&root);
-        let req = releasing(&place, "true", "echo released >> log; test -f ok");
-        runs.start("p1", &req).unwrap();
-        assert!(matches!(runs.state("p1").unwrap(), RunState::Finished(_)));
-        host.answering(1, "no ok here");
-        let e = runs.remove("p1").unwrap_err();
-        assert!(format!("{e:#}").contains("no ok here"), "{e:#}");
-        assert!(runs.dir("p1").exists(), "a failed release removed its run");
-        runs.remove("p1").unwrap();
-        runs.remove("p1").unwrap();
-        assert!(!runs.dir("p1").exists());
-        let released = host.released();
-        assert_eq!(released.len(), 2, "{released:?}");
-        for r in released {
-            assert_eq!(Some(&r.argv[..]), req.release.as_deref());
-            assert_eq!(r.cwd.as_deref(), Some(place.as_path()));
-            assert_eq!(r.env, req.env);
-        }
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "release");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let req = releasing(&place, "true", "echo released >> log; test -f ok");
+            runs.start("p1", &req).unwrap();
+            assert!(matches!(runs.state("p1").unwrap(), RunState::Finished(_)));
+            host.answering(1, "no ok here");
+            let e = runs.remove("p1").unwrap_err();
+            assert!(format!("{e:#}").contains("no ok here"), "{e:#}");
+            assert!(runs.dir("p1").exists(), "a failed release removed its run");
+            runs.remove("p1").unwrap();
+            runs.remove("p1").unwrap();
+            assert!(!runs.dir("p1").exists());
+            let released = host.released();
+            assert_eq!(released.len(), 2, "{released:?}");
+            for r in released {
+                assert_eq!(Some(&r.argv[..]), req.release.as_deref());
+                assert_eq!(r.cwd.as_deref(), Some(place.as_path()));
+                assert_eq!(r.env, req.env);
+            }
+        })
     }
 
     /// Session-runs-1 clauses 94, 95: a session's place keeps a directory
@@ -2529,36 +2530,37 @@ mod tests {
     /// them all ends any still running and runs the release command once.
     #[test]
     fn a_sessions_runs_are_released_once_and_only_together() {
-        let root = scratch("session");
-        let place = root.join("place");
-        let (runs, host) = faked(&root);
-        let name = "session//work/agent-a";
-        let first = runs.next_run(name).unwrap();
-        runs.start(&first, &releasing(&place, "echo one", "echo released"))
-            .unwrap();
-        let second = runs.next_run(name).unwrap();
-        assert_ne!(first, second);
-        host.supervising(Supervises::Holds);
-        runs.start(&second, &releasing(&place, "sleep 300", "echo released"))
-            .unwrap();
-        assert!(host.released().is_empty(), "a new run released the last");
-        assert!(matches!(runs.state(&first).unwrap(), RunState::Finished(_)));
-        assert_eq!(runs.state(&second).unwrap(), RunState::Running);
-        let going = pgid(&runs, &second);
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "session");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let name = "session//work/agent-a";
+            let first = runs.next_run(name).unwrap();
+            runs.start(&first, &releasing(&place, "echo one", "echo released"))
+                .unwrap();
+            let second = runs.next_run(name).unwrap();
+            assert_ne!(first, second);
+            host.supervising(Supervises::Holds);
+            runs.start(&second, &releasing(&place, "sleep 300", "echo released"))
+                .unwrap();
+            assert!(host.released().is_empty(), "a new run released the last");
+            assert!(matches!(runs.state(&first).unwrap(), RunState::Finished(_)));
+            assert_eq!(runs.state(&second).unwrap(), RunState::Running);
+            let going = pgid(&runs, &second);
 
-        runs.remove_all(name).unwrap();
-        assert!(
-            host.log().contains(&format!("end {going}")),
-            "{:?}",
-            host.log()
-        );
-        assert_eq!(host.released().len(), 1);
-        assert!(!runs.dir(&first).exists() && !runs.dir(&second).exists());
-        // Again, nothing: no run is left to release.
-        runs.remove_all(name).unwrap();
-        runs.remove(name).unwrap();
-        assert_eq!(host.released().len(), 1);
-        std::fs::remove_dir_all(&root).unwrap();
+            runs.remove_all(name).unwrap();
+            assert!(
+                host.log().contains(&format!("end {going}")),
+                "{:?}",
+                host.log()
+            );
+            assert_eq!(host.released().len(), 1);
+            assert!(!runs.dir(&first).exists() && !runs.dir(&second).exists());
+            // Again, nothing: no run is left to release.
+            runs.remove_all(name).unwrap();
+            runs.remove(name).unwrap();
+            assert_eq!(host.released().len(), 1);
+        })
     }
 
     /// Session-runs-1 clause 95: a session's place released with a release
@@ -2567,28 +2569,29 @@ mod tests {
     /// same.
     #[test]
     fn a_sessions_runs_are_released_by_a_command_built_now() {
-        let root = scratch("session-fresh");
-        let place = root.join("place");
-        let (runs, host) = faked(&root);
-        let name = "session//work/agent-fresh";
-        let req = releasing(&place, "true", "echo old");
-        let first = runs.next_run(name).unwrap();
-        runs.start(&first, &req).unwrap();
-        let fresh = releasing(&place, "true", "echo new");
-        runs.remove_all_with(name, ReleaseWith::Fresh(Some(fresh.clone())))
-            .unwrap();
-        let released = host.released();
-        assert_eq!(released.len(), 1, "{released:?}");
-        assert_eq!(Some(&released[0].argv[..]), fresh.release.as_deref());
-        assert!(!runs.dir(&first).exists());
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "session-fresh");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let name = "session//work/agent-fresh";
+            let req = releasing(&place, "true", "echo old");
+            let first = runs.next_run(name).unwrap();
+            runs.start(&first, &req).unwrap();
+            let fresh = releasing(&place, "true", "echo new");
+            runs.remove_all_with(name, ReleaseWith::Fresh(Some(fresh.clone())))
+                .unwrap();
+            let released = host.released();
+            assert_eq!(released.len(), 1, "{released:?}");
+            assert_eq!(Some(&released[0].argv[..]), fresh.release.as_deref());
+            assert!(!runs.dir(&first).exists());
 
-        let second = runs.next_run(name).unwrap();
-        runs.start(&second, &req).unwrap();
-        runs.remove_all_with(name, ReleaseWith::Fresh(None))
-            .unwrap();
-        assert_eq!(host.released().len(), 1, "a release ran");
-        assert!(!runs.dir(&second).exists());
-        std::fs::remove_dir_all(&root).unwrap();
+            let second = runs.next_run(name).unwrap();
+            runs.start(&second, &req).unwrap();
+            runs.remove_all_with(name, ReleaseWith::Fresh(None))
+                .unwrap();
+            assert_eq!(host.released().len(), 1, "a release ran");
+            assert!(!runs.dir(&second).exists());
+        })
     }
 
     /// Record 0121: a run ended keeping its directory has its release
@@ -2597,45 +2600,46 @@ mod tests {
     /// second time, and a discard after the second runs none.
     #[test]
     fn a_run_ended_keeping_its_directory_releases_once_or_not_at_all() {
-        let root = scratch("keeping");
-        let place = root.join("place");
-        let (runs, host) = faked(&root);
-        let req = releasing(&place, "sleep 300", "echo released");
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "keeping");
+            let place = root.join("place");
+            let (runs, host) = faked(&root);
+            let req = releasing(&place, "sleep 300", "echo released");
 
-        host.supervising(Supervises::Holds);
-        runs.start("p1", &req).unwrap();
-        let going = pgid(&runs, "p1");
-        runs.release_keeping("p1").unwrap();
-        assert!(
-            host.log().contains(&format!("end {going}")),
-            "{:?}",
-            host.log()
-        );
-        assert_eq!(host.released().len(), 1);
-        assert!(runs.dir("p1").exists(), "its directory went");
-        runs.remove("p1").unwrap();
-        assert_eq!(host.released().len(), 1, "its release ran again");
-        assert!(!runs.dir("p1").exists());
+            host.supervising(Supervises::Holds);
+            runs.start("p1", &req).unwrap();
+            let going = pgid(&runs, "p1");
+            runs.release_keeping("p1").unwrap();
+            assert!(
+                host.log().contains(&format!("end {going}")),
+                "{:?}",
+                host.log()
+            );
+            assert_eq!(host.released().len(), 1);
+            assert!(runs.dir("p1").exists(), "its directory went");
+            runs.remove("p1").unwrap();
+            assert_eq!(host.released().len(), 1, "its release ran again");
+            assert!(!runs.dir("p1").exists());
 
-        host.supervising(Supervises::Holds);
-        runs.start("p2", &req).unwrap();
-        let going = pgid(&runs, "p2");
-        runs.end_keeping("p2").unwrap();
-        assert!(
-            host.log().contains(&format!("end {going}")),
-            "{:?}",
-            host.log()
-        );
-        assert!(runs.dir("p2").exists(), "its directory went");
-        runs.discard("p2").unwrap();
-        assert_eq!(host.released().len(), 1, "a release ran");
-        assert!(!runs.dir("p2").exists());
-        std::fs::remove_dir_all(&root).unwrap();
+            host.supervising(Supervises::Holds);
+            runs.start("p2", &req).unwrap();
+            let going = pgid(&runs, "p2");
+            runs.end_keeping("p2").unwrap();
+            assert!(
+                host.log().contains(&format!("end {going}")),
+                "{:?}",
+                host.log()
+            );
+            assert!(runs.dir("p2").exists(), "its directory went");
+            runs.discard("p2").unwrap();
+            assert_eq!(host.released().len(), 1, "a release ran");
+            assert!(!runs.dir("p2").exists());
+        })
     }
 
-    fn scratch(what: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("sluice-{what}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    /// The folder `what` under the kit's state folder, with its place.
+    fn scratch(state: &Path, what: &str) -> std::path::PathBuf {
+        let root = state.join(what);
         std::fs::create_dir_all(root.join("place")).unwrap();
         root
     }
@@ -2644,50 +2648,52 @@ mod tests {
     /// where its removal runs it.
     #[test]
     fn a_discarded_run_runs_no_release() {
-        let root = scratch("discard");
-        let (runs, host) = faked(&root);
-        let (cwd, marker) = (root.join("place"), root.join("released"));
-        ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
-        runs.discard("sluice/try/main/1").unwrap();
-        assert!(!runs.dir("sluice/try/main/1").exists());
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "discard");
+            let (runs, host) = faked(&root);
+            let (cwd, marker) = (root.join("place"), root.join("released"));
+            ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
+            runs.discard("sluice/try/main/1").unwrap();
+            assert!(!runs.dir("sluice/try/main/1").exists());
 
-        ended_run(&runs, "sluice/try/main/2", &cwd, &marker);
-        let release_log = runs.dir("sluice/try/main/2").join("release.log");
-        runs.discard("sluice/try/main/2").unwrap();
-        assert!(!release_log.exists());
+            ended_run(&runs, "sluice/try/main/2", &cwd, &marker);
+            let release_log = runs.dir("sluice/try/main/2").join("release.log");
+            runs.discard("sluice/try/main/2").unwrap();
+            assert!(!release_log.exists());
 
-        let session = format!("session/{}", cwd.display());
-        ended_run(&runs, &format!("{session}#1"), &cwd, &marker);
-        ended_run(&runs, &format!("{session}#2"), &cwd, &marker);
-        runs.discard(&session).unwrap();
-        assert!(!runs.dir(&format!("{session}#1")).exists());
-        assert!(host.released().is_empty(), "a release command ran");
+            let session = format!("session/{}", cwd.display());
+            ended_run(&runs, &format!("{session}#1"), &cwd, &marker);
+            ended_run(&runs, &format!("{session}#2"), &cwd, &marker);
+            runs.discard(&session).unwrap();
+            assert!(!runs.dir(&format!("{session}#1")).exists());
+            assert!(host.released().is_empty(), "a release command ran");
 
-        // Removed, the same run's release command runs.
-        ended_run(&runs, "sluice/try/main/3", &cwd, &marker);
-        runs.remove("sluice/try/main/3").unwrap();
-        assert_eq!(host.released().len(), 1);
-        std::fs::remove_dir_all(&root).unwrap();
+            // Removed, the same run's release command runs.
+            ended_run(&runs, "sluice/try/main/3", &cwd, &marker);
+            runs.remove("sluice/try/main/3").unwrap();
+            assert_eq!(host.released().len(), 1);
+        })
     }
 
     /// 123: a release command whose working copy is gone is never started;
     /// the refusal names the directory, and the run stays to be freed.
     #[test]
     fn a_release_whose_working_copy_is_gone_is_refused() {
-        let root = scratch("gone");
-        let (runs, host) = faked(&root);
-        let (cwd, marker) = (root.join("gone"), root.join("released"));
-        ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
-        let e = runs.remove("sluice/try/main/1").unwrap_err();
-        assert!(
-            format!("{e:#}").contains(&format!("{} was not run", cwd.display())),
-            "{e:#}"
-        );
-        assert!(host.released().is_empty());
-        assert!(runs.dir("sluice/try/main/1").exists());
-        runs.discard("sluice/try/main/1").unwrap();
-        assert!(!runs.dir("sluice/try/main/1").exists());
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "gone");
+            let (runs, host) = faked(&root);
+            let (cwd, marker) = (root.join("gone"), root.join("released"));
+            ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
+            let e = runs.remove("sluice/try/main/1").unwrap_err();
+            assert!(
+                format!("{e:#}").contains(&format!("{} was not run", cwd.display())),
+                "{e:#}"
+            );
+            assert!(host.released().is_empty());
+            assert!(runs.dir("sluice/try/main/1").exists());
+            runs.discard("sluice/try/main/1").unwrap();
+            assert!(!runs.dir("sluice/try/main/1").exists());
+        })
     }
 
     /// 123: a gone place's stored release runs once in the directory given,
@@ -2695,31 +2701,32 @@ mod tests {
     /// last run that stored one; and nothing runs where none was stored.
     #[test]
     fn a_gone_places_stored_release_runs_once_where_it_is_told() {
-        let root = scratch("release-gone");
-        let (runs, host) = faked(&root);
-        let (cwd, marker) = (root.join("gone"), root.join("released"));
-        let tmp = root.join("place");
-        ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
-        assert!(runs.release_gone("sluice/try/main/1", &tmp).unwrap());
-        let released = host.released();
-        assert_eq!(released.len(), 1);
-        assert_eq!(released[0].cwd.as_deref(), Some(tmp.as_path()));
-        assert_eq!(
-            released[0].argv,
-            ["/usr/bin/touch".to_string(), marker.display().to_string()]
-        );
-        assert!(runs.dir("sluice/try/main/1").join("release.log").exists());
-        assert!(!runs.release_gone("sluice/try/main/1", &tmp).unwrap());
-        assert_eq!(host.released().len(), 1, "a finished release ran again");
+        crate::in_kit(|kit, _| {
+            let root = scratch(kit.state(), "release-gone");
+            let (runs, host) = faked(&root);
+            let (cwd, marker) = (root.join("gone"), root.join("released"));
+            let tmp = root.join("place");
+            ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
+            assert!(runs.release_gone("sluice/try/main/1", &tmp).unwrap());
+            let released = host.released();
+            assert_eq!(released.len(), 1);
+            assert_eq!(released[0].cwd.as_deref(), Some(tmp.as_path()));
+            assert_eq!(
+                released[0].argv,
+                ["/usr/bin/touch".to_string(), marker.display().to_string()]
+            );
+            assert!(runs.dir("sluice/try/main/1").join("release.log").exists());
+            assert!(!runs.release_gone("sluice/try/main/1", &tmp).unwrap());
+            assert_eq!(host.released().len(), 1, "a finished release ran again");
 
-        let session = format!("session/{}", cwd.display());
-        ended_run(&runs, &format!("{session}#1"), &cwd, &marker);
-        std::fs::create_dir_all(runs.dir(&format!("{session}#2"))).unwrap();
-        assert!(runs.release_gone(&session, &tmp).unwrap());
-        assert_eq!(host.released().len(), 2);
+            let session = format!("session/{}", cwd.display());
+            ended_run(&runs, &format!("{session}#1"), &cwd, &marker);
+            std::fs::create_dir_all(runs.dir(&format!("{session}#2"))).unwrap();
+            assert!(runs.release_gone(&session, &tmp).unwrap());
+            assert_eq!(host.released().len(), 2);
 
-        assert!(!runs.release_gone("sluice/try/main/9", &tmp).unwrap());
-        std::fs::remove_dir_all(&root).unwrap();
+            assert!(!runs.release_gone("sluice/try/main/9", &tmp).unwrap());
+        })
     }
 
     /// A name that fits is written as it was before names were shortened.

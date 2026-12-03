@@ -817,15 +817,17 @@ mod tests {
     /// too (the change `a-gone-repository-is-told-as-gone`).
     #[test]
     fn a_repository_is_gone_once_its_git_directory_holds_none() {
-        let dir = std::env::temp_dir().join(format!("sluice-gone-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("objects")).unwrap();
-        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert!(!repository_gone(&dir));
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(repository_gone(&dir));
-        std::fs::create_dir_all(dir.join("sluice/main")).unwrap();
-        assert!(repository_gone(&dir), "a folder of records alone");
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("gone");
+            std::fs::create_dir_all(dir.join("objects")).unwrap();
+            std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            assert!(!repository_gone(&dir));
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(repository_gone(&dir));
+            std::fs::create_dir_all(dir.join("sluice/main")).unwrap();
+            assert!(repository_gone(&dir), "a folder of records alone");
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
     }
 
     /// git's answer, as `git` exits with `code` printing `stdout`.
@@ -866,21 +868,23 @@ mod tests {
     /// prints nothing, has none (equip's and exec's working copy).
     #[test]
     fn a_folder_in_no_worktree_has_no_top() {
-        let (asked, git) = asking_git(0, "/work/tree\n");
-        let top = worktree_top(Path::new("/work/tree/a"), &git.programs());
-        assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
-        assert_eq!(
-            asked.lock().unwrap().as_slice(),
-            [(
-                vec!["rev-parse".to_string(), "--show-toplevel".to_string()],
-                Some(PathBuf::from("/work/tree/a"))
-            )]
-        );
-        for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
-            let (_, git) = asking_git(code, stdout);
-            let top = worktree_top(Path::new("/bare.git"), &git.programs());
-            assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
-        }
+        crate::in_kit(|_kit, _| {
+            let (asked, git) = asking_git(0, "/work/tree\n");
+            let top = worktree_top(Path::new("/work/tree/a"), &git.programs());
+            assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
+            assert_eq!(
+                asked.lock().unwrap().as_slice(),
+                [(
+                    vec!["rev-parse".to_string(), "--show-toplevel".to_string()],
+                    Some(PathBuf::from("/work/tree/a"))
+                )]
+            );
+            for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
+                let (_, git) = asking_git(code, stdout);
+                let top = worktree_top(Path::new("/bare.git"), &git.programs());
+                assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
+            }
+        })
     }
 
     /// A revision reads as the commit git names for it, asked in the
@@ -888,30 +892,32 @@ mod tests {
     /// branch or commit has among them, reads as none.
     #[test]
     fn a_revision_reads_as_the_commit_git_verifies() {
-        let full = "0123456789abcdef0123456789abcdef01234567";
-        let (asked, git) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
-        let read = revision_in(Path::new("/work/tree"), "-main", &git.programs());
-        assert_eq!(read.unwrap().as_deref(), Some(full));
-        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            asked.lock().unwrap().as_slice(),
-            [(
-                words(&[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    "--end-of-options",
-                    "-main^{commit}"
-                ]),
-                Some(PathBuf::from("/work/tree"))
-            )],
-            "a revision that starts with a dash is never read as an option"
-        );
-        for (code, stdout) in [(1, ""), (0, "")] {
-            let (_, git) = asking_git(code, stdout);
-            let read = revision_in(Path::new("/w"), "nowhere", &git.programs());
-            assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
-        }
+        crate::in_kit(|_kit, _| {
+            let full = "0123456789abcdef0123456789abcdef01234567";
+            let (asked, git) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
+            let read = revision_in(Path::new("/work/tree"), "-main", &git.programs());
+            assert_eq!(read.unwrap().as_deref(), Some(full));
+            let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+            assert_eq!(
+                asked.lock().unwrap().as_slice(),
+                [(
+                    words(&[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        "--end-of-options",
+                        "-main^{commit}"
+                    ]),
+                    Some(PathBuf::from("/work/tree"))
+                )],
+                "a revision that starts with a dash is never read as an option"
+            );
+            for (code, stdout) in [(1, ""), (0, "")] {
+                let (_, git) = asking_git(code, stdout);
+                let read = revision_in(Path::new("/w"), "nowhere", &git.programs());
+                assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
+            }
+        })
     }
 
     // `sluice forge check` over a repository built with gix and the fake
@@ -933,8 +939,8 @@ mod tests {
 
     /// A repository whose `main`, here and as last fetched from `origin`
     /// on GitHub, holds `policy`.
-    fn on_github(name: &str, policy: &str) -> ScratchRepo {
-        let repo = ScratchRepo::new(name);
+    fn on_github(kit: &weir_resident::kit::Kit, name: &str, policy: &str) -> ScratchRepo {
+        let repo = ScratchRepo::new(kit.state(), name);
         let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
         repo.set_ref("refs/heads/main", &main);
         repo.set_ref("refs/remotes/origin/main", &main);
@@ -946,8 +952,9 @@ mod tests {
     /// it needs and the one bypass of `main`'s ruleset, its pool's workflow
     /// on `main` as `workflow` holds it, and only `main` may use its
     /// `sluice` environment.
-    fn github(workflow: Option<String>) -> Api {
+    fn github(kit: &weir_resident::kit::Kit, workflow: Option<String>) -> Api {
         use base64::Engine;
+        let now = crate::kit_clock(kit);
         let workflow = workflow.map(|w| base64::engine::general_purpose::STANDARD.encode(w));
         Api::start(move |r| {
             let path = r.path.as_str();
@@ -962,7 +969,7 @@ mod tests {
                 );
             }
             if path == "/app/installations/7/access_tokens" {
-                let ends = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+                let ends = now() + chrono::TimeDelta::hours(1);
                 return answer(
                     201,
                     json!({
@@ -1022,16 +1029,21 @@ mod tests {
     /// What `sluice forge check <branch>` finds in `repo` on `host`, its app
     /// on `api`, the operator's token `operator`.
     fn checked(
+        kit: &weir_resident::kit::Kit,
         repo: &ScratchRepo,
         branch: &str,
         host: &Instance,
         api: &Api,
     ) -> Vec<github::check::Finding> {
         let open = |_: &crate::instance::Forge| {
-            Ok(
-                github::App::new(4242, KEY, api.url(), Box::new(chrono::Utc::now), skipping())?
-                    .answered_by(api.answerer()),
-            )
+            Ok(github::App::new(
+                4242,
+                KEY,
+                api.url(),
+                Box::new(crate::kit_clock(kit)),
+                skipping(),
+            )?
+            .answered_by(api.answerer()))
         };
         findings(
             repo.path(),
@@ -1040,7 +1052,7 @@ mod tests {
             &open,
             &|| Some("operator".into()),
             skipping(),
-            &crate::runs::fake::Host::new().programs(),
+            &crate::kit_programs(kit),
         )
         .unwrap()
     }
@@ -1056,31 +1068,33 @@ mod tests {
     /// saying so in its line and in its document, and asks GitHub nothing.
     #[test]
     fn a_host_with_no_forge_table_fails_the_check() {
-        let repo = on_github("forge-check-no-forge", POOL_POLICY);
-        let api = github(None);
-        let found = checked(&repo, "main", &host(false), &api);
-        let (code, lines) = said("main", &found, false);
-        assert_eq!(code, 1, "{lines}");
-        assert!(
-            lines.starts_with("failed  the host's config has no [forge] table"),
-            "{lines}"
-        );
-        let (code, doc) = said("main", &found, true);
-        assert_eq!(code, 1);
-        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
-        assert_eq!(
-            (&doc["branch"], &doc["ok"]),
-            (&json!("main"), &json!(false))
-        );
-        assert_eq!(doc["checks"][0]["ok"], false);
-        assert!(
-            doc["checks"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("no [forge] table"),
-            "{doc}"
-        );
-        assert!(api.requests().is_empty(), "{:?}", api.requests());
+        crate::in_kit(|kit, _| {
+            let repo = on_github(&kit, "forge-check-no-forge", POOL_POLICY);
+            let api = github(&kit, None);
+            let found = checked(&kit, &repo, "main", &host(false), &api);
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.starts_with("failed  the host's config has no [forge] table"),
+                "{lines}"
+            );
+            let (code, doc) = said("main", &found, true);
+            assert_eq!(code, 1);
+            let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            assert_eq!(
+                (&doc["branch"], &doc["ok"]),
+                (&json!("main"), &json!(false))
+            );
+            assert_eq!(doc["checks"][0]["ok"], false);
+            assert!(
+                doc["checks"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no [forge] table"),
+                "{doc}"
+            );
+            assert!(api.requests().is_empty(), "{:?}", api.requests());
+        })
     }
 
     /// satisfies: record 0119 (design D14, as amended 2026-11-18); the
@@ -1092,71 +1106,74 @@ mod tests {
     /// document too.
     #[test]
     fn the_check_reads_the_pool_the_branchs_policy_names() {
-        let repo = on_github("forge-check-pool", POOL_POLICY);
-        let pools = [
-            "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
-            "ok      the app may run o/r's workflows",
-            "ok      only main may use o/r's sluice environment",
-        ];
-        let found = checked(&repo, "main", &host(true), &github(None));
-        let (code, lines) = said("main", &found, false);
-        assert_eq!(code, 1, "{lines}");
-        assert!(
-            lines.contains("ok      [forge] key /etc/sluice/app.pem reads"),
-            "{lines}"
-        );
-        assert!(
-            lines.contains("ok      app 4242 makes a token for o/r"),
-            "{lines}"
-        );
-        assert!(
-            lines.contains(
-                "failed  main holds no .github/workflows/sluice.yml: sluice init actions writes \
-                 it, to land on main"
-            ),
-            "{lines}"
-        );
-        for line in pools {
-            assert!(lines.contains(line), "{line}\n{lines}");
-        }
-        // A branch not yet made: its pools are main's, which it is made from.
-        let found = checked(&repo, "feature/x", &host(true), &github(None));
-        let (code, lines) = said("feature/x", &found, false);
-        assert_eq!(code, 1, "{lines}");
-        assert!(
-            lines
-                .contains("ok      feature/x is not made yet; main's policy puts it on its remote"),
-            "{lines}"
-        );
-        assert!(
-            lines.contains("failed  main holds no .github/workflows/sluice.yml"),
-            "{lines}"
-        );
+        crate::in_kit(|kit, _| {
+            let repo = on_github(&kit, "forge-check-pool", POOL_POLICY);
+            let pools = [
+                "ok      the signer forge verifies .github/workflows/sluice.yml at refs/heads/main",
+                "ok      the app may run o/r's workflows",
+                "ok      only main may use o/r's sluice environment",
+            ];
+            let found = checked(&kit, &repo, "main", &host(true), &github(&kit, None));
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.contains("ok      [forge] key /etc/sluice/app.pem reads"),
+                "{lines}"
+            );
+            assert!(
+                lines.contains("ok      app 4242 makes a token for o/r"),
+                "{lines}"
+            );
+            assert!(
+                lines.contains(
+                    "failed  main holds no .github/workflows/sluice.yml: sluice init actions writes \
+                     it, to land on main"
+                ),
+                "{lines}"
+            );
+            for line in pools {
+                assert!(lines.contains(line), "{line}\n{lines}");
+            }
+            // A branch not yet made: its pools are main's, which it is made from.
+            let found = checked(&kit, &repo, "feature/x", &host(true), &github(&kit, None));
+            let (code, lines) = said("feature/x", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.contains(
+                    "ok      feature/x is not made yet; main's policy puts it on its remote"
+                ),
+                "{lines}"
+            );
+            assert!(
+                lines.contains("failed  main holds no .github/workflows/sluice.yml"),
+                "{lines}"
+            );
 
-        let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
-            .unwrap()
-            .pools[0];
-        let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
-        let found = checked(&repo, "main", &host(true), &github(Some(wants)));
-        let (code, lines) = said("main", &found, false);
-        assert_eq!(code, 0, "{lines}");
-        assert!(
-            lines.contains(
-                "ok      .github/workflows/sluice.yml on main is as sluice init actions writes it"
-            ),
-            "{lines}"
-        );
-        assert!(lines.contains("lets only app 4242 through"), "{lines}");
-        for line in pools {
-            assert!(lines.contains(line), "{line}\n{lines}");
-        }
-        let (code, doc) = said("main", &found, true);
-        assert_eq!(code, 0);
-        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
-        assert_eq!(doc["ok"], true);
-        let checks = doc["checks"].as_array().unwrap();
-        assert!(checks.iter().all(|c| c["ok"] == true), "{doc}");
-        assert_eq!(checks.len(), found.len());
+            let pool = &sluice_core::policy::Policy::parse(POOL_POLICY)
+                .unwrap()
+                .pools[0];
+            let wants = github::workflows::sluice(crate::VERSION, &pool.runners);
+            let found = checked(&kit, &repo, "main", &host(true), &github(&kit, Some(wants)));
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 0, "{lines}");
+            assert!(
+                lines.contains(
+                    "ok      .github/workflows/sluice.yml on main is as sluice init actions writes it"
+                ),
+                "{lines}"
+            );
+            assert!(lines.contains("lets only app 4242 through"), "{lines}");
+            for line in pools {
+                assert!(lines.contains(line), "{line}\n{lines}");
+            }
+            let (code, doc) = said("main", &found, true);
+            assert_eq!(code, 0);
+            let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            assert_eq!(doc["ok"], true);
+            let checks = doc["checks"].as_array().unwrap();
+            assert!(checks.iter().all(|c| c["ok"] == true), "{doc}");
+            assert_eq!(checks.len(), found.len());
+        })
     }
 
     /// The forge-identity spec's "A policy forge check cannot read whole":
@@ -1164,20 +1181,22 @@ mod tests {
     /// and its pools go unread.
     #[test]
     fn a_policy_refused_whole_reads_no_pool() {
-        let policy = format!("{POOL_POLICY}\n[landing]\nsubject = \"{{nope}}\"\n");
-        let repo = on_github("forge-check-refused", &policy);
-        let found = checked(&repo, "main", &host(true), &github(None));
-        let (code, lines) = said("main", &found, false);
-        assert_eq!(code, 1, "{lines}");
-        assert!(
-            lines.contains("failed  main's policy at ")
-                && lines.contains("is refused, so its pools are not read: ")
-                && lines.contains("[landing] subject names {nope}"),
-            "{lines}"
-        );
-        assert!(
-            !lines.contains("verifies .github/workflows/sluice.yml"),
-            "{lines}"
-        );
+        crate::in_kit(|kit, _| {
+            let policy = format!("{POOL_POLICY}\n[landing]\nsubject = \"{{nope}}\"\n");
+            let repo = on_github(&kit, "forge-check-refused", &policy);
+            let found = checked(&kit, &repo, "main", &host(true), &github(&kit, None));
+            let (code, lines) = said("main", &found, false);
+            assert_eq!(code, 1, "{lines}");
+            assert!(
+                lines.contains("failed  main's policy at ")
+                    && lines.contains("is refused, so its pools are not read: ")
+                    && lines.contains("[landing] subject names {nope}"),
+                "{lines}"
+            );
+            assert!(
+                !lines.contains("verifies .github/workflows/sluice.yml"),
+                "{lines}"
+            );
+        })
     }
 }

@@ -410,7 +410,7 @@ impl CredentialCommand {
 mod tests {
 
     use super::*;
-    use weir_resident::kit::{self, Answer as Scripted};
+    use weir_resident::kit::Answer as Scripted;
 
     fn asked() -> Asked {
         Asked {
@@ -539,7 +539,7 @@ mod tests {
     /// its exit not read (record 0108), through the child call it is given.
     #[test]
     fn erase_tells_the_command_the_refused_token() {
-        kit::run(crate::kit_setup(), |kit| async move {
+        crate::in_kit(|kit, _| {
             let scripted = kit.scripted();
             scripted.script("/opt/helper", &["erase"], Scripted::code(1));
             CredentialCommand::new("/opt/helper", Vec::new()).erase(
@@ -570,7 +570,7 @@ mod tests {
     /// (`end_to_end::forge::tools::sluice_forge_check_starts_the_hosts_credential_command`).
     #[test]
     fn a_credential_command_is_asked_as_git_asks_a_helper() {
-        kit::run(crate::kit_setup(), |kit| async move {
+        crate::in_kit(|kit, _| {
             let scripted = kit.scripted();
             scripted.script(
                 "/opt/helper",

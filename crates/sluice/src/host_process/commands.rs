@@ -809,33 +809,35 @@ mod tests {
     /// The change `sluice-host-runs-a-sessions-checks`, design D3, D4: a
     /// session's wait for a slot whose client stopped it lets its wait go
     /// at its next look, so it is counted nowhere.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
-        let room = Shared::new(super::super::room::Room::new(1, 0));
-        let repository = PathBuf::from("/host/r.git");
-        let waiter = room.lock().wait(&repository, Some("main"));
-        assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
-        let mut waiting = Waiting {
-            room: room.clone(),
-            repository: repository.clone(),
-            branch: "main".into(),
-            waiter: Some(waiter),
-            said: None,
-            changed: room.subscribe(),
-            runtime: tokio::runtime::Handle::current(),
-            stopped: {
-                let stopped = CancellationToken::new();
-                stopped.cancel();
-                stopped
-            },
-        };
-        assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
-        assert_eq!(
-            room.lock().waiting(Instant::now()).sessions,
-            0,
-            "counted nowhere"
-        );
-        assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
+    #[test]
+    fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let room = Shared::new(super::super::room::Room::new(1, 0));
+            let repository = PathBuf::from("/host/r.git");
+            let waiter = room.lock().wait(&repository, Some("main"));
+            assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
+            let mut waiting = Waiting {
+                room: room.clone(),
+                repository: repository.clone(),
+                branch: "main".into(),
+                waiter: Some(waiter),
+                said: None,
+                changed: room.subscribe(),
+                runtime: tokio::runtime::Handle::current(),
+                stopped: {
+                    let stopped = CancellationToken::new();
+                    stopped.cancel();
+                    stopped
+                },
+            };
+            assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
+            assert_eq!(
+                room.lock().waiting(Instant::now()).sessions,
+                0,
+                "counted nowhere"
+            );
+            assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
+        });
     }
 
     /// Design D4: a command's pause ends at once at its stop, waiting on the

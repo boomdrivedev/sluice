@@ -11,21 +11,25 @@ use crate::instance::{HostCache, Instance};
 use crate::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
 use sluice_seams::{Limits, Place, RunRequest, Setting, Settings, Tests};
 
-/// A folder of the test's own, removed when it drops.
-struct Scratch(tempfile::TempDir);
+/// A folder of the test's own, `name` under the kit's state folder, and
+/// the programs of the kit's scripted child call.
+struct Scratch {
+    path: PathBuf,
+    programs: crate::programs::Programs,
+}
 
 impl Scratch {
-    fn new(name: &str) -> Scratch {
-        Scratch(
-            tempfile::Builder::new()
-                .prefix(&format!("sluice-{name}-"))
-                .tempdir()
-                .unwrap(),
-        )
+    fn new(kit: &weir_resident::kit::Kit, name: &str) -> Scratch {
+        let path = kit.state().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Scratch {
+            path,
+            programs: crate::kit_programs(kit),
+        }
     }
 
     fn path(&self) -> &Path {
-        self.0.path()
+        &self.path
     }
 }
 
@@ -41,12 +45,16 @@ fn start(tests: &dyn Tests, request: &RunRequest) -> anyhow::Result<sluice_seams
 /// scratch directory standing for the repository's common directory:
 /// nothing of git is read, so none is made.
 fn profile(common: &Scratch) -> Checks {
-    caching_at(common.path(), Vec::new())
+    caching_at(&common.programs, common.path(), Vec::new())
 }
 
 /// The check profile of the repository whose common directory is
 /// `common`, on a host that declares `caches`.
-fn caching_at(common: &Path, caches: Vec<HostCache>) -> Checks {
+fn caching_at(
+    programs: &crate::programs::Programs,
+    common: &Path,
+    caches: Vec<HostCache>,
+) -> Checks {
     Checks::new(
         common,
         PathBuf::from("sluice"),
@@ -64,7 +72,7 @@ fn caching_at(common: &Path, caches: Vec<HostCache>) -> Checks {
             aws: Default::default(),
             managed: false,
         },
-        crate::runs::fake::Host::new().programs(),
+        programs.clone(),
     )
     .with_running(common.join("host-running"))
 }
@@ -105,65 +113,74 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
 /// inside it refuses the run before anything of it runs, naming the cache.
 #[test]
 fn a_cache_holding_the_checkout_is_refused() {
-    let repo = Scratch::new("checks-cache-checkout");
-    let common = repo.path().join(".git");
-    std::fs::create_dir_all(&common).unwrap();
-    let at = "0123456789abcdef0123456789abcdef01234567";
-    let parent = repo.path().parent().unwrap().to_path_buf();
-    for (name, dir, how) in [
-        ("p1", parent, "holds"),
-        ("p2", repo.path().to_path_buf(), "is"),
-        ("p3", repo.path().join(".cache/sccache"), "lies inside"),
-    ] {
-        let c = caching_at(
-            &common,
-            vec![HostCache {
-                dir: dir.clone(),
-                socket: None,
-                env: Default::default(),
-            }],
-        );
-        let err = format!(
-            "{:#}",
-            start(&c, &placed(repo.path(), at, name, command("touch ran"))).unwrap_err()
-        );
-        assert!(
-            err.contains(&format!("dir {} {how} this run's checkout", dir.display())),
-            "{err}"
-        );
-        assert!(err.contains("outside every checkout"), "{err}");
-        assert!(!c.runs().dir(name).join("request.json").exists());
-    }
-    assert!(!repo.path().join("ran").exists());
+    crate::in_kit(|kit, programs| {
+        let repo = Scratch::new(&kit, "checks-cache-checkout");
+        let common = repo.path().join(".git");
+        std::fs::create_dir_all(&common).unwrap();
+        let at = "0123456789abcdef0123456789abcdef01234567";
+        let parent = repo.path().parent().unwrap().to_path_buf();
+        for (name, dir, how) in [
+            ("p1", parent, "holds"),
+            ("p2", repo.path().to_path_buf(), "is"),
+            ("p3", repo.path().join(".cache/sccache"), "lies inside"),
+        ] {
+            let c = caching_at(
+                &programs,
+                &common,
+                vec![HostCache {
+                    dir: dir.clone(),
+                    socket: None,
+                    env: Default::default(),
+                }],
+            );
+            let err = format!(
+                "{:#}",
+                start(&c, &placed(repo.path(), at, name, command("touch ran"))).unwrap_err()
+            );
+            assert!(
+                err.contains(&format!("dir {} {how} this run's checkout", dir.display())),
+                "{err}"
+            );
+            assert!(err.contains("outside every checkout"), "{err}");
+            assert!(!c.runs().dir(name).join("request.json").exists());
+        }
+        assert!(!repo.path().join("ran").exists());
+    })
 }
 
 /// 71: the bound is the instance's.
 #[test]
 fn the_bound_is_the_instances() {
-    let repo = Scratch::new("checks-bound");
-    assert_eq!(profile(&repo).bound().unwrap(), 2);
+    crate::in_kit(|kit, _| {
+        let repo = Scratch::new(&kit, "checks-bound");
+        assert_eq!(profile(&repo).bound().unwrap(), 2);
+    })
 }
 
 /// A policy that names no runner, or one sluice lacks, refuses the run.
 #[test]
 fn an_unknown_runner_is_refused() {
-    let dir = Scratch::new("checks-runner");
-    let common = dir.path().join(".git");
-    std::fs::create_dir_all(&common).unwrap();
-    let c = caching_at(&common, Vec::new());
-    let at = "0123456789abcdef0123456789abcdef01234567";
-    assert!(start(&c, &placed(dir.path(), at, "p1", Settings::new())).is_err());
-    let tests = Settings::from([("runner".into(), Setting::Text("make".into()))]);
-    assert!(start(&c, &placed(dir.path(), at, "p2", tests)).is_err());
+    crate::in_kit(|kit, programs| {
+        let dir = Scratch::new(&kit, "checks-runner");
+        let common = dir.path().join(".git");
+        std::fs::create_dir_all(&common).unwrap();
+        let c = caching_at(&programs, &common, Vec::new());
+        let at = "0123456789abcdef0123456789abcdef01234567";
+        assert!(start(&c, &placed(dir.path(), at, "p1", Settings::new())).is_err());
+        let tests = Settings::from([("runner".into(), Setting::Text("make".into()))]);
+        assert!(start(&c, &placed(dir.path(), at, "p2", tests)).is_err());
+    })
 }
 
 /// 84: a run that asks for no engine is met, with no socket looked at.
 #[test]
 fn a_run_that_asks_for_no_engine_is_met_with_none() {
-    let repo = Scratch::new("checks-engine-unasked");
-    let dir = Scratch::new("e");
-    let c = profile(&repo).with_engine_sockets(vec![dir.path().join("e.sock")]);
-    assert_eq!(c.unmet(&Limits::default()).unwrap(), None);
+    crate::in_kit(|kit, _| {
+        let repo = Scratch::new(&kit, "checks-engine-unasked");
+        let dir = Scratch::new(&kit, "e");
+        let c = profile(&repo).with_engine_sockets(vec![dir.path().join("e.sock")]);
+        assert_eq!(c.unmet(&Limits::default()).unwrap(), None);
+    })
 }
 
 /// A TCP endpoint on this host's loopback at `port`, plain or over `tls`.
@@ -236,58 +253,60 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
 /// core subtracts from the bound.
 #[test]
 fn the_check_seam_counts_the_hosts_running_checks() {
-    use crate::host_count::{Entry, Kind};
-    use crate::instance::Instance;
-    use crate::profiles::checks::Checks;
-    use sluice_seams::{Running, Tests};
+    crate::in_kit(|kit, programs| {
+        use crate::host_count::{Entry, Kind};
+        use crate::instance::Instance;
+        use crate::profiles::checks::Checks;
+        use sluice_seams::{Running, Tests};
 
-    let dir = Scratch::new("sessions-checks");
-    let checks = Checks::new(
-        dir.path(),
-        PathBuf::from("sluice"),
-        Instance {
-            bound: 2,
-            reserved: 0,
-            processors: 2,
-            forge: None,
-            signing: None,
-            peers: Default::default(),
-            systems: None,
-            caches: Vec::new(),
-            expire_after: sluice_core::EXPIRE_AFTER,
-            telemetry: None,
-            aws: Default::default(),
-            managed: false,
-        },
-        crate::runs::fake::Host::new().programs(),
-    )
-    .with_sessions(dir.path().join("sessions"))
-    .with_running(dir.path().join("running"));
-    assert_eq!(checks.running().unwrap(), Running::default());
-    let (run_dir, a) = supervised(dir.path(), "run-a");
-    let entry = Entry {
-        kind: Kind::Session,
-        repository: dir.path().join("another.git"),
-        place: "session//work/a".into(),
-        run_dir,
-        pid: std::process::id(),
-        admitted: "2026-10-23T09:00:00Z".into(),
-        branch: None,
-    };
-    checks
-        .host_count()
-        .unwrap()
-        .admit(&entry, 2)
-        .unwrap()
-        .expect("room under the bound")
-        .started();
-    assert_eq!(
-        checks.running().unwrap(),
-        Running {
-            queue: 0,
-            sessions: 1
-        }
-    );
-    drop(a);
-    assert_eq!(checks.running().unwrap(), Running::default());
+        let dir = Scratch::new(&kit, "sessions-checks");
+        let checks = Checks::new(
+            dir.path(),
+            PathBuf::from("sluice"),
+            Instance {
+                bound: 2,
+                reserved: 0,
+                processors: 2,
+                forge: None,
+                signing: None,
+                peers: Default::default(),
+                systems: None,
+                caches: Vec::new(),
+                expire_after: sluice_core::EXPIRE_AFTER,
+                telemetry: None,
+                aws: Default::default(),
+                managed: false,
+            },
+            programs.clone(),
+        )
+        .with_sessions(dir.path().join("sessions"))
+        .with_running(dir.path().join("running"));
+        assert_eq!(checks.running().unwrap(), Running::default());
+        let (run_dir, a) = supervised(dir.path(), "run-a");
+        let entry = Entry {
+            kind: Kind::Session,
+            repository: dir.path().join("another.git"),
+            place: "session//work/a".into(),
+            run_dir,
+            pid: std::process::id(),
+            admitted: "2026-10-23T09:00:00Z".into(),
+            branch: None,
+        };
+        checks
+            .host_count()
+            .unwrap()
+            .admit(&entry, 2)
+            .unwrap()
+            .expect("room under the bound")
+            .started();
+        assert_eq!(
+            checks.running().unwrap(),
+            Running {
+                queue: 0,
+                sessions: 1
+            }
+        );
+        drop(a);
+        assert_eq!(checks.running().unwrap(), Running::default());
+    })
 }

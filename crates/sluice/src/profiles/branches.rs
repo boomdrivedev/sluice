@@ -608,40 +608,46 @@ mod tests {
     /// remote.
     #[test]
     fn a_bolt_only_fetched_here_lands_on_its_remote() {
-        use crate::profiles::pushed_refs::fake::{commit_over, World};
-        let world = World::new("branches-fetched-bolt", &[(".config/sluice.toml", ORIGIN)]);
-        let main = world.on_origin("refs/heads/main").unwrap();
-        world.origin.set_ref("refs/heads/bolt/y", &main);
-        let repo = world.clone("host");
-        let local = LocalRefs::open(repo.path()).unwrap();
-        assert_eq!(local.read("bolt/y").unwrap(), None, "no copy of its own");
-        let b = Branches::open_as(
-            repo.path(),
-            None,
-            Arc::new(retry::Policy::command().recording()),
-            crate::runs::fake::Host::new().programs(),
-        )
-        .unwrap()
-        .through(world.remotes.clone());
-        assert_eq!(b.remote("bolt/y").unwrap().as_deref(), Some("origin"));
-        assert_eq!(b.read("bolt/y").unwrap(), Some(main.clone()));
-        let head = commit_over(&repo, &main, &[("b.txt", "b\n")]);
-        let landing = LandingCommit {
-            parent: main.clone(),
-            head: head.clone(),
-            tree_of: repo.commit(
-                &[&main, &head],
-                &[(".config/sluice.toml", ORIGIN), ("b.txt", "b\n")],
-            ),
-            message: "land\n".into(),
-        };
-        let to = b.commit("bolt/y", &landing).unwrap();
-        assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
-        assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
-        assert_eq!(
-            local.read("bolt/y").unwrap(),
-            None,
-            "still no copy of its own"
-        );
+        crate::in_kit(|kit, programs| {
+            use crate::profiles::pushed_refs::fake::{commit_over, World};
+            let world = World::new(
+                &kit,
+                "branches-fetched-bolt",
+                &[(".config/sluice.toml", ORIGIN)],
+            );
+            let main = world.on_origin("refs/heads/main").unwrap();
+            world.origin.set_ref("refs/heads/bolt/y", &main);
+            let repo = world.clone("host");
+            let local = LocalRefs::open(repo.path()).unwrap();
+            assert_eq!(local.read("bolt/y").unwrap(), None, "no copy of its own");
+            let b = Branches::open_as(
+                repo.path(),
+                None,
+                Arc::new(retry::Policy::command().recording()),
+                programs.clone(),
+            )
+            .unwrap()
+            .through(world.remotes.clone());
+            assert_eq!(b.remote("bolt/y").unwrap().as_deref(), Some("origin"));
+            assert_eq!(b.read("bolt/y").unwrap(), Some(main.clone()));
+            let head = commit_over(&repo, &main, &[("b.txt", "b\n")]);
+            let landing = LandingCommit {
+                parent: main.clone(),
+                head: head.clone(),
+                tree_of: repo.commit(
+                    &[&main, &head],
+                    &[(".config/sluice.toml", ORIGIN), ("b.txt", "b\n")],
+                ),
+                message: "land\n".into(),
+            };
+            let to = b.commit("bolt/y", &landing).unwrap();
+            assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
+            assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
+            assert_eq!(
+                local.read("bolt/y").unwrap(),
+                None,
+                "still no copy of its own"
+            );
+        })
     }
 }

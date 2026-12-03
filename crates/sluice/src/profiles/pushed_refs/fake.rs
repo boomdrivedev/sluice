@@ -357,25 +357,37 @@ fn descends(repo: &gix::Repository, tip: ObjectId, old: ObjectId) -> Result<bool
 }
 
 /// A remote, `origin`, and the hosts that clone it, each a repository
-/// built in the test's process with gix, reached through one fake way.
+/// built in the test's process with gix under the kit's state folder,
+/// reached through one fake way, each program run through the kit's
+/// scripted child call.
 pub(crate) struct World {
     pub remotes: Arc<Remotes>,
     pub origin: ScratchRepo,
     name: String,
+    state: PathBuf,
+    programs: crate::programs::Programs,
 }
 
 impl World {
-    /// `origin`, its `main` a commit holding `files`; `name`, distinct
-    /// for each test, names the test's folders.
-    pub fn new(name: &str, files: &[(&str, &str)]) -> World {
-        let origin = ScratchRepo::new(&format!("{name}-origin"));
+    /// `origin`, its `main` a commit holding `files`, in `kit`'s state
+    /// folder; `name` names the test's folders.
+    pub fn new(kit: &weir_resident::kit::Kit, name: &str, files: &[(&str, &str)]) -> World {
+        let origin = ScratchRepo::new(kit.state(), &format!("{name}-origin"));
         let main = origin.commit(&[], files);
         origin.set_ref("refs/heads/main", &main);
         World {
             remotes: Remotes::new(),
             origin,
             name: name.into(),
+            state: kit.state().to_path_buf(),
+            programs: crate::kit_programs(kit),
         }
+    }
+
+    /// The programs of the kit's scripted child call, which a profile of
+    /// the world runs its programs through.
+    pub fn programs(&self) -> crate::programs::Programs {
+        self.programs.clone()
     }
 
     /// A host's clone of `origin`, as `git clone` leaves one: the remote
@@ -383,7 +395,7 @@ impl World {
     /// `main` at origin's. The clone's own fetch is not among the calls
     /// the world's way counts.
     pub fn clone(&self, host: &str) -> ScratchRepo {
-        let repo = ScratchRepo::new(&format!("{}-{host}", self.name));
+        let repo = ScratchRepo::new(&self.state, &format!("{}-{host}", self.name));
         repo.config(&format!(
             "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
             self.origin.path().display()
@@ -466,7 +478,7 @@ impl World {
             identity,
             policy,
             self.remotes.clone(),
-            crate::runs::fake::Host::new().programs(),
+            self.programs.clone(),
         )
         .unwrap()
     }
