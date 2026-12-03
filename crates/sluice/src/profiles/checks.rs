@@ -73,7 +73,7 @@ use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
 use crate::instance::{HostCache, Instance};
-use crate::runs::{Ended, Processes, Request, RunState, Runs, System};
+use crate::runs::{Ended, Processes, Request, RunState, Runs};
 use crate::sessions::Sessions;
 
 mod engine;
@@ -1800,7 +1800,8 @@ fn not_run_exits(tests: &Settings) -> Result<Vec<i32>> {
 /// policy's `[tests]` and limits state it now, under the same executor,
 /// toolchain and environment its runs had, ports and the host's `caches`
 /// included; `None` when the policy names no release command. What the
-/// toolchain and the executor write goes in `dir`.
+/// toolchain and the executor write goes in `dir`, and its toolchain is
+/// entered through `processes`.
 pub fn release_request(
     place: &Place,
     tests: &Settings,
@@ -1808,6 +1809,7 @@ pub fn release_request(
     jobs: usize,
     caches: &[HostCache],
     dir: &Path,
+    processes: &dyn Processes,
 ) -> Result<Option<Request>> {
     let Some(release) = release_argv(tests)? else {
         return Ok(None);
@@ -1836,7 +1838,7 @@ pub fn release_request(
     // 95: the working copy was equipped by the run it releases; the
     // release enters its toolchain alone.
     if let Some(argv) = &tool_argv {
-        let step = toolchain(argv, &place.path, &env, &script, &System)?;
+        let step = toolchain(argv, &place.path, &env, &script, processes)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
@@ -1846,7 +1848,7 @@ pub fn release_request(
         env: &env,
         toolchain: tool_argv.is_some().then_some(script.as_path()),
         jobs,
-        processes: &System,
+        processes,
     };
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
     let mut argv = cx.argv(&r);
@@ -4113,9 +4115,18 @@ mod tests {
             ]),
         };
         let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
-        let built = release_request(&place, &tests, &Limits::default(), 2, &[], &dir.join("r"))
-            .unwrap()
-            .expect("the policy names a release");
+        let host = crate::runs::fake::Host::new();
+        let built = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.join("r"),
+            host.as_ref(),
+        )
+        .unwrap()
+        .expect("the policy names a release");
         assert_eq!(built.cwd, place.path);
         assert_eq!(
             built.release.as_deref(),
@@ -4139,9 +4150,86 @@ mod tests {
             2,
             &[],
             &dir.join("r"),
+            host.as_ref(),
         );
         assert!(none.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 95: a release enters its toolchain alone, through the host's
+    /// processes: what the toolchain prints is the script the release runs
+    /// under, and a toolchain that fails refuses the release in its words.
+    #[test]
+    fn a_releases_toolchain_is_entered_through_the_hosts_processes() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place {
+            name: "session//w".into(),
+            path: dir.path().join("w"),
+            tmp: dir.path().join("tmp"),
+            env: BTreeMap::new(),
+        };
+        let tests = Settings::from([
+            ("release".into(), Setting::Text("scripts/down".into())),
+            (
+                "toolchain".into(),
+                Setting::List(vec!["devenv".into(), "print-dev-env".into()]),
+            ),
+        ]);
+        let host = crate::runs::fake::Host::new();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        host.running(move |c, _| {
+            let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
+            seen.lock().unwrap().push(args);
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"export PATH=/tools\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        });
+        let built = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.path().join("r"),
+            host.as_ref(),
+        )
+        .unwrap()
+        .expect("the policy names a release");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].iter().any(|a| a == "print-dev-env"), "{asked:?}");
+        let script = dir.path().join("r/toolchain.sh");
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            "export PATH=/tools\n"
+        );
+        let release = built.release.expect("a release command").join(" ");
+        assert!(release.contains(&*script.to_string_lossy()), "{release}");
+
+        host.running(|_, _| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(1 << 8),
+                stdout: Vec::new(),
+                stderr: b"devenv: no such shell\n".to_vec(),
+            })
+        });
+        let e = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.path().join("r"),
+            host.as_ref(),
+        )
+        .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.starts_with("toolchain: "), "{e}");
+        assert!(e.contains("devenv: no such shell"), "{e}");
     }
 
     /// A host of 8 cores whose bound is 2, declaring `caches`.

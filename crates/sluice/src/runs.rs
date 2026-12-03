@@ -290,6 +290,12 @@ impl Runs {
         &*self.processes
     }
 
+    /// [`Runs::processes`], to be shared: what the binding gives the other
+    /// commands of its runs' places, a release's toolchain among them.
+    pub(crate) fn shared_processes(&self) -> Arc<dyn Processes> {
+        self.processes.clone()
+    }
+
     /// The same runs, their supervisors, release commands, groups and
     /// waits those of `processes`: a unit test's fake.
     #[cfg(test)]

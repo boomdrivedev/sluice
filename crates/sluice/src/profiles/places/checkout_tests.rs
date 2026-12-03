@@ -669,7 +669,16 @@ fn a_sessions_place_is_released_under_the_policy_read_now() {
     let p = repo.places().with_release(
         Box::new(crate::profiles::checks::names_release),
         Box::new(|place, tests, limits, dir| {
-            crate::profiles::checks::release_request(place, tests, limits, 2, &[], dir)
+            let host = crate::runs::fake::Host::new();
+            crate::profiles::checks::release_request(
+                place,
+                tests,
+                limits,
+                2,
+                &[],
+                dir,
+                host.as_ref(),
+            )
         }),
     );
     let session = repo.session("a");
@@ -736,7 +745,16 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
     let p = repo.places().with_release(
         Box::new(crate::profiles::checks::names_release),
         Box::new(|place, tests, limits, dir| {
-            crate::profiles::checks::release_request(place, tests, limits, 2, &[], dir)
+            let host = crate::runs::fake::Host::new();
+            crate::profiles::checks::release_request(
+                place,
+                tests,
+                limits,
+                2,
+                &[],
+                dir,
+                host.as_ref(),
+            )
         }),
     );
     let session = repo.session("a");

@@ -253,15 +253,25 @@ impl Bound {
             // to make, at each engine a run's is looked for at; the binding
             // hands both over (rule core.2; record 0121).
             checkout: {
+                let runs = crate::runs::Runs::new(&common, program.clone());
+                let processes = runs.shared_processes();
                 let places = places::Places::new(
                     &common,
                     std::rc::Rc::new(places::GitWorktrees::new(&common)),
-                    std::rc::Rc::new(crate::runs::Runs::new(&common, program.clone())),
+                    std::rc::Rc::new(runs),
                 )
                 .with_release(
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
-                        checks::release_request(place, tests, limits, jobs, &caches, dir)
+                        checks::release_request(
+                            place,
+                            tests,
+                            limits,
+                            jobs,
+                            &caches,
+                            dir,
+                            processes.as_ref(),
+                        )
                     }),
                 )
                 .with_containers(Box::new(|place| {
