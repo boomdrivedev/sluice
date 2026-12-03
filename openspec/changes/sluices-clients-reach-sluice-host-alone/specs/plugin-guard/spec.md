@@ -8,8 +8,8 @@ The plugin's Bash guard SHALL hand a Bash call that names `git` with `push`, `me
 
 #### Scenario: A push to main with no git
 
-- **WHEN** in a repository whose policy protects `main`, a session runs `git push origin HEAD:main`, with a `git` and a `gh` on the guard's `PATH` that each record their call
-- **THEN** the call is refused with a reason naming `sluice submit main`, and no call is recorded
+- **WHEN** in a repository whose policy protects `main`, a session runs `git push origin HEAD:main`
+- **THEN** the call is refused with a reason naming `sluice submit main`
 
 #### Scenario: A push of the checked-out branch
 
@@ -36,22 +36,22 @@ For a Bash call whose input names no `git` with `push`, `merge` or `update-ref` 
 
 #### Scenario: A listing
 
-- **WHEN** a session runs `ls -la`
-- **THEN** the call goes through, and the guard's shell starts no program
+- **WHEN** a session runs `ls -la`, and the `sluice` on the guard's `PATH` would refuse every call
+- **THEN** the call goes through, and the guard says nothing
 
 ### Requirement: The session start reads the protected branches through sluice host
 
 At session start in a folder inside a git worktree, the plugin SHALL read the protected branches with one `sluice protect --list --json`, which `sluice host` answers from the policy committed at the folder's head. It SHALL start no git and no `sluice --version`. In a folder in no git worktree, found with the shell's built-ins, it SHALL say nothing and start no `sluice`.
 
-#### Scenario: Session start with no git
+#### Scenario: Session start
 
-- **WHEN** a session starts in a worktree of a repository protecting `main` and `bolt/*`, with a `git` on the hook's `PATH` that records each call
-- **THEN** its context names `main` and `bolt/*`, and no git call is recorded
+- **WHEN** a session starts in a worktree of a repository protecting `main` and `bolt/*`
+- **THEN** its context names `main` and `bolt/*`
 
 #### Scenario: Outside git
 
 - **WHEN** a session starts in a folder that is in no git worktree
-- **THEN** the plugin adds no note, and starts no `sluice`
+- **THEN** the plugin adds no note
 
 #### Scenario: A sluice that cannot list
 

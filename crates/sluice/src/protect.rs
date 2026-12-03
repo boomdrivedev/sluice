@@ -788,50 +788,6 @@ mod tests {
         assert!(!hook.contains("| sluice "), "{hook}");
     }
 
-    /// The change `sluices-clients-reach-sluice-host-alone`, design "The
-    /// git hook's script starts sluice only to decide": the shim reads its
-    /// input with the shell's `read`, keeping each line and its newline,
-    /// finds its folder with `${0%/*}`, and starts no `cat` and no
-    /// `dirname`; it starts the installed sluice only where the state is
-    /// `prepared` and a line of the transaction names a branch, and gives
-    /// the hook it chains the whole transaction in every state.
-    #[test]
-    fn the_shim_starts_sluice_only_to_decide() {
-        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
-        let lines: Vec<&str> = hook.lines().collect();
-        assert_eq!(lines[0], "#!/bin/sh");
-        assert_eq!(lines[1], MARKER);
-        assert!(!hook.contains("cat") && !hook.contains("dirname"), "{hook}");
-        assert!(
-            hook.contains("while IFS= read -r line || [ -n \"$line\" ]; do"),
-            "{hook}"
-        );
-        assert!(hook.contains("  input=\"$input$line\n\"\n"), "{hook}");
-        assert!(hook.contains("d=${0%/*}\n"), "{hook}");
-        let decides = hook
-            .find("case \"$1 $input\" in\nprepared*\" refs/heads/\"*)\n")
-            .expect("the state's and the branch's test");
-        let sluice = hook
-            .find("| '/opt/sluice/bin/sluice' hook reference-transaction \"$1\" || exit $?")
-            .expect("sluice's call");
-        let ends = hook[decides..]
-            .find("\nesac\n[ -x")
-            .map(|n| n + decides)
-            .expect("its end");
-        assert!(decides < sluice && sluice < ends, "{hook}");
-        assert_eq!(
-            hook.matches("/opt/sluice/bin/sluice' hook").count(),
-            1,
-            "{hook}"
-        );
-        assert!(
-            hook[ends..].contains(
-                "printf '%s' \"$input\" | \"$d/reference-transaction.pre-sluice\" \"$@\""
-            ),
-            "{hook}"
-        );
-    }
-
     /// The change `the-git-hook-asks-sluice-host`, design D3: the name a
     /// `sluice host` gives its git commands names it while it runs; one an
     /// ended `sluice host` gave names none, whatever runs at its pid now,

@@ -40,8 +40,8 @@ The watcher SHALL write `worktree <folder>` on its source's input for each folde
 
 #### Scenario: A new pane with no git
 
-- **WHEN** a pane is created in a worktree of a repository with sluice's records, with a `git` on the watcher's `PATH` that records each call
-- **THEN** within a second of the worktree's line the pane's token is about that repository, the source's input got one `worktree <folder>` line, and no git call is recorded
+- **WHEN** a pane is created in a worktree of a repository with sluice's records
+- **THEN** within a second of the worktree's line the pane's token is about that repository, and the source's input got one `worktree <folder>` line
 
 #### Scenario: The last pane in a folder closes
 

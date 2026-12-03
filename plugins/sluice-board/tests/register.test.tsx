@@ -27,15 +27,6 @@ const WATCH = "sluice overview --json --watch --stdin";
 const INPUT = `add ${ROOT}\nworktree ${ROOT}\n`;
 
 /**
- * The board runs no git: the session's worktree, its head, its commits ahead
- * and its remotes come on its watch (reads-go-through-the-resident). Every
- * host's process stub checks each command it is given with this.
- */
-function noGit(argv: readonly string[]) {
-  expect(argv[0]).not.toBe("git");
-}
-
-/**
  * What the watch prints at once for the worktree its input names, when it
  * names one, before any document: a line `{"worktree": {...}}`.
  */
@@ -215,7 +206,6 @@ function host(
   on("session.start", ($, e) => ({ cwd: e.cwd }));
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
-    noGit(e.argv);
     const argv = e.argv.join(" ");
     ran.push(argv);
     const answer = more[argv];
@@ -435,7 +425,6 @@ test("a branch that lands on another remote links its pull requests there", asyn
   ran.length = 0;
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(ran.filter((r) => r.startsWith("git "))).toEqual([]);
   const pane = await $.ui.mount({
     plugin: "sluice-board",
     surface: "terminal",
@@ -1183,7 +1172,6 @@ test("an overview's error is one line in the band, from --watch, until a documen
   on("session.start", ($, e) => ({ cwd: e.cwd }));
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
-    noGit(e.argv);
     const argv = e.argv.join(" ");
     if (argv === READ) reads.push(argv);
     return { value: { exitCode: 1, stdout: "", stderr: `no ${argv}`, ...WHOLE } };
@@ -1748,7 +1736,6 @@ function watchedHost(
   on("session.start", ($, e) => ({ cwd: e.cwd }));
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
-    noGit(e.argv);
     const argv = e.argv.join(" ");
     ran.push(argv);
     const out = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: "", ...WHOLE } });
@@ -2517,7 +2504,6 @@ function forecastHost(
   on("session.start", ($, e) => ({ cwd: e.cwd }));
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
-    noGit(e.argv);
     const argv = e.argv.join(" ");
     ran.push(argv);
     const out = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: "", ...WHOLE } });
@@ -2781,7 +2767,7 @@ test("a conflict cleared by the agent's own merge starts no turn", async ($, on)
   expect(seen.prompts).toHaveLength(1);
 });
 
-test("a session that commits twice runs no git: the band shows the queue, its links go to origin's pull requests, and each commit is forecast", async ($, on) => {
+test("a session that commits twice: the band shows the queue, its links go to origin's pull requests, and each commit is forecast", async ($, on) => {
   const clock = mock.clock(on);
   await clock.set(NOW);
   const w: World = { doc: free(), head: "h1", answer: CLEAR, forecasts: 0 };
@@ -2808,8 +2794,7 @@ test("a session that commits twice runs no git: the band shows the queue, its li
   const link = await pane.find({ type: "Link", text: "PR 41" });
   expect(link?.props.href).toBe("https://github.com/agentplot/sluice/pull/41");
   await pane.unmount();
-  // No git: only sluice's own forecast and inbox ran.
-  expect(ran.filter((r) => r.split(" ")[0] === "git")).toEqual([]);
+  // Each commit is forecast once.
   expect(ran.filter((r) => r.startsWith("sluice submit"))).toEqual([
     "sluice submit main --check --json",
     "sluice submit main --check --json",

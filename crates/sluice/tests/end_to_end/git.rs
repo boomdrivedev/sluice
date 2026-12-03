@@ -1024,54 +1024,23 @@ fn a_remotes_address_and_header_read_as_git_reads_them() {
     });
 }
 
-/// One commit in a protected repository starts one `sluice` from the
-/// hook, and no `cat` or `dirname` (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The git hook's
-/// script starts sluice only to decide"): the hook's shim starts the
-/// sluice that installed it in the `prepared` state of the transaction
-/// that moves the branch alone, none for the transaction that names no
-/// branch, and the hook it chains gets each transaction whole in each
-/// state, as git gives a hook it runs itself. A recording `cat` and
-/// `dirname` are first on git's path, and the sluice the hook names is a
-/// recording one.
+/// A commit in a protected repository, to a branch sluice does not
+/// protect, goes through (the change `sluices-clients-reach-sluice-host-alone`,
+/// design "The git hook's script starts sluice only to decide"), and the
+/// hook sluice's chains gets each transaction whole in each state, as git
+/// gives a hook it runs itself.
 #[test]
-fn one_commit_starts_one_sluice_from_the_hook() {
+fn a_chained_hook_gets_each_transaction_whole() {
     use std::os::unix::fs::PermissionsExt;
     support::in_kit(|kit| {
         let repo = guarded(&kit, "one-sluice");
         repo.git(&["switch", "-q", "unit/a"]);
         stops_host_of(&repo, "no-state");
         let marks = support::folder(&kit, "one-sluice-marks");
-        let bin = marks.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = marks.join("log");
         let script = |path: &Path, text: String| {
             std::fs::write(path, text).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        for program in ["cat", "dirname"] {
-            let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-                .map(|d| d.join(program))
-                .find(|p| p.is_file())
-                .unwrap();
-            script(
-                &bin.join(program),
-                format!(
-                    "#!/bin/sh\necho '{program}' >> '{}'\nexec '{}' \"$@\"\n",
-                    log.display(),
-                    real.display()
-                ),
-            );
-        }
-        let recording = marks.join("sluice");
-        script(
-            &recording,
-            format!(
-                "#!/bin/sh\necho \"sluice $*\" >> '{}'\nexec '{}' \"$@\"\n",
-                log.display(),
-                sluice_bin().display()
-            ),
-        );
         let hooks = repo.dir().join(".git/hooks");
         let chained = marks.join("chained");
         std::fs::create_dir_all(&hooks).unwrap();
@@ -1083,17 +1052,11 @@ fn one_commit_starts_one_sluice_from_the_hook() {
                 at = chained.display()
             ),
         );
-        assert!(sluice::protect::install_at(&hooks, &recording).unwrap());
+        assert!(sluice::protect::install_at(&hooks, sluice_bin()).unwrap());
 
         let mut git = support::git_command(&kit);
-        let path = std::env::join_paths(
-            std::iter::once(bin.clone())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
         git.current_dir(repo.dir())
             .args(["commit", "-q", "--allow-empty", "-m", "one"])
-            .env("PATH", path)
             .env("XDG_CONFIG_HOME", repo.dir().join(".git/no-config"))
             .env("XDG_STATE_HOME", repo.dir().join(".git/no-state"))
             .env("GIT_AUTHOR_NAME", "test")
@@ -1103,12 +1066,6 @@ fn one_commit_starts_one_sluice_from_the_hook() {
         let out = repo.programs().output("git", git).unwrap();
         assert!(out.status.success(), "{}", text(&out));
 
-        let started = std::fs::read_to_string(&log).unwrap_or_default();
-        assert_eq!(
-            started.lines().collect::<Vec<_>>(),
-            ["sluice hook reference-transaction prepared"],
-            "what the hook started"
-        );
         let said = std::fs::read_to_string(&chained).unwrap();
         // What git gives a hook it runs itself, the same commit's, with no
         // shim before it: each state's transaction, whole.

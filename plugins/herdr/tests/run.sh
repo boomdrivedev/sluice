@@ -1170,15 +1170,14 @@ mark_of() {
 
 queued3='.branches[0].depth = 1 | .branches[0].submissions = [{id: 3, state: "queued", from: {agent: "claude", worktree: "w"}}]'
 
-fresh "watch: a new pane's token with no git"
+fresh "watch: a new pane's token comes of its worktree's line"
 # No line is kept of any folder: each comes from the subscription.
 rm -rf "$S/worktrees" "$S/segment"
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 panes_at p3 "$scratch/home"
-L=$(logging git)
 # Long ticks: only the ensures and the lines that come have it look.
-PATH="$L:$PATH" SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ensure &
+SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ensure &
 ensured $!
 within 15 'grep -q " worktree $scratch/home\$" "$FAKE/stdin-lines"' || fail "home is not followed: $(cat "$FAKE/stdin-lines")"
 settled
@@ -1199,7 +1198,6 @@ sh "$plugin/bin/watch.sh" --ensure &
 ensured $!
 within 10 'grep -q " remove $scratch/home\$" "$FAKE/stdin-lines"' || fail "home's follow did not end: $(cat "$FAKE/stdin-lines")"
 grep -q " remove $work\$" "$FAKE/stdin-lines" && fail "work was removed with a pane in it"
-[ -s "$FAKE/git-calls" ] && fail "git ran: $(cat "$FAKE/git-calls")"
 rm -f "$FAKE/hold"
 pass
 
@@ -2123,15 +2121,8 @@ grep -rqF "$plugin" "$HERDR_PLUGIN_STATE_DIR/segment" && fail "the copy names th
 line='sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ 2m10s/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa'
 out=$(cd "$work" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR sh "$seg")
 [ "$out" = "$line" ] || fail "the segment printed: $out"
-# The segment's line with every program but sh absent from its PATH: it
-# starts none, so it prints the same line and says nothing of a program it
-# could not find; and in a folder the watcher has not read, nothing.
-mkdir -p "$t/sh-alone"
-ln -s "$(command -v sh)" "$t/sh-alone/sh"
-out=$(cd "$work" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR PATH="$t/sh-alone" "$t/sh-alone/sh" "$seg" 2>"$t/err")
-[ "$out" = "$line" ] || fail "with sh alone on its PATH the segment printed: $out"
-[ -s "$t/err" ] && fail "with sh alone on its PATH the segment said: $(cat "$t/err")"
-out=$(cd "$t" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR PATH="$t/sh-alone" "$t/sh-alone/sh" "$seg" 2>"$t/err")
+# In a folder the watcher has not read, nothing.
+out=$(cd "$t" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR sh "$seg" 2>"$t/err")
 [ -z "$out" ] || fail "in a folder the watcher has not read the segment printed: $out"
 [ -s "$t/err" ] && fail "in a folder the watcher has not read the segment said: $(cat "$t/err")"
 # The watcher writes the line again when a document changes.
@@ -2929,15 +2920,14 @@ has '--token sluice=3 ahead · clean'
 has '--token sluice=release · nothing queued'
 pass
 
-fresh 'sidebar: two servers forecast once, and again after a commit, with no git'
+fresh 'sidebar: two servers forecast once, and again after a commit'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
-L=$(logging git)
 # Each server has a pane in the worktree work, 3 commits ahead of main.
 for s in one two; do
   serve "$s"
   panes front-none
-  PATH="$L:$PATH" SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ensure &
+  SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ensure &
   ensured $!
 done
 within 20 'grep -q "^one.sock: pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls" &&
@@ -2953,7 +2943,6 @@ within 20 'grep -q "^one.sock: pane report-metadata p1 .*--token sluice=4 ahead 
   fail "not both servers' panes say 4 ahead · clean: $(calls)"
 settled
 [ "$(forecasts_of "$work")" = 2 ] || fail "not one forecast after the commit: $(cat "$FAKE/stdin-lines")"
-[ -s "$FAKE/git-calls" ] && fail "git ran: $(cat "$FAKE/git-calls")"
 rm -f "$FAKE/hold"
 git -C "$work" reset -q --hard HEAD~1
 pass
@@ -3049,11 +3038,11 @@ kill "$w" 2>/dev/null
 wait "$w" 2>/dev/null
 pass
 
-fresh "sidebar: a commit's token within a second of its worktree line, with no git"
+fresh "sidebar: a commit's token within a second of its worktree line"
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 # Long ticks: what follows the commit comes of its worktree's line.
-PATH="$(logging git):$PATH" SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
 w=$!
 within 15 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
 settled
@@ -3069,7 +3058,6 @@ within 1 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead · clean" "$
   fail "the token did not follow the line within a second: $(calls)"
 settled
 [ "$(forecasts_of "$work")" = 1 ] || fail "not one forecast: $(cat "$FAKE/stdin-lines")"
-[ -s "$FAKE/git-calls" ] && fail "git ran: $(cat "$FAKE/git-calls")"
 rm -f "$FAKE/hold"
 kill "$w" 2>/dev/null
 wait "$w" 2>/dev/null

@@ -916,7 +916,7 @@ describe("forecasts", () => {
     expect(forecastKey("h1", 4, overview().branches[0]!, ME)).toBe("h1 4 9ecc34a1b2 12,14");
   });
 
-  test("a session that commits twice: each commit's line gives a new key, its head and count ahead, with no git", () => {
+  test("a session that commits twice: each commit's line gives a new key, its head and count ahead", () => {
     const b = free().branches[0]!;
     // The watch's lines of the worktree: as it started, then after each commit.
     const lines = [

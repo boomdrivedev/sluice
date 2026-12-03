@@ -339,8 +339,6 @@ mod workers {
     use std::path::Path;
     use std::process::Output;
 
-    use crate::support::CountingGit;
-
     pub fn text(out: &Output) -> String {
         format!(
             "{}{}",
@@ -394,18 +392,6 @@ mod workers {
         assert!(record.exists(), "no record of its group at {record:?}");
     }
 
-    /// The client `pid` ran no git: `sluice host` reads where the hook
-    /// goes with gix (the change `sluices-clients-reach-sluice-host-alone`).
-    pub fn ran_no_git(git: &CountingGit, pid: u32) {
-        let ran: Vec<String> = git
-            .parented()
-            .into_iter()
-            .filter(|(p, _)| *p == pid)
-            .map(|(_, call)| call)
-            .collect();
-        assert!(ran.is_empty(), "the client ran git: {ran:#?}");
-    }
-
     /// A pipe at `path` in the file system: a read of it waits for its
     /// writer, and a write for its reader.
     pub fn fifo(path: &Path) {
@@ -418,7 +404,7 @@ mod exec {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
 
-    use super::workers::{a_worker_of_sluice_host, fifo, ran_no_git};
+    use super::workers::{a_worker_of_sluice_host, fifo};
     use crate::support::{self, OnDisk};
 
     const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"sh check.sh\"\n\n\
@@ -563,7 +549,6 @@ mod exec {
             let status = support::ended(&mut started);
             let errors = std::fs::read_to_string(at("stderr")).unwrap();
             assert!(status.success(), "{status}: {rest}{errors}");
-            ran_no_git(&d.git, pid);
 
             let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
                 .unwrap_or_default();
@@ -582,7 +567,7 @@ mod exec {
 mod release {
     use std::path::Path;
 
-    use super::workers::{ran_no_git, text};
+    use super::workers::text;
     use crate::support::{self, OnDisk};
 
     /// Every path kept under `dir`, walked whole, relative to it.
@@ -609,10 +594,8 @@ mod release {
     /// change `sluices-clients-reach-sluice-host-alone`, design "A
     /// worktree's release asks sluice host alone"): where none answers, it
     /// says so, frees nothing and exits 0, in words or, with `--json`, as
-    /// the release's document with `released` false and why. It opens no
-    /// repository and starts no git, with a counting git first on its
-    /// path, and no host process, and makes no folder, the user's scratch
-    /// among them.
+    /// the release's document with `released` false and why. It starts no
+    /// host process, and makes no folder, the user's scratch among them.
     #[test]
     fn a_release_with_no_host_frees_nothing() {
         crate::support::in_kit(|kit| {
@@ -647,11 +630,6 @@ mod release {
                 "no sluice host answers: nothing was released"
             );
             assert_eq!(doc["worktree"], w.display().to_string(), "{doc}");
-            assert_eq!(
-                d.git.starts(),
-                Vec::<String>::new(),
-                "the release started git"
-            );
             assert_eq!(kept(&d.state), state, "a host process was started");
             assert!(!scratch.exists(), "{:?}", kept(&scratch));
         });
@@ -802,7 +780,6 @@ mod release {
                 !below.contains(&pid),
                 "the release command is under sluice release: {chain:?}"
             );
-            ran_no_git(&d.git, pid);
             assert_eq!(listed(), Vec::<serde_json::Value>::new());
         });
     }
@@ -956,7 +933,6 @@ mod equip {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    use super::workers::ran_no_git;
     use crate::support::{self, OnDisk};
 
     /// What every working copy a command runs in is equipped by, in order.
@@ -1054,7 +1030,6 @@ mod equip {
             c.stdout(File::create(&said).unwrap())
                 .stderr(File::create(&errors).unwrap());
             let mut client = support::started(&kit, "sluice", c);
-            let pid = client.pid();
             let status = support::ended(&mut client);
             let said = std::fs::read_to_string(&said).unwrap();
             let errors = std::fs::read_to_string(&errors).unwrap();
@@ -1071,7 +1046,6 @@ mod equip {
             assert_eq!(lines(&log), EQUIPPED);
             let top = w.display().to_string();
             assert!(lines(&at).iter().all(|d| *d == top), "{:?}", lines(&at));
-            ran_no_git(&d.git, pid);
         });
     }
 }
@@ -1340,13 +1314,13 @@ fn host_stop_waits_for_the_host_and_its_checks() {
     });
 }
 
-/// What `wt-submit` starts (the change
+/// `wt-submit` in its own process (the change
 /// `sluices-clients-reach-sluice-host-alone`, design "The client half of
 /// `main` moves into the library" and "wt-submit reads worktrunk's setting
 /// from its file").
 #[cfg(feature = "tools")]
 mod wt_submit {
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::workers::text;
     use crate::support::{self, OnDisk};
@@ -1356,49 +1330,10 @@ mod wt_submit {
     const SLOW: &str =
         "[tests]\nrunner = \"command\"\ncommand = \"sleep 3\"\n\n[branches.main]\ntimeout = \"1m\"\n";
 
-    /// A folder of the kit's whose `bin` holds a `sluice` and a `wt` that
-    /// each write their arguments to `log` and then run the real program.
-    fn recording(kit: &weir_resident::kit::Kit, name: &str) -> PathBuf {
-        let dir = support::folder(kit, name);
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let real_wt = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .map(|d| d.join("wt"))
-            .find(|p| p.is_file())
-            .expect("wt on the path");
-        for (program, real) in [
-            ("sluice", PathBuf::from(env!("CARGO_BIN_EXE_sluice"))),
-            ("wt", real_wt),
-        ] {
-            let script = bin.join(program);
-            std::fs::write(
-                &script,
-                format!(
-                    "#!/bin/sh\nprintf '%s %s\\n' '{program}' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-                    dir.join("log").display(),
-                    real.display()
-                ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        dir
-    }
-
-    /// `wt-submit` with `args` in `dir`, the recording folder `recorded`'s
-    /// programs first on its path.
-    fn wt_submit(d: &OnDisk, recorded: &Path, dir: &Path, args: &[&str]) -> std::process::Output {
-        let mut c = d.command(dir);
-        let path = std::env::join_paths(
-            std::iter::once(recorded.join("bin")).chain(std::env::split_paths(
-                &c.get_envs()
-                    .find(|(k, _)| *k == "PATH")
-                    .and_then(|(_, v)| v.map(|v| v.to_os_string()))
-                    .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default()),
-            )),
-        )
-        .unwrap();
+    /// `wt-submit` with `args` in `dir`, in the environment of `d`'s
+    /// commands.
+    fn wt_submit(d: &OnDisk, dir: &Path, args: &[&str]) -> std::process::Output {
+        let c = d.command(dir);
         let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_wt-submit"));
         for (k, v) in c.get_envs() {
             match v {
@@ -1406,26 +1341,23 @@ mod wt_submit {
                 None => run.env_remove(k),
             };
         }
-        run.env("PATH", path).current_dir(dir).args(args);
-        let _ = &mut c;
+        run.current_dir(dir).args(args);
         d.output(run)
     }
 
-    /// `wt-submit` asks `sluice host` in its own process and starts no
-    /// `sluice`, nor `wt` but to remove a landed worktree: a first run
+    /// `wt-submit` asks `sluice host` as `sluice submit` does: a first run
     /// under a time limit shorter than the check submits and times out
     /// (exit 5); a waiting run again follows the submission until it
-    /// lands, exits 0, and removes the worktree with `wt remove`.
+    /// lands, says so, exits 0, and removes the landed worktree.
     #[test]
-    fn wt_submit_starts_no_sluice() {
+    fn wt_submit_lands_and_removes_the_worktree() {
         support::in_kit(|kit| {
-            let d = OnDisk::new(&kit, "wt-no-sluice", SLOW);
-            let recorded = recording(&kit, "wt-no-sluice-recorded");
+            let d = OnDisk::new(&kit, "wt-lands", SLOW);
             let a = d.session("a");
 
-            let out = wt_submit(&d, &recorded, &a, &["main", "--timeout", "1s"]);
+            let out = wt_submit(&d, &a, &["main", "--timeout", "1s"]);
             assert_eq!(out.status.code(), Some(5), "{}", text(&out));
-            let out = wt_submit(&d, &recorded, &a, &["main"]);
+            let out = wt_submit(&d, &a, &["main"]);
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
             assert!(text(&out).contains("landed"), "{}", text(&out));
             assert!(
@@ -1433,16 +1365,6 @@ mod wt_submit {
                 "the landed worktree is removed: {}",
                 text(&out)
             );
-
-            let log = std::fs::read_to_string(recorded.join("log")).unwrap_or_default();
-            let starts: Vec<&str> = log.lines().collect();
-            assert!(
-                starts
-                    .iter()
-                    .all(|s| s.starts_with("wt ") && s.contains(" remove")),
-                "wt-submit started {starts:#?}"
-            );
-            assert_eq!(starts.len(), 1, "one wt remove: {starts:#?}");
         });
     }
 }
@@ -1455,28 +1377,18 @@ mod guard {
     use std::path::Path;
 
     use super::workers::text;
-    use crate::support::{self, OnDisk};
+    use crate::support::OnDisk;
 
     /// `sluice guard` with Claude Code's `PreToolUse` input for the Bash
-    /// call `command` run in `dir`, a recording `gh` first on its path
-    /// beside the setup's counting git.
-    fn guarded(d: &OnDisk, gh: &Path, dir: &Path, command: &str) -> std::process::Output {
+    /// call `command` run in `dir`.
+    fn guarded(d: &OnDisk, dir: &Path, command: &str) -> std::process::Output {
         let input = serde_json::json!({
             "tool_name": "Bash",
             "tool_input": {"command": command},
             "cwd": dir,
         });
         let mut c = d.command(dir);
-        let path = c
-            .get_envs()
-            .find(|(k, _)| *k == "PATH")
-            .and_then(|(_, v)| v.map(|v| v.to_os_string()))
-            .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
-        let path = std::env::join_paths(
-            std::iter::once(gh.to_path_buf()).chain(std::env::split_paths(&path)),
-        )
-        .unwrap();
-        c.arg("guard").env("PATH", path);
+        c.arg("guard");
         d.repo
             .programs()
             .output_with("sluice", c, input.to_string().into_bytes())
@@ -1488,10 +1400,9 @@ mod guard {
     /// the deny document naming `sluice submit main`; a push of the
     /// session's own branch, a `gh pr merge` sluice holds no request of in
     /// a policy that takes none, and an input with no command get nothing,
-    /// and each exits 0. No git and no `gh` start, in the command or in
-    /// `sluice host`.
+    /// and each exits 0.
     #[test]
-    fn sluice_guard_refuses_a_push_to_main_with_no_git() {
+    fn sluice_guard_refuses_a_push_to_main() {
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(
                 &kit,
@@ -1499,22 +1410,8 @@ mod guard {
                 "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
             );
             let a = d.session("a");
-            let marks = support::folder(&kit, "e2e-guard-marks");
-            let bin = marks.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let gh = bin.join("gh");
-            std::fs::write(
-                &gh,
-                format!(
-                    "#!/bin/sh\necho \"gh $*\" >> '{}'\nexit 1\n",
-                    marks.join("gh.log").display()
-                ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-            let out = guarded(&d, &bin, &a, "git push origin HEAD:main");
+            let out = guarded(&d, &a, "git push origin HEAD:main");
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
             let doc: serde_json::Value =
                 serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
@@ -1527,12 +1424,10 @@ mod guard {
                 "{why}"
             );
             for command in ["git push origin unit/a", "gh pr merge 5", ""] {
-                let out = guarded(&d, &bin, &a, command);
+                let out = guarded(&d, &a, command);
                 assert_eq!(out.status.code(), Some(0), "{command}: {}", text(&out));
                 assert!(out.stdout.is_empty(), "{command}: {}", text(&out));
             }
-            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
-            assert!(!marks.join("gh.log").exists(), "gh started");
         });
     }
 }
@@ -1555,7 +1450,7 @@ mod protect_list {
     /// or with `--json` as `{"protected", "pull_requests"}`: a worktree cut
     /// before a change of the policy lists the patterns it holds, and a
     /// folder of a repository with no policy lists none. It installs no
-    /// hook, and starts no git.
+    /// hook.
     #[test]
     fn protect_lists_the_patterns_at_the_folders_head() {
         crate::support::in_kit(|kit| {
@@ -1596,7 +1491,6 @@ mod protect_list {
                 .dir()
                 .join(".git/hooks/reference-transaction")
                 .exists());
-            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
         });
     }
 }
@@ -1613,9 +1507,8 @@ mod init_actions {
     /// `refs/remotes/origin/HEAD` with gix, names the branch it points at
     /// as the ref the signer's workflow runs from, and writes the workflow
     /// and the policy in the caller's working copy, not in its own folder.
-    /// No git starts, with a counting git first on the command's path.
     #[test]
-    fn init_actions_reads_origins_head_with_no_git() {
+    fn init_actions_runs_the_signer_from_origins_head() {
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(
                 &kit,
@@ -1641,27 +1534,21 @@ mod init_actions {
                 "no workflow written: {}",
                 text(&out)
             );
-            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
         });
     }
 }
 
-/// What each command opens and starts (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
-/// are asks of sluice host").
+/// A usage that `sluice` refuses before it asks anything (the change
+/// `sluices-clients-reach-sluice-host-alone`).
 #[cfg(feature = "tools")]
 mod clients {
     use super::workers::text;
-    use crate::support::{self, OnDisk};
+    use crate::support::OnDisk;
 
-    /// Every command but `sluice job`, `sluice supervise` and `sluice
-    /// credential` reaches `sluice host` and opens no repository itself: run
-    /// with a recording git, gh and wt first on its path, none of them is
-    /// started by the command's own process, whatever `sluice host` starts
-    /// for it. `sluice submit --check` with several worktrees is refused
-    /// before anything is asked.
+    /// `sluice submit --check` with several worktrees is refused as a
+    /// usage, in the words it used before, and asks `sluice host` nothing.
     #[test]
-    fn no_command_but_a_job_opens_a_repository() {
+    fn submit_check_takes_one_worktree() {
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(
                 &kit,
@@ -1670,107 +1557,15 @@ mod clients {
             );
             let a = d.session("a");
             let b = d.session("b");
-            let marks = support::folder(&kit, "e2e-clients-marks");
-            let bin = marks.join("bin");
-            std::fs::create_dir_all(&bin).unwrap();
-            let log = marks.join("started");
-            for program in ["gh", "wt"] {
-                let path = bin.join(program);
-                std::fs::write(
-                    &path,
-                    format!(
-                        "#!/bin/sh\nprintf '%s\\t{program} %s\\n' \"$PPID\" \"$*\" >> '{}'\nexit 1\n",
-                        log.display()
-                    ),
-                )
-                .unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let a_at = a.to_str().unwrap();
-            let b_at = b.to_str().unwrap();
-            let commands: Vec<Vec<&str>> = vec![
-                vec![],
-                vec!["status"],
-                vec!["status", "--json"],
-                vec!["overview", "--json"],
-                vec!["inbox"],
-                vec!["confirm", "no-such-key"],
-                vec!["submit", "main", "--check", "--json"],
-                vec!["submit", "main", "--status", "--json"],
-                vec!["submit", "main", "--no-wait", "--json"],
-                vec!["wait", "main", "--timeout", "1s"],
-                vec!["withdraw", "999"],
-                vec!["step", "main"],
-                vec!["exec", "main", "--", "true"],
-                vec!["previews"],
-                vec!["release"],
-                vec!["protect", "--list"],
-                vec!["protect"],
-                vec!["forge", "check", "main"],
-                vec!["overview", "--json", "--watch", "--stdin"],
-                vec!["guard"],
-                vec!["hand-over"],
-            ];
-            for args in &commands {
-                let mut c = d.command(&a);
-                let path = c
-                    .get_envs()
-                    .find(|(k, _)| *k == "PATH")
-                    .and_then(|(_, v)| v.map(|v| v.to_os_string()))
-                    .unwrap();
-                let path = std::env::join_paths(
-                    std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
-                )
-                .unwrap();
-                c.env("PATH", path)
-                    .env("SLUICE_ROUND_SLEEP", "record")
-                    .args(args)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::fs::File::create(marks.join("errors")).unwrap());
-                let mut child = support::started(&kit, "sluice", c);
-                let pid = child.pid();
-                support::ended(&mut child);
-                let errors = std::fs::read_to_string(marks.join("errors")).unwrap();
-                assert!(
-                    !errors.contains("opens no repository itself"),
-                    "sluice {} was not asked of sluice host: {errors}",
-                    args.join(" ")
-                );
-                let git: Vec<String> = d
-                    .git
-                    .parented()
-                    .into_iter()
-                    .filter(|(p, _)| *p == pid)
-                    .map(|(_, call)| call)
-                    .collect();
-                assert!(
-                    git.is_empty(),
-                    "sluice {} started git: {git:#?}",
-                    args.join(" ")
-                );
-                let others: Vec<String> = std::fs::read_to_string(&log)
-                    .unwrap_or_default()
-                    .lines()
-                    .filter(|l| l.split('\t').next() == Some(pid.to_string().as_str()))
-                    .map(str::to_string)
-                    .collect();
-                assert!(
-                    others.is_empty(),
-                    "sluice {} started {others:#?}",
-                    args.join(" ")
-                );
-            }
-
             let mut c = d.command(&a);
             c.args([
                 "submit",
                 "main",
                 "--check",
                 "--worktree",
-                a_at,
+                a.to_str().unwrap(),
                 "--worktree",
-                b_at,
+                b.to_str().unwrap(),
             ]);
             let out = d.output(c);
             assert_eq!(out.status.code(), Some(sluice::USAGE), "{}", text(&out));

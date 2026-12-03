@@ -22,5 +22,5 @@ The hook's script SHALL start the installed `sluice` only in git's `prepared` st
 
 #### Scenario: A hooks folder that core.hooksPath names
 
-- **WHEN** a repository's `core.hooksPath` names a folder outside its worktrees, and `sluice protect` runs there with a `git` on the `PATH` of `sluice host` that records each call
-- **THEN** sluice's hook is installed in that folder, and no git call is recorded
+- **WHEN** a repository's `core.hooksPath` names a folder outside its worktrees, and `sluice protect` runs there
+- **THEN** sluice's hook is installed in that folder

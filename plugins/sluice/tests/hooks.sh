@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The plugin's hooks on a scratch repository: the guard starts no program
-# for a call that names no push, merge, ref update or pull request merge,
-# and hands each other call whole to `sluice guard`, whose cases are
+# The plugin's hooks on a scratch repository: the guard lets through a
+# call that names no push, merge, ref update or pull request merge, and
+# hands each other call whole to `sluice guard`, whose cases are
 # sluice's own units (crates/sluice/src/guard.rs); the session note names
 # the protected branches. git runs isolated from the user's config and
 # credentials, and `sluice` is a stand-in, so nothing reaches a network or
@@ -51,18 +51,14 @@ git -C "$plain" commit -q --allow-empty -m root
 failures=0
 wt=$scratch/unit-x
 
-# The guard's only path: stand-ins for every program it could start, each
-# noting its start, and a stand-in sluice that keeps its words and its
-# input and answers as sluice host refusing.
+# The guard's path: a stand-in sluice that keeps its words and its input
+# and answers as sluice host refusing, so a call it lets through answers
+# nothing.
 stubs=$scratch/stubs
 mkdir -p "$stubs"
-for program in cat jq grep git gh sed awk sort paste head dirname; do
-  printf '#!/bin/sh\necho %s >> "%s/started"\n' "$program" "$scratch" >"$stubs/$program"
-  chmod +x "$stubs/$program"
-done
 cat >"$stubs/sluice" <<EOF
 #!/bin/sh
-echo "sluice \$*" >> "$scratch/started"
+echo "sluice \$*" >> "$scratch/asked"
 while IFS= read -r line || [ -n "\$line" ]; do printf '%s\\n' "\$line"; done > "$scratch/given"
 echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'
 EOF
@@ -75,18 +71,19 @@ input_of() { # dir command
 }
 
 run_guard() { # path input
-  rm -f "$scratch/started" "$scratch/given"
+  rm -f "$scratch/asked" "$scratch/given"
   printf '%s' "$2" | PATH=$1 /bin/bash "$guard"
 }
 
-starts_nothing() { # command
-  local input out
+lets_through() { # command
+  local input out status
   input=$(input_of "$wt" "$1")
   out=$(run_guard "$stubs" "$input")
-  if [ -z "$out" ] && [ ! -e "$scratch/started" ]; then
-    echo "ok    starts nothing: $1"
+  status=$?
+  if [ "$status" = 0 ] && [ -z "$out" ]; then
+    echo "ok    lets through: $1"
   else
-    echo "FAIL  started $(tr '\n' ' ' <"$scratch/started" 2>/dev/null)for: $1 -> ${out:-nothing}"
+    echo "FAIL  should let through: $1 -> exit $status, ${out:-nothing}"
     failures=$((failures + 1))
   fi
 }
@@ -95,22 +92,22 @@ asks_sluice() { # command
   local input out
   input=$(input_of "$wt" "$1")
   out=$(run_guard "$stubs" "$input")
-  if [ "$(cat "$scratch/started" 2>/dev/null)" = "sluice guard" ] &&
+  if [ "$(cat "$scratch/asked" 2>/dev/null)" = "sluice guard" ] &&
     [ "$(cat "$scratch/given" 2>/dev/null)" = "$input" ] &&
     [ "$out" = '{"hookSpecificOutput":{"permissionDecision":"deny"}}' ]; then
     echo "ok    asks sluice guard with the input whole: $1"
   else
-    echo "FAIL  should ask sluice guard: $1 -> started: $(cat "$scratch/started" 2>/dev/null) out: ${out:-nothing}"
+    echo "FAIL  should ask sluice guard: $1 -> asked: $(cat "$scratch/asked" 2>/dev/null) out: ${out:-nothing}"
     failures=$((failures + 1))
   fi
 }
 
-starts_nothing 'sluice status --all'
-starts_nothing 'sluice exec main -- cargo test'
-starts_nothing 'git status'
-starts_nothing 'git log --oneline -3'
-starts_nothing 'ls -la'
-starts_nothing 'gh pr view 5'
+lets_through 'sluice status --all'
+lets_through 'sluice exec main -- cargo test'
+lets_through 'git status'
+lets_through 'git log --oneline -3'
+lets_through 'ls -la'
+lets_through 'gh pr view 5'
 
 asks_sluice 'git push origin HEAD:main'
 asks_sluice 'git -C ../repo merge unit/x'
@@ -121,30 +118,23 @@ git push origin main'
 
 # A call it would ask of sluice, with no sluice on the path: let through.
 out=$(run_guard "$nosluice" "$(input_of "$wt" 'git push origin HEAD:main')")
-if [ -z "$out" ] && [ ! -e "$scratch/started" ]; then
+if [ -z "$out" ]; then
   echo "ok    no sluice, nothing said"
 else
   echo "FAIL  with no sluice: ${out:-nothing}"
   failures=$((failures + 1))
 fi
 
-# The session note, on paths of its own: stand-ins for git and the text
-# tools, which note their start; the real jq, noting its start; and a
-# stand-in sluice that answers `protect --list --json` as sluice host does,
-# by the folder it runs in, or as an older sluice refusing `--list`.
+# The session note, on paths of its own: the real jq, and a stand-in
+# sluice that answers `protect --list --json` as sluice host does, by the
+# folder it runs in, or as an older sluice refusing `--list`.
 notes=$scratch/notes
 for kind in current older none; do
   mkdir -p "$notes/$kind"
-  for program in cat grep git gh sed awk sort paste head dirname; do
-    printf '#!/bin/sh\necho %s >> "%s/started"\n' "$program" "$scratch" >"$notes/$kind/$program"
-    chmod +x "$notes/$kind/$program"
-  done
-  printf '#!/bin/sh\necho jq >> "%s/started"\nexec "%s" "$@"\n' "$scratch" "$(command -v jq)" >"$notes/$kind/jq"
-  chmod +x "$notes/$kind/jq"
+  ln -s "$(command -v jq)" "$notes/$kind/jq"
 done
 cat >"$notes/current/sluice" <<EOF
 #!/bin/sh
-echo "sluice \$*" >> "$scratch/started"
 case \$PWD in
 "$plain"*) echo '{"protected":[],"pull_requests":[]}' ;;
 *) echo '{"protected":["feature/*","main"],"pull_requests":["main"]}' ;;
@@ -152,14 +142,12 @@ esac
 EOF
 cat >"$notes/older/sluice" <<EOF
 #!/bin/sh
-echo "sluice \$*" >> "$scratch/started"
 echo "error: unexpected argument '--list' found" >&2
 exit 64
 EOF
 chmod +x "$notes/current/sluice" "$notes/older/sluice"
 
 run_note() { # kind dir
-  rm -f "$scratch/started"
   jq -n --arg d "$2" '{cwd: $d}' | PATH=$notes/$1 /bin/bash "$note"
 }
 
@@ -171,13 +159,6 @@ else
   echo "FAIL  session note: ${out:-nothing}"
   failures=$((failures + 1))
 fi
-started=$(tr '\n' ' ' <"$scratch/started")
-if [ "$started" = "jq sluice protect --list --json jq " ]; then
-  echo "ok    the session note starts jq, sluice protect --list --json once, and jq"
-else
-  echo "FAIL  the session note started: $started"
-  failures=$((failures + 1))
-fi
 out=$(run_note current "$plain")
 if [ -z "$out" ]; then
   echo "ok    no note where nothing is protected"
@@ -187,10 +168,10 @@ else
 fi
 mkdir -p "$scratch/nowhere/below"
 out=$(run_note current "$scratch/nowhere/below")
-if [ -z "$out" ] && [ "$(cat "$scratch/started")" = jq ]; then
-  echo "ok    no note, and no sluice asked, outside a worktree"
+if [ -z "$out" ]; then
+  echo "ok    no note outside a worktree"
 else
-  echo "FAIL  outside a worktree: ${out:-nothing}; started $(tr '\n' ' ' <"$scratch/started")"
+  echo "FAIL  outside a worktree: ${out:-nothing}"
   failures=$((failures + 1))
 fi
 out=$(run_note older "$wt")

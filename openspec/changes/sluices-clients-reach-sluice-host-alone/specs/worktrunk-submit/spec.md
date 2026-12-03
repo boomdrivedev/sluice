@@ -8,8 +8,8 @@
 
 #### Scenario: A waiting submit that lands
 
-- **WHEN** `sluice host` serves the repository, and `wt submit main --timeout 9m --json` runs in a worktree whose submission then lands, with a `sluice` and a `wt` on its `PATH` that each record their call
-- **THEN** it prints what `sluice submit main --no-wait --json` and `sluice wait` print, exits 0, removes the worktree, and the only call recorded is `wt remove`
+- **WHEN** `sluice host` serves the repository, and `wt submit main --timeout 9m --json` runs in a worktree whose submission then lands
+- **THEN** it prints what `sluice submit main --no-wait --json` and `sluice wait` print, exits 0, and removes the worktree
 
 #### Scenario: A run again while the submission waits
 

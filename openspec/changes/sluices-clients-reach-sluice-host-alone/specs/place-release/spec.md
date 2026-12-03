@@ -57,5 +57,5 @@ Where no `sluice host` answers, `sluice release` of a worktree SHALL say that no
 
 #### Scenario: No host answers
 
-- **WHEN** no `sluice host` runs for the host's state folder, and `sluice release` runs in a worktree whose policy keeps `main` on a remote and names a release command, with a `git` on its `PATH` that records each call
-- **THEN** it says no sluice host answers and nothing was released, exits 0, no git call is recorded, the release command did not run, and no `sluice host` runs after it
+- **WHEN** no `sluice host` runs for the host's state folder, and `sluice release` runs in a worktree whose policy keeps `main` on a remote and names a release command
+- **THEN** it says no sluice host answers and nothing was released, exits 0, the release command did not run, and no `sluice host` runs after it

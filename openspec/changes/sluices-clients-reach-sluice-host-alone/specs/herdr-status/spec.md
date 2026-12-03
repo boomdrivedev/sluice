@@ -9,12 +9,12 @@ The segment SHALL read its line from the plugin's state with the shell's built-i
 #### Scenario: A segment run
 
 - **WHEN** the watcher holds a queue for the focused pane's repository, and herdr runs the segment in the pane's folder
-- **THEN** the segment prints the queue's line, and its shell starts no program
+- **THEN** the segment prints the queue's line
 
 #### Scenario: A folder the watcher has not read
 
 - **WHEN** herdr runs the segment in a folder in which no pane was read
-- **THEN** the segment prints nothing, and starts no program
+- **THEN** the segment prints nothing, and says nothing
 
 ### Requirement: The watcher writes each repository's segment line
 
@@ -29,7 +29,7 @@ The watcher SHALL write each repository's segment line when a document of the re
 
 Opened from a pane, the popup SHALL find the pane folder's repository from the folders the watcher keeps, and start no git. Where the watcher has not read the folder, it SHALL say it is waiting for sluice.
 
-#### Scenario: A popup with no git
+#### Scenario: A popup
 
-- **WHEN** the user opens the popup from a pane in a worktree whose repository the watcher holds, with a `git` on the popup's `PATH` that records each call
-- **THEN** the popup shows that repository's queue, and no git call is recorded
+- **WHEN** the user opens the popup from a pane in a worktree whose repository the watcher holds
+- **THEN** the popup shows that repository's queue

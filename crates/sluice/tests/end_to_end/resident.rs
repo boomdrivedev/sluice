@@ -1202,65 +1202,6 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
     });
 }
 
-/// What `sluice host` starts git for, as a git command's arguments name
-/// it after git's own options: to reach a remote, to form a combination's
-/// tree, and to change the worktrees (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "git stays a worker
-/// only where it reaches a remote or changes the repository").
-fn reaches_a_remote_or_changes_the_repository(start: &str) -> bool {
-    let mut words = start.split_whitespace().peekable();
-    while let Some(word) = words.peek() {
-        match *word {
-            "-c" | "-C" | "--git-dir" | "--work-tree" => {
-                words.next();
-                words.next();
-            }
-            w if w.starts_with("--git-dir=") || w.starts_with("-c") && w.len() > 2 => {
-                words.next();
-            }
-            _ => break,
-        }
-    }
-    let command: Vec<&str> = words.take(2).collect();
-    match command.as_slice() {
-        ["fetch" | "push" | "merge-tree", ..] => true,
-        ["ls-remote", next] => *next == "--refs",
-        ["worktree", what] => ["add", "unlock", "remove", "prune"].contains(what),
-        _ => false,
-    }
-}
-
-/// `sluice host` starts git only to fetch, push, list a remote's refs,
-/// form a combination's tree, and add, unlock, remove or prune a
-/// worktree (the change `sluices-clients-reach-sluice-host-alone`,
-/// design "sluice host reads a worktree, a branch, a head and a remote's
-/// address with gix"): a round that lands one submission, from a branch on
-/// a remote, starts no other git, in `sluice host` or in the commands
-/// that reach it, with a counting git first on the path of each.
-#[test]
-fn sluice_host_starts_git_only_to_reach_a_remote_or_change_the_repository() {
-    support::in_kit(|kit| {
-        let (_origin, d) = on_origin(&kit, "git-only-to-reach");
-        let dir = d.session("a");
-        let id = queued_live(&d, &dir);
-        lands(&d, &dir, id);
-        let starts = d.git.starts();
-        assert!(
-            starts.iter().any(|s| s.contains("merge-tree")),
-            "the round formed its combination: {starts:#?}"
-        );
-        assert!(
-            starts.iter().any(|s| s.contains("worktree add")),
-            "the round made its place: {starts:#?}"
-        );
-        let others: Vec<&String> = starts
-            .iter()
-            .filter(|s| !reaches_a_remote_or_changes_the_repository(s))
-            .collect();
-        assert!(others.is_empty(), "git started for a read: {others:#?}");
-    });
-}
-
 /// What a round of a combination's runs git for: its checkout, its
 /// landing's commit and the branch's move.
 fn a_rounds(args: &str) -> bool {

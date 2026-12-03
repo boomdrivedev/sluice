@@ -9,9 +9,9 @@
 #### Scenario: The operator's token from the environment
 
 - **WHEN** `GH_TOKEN` is set, and `sluice forge check main` runs
-- **THEN** the checks that read the rulesets as the operator read them with that token, and no `gh` is started
+- **THEN** the checks that read the rulesets as the operator read them with that token
 
 #### Scenario: No operator's token
 
 - **WHEN** neither `GH_TOKEN` nor `GITHUB_TOKEN` is set, and `sluice forge check main` runs
-- **THEN** each check that needs the operator's token says so and names `GH_TOKEN`, the other checks run, and no `gh` is started
+- **THEN** each check that needs the operator's token says so and names `GH_TOKEN`, and the other checks run

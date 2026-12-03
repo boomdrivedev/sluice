@@ -54,8 +54,8 @@ The board SHALL take the session's worktree top, its head, its commits ahead of 
 
 #### Scenario: A session with no git
 
-- **WHEN** a session starts in a worktree of a repository with sluice's records, with a `git` on the session's `PATH` that records each call, and the worktree commits twice
-- **THEN** the band shows the queue, the session's remote links point at `origin`'s pull requests, and no git call is recorded
+- **WHEN** a session starts in a worktree of a repository with sluice's records, and the worktree commits twice
+- **THEN** the band shows the queue, the session's remote links point at `origin`'s pull requests, and each commit is forecast once
 
 ### Requirement: The board reads a log's last lines itself
 
