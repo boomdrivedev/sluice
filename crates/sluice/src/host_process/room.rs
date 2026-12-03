@@ -864,50 +864,46 @@ mod tests {
     /// one free run, the combination's starts, whichever asks first.
     #[test]
     fn a_combination_takes_a_free_run_before_a_waiting_session() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(1, 0);
-            let going = go(&mut room, &queue(), now);
-            let agent = room.wait(&repo(), None);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(agent), now),
-                Why::AtBound
-            );
-            assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
-            room.ended(going);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(agent), now),
-                Why::CombinationFirst,
-                "the free run is owed to the waiting combination"
-            );
-            held(&mut room, &queue(), now);
-            assert_eq!(room.turn(), Turn::Sessions);
-        })
+        let now = Instant::now();
+        let mut room = Room::new(1, 0);
+        let going = go(&mut room, &queue(), now);
+        let agent = room.wait(&repo(), None);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agent), now),
+            Why::AtBound
+        );
+        assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
+        room.ended(going);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agent), now),
+            Why::CombinationFirst,
+            "the free run is owed to the waiting combination"
+        );
+        held(&mut room, &queue(), now);
+        assert_eq!(room.turn(), Turn::Sessions);
     }
 
     /// 150: once a combination's run started in room a waiting session
     /// could have taken, the next such room is the session's.
     #[test]
     fn the_next_contested_run_is_a_waiting_sessions_after_a_combination_took_one() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(1, 0);
-            let going = go(&mut room, &queue(), now);
-            let agent = room.wait(&repo(), None);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(agent), now),
-                Why::AtBound
-            );
-            room.ended(going);
-            let first = go(&mut room, &queue(), now);
-            assert_eq!(room.turn(), Turn::Sessions);
-            room.ended(first);
-            // The next combination's ask comes first, and is refused.
-            assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
-            held(&mut room, &Asker::Session(agent), now);
-            assert_eq!(room.turn(), Turn::Queue);
-            assert_eq!(room.waiting(now).sessions, 0);
-        })
+        let now = Instant::now();
+        let mut room = Room::new(1, 0);
+        let going = go(&mut room, &queue(), now);
+        let agent = room.wait(&repo(), None);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agent), now),
+            Why::AtBound
+        );
+        room.ended(going);
+        let first = go(&mut room, &queue(), now);
+        assert_eq!(room.turn(), Turn::Sessions);
+        room.ended(first);
+        // The next combination's ask comes first, and is refused.
+        assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
+        held(&mut room, &Asker::Session(agent), now);
+        assert_eq!(room.turn(), Turn::Queue);
+        assert_eq!(room.waiting(now).sessions, 0);
     }
 
     /// S75: two agents' checks hold both runs of a bound of two, a third
@@ -916,67 +912,63 @@ mod tests {
     /// branch's next combination waits.
     #[test]
     fn s75_turns_on_a_bound_of_two() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(2, 0);
-            let (one, two) = (room.wait(&repo(), None), room.wait(&repo(), None));
-            let first = go(&mut room, &Asker::Session(one), now);
-            let second = go(&mut room, &Asker::Session(two), now);
-            let third = room.wait(&repo(), None);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(third), now),
-                Why::AtBound
-            );
-            assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
-            assert_eq!(
-                room.waiting(now),
-                Waiting {
-                    queue: 1,
-                    sessions: 1
-                }
-            );
+        let now = Instant::now();
+        let mut room = Room::new(2, 0);
+        let (one, two) = (room.wait(&repo(), None), room.wait(&repo(), None));
+        let first = go(&mut room, &Asker::Session(one), now);
+        let second = go(&mut room, &Asker::Session(two), now);
+        let third = room.wait(&repo(), None);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(third), now),
+            Why::AtBound
+        );
+        assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
+        assert_eq!(
+            room.waiting(now),
+            Waiting {
+                queue: 1,
+                sessions: 1
+            }
+        );
 
-            room.ended(first);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(third), now),
-                Why::CombinationFirst
-            );
-            go(&mut room, &queue(), now);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(third), now),
-                Why::AtBound,
-                "the third agent's check still waits"
-            );
+        room.ended(first);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(third), now),
+            Why::CombinationFirst
+        );
+        go(&mut room, &queue(), now);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(third), now),
+            Why::AtBound,
+            "the third agent's check still waits"
+        );
 
-            room.ended(second);
-            assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
-            held(&mut room, &Asker::Session(third), now);
-            assert_eq!(room.turn(), Turn::Queue);
-        })
+        room.ended(second);
+        assert_eq!(refused(&mut room, &queue(), now), Why::AtBound);
+        held(&mut room, &Asker::Session(third), now);
+        assert_eq!(room.turn(), Turn::Queue);
     }
 
     /// 150: sessions' and previews' runs start in the order they came to
     /// wait, whatever repository they are for.
     #[test]
     fn sessions_start_in_the_order_they_came_to_wait() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(1, 0);
-            let going = go(&mut room, &queue(), now);
-            let other = PathBuf::from("/host/other.git");
-            let (a, b) = (room.wait(&repo(), None), room.wait(&other, None));
-            room.ended(going);
-            assert_eq!(
-                refused_for(&mut room, &Asker::Session(b), &other, now),
-                Why::AtBound
-            );
-            held(&mut room, &Asker::Session(a), now);
-            assert_eq!(
-                refused_for(&mut room, &Asker::Session(b), &other, now),
-                Why::AtBound
-            );
-            assert_eq!(room.waiting(now).sessions, 1);
-        })
+        let now = Instant::now();
+        let mut room = Room::new(1, 0);
+        let going = go(&mut room, &queue(), now);
+        let other = PathBuf::from("/host/other.git");
+        let (a, b) = (room.wait(&repo(), None), room.wait(&other, None));
+        room.ended(going);
+        assert_eq!(
+            refused_for(&mut room, &Asker::Session(b), &other, now),
+            Why::AtBound
+        );
+        held(&mut room, &Asker::Session(a), now);
+        assert_eq!(
+            refused_for(&mut room, &Asker::Session(b), &other, now),
+            Why::AtBound
+        );
+        assert_eq!(room.waiting(now).sessions, 1);
     }
 
     /// run-bound, "A check waiting for room says why" (150): a check whose
@@ -1007,40 +999,36 @@ mod tests {
     /// session's or a preview's; the free run is left for a combination.
     #[test]
     fn the_reserve_is_never_a_sessions() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(2, 1);
-            let first = room.wait(&repo(), None);
-            go(&mut room, &Asker::Session(first), now);
-            let second = room.wait(&repo(), None);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(second), now),
-                Why::AtBound
-            );
-            held(&mut room, &queue(), now);
-        })
+        let now = Instant::now();
+        let mut room = Room::new(2, 1);
+        let first = room.wait(&repo(), None);
+        go(&mut room, &Asker::Session(first), now);
+        let second = room.wait(&repo(), None);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(second), now),
+            Why::AtBound
+        );
+        held(&mut room, &queue(), now);
     }
 
     /// Record 0087: a combination's wait counts thirty seconds after its
     /// round last asked, and no longer.
     #[test]
     fn a_combinations_wait_lapses_thirty_seconds_after_its_last_ask() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let mut room = Room::new(1, 0);
-            let going = go(&mut room, &queue(), now);
-            refused(&mut room, &queue(), now);
-            room.ended(going);
-            let agent = room.wait(&repo(), None);
-            let later = now + Duration::from_secs(29);
-            assert_eq!(
-                refused(&mut room, &Asker::Session(agent), later),
-                Why::CombinationFirst
-            );
-            let lapsed = now + Duration::from_secs(31);
-            assert_eq!(room.waiting(lapsed).queue, 0);
-            held(&mut room, &Asker::Session(agent), lapsed);
-        })
+        let now = Instant::now();
+        let mut room = Room::new(1, 0);
+        let going = go(&mut room, &queue(), now);
+        refused(&mut room, &queue(), now);
+        room.ended(going);
+        let agent = room.wait(&repo(), None);
+        let later = now + Duration::from_secs(29);
+        assert_eq!(
+            refused(&mut room, &Asker::Session(agent), later),
+            Why::CombinationFirst
+        );
+        let lapsed = now + Duration::from_secs(31);
+        assert_eq!(room.waiting(lapsed).queue, 0);
+        held(&mut room, &Asker::Session(agent), lapsed);
     }
 
     /// Rule core.49: a part dropped unstarted frees its run at once.
@@ -1115,50 +1103,48 @@ mod tests {
     /// waited from 5 s and was held at 12 s, 7 s; each given once.
     #[test]
     fn a_run_s_wait_for_room_is_measured_by_branch() {
-        crate::in_kit(|_kit, _| {
-            let t0 = Instant::now();
-            let at = |s: u64| t0 + Duration::from_secs(s);
-            let mut room = Room::new(2, 0);
-            let (a, b) = (go(&mut room, &queue(), t0), go(&mut room, &queue(), t0));
-            room.waits();
-            assert_eq!(
-                room.ask(&queue(), &repo(), Some("main"), t0).unwrap(),
-                Asked::Refused(Why::AtBound)
-            );
-            let agent = room.wait_at(&repo(), Some("work/s"), at(5));
-            assert_eq!(
-                room.ask(&Asker::Session(agent), &repo(), None, at(5))
-                    .unwrap(),
-                Asked::Refused(Why::AtBound)
-            );
-            room.ended(a);
-            let x = match room.ask(&queue(), &repo(), Some("bolt/x"), at(10)).unwrap() {
-                Asked::Held(id) => id,
-                refused => panic!("bolt/x: {refused:?}"),
-            };
-            room.started(x);
-            room.ended(b);
-            assert!(matches!(
-                room.ask(&Asker::Session(agent), &repo(), None, at(12))
-                    .unwrap(),
-                Asked::Held(_)
-            ));
-            room.ended(x);
-            assert!(matches!(
-                room.ask(&queue(), &repo(), Some("main"), at(20)).unwrap(),
-                Asked::Held(_)
-            ));
-            let wait = |branch: &str, secs: u64| Wait {
-                repository: repo(),
-                branch: Some(branch.into()),
-                waited: Duration::from_secs(secs),
-            };
-            assert_eq!(
-                room.waits(),
-                [wait("bolt/x", 0), wait("work/s", 7), wait("main", 20)]
-            );
-            assert!(room.waits().is_empty(), "each is given once");
-        })
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut room = Room::new(2, 0);
+        let (a, b) = (go(&mut room, &queue(), t0), go(&mut room, &queue(), t0));
+        room.waits();
+        assert_eq!(
+            room.ask(&queue(), &repo(), Some("main"), t0).unwrap(),
+            Asked::Refused(Why::AtBound)
+        );
+        let agent = room.wait_at(&repo(), Some("work/s"), at(5));
+        assert_eq!(
+            room.ask(&Asker::Session(agent), &repo(), None, at(5))
+                .unwrap(),
+            Asked::Refused(Why::AtBound)
+        );
+        room.ended(a);
+        let x = match room.ask(&queue(), &repo(), Some("bolt/x"), at(10)).unwrap() {
+            Asked::Held(id) => id,
+            refused => panic!("bolt/x: {refused:?}"),
+        };
+        room.started(x);
+        room.ended(b);
+        assert!(matches!(
+            room.ask(&Asker::Session(agent), &repo(), None, at(12))
+                .unwrap(),
+            Asked::Held(_)
+        ));
+        room.ended(x);
+        assert!(matches!(
+            room.ask(&queue(), &repo(), Some("main"), at(20)).unwrap(),
+            Asked::Held(_)
+        ));
+        let wait = |branch: &str, secs: u64| Wait {
+            repository: repo(),
+            branch: Some(branch.into()),
+            waited: Duration::from_secs(secs),
+        };
+        assert_eq!(
+            room.waits(),
+            [wait("bolt/x", 0), wait("work/s", 7), wait("main", 20)]
+        );
+        assert!(room.waits().is_empty(), "each is given once");
     }
 
     /// Two repositories beside this one's.
@@ -1176,41 +1162,39 @@ mod tests {
     /// and the idle one takes the run.
     #[test]
     fn a_freed_part_goes_to_the_repository_with_the_fewest_under_test() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let (busy, idle) = others();
-            let mut room = Room::new(3, 0);
-            let mut ids = Vec::new();
-            for _ in 0..2 {
-                ids.push(held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now));
+        let now = Instant::now();
+        let (busy, idle) = others();
+        let mut room = Room::new(3, 0);
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            ids.push(held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now));
+        }
+        let agent = room.wait(&busy, None);
+        ids.push(held_for(&mut room, &Asker::Session(agent), &busy, now));
+        for id in &ids {
+            room.started(*id);
+        }
+        // Both wait for the full host.
+        let later = now + Duration::from_secs(1);
+        refused_for(&mut room, &Asker::Queue(idle.clone()), &idle, later);
+        refused_for(&mut room, &Asker::Queue(busy.clone()), &busy, later);
+        assert_eq!(
+            room.repositories(later).unwrap()[&busy],
+            Share {
+                under_test: 3,
+                waiting: 1
             }
-            let agent = room.wait(&busy, None);
-            ids.push(held_for(&mut room, &Asker::Session(agent), &busy, now));
-            for id in &ids {
-                room.started(*id);
-            }
-            // Both wait for the full host.
-            let later = now + Duration::from_secs(1);
-            refused_for(&mut room, &Asker::Queue(idle.clone()), &idle, later);
-            refused_for(&mut room, &Asker::Queue(busy.clone()), &busy, later);
-            assert_eq!(
-                room.repositories(later).unwrap()[&busy],
-                Share {
-                    under_test: 3,
-                    waiting: 1
-                }
-            );
-            // One of the busy repository's runs ends, and it asks first.
-            room.ended(ids[0]);
-            let after = later + Duration::from_secs(1);
-            assert_eq!(room.owed(after).unwrap(), Some(idle.clone()));
-            assert_eq!(
-                refused_for(&mut room, &Asker::Queue(busy.clone()), &busy, after),
-                Why::AtBound
-            );
-            held_for(&mut room, &Asker::Queue(idle.clone()), &idle, after);
-            assert_eq!(room.repositories(after).unwrap()[&idle].under_test, 1);
-        })
+        );
+        // One of the busy repository's runs ends, and it asks first.
+        room.ended(ids[0]);
+        let after = later + Duration::from_secs(1);
+        assert_eq!(room.owed(after).unwrap(), Some(idle.clone()));
+        assert_eq!(
+            refused_for(&mut room, &Asker::Queue(busy.clone()), &busy, after),
+            Why::AtBound
+        );
+        held_for(&mut room, &Asker::Queue(idle.clone()), &idle, after);
+        assert_eq!(room.repositories(after).unwrap()[&idle].under_test, 1);
     }
 
     /// Rule core.49 (71): three repositories share the host's bound of
@@ -1220,44 +1204,42 @@ mod tests {
     /// each of the four is tested.
     #[test]
     fn three_repositories_share_the_hosts_bound_and_each_combination_is_tested() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let [a, b, c] = ["/host/a.git", "/host/b.git", "/host/c.git"].map(PathBuf::from);
-            let mut room = Room::new(3, 0);
-            let mut tested = Vec::new();
-            for r in [&a, &b, &c] {
-                let id = held_for(&mut room, &Asker::Queue(r.clone()), r, now);
-                room.started(id);
-                tested.push((r.clone(), id));
-            }
-            let later = now + Duration::from_secs(1);
-            assert_eq!(
-                refused_for(&mut room, &Asker::Queue(a.clone()), &a, later),
-                Why::AtBound
-            );
-            let under_test = |room: &mut Room, at| -> usize {
-                room.repositories(at)
-                    .unwrap()
-                    .values()
-                    .map(|s| s.under_test)
-                    .sum()
-            };
-            assert_eq!(under_test(&mut room, later), 3);
-            // b's run ends: the run it frees is owed to a's waiting fourth.
-            room.ended(tested[1].1);
-            let after = later + Duration::from_secs(1);
-            assert_eq!(room.owed(after).unwrap(), Some(a.clone()));
-            let fourth = held_for(&mut room, &Asker::Queue(a.clone()), &a, after);
-            room.started(fourth);
-            tested.push((a.clone(), fourth));
-            assert_eq!(under_test(&mut room, after), 3);
-            for (_, id) in &tested {
-                room.ended(*id);
-            }
-            assert_eq!(under_test(&mut room, after), 0);
-            assert_eq!(tested.len(), 4, "each combination took a run");
-            assert_eq!(room.owed(after).unwrap(), None);
-        })
+        let now = Instant::now();
+        let [a, b, c] = ["/host/a.git", "/host/b.git", "/host/c.git"].map(PathBuf::from);
+        let mut room = Room::new(3, 0);
+        let mut tested = Vec::new();
+        for r in [&a, &b, &c] {
+            let id = held_for(&mut room, &Asker::Queue(r.clone()), r, now);
+            room.started(id);
+            tested.push((r.clone(), id));
+        }
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            refused_for(&mut room, &Asker::Queue(a.clone()), &a, later),
+            Why::AtBound
+        );
+        let under_test = |room: &mut Room, at| -> usize {
+            room.repositories(at)
+                .unwrap()
+                .values()
+                .map(|s| s.under_test)
+                .sum()
+        };
+        assert_eq!(under_test(&mut room, later), 3);
+        // b's run ends: the run it frees is owed to a's waiting fourth.
+        room.ended(tested[1].1);
+        let after = later + Duration::from_secs(1);
+        assert_eq!(room.owed(after).unwrap(), Some(a.clone()));
+        let fourth = held_for(&mut room, &Asker::Queue(a.clone()), &a, after);
+        room.started(fourth);
+        tested.push((a.clone(), fourth));
+        assert_eq!(under_test(&mut room, after), 3);
+        for (_, id) in &tested {
+            room.ended(*id);
+        }
+        assert_eq!(under_test(&mut room, after), 0);
+        assert_eq!(tested.len(), 4, "each combination took a run");
+        assert_eq!(room.owed(after).unwrap(), None);
     }
 
     /// Record 0123 (D13): among repositories with as many runs under test,
@@ -1265,25 +1247,23 @@ mod tests {
     /// frees, though the other asks first.
     #[test]
     fn among_equals_the_longest_waiting_goes_first() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let (first, second) = others();
-            let mut room = Room::new(1, 0);
-            let going = go(&mut room, &queue(), now);
-            refused_for(&mut room, &Asker::Queue(first.clone()), &first, now);
-            let later = now + Duration::from_secs(5);
-            refused_for(&mut room, &Asker::Queue(second.clone()), &second, later);
-            room.ended(going);
-            let after = later + Duration::from_secs(1);
-            assert_eq!(
-                refused_for(&mut room, &Asker::Queue(second.clone()), &second, after),
-                Why::AtBound,
-                "the later wait asks first and is refused"
-            );
-            held_for(&mut room, &Asker::Queue(first.clone()), &first, after);
-            // Its wait renewed, not begun again: the second goes next.
-            assert_eq!(room.owed(after).unwrap(), Some(second));
-        })
+        let now = Instant::now();
+        let (first, second) = others();
+        let mut room = Room::new(1, 0);
+        let going = go(&mut room, &queue(), now);
+        refused_for(&mut room, &Asker::Queue(first.clone()), &first, now);
+        let later = now + Duration::from_secs(5);
+        refused_for(&mut room, &Asker::Queue(second.clone()), &second, later);
+        room.ended(going);
+        let after = later + Duration::from_secs(1);
+        assert_eq!(
+            refused_for(&mut room, &Asker::Queue(second.clone()), &second, after),
+            Why::AtBound,
+            "the later wait asks first and is refused"
+        );
+        held_for(&mut room, &Asker::Queue(first.clone()), &first, after);
+        // Its wait renewed, not begun again: the second goes next.
+        assert_eq!(room.owed(after).unwrap(), Some(second));
     }
 
     /// Record 0123 (D13): the share never stops a run under test: a
@@ -1291,20 +1271,18 @@ mod tests {
     /// the first to end.
     #[test]
     fn nothing_under_test_is_stopped_for_the_share() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let (busy, idle) = others();
-            let mut room = Room::new(2, 0);
-            let a = held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now);
-            room.started(a);
-            let b = held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now);
-            room.started(b);
-            refused_for(&mut room, &Asker::Queue(idle.clone()), &idle, now);
-            assert_eq!(room.running().unwrap().queue, 2, "both runs go on");
-            assert_eq!(room.repositories(now).unwrap()[&busy].under_test, 2);
-            assert_eq!(room.repositories(now).unwrap()[&idle].waiting, 1);
-            room.ended(a);
-            held_for(&mut room, &Asker::Queue(idle.clone()), &idle, now);
-        })
+        let now = Instant::now();
+        let (busy, idle) = others();
+        let mut room = Room::new(2, 0);
+        let a = held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now);
+        room.started(a);
+        let b = held_for(&mut room, &Asker::Queue(busy.clone()), &busy, now);
+        room.started(b);
+        refused_for(&mut room, &Asker::Queue(idle.clone()), &idle, now);
+        assert_eq!(room.running().unwrap().queue, 2, "both runs go on");
+        assert_eq!(room.repositories(now).unwrap()[&busy].under_test, 2);
+        assert_eq!(room.repositories(now).unwrap()[&idle].waiting, 1);
+        room.ended(a);
+        held_for(&mut room, &Asker::Queue(idle.clone()), &idle, now);
     }
 }

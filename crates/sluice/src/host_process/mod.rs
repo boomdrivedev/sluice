@@ -3174,20 +3174,18 @@ mod tests {
     /// idle.
     #[test]
     fn only_a_host_process_that_is_no_daemon_ends_when_idle() {
-        crate::in_kit(|_kit, _| {
-            let now = Instant::now();
-            let at = ending(false, true, None, now).expect("it ends");
-            assert_eq!(at, now + IDLE_LINGER);
-            let later = now + Duration::from_secs(1);
-            assert_eq!(
-                ending(false, true, Some(at), later),
-                Some(at),
-                "the moment kept"
-            );
-            assert_eq!(ending(false, false, Some(at), later), None, "kept again");
-            assert_eq!(ending(true, true, None, now), None, "a daemon");
-            assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
-        })
+        let now = Instant::now();
+        let at = ending(false, true, None, now).expect("it ends");
+        assert_eq!(at, now + IDLE_LINGER);
+        let later = now + Duration::from_secs(1);
+        assert_eq!(
+            ending(false, true, Some(at), later),
+            Some(at),
+            "the moment kept"
+        );
+        assert_eq!(ending(false, false, Some(at), later), None, "kept again");
+        assert_eq!(ending(true, true, None, now), None, "a daemon");
+        assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
     }
 
     /// host-daemon, "Started in no repository" (design D8 of
