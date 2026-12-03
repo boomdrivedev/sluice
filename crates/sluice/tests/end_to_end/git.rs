@@ -723,6 +723,60 @@ fn a_worktrees_top_and_a_revision_read_with_no_git() {
     });
 }
 
+/// A repository's hooks folder is found with gix where git finds it,
+/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
+/// with `core.hooksPath` unset, the common folder's `hooks`, from the
+/// checkout and from a linked worktree; set outside the worktrees, that
+/// folder; set inside one, a tracked folder that sluice will not write,
+/// naming the worktree.
+#[test]
+fn a_hooks_folder_is_found_as_git_finds_it() {
+    use sluice::protect::hooks_of;
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "hooks-folder");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "hooks-folder-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        let git_hooks = |dir: &Path| {
+            PathBuf::from(repo.git(&[
+                "-C",
+                dir.to_str().unwrap(),
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks",
+            ]))
+        };
+
+        for dir in [repo.dir(), a.as_path()] {
+            assert_eq!(hooks_of(dir).unwrap(), git_hooks(dir), "{}", dir.display());
+        }
+
+        let outside = support::folder(&kit, "hooks-folder-shared");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside = outside.canonicalize().unwrap();
+        repo.git(&["config", "core.hooksPath", outside.to_str().unwrap()]);
+        for dir in [repo.dir(), a.as_path()] {
+            assert_eq!(hooks_of(dir).unwrap(), outside, "{}", dir.display());
+            assert_eq!(hooks_of(dir).unwrap(), git_hooks(dir), "{}", dir.display());
+        }
+
+        let inside = a.join(".githooks");
+        repo.git(&["config", "core.hooksPath", inside.to_str().unwrap()]);
+        assert_eq!(git_hooks(repo.dir()), inside);
+        let refused = format!("{:#}", hooks_of(repo.dir()).unwrap_err());
+        assert!(
+            refused.starts_with(&format!(
+                "core.hooksPath is {}, inside the worktree {}: sluice will not write a tracked hook",
+                inside.display(),
+                a.display()
+            )),
+            "{refused}"
+        );
+    });
+}
+
 fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }

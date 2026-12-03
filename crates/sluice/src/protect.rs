@@ -40,7 +40,6 @@
 //! against sessions running git; it is no security boundary.
 
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context as _, Result};
@@ -69,33 +68,11 @@ fn writing() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn git(dir: &Path, args: &[&str], programs: &crate::programs::Programs) -> Result<String> {
-    let mut command = programs.git();
-    command
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null());
-    let out = programs.output("git", command).context("running git")?;
-    if !out.status.success() {
-        bail!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
 /// The repository's hook directory, as git finds it from `dir`: it
 /// follows `core.hooksPath`. A hook directory inside a worktree is a
 /// tracked one, which sluice will not write.
-fn hookdir(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
-    match located(dir, programs)? {
+fn hookdir(dir: &Path) -> Result<PathBuf> {
+    match located(dir)? {
         (hooks, None) => Ok(hooks),
         (hooks, Some(worktree)) => Err(tracked(&hooks, &worktree, &std::env::current_exe()?)),
     }
@@ -115,45 +92,40 @@ fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
 }
 
 /// The repository's hook directory, as git finds it from `dir`, and the
-/// worktree it is inside, where it is a tracked one.
-fn located(dir: &Path, programs: &crate::programs::Programs) -> Result<(PathBuf, Option<PathBuf>)> {
-    let hooks = PathBuf::from(git(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
-        programs,
-    )?);
-    let common = PathBuf::from(git(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        programs,
-    )?);
+/// worktree it is inside, where it is a tracked one: read with gix, with
+/// no git (the change `sluices-clients-reach-sluice-host-alone`). It is
+/// `core.hooksPath`, a relative one from the folder hooks run in, the
+/// worktree's top or a bare repository's git folder; else the common
+/// folder's `hooks`.
+fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let repo = crate::profiles::git_read::open(dir)
+        .with_context(|| format!("{} is in no git repository", dir.display()))?;
+    let common = real(repo.common_dir());
+    let configured = repo
+        .config_snapshot()
+        .trusted_path("core.hooksPath")
+        .context("reading core.hooksPath")?;
+    let hooks = match configured {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => repo.workdir().unwrap_or(repo.git_dir()).join(path),
+        None => return Ok((common.join("hooks"), None)),
+    };
+    let hooks = real(&hooks);
     if hooks.starts_with(&common) {
         return Ok((hooks, None));
     }
-    let list = git(dir, &["worktree", "list", "--porcelain"], programs)?;
-    let worktree = inside(&hooks, &list);
-    Ok((hooks, worktree))
-}
-
-/// The worktree of `git worktree list --porcelain`'s `list` that holds
-/// `hooks`, a hooks folder outside the repository's common directory:
-/// where git tracks it. A bare entry holds none.
-fn inside(hooks: &Path, list: &str) -> Option<PathBuf> {
-    let mut path = None;
-    for line in list.lines().chain(std::iter::once("")) {
-        if let Some(p) = line.strip_prefix("worktree ") {
-            path = Some(PathBuf::from(p));
-        } else if line == "bare" {
-            path = None;
-        } else if line.is_empty() {
-            if let Some(p) = path.take() {
-                if hooks.starts_with(&p) {
-                    return Some(p);
-                }
-            }
+    // Each worktree of the repository, the main one where it has files
+    // checked out, and the folder each linked one is at.
+    let main = repo.main_repo().context("opening the main worktree")?;
+    let mut worktrees: Vec<PathBuf> = main.workdir().map(real).into_iter().collect();
+    for linked in main.worktrees().context("listing the worktrees")? {
+        if let Ok(base) = linked.base() {
+            worktrees.push(real(&base));
         }
     }
-    None
+    let worktree = worktrees.into_iter().find(|w| hooks.starts_with(w));
+    Ok((hooks, worktree))
 }
 
 fn shim(program: &Path) -> String {
@@ -172,17 +144,17 @@ fn shim(program: &Path) -> String {
 
 /// The hooks folder of the repository holding `dir`, as git finds it:
 /// an error where it is a tracked one, which sluice will not write, or
-/// where `dir` is in no repository. Its git runs through `programs`.
-pub fn hooks_of(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
-    hookdir(dir, programs)
+/// where `dir` is in no repository.
+pub fn hooks_of(dir: &Path) -> Result<PathBuf> {
+    hookdir(dir)
 }
 
 /// Install sluice's hook in the repository holding `dir`, for `program`,
 /// keeping any hook already there by running it after sluice's. Writes
 /// nothing when sluice's hook for `program` is already in place, and says
-/// so with `false`. Its git runs through `programs`.
-pub fn install(dir: &Path, program: &Path, programs: &crate::programs::Programs) -> Result<bool> {
-    install_at(&hookdir(dir, programs)?, program)
+/// so with `false`.
+pub fn install(dir: &Path, program: &Path) -> Result<bool> {
+    install_at(&hookdir(dir)?, program)
 }
 
 /// [`install`], in the hooks folder `hooks`.
@@ -244,9 +216,9 @@ fn write(hooks: &Path, shim: &str) -> Result<()> {
 }
 
 /// Take sluice's hook out, putting back the hook it chained; `false` when
-/// it was not in. Its git runs through `programs`.
-pub fn remove(dir: &Path, programs: &crate::programs::Programs) -> Result<bool> {
-    remove_at(&hookdir(dir, programs)?)
+/// it was not in.
+pub fn remove(dir: &Path) -> Result<bool> {
+    remove_at(&hookdir(dir)?)
 }
 
 /// [`remove`], in the hooks folder `hooks`.
@@ -1212,25 +1184,10 @@ mod tests {
     }
 
     /// A hooks folder inside a worktree, as `core.hooksPath` names it, is
-    /// one git tracks: the worktree that holds it is found in git's list,
-    /// a bare entry holding none, and sluice says it will not write it and
-    /// what to add to that hook by hand. One outside every worktree is not
-    /// tracked.
+    /// one git tracks: sluice says it will not write it, and what to add
+    /// to that hook by hand.
     #[test]
-    fn a_hooks_folder_inside_a_worktree_is_tracked() {
-        let list = "worktree /w/app\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\n\
-                    worktree /w/feat\nHEAD 2222222222222222222222222222222222222222\ndetached\n\n\
-                    worktree /r.git\nbare\n";
-        assert_eq!(
-            inside(Path::new("/w/app/.githooks"), list),
-            Some(PathBuf::from("/w/app"))
-        );
-        assert_eq!(
-            inside(Path::new("/w/feat/hooks"), list),
-            Some(PathBuf::from("/w/feat"))
-        );
-        assert_eq!(inside(Path::new("/r.git/hooks"), list), None);
-        assert_eq!(inside(Path::new("/srv/hooks"), list), None);
+    fn a_tracked_hooks_folder_says_what_to_add_by_hand() {
         assert_eq!(
             tracked(
                 Path::new("/w/app/.githooks"),

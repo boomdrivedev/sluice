@@ -2850,7 +2850,7 @@ fn dispatch(
         Command::Protect { remove, json } => {
             let dir = caller::folder()?;
             if remove {
-                let removed = protect::remove(&dir, &programs::Programs::of_command()?)?;
+                let removed = protect::remove(&dir)?;
                 if json {
                     writeln!(
                         out,
@@ -2863,11 +2863,8 @@ fn dispatch(
                     writeln!(out, "branch protection removed")?;
                 }
             } else {
-                let installed = protect::install(
-                    &dir,
-                    &std::fs::canonicalize(std::env::current_exe()?)?,
-                    &programs::Programs::of_command()?,
-                )?;
+                let installed =
+                    protect::install(&dir, &std::fs::canonicalize(std::env::current_exe()?)?)?;
                 // The hook guards the branch; a worktree holding it is
                 // only said, never moved (ADR 0024).
                 let held = s.held();
