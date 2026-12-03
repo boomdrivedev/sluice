@@ -19,6 +19,7 @@ use weir_bounded::Halt;
 
 use super::{command, FETCH_HELD_VAR};
 use crate::identity::{Credentials, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR};
+use crate::workers::Run as _;
 
 /// One call to a remote, as git makes it after its own flags.
 #[derive(Clone, Copy, Debug)]
@@ -111,9 +112,25 @@ pub struct Tried {
     pub asked: bool,
 }
 
-/// The way to a remote: one try of each call, answered as git answers it.
+/// Where git reaches a remote at an address once its configuration
+/// rewrote it (`url.<base>.insteadOf`), and whether that configuration
+/// stores a header for the address reached, apart from the one a call
+/// empties for the address it names.
+pub struct Reached {
+    pub url: String,
+    pub header: bool,
+}
+
+/// The way to a remote: one try of each call, answered as git answers it,
+/// and git's reading of the address a call reaches.
 pub trait Transport {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried>;
+
+    /// Where a call to `url` from the repository at `git_dir` reaches the
+    /// remote, read with nothing sent to it (record 0019 as amended
+    /// 2026-11-18): `url` itself where nothing rewrites it or the reading
+    /// fails.
+    fn reached(&self, git_dir: &Path, url: &str) -> Reached;
 }
 
 /// The real way to a remote: git, carrying the host's credential helpers
@@ -180,6 +197,31 @@ impl Transport for Git {
             stopped: ended.stopped.is_some(),
             asked: asked.is_some_and(|m| m.marked()),
         })
+    }
+
+    /// git's own reading of the address, `git ls-remote --get-url`, and of
+    /// a header stored for the address a rewrite reached, `git config
+    /// --get-urlmatch http.extraheader`, which the header a call empties
+    /// for its own address does not cover.
+    fn reached(&self, git_dir: &Path, url: &str) -> Reached {
+        let reached = command(git_dir, &["ls-remote", "--get-url", url])
+            .worker_output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| url.to_string());
+        let header = reached != url
+            && command(
+                git_dir,
+                &["config", "--get-urlmatch", "http.extraheader", &reached],
+            )
+            .worker_output()
+            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+        Reached {
+            url: reached,
+            header,
+        }
     }
 }
 

@@ -34,7 +34,6 @@
 //! forms one commit wherever it is formed (record 0019 as amended
 //! 2026-11-18; rules core.1, core.2, core.6, core.43).
 
-use crate::workers::Run as _;
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -52,7 +51,7 @@ use crate::identity::{
 use crate::retry::{Failed, Judged, Kind, Policy};
 
 mod transport;
-pub use transport::{Call, Git, Reach, Speaking, Transport, Tried};
+pub use transport::{Call, Git, Reach, Reached, Speaking, Transport, Tried};
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -268,23 +267,10 @@ impl PushedRefs {
                 s.helper.trim_start_matches('!')
             );
         }
-        // git's own reading of the address, with nothing sent to the remote.
-        let reached = command(self.local.git_dir(), &["ls-remote", "--get-url", &s.url])
-            .worker_output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| s.url.clone());
-        // A header stored for the address a rewrite reached, which the
-        // header emptied for the speaker's own address does not cover.
-        let header = reached != s.url
-            && command(
-                self.local.git_dir(),
-                &["config", "--get-urlmatch", "http.extraheader", &reached],
-            )
-            .worker_output()
-            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+        let Reached {
+            url: reached,
+            header,
+        } = self.transport.reached(self.local.git_dir(), &s.url);
         format!(
             "{} refused {}, which git sent in place of {who}'s credentials, never asking sluice for them",
             self.remote,
@@ -2191,6 +2177,13 @@ mod tests {
                 reach.speaker.as_ref().map(|s| s.given.password.clone()),
             ));
             Ok((self.answer)(reach))
+        }
+
+        fn reached(&self, _: &std::path::Path, url: &str) -> super::Reached {
+            super::Reached {
+                url: url.into(),
+                header: false,
+            }
         }
     }
 

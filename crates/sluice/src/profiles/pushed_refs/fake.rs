@@ -23,7 +23,7 @@ use anyhow::{anyhow, Result};
 use gix::ObjectId;
 use sluice_seams::Rev;
 
-use super::{Call, PushedRefs, Reach, Transport, Tried};
+use super::{Call, PushedRefs, Reach, Reached, Transport, Tried};
 use crate::profiles::local_refs::LocalRefs;
 use crate::scratch_repo::ScratchRepo;
 
@@ -93,6 +93,14 @@ impl Transport for Remotes {
             stopped: false,
             asked: reach.speaker.is_some(),
         })
+    }
+
+    /// No configuration of the fake's rewrites an address.
+    fn reached(&self, _: &Path, url: &str) -> Reached {
+        Reached {
+            url: url.into(),
+            header: false,
+        }
     }
 }
 
