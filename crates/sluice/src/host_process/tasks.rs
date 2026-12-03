@@ -2482,37 +2482,107 @@ mod tests {
         assert!(tasks.holds(&refused) && tasks.holds(&other));
     }
 
+    /// A repository's worker bound with the host's room, as
+    /// [`repository_bind`]'s is: each pass, with work in play, asks the room
+    /// for a part for the check it would start, as a round does, and holds
+    /// the part while the check runs; where none is free it starts none and
+    /// waits for none.
+    struct Checking {
+        room: super::super::room::Shared,
+        repository: PathBuf,
+        passes: Arc<AtomicUsize>,
+        checks: Vec<sluice_seams::Part>,
+    }
+
+    impl Worker for Checking {
+        fn in_play(&mut self) -> bool {
+            true
+        }
+
+        fn pass(
+            &mut self,
+            _: bool,
+            _: Option<chrono::DateTime<chrono::Utc>>,
+            _: Duration,
+        ) -> Result<Report, String> {
+            self.passes.fetch_add(1, Ordering::SeqCst);
+            let part = self
+                .room
+                .hold(sluice_seams::RunKind::Queue, &self.repository, "main")
+                .map_err(|e| e.to_string())?;
+            self.checks.extend(part);
+            Ok(Report {
+                in_play: true,
+                ..Report::default()
+            })
+        }
+
+        fn step(&mut self, _: &str) -> (Result<serde_json::Value, String>, bool) {
+            (Ok(serde_json::Value::Null), true)
+        }
+
+        fn gone(&mut self) -> bool {
+            false
+        }
+    }
+
     /// `runs-max-counts-checks-only@2409f7ec2f4f`: with the host's bound
     /// at one and a session's check holding it, a read of the repository
-    /// is answered at once, current, with no wait on the clock. It takes
-    /// no part of the room and waits for none: the room is as it was, and
-    /// the check still holds the one part.
+    /// is answered at once, current, with no wait on the clock, by a pass
+    /// of the repository's worker, which is bound with the room. The read
+    /// takes no part of the room and waits for none: the room is as it
+    /// was, and the check still holds the one part.
     #[tokio::test(start_paused = true)]
     async fn a_read_takes_no_room() {
         use super::super::room::{Room, Shared};
         use sluice_seams::RunKind;
         let repo = PathBuf::from("/host/held.git");
-        let fakes = Fakes::default();
-        let tasks = fakes.tasks();
         let room = Shared::new(Room::new(1, 0));
-        let told = tasks.clone();
-        room.on_free(move |r| told.owed(r));
         let check = room
             .hold(RunKind::Session, &repo, "main")
             .unwrap()
             .expect("the one part");
+        let passes = Arc::new(AtomicUsize::new(0));
+        let bind: Bind = {
+            let (room, passes) = (room.clone(), passes.clone());
+            Arc::new(move |r: &Path| {
+                Ok(Box::new(Checking {
+                    room: room.clone(),
+                    repository: r.to_path_buf(),
+                    passes: passes.clone(),
+                    checks: Vec::new(),
+                }) as Box<dyn Worker>)
+            })
+        };
+        let look: InPlay = Arc::new(|_: &Path, _: bool| Looked {
+            in_play: true,
+            ..Looked::default()
+        });
+        let tasks = Tasks::new(bind, look);
+        let told = tasks.clone();
+        room.on_free(move |r| told.owed(r));
+        tasks
+            .handle(&repo)
+            .pass(None)
+            .await
+            .expect("a pass, by the repository's worker");
         let before = super::super::view_of(&room).unwrap();
+        let passed = passes.load(Ordering::SeqCst);
         let began = tokio::time::Instant::now();
         let read = tasks
             .read(
                 &repo,
                 Duration::from_millis(500),
                 Duration::from_secs(5),
-                false,
+                true,
             )
             .await;
         assert!(read.current && read.ended.is_some(), "{read:?}");
         assert_eq!(began.elapsed(), Duration::ZERO, "no wait on the clock");
+        assert!(
+            passes.load(Ordering::SeqCst) > passed,
+            "the reading was the worker's pass"
+        );
         assert_eq!(super::super::view_of(&room).unwrap(), before);
         assert!(
             room.hold(RunKind::Queue, &repo, "main").unwrap().is_none(),
