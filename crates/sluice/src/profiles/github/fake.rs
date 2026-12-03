@@ -7,6 +7,8 @@
 //! comment, an edit, a draft or ready mark, a close, moves its
 //! `updated_at`, as GitHub's does; another system's check moves nothing.
 
+pub mod api;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

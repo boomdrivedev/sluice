@@ -197,7 +197,7 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     let client = crate::host_process::client::Client::host()?;
-    let mut sub = client.subscribe(Vec::new())?;
+    let sub = client.subscribe(Vec::new())?;
     let asked_only = sub.named.asked_only;
     let mut writer = sub.stream()?;
     let ended = Arc::new(AtomicBool::new(false));
@@ -205,33 +205,99 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
     let cwd = cwd.to_path_buf();
     // The input thread ends with the process: a signal ends both.
     std::thread::spawn(move || {
-        let mut folders = std::collections::BTreeSet::new();
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { break };
-            let Some(ask) = input_line(&line, &cwd) else {
-                continue;
-            };
-            match &ask {
-                crate::host_process::protocol::SubscriptionAsk::Add { add, .. } => {
-                    folders.insert(add.clone());
-                }
-                crate::host_process::protocol::SubscriptionAsk::Remove { remove } => {
-                    folders.remove(remove);
-                }
-                crate::host_process::protocol::SubscriptionAsk::Forecast { .. } => {}
-            }
-            if crate::host_process::protocol::send(&mut writer, &ask).is_err() {
-                return;
-            }
-        }
-        if folders.is_empty() {
+        let lines = std::io::stdin().lock().lines().map_while(Result::ok);
+        let send = |ask: &crate::host_process::protocol::SubscriptionAsk| {
+            crate::host_process::protocol::send(&mut writer, ask).is_ok()
+        };
+        if fed(lines, &cwd, send) {
             input_ended.store(true, Ordering::SeqCst);
             let _ = writer.shutdown(std::net::Shutdown::Both);
         }
     });
+    printed(
+        &mut Subscribed {
+            client: &client,
+            sub,
+        },
+        asked_only,
+        &ended,
+        out,
+    )
+}
+
+/// The lines of a watch's input, each `add`, `remove` or `forecast` given
+/// to `send` as its ask, a relative folder read from `cwd`; any other
+/// line passed over. Whether the input ended with no folder staying, so
+/// the watch's stream is to be shut down: `false` where a folder stays,
+/// and where `send` failed, which ends the reading.
+fn fed(
+    lines: impl Iterator<Item = String>,
+    cwd: &Path,
+    mut send: impl FnMut(&crate::host_process::protocol::SubscriptionAsk) -> bool,
+) -> bool {
+    use crate::host_process::protocol::SubscriptionAsk;
+    let mut folders = std::collections::BTreeSet::new();
+    for line in lines {
+        let Some(ask) = input_line(&line, cwd) else {
+            continue;
+        };
+        match &ask {
+            SubscriptionAsk::Add { add, .. } => {
+                folders.insert(add.clone());
+            }
+            SubscriptionAsk::Remove { remove } => {
+                folders.remove(remove);
+            }
+            SubscriptionAsk::Forecast { .. } => {}
+        }
+        if !send(&ask) {
+            return false;
+        }
+    }
+    folders.is_empty()
+}
+
+/// Where a watch of the folders on its input reads its lines: the
+/// subscription's next line, and a pass asked of a repository.
+trait Lines {
+    /// The next line, waiting up to `wait`: `None` where none came.
+    fn line(&mut self, wait: Duration) -> Result<Option<SubscriptionLine>>;
+
+    /// A pass of `repository` asked of `sluice host`, its answer unread.
+    fn pass(&self, repository: &Path);
+}
+
+/// The subscription of `sluice host` that `client` reaches.
+struct Subscribed<'a> {
+    client: &'a crate::host_process::client::Client,
+    sub: crate::host_process::client::Connection,
+}
+
+impl Lines for Subscribed<'_> {
+    fn line(&mut self, wait: Duration) -> Result<Option<SubscriptionLine>> {
+        self.sub.line(Some(wait))
+    }
+
+    fn pass(&self, repository: &Path) {
+        let _ = self.client.pass(repository, None);
+    }
+}
+
+/// Each line `lines` gives printed as one line of JSON: a document with
+/// its `folder`, a forecast with its `folder` and `branch`. Where passes
+/// are taken only when asked, `asked_only`, a pass of each repository a
+/// document named at each tick (D14). Stopped by Ctrl-C at a tick, exit
+/// 130. Where the lines end, exit 0 where `ended` marks that the input
+/// ended; otherwise `sluice host` ended, and the watch fails.
+fn printed(
+    lines: &mut dyn Lines,
+    asked_only: bool,
+    ended: &std::sync::atomic::AtomicBool,
+    out: &mut dyn Write,
+) -> Result<i32> {
     let mut repositories = std::collections::BTreeSet::new();
     loop {
-        match sub.line(Some(Duration::from_secs(1))) {
+        match lines.line(Duration::from_secs(1)) {
             Ok(Some(SubscriptionLine::Document(d))) => {
                 if let Some(r) = d.overview["repository"].as_str() {
                     repositories.insert(PathBuf::from(r));
@@ -261,7 +327,7 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
                 // each repository at each tick.
                 if asked_only {
                     for r in &repositories {
-                        let _ = client.pass(r, None);
+                        lines.pass(r);
                     }
                 }
             }
@@ -540,5 +606,168 @@ impl<'a> Waiter<'a> {
                 SubscriptionLine::Forecast(_) | SubscriptionLine::Error(_) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::host_process::protocol::SubscriptionAsk;
+    use crate::host_process::subscription::{Document, Forecast};
+
+    /// A watch's lines given in order, then the stream's end; and each
+    /// pass asked.
+    struct Given {
+        lines: VecDeque<Option<SubscriptionLine>>,
+        passes: RefCell<Vec<PathBuf>>,
+    }
+
+    impl Given {
+        fn new(lines: Vec<Option<SubscriptionLine>>) -> Given {
+            Given {
+                lines: lines.into(),
+                passes: RefCell::default(),
+            }
+        }
+    }
+
+    impl Lines for Given {
+        fn line(&mut self, _: Duration) -> Result<Option<SubscriptionLine>> {
+            match self.lines.pop_front() {
+                Some(line) => Ok(line),
+                None => Err(anyhow::anyhow!("the stream ended")),
+            }
+        }
+
+        fn pass(&self, repository: &Path) {
+            self.passes.borrow_mut().push(repository.to_path_buf());
+        }
+    }
+
+    /// What the watch printed of `lines`, with the input ended or not, and
+    /// how it ended.
+    fn watched(
+        lines: &mut Given,
+        asked_only: bool,
+        ended: bool,
+    ) -> (Result<i32>, Vec<serde_json::Value>) {
+        let mut out = Vec::new();
+        let code = printed(lines, asked_only, &AtomicBool::new(ended), &mut out);
+        let printed = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (code, printed)
+    }
+
+    /// design D7: each line of the input is sent as its ask, a relative
+    /// folder read from the folder the watch runs in, and a line that is
+    /// none passed over. Where a folder stays at the end of the input, the
+    /// watch goes on: its stream is not shut down; where none stays, it is.
+    #[test]
+    fn input_that_ends_with_a_folder_kept_keeps_the_watch() {
+        let cwd = Path::new("/w");
+        let mut sent = Vec::new();
+        let lines = ["add a", "what", "add b", "forecast main b", "remove b"];
+        let shut = fed(lines.iter().map(|l| l.to_string()), cwd, |ask| {
+            sent.push(ask.clone());
+            true
+        });
+        assert!(!shut, "a stays, so the watch goes on");
+        assert_eq!(
+            sent,
+            [
+                SubscriptionAsk::Add {
+                    add: "/w/a".into(),
+                    kind: None
+                },
+                SubscriptionAsk::Add {
+                    add: "/w/b".into(),
+                    kind: None
+                },
+                SubscriptionAsk::Forecast {
+                    forecast: "/w/b".into(),
+                    branch: "main".into()
+                },
+                SubscriptionAsk::Remove {
+                    remove: "/w/b".into()
+                },
+            ]
+        );
+        let lines = ["add a", "remove a"].map(String::from);
+        assert!(fed(lines.into_iter(), cwd, |_| true), "none stays");
+        let lines = ["add a", "remove a"].map(String::from);
+        assert!(
+            !fed(lines.into_iter(), cwd, |_| false),
+            "a send that failed"
+        );
+        // The watch goes on over its ticks, its input ended or not, until
+        // its stream ends.
+        let mut ticks = Given::new(vec![None, None]);
+        let (code, _) = watched(&mut ticks, false, true);
+        assert_eq!(code.unwrap(), 0);
+        assert!(ticks.lines.is_empty(), "every tick was read");
+    }
+
+    /// design D7: where the stream ends with no mark that the input ended,
+    /// `sluice host` ended, and the watch fails in those words (exit 3);
+    /// with the mark, it exits 0.
+    #[test]
+    fn a_stream_that_ends_unmarked_is_a_host_that_did_not_answer() {
+        let (code, _) = watched(&mut Given::new(vec![]), false, false);
+        let e = format!("{:#}", code.unwrap_err());
+        assert!(
+            e.starts_with("sluice's host process did not answer: "),
+            "{e}"
+        );
+        let (code, _) = watched(&mut Given::new(vec![]), false, true);
+        assert_eq!(code.unwrap(), 0);
+    }
+
+    /// design D7: a forecast is printed as one line naming its folder and
+    /// branch beside the forecast.
+    #[test]
+    fn a_forecast_line_names_its_folder_and_branch() {
+        let forecast = SubscriptionLine::Forecast(Forecast {
+            folder: "/w/b".into(),
+            branch: "main".into(),
+            forecast: serde_json::json!({ "outcome": "lands" }),
+        });
+        let (code, printed) = watched(&mut Given::new(vec![Some(forecast)]), false, true);
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(
+            printed,
+            [serde_json::json!({
+                "folder": "/w/b", "branch": "main", "forecast": { "outcome": "lands" }
+            })]
+        );
+    }
+
+    /// design D7, D14: each document is printed as one line holding its
+    /// folder beside the overview; where passes are taken only when asked,
+    /// a tick asks a pass of each repository a document named.
+    #[test]
+    fn each_document_line_carries_its_folder() {
+        let document = |folder: &str| {
+            SubscriptionLine::Document(Document {
+                folder: folder.into(),
+                overview: serde_json::json!({ "repository": "/r", "branches": [] }),
+            })
+        };
+        let mut lines = Given::new(vec![Some(document("/w/a")), Some(document("/w/b")), None]);
+        let (code, printed) = watched(&mut lines, true, true);
+        assert_eq!(code.unwrap(), 0);
+        assert_eq!(
+            printed,
+            ["/w/a", "/w/b"].map(|f| serde_json::json!({
+                "folder": f, "repository": "/r", "branches": []
+            }))
+        );
+        assert_eq!(*lines.passes.borrow(), [PathBuf::from("/r")]);
     }
 }

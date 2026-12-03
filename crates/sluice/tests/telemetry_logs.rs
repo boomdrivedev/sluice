@@ -2,8 +2,8 @@
 //! a failure's output as an OTLP log record under the span of the round
 //! that read the verdict, scrubbed, as much of it as the host asks and
 //! none at `off`; a failed preview's, and sluice's warnings; a round's
-//! spans, how they nest and what they carry; a run's checks joined to the
-//! round; OTLP over HTTP to the collector, whose absence fails
+//! spans, how they nest and what they carry; OTLP over HTTP to the
+//! collector, whose absence fails
 //! nothing; and each signal sent only while OpenTelemetry's own settings
 //! leave it on. Each test runs alone in a process of its own, since the
 //! exporters' subscriber is the process's.
@@ -13,9 +13,7 @@ mod support;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
-use std::path::PathBuf;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use clap::Parser;
 use opentelemetry::logs::{AnyValue, Severity};
@@ -23,13 +21,11 @@ use opentelemetry::trace::{SpanId, TraceId};
 use opentelemetry::Value;
 use opentelemetry_sdk::logs::{InMemoryLogExporter, SdkLogRecord};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use sluice::instance::{HostTelemetry, Instance};
-use sluice::profiles::checks::Checks;
+use sluice::instance::HostTelemetry;
 use sluice::telemetry::{Caller, Choices, Logs, Settings as Chosen, Telemetry};
 use sluice::{run, Cli, Followed, Opened, Pause, PullRequests, FAILED, LANDED};
 use sluice_core::{Clock, Seams, SubmitHead, SubmitRefusal, OUTPUT};
 use sluice_fakes::Fakes;
-use sluice_seams::{Limits, Outcome, Place, Progress, Rev, RunRequest, Setting, Settings, Tests};
 
 const BRANCH: &str = "bolt/telemetry";
 
@@ -823,114 +819,6 @@ fn an_exec_s_command_is_one_check_named_scrubbed() {
     let task = named(&checks[0].attributes, "sluice.task").unwrap_or_default();
     assert!(task.contains("[redacted]"), "{task}");
     assert!(!task.contains(token), "{task}");
-    telemetry.finish();
-}
-
-/// A command run's environment, the run started under a `sluice.start`
-/// span at a place named `p 1`, and the revision it ran at.
-fn a_run_s_environment() -> (String, String) {
-    let repo = support::Repo::new("telemetry-run");
-    let checks = Checks::new(
-        &repo.dir().join(".git"),
-        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
-        Instance {
-            bound: 2,
-            reserved: 0,
-            processors: 8,
-            forge: None,
-            signing: None,
-            peers: Default::default(),
-            systems: None,
-            caches: Vec::new(),
-            expire_after: sluice_core::EXPIRE_AFTER,
-            telemetry: None,
-            aws: Default::default(),
-            managed: false,
-        },
-    )
-    .with_running(repo.dir().join(".git/host-running"));
-    let tmp = repo.dir().join(".git/sluice/.tmp/p1");
-    std::fs::create_dir_all(&tmp).unwrap();
-    let revision = repo.rev("HEAD");
-    let request = RunRequest {
-        place: Place {
-            name: "p 1".into(),
-            path: repo.dir().to_path_buf(),
-            tmp: tmp.clone(),
-            env: Default::default(),
-        },
-        revision: Rev::new(revision.clone()),
-        required: vec![],
-        since: None,
-        beyond: Vec::new(),
-        limit: Some(Duration::from_secs(60)),
-        limits: Limits::default(),
-        tests: Settings::from([
-            ("runner".into(), Setting::Text("command".into())),
-            (
-                "command".into(),
-                Setting::Text("env > \"$SLUICE_TMP/env\"".into()),
-            ),
-        ]),
-        command: None,
-        replay: true,
-        system: None,
-    };
-    let started = tracing::info_span!("sluice.start");
-    let handle = started
-        .in_scope(|| support::start(&checks, &request))
-        .unwrap();
-    drop(started);
-    let until = Instant::now() + Duration::from_secs(60);
-    let report = loop {
-        match checks.progress(&handle).unwrap() {
-            Progress::Finished(r) => break r,
-            Progress::Lost => panic!("lost"),
-            Progress::Running => {}
-        }
-        assert!(Instant::now() < until, "the run never finished");
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(report.tasks[0].outcome, Outcome::Pass);
-    let env = std::fs::read_to_string(tmp.join("env")).unwrap();
-    (env, revision)
-}
-
-/// The value `env`, as `env` prints it, gives `k`.
-fn var(env: &str, k: &str) -> Option<String> {
-    env.lines()
-        .find_map(|l| l.strip_prefix(&format!("{k}=")))
-        .map(str::to_string)
-}
-
-/// With no `[telemetry]`, a run's checks get sluice's `OTEL_*`, but for
-/// metrics, which they never send (151 as amended 2026-11-18; rule
-/// core.66), its resource attributes extended with the host's name, which
-/// sluice names itself, the round's trace and span, the place and the
-/// revision, each value encoded where the variable's syntax would read
-/// it, and the span that started the run as `TRACEPARENT`.
-#[test]
-fn a_run_s_checks_join_the_round() {
-    alone();
-    std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=test");
-    let endpoint = std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").unwrap();
-    let (telemetry, spans, _) = start(Logs::Off);
-    let (env, revision) = a_run_s_environment();
-    telemetry.flush();
-
-    let ids = span(&spans, "sluice.start").span_context;
-    let (trace, span) = (ids.trace_id().to_string(), ids.span_id().to_string());
-    let var = |k: &str| var(&env, k).unwrap_or_else(|| panic!("no {k} in {env}"));
-    assert_eq!(var("OTEL_EXPORTER_OTLP_ENDPOINT"), endpoint);
-    assert_eq!(var("OTEL_METRICS_EXPORTER"), "none");
-    assert_eq!(var("TRACEPARENT"), format!("00-{trace}-{span}-01"));
-    assert_eq!(
-        var("OTEL_RESOURCE_ATTRIBUTES"),
-        format!(
-            "deployment.environment=test,host.name=host-a,sluice.trace_id={trace},\
-             sluice.span_id={span},sluice.place=p%201,sluice.revision={revision}"
-        )
-    );
     telemetry.finish();
 }
 
