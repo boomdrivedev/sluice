@@ -1,17 +1,24 @@
 //! See the module's line in `main.rs`. Each test here runs the real
 //! `sluice host` on repositories on disk with real git: one for each part
 //! of the resident's life, its start, its hand-over, its end and its sweep
-//! at start, one for the drive's store beside it, one for the tests'
-//! guard, and the main paths of `sluice status`, `sluice daemon`, `sluice
-//! step`, `sluice run` and `sluice wait`. What the host process and its
-//! clients decide is proven by the units of `src/host_process/`.
+//! at start, one for the drive's store beside it, and the main paths of
+//! `sluice status`, `sluice daemon`, `sluice step`, `sluice run` and
+//! `sluice wait`. What the host process and its clients decide is proven
+//! by the units of `src/host_process/`.
 //!
-//! No test here waits on a clock. A host process's end is waited on by
-//! its lock, which it holds while it lives; a socket or a record by its
-//! folder's file events; a landing by `sluice wait`; and a check of a test
-//! says that it began, and waits for the test's word, on FIFOs. The two
-//! tests whose names hold `speed` measure time, and run only in the
-//! `speed` task, which no gate runs.
+//! Each test runs in the kit. A host that the test starts itself, as a
+//! service manager starts one, is served through the kit; the kit holds
+//! the stop command of each host that the test's commands start, and runs
+//! it at its end (spec test-children). A test signals a host only where
+//! what the host does on that signal is what it proves.
+//!
+//! No test here waits on a clock. A host process stopped is waited on by
+//! its stop command, and one killed or ended for being idle by its lock,
+//! which it holds while it lives; a socket or a record by its folder's
+//! file events; a landing by `sluice wait`; and a check of a test says
+//! that it began, and waits for the test's word, on FIFOs. The two tests
+//! whose names hold `speed` measure time, and run only in the `speed`
+//! task, which no gate runs.
 
 #![cfg(feature = "tools")]
 
@@ -23,8 +30,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sluice::host_process::protocol::{Added, FollowKind, Named, SubscriptionLine};
+use weir_resident::children::Call;
+use weir_resident::kit::Kit;
 
-use crate::support::{self, child, OnDisk, Scratch};
+use crate::support::{self, OnDisk};
 
 const POLICY: &str =
     "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
@@ -42,7 +51,7 @@ fn text(out: &std::process::Output) -> String {
 fn sluice_in(d: &OnDisk, dir: &Path, args: &[&str]) -> std::process::Output {
     let mut c = d.command(dir);
     c.args(args);
-    child::output(c).unwrap()
+    d.output(c)
 }
 
 /// The worktree `dir` submitted to `main` without waiting, the host
@@ -63,7 +72,7 @@ fn queued(d: &OnDisk, name: &str) -> u64 {
     let mut c = d.command(&dir);
     c.env("SLUICE_ROUND_SLEEP", "record")
         .args(["submit", "main", "--no-wait", "--json"]);
-    submitted(child::output(c).unwrap())
+    submitted(d.output(c))
 }
 
 /// The number a submit that did not wait printed.
@@ -85,6 +94,16 @@ fn lands(d: &OnDisk, dir: &Path, id: u64) {
         host_logs(d)
     );
     assert!(text(&out).contains("landed"), "#{id}: {}", text(&out));
+}
+
+/// `sluice wait <id>` from `d`'s repository, run through the kit's
+/// children on a thread of its own while the test lets its check go: what
+/// it printed, once it ended.
+fn waiting(d: &OnDisk, id: u64) -> std::thread::JoinHandle<std::process::Output> {
+    let mut wait = d.command(d.repo.dir());
+    wait.args(["wait", &id.to_string()]);
+    let programs = d.repo.programs().clone();
+    std::thread::spawn(move || programs.output("sluice", wait).unwrap())
 }
 
 /// The host process that answers now, as it names itself.
@@ -117,9 +136,10 @@ fn signal(pid: u32, signal: nix::sys::signal::Signal) {
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal);
 }
 
-/// Wait until no host process holds `d`'s host: the host's lock, which a
-/// host process holds for as long as it lives, is taken once it has
-/// ended, and let go at once.
+/// Wait until no host process holds `d`'s host, as one that was killed
+/// or that ends for being idle: the host's lock, which a host process
+/// holds for as long as it lives, is taken once it has ended, and let go
+/// at once.
 fn ends(d: &OnDisk) {
     let lock = d.client(d.repo.dir()).paths().lock();
     let file = std::fs::OpenOptions::new()
@@ -147,6 +167,13 @@ fn until_path(path: &Path, there: bool) {
     while path.exists() != there {
         let _event = rx.recv().expect("the folder's events");
     }
+}
+
+/// Stop `d`'s host process, where one runs, with `sluice host --stop`,
+/// which returns once the process has exited, having ended its children.
+fn stopped(d: &OnDisk) {
+    let out = d.sluice(&["host", "--stop"]);
+    assert!(out.status.success(), "{}", text(&out));
 }
 
 /// What the host process said, in each log its folder keeps, the one
@@ -204,7 +231,7 @@ fn document(sub: &mut sluice::host_process::client::Connection) -> serde_json::V
 /// A worktree of `repo` on `unit/<name>` off `main` under `d`'s sessions,
 /// with one commit of its own file: its directory.
 fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
-    let dir = d.sessions.path().join(name);
+    let dir = d.sessions.join(name);
     repo.git(&[
         "worktree",
         "add",
@@ -224,17 +251,17 @@ fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
 /// A check whose run marks itself in `runs`, says on the FIFO `began` that
 /// it began, and waits for the test's word on the FIFO `go`: it runs
 /// until the test lets it end, or until the host process that owns it
-/// ends it.
+/// ends it. Its marks are in the kit's folder `name`.
 pub(crate) struct Held {
-    marks: Scratch,
+    marks: PathBuf,
 }
 
 impl Held {
-    pub(crate) fn new(name: &str) -> Held {
-        let marks = Scratch::new(name);
+    pub(crate) fn new(kit: &Kit, name: &str) -> Held {
+        let marks = support::folder(kit, name);
         for fifo in ["began", "go"] {
             nix::unistd::mkfifo(
-                &marks.path().join(fifo),
+                &marks.join(fifo),
                 nix::sys::stat::Mode::from_bits_truncate(0o600),
             )
             .unwrap();
@@ -243,7 +270,7 @@ impl Held {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.marks.path().join(name)
+        self.marks.join(name)
     }
 
     /// The policy whose check is this one.
@@ -316,7 +343,6 @@ fn group_of(pid: u32) -> Option<i32> {
 /// records is named by its group.
 fn workers_dir(d: &OnDisk) -> PathBuf {
     d.state
-        .path()
         .join("sluice/host")
         .join(weir_resident::children::record::FOLDER)
 }
@@ -337,32 +363,35 @@ fn recorded_groups(d: &OnDisk) -> Vec<i32> {
 /// A `sluice host` or a `sluice daemon` the test started, as a machine
 /// that keeps it running starts it, in a folder of `d`'s with `d`'s
 /// environment, passing at its own tick (design D1 of
-/// `sluice-runs-as-a-daemon`). Dropped, it is stopped as a service manager
-/// stops it, so it ends its workers, and waited for.
+/// `sluice-runs-as-a-daemon`): served through the kit, with `sluice host
+/// --stop` as its stop command, which the kit runs at its end where it
+/// still runs.
 struct Resident {
-    child: child::Child,
+    child: weir_resident::children::Child,
     /// What it says on stderr before it holds the host.
     err: PathBuf,
-    _scratch: Scratch,
 }
 
 impl Resident {
     fn start(d: &OnDisk, dir: &Path, role: &str) -> Resident {
-        let scratch = Scratch::new(&format!("{role}-err"));
-        let err = scratch.path().join("stderr");
+        let err = support::folder(d.kit(), &format!("{role}-err")).join("stderr");
         let mut c = d.command(dir);
         c.arg(role)
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&err).unwrap());
-        Resident {
-            child: child::spawn(c).expect("the resident starts"),
-            err,
-            _scratch: scratch,
-        }
+        let mut stop = d.command(dir);
+        stop.args(["host", "--stop"]);
+        let child = tokio::runtime::Handle::current()
+            .block_on(
+                d.kit()
+                    .serve(Call::new("sluice", c), Call::new("sluice", stop)),
+            )
+            .expect("the resident starts");
+        Resident { child, err }
     }
 
     fn pid(&self) -> u32 {
-        self.child.id()
+        self.child.pid()
     }
 
     /// What it said on stderr.
@@ -370,24 +399,11 @@ impl Resident {
         std::fs::read_to_string(&self.err).unwrap_or_default()
     }
 
-    /// Whether it still runs.
-    fn runs(&mut self) -> bool {
-        self.child.try_wait().unwrap().is_none()
-    }
-
     /// Signal it with `SIGTERM`, as a service manager stops it, and wait
     /// for its exit (design D7).
     fn stop(&mut self) -> std::process::ExitStatus {
         signal(self.pid(), nix::sys::signal::Signal::SIGTERM);
-        self.child.wait().unwrap()
-    }
-}
-
-impl Drop for Resident {
-    fn drop(&mut self) {
-        if self.runs() {
-            self.stop();
-        }
+        support::ended(&mut self.child)
     }
 }
 
@@ -404,96 +420,108 @@ impl Drop for Resident {
 /// in the host's index.
 #[test]
 fn the_host_process_starts() {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
-    let d = OnDisk::new("host-starts", POLICY);
-    let b = d.another("host-starts-b", POLICY);
-    let client = d.client(d.repo.dir());
-    let left = queued(&d, "left");
-    let killed = answering(&d).expect("the host process the submit started");
-    signal(killed, nix::sys::signal::Signal::SIGKILL);
-    ends(&d);
-    assert!(client.paths().socket.exists(), "the socket it left");
+    support::in_kit(|kit| {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let d = OnDisk::new(&kit, "host-starts", POLICY);
+        let b = d.another("host-starts-b", POLICY);
+        let client = d.client(d.repo.dir());
+        let left = queued(&d, "left");
+        let killed = answering(&d).expect("the host process the submit started");
+        signal(killed, nix::sys::signal::Signal::SIGKILL);
+        ends(&d);
+        assert!(client.paths().socket.exists(), "the socket it left");
 
-    let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
-    let (read, write) = nix::unistd::pipe().unwrap();
-    let raw = write.as_raw_fd();
-    let barrier = std::sync::Arc::new(std::sync::Barrier::new(10));
-    let started: Vec<_> = dirs
-        .iter()
-        .map(|dir| {
-            let mut c = d.command(dir);
-            c.args(["submit", "main", "--no-wait", "--json"]);
-            // SAFETY: dup2 is async-signal-safe; the copy at 9 is not set
-            // to close on exec, as a caller's stray descriptor is not.
-            unsafe {
-                c.pre_exec(move || {
-                    if libc::dup2(raw, 9) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                barrier.wait();
-                child::output(c).unwrap()
+        let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
+        // Closed on exec but for the copy at 9 that each submit takes,
+        // so a child that another test of this process starts meanwhile
+        // holds no end of it.
+        let (read, write) = nix::unistd::pipe().unwrap();
+        for end in [&read, &write] {
+            nix::fcntl::fcntl(
+                end,
+                nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+            )
+            .unwrap();
+        }
+        let raw = write.as_raw_fd();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(10));
+        let started: Vec<_> = dirs
+            .iter()
+            .map(|dir| {
+                let mut c = d.command(dir);
+                c.args(["submit", "main", "--no-wait", "--json"]);
+                // SAFETY: dup2 is async-signal-safe; the copy at 9 is not set
+                // to close on exec, as a caller's stray descriptor is not.
+                unsafe {
+                    c.pre_exec(move || {
+                        if libc::dup2(raw, 9) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let (barrier, programs) = (barrier.clone(), d.repo.programs().clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    programs.output("sluice", c).unwrap()
+                })
             })
-        })
-        .collect();
-    let ids: BTreeSet<u64> = started
-        .into_iter()
-        .map(|t| submitted(t.join().unwrap()))
-        .collect();
-    assert_eq!(ids.len(), 10, "{ids:?}");
-    drop(write);
-    let host = named(&d).expect("a host process answers");
-    assert_ne!(host.pid, killed);
-    let log = std::fs::read_to_string(client.paths().log()).unwrap_or_default();
-    assert_eq!(log.matches(" started, pid ").count(), 1, "{log}");
-    assert!(!log.contains("another host process holds"), "{log}");
-    let pid = nix::unistd::Pid::from_raw(host.pid as i32);
-    assert_eq!(nix::unistd::getsid(Some(pid)).unwrap(), pid);
-    assert_ne!(
-        nix::unistd::getsid(None).unwrap(),
-        pid,
-        "the test's session"
-    );
-    nix::fcntl::fcntl(
-        &read,
-        nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
-    )
-    .unwrap();
-    let mut buf = [0u8; 8];
-    assert!(
-        matches!(nix::unistd::read(&read, &mut buf), Ok(0)),
-        "the pipe reads its end while the host process runs"
-    );
-    let doc = overview_of(&d);
-    assert_eq!(doc["host_process"]["pid"], host.pid, "{doc}");
-    assert_eq!(doc["host_process"]["daemon"], false, "{doc}");
+            .collect();
+        let ids: BTreeSet<u64> = started
+            .into_iter()
+            .map(|t| submitted(t.join().unwrap()))
+            .collect();
+        assert_eq!(ids.len(), 10, "{ids:?}");
+        drop(write);
+        let host = named(&d).expect("a host process answers");
+        assert_ne!(host.pid, killed);
+        let log = std::fs::read_to_string(client.paths().log()).unwrap_or_default();
+        assert_eq!(log.matches(" started, pid ").count(), 1, "{log}");
+        assert!(!log.contains("another host process holds"), "{log}");
+        let pid = nix::unistd::Pid::from_raw(host.pid as i32);
+        assert_eq!(nix::unistd::getsid(Some(pid)).unwrap(), pid);
+        assert_ne!(
+            nix::unistd::getsid(None).unwrap(),
+            pid,
+            "the test's session"
+        );
+        nix::fcntl::fcntl(
+            &read,
+            nix::fcntl::FcntlArg::F_SETFL(nix::fcntl::OFlag::O_NONBLOCK),
+        )
+        .unwrap();
+        let mut buf = [0u8; 8];
+        assert!(
+            matches!(nix::unistd::read(&read, &mut buf), Ok(0)),
+            "the pipe reads its end while the host process runs"
+        );
+        let doc = overview_of(&d);
+        assert_eq!(doc["host_process"]["pid"], host.pid, "{doc}");
+        assert_eq!(doc["host_process"]["daemon"], false, "{doc}");
 
-    let out = sluice_in(&d, d.repo.dir(), &["host"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("another host process holds"),
-        "{}",
-        text(&out)
-    );
-    let theirs = session_of(&d, &b, "theirs");
-    let id_b = queued_live(&d, &theirs);
-    assert_eq!(answering(&d), Some(host.pid), "the same process");
+        let out = sluice_in(&d, d.repo.dir(), &["host"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(
+            text(&out).contains("another host process holds"),
+            "{}",
+            text(&out)
+        );
+        let theirs = session_of(&d, &b, "theirs");
+        let id_b = queued_live(&d, &theirs);
+        assert_eq!(answering(&d), Some(host.pid), "the same process");
 
-    for id in ids.iter().copied().chain([left]) {
-        lands(&d, d.repo.dir(), id);
-    }
-    lands(&d, b.dir(), id_b);
-    assert_eq!(answering(&d), Some(host.pid), "one host process throughout");
+        for id in ids.iter().copied().chain([left]) {
+            lands(&d, d.repo.dir(), id);
+        }
+        lands(&d, b.dir(), id_b);
+        assert_eq!(answering(&d), Some(host.pid), "one host process throughout");
+    });
 }
 
 /// sluice's binary copied into `bin`: another sluice, at its own path.
-fn copied(bin: &Scratch) -> PathBuf {
-    let copy = bin.path().join("sluice");
+fn copied(bin: &Path) -> PathBuf {
+    let copy = bin.join("sluice");
     std::fs::copy(env!("CARGO_BIN_EXE_sluice"), &copy).unwrap();
     std::fs::canonicalize(&copy).unwrap()
 }
@@ -505,7 +533,7 @@ fn hand_over_from(d: &OnDisk, copy: &Path) -> std::process::Output {
         .env_clear()
         .envs(support::env_of(&d.command(d.repo.dir())))
         .arg("hand-over");
-    child::output(c).unwrap()
+    d.output(c)
 }
 
 /// The resident's hand-over, against the real `sluice host`, by `sluice
@@ -522,85 +550,87 @@ fn hand_over_from(d: &OnDisk, copy: &Path) -> std::process::Output {
 /// one as it ends, its record gone.
 #[test]
 fn the_host_process_hands_over() {
-    use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    let held = Held::new("host-hands-over-marks");
-    let d = OnDisk::new("host-hands-over", &held.policy());
-    let bin = Scratch::new("host-hands-over-bin");
-    let copy = copied(&bin);
-    let hand_over = || hand_over_from(&d, &copy);
+    support::in_kit(|kit| {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let held = Held::new(&kit, "host-hands-over-marks");
+        let d = OnDisk::new(&kit, "host-hands-over", &held.policy());
+        let bin = support::folder(&kit, "host-hands-over-bin");
+        let copy = copied(&bin);
+        let hand_over = || hand_over_from(&d, &copy);
 
-    let none = hand_over();
-    assert!(none.status.success(), "{}", text(&none));
-    assert_eq!(text(&none), "");
-    assert_eq!(answering(&d), None, "it started a host process");
+        let none = hand_over();
+        assert!(none.status.success(), "{}", text(&none));
+        assert_eq!(text(&none), "");
+        assert_eq!(answering(&d), None, "it started a host process");
 
-    let dir = d.session("a");
-    let id = queued_live(&d, &dir);
-    held.began();
-    let first = named(&d).expect("the host process answers");
-    let check = held.check().expect("the check runs");
-    let supervisor = sluice::protect::parent(check as i32).expect("its supervisor");
-    let socket = d.client(d.repo.dir()).paths().socket.clone();
-    let inode = std::fs::metadata(&socket).unwrap().ino();
+        let dir = d.session("a");
+        let id = queued_live(&d, &dir);
+        held.began();
+        let first = named(&d).expect("the host process answers");
+        let check = held.check().expect("the check runs");
+        let supervisor = sluice::protect::parent(check as i32).expect("its supervisor");
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        let inode = std::fs::metadata(&socket).unwrap().ino();
 
-    // Another process asks for the host's lock all through the hand-over,
-    // on one descriptor opened once: an open in the host's folder is a
-    // file event on Linux, and a taken lock makes none.
-    let stop = Arc::new(AtomicBool::new(false));
-    let asking = {
-        let (stop, lock) = (stop.clone(), d.client(d.repo.dir()).paths().lock());
-        std::thread::spawn(move || {
-            let file = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
-            let mut took = 0u32;
-            while !stop.load(Ordering::SeqCst) {
-                if file.try_lock().is_ok() {
-                    took += 1;
-                    file.unlock().unwrap();
+        // Another process asks for the host's lock all through the hand-over,
+        // on one descriptor opened once: an open in the host's folder is a
+        // file event on Linux, and a taken lock makes none.
+        let stop = Arc::new(AtomicBool::new(false));
+        let asking = {
+            let (stop, lock) = (stop.clone(), d.client(d.repo.dir()).paths().lock());
+            std::thread::spawn(move || {
+                let file = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+                let mut took = 0u32;
+                while !stop.load(Ordering::SeqCst) {
+                    if file.try_lock().is_ok() {
+                        took += 1;
+                        file.unlock().unwrap();
+                    }
                 }
-            }
-            took
-        })
-    };
-    let out = hand_over();
-    stop.store(true, Ordering::SeqCst);
-    assert_eq!(asking.join().unwrap(), 0, "another took the host's lock");
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains(&format!("started afresh as {}", copy.display())),
-        "{}",
-        text(&out)
-    );
-    let now = named(&d).expect("it answers");
-    assert_eq!(now.pid, first.pid);
-    assert_ne!(now.since, first.since);
-    assert_eq!(now.program.as_deref(), Some(copy.as_path()));
-    assert_eq!(
-        std::fs::metadata(&socket).unwrap().ino(),
-        inode,
-        "the same socket"
-    );
-    assert!(alive(check), "the check goes on");
-    assert_eq!(
-        sluice::protect::parent(supervisor),
-        Some(first.pid as i32),
-        "its supervisor is the host process's child"
-    );
+                took
+            })
+        };
+        let out = hand_over();
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(asking.join().unwrap(), 0, "another took the host's lock");
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(
+            text(&out).contains(&format!("started afresh as {}", copy.display())),
+            "{}",
+            text(&out)
+        );
+        let now = named(&d).expect("it answers");
+        assert_eq!(now.pid, first.pid);
+        assert_ne!(now.since, first.since);
+        assert_eq!(now.program.as_deref(), Some(copy.as_path()));
+        assert_eq!(
+            std::fs::metadata(&socket).unwrap().ino(),
+            inode,
+            "the same socket"
+        );
+        assert!(alive(check), "the check goes on");
+        assert_eq!(
+            sluice::protect::parent(supervisor),
+            Some(first.pid as i32),
+            "its supervisor is the host process's child"
+        );
 
-    let again = hand_over();
-    assert!(again.status.success(), "{}", text(&again));
-    assert_eq!(text(&again), "", "it asked again");
-    assert_eq!(named(&d).unwrap().since, now.since);
+        let again = hand_over();
+        assert!(again.status.success(), "{}", text(&again));
+        assert_eq!(text(&again), "", "it asked again");
+        assert_eq!(named(&d).unwrap().since, now.since);
 
-    held.go();
-    lands(&d, d.repo.dir(), id);
-    assert_eq!(held.runs(), 1, "no check ran again");
-    until_path(&workers_dir(&d).join(supervisor.to_string()), false);
-    assert!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(supervisor), None).is_err(),
-        "reaped, no zombie"
-    );
+        held.go();
+        lands(&d, d.repo.dir(), id);
+        assert_eq!(held.runs(), 1, "no check ran again");
+        until_path(&workers_dir(&d).join(supervisor.to_string()), false);
+        assert!(
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(supervisor), None).is_err(),
+            "reaped, no zombie"
+        );
+    });
 }
 
 /// The resident's end, against the real `sluice host` (135; design D6, D8;
@@ -614,62 +644,62 @@ fn the_host_process_hands_over() {
 /// that the next command starts tests the combination again.
 #[test]
 fn the_host_process_ends() {
-    let held = Held::new("host-ends-marks");
-    let d = OnDisk::new("host-ends", &held.policy());
-    let socket = d.client(d.repo.dir()).paths().socket.clone();
-    let a = d.session("a");
-    let id = queued_live(&d, &a);
-    held.began();
-    held.go();
-    lands(&d, d.repo.dir(), id);
-    ends(&d);
-    assert!(!socket.exists(), "its socket went with it");
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "host-ends-marks");
+        let d = OnDisk::new(&kit, "host-ends", &held.policy());
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        let a = d.session("a");
+        let id = queued_live(&d, &a);
+        held.began();
+        held.go();
+        lands(&d, d.repo.dir(), id);
+        ends(&d);
+        assert!(!socket.exists(), "its socket went with it");
 
-    // b is queued first, under a host process that passes only when
-    // asked, which is then stopped: the host process the test starts finds
-    // b in play as it starts, so it lives on to test it, however slowly it
-    // starts, and no idle end comes first.
-    let id = queued(&d, "b");
-    let asked = answering(&d).expect("the host process that passes when asked");
-    signal(asked, nix::sys::signal::Signal::SIGTERM);
-    ends(&d);
-    assert!(!socket.exists(), "its socket went with it");
-    let mut host = Resident::start(&d, d.repo.dir(), "host");
-    until_path(&socket, true);
-    assert_eq!(answering(&d), Some(host.pid()));
-    held.began();
-    let first = named(&d).unwrap();
-    let bin = Scratch::new("host-ends-bin");
-    let out = hand_over_from(&d, &copied(&bin));
-    assert!(out.status.success(), "{}{}", text(&out), host_logs(&d));
-    let now = named(&d).expect("it answers");
-    assert_eq!(now.pid, first.pid, "{}", host_logs(&d));
-    assert_ne!(now.since, first.since);
-    let check = held.check().expect("the check goes on");
+        // b is queued first, under a host process that passes only when
+        // asked, which is then stopped: the host process the test starts finds
+        // b in play as it starts, so it lives on to test it, however slowly it
+        // starts, and no idle end comes first.
+        let id = queued(&d, "b");
+        assert!(
+            answering(&d).is_some(),
+            "the host process that passes when asked"
+        );
+        stopped(&d);
+        assert!(!socket.exists(), "its socket went with it");
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        until_path(&socket, true);
+        assert_eq!(answering(&d), Some(host.pid()));
+        held.began();
+        let first = named(&d).unwrap();
+        let bin = support::folder(&kit, "host-ends-bin");
+        let out = hand_over_from(&d, &copied(&bin));
+        assert!(out.status.success(), "{}{}", text(&out), host_logs(&d));
+        let now = named(&d).expect("it answers");
+        assert_eq!(now.pid, first.pid, "{}", host_logs(&d));
+        assert_ne!(now.since, first.since);
+        let check = held.check().expect("the check goes on");
 
-    let status = host.stop();
-    assert_eq!(status.code(), Some(0), "{}", host_logs(&d));
-    assert!(!socket.exists());
-    assert!(
-        host_logs(&d).contains("sluice host: signalled to stop; it ends"),
-        "{}",
-        host_logs(&d)
-    );
-    assert!(!alive(check), "{}", host_logs(&d));
-    assert_eq!(held.check(), None);
-    assert!(recorded_groups(&d).is_empty(), "{:?}", recorded_groups(&d));
+        let status = host.stop();
+        assert_eq!(status.code(), Some(0), "{}", host_logs(&d));
+        assert!(!socket.exists());
+        assert!(
+            host_logs(&d).contains("sluice host: signalled to stop; it ends"),
+            "{}",
+            host_logs(&d)
+        );
+        assert!(!alive(check), "{}", host_logs(&d));
+        assert_eq!(held.check(), None);
+        assert!(recorded_groups(&d).is_empty(), "{:?}", recorded_groups(&d));
 
-    let mut wait = d.command(d.repo.dir());
-    wait.args(["wait", &id.to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let wait = child::spawn(wait).unwrap();
-    held.began();
-    held.go();
-    let out = wait.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("landed"), "{}", text(&out));
-    assert_eq!(held.runs(), 3, "tested again");
+        let wait = waiting(&d, id);
+        held.began();
+        held.go();
+        let out = wait.join().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("landed"), "{}", text(&out));
+        assert_eq!(held.runs(), 3, "tested again");
+    });
 }
 
 /// The resident's sweep at start, against the real `sluice host`
@@ -682,70 +712,55 @@ fn the_host_process_ends() {
 /// which lands.
 #[test]
 fn the_host_process_owns_its_workers() {
-    let held = Held::new("host-workers-marks");
-    let d = OnDisk::new("host-workers", &held.policy());
-    let dir = d.session("a");
-    let id = queued_live(&d, &dir);
-    held.began();
-    let host = answering(&d).expect("the host process runs");
-    let check = held.check().expect("the check runs");
-    let supervisor = sluice::protect::parent(check as i32).expect("its parent");
-    assert_eq!(
-        sluice::protect::parent(supervisor),
-        Some(host as i32),
-        "the check's parent chain reaches sluice host"
-    );
-    assert_ne!(group_of(check), group_of(host));
-    assert_ne!(group_of(supervisor as u32), group_of(host));
-    let groups = recorded_groups(&d);
-    assert!(groups.contains(&group_of(check).unwrap()), "{groups:?}");
-    assert!(groups.contains(&supervisor), "{groups:?}");
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "host-workers-marks");
+        let d = OnDisk::new(&kit, "host-workers", &held.policy());
+        let dir = d.session("a");
+        let id = queued_live(&d, &dir);
+        held.began();
+        let host = answering(&d).expect("the host process runs");
+        let check = held.check().expect("the check runs");
+        let supervisor = sluice::protect::parent(check as i32).expect("its parent");
+        assert_eq!(
+            sluice::protect::parent(supervisor),
+            Some(host as i32),
+            "the check's parent chain reaches sluice host"
+        );
+        assert_ne!(group_of(check), group_of(host));
+        assert_ne!(group_of(supervisor as u32), group_of(host));
+        let groups = recorded_groups(&d);
+        assert!(groups.contains(&group_of(check).unwrap()), "{groups:?}");
+        assert!(groups.contains(&supervisor), "{groups:?}");
 
-    signal(host, nix::sys::signal::Signal::SIGKILL);
-    ends(&d);
-    assert!(alive(check), "the check outlives a killed host process");
-    let mut wait = d.command(d.repo.dir());
-    wait.args(["wait", &id.to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let wait = child::spawn(wait).unwrap();
-    held.began();
-    assert!(!alive(check), "the next host process ended it");
-    held.go();
-    let out = wait.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(held.runs(), 2, "tested again");
+        signal(host, nix::sys::signal::Signal::SIGKILL);
+        ends(&d);
+        assert!(alive(check), "the check outlives a killed host process");
+        let wait = waiting(&d, id);
+        held.began();
+        assert!(!alive(check), "the next host process ended it");
+        held.go();
+        let out = wait.join().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        assert_eq!(held.runs(), 2, "tested again");
+    });
 }
 
 /// The events of the store of the drive `drive` of `d`'s host,
 /// `host/stores/sluice_<drive>/`, opened as `sluice host` opens it, read
 /// once no host process holds it.
 fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value)> {
-    let folder = d
-        .state
-        .path()
-        .join(format!("sluice/host/stores/sluice_{drive}"));
+    let folder = d.state.join(format!("sluice/host/stores/sluice_{drive}"));
     assert!(
         folder.join("eventlog.db").is_file(),
         "no store in {}: {}",
         folder.display(),
         host_logs(d)
     );
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let stores = {
-        let _entered = runtime.enter();
-        sluice_store::drive::Stores::new(
-            &d.state.path().join("sluice/host"),
-            &weir_resident::tasks::Tasks::new(),
-        )
-    };
+    let stores = sluice_store::drive::Stores::new(&d.state.join("sluice/host"), d.kit().tasks());
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
-    runtime.block_on(stores.shut());
+    tokio::runtime::Handle::current().block_on(stores.shut());
     events
 }
 
@@ -759,117 +774,54 @@ fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value
 /// none of the other's.
 #[test]
 fn the_drives_store_beside_the_host_process() {
-    let held = Held::new("drive-store-marks");
-    let d = OnDisk::new("drive-store", &held.policy());
-    let first = d.session("a");
-    let second = d.session("b");
-    let named_id = submitted(sluice_in(
-        &d,
-        &first,
-        &["submit", "main", "--no-wait", "--json", "--drive", "d1"],
-    ));
-    held.began();
-    let pid = answering(&d).expect("the host process runs");
-    let out = sluice_in(&d, d.repo.dir(), &["host"]);
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        text(&out).contains("another host process holds"),
-        "{}",
-        text(&out)
-    );
-    assert_eq!(answering(&d), Some(pid), "the first holds the store");
-    held.go();
-    lands(&d, d.repo.dir(), named_id);
-    let unnamed = queued_live(&d, &second);
-    held.began();
-    held.go();
-    lands(&d, d.repo.dir(), unnamed);
-    if let Some(pid) = answering(&d) {
-        signal(pid, nix::sys::signal::Signal::SIGTERM);
-    }
-    ends(&d);
-    for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-        let events = drive_store_events(&d, drive);
-        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-            "{drive}: {events:?}"
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "drive-store-marks");
+        let d = OnDisk::new(&kit, "drive-store", &held.policy());
+        let first = d.session("a");
+        let second = d.session("b");
+        let named_id = submitted(sluice_in(
+            &d,
+            &first,
+            &["submit", "main", "--no-wait", "--json", "--drive", "d1"],
+        ));
+        held.began();
+        let pid = answering(&d).expect("the host process runs");
+        let out = sluice_in(&d, d.repo.dir(), &["host"]);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(
+            text(&out).contains("another host process holds"),
+            "{}",
+            text(&out)
         );
-        assert_eq!(events[0].1["submission"], id, "{drive}");
-        assert_eq!(
-            events[1].1["submissions"],
-            serde_json::json!([id]),
-            "{drive}"
-        );
-        assert_eq!(
-            events[3].1["submissions"],
-            serde_json::json!([id]),
-            "{drive}"
-        );
-    }
-}
-
-/// The tests' guard (`a-leaked-child-fails-its-test@9a82a5147ba6`),
-/// against real processes: a test that ends while a combination's check
-/// runs, and while a process of it ignores `SIGTERM`, fails; the guard
-/// stops its `sluice host`, ends both, and its words name the check by
-/// its pid and command. It passes over a process of the test that ends by
-/// itself as the test ends, and over another test's `sluice host`, whose
-/// own guard finds it, though it runs in a session of its own, and stops
-/// it, which is no leak.
-#[test]
-fn the_tests_guard_finds_what_a_test_leaves() {
-    let held = Held::new("guard-marks");
-    let d = OnDisk::new("guard", &held.policy());
-    let other = OnDisk::new("guard-other", POLICY);
-    let dir = d.session("a");
-    let _id = queued_live(&d, &dir);
-    held.began();
-    let check = held.check().unwrap();
-    let host = answering(&d).unwrap();
-    let reached = other.client(other.repo.dir()).reach().expect("started");
-    let theirs = reached.named.pid;
-    // A process that ignores `SIGTERM` and starts none: it waits for a
-    // writer on a FIFO that none opens.
-    let never = held.path("never");
-    nix::unistd::mkfifo(&never, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
-    let mut stubborn = Command::new("/bin/sh");
-    stubborn
-        .args([
-            "-c",
-            &format!("trap '' TERM; read never < {}", never.display()),
-        ])
-        .current_dir(&dir)
-        .stdin(Stdio::null());
-    let mut stubborn = child::spawn(stubborn).unwrap();
-    // A shell that leaves a process which ends by itself just after: the
-    // shell's group, which its handle ends as it drops, lives on until
-    // the guard has judged.
-    let mut ending = Command::new("/bin/sh");
-    ending.args(["-c", "sleep 0.4 &"]).current_dir(&dir);
-    let mut ending = child::spawn(ending).unwrap();
-    assert!(ending.wait().unwrap().success());
-
-    let guard = d.guard();
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| guard.judge()))
-        .expect_err("the test fails");
-    let words = failed.downcast_ref::<String>().cloned().unwrap_or_default();
-    assert!(words.contains(&format!("pid {check}")), "{words}");
-    assert!(words.contains("read go <"), "{words}");
-    assert!(words.contains(&format!("pid {}", stubborn.id())), "{words}");
-    assert!(!words.contains("sleep 0.4"), "{words}");
-    assert!(!alive(host), "the guard stopped the host process");
-    assert!(!alive(check));
-    assert!(stubborn.try_wait().unwrap().is_some(), "ended");
-    assert!(d.guard().find().is_empty());
-    assert!(alive(theirs), "the other test's host process runs on");
-
-    let found = other.guard().find();
-    assert!(found.iter().any(|f| f.pid == theirs && f.host), "{found:?}");
-    assert_eq!(other.guard().check(), Vec::new());
-    assert!(!alive(theirs), "its own guard stopped it");
-    drop(reached);
+        assert_eq!(answering(&d), Some(pid), "the first holds the store");
+        held.go();
+        lands(&d, d.repo.dir(), named_id);
+        let unnamed = queued_live(&d, &second);
+        held.began();
+        held.go();
+        lands(&d, d.repo.dir(), unnamed);
+        stopped(&d);
+        for (drive, id) in [("d1", named_id), ("local", unnamed)] {
+            let events = drive_store_events(&d, drive);
+            let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+                "{drive}: {events:?}"
+            );
+            assert_eq!(events[0].1["submission"], id, "{drive}");
+            assert_eq!(
+                events[1].1["submissions"],
+                serde_json::json!([id]),
+                "{drive}"
+            );
+            assert_eq!(
+                events[3].1["submissions"],
+                serde_json::json!([id]),
+                "{drive}"
+            );
+        }
+    });
 }
 
 /// The main path of `sluice status`, through the real `sluice host` (129;
@@ -884,100 +836,96 @@ fn the_tests_guard_finds_what_a_test_leaves() {
 /// folder in no repository, a status says so and exits 3.
 #[test]
 fn a_status_is_read_from_the_host_process() {
-    let (origin, d) = on_origin("status-first-reading");
-    let other = OnDisk {
-        repo: support::Repo::clone_of(origin.path(), "status-first-reading-other"),
-        git: support::CountingGit::new(),
-        config: Scratch::new("status-first-reading-other-config"),
-        state: Scratch::new("status-first-reading-other-state"),
-        sessions: Scratch::new("status-first-reading-other-sessions"),
-    };
-    std::fs::create_dir_all(other.config.path().join("sluice")).unwrap();
-    std::fs::copy(
-        d.config.path().join("sluice/config.toml"),
-        other.config.path().join("sluice/config.toml"),
-    )
-    .unwrap();
-    let id = queued(&other, "theirs");
-    assert_eq!(answering(&d), None, "this host's host process runs");
+    support::in_kit(|kit| {
+        let (origin, d) = on_origin(&kit, "status-first-reading");
+        let other = OnDisk::with_repo(
+            &kit,
+            "status-first-reading-other",
+            support::Repo::clone_of(&kit, &origin, "status-first-reading-other"),
+        );
+        std::fs::create_dir_all(other.config.join("sluice")).unwrap();
+        std::fs::copy(
+            d.config.join("sluice/config.toml"),
+            other.config.join("sluice/config.toml"),
+        )
+        .unwrap();
+        let id = queued(&other, "theirs");
+        assert_eq!(answering(&d), None, "this host's host process runs");
 
-    let before = d.git.count();
-    let mut c = d.command(d.repo.dir());
-    c.args(["status", &id.to_string(), "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = child::spawn(c).unwrap();
-    let status = child.id();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
-    assert!(doc["state"].is_string(), "{doc}");
-    let starts = d.git.parented()[before..].to_vec();
-    // The one git the status runs is the branch protection's look at its
-    // hook (the change `sluice-host-answers-every-read`, design D2).
-    let own: Vec<&String> = starts
-        .iter()
-        .filter(|(pid, args)| {
-            *pid == status && !args.contains(" rev-parse ") && !args.contains(" worktree list")
-        })
-        .map(|(_, args)| args)
-        .collect();
-    assert!(own.is_empty(), "the status ran git: {own:?}");
-    assert!(
-        starts
+        let before = d.git.count();
+        let mut c = d.command(d.repo.dir());
+        c.args(["status", &id.to_string(), "--json"]);
+        let (status, out) = support::run(&kit, "sluice", c);
+        assert!(out.status.success(), "{}", text(&out));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
+        assert!(doc["state"].is_string(), "{doc}");
+        let starts = d.git.parented()[before..].to_vec();
+        // The one git the status runs is the branch protection's look at its
+        // hook (the change `sluice-host-answers-every-read`, design D2).
+        let own: Vec<&String> = starts
             .iter()
-            .any(|(pid, args)| *pid != status && asks_a_remote(args)),
-        "no host process read origin: {starts:?}"
-    );
+            .filter(|(pid, args)| {
+                *pid == status && !args.contains(" rev-parse ") && !args.contains(" worktree list")
+            })
+            .map(|(_, args)| args)
+            .collect();
+        assert!(own.is_empty(), "the status ran git: {own:?}");
+        assert!(
+            starts
+                .iter()
+                .any(|(pid, args)| *pid != status && asks_a_remote(args)),
+            "no host process read origin: {starts:?}"
+        );
 
-    // The host process held, its reading settled, while the client asks.
-    let mut held = subscribed(&d, FollowKind::Wait);
-    document(&mut held);
-    let socket = d.client(d.repo.dir()).paths().socket.clone();
-    let stream = UnixStream::connect(&socket).unwrap();
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut writer = stream;
-    writeln!(writer, "{{\"hello\":\"flume 0.1.0\"}}").unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert!(line.contains("\"version\""), "{line}");
-    let folder = std::fs::canonicalize(d.repo.dir()).unwrap();
-    writeln!(
-        writer,
-        "{}",
-        serde_json::json!({"ask": "status", "folder": folder, "target": "main"})
-    )
-    .unwrap();
-    let mut answer = String::new();
-    reader.read_line(&mut answer).unwrap();
-    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
-    let out = sluice_in(&d, d.repo.dir(), &["status", "main"]);
-    assert_eq!(answer["output"]["code"], 0, "{answer}");
-    assert_eq!(
-        answer["output"]["stdout"].as_str().unwrap(),
-        String::from_utf8_lossy(&out.stdout),
-        "{answer}"
-    );
+        // The host process held, its reading settled, while the client asks.
+        let mut held = subscribed(&d, FollowKind::Wait);
+        document(&mut held);
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        let stream = UnixStream::connect(&socket).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut writer = stream;
+        writeln!(writer, "{{\"hello\":\"flume 0.1.0\"}}").unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"version\""), "{line}");
+        let folder = std::fs::canonicalize(d.repo.dir()).unwrap();
+        writeln!(
+            writer,
+            "{}",
+            serde_json::json!({"ask": "status", "folder": folder, "target": "main"})
+        )
+        .unwrap();
+        let mut answer = String::new();
+        reader.read_line(&mut answer).unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let out = sluice_in(&d, d.repo.dir(), &["status", "main"]);
+        assert_eq!(answer["output"]["code"], 0, "{answer}");
+        assert_eq!(
+            answer["output"]["stdout"].as_str().unwrap(),
+            String::from_utf8_lossy(&out.stdout),
+            "{answer}"
+        );
 
-    let nowhere = Scratch::new("status-nowhere");
-    let folder = std::fs::canonicalize(nowhere.path()).unwrap();
-    let out = sluice_in(&d, &folder, &["status", "main"]);
-    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains(&format!(
-            "sluice: opening the repository at {}",
-            folder.display()
-        )),
-        "{}",
-        text(&out)
-    );
+        let nowhere = support::folder(&kit, "status-nowhere");
+        let folder = std::fs::canonicalize(&nowhere).unwrap();
+        let out = sluice_in(&d, &folder, &["status", "main"]);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(&format!(
+                "sluice: opening the repository at {}",
+                folder.display()
+            )),
+            "{}",
+            text(&out)
+        );
+    });
 }
 
 /// `main`'s records on a bare origin, its runs signed by `a`, whose key
 /// `d`'s host holds: the remote, and the host.
-fn on_origin(name: &str) -> (Scratch, OnDisk) {
+fn on_origin(kit: &Kit, name: &str) -> (PathBuf, OnDisk) {
     use ssh_key::{Algorithm, PrivateKey};
     let k = PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ed25519).unwrap();
     let policy = format!(
@@ -986,16 +934,16 @@ fn on_origin(name: &str) -> (Scratch, OnDisk) {
          [branches.main]\ntimeout = \"1m\"\nremote = \"origin\"\ntrust = [\"a\"]\n",
         k.public_key().to_openssh().unwrap(),
     );
-    let d = OnDisk::new(name, &policy);
+    let d = OnDisk::new(kit, name, &policy);
     let origin = d.repo.bare_origin();
-    let path = d.config.path().join("signing");
+    let path = d.config.join("signing");
     k.write_openssh_file(&path, ssh_key::LineEnding::LF)
         .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::fs::create_dir_all(d.config.path().join("sluice")).unwrap();
+    std::fs::create_dir_all(d.config.join("sluice")).unwrap();
     std::fs::write(
-        d.config.path().join("sluice/config.toml"),
+        d.config.join("sluice/config.toml"),
         format!(
             "[signing]\nsigner = \"a\"\nkey = {:?}\n",
             path.display().to_string()
@@ -1044,59 +992,61 @@ fn until_changed(path: &Path, was: &str) {
 /// its socket is gone.
 #[test]
 fn a_daemon_keeps_running_and_lands_what_it_is_given() {
-    let d = OnDisk::new("daemon-life", POLICY);
-    let paths = d.client(d.repo.dir()).paths().clone();
-    let index = paths.index();
-    // Queued under a host process that passes only when asked, which is
-    // then killed; the index that its submit wrote is gone with it.
-    let first = queued(&d, "a");
-    signal(
-        answering(&d).expect("the host process the submit started"),
-        nix::sys::signal::Signal::SIGKILL,
-    );
-    ends(&d);
-    std::fs::remove_file(paths.dir.join("repositories")).unwrap();
-    assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new());
-    let repository = std::fs::canonicalize(d.repo.dir().join(".git")).unwrap();
-    let main = d.repo.dir().join(".git/refs/heads/main");
-    let before = std::fs::read_to_string(&main).unwrap();
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "daemon-life", POLICY);
+        let paths = d.client(d.repo.dir()).paths().clone();
+        let index = paths.index();
+        // Queued under a host process that passes only when asked, which is
+        // then killed; the index that its submit wrote is gone with it.
+        let first = queued(&d, "a");
+        signal(
+            answering(&d).expect("the host process the submit started"),
+            nix::sys::signal::Signal::SIGKILL,
+        );
+        ends(&d);
+        std::fs::remove_file(paths.dir.join("repositories")).unwrap();
+        assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new());
+        let repository = std::fs::canonicalize(d.repo.dir().join(".git")).unwrap();
+        let main = d.repo.dir().join(".git/refs/heads/main");
+        let before = std::fs::read_to_string(&main).unwrap();
 
-    let mut daemon = Resident::start(&d, d.repo.dir(), "daemon");
-    until_changed(&main, &before);
-    assert_eq!(index.list().unwrap(), vec![repository]);
-    let version = paths.named().expect("host/version");
-    assert!(version.daemon, "{version:?}");
-    assert_eq!(version.pid, daemon.pid(), "{}", daemon.said());
-    let out = d.sluice(&["status", &first.to_string(), "--json"]);
-    let status: serde_json::Value =
-        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
-    assert_eq!(status["state"], "landed", "{status}");
-    let hello = named(&d).expect("it answers");
-    assert_eq!(hello.pid, daemon.pid());
-    assert!(hello.daemon, "{hello:?}");
-    let doc = overview_of(&d);
-    assert_eq!(doc["host_process"]["daemon"], true, "{doc}");
-    assert_eq!(doc["host_process"]["pid"], daemon.pid(), "{doc}");
+        let mut daemon = Resident::start(&d, d.repo.dir(), "daemon");
+        until_changed(&main, &before);
+        assert_eq!(index.list().unwrap(), vec![repository]);
+        let version = paths.named().expect("host/version");
+        assert!(version.daemon, "{version:?}");
+        assert_eq!(version.pid, daemon.pid(), "{}", daemon.said());
+        let out = d.sluice(&["status", &first.to_string(), "--json"]);
+        let status: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(status["state"], "landed", "{status}");
+        let hello = named(&d).expect("it answers");
+        assert_eq!(hello.pid, daemon.pid());
+        assert!(hello.daemon, "{hello:?}");
+        let doc = overview_of(&d);
+        assert_eq!(doc["host_process"]["daemon"], true, "{doc}");
+        assert_eq!(doc["host_process"]["pid"], daemon.pid(), "{doc}");
 
-    let dir = d.session("b");
-    let id = queued_live(&d, &dir);
-    lands(&d, d.repo.dir(), id);
-    let log = std::fs::read_to_string(paths.log()).unwrap();
-    let starts: Vec<&str> = log
-        .lines()
-        .filter(|l| l.contains(" started") || l.contains("another host process holds"))
-        .collect();
-    assert_eq!(starts.len(), 1, "one host process started: {starts:#?}");
-    assert!(
-        starts[0].contains(&format!("sluice daemon {} started", sluice::VERSION)),
-        "{starts:#?}"
-    );
-    assert!(daemon.runs(), "{}", daemon.said());
-    assert_eq!(answering(&d), Some(daemon.pid()));
+        let dir = d.session("b");
+        let id = queued_live(&d, &dir);
+        lands(&d, d.repo.dir(), id);
+        let log = std::fs::read_to_string(paths.log()).unwrap();
+        let starts: Vec<&str> = log
+            .lines()
+            .filter(|l| l.contains(" started") || l.contains("another host process holds"))
+            .collect();
+        assert_eq!(starts.len(), 1, "one host process started: {starts:#?}");
+        assert!(
+            starts[0].contains(&format!("sluice daemon {} started", sluice::VERSION)),
+            "{starts:#?}"
+        );
+        assert!(alive(daemon.pid()), "{}", daemon.said());
+        assert_eq!(answering(&d), Some(daemon.pid()));
 
-    let status = daemon.stop();
-    assert!(status.success(), "{status:?}: {}", host_logs(&d));
-    assert!(!paths.socket.exists());
+        let status = daemon.stop();
+        assert!(status.success(), "{status:?}: {}", host_logs(&d));
+        assert!(!paths.socket.exists());
+    });
 }
 
 /// What a round of a combination's runs git for: its checkout, its
@@ -1112,37 +1062,35 @@ fn a_rounds(args: &str) -> bool {
 /// its document; the step runs none of the round's git.
 #[test]
 fn a_step_is_the_host_processs_round() {
-    let d = OnDisk::new("host-step", POLICY);
-    let id = queued(&d, "a");
-    let host = answering(&d).expect("the host process the submit started");
-    let mut c = d.command(d.repo.dir());
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .args(["step", "main", "--json"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = child::spawn(c).unwrap();
-    let step = child.id();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
-    assert_eq!(lines.len(), 1, "one document: {lines:?}");
-    let doc: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(doc["outcome"], "stepped", "{doc}");
-    assert_eq!(doc["branch"], "main", "{doc}");
-    let out = d.sluice(&["status", &id.to_string(), "--json"]);
-    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(status["state"], "testing", "{}", text(&out));
-    let starts = d.git.parented();
-    assert!(
-        starts
-            .iter()
-            .any(|(p, a)| *p == host && a.contains("worktree add")),
-        "the round ran in the host process: {starts:?}"
-    );
-    assert!(
-        !starts.iter().any(|(p, a)| *p == step && a_rounds(a)),
-        "the step ran none of it: {starts:?}"
-    );
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-step", POLICY);
+        let id = queued(&d, "a");
+        let host = answering(&d).expect("the host process the submit started");
+        let mut c = d.command(d.repo.dir());
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["step", "main", "--json"]);
+        let (step, out) = support::run(&kit, "sluice", c);
+        assert!(out.status.success(), "{}", text(&out));
+        let lines: Vec<&str> = std::str::from_utf8(&out.stdout).unwrap().lines().collect();
+        assert_eq!(lines.len(), 1, "one document: {lines:?}");
+        let doc: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(doc["outcome"], "stepped", "{doc}");
+        assert_eq!(doc["branch"], "main", "{doc}");
+        let out = d.sluice(&["status", &id.to_string(), "--json"]);
+        let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(status["state"], "testing", "{}", text(&out));
+        let starts = d.git.parented();
+        assert!(
+            starts
+                .iter()
+                .any(|(p, a)| *p == host && a.contains("worktree add")),
+            "the round ran in the host process: {starts:?}"
+        );
+        assert!(
+            !starts.iter().any(|(p, a)| *p == step && a_rounds(a)),
+            "the step ran none of it: {starts:?}"
+        );
+    });
 }
 
 /// The main path of `sluice run` (resident-subscriptions, "sluice run
@@ -1152,18 +1100,20 @@ fn a_step_is_the_host_processs_round() {
 /// and exits 0: it binds nothing and reads no record.
 #[test]
 fn sluice_run_prints_the_passes_of_its_subscription() {
-    let d = OnDisk::new("host-run", POLICY);
-    let dir = d.session("a");
-    let mut sub = subscribed(&d, FollowKind::Wait);
-    document(&mut sub);
-    queued_live(&d, &dir);
-    let empty = Scratch::new("host-run-path");
-    let mut c = d.command(d.repo.dir());
-    c.env("PATH", empty.path()).args(["run", "--rounds", "1"]);
-    let out = child::output(c).unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!err.contains("could not be reached"), "{err}");
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-run", POLICY);
+        let dir = d.session("a");
+        let mut sub = subscribed(&d, FollowKind::Wait);
+        document(&mut sub);
+        queued_live(&d, &dir);
+        let empty = support::folder(&kit, "host-run-path");
+        let mut c = d.command(d.repo.dir());
+        c.env("PATH", &empty).args(["run", "--rounds", "1"]);
+        let out = d.output(c);
+        assert!(out.status.success(), "{}", text(&out));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("could not be reached"), "{err}");
+    });
 }
 
 /// The main path of `sluice wait` (submission-wait, "It lands"; 135, 129;
@@ -1171,30 +1121,28 @@ fn sluice_run_prints_the_passes_of_its_subscription() {
 /// runs the rounds, and says the landing; the wait runs none of them.
 #[test]
 fn a_wait_follows_the_host_process_and_runs_no_round() {
-    let d = OnDisk::new("host-wait", POLICY);
-    let id = queued(&d, "a");
-    let host = answering(&d).expect("the host process the submit started");
-    let mut c = d.command(d.repo.dir());
-    c.env("SLUICE_ROUND_SLEEP", "record")
-        .args(["wait", &id.to_string()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let child = child::spawn(c).unwrap();
-    let wait = child.id();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("passed · landed as "), "{}", text(&out));
-    let starts = d.git.parented();
-    let own: Vec<&String> = starts
-        .iter()
-        .filter(|(p, args)| *p == wait && a_rounds(args))
-        .map(|(_, a)| a)
-        .collect();
-    assert!(own.is_empty(), "the wait ran a round: {own:?}");
-    assert!(
-        starts.iter().any(|(p, args)| *p == host && a_rounds(args)),
-        "the host process ran them: {starts:?}"
-    );
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-wait", POLICY);
+        let id = queued(&d, "a");
+        let host = answering(&d).expect("the host process the submit started");
+        let mut c = d.command(d.repo.dir());
+        c.env("SLUICE_ROUND_SLEEP", "record")
+            .args(["wait", &id.to_string()]);
+        let (wait, out) = support::run(&kit, "sluice", c);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(text(&out).contains("passed · landed as "), "{}", text(&out));
+        let starts = d.git.parented();
+        let own: Vec<&String> = starts
+            .iter()
+            .filter(|(p, args)| *p == wait && a_rounds(args))
+            .map(|(_, a)| a)
+            .collect();
+        assert!(own.is_empty(), "the wait ran a round: {own:?}");
+        assert!(
+            starts.iter().any(|(p, args)| *p == host && a_rounds(args)),
+            "the host process ran them: {starts:?}"
+        );
+    });
 }
 
 /// host-events, "A connection to an idle host process": an idle daemon
@@ -1206,21 +1154,23 @@ fn a_wait_follows_the_host_process_and_runs_no_round() {
 /// does.
 #[test]
 fn a_connection_is_answered_with_no_poll_at_speed() {
-    let d = OnDisk::new("host-no-poll", POLICY);
-    let paths = d.client(d.repo.dir()).paths().clone();
-    let _daemon = Resident::start(&d, d.repo.dir(), "daemon");
-    until_path(&paths.socket, true);
-    let client = d.client(d.repo.dir());
-    let mut times: Vec<Duration> = (0..31)
-        .map(|_| {
-            std::thread::sleep(Duration::from_millis(37));
-            let began = Instant::now();
-            client.answering().unwrap().expect("it answers");
-            began.elapsed()
-        })
-        .collect();
-    times.sort();
-    assert!(times[15] < Duration::from_millis(4), "{times:?}");
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-no-poll", POLICY);
+        let paths = d.client(d.repo.dir()).paths().clone();
+        let _daemon = Resident::start(&d, d.repo.dir(), "daemon");
+        until_path(&paths.socket, true);
+        let client = d.client(d.repo.dir());
+        let mut times: Vec<Duration> = (0..31)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(37));
+                let began = Instant::now();
+                client.answering().unwrap().expect("it answers");
+                began.elapsed()
+            })
+            .collect();
+        times.sort();
+        assert!(times[15] < Duration::from_millis(4), "{times:?}");
+    });
 }
 
 /// host-events, "Another process writes the records", its bound on speed:
@@ -1231,40 +1181,36 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
 /// `speed` task runs it on a quiet host, and no gate does.
 #[test]
 fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
-    let d = OnDisk::new("host-records-speed", POLICY);
-    d.land("a");
-    let dir = d.session("b");
-    ends(&d);
-    let mut watch = subscribed(&d, FollowKind::Watch);
-    document(&mut watch);
-    // Idle: the watch goes quiet, no new document in three seconds.
-    while let Some(more) = watch.line(Some(Duration::from_secs(3))).unwrap() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-records-speed", POLICY);
+        d.land("a");
+        let dir = d.session("b");
+        ends(&d);
+        let mut watch = subscribed(&d, FollowKind::Watch);
+        document(&mut watch);
+        // Idle: the watch goes quiet, no new document in three seconds.
+        while let Some(more) = watch.line(Some(Duration::from_secs(3))).unwrap() {
+            assert!(
+                !matches!(more, SubscriptionLine::Error(_)),
+                "an idle repository: {more:?}"
+            );
+        }
+        // Another host's state folder: its submit tells another host process,
+        // which passes only when asked, and writes `main`'s records here.
+        let other = support::folder(&kit, "host-records-speed-other");
+        let mut c = d.command(&dir);
+        c.env("XDG_STATE_HOME", &other)
+            .env("SLUICE_ROUND_SLEEP", "record")
+            .args(["submit", "main", "--no-wait", "--json"]);
+        support::stops_host(&kit, &support::env_of(&c));
+        submitted(d.output(c));
+        let written = Instant::now();
+        let told = document(&mut watch);
+        let took = written.elapsed();
+        assert_eq!(told["branches"][0]["depth"], 1, "{told}");
         assert!(
-            !matches!(more, SubscriptionLine::Error(_)),
-            "an idle repository: {more:?}"
+            took < sluice::host_process::watch::DEBOUNCE + Duration::from_secs(2),
+            "{took:?}"
         );
-    }
-    // Another host's state folder: its submit tells another host process,
-    // which passes only when asked, and writes `main`'s records here.
-    let other = Scratch::new("host-records-speed-other");
-    let mut c = d.command(&dir);
-    c.env("XDG_STATE_HOME", other.path())
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["submit", "main", "--no-wait", "--json"]);
-    submitted(child::output(c).unwrap());
-    let written = Instant::now();
-    let told = document(&mut watch);
-    let took = written.elapsed();
-    assert_eq!(told["branches"][0]["depth"], 1, "{told}");
-    assert!(
-        took < sluice::host_process::watch::DEBOUNCE + Duration::from_secs(2),
-        "{took:?}"
-    );
-    let version = other.path().join("sluice/host/version");
-    if let Some(n) = std::fs::read(version)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Named>(&b).ok())
-    {
-        signal(n.pid, nix::sys::signal::Signal::SIGTERM);
-    }
+    });
 }

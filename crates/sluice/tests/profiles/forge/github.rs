@@ -16,6 +16,9 @@ use sluice_forge_fake::FileForge;
 pub use sluice_forge_fake::api::{repo, Trouble, APP, INSTALLATION, TOKEN};
 
 use crate::support::http::{Fake, Request};
+use crate::support::Repo;
+use sluice::programs::Programs;
+use weir_resident::kit::Kit;
 
 pub struct GitHub {
     pub forge: Arc<FileForge>,
@@ -27,11 +30,12 @@ pub struct GitHub {
 
 impl GitHub {
     /// The fake GitHub kept in `file` on a port of its own; `bare` is the
-    /// repository GitHub's git is, if any.
-    pub fn start(file: &Path, bare: Option<&Path>) -> GitHub {
-        let sync = bare.map(|b| {
-            let b = b.to_path_buf();
-            Arc::new(move |f: &FileForge| sync(f, &b)) as api::Syncing
+    /// repository GitHub's git is, if any, beside the repository of the
+    /// test's whose kit runs each git of it.
+    pub fn start(file: &Path, bare: Option<(&Path, &Repo)>) -> GitHub {
+        let sync = bare.map(|(b, repo)| {
+            let (b, kit, programs) = (b.to_path_buf(), repo.kit().clone(), repo.programs().clone());
+            Arc::new(move |f: &FileForge| sync(f, &b, &kit, &programs)) as api::Syncing
         });
         let api = api::GitHub::syncing(file, sync);
         let answering = api.clone();
@@ -73,47 +77,54 @@ impl GitHub {
     }
 }
 
-/// GitHub's pull requests follow their branches.
-fn sync(forge: &FileForge, bare: &Path) {
+/// GitHub's pull requests follow their branches, each git run through
+/// the kit's `programs`.
+fn sync(forge: &FileForge, bare: &Path, kit: &Kit, programs: &Programs) {
     let Ok(held) = forge.held() else { return };
     for p in held.pulls.iter().filter(|p| p.open && p.from_repo(&repo())) {
-        let Some(head) = rev(bare, &format!("refs/heads/{}", p.head_ref)) else {
+        let Some(head) = rev(bare, &format!("refs/heads/{}", p.head_ref), kit, programs) else {
             continue;
         };
         if head != p.head {
             forge.push(p.number, &head).unwrap();
         }
-        set_ref(bare, &format!("refs/pull/{}/head", p.number), &head);
+        set_ref(
+            bare,
+            &format!("refs/pull/{}/head", p.number),
+            &head,
+            kit,
+            programs,
+        );
     }
     // A pull request whose head is in its branch is merged.
     for p in held.pulls.iter().filter(|p| p.open && !p.head.is_empty()) {
         let into = format!("refs/heads/{}", p.base);
-        let mut merged = crate::support::git_command();
+        let mut merged = crate::support::git_command(kit);
         merged
             .arg("--git-dir")
             .arg(bare)
             .args(["merge-base", "--is-ancestor", &p.head, &into]);
-        if crate::support::child::status(merged).unwrap().success() {
+        if programs.output("git", merged).unwrap().status.success() {
             forge.merge(p.number).unwrap();
         }
     }
 }
 
-pub fn rev(bare: &Path, name: &str) -> Option<String> {
-    let mut c = crate::support::git_command();
+pub fn rev(bare: &Path, name: &str, kit: &Kit, programs: &Programs) -> Option<String> {
+    let mut c = crate::support::git_command(kit);
     c.arg("--git-dir")
         .arg(bare)
         .args(["rev-parse", "--verify", "-q", name]);
-    let out = crate::support::child::output(c).unwrap();
+    let out = programs.output("git", c).unwrap();
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-pub fn set_ref(bare: &Path, name: &str, to: &str) {
-    let mut c = crate::support::git_command();
+pub fn set_ref(bare: &Path, name: &str, to: &str, kit: &Kit, programs: &Programs) {
+    let mut c = crate::support::git_command(kit);
     c.arg("--git-dir").arg(bare).args(["update-ref", name, to]);
-    let out = crate::support::child::output(c).unwrap();
+    let out = programs.output("git", c).unwrap();
     assert!(
         out.status.success(),
         "{}",

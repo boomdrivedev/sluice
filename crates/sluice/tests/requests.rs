@@ -32,7 +32,7 @@ use sluice_core::policy::POLICY_PATH;
 use sluice_fakes::{Fakes, World};
 use sluice_forge_fake::FileForge;
 use sluice_seams::{Changes, Delivery, Driver, Notification, Rev, Session, Submitter};
-use support::Scratch;
+use weir_resident::kit::Kit;
 
 /// The repository on GitHub every test's `main` is on.
 const ADDRESS: &str = "https://github.com/o/r.git";
@@ -60,7 +60,7 @@ struct Host {
     peer: sluice_core::Peer,
     refs: Arc<FakeRefs>,
     pulls: Pulls,
-    dir: Arc<Scratch>,
+    dir: std::path::PathBuf,
 }
 
 /// The repository's git as the pull request driver reaches it, over the
@@ -315,29 +315,31 @@ struct OnGitHub {
     leases: Mutex<BTreeMap<String, (Duration, Duration)>>,
     /// The signer each host signs as, where a test gives one.
     signers: Mutex<BTreeMap<String, String>>,
-    /// Each host's state on disk, which outlives its processes.
-    dirs: Mutex<BTreeMap<String, Arc<Scratch>>>,
+    /// Each host's state on disk, a folder of the kit's, which outlives
+    /// its processes.
+    dirs: Mutex<BTreeMap<String, std::path::PathBuf>>,
     /// Whether main's check is mended, so a file named `broken` no longer
     /// fails it.
     mended: Arc<std::sync::atomic::AtomicBool>,
     /// GitHub's allowance of calls, where it is spent.
     spent: Arc<Mutex<Option<Limited>>>,
-    _dir: Scratch,
+    /// The kit the test runs in.
+    kit: Kit,
 }
 
 impl OnGitHub {
-    fn new(conditions: &str) -> OnGitHub {
-        OnGitHub::with_lines(conditions, "")
+    fn new(kit: &Kit, conditions: &str) -> OnGitHub {
+        OnGitHub::with_lines(kit, conditions, "")
     }
 
     /// `main` testing only its longest combination (C.7 `batch`).
-    fn batched(conditions: &str) -> OnGitHub {
-        OnGitHub::with_lines(conditions, "batch = true\n")
+    fn batched(kit: &Kit, conditions: &str) -> OnGitHub {
+        OnGitHub::with_lines(kit, conditions, "batch = true\n")
     }
 
     /// `main` with `lines` in its table beside its remote and time limit.
-    fn with_lines(conditions: &str, lines: &str) -> OnGitHub {
-        let g = OnGitHub::unled(conditions, lines);
+    fn with_lines(kit: &Kit, conditions: &str, lines: &str) -> OnGitHub {
+        let g = OnGitHub::unled(kit, conditions, lines);
         // This host keeps main: a round of it takes the lead (72, 137).
         g.f.sluice().as_peer(peer("a")).step("main").unwrap();
         g
@@ -345,13 +347,13 @@ impl OnGitHub {
 
     /// [`OnGitHub::with_lines`], main's records naming no host yet as
     /// keeping it.
-    fn unled(conditions: &str, lines: &str) -> OnGitHub {
-        OnGitHub::built(conditions, lines, "1h", "")
+    fn unled(kit: &Kit, conditions: &str, lines: &str) -> OnGitHub {
+        OnGitHub::built(kit, conditions, lines, "1h", "")
     }
 
     /// `main` whose runs its time limit `timeout` ends, kept by this host.
-    fn timed(timeout: &str) -> OnGitHub {
-        let g = OnGitHub::built("", "", timeout, "");
+    fn timed(kit: &Kit, timeout: &str) -> OnGitHub {
+        let g = OnGitHub::built(kit, "", "", timeout, "");
         g.f.sluice().as_peer(peer("a")).step("main").unwrap();
         g
     }
@@ -359,8 +361,9 @@ impl OnGitHub {
     /// `main`, kept by this host, and `bolt/x` beside it, a branch on
     /// GitHub sluice lands on, made from `main` and taking no pull
     /// requests.
-    fn with_bolt() -> OnGitHub {
+    fn with_bolt(kit: &Kit) -> OnGitHub {
         let g = OnGitHub::built(
+            kit,
             "",
             "",
             "1h",
@@ -376,41 +379,48 @@ impl OnGitHub {
     /// `main` under the policy whose `main` table holds `lines` and its
     /// time limit `timeout`, whose `pull_requests` table holds
     /// `conditions`, and `extra` after them; `main` requires its gate.
-    fn built(conditions: &str, lines: &str, timeout: &str, extra: &str) -> OnGitHub {
-        OnGitHub::requiring("\"#gate\"", conditions, lines, timeout, extra)
+    fn built(kit: &Kit, conditions: &str, lines: &str, timeout: &str, extra: &str) -> OnGitHub {
+        OnGitHub::requiring(kit, "\"#gate\"", conditions, lines, timeout, extra)
     }
 
     /// [`OnGitHub::built`], `main` requiring `required`, its list's items.
     fn requiring(
+        kit: &Kit,
         required: &str,
         conditions: &str,
         lines: &str,
         timeout: &str,
         extra: &str,
     ) -> OnGitHub {
-        OnGitHub::under(&format!(
-            "[tests]\nrunner = \"fake\"\n\n\
+        OnGitHub::under(
+            kit,
+            &format!(
+                "[tests]\nrunner = \"fake\"\n\n\
              [signers.a]\nssh = \"a ssh-ed25519 AAAA\"\n\n\
              [signers.b]\nssh = \"b ssh-ed25519 BBBB\"\n\n\
              [branches.main]\nrequired = [{required}]\ntrust = [\"a\", \"b\"]\n\
              remote = \"origin\"\ntimeout = \"{timeout}\"\n{lines}\n\
              [branches.main.pull_requests]\n{conditions}\n{extra}"
-        ))
+            ),
+        )
     }
 
     /// `main` taking pull requests under a policy that names no signers,
     /// so its records are each host's own and main is refused alone (137;
     /// design D22); `extra` after its tables.
-    fn unkept(extra: &str) -> OnGitHub {
-        OnGitHub::under(&format!(
-            "[tests]\nrunner = \"fake\"\n\n\
+    fn unkept(kit: &Kit, extra: &str) -> OnGitHub {
+        OnGitHub::under(
+            kit,
+            &format!(
+                "[tests]\nrunner = \"fake\"\n\n\
              [branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n\n\
              [branches.main.pull_requests]\n{extra}"
-        ))
+            ),
+        )
     }
 
     /// `main` on GitHub under `policy`, this host `a`.
-    fn under(policy: &str) -> OnGitHub {
+    fn under(kit: &Kit, policy: &str) -> OnGitHub {
         let f = Fakes::new();
         f.world.init("main", &[(POLICY_PATH, policy)]);
         // `main`'s one gate task reads every file, and fails on a tree
@@ -424,8 +434,8 @@ impl OnGitHub {
         f.world.on_remote("main");
         f.world.be_host("a");
         f.world.signs_as("a");
-        let dir = Scratch::new("requests");
-        let forge = Arc::new(FileForge::new(&dir.path().join("github.json"), &repo()));
+        let dir = support::folder(kit, "requests");
+        let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo()));
         forge.stamp_at(f.world.now());
         OnGitHub {
             f,
@@ -438,7 +448,7 @@ impl OnGitHub {
             dirs: Mutex::default(),
             mended,
             spent: Arc::default(),
-            _dir: dir,
+            kit: kit.clone(),
         }
     }
 
@@ -457,7 +467,7 @@ impl OnGitHub {
             .dirs
             .locked()
             .entry(name.clone())
-            .or_insert_with(|| Arc::new(Scratch::new(&format!("requests-{name}"))))
+            .or_insert_with(|| support::folder(&self.kit, &format!("requests-{name}")))
             .clone();
         let refs = Arc::new(FakeRefs {
             world: self.f.world.clone(),
@@ -468,13 +478,13 @@ impl OnGitHub {
         });
         let pulls = Pulls::new(
             refs.clone(),
-            dir.path(),
+            &dir,
             Some(Arc::new(Stamped {
                 world: self.f.world.clone(),
                 forge: self.forge.clone(),
                 spent: self.spent.clone(),
             })),
-            Kept::new(&dir.path().join("state")),
+            Kept::new(&dir.join("state")),
             self.discovery.get(),
             peer.clone(),
         );
@@ -528,11 +538,7 @@ impl OnGitHub {
     /// The pull requests into `main` this host follows, by number, as its
     /// forge state keeps them (137); `null` where it keeps none.
     fn follows(&self) -> Value {
-        let path = self
-            .host()
-            .dir
-            .path()
-            .join("state/forge/follows/o/r/main.json");
+        let path = self.host().dir.join("state/forge/follows/o/r/main.json");
         std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
@@ -543,11 +549,7 @@ impl OnGitHub {
     /// from GitHub, as if no process of the host had read it within a
     /// quarter of `discovery` (D4).
     fn follow_due(&self, n: u64) {
-        let path = self
-            .host()
-            .dir
-            .path()
-            .join("state/forge/follows/o/r/main.json");
+        let path = self.host().dir.join("state/forge/follows/o/r/main.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         v["requests"][n.to_string()]["read_at"] = Value::Null;
         std::fs::write(&path, v.to_string()).unwrap();
@@ -953,36 +955,40 @@ impl OnGitHub {
 /// none.
 #[test]
 fn waiting_for_qa() {
-    let g = OnGitHub::new("reviews = 1\nchecks = [\"qa/approved\"]");
-    let (n, head) = g.by_hand("unit/qa", &[("qa.txt", Some("qa\n"))], false);
-    g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
-    g.gh()
-        .check(&head.0, "qa/approved", Standing::Pending)
-        .unwrap();
-    g.step();
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
-    g.gh()
-        .check(&head.0, "qa/approved", Standing::Passed)
-        .unwrap();
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["head"], head.0.as_str());
-    assert_eq!(subs[0]["from"]["agent"], "person");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/qa", &[("qa.txt", Some("qa\n"))], false);
+        g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Pending)
+            .unwrap();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Passed)
+            .unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], head.0.as_str());
+        assert_eq!(subs[0]["from"]["agent"], "person");
+    });
 }
 
 /// A draft waits, every condition holding, until it is marked ready.
 #[test]
 fn a_draft_waits() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/draft", &[("d.txt", Some("d\n"))], true);
-    g.step();
-    g.step();
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.posted(&head).unwrap().1, "waiting: a draft");
-    g.gh().set_draft(n, false).unwrap();
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/draft", &[("d.txt", Some("d\n"))], true);
+        g.step();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: a draft");
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
 }
 
 /// S23: a pull request opened by hand, ready, is submitted by the next
@@ -991,59 +997,65 @@ fn a_draft_waits() {
 /// (ADR 0025), with no path.
 #[test]
 fn a_pull_request_opened_by_hand() {
-    let g = OnGitHub::new("reviews = 0");
-    let (n, head) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
-    g.forge
-        .edit(
-            &repo(),
-            n,
-            None,
-            "Hand work.\n\n<!-- sluice: agent=crw-1-unit-1 -->",
-        )
-        .unwrap();
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["head"], head.0.as_str());
-    assert_eq!(subs[0]["from"]["agent"], "crw-1-unit-1");
-    assert_eq!(subs[0]["from"]["worktree"], format!("pull/{n}"));
-    assert_eq!(subs[0]["from"]["head"], "unit/hand");
-    assert!(subs[0]["from"].get("path").is_none());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        let (n, head) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.forge
+            .edit(
+                &repo(),
+                n,
+                None,
+                "Hand work.\n\n<!-- sluice: agent=crw-1-unit-1 -->",
+            )
+            .unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], head.0.as_str());
+        assert_eq!(subs[0]["from"]["agent"], "crw-1-unit-1");
+        assert_eq!(subs[0]["from"]["worktree"], format!("pull/{n}"));
+        assert_eq!(subs[0]["from"]["head"], "unit/hand");
+        assert!(subs[0]["from"].get("path").is_none());
+    });
 }
 
 /// C.7 `reviews`: an approval given on an earlier head does not count.
 #[test]
 fn reviews_on_an_older_head_do_not_count() {
-    let g = OnGitHub::new("reviews = 1");
-    let (n, old) = g.by_hand("unit/stale", &[("s.txt", Some("s\n"))], false);
-    g.gh().review(n, "reviewer", "APPROVED", &old.0).unwrap();
-    let new = g.push_more(n, "s2.txt");
-    g.step();
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (n, old) = g.by_hand("unit/stale", &[("s.txt", Some("s\n"))], false);
+        g.gh().review(n, "reviewer", "APPROVED", &old.0).unwrap();
+        let new = g.push_more(n, "s2.txt");
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
+    });
 }
 
 /// A fork's pull request is never submitted, whatever its conditions, and
 /// nothing is posted on it.
 #[test]
 fn a_forks_pull_request_is_never_submitted() {
-    let g = OnGitHub::new("reviews = 0");
-    let head = g.branch(&[("f.txt", Some("f\n"))]);
-    let n = g
-        .gh()
-        .open_by(
-            "stranger",
-            "main",
-            "fork",
-            &head.0,
-            false,
-            Some("stranger/r"),
-        )
-        .unwrap();
-    g.step();
-    g.step();
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.posted(&head), None);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        let head = g.branch(&[("f.txt", Some("f\n"))]);
+        let n = g
+            .gh()
+            .open_by(
+                "stranger",
+                "main",
+                "fork",
+                &head.0,
+                false,
+                Some("stranger/r"),
+            )
+            .unwrap();
+        g.step();
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.posted(&head), None);
+    });
 }
 
 /// S22: a commit pushed to a submitted pull request withdraws its
@@ -1051,37 +1063,41 @@ fn a_forks_pull_request_is_never_submitted() {
 /// submitted again once they hold.
 #[test]
 fn a_new_commit_while_queued() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let (n, old) = g.by_hand("unit/moving", &[("m.txt", Some("x\n"))], false);
-    g.gh().review(n, "reviewer", "APPROVED", &old.0).unwrap();
-    g.step();
-    assert_eq!(g.of(n).len(), 1);
-    let new = g.push_more(n, "m2.txt");
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
-    g.gh().review(n, "reviewer", "APPROVED", &new.0).unwrap();
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], new.0.as_str());
-    assert_ne!(subs[1]["state"], "withdrawn");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (n, old) = g.by_hand("unit/moving", &[("m.txt", Some("x\n"))], false);
+        g.gh().review(n, "reviewer", "APPROVED", &old.0).unwrap();
+        g.step();
+        assert_eq!(g.of(n).len(), 1);
+        let new = g.push_more(n, "m2.txt");
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
+        g.gh().review(n, "reviewer", "APPROVED", &new.0).unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], new.0.as_str());
+        assert_ne!(subs[1]["state"], "withdrawn");
+    });
 }
 
 /// S24: a submitted pull request closed is withdrawn.
 #[test]
 fn closed_while_queued() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, _) = g.by_hand("unit/closed", &[("c.txt", Some("x\n"))], false);
-    g.step();
-    assert_eq!(g.of(n).len(), 1);
-    g.gh().close(n).unwrap();
-    g.step();
-    assert_eq!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand("unit/closed", &[("c.txt", Some("x\n"))], false);
+        g.step();
+        assert_eq!(g.of(n).len(), 1);
+        g.gh().close(n).unwrap();
+        g.step();
+        assert_eq!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
+    });
 }
 
 /// obsolete-combinations, "Closed while under test" (24, 67; design D24):
@@ -1091,41 +1107,45 @@ fn closed_while_queued() {
 /// combination with it, and its run is ended.
 #[test]
 fn a_request_closed_under_test_drops_its_combination() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, _) = g.by_hand("unit/closing", &[("c.txt", Some("x\n"))], false);
-    g.step();
-    let id = g.of(n)[0]["id"].clone();
-    assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.subs());
-    assert_eq!(g.holding(id.as_u64().unwrap()), 1, "under test");
-    assert_eq!(g.f.world.live_runs(), 1, "under test");
-    g.gh().close(n).unwrap();
-    g.step();
-    assert_eq!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
-    assert_eq!(
-        g.holding(id.as_u64().unwrap()),
-        0,
-        "its combination dropped"
-    );
-    assert!(g.f.world.live_runs() == 0, "its run is ended");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand("unit/closing", &[("c.txt", Some("x\n"))], false);
+        g.step();
+        let id = g.of(n)[0]["id"].clone();
+        assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.subs());
+        assert_eq!(g.holding(id.as_u64().unwrap()), 1, "under test");
+        assert_eq!(g.f.world.live_runs(), 1, "under test");
+        g.gh().close(n).unwrap();
+        g.step();
+        assert_eq!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
+        assert_eq!(
+            g.holding(id.as_u64().unwrap()),
+            0,
+            "its combination dropped"
+        );
+        assert!(g.f.world.live_runs() == 0, "its run is ended");
+    });
 }
 
 /// A blamed pull request whose author marks it a draft and then ready
 /// again, with no new commits, is submitted again on the same head.
 #[test]
 fn blamed_then_retried() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/retried", &[("broken", Some("x\n"))], false);
-    g.step_until("blamed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "failed")
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/retried", &[("broken", Some("x\n"))], false);
+        g.step_until("blamed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "failed")
+        });
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.gh().set_draft(n, false).unwrap();
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], head.0.as_str());
     });
-    g.a_second_passes();
-    g.gh().set_draft(n, true).unwrap();
-    g.gh().set_draft(n, false).unwrap();
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], head.0.as_str());
 }
 
 /// A blamed pull request left alone is never submitted again. Its check
@@ -1136,40 +1156,42 @@ fn blamed_then_retried() {
 /// policy asks for it.
 #[test]
 fn blamed_and_left_alone() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/alone", &[("broken", Some("x\n"))], false);
-    g.step_until("blamed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "failed")
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/alone", &[("broken", Some("x\n"))], false);
+        g.step_until("blamed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "failed")
+        });
+        for _ in 0..3 {
+            g.step();
+        }
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        let (status, title, _) = g.posted(&head).unwrap();
+        assert_eq!(
+            (status, title.as_str()),
+            (Status::Failure, "failed: app:test")
+        );
+        let comments = g.comments(n);
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        let c = comments.iter().find(|c| c.contains("told=")).unwrap();
+        assert!(c.contains("`app:test` failed"), "{c}");
+        assert!(c.contains("The logs, on the host"), "{c}");
+        assert!(
+            c.contains("Push a fix") && c.contains("draft and then ready"),
+            "{c}"
+        );
+        assert!(c.contains("[sluice's report]("), "{c}");
+        let r = g.report(n).unwrap();
+        assert!(
+            r.contains("## sluice: failed on main, #1 is to blame"),
+            "{r}"
+        );
+        assert!(r.contains("| 🟥 | `app:test` |"), "{r}");
+        assert_eq!(g.text(&head, "sluice").as_deref(), Some(r.as_str()));
+        let own = g.check(&head, "sluice / app:test").unwrap();
+        assert_eq!(own.0, Status::Failure);
+        assert!(!r.contains("it broke"), "{r}");
     });
-    for _ in 0..3 {
-        g.step();
-    }
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    let (status, title, _) = g.posted(&head).unwrap();
-    assert_eq!(
-        (status, title.as_str()),
-        (Status::Failure, "failed: app:test")
-    );
-    let comments = g.comments(n);
-    assert_eq!(comments.len(), 2, "{comments:?}");
-    let c = comments.iter().find(|c| c.contains("told=")).unwrap();
-    assert!(c.contains("`app:test` failed"), "{c}");
-    assert!(c.contains("The logs, on the host"), "{c}");
-    assert!(
-        c.contains("Push a fix") && c.contains("draft and then ready"),
-        "{c}"
-    );
-    assert!(c.contains("[sluice's report]("), "{c}");
-    let r = g.report(n).unwrap();
-    assert!(
-        r.contains("## sluice: failed on main, #1 is to blame"),
-        "{r}"
-    );
-    assert!(r.contains("| 🟥 | `app:test` |"), "{r}");
-    assert_eq!(g.text(&head, "sluice").as_deref(), Some(r.as_str()));
-    let own = g.check(&head, "sluice / app:test").unwrap();
-    assert_eq!(own.0, Status::Failure);
-    assert!(!r.contains("it broke"), "{r}");
 }
 
 /// A pull request opened by hand, approved and submitted, whose
@@ -1191,29 +1213,31 @@ fn withdrawn_by_hand(g: &OnGitHub, name: &str) -> (u64, Rev) {
 /// how to bring it back, and no comment is left.
 #[test]
 fn withdrawn_by_the_operator_opened_by_hand() {
-    let g = OnGitHub::new("reviews = 1");
-    let (n, head) = withdrawn_by_hand(&g, "unit/rests");
-    let subs = g.of_after(n, 4);
-    assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert_eq!(subs[0]["withdrawn"]["by"], "operator");
-    assert!(!g.forge.pull(&repo(), n).unwrap().unwrap().draft);
-    let (status, title, summary) = g.posted(&head).unwrap();
-    assert_eq!(
-        (status, title.as_str()),
-        (Status::Queued, "waiting: withdrawn by the operator")
-    );
-    assert!(
-        summary.contains("by the operator")
-            && summary.contains("New commits, or marking it a draft and then ready for review")
-            && summary.contains("Forecast:"),
-        "{summary}"
-    );
-    assert!(
-        !g.comments(n).iter().any(|c| c.contains("told=")),
-        "{:?}",
-        g.comments(n)
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (n, head) = withdrawn_by_hand(&g, "unit/rests");
+        let subs = g.of_after(n, 4);
+        assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert_eq!(subs[0]["withdrawn"]["by"], "operator");
+        assert!(!g.forge.pull(&repo(), n).unwrap().unwrap().draft);
+        let (status, title, summary) = g.posted(&head).unwrap();
+        assert_eq!(
+            (status, title.as_str()),
+            (Status::Queued, "waiting: withdrawn by the operator")
+        );
+        assert!(
+            summary.contains("by the operator")
+                && summary.contains("New commits, or marking it a draft and then ready for review")
+                && summary.contains("Forecast:"),
+            "{summary}"
+        );
+        assert!(
+            !g.comments(n).iter().any(|c| c.contains("told=")),
+            "{:?}",
+            g.comments(n)
+        );
+    });
 }
 
 /// Withdrawn by the operator, then retried by its author: marked draft and
@@ -1221,36 +1245,40 @@ fn withdrawn_by_the_operator_opened_by_hand() {
 /// draft waits.
 #[test]
 fn withdrawn_by_the_operator_then_retried_by_its_author() {
-    let g = OnGitHub::new("reviews = 1");
-    let (n, head) = withdrawn_by_hand(&g, "unit/rests-retried");
-    assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
-    g.a_second_passes();
-    g.gh().set_draft(n, true).unwrap();
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "a draft waits: {:?}", g.subs());
-    g.gh().set_draft(n, false).unwrap();
-    let subs = g.of_after(n, 1);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], head.0.as_str());
-    assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (n, head) = withdrawn_by_hand(&g, "unit/rests-retried");
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        g.a_second_passes();
+        g.gh().set_draft(n, true).unwrap();
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "a draft waits: {:?}", g.subs());
+        g.gh().set_draft(n, false).unwrap();
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], head.0.as_str());
+        assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    });
 }
 
 /// Withdrawn by the operator, then a new commit: the new head is
 /// submitted once its conditions hold on it.
 #[test]
 fn withdrawn_by_the_operator_then_a_new_commit() {
-    let g = OnGitHub::new("reviews = 1");
-    let (n, _) = withdrawn_by_hand(&g, "unit/rests-moved");
-    assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
-    let new = g.push_more(n, "m.txt");
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "waits for its review: {:?}", g.subs());
-    assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
-    g.gh().review(n, "reviewer", "APPROVED", &new.0).unwrap();
-    let subs = g.of_after(n, 1);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], new.0.as_str());
-    assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (n, _) = withdrawn_by_hand(&g, "unit/rests-moved");
+        assert_eq!(g.of_after(n, 2).len(), 1, "{:?}", g.subs());
+        let new = g.push_more(n, "m.txt");
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "waits for its review: {:?}", g.subs());
+        assert_eq!(g.posted(&new).unwrap().1, "waiting: needs 1 review");
+        g.gh().review(n, "reviewer", "APPROVED", &new.0).unwrap();
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], new.0.as_str());
+        assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    });
 }
 
 /// pull-request-status, edited not repeated (ADR 0044): one report
@@ -1258,55 +1286,59 @@ fn withdrawn_by_the_operator_then_a_new_commit() {
 /// round, nothing reading differently, posts and edits nothing.
 #[test]
 fn one_report_comment_edited_until_landed() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
-    g.step_until("landed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "landed")
-    });
-    for _ in 0..2 {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
+        g.step_until("landed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "landed")
+        });
+        for _ in 0..2 {
+            g.step();
+        }
+        let reports: Vec<String> = g
+            .comments(n)
+            .into_iter()
+            .filter(|c| c.starts_with("<!-- sluice-report: main -->"))
+            .collect();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(
+            reports[0].contains("## sluice: landed on main as "),
+            "{}",
+            reports[0]
+        );
+        assert!(reports[0].contains("| 🟩 | `app:test` |"), "{}", reports[0]);
+        let own = g.check(&head, "sluice / app:test").unwrap();
+        assert_eq!(own.0, Status::Success);
+        let before = g.posts();
+        let edits = g.forge.held().unwrap().edits.len();
         g.step();
-    }
-    let reports: Vec<String> = g
-        .comments(n)
-        .into_iter()
-        .filter(|c| c.starts_with("<!-- sluice-report: main -->"))
-        .collect();
-    assert_eq!(reports.len(), 1, "{reports:?}");
-    assert!(
-        reports[0].contains("## sluice: landed on main as "),
-        "{}",
-        reports[0]
-    );
-    assert!(reports[0].contains("| 🟩 | `app:test` |"), "{}", reports[0]);
-    let own = g.check(&head, "sluice / app:test").unwrap();
-    assert_eq!(own.0, Status::Success);
-    let before = g.posts();
-    let edits = g.forge.held().unwrap().edits.len();
-    g.step();
-    assert_eq!(g.posts(), before);
-    assert_eq!(g.forge.held().unwrap().edits.len(), edits);
+        assert_eq!(g.posts(), before);
+        assert_eq!(g.forge.held().unwrap().edits.len(), edits);
+    });
 }
 
 /// S50 (118, 20): behind a blamed pull request, nothing of the failed
 /// combination is shown, and it lands.
 #[test]
 fn behind_a_blamed_pull_request_no_failure_is_shown() {
-    let g = OnGitHub::new("");
-    let (one, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
-    let (two, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
-    g.step_until("blamed", |g| {
-        g.of(one).first().is_some_and(|s| s["state"] == "failed")
-    });
-    let shown = g.report(two).unwrap_or_default();
-    assert!(!shown.contains("#1") && !shown.contains("🟥"), "{shown}");
-    if let Some((status, _, _)) = g.posted(&head) {
-        assert_ne!(status, Status::Failure);
-    }
-    if let Some(own) = g.check(&head, "sluice / app:test") {
-        assert_ne!(own.0, Status::Failure, "{own:?}");
-    }
-    g.step_until("landed", |g| {
-        g.of(two).iter().any(|s| s["state"] == "landed")
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (one, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
+        let (two, head) = g.by_hand("unit/fine", &[("fine", Some("x\n"))], false);
+        g.step_until("blamed", |g| {
+            g.of(one).first().is_some_and(|s| s["state"] == "failed")
+        });
+        let shown = g.report(two).unwrap_or_default();
+        assert!(!shown.contains("#1") && !shown.contains("🟥"), "{shown}");
+        if let Some((status, _, _)) = g.posted(&head) {
+            assert_ne!(status, Status::Failure);
+        }
+        if let Some(own) = g.check(&head, "sluice / app:test") {
+            assert_ne!(own.0, Status::Failure, "{own:?}");
+        }
+        g.step_until("landed", |g| {
+            g.of(two).iter().any(|s| s["state"] == "landed")
+        });
     });
 }
 
@@ -1325,36 +1357,38 @@ fn names_no_head(warned: &[String], n: u64) -> bool {
 /// named no more.
 #[test]
 fn s63_a_request_sluice_cannot_fetch_holds_no_other() {
-    let g = OnGitHub::new("reviews = 0");
-    g.f.world.hold_runs(true);
-    let (gone, gone_head) = g.by_hand("unit/gone", &[("gone.txt", Some("g\n"))], false);
-    let (fine, fine_head) = g.by_hand("unit/fine", &[("fine.txt", Some("x\n"))], false);
-    g.headless(gone, true);
-    let warned = g.round();
-    assert!(names_no_head(&warned, gone), "{warned:?}");
-    assert!(g.of(gone).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.of(fine).len(), 1, "{:?}", g.subs());
-    let (_, title, _) = g.posted(&fine_head).unwrap();
-    assert!(
-        title.starts_with("queued") || title.starts_with("testing"),
-        "{title}"
-    );
-    for _ in 0..2 {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (gone, gone_head) = g.by_hand("unit/gone", &[("gone.txt", Some("g\n"))], false);
+        let (fine, fine_head) = g.by_hand("unit/fine", &[("fine.txt", Some("x\n"))], false);
+        g.headless(gone, true);
         let warned = g.round();
         assert!(names_no_head(&warned, gone), "{warned:?}");
         assert!(g.of(gone).is_empty(), "{:?}", g.subs());
-    }
-    g.headless(gone, false);
-    g.step();
-    let subs = g.of(gone);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["head"], gone_head.0.as_str());
-    let (third, _) = g.by_hand("unit/third", &[("third.txt", Some("t\n"))], false);
-    g.headless(third, true);
-    assert!(names_no_head(&g.round(), third));
-    g.gh().close(third).unwrap();
-    g.step();
-    assert!(g.of(third).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.of(fine).len(), 1, "{:?}", g.subs());
+        let (_, title, _) = g.posted(&fine_head).unwrap();
+        assert!(
+            title.starts_with("queued") || title.starts_with("testing"),
+            "{title}"
+        );
+        for _ in 0..2 {
+            let warned = g.round();
+            assert!(names_no_head(&warned, gone), "{warned:?}");
+            assert!(g.of(gone).is_empty(), "{:?}", g.subs());
+        }
+        g.headless(gone, false);
+        g.step();
+        let subs = g.of(gone);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], gone_head.0.as_str());
+        let (third, _) = g.by_hand("unit/third", &[("third.txt", Some("t\n"))], false);
+        g.headless(third, true);
+        assert!(names_no_head(&g.round(), third));
+        g.gh().close(third).unwrap();
+        g.step();
+        assert!(g.of(third).is_empty(), "{:?}", g.subs());
+    });
 }
 
 /// 128: GitHub answers an error for one pull request's reviews. The round
@@ -1362,84 +1396,92 @@ fn s63_a_request_sluice_cannot_fetch_holds_no_other() {
 /// once its reviews can be read, the next round submits it.
 #[test]
 fn reviews_that_cannot_be_read_hold_no_other() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let (one, one_head) = g.by_hand("unit/one", &[("one.txt", Some("1\n"))], false);
-    let (two, two_head) = g.by_hand("unit/two", &[("two.txt", Some("2\n"))], false);
-    g.gh()
-        .review(one, "reviewer", "APPROVED", &one_head.0)
-        .unwrap();
-    g.gh()
-        .review(two, "reviewer", "APPROVED", &two_head.0)
-        .unwrap();
-    g.forge.fail_reviews(one, true);
-    let warned = g.round();
-    assert!(
-        warned
-            .iter()
-            .any(|w| w.contains(&format!("pull/{one}: reading pull/{one}'s reviews"))),
-        "{warned:?}"
-    );
-    assert!(g.of(one).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.of(two).len(), 1, "{:?}", g.subs());
-    g.forge.fail_reviews(one, false);
-    g.step();
-    let subs = g.of(one);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["head"], one_head.0.as_str());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (one, one_head) = g.by_hand("unit/one", &[("one.txt", Some("1\n"))], false);
+        let (two, two_head) = g.by_hand("unit/two", &[("two.txt", Some("2\n"))], false);
+        g.gh()
+            .review(one, "reviewer", "APPROVED", &one_head.0)
+            .unwrap();
+        g.gh()
+            .review(two, "reviewer", "APPROVED", &two_head.0)
+            .unwrap();
+        g.forge.fail_reviews(one, true);
+        let warned = g.round();
+        assert!(
+            warned
+                .iter()
+                .any(|w| w.contains(&format!("pull/{one}: reading pull/{one}'s reviews"))),
+            "{warned:?}"
+        );
+        assert!(g.of(one).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.of(two).len(), 1, "{:?}", g.subs());
+        g.forge.fail_reviews(one, false);
+        g.step();
+        let subs = g.of(one);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["head"], one_head.0.as_str());
+    });
 }
 
 /// What is missing: a pull request out of draft needing a review and
 /// `qa/approved` shows both, queued, with its forecast.
 #[test]
 fn the_check_names_what_is_missing() {
-    let g = OnGitHub::new("reviews = 1\nchecks = [\"qa/approved\"]");
-    let (_, head) = g.by_hand("unit/missing", &[("m.txt", Some("m\n"))], false);
-    g.step();
-    let (status, title, summary) = g.posted(&head).unwrap();
-    assert_eq!(status, Status::Queued);
-    assert_eq!(title, "waiting: needs 1 review, qa/approved");
-    assert!(
-        summary.contains("1 review") && summary.contains("`qa/approved`"),
-        "{summary}"
-    );
-    assert!(
-        summary.contains("Forecast: merges onto main without conflict"),
-        "{summary}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        let (_, head) = g.by_hand("unit/missing", &[("m.txt", Some("m\n"))], false);
+        g.step();
+        let (status, title, summary) = g.posted(&head).unwrap();
+        assert_eq!(status, Status::Queued);
+        assert_eq!(title, "waiting: needs 1 review, qa/approved");
+        assert!(
+            summary.contains("1 review") && summary.contains("`qa/approved`"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("Forecast: merges onto main without conflict"),
+            "{summary}"
+        );
+    });
 }
 
 /// Two rounds with nothing changed between them post nothing the second
 /// time.
 #[test]
 fn no_repeated_posts() {
-    let g = OnGitHub::new("reviews = 1");
-    g.by_hand("unit/quiet", &[("q.txt", Some("q\n"))], true);
-    g.by_hand("unit/still", &[("r.txt", Some("r\n"))], false);
-    g.step();
-    let posts = g.posts();
-    assert_eq!(posts, 2);
-    g.step();
-    assert_eq!(g.posts(), posts);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.by_hand("unit/quiet", &[("q.txt", Some("q\n"))], true);
+        g.by_hand("unit/still", &[("r.txt", Some("r\n"))], false);
+        g.step();
+        let posts = g.posts();
+        assert_eq!(posts, 2);
+        g.step();
+        assert_eq!(g.posts(), posts);
+    });
 }
 
 /// A conflict seen early: a waiting pull request changing a file a queued
 /// one changes otherwise names that one and the file, and runs nothing.
 #[test]
 fn a_conflict_seen_early() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let (a, a_head) = g.by_hand("unit/a", &[("plan.py", Some("a\n"))], false);
-    g.gh().review(a, "reviewer", "APPROVED", &a_head.0).unwrap();
-    let (b, b_head) = g.by_hand("unit/b", &[("plan.py", Some("b\n"))], false);
-    g.step();
-    assert_eq!(g.of(a).len(), 1);
-    assert!(g.of(b).is_empty());
-    let (_, _, summary) = g.posted(&b_head).unwrap();
-    assert!(
-        summary.contains(&format!("conflicts with #{a} in plan.py")),
-        "{summary}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (a, a_head) = g.by_hand("unit/a", &[("plan.py", Some("a\n"))], false);
+        g.gh().review(a, "reviewer", "APPROVED", &a_head.0).unwrap();
+        let (b, b_head) = g.by_hand("unit/b", &[("plan.py", Some("b\n"))], false);
+        g.step();
+        assert_eq!(g.of(a).len(), 1);
+        assert!(g.of(b).is_empty());
+        let (_, _, summary) = g.posted(&b_head).unwrap();
+        assert!(
+            summary.contains(&format!("conflicts with #{a} in plan.py")),
+            "{summary}"
+        );
+    });
 }
 
 /// 128: a draft whose head GitHub serves none of is only a draft. The
@@ -1447,26 +1489,28 @@ fn a_conflict_seen_early() {
 /// draft's check as a draft's, with no forecast.
 #[test]
 fn a_draft_whose_head_cannot_be_fetched_is_only_a_draft() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (draft, draft_head) = g.by_hand("unit/drafted", &[("d.txt", Some("d\n"))], true);
-    let (ready, _) = g.by_hand("unit/ready", &[("r.txt", Some("r\n"))], false);
-    g.headless(draft, true);
-    let warned = g.round();
-    assert!(
-        warned
-            .iter()
-            .any(|w| w.contains(&format!("pull/{draft}: pull/{draft} has no head"))),
-        "{warned:?}"
-    );
-    assert!(g.of(draft).is_empty(), "{:?}", g.subs());
-    assert_eq!(g.of(ready).len(), 1, "{:?}", g.subs());
-    let (status, title, summary) = g.posted(&draft_head).unwrap();
-    assert_eq!(
-        (status, title.as_str()),
-        (Status::Queued, "waiting: a draft")
-    );
-    assert!(!summary.contains("Forecast:"), "{summary}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (draft, draft_head) = g.by_hand("unit/drafted", &[("d.txt", Some("d\n"))], true);
+        let (ready, _) = g.by_hand("unit/ready", &[("r.txt", Some("r\n"))], false);
+        g.headless(draft, true);
+        let warned = g.round();
+        assert!(
+            warned
+                .iter()
+                .any(|w| w.contains(&format!("pull/{draft}: pull/{draft} has no head"))),
+            "{warned:?}"
+        );
+        assert!(g.of(draft).is_empty(), "{:?}", g.subs());
+        assert_eq!(g.of(ready).len(), 1, "{:?}", g.subs());
+        let (status, title, summary) = g.posted(&draft_head).unwrap();
+        assert_eq!(
+            (status, title.as_str()),
+            (Status::Queued, "waiting: a draft")
+        );
+        assert!(!summary.contains("Forecast:"), "{summary}");
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1479,130 +1523,142 @@ fn a_draft_whose_head_cannot_be_fetched_is_only_a_draft() {
 /// request has the new head, and no second is opened.
 #[test]
 fn submit_opens_then_updates_a_pull_request() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/review");
-    assert!(pull.open && !pull.draft && pull.base == "main");
-    assert_eq!(Some(Rev::new(pull.head.clone())), g.pushed("unit/review"));
-    assert!(
-        pull.body.contains("<!-- sluice: agent=unit/review -->"),
-        "{}",
-        pull.body
-    );
-    assert_eq!(pull.title, "unit/review");
-    assert!(
-        said.contains(&format!(
-            "pushed unit/review · opened #{}: unit/review",
-            pull.number
-        )),
-        "{said}"
-    );
-    assert!(said.contains("waiting: needs 1 review"), "{said}");
-    assert!(g.of(pull.number).is_empty());
-    let again = g.commit_in(&w, &[("r2.txt", "r2\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(
-        said.contains(&format!("updated #{}", pull.number)),
-        "{said}"
-    );
-    let held = g.forge.held().unwrap();
-    assert_eq!(held.pulls.len(), 1);
-    assert_eq!(held.pulls[0].head, again.0);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/review");
+        assert!(pull.open && !pull.draft && pull.base == "main");
+        assert_eq!(Some(Rev::new(pull.head.clone())), g.pushed("unit/review"));
+        assert!(
+            pull.body.contains("<!-- sluice: agent=unit/review -->"),
+            "{}",
+            pull.body
+        );
+        assert_eq!(pull.title, "unit/review");
+        assert!(
+            said.contains(&format!(
+                "pushed unit/review · opened #{}: unit/review",
+                pull.number
+            )),
+            "{said}"
+        );
+        assert!(said.contains("waiting: needs 1 review"), "{said}");
+        assert!(g.of(pull.number).is_empty());
+        let again = g.commit_in(&w, &[("r2.txt", "r2\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(
+            said.contains(&format!("updated #{}", pull.number)),
+            "{said}"
+        );
+        let held = g.forge.held().unwrap();
+        assert_eq!(held.pulls.len(), 1);
+        assert_eq!(held.pulls[0].head, again.0);
+    });
 }
 
 /// C.5 pull request: a bolt's branch submitted with no subject is titled
 /// by its name, never by its first commit, its proposal's.
 #[test]
 fn a_bolt_submitted_with_no_subject_is_titled_by_its_branch() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.worktree_on("bolt/review-cards");
-    g.commit_message(&w, "proposal.md", "docs(openspec): propose review-cards");
-    g.commit_message(&w, "cards.txt", "feat(cards): batch review cards");
-    let said = g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("bolt/review-cards");
-    assert_eq!(pull.title, "bolt/review-cards");
-    assert!(
-        said.contains(&format!("opened #{}: bolt/review-cards", pull.number)),
-        "{said}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.worktree_on("bolt/review-cards");
+        g.commit_message(&w, "proposal.md", "docs(openspec): propose review-cards");
+        g.commit_message(&w, "cards.txt", "feat(cards): batch review cards");
+        let said = g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("bolt/review-cards");
+        assert_eq!(pull.title, "bolt/review-cards");
+        assert!(
+            said.contains(&format!("opened #{}: bolt/review-cards", pull.number)),
+            "{said}"
+        );
+    });
 }
 
 /// C.5 pull request: a session submitted with a subject is titled by it,
 /// as written.
 #[test]
 fn a_session_submitted_with_a_subject_is_titled_by_it() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let pull = g.pull_from("unit/review");
-    assert_eq!(pull.title, "Batch review cards");
-    assert!(
-        said.contains(&format!(
-            "pushed unit/review · opened #{}: Batch review cards",
-            pull.number
-        )),
-        "{said}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let pull = g.pull_from("unit/review");
+        assert_eq!(pull.title, "Batch review cards");
+        assert!(
+            said.contains(&format!(
+                "pushed unit/review · opened #{}: Batch review cards",
+                pull.number
+            )),
+            "{said}"
+        );
+    });
 }
 
 /// C.5 pull request: whatever titles it, the description holds every
 /// commit's message whole, oldest first, and the title is neither's.
 #[test]
 fn the_description_still_carries_the_commits() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.worktree("cards");
-    g.commit_message(&w, "one.txt", "Add the first card\n\nWith its reasons.");
-    g.commit_message(&w, "two.txt", "Add the second card");
-    g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let pull = g.pull_from("unit/cards");
-    assert_eq!(
-        pull.body,
-        "Add the first card\n\nWith its reasons.\n\nAdd the second card\n\n\
-         <!-- sluice: agent=unit/cards -->"
-    );
-    assert_eq!(pull.title, "Batch review cards");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.worktree("cards");
+        g.commit_message(&w, "one.txt", "Add the first card\n\nWith its reasons.");
+        g.commit_message(&w, "two.txt", "Add the second card");
+        g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let pull = g.pull_from("unit/cards");
+        assert_eq!(
+            pull.body,
+            "Add the first card\n\nWith its reasons.\n\nAdd the second card\n\n\
+             <!-- sluice: agent=unit/cards -->"
+        );
+        assert_eq!(pull.title, "Batch review cards");
+    });
 }
 
 /// C.5 pull request: sluice opened the request titled by its branch; a
 /// new head submitted with a subject retitles it.
 #[test]
 fn a_new_head_with_a_subject_retitles_it() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/review").number;
-    assert_eq!(g.pull_from("unit/review").title, "unit/review");
-    let head = g.commit_in(&w, &[("r2.txt", "r2\n")]);
-    let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let pull = g.pull_from("unit/review");
-    assert_eq!((pull.number, pull.head.as_str()), (n, head.0.as_str()));
-    assert_eq!(pull.title, "Batch review cards");
-    assert!(
-        said.contains(&format!("updated #{n}: Batch review cards")),
-        "{said}"
-    );
-    assert_eq!(g.forge.held().unwrap().pulls.len(), 1);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/review").number;
+        assert_eq!(g.pull_from("unit/review").title, "unit/review");
+        let head = g.commit_in(&w, &[("r2.txt", "r2\n")]);
+        let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let pull = g.pull_from("unit/review");
+        assert_eq!((pull.number, pull.head.as_str()), (n, head.0.as_str()));
+        assert_eq!(pull.title, "Batch review cards");
+        assert!(
+            said.contains(&format!("updated #{n}: Batch review cards")),
+            "{said}"
+        );
+        assert_eq!(g.forge.held().unwrap().pulls.len(), 1);
+    });
 }
 
 /// C.5 pull request: a new head submitted with no subject leaves the
 /// title as it is, and asks nothing of who opened it.
 #[test]
 fn a_new_head_with_no_subject_keeps_the_title() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let logins = g.forge.logins();
-    let head = g.commit_in(&w, &[("r2.txt", "r2\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/review");
-    assert_eq!(pull.head, head.0);
-    assert_eq!(pull.title, "Batch review cards");
-    assert!(
-        said.contains(&format!("updated #{}: Batch review cards", pull.number)),
-        "{said}"
-    );
-    assert_eq!(g.forge.logins(), logins);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let logins = g.forge.logins();
+        let head = g.commit_in(&w, &[("r2.txt", "r2\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/review");
+        assert_eq!(pull.head, head.0);
+        assert_eq!(pull.title, "Batch review cards");
+        assert!(
+            said.contains(&format!("updated #{}: Batch review cards", pull.number)),
+            "{said}"
+        );
+        assert_eq!(g.forge.logins(), logins);
+    });
 }
 
 /// A worktree on `unit/<name>` with one commit of `message`, pushed to
@@ -1623,16 +1679,18 @@ fn opened_by(g: &OnGitHub, author: &str, name: &str, message: &str, title: &str)
 /// first commit is retitled by the next subject, which asks who opened it.
 #[test]
 fn a_request_opened_before_titles_changed_is_retitled() {
-    let g = OnGitHub::new("reviews = 1");
-    let proposal = "docs(openspec): propose review";
-    let (w, n) = opened_by(&g, "sluice", "review", proposal, proposal);
-    let logins = g.forge.logins();
-    g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let pull = g.pull_from("unit/review");
-    assert_eq!(pull.number, n);
-    assert_eq!(pull.title, "Batch review cards");
-    assert!(pull.body.starts_with(proposal), "{}", pull.body);
-    assert_eq!(g.forge.logins(), logins + 1);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let proposal = "docs(openspec): propose review";
+        let (w, n) = opened_by(&g, "sluice", "review", proposal, proposal);
+        let logins = g.forge.logins();
+        g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let pull = g.pull_from("unit/review");
+        assert_eq!(pull.number, n);
+        assert_eq!(pull.title, "Batch review cards");
+        assert!(pull.body.starts_with(proposal), "{}", pull.body);
+        assert_eq!(g.forge.logins(), logins + 1);
+    });
 }
 
 /// 120: a request a person opened keeps their title, whatever the subject;
@@ -1640,29 +1698,31 @@ fn a_request_opened_before_titles_changed_is_retitled() {
 /// submitted.
 #[test]
 fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
-    let g = OnGitHub::new("reviews = 1");
-    let (w, n) = opened_by(
-        &g,
-        "person",
-        "review",
-        "Change r.txt",
-        "Review cards, first pass",
-    );
-    let head = g.pull_from("unit/review").head;
-    let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let pull = g.pull_from("unit/review");
-    assert_eq!(pull.number, n);
-    assert_eq!(pull.title, "Review cards, first pass");
-    assert!(
-        pull.body.starts_with("Change r.txt\n\n<!-- sluice: agent="),
-        "{}",
-        pull.body
-    );
-    assert!(!pull.draft && pull.head == head, "{pull:?}");
-    assert!(
-        said.contains(&format!("updated #{n}: Review cards, first pass")),
-        "{said}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (w, n) = opened_by(
+            &g,
+            "person",
+            "review",
+            "Change r.txt",
+            "Review cards, first pass",
+        );
+        let head = g.pull_from("unit/review").head;
+        let said = g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let pull = g.pull_from("unit/review");
+        assert_eq!(pull.number, n);
+        assert_eq!(pull.title, "Review cards, first pass");
+        assert!(
+            pull.body.starts_with("Change r.txt\n\n<!-- sluice: agent="),
+            "{}",
+            pull.body
+        );
+        assert!(!pull.draft && pull.head == head, "{pull:?}");
+        assert!(
+            said.contains(&format!("updated #{n}: Review cards, first pass")),
+            "{said}"
+        );
+    });
 }
 
 /// Step until pull request `n`'s submission lands; returns it.
@@ -1685,41 +1745,45 @@ fn landing_message(g: &OnGitHub, sub: &Value) -> String {
 /// work by it, its trailers still naming the request's place.
 #[test]
 fn a_request_sluice_opened_with_a_subject_lands_named_by_it() {
-    let g = OnGitHub::new("");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
-    let n = g.pull_from("unit/review").number;
-    let sub = landed(&g, n);
-    let m = landing_message(&g, &sub);
-    let id = &sub["id"];
-    assert_eq!(
-        m.lines().next(),
-        Some(format!("chore(land): #{id} Batch review cards").as_str()),
-        "{m}"
-    );
-    let from = format!(
-        "\nSluice-From: {} (pull/{n})\n",
-        sub["from"]["agent"].as_str().unwrap()
-    );
-    assert!(m.contains(&from), "{m}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait", "--subject", "Batch review cards"]);
+        let n = g.pull_from("unit/review").number;
+        let sub = landed(&g, n);
+        let m = landing_message(&g, &sub);
+        let id = &sub["id"];
+        assert_eq!(
+            m.lines().next(),
+            Some(format!("chore(land): #{id} Batch review cards").as_str()),
+            "{m}"
+        );
+        let from = format!(
+            "\nSluice-From: {} (pull/{n})\n",
+            sub["from"]["agent"].as_str().unwrap()
+        );
+        assert!(m.contains(&from), "{m}");
+    });
 }
 
 /// 23, 120: a request a person opened lands named by the title they
 /// gave it.
 #[test]
 fn a_request_a_person_opened_lands_named_by_its_title() {
-    let g = OnGitHub::new("");
-    let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
-    g.gh()
-        .edit(&repo(), n, Some("Review cards, first pass"), "Hand work.")
-        .unwrap();
-    let sub = landed(&g, n);
-    let m = landing_message(&g, &sub);
-    assert_eq!(
-        m.lines().next(),
-        Some(format!("chore(land): #{} Review cards, first pass", sub["id"]).as_str()),
-        "{m}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, _) = g.by_hand("unit/hand", &[("h.txt", Some("h\n"))], false);
+        g.gh()
+            .edit(&repo(), n, Some("Review cards, first pass"), "Hand work.")
+            .unwrap();
+        let sub = landed(&g, n);
+        let m = landing_message(&g, &sub);
+        assert_eq!(
+            m.lines().next(),
+            Some(format!("chore(land): #{} Review cards, first pass", sub["id"]).as_str()),
+            "{m}"
+        );
+    });
 }
 
 /// A message of `chars` characters: `subject`, a blank line, a body.
@@ -1742,66 +1806,72 @@ fn more_commits(r: usize, name: &str) -> String {
 /// the third's subject and the agent's mark, no longer than GitHub holds.
 #[test]
 fn a_bolt_too_long_for_one_description() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.worktree("long");
-    let ms: Vec<String> = (1..=3)
-        .map(|k| long_message(&format!("Add part {k}"), 30_000))
-        .collect();
-    for (k, m) in ms.iter().enumerate() {
-        g.commit_message(&w, &format!("part-{k}.txt"), m);
-    }
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/long");
-    assert!(pull.open, "{pull:?}");
-    assert_eq!(
-        pull.body,
-        format!(
-            "{}\n\n{}\n\n{}\n\n- Add part 3\n\n<!-- sluice: agent=unit/long -->",
-            ms[0],
-            ms[1],
-            more_commits(1, "long")
-        )
-    );
-    assert!(pull.body.chars().count() <= 65_536);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.worktree("long");
+        let ms: Vec<String> = (1..=3)
+            .map(|k| long_message(&format!("Add part {k}"), 30_000))
+            .collect();
+        for (k, m) in ms.iter().enumerate() {
+            g.commit_message(&w, &format!("part-{k}.txt"), m);
+        }
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/long");
+        assert!(pull.open, "{pull:?}");
+        assert_eq!(
+            pull.body,
+            format!(
+                "{}\n\n{}\n\n{}\n\n- Add part 3\n\n<!-- sluice: agent=unit/long -->",
+                ms[0],
+                ms[1],
+                more_commits(1, "long")
+            )
+        );
+        assert!(pull.body.chars().count() <= 65_536);
+    });
 }
 
 /// One message longer than GitHub holds: no part of its body, the line
 /// counting it with the compare view, its subject and the agent's mark.
 #[test]
 fn one_message_longer_than_github_holds() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.worktree("huge");
-    g.commit_message(&w, "huge.txt", &long_message("Add the huge file", 70_000));
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/huge");
-    assert!(pull.open, "{pull:?}");
-    assert_eq!(
-        pull.body,
-        format!(
-            "{}\n\n- Add the huge file\n\n<!-- sluice: agent=unit/huge -->",
-            more_commits(1, "huge")
-        )
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.worktree("huge");
+        g.commit_message(&w, "huge.txt", &long_message("Add the huge file", 70_000));
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/huge");
+        assert!(pull.open, "{pull:?}");
+        assert_eq!(
+            pull.body,
+            format!(
+                "{}\n\n- Add the huge file\n\n<!-- sluice: agent=unit/huge -->",
+                more_commits(1, "huge")
+            )
+        );
+    });
 }
 
 /// A new commit, submitted again: the description holds both messages,
 /// oldest first, then the agent's mark.
 #[test]
 fn a_new_commit_submitted_again_is_described() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.worktree("again");
-    g.commit_message(&w, "first.txt", "Add the first file");
-    g.submitted(&w, &["--no-wait"]);
-    assert_eq!(
-        g.pull_from("unit/again").body,
-        "Add the first file\n\n<!-- sluice: agent=unit/again -->"
-    );
-    g.commit_message(&w, "second.txt", "Add the second file");
-    g.submitted(&w, &["--no-wait"]);
-    assert_eq!(
-        g.pull_from("unit/again").body,
-        "Add the first file\n\nAdd the second file\n\n<!-- sluice: agent=unit/again -->"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.worktree("again");
+        g.commit_message(&w, "first.txt", "Add the first file");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(
+            g.pull_from("unit/again").body,
+            "Add the first file\n\n<!-- sluice: agent=unit/again -->"
+        );
+        g.commit_message(&w, "second.txt", "Add the second file");
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(
+            g.pull_from("unit/again").body,
+            "Add the first file\n\nAdd the second file\n\n<!-- sluice: agent=unit/again -->"
+        );
+    });
 }
 
 /// Submitted again at the same head: the second submit does not edit the
@@ -1809,16 +1879,18 @@ fn a_new_commit_submitted_again_is_described() {
 /// (record 0065).
 #[test]
 fn submitted_again_at_the_same_head_edits_nothing() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("same", &[("same.txt", "same\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let before = g.pull_from("unit/same");
-    g.a_second_passes();
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(said.contains("waiting: needs 1 review"), "{said}");
-    let after = g.pull_from("unit/same");
-    assert_eq!(after.updated_at, before.updated_at, "edited");
-    assert_eq!(after.body, before.body);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("same", &[("same.txt", "same\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let before = g.pull_from("unit/same");
+        g.a_second_passes();
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(said.contains("waiting: needs 1 review"), "{said}");
+        let after = g.pull_from("unit/same");
+        assert_eq!(after.updated_at, before.updated_at, "edited");
+        assert_eq!(after.body, before.body);
+    });
 }
 
 /// The crew #127/#128 case (120, S56): a pull request a submit opened is
@@ -1827,25 +1899,27 @@ fn submitted_again_at_the_same_head_edits_nothing() {
 /// agent's name, whatever its conditions.
 #[test]
 fn a_new_head_no_submit_pushed() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("held", &[("h.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/held").number;
-    assert_eq!(g.of(n).len(), 1, "queued: {:?}", g.subs());
-    let main = g.f.world.tip("main");
-    let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
-    let subs = g.of_after(n, 4);
-    assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
-    let pull = g.pull_from("unit/held");
-    assert!(pull.open && pull.draft, "{pull:?}");
-    assert_eq!(pull.head, new.0);
-    assert_eq!(g.f.world.tip("main"), main, "nothing landed");
-    assert_eq!(
-        g.posted(&new).map(|p| (p.0, p.1)),
-        Some((Status::Queued, "waiting: the next submit".into()))
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("held", &[("h.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/held").number;
+        assert_eq!(g.of(n).len(), 1, "queued: {:?}", g.subs());
+        let main = g.f.world.tip("main");
+        let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
+        let subs = g.of_after(n, 4);
+        assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn", "{subs:?}");
+        let pull = g.pull_from("unit/held");
+        assert!(pull.open && pull.draft, "{pull:?}");
+        assert_eq!(pull.head, new.0);
+        assert_eq!(g.f.world.tip("main"), main, "nothing landed");
+        assert_eq!(
+            g.posted(&new).map(|p| (p.0, p.1)),
+            Some((Status::Queued, "waiting: the next submit".into()))
+        );
+    });
 }
 
 /// Withdrawn by the operator: a pull request a submit opened, its
@@ -1853,22 +1927,24 @@ fn a_new_head_no_submit_pushed() {
 /// later round submits it.
 #[test]
 fn withdrawn_by_the_operator() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("pulled", &[("p.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/pulled");
-    let id = g.of(pull.number)[0]["id"].as_u64().unwrap().to_string();
-    let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
-    assert_eq!(code, 0, "{said}");
-    let subs = g.of_after(pull.number, 3);
-    assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert!(g.pull_from("unit/pulled").draft);
-    assert_eq!(
-        g.posted(&Rev::new(pull.head.clone())).unwrap().1,
-        "waiting: the next submit"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("pulled", &[("p.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/pulled");
+        let id = g.of(pull.number)[0]["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        let subs = g.of_after(pull.number, 3);
+        assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert!(g.pull_from("unit/pulled").draft);
+        assert_eq!(
+            g.posted(&Rev::new(pull.head.clone())).unwrap().1,
+            "waiting: the next submit"
+        );
+    });
 }
 
 /// Marked ready by a person: a pull request a submit opened, held and
@@ -1877,20 +1953,22 @@ fn withdrawn_by_the_operator() {
 /// the withdrawal.
 #[test]
 fn held_then_marked_ready_by_a_person() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("readied", &[("r.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/readied").number;
-    let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
-    assert_eq!(g.of_after(n, 2).len(), 1);
-    assert!(g.pull_from("unit/readied").draft);
-    g.a_second_passes();
-    g.gh().set_draft(n, false).unwrap();
-    let subs = g.of_after(n, 1);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], new.0.as_str());
-    assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("readied", &[("r.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/readied").number;
+        let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
+        assert_eq!(g.of_after(n, 2).len(), 1);
+        assert!(g.pull_from("unit/readied").draft);
+        g.a_second_passes();
+        g.gh().set_draft(n, false).unwrap();
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], new.0.as_str());
+        assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+    });
 }
 
 /// Held when it cannot be marked a draft: GitHub refuses the draft, and no
@@ -1900,57 +1978,63 @@ fn held_then_marked_ready_by_a_person() {
 /// each asking tries the draft again, until one is taken.
 #[test]
 fn held_when_github_refuses_the_draft() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("refused", &[("r.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/refused").number;
-    g.forge.refuse_drafts(true);
-    let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
-    for _ in 0..3 {
-        let warned = g.round();
-        assert!(
-            warned.iter().any(|w| w.contains(&format!(
-                "taking in main's pull requests: pull/{n}: it waits for the next submit, and \
-                 GitHub would not mark it a draft"
-            )) && w.contains(sluice_forge_fake::NOT_ACCESSIBLE)),
-            "{warned:?}"
-        );
-    }
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert!(!g.pull_from("unit/refused").draft);
-    assert_eq!(g.posted(&new).unwrap().1, "waiting: the next submit");
-    g.forge.refuse_drafts(false);
-    g.step();
-    assert!(g.pull_from("unit/refused").draft);
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("refused", &[("r.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/refused").number;
+        g.forge.refuse_drafts(true);
+        let new = g.push_from(&w, &[("fix.txt", "a fix\n")]);
+        for _ in 0..3 {
+            let warned = g.round();
+            assert!(
+                warned.iter().any(|w| w.contains(&format!(
+                    "taking in main's pull requests: pull/{n}: it waits for the next submit, and \
+                     GitHub would not mark it a draft"
+                )) && w.contains(sluice_forge_fake::NOT_ACCESSIBLE)),
+                "{warned:?}"
+            );
+        }
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert!(!g.pull_from("unit/refused").draft);
+        assert_eq!(g.posted(&new).unwrap().1, "waiting: the next submit");
+        g.forge.refuse_drafts(false);
+        g.step();
+        assert!(g.pull_from("unit/refused").draft);
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
 }
 
 /// A worktree holding more than its commits is refused, naming what it
 /// holds, and nothing is pushed or opened.
 #[test]
 fn submit_refuses_a_dirty_worktree() {
-    let g = OnGitHub::new("");
-    let w = g.session("dirty", &[("d.txt", "d\n")]);
-    g.f.world.dirty(&w, &["d.txt"]);
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, 2, "{said}");
-    assert!(said.contains("d.txt"), "{said}");
-    assert_eq!(g.pushed("unit/dirty"), None);
-    assert!(g.forge.held().unwrap().pulls.is_empty());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("dirty", &[("d.txt", "d\n")]);
+        g.f.world.dirty(&w, &["d.txt"]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains("d.txt"), "{said}");
+        assert_eq!(g.pushed("unit/dirty"), None);
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+    });
 }
 
 /// `--no-wait` returns once the pull request is open; `--status` later
 /// reports its state.
 #[test]
 fn no_wait_then_status() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("later", &[("l.txt", "l\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let said = g.submitted(&w, &["--status"]);
-    assert!(said.contains("waiting: needs 1 review"), "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("later", &[("l.txt", "l\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let said = g.submitted(&w, &["--status"]);
+        assert!(said.contains("waiting: needs 1 review"), "{said}");
+    });
 }
 
 /// Waiting for a review: `--status --json` names the pull request's head,
@@ -1958,35 +2042,39 @@ fn no_wait_then_status() {
 /// wait that follows it (record 0130), beside its number, branch and state.
 #[test]
 fn status_names_the_head_waiting_for_a_review() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("headed", &[("h.txt", "h\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/headed");
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
-    assert_eq!(
-        doc,
-        serde_json::json!({
-            "pull_request": pull.number, "branch": "main",
-            "state": "waiting: needs 1 review", "head": pull.head, "draft": false,
-            "sends": pull.head,
-            "wait": format!("sluice wait main --pull-request {}", pull.number),
-        })
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("headed", &[("h.txt", "h\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/headed");
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "pull_request": pull.number, "branch": "main",
+                "state": "waiting: needs 1 review", "head": pull.head, "draft": false,
+                "sends": pull.head,
+                "wait": format!("sluice wait main --pull-request {}", pull.number),
+            })
+        );
+    });
 }
 
 /// A draft: `--status --json` names its head and that it is a draft.
 #[test]
 fn status_names_a_draft() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("drafted", &[("d.txt", "d\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/drafted");
-    g.gh().set_draft(pull.number, true).unwrap();
-    g.interval_passes();
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(doc["head"], pull.head.as_str(), "{doc}");
-    assert_eq!(doc["draft"], true, "{doc}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("drafted", &[("d.txt", "d\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/drafted");
+        g.gh().set_draft(pull.number, true).unwrap();
+        g.interval_passes();
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(doc["head"], pull.head.as_str(), "{doc}");
+        assert_eq!(doc["draft"], true, "{doc}");
+    });
 }
 
 /// Record 0065: a pull request sent back as a draft stands no more, so a
@@ -1994,20 +2082,22 @@ fn status_names_a_draft() {
 /// at that head, and intake takes that head again.
 #[test]
 fn run_again_marks_a_draft_ready() {
-    let g = OnGitHub::new("");
-    let w = g.session("drafted", &[("broken", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/drafted");
-    g.step_until("sent back", |g| g.pull_from("unit/drafted").draft);
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(
-        said.contains(&format!("updated #{}", pull.number))
-            && said.contains("marked ready for review"),
-        "{said}"
-    );
-    let subs = g.of(pull.number);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], pull.head.as_str());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("drafted", &[("broken", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/drafted");
+        g.step_until("sent back", |g| g.pull_from("unit/drafted").draft);
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(
+            said.contains(&format!("updated #{}", pull.number))
+                && said.contains("marked ready for review"),
+            "{said}"
+        );
+        let subs = g.of(pull.number);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], pull.head.as_str());
+    });
 }
 
 /// No wait, its conditions hold: the submit answers with the submission
@@ -2017,34 +2107,36 @@ fn run_again_marks_a_draft_ready() {
 /// landing.
 #[test]
 fn no_wait_answers_with_its_submission() {
-    let g = OnGitHub::new("");
-    let w = g.session("ready", &[("ready.txt", "ready\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-    let n = g.pull_from("unit/ready").number;
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(doc["branch"], "main", "{doc}");
-    assert_eq!(doc["ahead"], serde_json::json!([]), "{doc}");
-    assert_eq!(
-        doc["wait"],
-        format!("sluice wait main --pull-request {n}").as_str(),
-        "{doc}"
-    );
-    let id = doc["id"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{doc}"))
-        .to_string();
-    let (code, out) = g.sluice(&["status", &id, "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let record: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(record["from"]["worktree"], format!("pull/{n}").as_str());
-    assert_eq!(
-        Some(Rev::new(record["head"].as_str().unwrap())),
-        g.pushed("unit/ready")
-    );
-    let (code, out) = g.sluice(&["wait", &id, "--json"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["state"], "landed");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("ready", &[("ready.txt", "ready\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+        let n = g.pull_from("unit/ready").number;
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(doc["branch"], "main", "{doc}");
+        assert_eq!(doc["ahead"], serde_json::json!([]), "{doc}");
+        assert_eq!(
+            doc["wait"],
+            format!("sluice wait main --pull-request {n}").as_str(),
+            "{doc}"
+        );
+        let id = doc["id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{doc}"))
+            .to_string();
+        let (code, out) = g.sluice(&["status", &id, "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let record: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(record["from"]["worktree"], format!("pull/{n}").as_str());
+        assert_eq!(
+            Some(Rev::new(record["head"].as_str().unwrap())),
+            g.pushed("unit/ready")
+        );
+        let (code, out) = g.sluice(&["wait", &id, "--json"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["state"], "landed");
+    });
 }
 
 /// No wait, waiting for a review: the submit answers with the pull request,
@@ -2052,18 +2144,20 @@ fn no_wait_answers_with_its_submission() {
 /// nothing of it is queued.
 #[test]
 fn no_wait_waiting_for_a_review_answers_with_the_pull_request() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("unreviewed", &[("u.txt", "u\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-    let n = g.pull_from("unit/unreviewed").number;
-    assert_eq!(
-        doc,
-        serde_json::json!({
-            "pull_request": n, "branch": "main", "state": "waiting: needs 1 review",
-            "wait": format!("sluice wait main --pull-request {n}"),
-        })
-    );
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("unreviewed", &[("u.txt", "u\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+        let n = g.pull_from("unit/unreviewed").number;
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "pull_request": n, "branch": "main", "state": "waiting: needs 1 review",
+                "wait": format!("sluice wait main --pull-request {n}"),
+            })
+        );
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+    });
 }
 
 /// pull-request-submit, "No wait, in words, waiting for a review": after
@@ -2071,18 +2165,20 @@ fn no_wait_waiting_for_a_review_answers_with_the_pull_request() {
 /// the last line, and exits 0 (record 0130 D4).
 #[test]
 fn no_wait_waiting_for_a_review_names_its_wait_in_words() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("review", &[("r.txt", "r\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/review").number;
-    let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
-    let state = lines
-        .iter()
-        .position(|l| *l == "waiting: needs 1 review")
-        .expect(&said);
-    let wait = format!("wait: sluice wait main --pull-request {n}");
-    assert_eq!(lines.last().copied(), Some(wait.as_str()), "{said}");
-    assert!(state < lines.len() - 1, "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("review", &[("r.txt", "r\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/review").number;
+        let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+        let state = lines
+            .iter()
+            .position(|l| *l == "waiting: needs 1 review")
+            .expect(&said);
+        let wait = format!("wait: sluice wait main --pull-request {n}");
+        assert_eq!(lines.last().copied(), Some(wait.as_str()), "{said}");
+        assert!(state < lines.len() - 1, "{said}");
+    });
 }
 
 /// No wait, in words: after the line naming the pull request opened, the
@@ -2090,25 +2186,27 @@ fn no_wait_waiting_for_a_review_names_its_wait_in_words() {
 /// wait that follows the pull request (record 0130).
 #[test]
 fn no_wait_says_its_submission() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("worded", &[("worded.txt", "w\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/worded").number;
-    let id = g.of(n)[0]["id"].as_u64().unwrap();
-    let lines: Vec<&str> = said.lines().collect();
-    let opened = format!("pushed unit/worded · opened #{n}: unit/worded");
-    let at = lines.iter().position(|l| *l == opened).expect(&said);
-    assert_eq!(
-        lines.get(at + 1).copied(),
-        Some(format!("submission {id} to main from #{n} · nothing queued ahead").as_str()),
-        "{said}"
-    );
-    assert_eq!(
-        lines.get(at + 2).copied(),
-        Some(format!("wait: sluice wait main --pull-request {n}").as_str()),
-        "{said}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("worded", &[("worded.txt", "w\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/worded").number;
+        let id = g.of(n)[0]["id"].as_u64().unwrap();
+        let lines: Vec<&str> = said.lines().collect();
+        let opened = format!("pushed unit/worded · opened #{n}: unit/worded");
+        let at = lines.iter().position(|l| *l == opened).expect(&said);
+        assert_eq!(
+            lines.get(at + 1).copied(),
+            Some(format!("submission {id} to main from #{n} · nothing queued ahead").as_str()),
+            "{said}"
+        );
+        assert_eq!(
+            lines.get(at + 2).copied(),
+            Some(format!("wait: sluice wait main --pull-request {n}").as_str()),
+            "{said}"
+        );
+    });
 }
 
 /// ADR 0041: `sluice wait <branch>` follows this worktree's pull request,
@@ -2116,32 +2214,34 @@ fn no_wait_says_its_submission() {
 /// takes the pull requests in before each round, and lands it.
 #[test]
 fn wait_follows_a_pull_request() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("waits", &[("v.txt", "v\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "2s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let pull = g.pull_from("unit/waits");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["pull_request"], pull.number);
-    assert_eq!(doc["state"], "waiting: needs 1 review");
-    g.gh()
-        .review(pull.number, "reviewer", "APPROVED", &pull.head)
-        .unwrap();
-    g.step();
-    let id = g.of(pull.number)[0]["id"].as_u64().unwrap();
-    let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["state"], "landed");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("waits", &[("v.txt", "v\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "2s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let pull = g.pull_from("unit/waits");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["pull_request"], pull.number);
+        assert_eq!(doc["state"], "waiting: needs 1 review");
+        g.gh()
+            .review(pull.number, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        g.step();
+        let id = g.of(pull.number)[0]["id"].as_u64().unwrap();
+        let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["state"], "landed");
+    });
 }
 
 /// submission-wait, "Out of time, waiting for a review, in words": the
@@ -2151,18 +2251,20 @@ fn wait_follows_a_pull_request() {
 /// folder it runs in (record 0130).
 #[test]
 fn out_of_time_waiting_for_a_review_names_its_wait() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("reviewed", &[("r.txt", "r\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/reviewed").number;
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "2s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let last = out.lines().rfind(|l| !l.trim().is_empty());
-    assert_eq!(
-        last,
-        Some(format!("still open: #{n}; sluice wait main --pull-request {n}").as_str()),
-        "{out}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("reviewed", &[("r.txt", "r\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/reviewed").number;
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "2s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let last = out.lines().rfind(|l| !l.trim().is_empty());
+        assert_eq!(
+            last,
+            Some(format!("still open: #{n}; sluice wait main --pull-request {n}").as_str()),
+            "{out}"
+        );
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -2228,38 +2330,40 @@ fn group_mark(body: &str) -> Option<(String, String)> {
 /// One of them submitted alone afterwards is marked one of no group.
 #[test]
 fn a_group_submit_opens_every_pull_request_marked() {
-    let g = OnGitHub::new("reviews = 1");
-    let names = ["g1", "g2", "g3"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    let mut token = None;
-    for (k, (name, w)) in names.iter().zip(&ws).enumerate() {
-        let pull = g.pull_of(name);
-        assert!(pull.open && pull.draft && pull.base == "main", "{pull:?}");
-        let head = g.pushed(&format!("unit/{name}")).unwrap();
-        assert_eq!(pull.head, head.0);
-        assert!(pull
-            .body
-            .contains(&format!("<!-- sluice: agent=unit/{name} -->")));
-        let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
-        assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
-        assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
-        let n = pull.number;
-        assert!(
-            said.contains(&format!("pushed unit/{name} · opened #{n}: unit/{name}")),
-            "{said}"
-        );
-        assert!(
-            said.contains(&format!("refused: #{n} from {w} needs 1 review")),
-            "{said}"
-        );
-        assert!(g.of(n).is_empty());
-    }
-    g.submitted(&ws[0], &["--no-wait"]);
-    let pull = g.pull_of("g1");
-    assert_eq!(group_mark(&pull.body), None, "{}", pull.body);
-    assert!(pull.body.contains("<!-- sluice: agent=unit/g1 -->"));
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let names = ["g1", "g2", "g3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let mut token = None;
+        for (k, (name, w)) in names.iter().zip(&ws).enumerate() {
+            let pull = g.pull_of(name);
+            assert!(pull.open && pull.draft && pull.base == "main", "{pull:?}");
+            let head = g.pushed(&format!("unit/{name}")).unwrap();
+            assert_eq!(pull.head, head.0);
+            assert!(pull
+                .body
+                .contains(&format!("<!-- sluice: agent=unit/{name} -->")));
+            let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
+            assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
+            assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
+            let n = pull.number;
+            assert!(
+                said.contains(&format!("pushed unit/{name} · opened #{n}: unit/{name}")),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!("refused: #{n} from {w} needs 1 review")),
+                "{said}"
+            );
+            assert!(g.of(n).is_empty());
+        }
+        g.submitted(&ws[0], &["--no-wait"]);
+        let pull = g.pull_of("g1");
+        assert_eq!(group_mark(&pull.body), None, "{}", pull.body);
+        assert!(pull.body.contains("<!-- sluice: agent=unit/g1 -->"));
+    });
 }
 
 /// 125: two worktrees submitted with a subject each: each pull request is
@@ -2268,50 +2372,54 @@ fn a_group_submit_opens_every_pull_request_marked() {
 /// new one.
 #[test]
 fn two_requests_two_subjects() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let ws = g.sessions(&["a", "b"]);
-    let subjects = [
-        "--subject",
-        "Batch review cards",
-        "--subject",
-        "Card filters",
-    ];
-    let (code, said) = g.submit_group(&ws, &[&["--no-wait"][..], &subjects].concat());
-    assert_eq!(code, 0, "{said}");
-    for (name, title) in [("a", "Batch review cards"), ("b", "Card filters")] {
-        let pull = g.pull_of(name);
-        assert_eq!(pull.title, title);
-        assert!(
-            said.contains(&format!(
-                "pushed unit/{name} · opened #{}: {title}",
-                pull.number
-            )),
-            "{said}"
-        );
-    }
-    let swapped = [
-        "--subject",
-        "Card filters",
-        "--subject",
-        "Batch review cards",
-    ];
-    let (code, said) = g.submit_group(&ws, &[&["--no-wait"][..], &swapped].concat());
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(g.pull_of("a").title, "Card filters");
-    assert_eq!(g.pull_of("b").title, "Batch review cards");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let ws = g.sessions(&["a", "b"]);
+        let subjects = [
+            "--subject",
+            "Batch review cards",
+            "--subject",
+            "Card filters",
+        ];
+        let (code, said) = g.submit_group(&ws, &[&["--no-wait"][..], &subjects].concat());
+        assert_eq!(code, 0, "{said}");
+        for (name, title) in [("a", "Batch review cards"), ("b", "Card filters")] {
+            let pull = g.pull_of(name);
+            assert_eq!(pull.title, title);
+            assert!(
+                said.contains(&format!(
+                    "pushed unit/{name} · opened #{}: {title}",
+                    pull.number
+                )),
+                "{said}"
+            );
+        }
+        let swapped = [
+            "--subject",
+            "Card filters",
+            "--subject",
+            "Batch review cards",
+        ];
+        let (code, said) = g.submit_group(&ws, &[&["--no-wait"][..], &swapped].concat());
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(g.pull_of("a").title, "Card filters");
+        assert_eq!(g.pull_of("b").title, "Batch review cards");
+    });
 }
 
 /// 125: two worktrees submitted with no subject: each pull request is
 /// titled by its own branch.
 #[test]
 fn two_requests_no_subjects() {
-    let g = OnGitHub::new("");
-    let ws = g.sessions(&["a", "b"]);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(g.pull_of("a").title, "unit/a");
-    assert_eq!(g.pull_of("b").title, "unit/b");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let ws = g.sessions(&["a", "b"]);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(g.pull_of("a").title, "unit/a");
+        assert_eq!(g.pull_of("b").title, "unit/b");
+    });
 }
 
 /// Three pull requests, every condition holding: the act leaves each ready
@@ -2321,103 +2429,107 @@ fn two_requests_no_subjects() {
 /// they are tested as one combination and land.
 #[test]
 fn a_group_submit_queues_three_pull_requests_in_order() {
-    let g = OnGitHub::batched("");
-    g.f.world.hold_runs(true);
-    let names = ["q1", "q2", "q3"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let mut token = None;
-    let mut ns = Vec::new();
-    let mut ids = Vec::new();
-    for (k, name) in names.iter().enumerate() {
-        let pull = g.pull_of(name);
-        assert!(pull.open && !pull.draft && pull.base == "main", "{pull:?}");
-        let head = g.pushed(&format!("unit/{name}")).unwrap();
-        assert_eq!(pull.head, head.0);
-        let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
-        assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
-        assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
-        let subs = g.of(pull.number);
-        assert_eq!(subs.len(), 1, "{:?}", g.subs());
-        assert_eq!(subs[0]["head"], head.0.as_str());
-        assert_eq!(
-            subs[0]["submitted"],
-            g.of(g.pull_of(names[0]).number)[0]["submitted"]
+    support::in_kit(|kit| {
+        let g = OnGitHub::batched(&kit, "");
+        g.f.world.hold_runs(true);
+        let names = ["q1", "q2", "q3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let mut token = None;
+        let mut ns = Vec::new();
+        let mut ids = Vec::new();
+        for (k, name) in names.iter().enumerate() {
+            let pull = g.pull_of(name);
+            assert!(pull.open && !pull.draft && pull.base == "main", "{pull:?}");
+            let head = g.pushed(&format!("unit/{name}")).unwrap();
+            assert_eq!(pull.head, head.0);
+            let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
+            assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
+            assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
+            let subs = g.of(pull.number);
+            assert_eq!(subs.len(), 1, "{:?}", g.subs());
+            assert_eq!(subs[0]["head"], head.0.as_str());
+            assert_eq!(
+                subs[0]["submitted"],
+                g.of(g.pull_of(names[0]).number)[0]["submitted"]
+            );
+            ns.push(pull.number);
+            ids.push(subs[0]["id"].as_u64().unwrap());
+        }
+        assert!(
+            ids.windows(2).all(|w| w[0] < w[1]),
+            "in the order given: {ids:?}"
         );
-        ns.push(pull.number);
-        ids.push(subs[0]["id"].as_u64().unwrap());
-    }
-    assert!(
-        ids.windows(2).all(|w| w[0] < w[1]),
-        "in the order given: {ids:?}"
-    );
-    let lines: Vec<&str> = said.lines().collect();
-    for (k, name) in names.iter().enumerate() {
-        let opened = format!(
-            "pushed unit/{name} · opened #{}: unit/{name} · marked ready for review",
-            ns[k]
-        );
-        let at = lines
-            .iter()
-            .position(|l| *l == opened)
-            .unwrap_or_else(|| panic!("{opened:?} in {said}"));
-        let ahead = match k {
-            0 => "nothing queued ahead".to_string(),
-            _ => format!(
-                "{k} queued ahead ({})",
-                ns[..k]
-                    .iter()
-                    .map(|n| format!("#{n}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
-        assert_eq!(
-            lines.get(at + 1).copied(),
-            Some(format!("submission {} to main from #{} · {ahead}", ids[k], ns[k]).as_str()),
-            "{said}"
-        );
-    }
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    g.step_until("landed", |g| {
-        ns.iter()
-            .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        let lines: Vec<&str> = said.lines().collect();
+        for (k, name) in names.iter().enumerate() {
+            let opened = format!(
+                "pushed unit/{name} · opened #{}: unit/{name} · marked ready for review",
+                ns[k]
+            );
+            let at = lines
+                .iter()
+                .position(|l| *l == opened)
+                .unwrap_or_else(|| panic!("{opened:?} in {said}"));
+            let ahead = match k {
+                0 => "nothing queued ahead".to_string(),
+                _ => format!(
+                    "{k} queued ahead ({})",
+                    ns[..k]
+                        .iter()
+                        .map(|n| format!("#{n}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            assert_eq!(
+                lines.get(at + 1).copied(),
+                Some(format!("submission {} to main from #{} · {ahead}", ids[k], ns[k]).as_str()),
+                "{said}"
+            );
+        }
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.step_until("landed", |g| {
+            ns.iter()
+                .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        });
+        for n in &ns {
+            assert_eq!(
+                g.of(*n)[0]["tested"]["submissions"],
+                serde_json::json!(ids),
+                "one combination of all three"
+            );
+        }
     });
-    for n in &ns {
-        assert_eq!(
-            g.of(*n)[0]["tested"]["submissions"],
-            serde_json::json!(ids),
-            "one combination of all three"
-        );
-    }
 }
 
 /// Under `--json` with `--no-wait`, the act answers with each submission
 /// beside its worktree and pull request, and what is queued ahead of it.
 #[test]
 fn a_group_submit_answers_with_each_submission_in_json() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let names = ["j1", "j2"];
-    let ws = g.sessions(&names);
-    let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
-    assert_eq!(doc["branch"], "main", "{doc}");
-    let items = doc["submissions"].as_array().expect("submissions");
-    assert_eq!(items.len(), 2, "{doc}");
-    let mut ahead = Vec::new();
-    for ((item, w), name) in items.iter().zip(&ws).zip(names) {
-        let n = g.pull_of(name).number;
-        let id = g.of(n)[0]["id"].as_u64().unwrap();
-        assert_eq!(item["id"], id, "{doc}");
-        assert_eq!(item["worktree"], w.as_str(), "{doc}");
-        assert_eq!(item["pull_request"], n, "{doc}");
-        assert_eq!(item["ahead"], serde_json::json!(ahead), "{doc}");
-        ahead.push(id);
-    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let names = ["j1", "j2"];
+        let ws = g.sessions(&names);
+        let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        assert_eq!(doc["branch"], "main", "{doc}");
+        let items = doc["submissions"].as_array().expect("submissions");
+        assert_eq!(items.len(), 2, "{doc}");
+        let mut ahead = Vec::new();
+        for ((item, w), name) in items.iter().zip(&ws).zip(names) {
+            let n = g.pull_of(name).number;
+            let id = g.of(n)[0]["id"].as_u64().unwrap();
+            assert_eq!(item["id"], id, "{doc}");
+            assert_eq!(item["worktree"], w.as_str(), "{doc}");
+            assert_eq!(item["pull_request"], n, "{doc}");
+            assert_eq!(item["ahead"], serde_json::json!(ahead), "{doc}");
+            ahead.push(id);
+        }
+    });
 }
 
 /// group-submit, "No wait, every condition holding" and "No wait, in
@@ -2426,33 +2538,35 @@ fn a_group_submit_answers_with_each_submission_in_json() {
 /// the act says each wait on a line of its own (record 0130 D4).
 #[test]
 fn a_group_act_names_each_pull_requests_wait() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let ws = g.sessions(&["n1", "n2"]);
-    let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
-    let items = doc["submissions"].as_array().expect("submissions");
-    assert_eq!(items.len(), 2, "{doc}");
-    for (item, name) in items.iter().zip(["n1", "n2"]) {
-        let n = g.pull_of(name).number;
-        assert!(item["id"].is_u64(), "{doc}");
-        assert_eq!(item["pull_request"], n, "{doc}");
-        assert_eq!(
-            item["wait"],
-            format!("sluice wait main --pull-request {n}").as_str(),
-            "{doc}"
-        );
-    }
-    let ws = g.sessions(&["w1", "w2"]);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let lines: Vec<&str> = said.lines().collect();
-    for name in ["w1", "w2"] {
-        let n = g.pull_of(name).number;
-        let wait = format!("wait: sluice wait main --pull-request {n}");
-        assert!(lines.contains(&wait.as_str()), "{wait:?} in {said}");
-    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let ws = g.sessions(&["n1", "n2"]);
+        let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        let items = doc["submissions"].as_array().expect("submissions");
+        assert_eq!(items.len(), 2, "{doc}");
+        for (item, name) in items.iter().zip(["n1", "n2"]) {
+            let n = g.pull_of(name).number;
+            assert!(item["id"].is_u64(), "{doc}");
+            assert_eq!(item["pull_request"], n, "{doc}");
+            assert_eq!(
+                item["wait"],
+                format!("sluice wait main --pull-request {n}").as_str(),
+                "{doc}"
+            );
+        }
+        let ws = g.sessions(&["w1", "w2"]);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let lines: Vec<&str> = said.lines().collect();
+        for name in ["w1", "w2"] {
+            let n = g.pull_of(name).number;
+            let wait = format!("wait: sluice wait main --pull-request {n}");
+            assert!(lines.contains(&wait.as_str()), "{wait:?} in {said}");
+        }
+    });
 }
 
 /// One short of a review: the pull requests of `s1` and `s3` are open at
@@ -2463,86 +2577,88 @@ fn a_group_act_names_each_pull_requests_wait() {
 /// takes any of them. Under `--json` the refusal is the error's document.
 #[test]
 fn a_group_submit_one_short_of_a_review_is_refused() {
-    let g = OnGitHub::new("reviews = 1");
-    let names = ["s1", "s2", "s3"];
-    let ws = g.sessions(&names);
-    let mut by_hand = Vec::new();
-    for w in [&ws[0], &ws[2]] {
-        let head = g.f.seams().driver.session(w).unwrap().head;
-        g.gh().pushed(w, &head.0).unwrap();
-        let n = g
-            .gh()
-            .open_by("person", "main", w, &head.0, false, None)
-            .unwrap();
-        g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
-        by_hand.push(n);
-    }
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
-    assert_eq!([ns[0], ns[2]], [by_hand[0], by_hand[1]]);
-    assert!(
-        said.contains(&format!(
-            "refused: #{} from {} needs 1 review",
-            ns[1], ws[1]
-        )),
-        "{said}"
-    );
-    for n in [ns[0], ns[2]] {
-        assert!(!said.contains(&format!("refused: #{n}")), "{said}");
-    }
-    assert!(
-        said.contains(&format!(
-            "nothing submitted: #{}, #{}, #{} are drafts at their heads",
-            ns[0], ns[1], ns[2]
-        )),
-        "{said}"
-    );
-    let again = format!(
-        "sluice submit main {}",
-        ws.iter()
-            .map(|w| format!("--worktree {w}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    );
-    assert!(
-        said.contains(&format!(
-            "once each meets its conditions, the same submit takes them all: {again}"
-        )),
-        "{said}"
-    );
-    let mut token = None;
-    for (k, name) in names.iter().enumerate() {
-        let pull = g.pull_of(name);
-        assert!(pull.open && pull.draft, "{pull:?}");
-        let head = g.f.seams().driver.session(&ws[k]).unwrap().head;
-        assert_eq!(pull.head, head.0);
-        let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
-        assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
-        assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
-        assert!(g.of(pull.number).is_empty(), "{:?}", g.subs());
-    }
-    g.step();
-    g.step();
-    for n in &ns {
-        assert!(g.of(*n).is_empty(), "{:?}", g.subs());
-        assert!(g.is_draft(*n));
-    }
-    let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
-    assert_eq!(code, 2, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
-    assert_eq!(
-        doc,
-        serde_json::json!({ "error": {
-            "kind": "refused",
-            "message": format!("#{} from {} needs 1 review", ns[1], ws[1]),
-            "next": [again],
-            "worktrees": [ws[1]],
-        } })
-    );
-    for n in &ns {
-        assert!(g.is_draft(*n) && g.of(*n).is_empty(), "{:?}", g.subs());
-    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let names = ["s1", "s2", "s3"];
+        let ws = g.sessions(&names);
+        let mut by_hand = Vec::new();
+        for w in [&ws[0], &ws[2]] {
+            let head = g.f.seams().driver.session(w).unwrap().head;
+            g.gh().pushed(w, &head.0).unwrap();
+            let n = g
+                .gh()
+                .open_by("person", "main", w, &head.0, false, None)
+                .unwrap();
+            g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
+            by_hand.push(n);
+        }
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        assert_eq!([ns[0], ns[2]], [by_hand[0], by_hand[1]]);
+        assert!(
+            said.contains(&format!(
+                "refused: #{} from {} needs 1 review",
+                ns[1], ws[1]
+            )),
+            "{said}"
+        );
+        for n in [ns[0], ns[2]] {
+            assert!(!said.contains(&format!("refused: #{n}")), "{said}");
+        }
+        assert!(
+            said.contains(&format!(
+                "nothing submitted: #{}, #{}, #{} are drafts at their heads",
+                ns[0], ns[1], ns[2]
+            )),
+            "{said}"
+        );
+        let again = format!(
+            "sluice submit main {}",
+            ws.iter()
+                .map(|w| format!("--worktree {w}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        assert!(
+            said.contains(&format!(
+                "once each meets its conditions, the same submit takes them all: {again}"
+            )),
+            "{said}"
+        );
+        let mut token = None;
+        for (k, name) in names.iter().enumerate() {
+            let pull = g.pull_of(name);
+            assert!(pull.open && pull.draft, "{pull:?}");
+            let head = g.f.seams().driver.session(&ws[k]).unwrap().head;
+            assert_eq!(pull.head, head.0);
+            let (t, rest) = group_mark(&pull.body).unwrap_or_else(|| panic!("{}", pull.body));
+            assert_eq!(rest, format!("{}/3 head={head} -->", k + 1));
+            assert_eq!(*token.get_or_insert(t.clone()), t, "one group");
+            assert!(g.of(pull.number).is_empty(), "{:?}", g.subs());
+        }
+        g.step();
+        g.step();
+        for n in &ns {
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+            assert!(g.is_draft(*n));
+        }
+        let (code, out) = g.submit_group(&ws, &["--no-wait", "--json"]);
+        assert_eq!(code, 2, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("{out}"));
+        assert_eq!(
+            doc,
+            serde_json::json!({ "error": {
+                "kind": "refused",
+                "message": format!("#{} from {} needs 1 review", ns[1], ws[1]),
+                "next": [again],
+                "worktrees": [ws[1]],
+            } })
+        );
+        for n in &ns {
+            assert!(g.is_draft(*n) && g.of(*n).is_empty(), "{:?}", g.subs());
+        }
+    });
 }
 
 /// Refused, reviewed, submitted again: an act over two worktrees refused
@@ -2551,31 +2667,33 @@ fn a_group_submit_one_short_of_a_review_is_refused() {
 /// given and in one write.
 #[test]
 fn a_group_submit_refused_then_reviewed_is_taken() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let names = ["r1", "r2"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
-    for n in &ns {
-        assert!(g.is_draft(*n));
-        assert!(g.of(*n).is_empty(), "{:?}", g.subs());
-        g.approve(*n);
-    }
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let subs: Vec<Value> = ns
-        .iter()
-        .map(|n| {
-            assert!(!g.is_draft(*n));
-            let mut of = g.of(*n);
-            assert_eq!(of.len(), 1, "{:?}", g.subs());
-            of.remove(0)
-        })
-        .collect();
-    assert!(subs[0]["id"].as_u64() < subs[1]["id"].as_u64(), "{subs:?}");
-    assert_eq!(subs[0]["submitted"], subs[1]["submitted"], "one write");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["r1", "r2"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        for n in &ns {
+            assert!(g.is_draft(*n));
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+            g.approve(*n);
+        }
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let subs: Vec<Value> = ns
+            .iter()
+            .map(|n| {
+                assert!(!g.is_draft(*n));
+                let mut of = g.of(*n);
+                assert_eq!(of.len(), 1, "{:?}", g.subs());
+                of.remove(0)
+            })
+            .collect();
+        assert!(subs[0]["id"].as_u64() < subs[1]["id"].as_u64(), "{subs:?}");
+        assert_eq!(subs[0]["submitted"], subs[1]["submitted"], "one write");
+    });
 }
 
 /// A pull request sluice held as a draft: one of an earlier act is blamed
@@ -2584,38 +2702,40 @@ fn a_group_submit_refused_then_reviewed_is_taken() {
 /// pushed, and queued with the rest of the new act.
 #[test]
 fn a_group_submit_takes_a_pull_request_held_as_a_draft() {
-    let g = OnGitHub::new("");
-    let w1 = g.session("k1", &[("k1.txt", "x\n"), ("broken", "x\n")]);
-    let w2 = g.session("k2", &[("k2.txt", "x\n")]);
-    let (code, said) = g.submit_group(&[w1.clone(), w2], &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let n1 = g.pull_of("k1").number;
-    g.step_until("blamed and held", |g| {
-        g.of(n1).first().is_some_and(|s| s["state"] == "failed") && g.is_draft(n1)
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w1 = g.session("k1", &[("k1.txt", "x\n"), ("broken", "x\n")]);
+        let w2 = g.session("k2", &[("k2.txt", "x\n")]);
+        let (code, said) = g.submit_group(&[w1.clone(), w2], &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let n1 = g.pull_of("k1").number;
+        g.step_until("blamed and held", |g| {
+            g.of(n1).first().is_some_and(|s| s["state"] == "failed") && g.is_draft(n1)
+        });
+        g.f.world.hold_runs(true);
+        let fixed = g.commit(
+            &w1,
+            &[("broken", None), ("k1.txt", Some("fixed\n"))],
+            "Fix k1",
+        );
+        let w3 = g.session("k3", &[("k3.txt", "x\n")]);
+        let (code, said) = g.submit_group(&[w1, w3], &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let p1 = g.pull_of("k1");
+        assert!(!p1.draft && p1.head == fixed.0, "{p1:?}");
+        let again: Vec<Value> = g
+            .of(n1)
+            .into_iter()
+            .filter(|s| s["head"] == fixed.0.as_str())
+            .collect();
+        assert_eq!(again.len(), 1, "{:?}", g.subs());
+        assert!(!again[0]["state"].as_str().is_some_and(|s| s == "withdrawn"));
+        let n3 = g.pull_of("k3").number;
+        let with = g.of(n3);
+        assert_eq!(with.len(), 1, "{:?}", g.subs());
+        assert_eq!(with[0]["submitted"], again[0]["submitted"], "one write");
+        assert!(again[0]["id"].as_u64() < with[0]["id"].as_u64());
     });
-    g.f.world.hold_runs(true);
-    let fixed = g.commit(
-        &w1,
-        &[("broken", None), ("k1.txt", Some("fixed\n"))],
-        "Fix k1",
-    );
-    let w3 = g.session("k3", &[("k3.txt", "x\n")]);
-    let (code, said) = g.submit_group(&[w1, w3], &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let p1 = g.pull_of("k1");
-    assert!(!p1.draft && p1.head == fixed.0, "{p1:?}");
-    let again: Vec<Value> = g
-        .of(n1)
-        .into_iter()
-        .filter(|s| s["head"] == fixed.0.as_str())
-        .collect();
-    assert_eq!(again.len(), 1, "{:?}", g.subs());
-    assert!(!again[0]["state"].as_str().is_some_and(|s| s == "withdrawn"));
-    let n3 = g.pull_of("k3").number;
-    let with = g.of(n3);
-    assert_eq!(with.len(), 1, "{:?}", g.subs());
-    assert_eq!(with[0]["submitted"], again[0]["submitted"], "one write");
-    assert!(again[0]["id"].as_u64() < with[0]["id"].as_u64());
 }
 
 /// A fork's pull request on a branch of the same name: a fork has a pull
@@ -2624,32 +2744,34 @@ fn a_group_submit_takes_a_pull_request_held_as_a_draft() {
 /// marked or queued; the act's pull request is the repository's own.
 #[test]
 fn a_group_submit_leaves_a_forks_pull_request_alone() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let ws = g.sessions(&["f1", "f2"]);
-    let fork_head = g.branch(&[("fork.txt", Some("f\n"))]);
-    let fork = g
-        .gh()
-        .open_by(
-            "forker",
-            "main",
-            "unit/f1",
-            &fork_head.0,
-            false,
-            Some("forker/r"),
-        )
-        .unwrap();
-    let before = g.forge.pull(&repo(), fork).unwrap().unwrap();
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    assert_eq!(g.forge.pull(&repo(), fork).unwrap().unwrap(), before);
-    assert!(g.forge.readied(&repo(), fork).unwrap().is_empty());
-    assert!(g.of(fork).is_empty(), "{:?}", g.subs());
-    let ours = g.pull_of("f1");
-    assert_ne!(ours.number, fork);
-    assert_eq!(ours.head_repo, "o/r");
-    assert!(!ours.draft, "{ours:?}");
-    assert_eq!(g.of(ours.number).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let ws = g.sessions(&["f1", "f2"]);
+        let fork_head = g.branch(&[("fork.txt", Some("f\n"))]);
+        let fork = g
+            .gh()
+            .open_by(
+                "forker",
+                "main",
+                "unit/f1",
+                &fork_head.0,
+                false,
+                Some("forker/r"),
+            )
+            .unwrap();
+        let before = g.forge.pull(&repo(), fork).unwrap().unwrap();
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        assert_eq!(g.forge.pull(&repo(), fork).unwrap().unwrap(), before);
+        assert!(g.forge.readied(&repo(), fork).unwrap().is_empty());
+        assert!(g.of(fork).is_empty(), "{:?}", g.subs());
+        let ours = g.pull_of("f1");
+        assert_ne!(ours.number, fork);
+        assert_eq!(ours.head_repo, "o/r");
+        assert!(!ours.draft, "{ours:?}");
+        assert_eq!(g.of(ours.number).len(), 1, "{:?}", g.subs());
+    });
 }
 
 /// A group whose second worktree holds more than its commits is refused
@@ -2657,16 +2779,18 @@ fn a_group_submit_leaves_a_forks_pull_request_alone() {
 /// either.
 #[test]
 fn a_group_submit_with_a_dirty_worktree_pushes_nothing() {
-    let g = OnGitHub::new("");
-    let ws = g.sessions(&["d1", "d2"]);
-    g.f.world.dirty(&ws[1], &["d2.txt"]);
-    let (code, said) = g.submit_group(&ws, &[]);
-    assert_eq!(code, 2, "{said}");
-    assert!(said.contains("d2.txt"), "{said}");
-    for name in ["d1", "d2"] {
-        assert_eq!(g.pushed(&format!("unit/{name}")), None);
-    }
-    assert!(g.forge.held().unwrap().pulls.is_empty());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let ws = g.sessions(&["d1", "d2"]);
+        g.f.world.dirty(&ws[1], &["d2.txt"]);
+        let (code, said) = g.submit_group(&ws, &[]);
+        assert_eq!(code, 2, "{said}");
+        assert!(said.contains("d2.txt"), "{said}");
+        for name in ["d1", "d2"] {
+            assert_eq!(g.pushed(&format!("unit/{name}")), None);
+        }
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+    });
 }
 
 /// A waiting act follows each pull request: it says each one's state as
@@ -2674,47 +2798,49 @@ fn a_group_submit_with_a_dirty_worktree_pushes_nothing() {
 /// once all three land.
 #[test]
 fn a_waiting_group_submit_follows_each_pull_request() {
-    let g = OnGitHub::new("");
-    let names = ["w1", "w2", "w3"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &[]);
-    assert_eq!(code, 0, "{said}");
-    let lines: Vec<&str> = said.lines().collect();
-    let mut at = Vec::new();
-    for (name, w) in names.iter().zip(&ws) {
-        let n = g.pull_of(name).number;
-        assert!(
-            g.of(n).iter().any(|s| s["state"] == "landed"),
-            "{:?}",
-            g.subs()
-        );
-        let header = format!("#{n} from {w}:");
-        let i = lines
-            .iter()
-            .position(|l| *l == header)
-            .unwrap_or_else(|| panic!("{header:?} in {said}"));
-        assert!(
-            lines[..i]
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let names = ["w1", "w2", "w3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &[]);
+        assert_eq!(code, 0, "{said}");
+        let lines: Vec<&str> = said.lines().collect();
+        let mut at = Vec::new();
+        for (name, w) in names.iter().zip(&ws) {
+            let n = g.pull_of(name).number;
+            assert!(
+                g.of(n).iter().any(|s| s["state"] == "landed"),
+                "{:?}",
+                g.subs()
+            );
+            let header = format!("#{n} from {w}:");
+            let i = lines
                 .iter()
-                .any(|l| l.starts_with(&format!("#{n} queued"))
-                    || l.starts_with(&format!("#{n} testing"))),
-            "#{n}'s states before its outcome: {said}"
-        );
-        at.push(i);
-    }
-    assert!(
-        at.windows(2).all(|w| w[0] < w[1]),
-        "in the order given: {said}"
-    );
-    for (k, i) in at.iter().enumerate() {
-        let end = at.get(k + 1).copied().unwrap_or(lines.len());
+                .position(|l| *l == header)
+                .unwrap_or_else(|| panic!("{header:?} in {said}"));
+            assert!(
+                lines[..i]
+                    .iter()
+                    .any(|l| l.starts_with(&format!("#{n} queued"))
+                        || l.starts_with(&format!("#{n} testing"))),
+                "#{n}'s states before its outcome: {said}"
+            );
+            at.push(i);
+        }
         assert!(
-            lines[*i..end]
-                .iter()
-                .any(|l| l.starts_with("passed · landed as ")),
-            "{said}"
+            at.windows(2).all(|w| w[0] < w[1]),
+            "in the order given: {said}"
         );
-    }
+        for (k, i) in at.iter().enumerate() {
+            let end = at.get(k + 1).copied().unwrap_or(lines.len());
+            assert!(
+                lines[*i..end]
+                    .iter()
+                    .any(|l| l.starts_with("passed · landed as ")),
+                "{said}"
+            );
+        }
+    });
 }
 
 /// Two of three are ready: a group submit of three refused for want of
@@ -2725,50 +2851,52 @@ fn a_waiting_group_submit_follows_each_pull_request() {
 /// and the first combination formed holds all three.
 #[test]
 fn two_of_a_group_ready_submits_none() {
-    let g = OnGitHub::batched("reviews = 1");
-    let names = ["t1", "t2", "t3"];
-    let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
-    g.approve(ns[0]);
-    g.approve(ns[1]);
-    for n in &ns {
-        assert!(g.is_draft(*n));
-        g.gh().set_draft(*n, false).unwrap();
-    }
-    g.step();
-    g.step();
-    for n in &ns {
-        assert!(g.of(*n).is_empty(), "{:?}", g.subs());
-    }
-    for n in &ns[..2] {
-        assert_eq!(g.shows(*n), format!("waiting for its group: #{}", ns[2]));
-    }
-    assert_eq!(g.shows(ns[2]), "waiting: needs 1 review");
-    g.approve(ns[2]);
-    g.f.world.hold_runs(true);
-    g.step();
-    let ids: Vec<u64> = ns
-        .iter()
-        .map(|n| g.of(*n)[0]["id"].as_u64().unwrap())
-        .collect();
-    assert!(
-        ids.windows(2).all(|w| w[0] < w[1]),
-        "in the group's order: {ids:?}"
-    );
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    g.step_until("landed", |g| {
-        ns.iter()
-            .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
-    });
-    for n in &ns {
-        assert_eq!(
-            g.of(*n)[0]["tested"]["submissions"],
-            serde_json::json!(ids),
-            "one combination of all three"
+    support::in_kit(|kit| {
+        let g = OnGitHub::batched(&kit, "reviews = 1");
+        let names = ["t1", "t2", "t3"];
+        let (code, said) = g.submit_group(&g.sessions(&names), &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        g.approve(ns[0]);
+        g.approve(ns[1]);
+        for n in &ns {
+            assert!(g.is_draft(*n));
+            g.gh().set_draft(*n, false).unwrap();
+        }
+        g.step();
+        g.step();
+        for n in &ns {
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+        }
+        for n in &ns[..2] {
+            assert_eq!(g.shows(*n), format!("waiting for its group: #{}", ns[2]));
+        }
+        assert_eq!(g.shows(ns[2]), "waiting: needs 1 review");
+        g.approve(ns[2]);
+        g.f.world.hold_runs(true);
+        g.step();
+        let ids: Vec<u64> = ns
+            .iter()
+            .map(|n| g.of(*n)[0]["id"].as_u64().unwrap())
+            .collect();
+        assert!(
+            ids.windows(2).all(|w| w[0] < w[1]),
+            "in the group's order: {ids:?}"
         );
-    }
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.step_until("landed", |g| {
+            ns.iter()
+                .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        });
+        for n in &ns {
+            assert_eq!(
+                g.of(*n)[0]["tested"]["submissions"],
+                serde_json::json!(ids),
+                "one combination of all three"
+            );
+        }
+    });
 }
 
 /// A round between the opens: with two of a group of three open, no round
@@ -2776,54 +2904,58 @@ fn two_of_a_group_ready_submits_none() {
 /// three, and the first combination formed holds all three.
 #[test]
 fn a_round_between_a_groups_opens_submits_none() {
-    let g = OnGitHub::batched("");
-    let mut ns = Vec::new();
-    let mark = |k: usize, n: u64, head: &Rev| {
-        g.gh()
-            .edit(
-                &repo(),
-                n,
-                None,
-                &format!("<!-- sluice: agent=ops -->\n<!-- sluice: group=t {k}/3 head={head} -->"),
-            )
-            .unwrap();
-    };
-    for k in 1..=2 {
-        let (n, head) = g.by_hand(
-            &format!("unit/o{k}"),
-            &[(&format!("o{k}.txt"), Some("o\n"))],
-            false,
-        );
-        mark(k, n, &head);
+    support::in_kit(|kit| {
+        let g = OnGitHub::batched(&kit, "");
+        let mut ns = Vec::new();
+        let mark = |k: usize, n: u64, head: &Rev| {
+            g.gh()
+                .edit(
+                    &repo(),
+                    n,
+                    None,
+                    &format!(
+                        "<!-- sluice: agent=ops -->\n<!-- sluice: group=t {k}/3 head={head} -->"
+                    ),
+                )
+                .unwrap();
+        };
+        for k in 1..=2 {
+            let (n, head) = g.by_hand(
+                &format!("unit/o{k}"),
+                &[(&format!("o{k}.txt"), Some("o\n"))],
+                false,
+            );
+            mark(k, n, &head);
+            ns.push(n);
+        }
+        g.step();
+        g.step();
+        for n in &ns {
+            assert!(g.of(*n).is_empty(), "{:?}", g.subs());
+            assert_eq!(
+                g.shows(*n),
+                "waiting for its group: the request marked 3/3, not open"
+            );
+        }
+        let (n, head) = g.by_hand("unit/o3", &[("o3.txt", Some("o\n"))], false);
+        mark(3, n, &head);
         ns.push(n);
-    }
-    g.step();
-    g.step();
-    for n in &ns {
-        assert!(g.of(*n).is_empty(), "{:?}", g.subs());
-        assert_eq!(
-            g.shows(*n),
-            "waiting for its group: the request marked 3/3, not open"
-        );
-    }
-    let (n, head) = g.by_hand("unit/o3", &[("o3.txt", Some("o\n"))], false);
-    mark(3, n, &head);
-    ns.push(n);
-    g.f.world.hold_runs(true);
-    g.step();
-    let ids: Vec<u64> = ns
-        .iter()
-        .map(|n| g.of(*n)[0]["id"].as_u64().unwrap())
-        .collect();
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    g.step_until("landed", |g| {
-        ns.iter()
-            .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        g.f.world.hold_runs(true);
+        g.step();
+        let ids: Vec<u64> = ns
+            .iter()
+            .map(|n| g.of(*n)[0]["id"].as_u64().unwrap())
+            .collect();
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.step_until("landed", |g| {
+            ns.iter()
+                .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        });
+        for n in &ns {
+            assert_eq!(g.of(*n)[0]["tested"]["submissions"], serde_json::json!(ids));
+        }
     });
-    for n in &ns {
-        assert_eq!(g.of(*n)[0]["tested"]["submissions"], serde_json::json!(ids));
-    }
 }
 
 /// One of a group closed before it is taken: a group submit refused for
@@ -2833,32 +2965,34 @@ fn a_round_between_a_groups_opens_submits_none() {
 /// again, alone.
 #[test]
 fn one_of_a_group_closed_holds_the_rest() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let names = ["c1", "c2", "c3"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
-    g.gh().close(ns[1]).unwrap();
-    for n in [ns[0], ns[2]] {
-        g.approve(n);
-        g.gh().set_draft(n, false).unwrap();
-    }
-    g.step();
-    g.step();
-    for n in [ns[0], ns[2]] {
-        assert!(g.of(n).is_empty(), "{:?}", g.subs());
-        assert_eq!(
-            g.shows(n),
-            "waiting for its group: the request marked 2/3, not open"
-        );
-    }
-    g.submitted(&ws[0], &["--no-wait"]);
-    g.approve(ns[0]);
-    g.step();
-    assert_eq!(g.of(ns[0]).len(), 1, "{:?}", g.subs());
-    assert!(g.of(ns[2]).is_empty(), "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let names = ["c1", "c2", "c3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        g.gh().close(ns[1]).unwrap();
+        for n in [ns[0], ns[2]] {
+            g.approve(n);
+            g.gh().set_draft(n, false).unwrap();
+        }
+        g.step();
+        g.step();
+        for n in [ns[0], ns[2]] {
+            assert!(g.of(n).is_empty(), "{:?}", g.subs());
+            assert_eq!(
+                g.shows(n),
+                "waiting for its group: the request marked 2/3, not open"
+            );
+        }
+        g.submitted(&ws[0], &["--no-wait"]);
+        g.approve(ns[0]);
+        g.step();
+        assert_eq!(g.of(ns[0]).len(), 1, "{:?}", g.subs());
+        assert!(g.of(ns[2]).is_empty(), "{:?}", g.subs());
+    });
 }
 
 /// Each its own once taken: a commit no submit made, pushed to the second
@@ -2869,64 +3003,66 @@ fn one_of_a_group_closed_holds_the_rest() {
 /// no group, and it is submitted again alone and lands (120, 125).
 #[test]
 fn one_of_a_group_on_a_new_head_is_withdrawn_alone() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let names = ["h1", "h2", "h3"];
-    let ws = g.sessions(&names);
-    let (code, said) = g.submit_group(&ws, &["--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
-    g.step();
-    let first: Vec<u64> = ns
-        .iter()
-        .map(|n| g.of(*n)[0]["id"].as_u64().expect("submitted together"))
-        .collect();
-    let moved = g.push_from(&ws[1], &[("h2-more.txt", "more\n")]);
-    g.step();
-    assert_eq!(g.of(ns[1])[0]["state"], "withdrawn", "{:?}", g.subs());
-    assert!(g.is_draft(ns[1]));
-    for n in [ns[0], ns[2]] {
-        assert_ne!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
-    }
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    g.step_until("the first and third landed", |g| {
-        [ns[0], ns[2]]
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let names = ["h1", "h2", "h3"];
+        let ws = g.sessions(&names);
+        let (code, said) = g.submit_group(&ws, &["--no-wait"]);
+        assert_eq!(code, 0, "{said}");
+        let ns: Vec<u64> = names.iter().map(|n| g.pull_of(n).number).collect();
+        g.step();
+        let first: Vec<u64> = ns
             .iter()
-            .all(|n| g.of(*n).iter().any(|s| s["state"] == "landed"))
-    });
-    for n in [ns[0], ns[2]] {
-        let landed = g
-            .of(n)
+            .map(|n| g.of(*n)[0]["id"].as_u64().expect("submitted together"))
+            .collect();
+        let moved = g.push_from(&ws[1], &[("h2-more.txt", "more\n")]);
+        g.step();
+        assert_eq!(g.of(ns[1])[0]["state"], "withdrawn", "{:?}", g.subs());
+        assert!(g.is_draft(ns[1]));
+        for n in [ns[0], ns[2]] {
+            assert_ne!(g.of(n)[0]["state"], "withdrawn", "{:?}", g.subs());
+        }
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.step_until("the first and third landed", |g| {
+            [ns[0], ns[2]]
+                .iter()
+                .all(|n| g.of(*n).iter().any(|s| s["state"] == "landed"))
+        });
+        for n in [ns[0], ns[2]] {
+            let landed = g
+                .of(n)
+                .into_iter()
+                .find(|s| s["state"] == "landed")
+                .unwrap();
+            let tested = landed["tested"]["submissions"].as_array().unwrap().clone();
+            assert!(!tested.contains(&serde_json::json!(first[1])), "{landed}");
+        }
+        let held = g.of_after(ns[1], 2);
+        assert_eq!(held.len(), 1, "never submitted again by a round: {held:?}");
+        assert!(g.is_draft(ns[1]));
+        g.submitted(&ws[1], &["--no-wait"]);
+        let pull = g.pull_of("h2");
+        assert!(!pull.draft && pull.head == moved.0, "{pull:?}");
+        assert_eq!(group_mark(&pull.body), None, "{}", pull.body);
+        g.step_until("the second submitted again and landed", |g| {
+            g.of(ns[1])
+                .iter()
+                .any(|s| s["head"] == moved.0.as_str() && s["state"] == "landed")
+        });
+        let again: Vec<Value> = g
+            .of(ns[1])
             .into_iter()
-            .find(|s| s["state"] == "landed")
-            .unwrap();
-        let tested = landed["tested"]["submissions"].as_array().unwrap().clone();
-        assert!(!tested.contains(&serde_json::json!(first[1])), "{landed}");
-    }
-    let held = g.of_after(ns[1], 2);
-    assert_eq!(held.len(), 1, "never submitted again by a round: {held:?}");
-    assert!(g.is_draft(ns[1]));
-    g.submitted(&ws[1], &["--no-wait"]);
-    let pull = g.pull_of("h2");
-    assert!(!pull.draft && pull.head == moved.0, "{pull:?}");
-    assert_eq!(group_mark(&pull.body), None, "{}", pull.body);
-    g.step_until("the second submitted again and landed", |g| {
-        g.of(ns[1])
-            .iter()
-            .any(|s| s["head"] == moved.0.as_str() && s["state"] == "landed")
+            .filter(|s| s["head"] == moved.0.as_str())
+            .collect();
+        assert_eq!(again.len(), 1, "{:?}", g.subs());
+        assert_eq!(
+            again[0]["tested"]["submissions"],
+            serde_json::json!([again[0]["id"]]),
+            "alone"
+        );
     });
-    let again: Vec<Value> = g
-        .of(ns[1])
-        .into_iter()
-        .filter(|s| s["head"] == moved.0.as_str())
-        .collect();
-    assert_eq!(again.len(), 1, "{:?}", g.subs());
-    assert_eq!(
-        again[0]["tested"]["submissions"],
-        serde_json::json!([again[0]["id"]]),
-        "alone"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2987,17 +3123,19 @@ impl OnGitHub {
 /// no round of main.
 #[test]
 fn records_on_the_remote_only_the_lead_asks() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, _) = g.by_hand("unit/signed", &[("s.txt", Some("s\n"))], false);
-    g.step();
-    let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
-    g.be("b");
-    let lists = g.calls("list");
-    let (code, out) = g.sluice(&["wait", &id, "--timeout", "30s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    assert_eq!(g.calls("list"), lists, "{out}");
-    assert_eq!(g.of(n)[0]["state"], "testing", "no round of main");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand("unit/signed", &[("s.txt", Some("s\n"))], false);
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap().to_string();
+        g.be("b");
+        let lists = g.calls("list");
+        let (code, out) = g.sluice(&["wait", &id, "--timeout", "30s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        assert_eq!(g.calls("list"), lists, "{out}");
+        assert_eq!(g.of(n)[0]["state"], "testing", "no round of main");
+    });
 }
 
 /// request-intake-host, "Two hosts beside the keeper" (120, 137; design
@@ -3006,27 +3144,29 @@ fn records_on_the_remote_only_the_lead_asks() {
 /// submission A took in, main's records holding no other of it.
 #[test]
 fn a_request_keeps_one_number_while_other_hosts_pass() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, head) = g.by_hand("unit/one", &[("o.txt", Some("o\n"))], false);
-    g.step();
-    let id = g.of(n)[0]["id"].clone();
-    for host in ["b", "c"] {
-        g.be(host);
-        let (code, said) = g.sluice(&["run", "--rounds", "10"]);
-        assert_eq!(code, 0, "{said}");
-    }
-    g.be("a");
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    g.step_until("landed", |g| g.of(n)[0]["state"] == "landed");
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "one submission of it: {subs:?}");
-    assert_eq!(
-        (&subs[0]["id"], &subs[0]["head"]),
-        (&id, &head.0.as_str().into())
-    );
-    assert_eq!(g.lead().as_deref(), Some("a"));
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/one", &[("o.txt", Some("o\n"))], false);
+        g.step();
+        let id = g.of(n)[0]["id"].clone();
+        for host in ["b", "c"] {
+            g.be(host);
+            let (code, said) = g.sluice(&["run", "--rounds", "10"]);
+            assert_eq!(code, 0, "{said}");
+        }
+        g.be("a");
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        g.step_until("landed", |g| g.of(n)[0]["state"] == "landed");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "one submission of it: {subs:?}");
+        assert_eq!(
+            (&subs[0]["id"], &subs[0]["head"]),
+            (&id, &head.0.as_str().into())
+        );
+        assert_eq!(g.lead().as_deref(), Some("a"));
+    });
 }
 
 /// request-intake-host, "Another host keeps it": host B keeps main, and
@@ -3034,19 +3174,21 @@ fn a_request_keeps_one_number_while_other_hosts_pass() {
 /// pull requests (137; design D21).
 #[test]
 fn another_host_keeps_main_and_this_hosts_step_takes_nothing_in() {
-    let g = OnGitHub::unled("", "");
-    g.leads("b");
-    g.be("a");
-    let (n, _) = g.by_hand("unit/taken", &[("t.txt", Some("t\n"))], false);
-    let lists = g.calls("list");
-    g.step();
-    assert!(g.of(n).is_empty());
-    assert_eq!(
-        g.calls("list"),
-        lists,
-        "A asked GitHub nothing of main's list"
-    );
-    assert_eq!(g.lead().as_deref(), Some("b"));
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.leads("b");
+        g.be("a");
+        let (n, _) = g.by_hand("unit/taken", &[("t.txt", Some("t\n"))], false);
+        let lists = g.calls("list");
+        g.step();
+        assert!(g.of(n).is_empty());
+        assert_eq!(
+            g.calls("list"),
+            lists,
+            "A asked GitHub nothing of main's list"
+        );
+        assert_eq!(g.lead().as_deref(), Some("b"));
+    });
 }
 
 /// 136: a waiting `sluice wait main` that follows its pull request for a
@@ -3059,21 +3201,23 @@ fn another_host_keeps_main_and_this_hosts_step_takes_nothing_in() {
 /// asking again.
 #[test]
 fn a_wait_reads_its_pull_request_once_in_a_quarter_of_the_interval() {
-    let g = OnGitHub::new("reviews = 1");
-    g.discovery(Duration::from_secs(60));
-    let w = g.session("followed", &[("f.txt", "f\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/followed").number;
-    g.settle();
-    let (before, lists) = (g.calls(&format!("pull/{n}")), g.calls("list"));
-    g.interval_passes();
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "57s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let reads = g.calls(&format!("pull/{n}")) - before;
-    assert!((1..=4).contains(&reads), "{reads} reads: {out}");
-    // Its own asking asked at its first pass and found nothing due after
-    // it; beside that, only the wait's finding of it.
-    assert_eq!(g.calls("list"), lists + 2, "{out}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.discovery(Duration::from_secs(60));
+        let w = g.session("followed", &[("f.txt", "f\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/followed").number;
+        g.settle();
+        let (before, lists) = (g.calls(&format!("pull/{n}")), g.calls("list"));
+        g.interval_passes();
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "57s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let reads = g.calls(&format!("pull/{n}")) - before;
+        assert!((1..=4).contains(&reads), "{reads} reads: {out}");
+        // Its own asking asked at its first pass and found nothing due after
+        // it; beside that, only the wait's finding of it.
+        assert_eq!(g.calls("list"), lists + 2, "{out}");
+    });
 }
 
 /// GitHub's words for an installation's allowance of calls spent.
@@ -3100,18 +3244,20 @@ impl OnGitHub {
 /// spent allowance, exit 3, naming when it ends, and opens nothing.
 #[test]
 fn a_submit_that_does_not_wait_fails_at_once_on_the_pause() {
-    let g = OnGitHub::new("");
-    let w = g.session("hurried", &[("h.txt", "h\n")]);
-    let until = g.spent_for(20);
-    let (code, said) = g.submit(&w, &["--no-wait"]);
-    assert_eq!(code, sluice::INTERNAL, "{said}");
-    let words = format!(
-        "GitHub's allowance of calls for app {APP} is spent until {}: {SPENT}",
-        clock(until)
-    );
-    assert!(said.contains(&words), "{said}");
-    assert!(!said.contains("waiting"), "{said}");
-    assert!(g.forge.by_ref("unit/hurried").unwrap().is_none());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("hurried", &[("h.txt", "h\n")]);
+        let until = g.spent_for(20);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::INTERNAL, "{said}");
+        let words = format!(
+            "GitHub's allowance of calls for app {APP} is spent until {}: {SPENT}",
+            clock(until)
+        );
+        assert!(said.contains(&words), "{said}");
+        assert!(!said.contains("waiting"), "{said}");
+        assert!(g.forge.by_ref("unit/hurried").unwrap().is_none());
+    });
 }
 
 /// The forge-allowance spec's "A landing during the pause" and "Said
@@ -3119,21 +3265,23 @@ fn a_submit_that_does_not_wait_fails_at_once_on_the_pause() {
 /// says the pause once.
 #[test]
 fn a_round_lands_through_the_pause_and_says_it_once() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/through", &[("t.txt", Some("t\n"))], false);
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    let until = g.spent_for(20);
-    let (code, out) = g.sluice(&["run", "--rounds", "6"]);
-    assert_eq!(code, 0, "{out}");
-    let said = format!(
-        "main's pull requests passed by: GitHub's allowance of calls for app {APP} is spent \
-         until {}: {SPENT}",
-        clock(until)
-    );
-    assert_eq!(out.matches(&said).count(), 1, "{out}");
-    let main = g.f.world.tip("main");
-    assert!(g.f.world.is_ancestor(&head, &main), "{out}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/through", &[("t.txt", Some("t\n"))], false);
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        let until = g.spent_for(20);
+        let (code, out) = g.sluice(&["run", "--rounds", "6"]);
+        assert_eq!(code, 0, "{out}");
+        let said = format!(
+            "main's pull requests passed by: GitHub's allowance of calls for app {APP} is spent \
+             until {}: {SPENT}",
+            clock(until)
+        );
+        assert_eq!(out.matches(&said).count(), 1, "{out}");
+        let main = g.f.world.tip("main");
+        assert!(g.f.world.is_ancestor(&head, &main), "{out}");
+    });
 }
 
 impl OnGitHub {
@@ -3187,15 +3335,17 @@ impl OnGitHub {
 /// draft made.
 #[test]
 fn an_older_hand_over_carried_onto_the_remote_is_taken_in_again() {
-    let g = OnGitHub::new("");
-    let (n, head, id) = g.handed_over_before("unit/older");
-    let said = g.round();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{said:?}{subs:?}");
-    assert_eq!(subs[0]["id"], id, "{subs:?}");
-    assert_eq!(subs[1]["head"], head.0.as_str(), "{subs:?}");
-    assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
-    assert!(!g.pull_from("unit/older").draft, "no draft made");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head, id) = g.handed_over_before("unit/older");
+        let said = g.round();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{said:?}{subs:?}");
+        assert_eq!(subs[0]["id"], id, "{subs:?}");
+        assert_eq!(subs[1]["head"], head.0.as_str(), "{subs:?}");
+        assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+        assert!(!g.pull_from("unit/older").draft, "no draft made");
+    });
 }
 
 /// request-intake-host, "A wait on an older hand-over" (120; core.48;
@@ -3204,19 +3354,21 @@ fn an_older_hand_over_carried_onto_the_remote_is_taken_in_again() {
 /// ending withdrawn.
 #[test]
 fn a_wait_on_an_older_hand_over_follows_its_pull_request() {
-    let g = OnGitHub::new("");
-    let (n, _, id) = g.handed_over_before("unit/followed");
-    // The host that keeps main takes the request in again at its head.
-    g.round();
-    let (code, out) = g.sluice(&["wait", &id.to_string(), "--timeout", "2s", "--json"]);
-    assert_ne!(code, sluice::WITHDRAWN, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
-    // The request taken in again at its head carries its work.
-    let carrier = doc["carried_by"]["id"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{doc}"));
-    assert!(carrier > id, "{doc}");
-    assert_eq!(g.of(n).last().unwrap()["id"], carrier, "{doc}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, _, id) = g.handed_over_before("unit/followed");
+        // The host that keeps main takes the request in again at its head.
+        g.round();
+        let (code, out) = g.sluice(&["wait", &id.to_string(), "--timeout", "2s", "--json"]);
+        assert_ne!(code, sluice::WITHDRAWN, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        // The request taken in again at its head carries its work.
+        let carrier = doc["carried_by"]["id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{doc}"));
+        assert!(carrier > id, "{doc}");
+        assert_eq!(g.of(n).last().unwrap()["id"], carrier, "{doc}");
+    });
 }
 
 /// request-intake-host, "Read at its pace": a wait on host A follows its
@@ -3226,29 +3378,31 @@ fn a_wait_on_an_older_hand_over_follows_its_pull_request() {
 /// intake and no round.
 #[test]
 fn a_wait_across_hosts_reads_at_its_pace() {
-    let g = OnGitHub::unled("reviews = 1", "");
-    g.discovery(Duration::from_secs(60));
-    let (w, pull) = g.opened_here_held_by_b("paced");
-    let n = pull.number;
-    let (before, checks, lists) = (
-        g.calls(&format!("pull/{n}")),
-        g.calls(&format!("posted/{}", pull.head)),
-        g.calls("list"),
-    );
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "57s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let reads = g.calls(&format!("pull/{n}")) - before;
-    assert!((1..=4).contains(&reads), "{reads} reads: {out}");
-    assert!(
-        g.calls(&format!("posted/{}", pull.head)) - checks <= 4,
-        "{out}"
-    );
-    assert_eq!(
-        g.calls("list"),
-        lists + 1,
-        "its finding of its request alone"
-    );
-    assert!(g.of(n).is_empty(), "no intake, no round");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "reviews = 1", "");
+        g.discovery(Duration::from_secs(60));
+        let (w, pull) = g.opened_here_held_by_b("paced");
+        let n = pull.number;
+        let (before, checks, lists) = (
+            g.calls(&format!("pull/{n}")),
+            g.calls(&format!("posted/{}", pull.head)),
+            g.calls("list"),
+        );
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "57s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let reads = g.calls(&format!("pull/{n}")) - before;
+        assert!((1..=4).contains(&reads), "{reads} reads: {out}");
+        assert!(
+            g.calls(&format!("posted/{}", pull.head)) - checks <= 4,
+            "{out}"
+        );
+        assert_eq!(
+            g.calls("list"),
+            lists + 1,
+            "its finding of its request alone"
+        );
+        assert!(g.of(n).is_empty(), "no intake, no round");
+    });
 }
 
 /// request-intake-host, "Submitted here, taken in there": host B keeps
@@ -3257,21 +3411,23 @@ fn a_wait_across_hosts_reads_at_its_pace() {
 /// of main's open pull requests and takes nothing in.
 #[test]
 fn submitted_here_taken_in_there() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("there");
-    let lists = g.calls("list");
-    let follows = g.follows();
-    let row = &follows[pull.number.to_string()];
-    assert_eq!(row["head"], pull.head.as_str(), "{follows}");
-    assert_eq!(
-        (&row["from"], &row["open"], &row["merged"]),
-        (&"unit/there".into(), &true.into(), &false.into()),
-        "{follows}"
-    );
-    g.step();
-    assert_eq!(g.calls("list"), lists, "A's round asks nothing of the list");
-    assert!(g.of(pull.number).is_empty(), "A took nothing in");
-    assert!(g.follows()[pull.number.to_string()].is_object());
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("there");
+        let lists = g.calls("list");
+        let follows = g.follows();
+        let row = &follows[pull.number.to_string()];
+        assert_eq!(row["head"], pull.head.as_str(), "{follows}");
+        assert_eq!(
+            (&row["from"], &row["open"], &row["merged"]),
+            (&"unit/there".into(), &true.into(), &false.into()),
+            "{follows}"
+        );
+        g.step();
+        assert_eq!(g.calls("list"), lists, "A's round asks nothing of the list");
+        assert!(g.of(pull.number).is_empty(), "A took nothing in");
+        assert!(g.follows()[pull.number.to_string()].is_object());
+    });
 }
 
 /// request-intake-host, "Merged" and "Landed on another host": host A
@@ -3280,17 +3436,19 @@ fn submitted_here_taken_in_there() {
 /// landed, exits 0, and A's follows name it no longer.
 #[test]
 fn landed_on_another_host() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("landed");
-    let n = pull.number;
-    assert!(g.follows()[n.to_string()].is_object(), "{}", g.follows());
-    g.b_lands(n);
-    g.interval_passes();
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    assert!(out.contains("passed · landed"), "{out}");
-    assert!(g.follows().get(n.to_string()).is_none(), "{}", g.follows());
-    assert_eq!(g.of(n).len(), 1, "B's submission alone");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("landed");
+        let n = pull.number;
+        assert!(g.follows()[n.to_string()].is_object(), "{}", g.follows());
+        g.b_lands(n);
+        g.interval_passes();
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        assert!(out.contains("passed · landed"), "{out}");
+        assert!(g.follows().get(n.to_string()).is_none(), "{}", g.follows());
+        assert_eq!(g.of(n).len(), 1, "B's submission alone");
+    });
 }
 
 /// request-intake-host, "Blamed on another host": B's round blames a pull
@@ -3300,27 +3458,29 @@ fn landed_on_another_host() {
 /// what the check names.
 #[test]
 fn blamed_on_another_host() {
-    let g = OnGitHub::unled("", "");
-    g.leads("b");
-    g.be("a");
-    let w = g.session("blamed", &[("broken", "b\n")]);
-    let head = g.f.seams().driver.session(&w).unwrap().head;
-    g.gh().pushed(&w, &head.0).unwrap();
-    let n = g
-        .gh()
-        .open_by("person", "main", &w, &head.0, false, None)
-        .unwrap();
-    g.be("b");
-    g.step_until("blamed by B", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "failed")
-            && g.posted(&head).is_some_and(|p| p.1.starts_with("failed: "))
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.leads("b");
+        g.be("a");
+        let w = g.session("blamed", &[("broken", "b\n")]);
+        let head = g.f.seams().driver.session(&w).unwrap().head;
+        g.gh().pushed(&w, &head.0).unwrap();
+        let n = g
+            .gh()
+            .open_by("person", "main", &w, &head.0, false, None)
+            .unwrap();
+        g.be("b");
+        g.step_until("blamed by B", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "failed")
+                && g.posted(&head).is_some_and(|p| p.1.starts_with("failed: "))
+        });
+        g.be("a");
+        g.interval_passes();
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
+        assert_eq!(code, sluice::FAILED, "{out}");
+        let said = g.posted(&head).unwrap().1;
+        assert!(out.contains(&said), "{out}");
     });
-    g.be("a");
-    g.interval_passes();
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
-    assert_eq!(code, sluice::FAILED, "{out}");
-    let said = g.posted(&head).unwrap().1;
-    assert!(out.contains(&said), "{out}");
 }
 
 /// request-intake-host, "GitHub keeps a run completed": GitHub shows
@@ -3330,29 +3490,31 @@ fn blamed_on_another_host() {
 /// (D6), and A takes nothing in.
 #[test]
 fn a_run_github_keeps_completed_reads_by_its_block() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("kept");
-    let n = pull.number;
-    let block = serde_json::json!({
-        "host": "b", "taken_in": true, "submission": 1406, "state": "testing",
-        "ahead": [], "waits_for": [],
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("kept");
+        let n = pull.number;
+        let block = serde_json::json!({
+            "host": "b", "taken_in": true, "submission": 1406, "state": "testing",
+            "ahead": [], "waits_for": [],
+        });
+        let testing = format!("testing main + #{n}");
+        g.posted_elsewhere(
+            n,
+            &pull.head,
+            Status::Failure,
+            &testing,
+            &format!(
+                "Submission 1406 on b.\n\nUnder test in main + #{n}.\n\n\
+                 <!-- sluice:queue {block} -->"
+            ),
+        );
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "3s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        assert!(out.contains(&testing), "{out}");
+        assert!(g.follows()[n.to_string()].is_object(), "{}", g.follows());
+        assert!(g.of(n).is_empty(), "A took nothing in");
     });
-    let testing = format!("testing main + #{n}");
-    g.posted_elsewhere(
-        n,
-        &pull.head,
-        Status::Failure,
-        &testing,
-        &format!(
-            "Submission 1406 on b.\n\nUnder test in main + #{n}.\n\n\
-             <!-- sluice:queue {block} -->"
-        ),
-    );
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "3s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    assert!(out.contains(&testing), "{out}");
-    assert!(g.follows()[n.to_string()].is_object(), "{}", g.follows());
-    assert!(g.of(n).is_empty(), "A took nothing in");
 }
 
 /// request-intake-host, "An older sluice's check": host B's older sluice
@@ -3361,19 +3523,21 @@ fn a_run_github_keeps_completed_reads_by_its_block() {
 /// words, as it did before checks carried their fields (D6).
 #[test]
 fn an_older_sluices_check_reads_by_its_words() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("older");
-    let n = pull.number;
-    g.posted_elsewhere(
-        n,
-        &pull.head,
-        Status::Failure,
-        "failed: app:test",
-        "app:test failed. Push a fix and submit again.",
-    );
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
-    assert_eq!(code, sluice::FAILED, "{out}");
-    assert!(out.contains("failed: app:test"), "{out}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("older");
+        let n = pull.number;
+        g.posted_elsewhere(
+            n,
+            &pull.head,
+            Status::Failure,
+            "failed: app:test",
+            "app:test failed. Push a fix and submit again.",
+        );
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
+        assert_eq!(code, sluice::FAILED, "{out}");
+        assert!(out.contains("failed: app:test"), "{out}");
+    });
 }
 
 /// submission-wait, "Out of time, held on another host": host B holds host
@@ -3383,36 +3547,38 @@ fn an_older_sluices_check_reads_by_its_words() {
 /// follows the request by its number, never B's 1406 (record 0130).
 #[test]
 fn out_of_time_queued_on_the_other_host() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("timeout");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "2s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let doc = last_document(&out);
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    assert_eq!(doc["queue"]["submission"], 1406, "{doc}");
-    assert_eq!(doc["queue"]["host"], "b", "{doc}");
-    assert_eq!(
-        doc["wait"],
-        format!("sluice wait main --pull-request {}", pull.number).as_str(),
-        "{doc}"
-    );
-    assert!(doc.get("id").is_none(), "{doc}");
-    assert!(g.of(pull.number).is_empty(), "A took nothing in");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("timeout");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "2s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        assert_eq!(doc["queue"]["submission"], 1406, "{doc}");
+        assert_eq!(doc["queue"]["host"], "b", "{doc}");
+        assert_eq!(
+            doc["wait"],
+            format!("sluice wait main --pull-request {}", pull.number).as_str(),
+            "{doc}"
+        );
+        assert!(doc.get("id").is_none(), "{doc}");
+        assert!(g.of(pull.number).is_empty(), "A took nothing in");
+    });
 }
 
 /// submission-wait, "Held on another host, out of time" and "Landed on
@@ -3424,37 +3590,39 @@ fn out_of_time_queued_on_the_other_host() {
 /// 0130 D2).
 #[test]
 fn a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("bynumber");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    let number = n.to_string();
-    let wait = ["wait", "main", "--pull-request", &number, "--json"];
-    let (code, out) = g.sluice(&[&wait[..], &["--timeout", "2s"]].concat());
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let doc = last_document(&out);
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    assert_eq!(doc["queue"]["submission"], 1406, "{doc}");
-    assert_eq!(doc["queue"]["host"], "b", "{doc}");
-    assert_eq!(
-        doc["wait"],
-        format!("sluice wait main --pull-request {n}").as_str(),
-        "{doc}"
-    );
-    assert!(doc.get("id").is_none(), "{doc}");
-    g.gh().merge(n).unwrap();
-    g.follow_due(n);
-    let (code, out) = g.sluice(&[&wait[..], &["--timeout", "1m"]].concat());
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc = last_document(&out);
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert!(g.of(n).is_empty(), "A took nothing in");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("bynumber");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        let number = n.to_string();
+        let wait = ["wait", "main", "--pull-request", &number, "--json"];
+        let (code, out) = g.sluice(&[&wait[..], &["--timeout", "2s"]].concat());
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        assert_eq!(doc["queue"]["submission"], 1406, "{doc}");
+        assert_eq!(doc["queue"]["host"], "b", "{doc}");
+        assert_eq!(
+            doc["wait"],
+            format!("sluice wait main --pull-request {n}").as_str(),
+            "{doc}"
+        );
+        assert!(doc.get("id").is_none(), "{doc}");
+        g.gh().merge(n).unwrap();
+        g.follow_due(n);
+        let (code, out) = g.sluice(&[&wait[..], &["--timeout", "1m"]].concat());
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(doc["state"], "landed", "{doc}");
+        assert!(g.of(n).is_empty(), "A took nothing in");
+    });
 }
 
 /// pull-request-submit, "No wait, another host takes it in": host B keeps
@@ -3464,32 +3632,34 @@ fn a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host() {
 /// follows the request to the landing B gives it (record 0130).
 #[test]
 fn no_wait_on_a_host_that_does_not_take_it_in_names_its_wait() {
-    let g = OnGitHub::unled("", "");
-    g.leads("b");
-    g.be("a");
-    let w = g.session("two-apps", &[("t.txt", "t\n")]);
-    let doc = last_document(&g.submitted(&w, &["--no-wait", "--json"]));
-    let n = g.pull_from("unit/two-apps").number;
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(doc["branch"], "main", "{doc}");
-    assert!(doc["state"].is_string(), "{doc}");
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    let wait = format!("sluice wait main --pull-request {n}");
-    assert_eq!(doc["wait"], wait.as_str(), "{doc}");
-    assert!(doc.get("id").is_none(), "{doc}");
-    g.b_lands(n);
-    g.interval_passes();
-    let args: Vec<&str> = wait.split(' ').skip(1).collect();
-    let (code, out) = g.sluice(&[&args[..], &["--timeout", "1m", "--json"]].concat());
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc = last_document(&out);
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert_eq!(g.of(n).len(), 1, "B's submission alone");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.leads("b");
+        g.be("a");
+        let w = g.session("two-apps", &[("t.txt", "t\n")]);
+        let doc = last_document(&g.submitted(&w, &["--no-wait", "--json"]));
+        let n = g.pull_from("unit/two-apps").number;
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(doc["branch"], "main", "{doc}");
+        assert!(doc["state"].is_string(), "{doc}");
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        let wait = format!("sluice wait main --pull-request {n}");
+        assert_eq!(doc["wait"], wait.as_str(), "{doc}");
+        assert!(doc.get("id").is_none(), "{doc}");
+        g.b_lands(n);
+        g.interval_passes();
+        let args: Vec<&str> = wait.split(' ').skip(1).collect();
+        let (code, out) = g.sluice(&[&args[..], &["--timeout", "1m", "--json"]].concat());
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(doc["state"], "landed", "{doc}");
+        assert_eq!(g.of(n).len(), 1, "B's submission alone");
+    });
 }
 
 /// submission-wait, "The status a submit reads": `sluice submit main
@@ -3498,43 +3668,45 @@ fn no_wait_on_a_host_that_does_not_take_it_in_names_its_wait() {
 /// request, its branch and its state.
 #[test]
 fn the_status_a_submit_reads_across_hosts() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("status");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    let doc = last_document(&g.submitted(&w, &["--status", "--json"]));
-    assert_eq!(
-        (&doc["pull_request"], &doc["branch"], &doc["state"]),
-        (
-            &pull.number.into(),
-            &"main".into(),
-            &"queued: next on main".into()
-        ),
-        "{doc}"
-    );
-    assert_eq!(
-        (&doc["head"], &doc["draft"]),
-        (&pull.head.as_str().into(), &false.into()),
-        "{doc}"
-    );
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    assert_eq!(
-        doc["queue"],
-        serde_json::json!({
-            "host": "b", "taken_in": true, "submission": 1406, "state": "queued",
-            "ahead": [], "waits_for": [],
-        }),
-        "{doc}"
-    );
-    assert_eq!(
-        doc["wait"],
-        format!("sluice wait main --pull-request {}", pull.number).as_str(),
-        "{doc}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("status");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        let doc = last_document(&g.submitted(&w, &["--status", "--json"]));
+        assert_eq!(
+            (&doc["pull_request"], &doc["branch"], &doc["state"]),
+            (
+                &pull.number.into(),
+                &"main".into(),
+                &"queued: next on main".into()
+            ),
+            "{doc}"
+        );
+        assert_eq!(
+            (&doc["head"], &doc["draft"]),
+            (&pull.head.as_str().into(), &false.into()),
+            "{doc}"
+        );
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        assert_eq!(
+            doc["queue"],
+            serde_json::json!({
+                "host": "b", "taken_in": true, "submission": 1406, "state": "queued",
+                "ahead": [], "waits_for": [],
+            }),
+            "{doc}"
+        );
+        assert_eq!(
+            doc["wait"],
+            format!("sluice wait main --pull-request {}", pull.number).as_str(),
+            "{doc}"
+        );
+    });
 }
 
 /// Each pause of a wait runs `then` with the count of pauses so far.
@@ -3558,28 +3730,30 @@ impl<F: Fn(usize)> Pause for Then<F> {
 /// beside it.
 #[test]
 fn a_waits_words_across_hosts() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("words");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    let moved = Cell::new(false);
-    let pause = Then(Cell::new(0), |k| {
-        if k == 5 && !moved.replace(true) {
-            g.posting_elsewhere(n, &pull.head, &queued_on_b(1407));
-        }
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("words");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        let moved = Cell::new(false);
+        let pause = Then(Cell::new(0), |k| {
+            if k == 5 && !moved.replace(true) {
+                g.posting_elsewhere(n, &pull.head, &queued_on_b(1407));
+            }
+        });
+        let (code, shown) = g.sluice_pausing(
+            &["wait", "main", "--worktree", &w, "--timeout", "1m"],
+            &pause,
+        );
+        assert_eq!(code, sluice::WAITING, "{shown}");
+        assert!(moved.get(), "the wait paused five times: {shown}");
+        let first = format!("#{n} is submission 1406 on b, taken in by b");
+        let next = format!("#{n} is submission 1407 on b, taken in by b");
+        assert_eq!(shown.matches(&first).count(), 1, "{shown}");
+        assert_eq!(shown.matches(&next).count(), 1, "{shown}");
+        assert!(!shown.contains("Submission 1406 on b."), "{shown}");
+        assert!(shown.contains("queued: next on main"), "{shown}");
     });
-    let (code, shown) = g.sluice_pausing(
-        &["wait", "main", "--worktree", &w, "--timeout", "1m"],
-        &pause,
-    );
-    assert_eq!(code, sluice::WAITING, "{shown}");
-    assert!(moved.get(), "the wait paused five times: {shown}");
-    let first = format!("#{n} is submission 1406 on b, taken in by b");
-    let next = format!("#{n} is submission 1407 on b, taken in by b");
-    assert_eq!(shown.matches(&first).count(), 1, "{shown}");
-    assert_eq!(shown.matches(&next).count(), 1, "{shown}");
-    assert!(!shown.contains("Submission 1406 on b."), "{shown}");
-    assert!(shown.contains("queued: next on main"), "{shown}");
 }
 
 /// submission-wait, "Not yet taken in": host B keeps main, and B's check on
@@ -3589,51 +3763,53 @@ fn a_waits_words_across_hosts() {
 /// that the request waits to be taken in by B.
 #[test]
 fn not_yet_taken_in_across_hosts() {
-    let g = OnGitHub::unled("reviews = 1", "");
-    let (w, pull) = g.opened_here_held_by_b("untaken");
-    let n = pull.number;
-    let block = serde_json::json!({
-        "host": "b", "taken_in": false, "submission": null, "state": null,
-        "ahead": [], "waits_for": ["1 review"],
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "reviews = 1", "");
+        let (w, pull) = g.opened_here_held_by_b("untaken");
+        let n = pull.number;
+        let block = serde_json::json!({
+            "host": "b", "taken_in": false, "submission": null, "state": null,
+            "ahead": [], "waits_for": ["1 review"],
+        });
+        g.posted_elsewhere(
+            n,
+            &pull.head,
+            Status::Queued,
+            "waiting: needs 1 review",
+            &format!(
+                "Waiting to be taken in on b.\n\n\
+                 Needs 1 review on this commit before sluice takes it.\n\n\
+                 <!-- sluice:queue {block} -->"
+            ),
+        );
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "2s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let doc = last_document(&out);
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(doc["queue"]["taken_in"], false, "{doc}");
+        assert_eq!(
+            doc["queue"]["waits_for"],
+            serde_json::json!(["1 review"]),
+            "{doc}"
+        );
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "2s"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let line = format!("#{} waits to be taken in by b", pull.number);
+        assert_eq!(out.matches(&line).count(), 1, "{out}");
     });
-    g.posted_elsewhere(
-        n,
-        &pull.head,
-        Status::Queued,
-        "waiting: needs 1 review",
-        &format!(
-            "Waiting to be taken in on b.\n\n\
-             Needs 1 review on this commit before sluice takes it.\n\n\
-             <!-- sluice:queue {block} -->"
-        ),
-    );
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "2s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let doc = last_document(&out);
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(doc["queue"]["taken_in"], false, "{doc}");
-    assert_eq!(
-        doc["queue"]["waits_for"],
-        serde_json::json!(["1 review"]),
-        "{doc}"
-    );
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "2s"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let line = format!("#{} waits to be taken in by b", pull.number);
-    assert_eq!(out.matches(&line).count(), 1, "{out}");
 }
 
 impl OnGitHub {
@@ -3681,55 +3857,57 @@ fn row_of(doc: &Value, n: u64) -> &Value {
 /// words name B and the submission there.
 #[test]
 fn queued_on_the_other_host() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("queued");
-    let n = pull.number;
-    let block = serde_json::json!({
-        "host": "b", "taken_in": true, "submission": 1406, "state": "queued",
-        "ahead": [{ "submission": 1405, "pull_request": 10 }], "waits_for": [],
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("queued");
+        let n = pull.number;
+        let block = serde_json::json!({
+            "host": "b", "taken_in": true, "submission": 1406, "state": "queued",
+            "ahead": [{ "submission": 1405, "pull_request": 10 }], "waits_for": [],
+        });
+        g.posted_elsewhere(
+            n,
+            &pull.head,
+            Status::Queued,
+            "queued behind #10",
+            &format!(
+                "Submission 1406 on b.\n\n\
+                 In main's queue; it lands once its combination passes.\n\n\
+                 <!-- sluice:queue {block} -->"
+            ),
+        );
+        let doc = g.status_document();
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        let row = row_of(&doc, n);
+        assert_eq!(row["queue"], block, "{doc}");
+        assert_eq!(
+            (&row["title"], &row["from"], &row["head"]),
+            (
+                &pull.title.as_str().into(),
+                &"unit/queued".into(),
+                &pull.head.as_str().into()
+            ),
+            "{doc}"
+        );
+        assert_eq!(
+            (&row["draft"], &row["state"]),
+            (&false.into(), &"queued behind #10".into()),
+            "{doc}"
+        );
+        assert!(row["read_at"].is_string(), "{doc}");
+        let said = g.status_words();
+        assert!(said.contains("pull requests b takes in:"), "{said}");
+        let line = format!(
+            "#{n} {} · submission 1406 there · queued behind #10",
+            pull.title
+        );
+        assert!(said.contains(&line), "{said}");
+        assert!(g.of(n).is_empty(), "A took nothing in");
     });
-    g.posted_elsewhere(
-        n,
-        &pull.head,
-        Status::Queued,
-        "queued behind #10",
-        &format!(
-            "Submission 1406 on b.\n\n\
-             In main's queue; it lands once its combination passes.\n\n\
-             <!-- sluice:queue {block} -->"
-        ),
-    );
-    let doc = g.status_document();
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    let row = row_of(&doc, n);
-    assert_eq!(row["queue"], block, "{doc}");
-    assert_eq!(
-        (&row["title"], &row["from"], &row["head"]),
-        (
-            &pull.title.as_str().into(),
-            &"unit/queued".into(),
-            &pull.head.as_str().into()
-        ),
-        "{doc}"
-    );
-    assert_eq!(
-        (&row["draft"], &row["state"]),
-        (&false.into(), &"queued behind #10".into()),
-        "{doc}"
-    );
-    assert!(row["read_at"].is_string(), "{doc}");
-    let said = g.status_words();
-    assert!(said.contains("pull requests b takes in:"), "{said}");
-    let line = format!(
-        "#{n} {} · submission 1406 there · queued behind #10",
-        pull.title
-    );
-    assert!(said.contains(&line), "{said}");
-    assert!(g.of(n).is_empty(), "A took nothing in");
 }
 
 /// request-intake-host, "Waiting for a review there": host B keeps main,
@@ -3738,40 +3916,42 @@ fn queued_on_the_other_host() {
 /// taken in, needing 1 review.
 #[test]
 fn waiting_for_a_review_there() {
-    let g = OnGitHub::unled("reviews = 1", "");
-    let (_w, pull) = g.opened_here_held_by_b("review");
-    let n = pull.number;
-    let block = serde_json::json!({
-        "host": "b", "taken_in": false, "submission": null, "state": null,
-        "ahead": [], "waits_for": ["1 review"],
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "reviews = 1", "");
+        let (_w, pull) = g.opened_here_held_by_b("review");
+        let n = pull.number;
+        let block = serde_json::json!({
+            "host": "b", "taken_in": false, "submission": null, "state": null,
+            "ahead": [], "waits_for": ["1 review"],
+        });
+        g.posted_elsewhere(
+            n,
+            &pull.head,
+            Status::Queued,
+            "waiting: needs 1 review",
+            &format!(
+                "Waiting to be taken in on b.\n\n\
+                 Needs 1 review on this commit before sluice takes it.\n\n\
+                 <!-- sluice:queue {block} -->"
+            ),
+        );
+        let said = g.status_words();
+        assert!(said.contains("pull requests b takes in:"), "{said}");
+        let line = format!(
+            "#{n} {} · waiting to be taken in by b: needs 1 review",
+            pull.title
+        );
+        assert!(said.contains(&line), "{said}");
+        let doc = g.status_document();
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        let row = row_of(&doc, n);
+        assert_eq!(row["queue"], block, "{doc}");
+        assert_eq!(row["state"], "waiting: needs 1 review", "{doc}");
     });
-    g.posted_elsewhere(
-        n,
-        &pull.head,
-        Status::Queued,
-        "waiting: needs 1 review",
-        &format!(
-            "Waiting to be taken in on b.\n\n\
-             Needs 1 review on this commit before sluice takes it.\n\n\
-             <!-- sluice:queue {block} -->"
-        ),
-    );
-    let said = g.status_words();
-    assert!(said.contains("pull requests b takes in:"), "{said}");
-    let line = format!(
-        "#{n} {} · waiting to be taken in by b: needs 1 review",
-        pull.title
-    );
-    assert!(said.contains(&line), "{said}");
-    let doc = g.status_document();
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    let row = row_of(&doc, n);
-    assert_eq!(row["queue"], block, "{doc}");
-    assert_eq!(row["state"], "waiting: needs 1 review", "{doc}");
 }
 
 /// request-intake-host, "No check on its head yet": host B keeps main,
@@ -3781,22 +3961,24 @@ fn waiting_for_a_review_there() {
 /// it waits to be taken in by B.
 #[test]
 fn no_check_on_its_head_yet() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.opened_here_held_by_b("fresh");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    g.commit_in(&w, &[("more.txt", "more\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let head = g.pull_from("unit/fresh").head;
-    assert_ne!(head, pull.head, "the submit pushed a new head");
-    let doc = g.status_document();
-    let row = row_of(&doc, n);
-    assert_eq!(row["head"], head.as_str(), "{doc}");
-    assert_eq!(row["queue"], Value::Null, "{doc}");
-    assert_eq!(row["state"], "waiting", "{doc}");
-    let said = g.status_words();
-    let line = format!("#{n} {} · waiting to be taken in by b", pull.title);
-    assert!(said.contains(&line), "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.opened_here_held_by_b("fresh");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        g.commit_in(&w, &[("more.txt", "more\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let head = g.pull_from("unit/fresh").head;
+        assert_ne!(head, pull.head, "the submit pushed a new head");
+        let doc = g.status_document();
+        let row = row_of(&doc, n);
+        assert_eq!(row["head"], head.as_str(), "{doc}");
+        assert_eq!(row["queue"], Value::Null, "{doc}");
+        assert_eq!(row["state"], "waiting", "{doc}");
+        let said = g.status_words();
+        let line = format!("#{n} {} · waiting to be taken in by b", pull.title);
+        assert!(said.contains(&line), "{said}");
+    });
 }
 
 /// request-intake-host, "The keeper and the check name different hosts":
@@ -3807,34 +3989,36 @@ fn no_check_on_its_head_yet() {
 /// policy's signer `b`, so main accepts it (137; record 0122, design D8).
 #[test]
 fn the_keeper_and_the_check_name_different_hosts() {
-    let g = OnGitHub::unled("", "");
-    g.signs("c", "b");
-    g.leads("c");
-    g.be("a");
-    let w = g.session("moved", &[("m.txt", "m\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/moved");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    let doc = g.status_document();
-    assert_eq!(
-        doc["taken_in_by"],
-        serde_json::json!({ "host": "c" }),
-        "{doc}"
-    );
-    let row = row_of(&doc, n);
-    assert_eq!(
-        (&row["queue"]["host"], &row["queue"]["submission"]),
-        (&"b".into(), &1406.into()),
-        "{doc}"
-    );
-    let said = g.status_words();
-    assert!(said.contains("pull requests c takes in:"), "{said}");
-    let line = format!(
-        "#{n} {} · submission 1406 on b · queued: next on main",
-        pull.title
-    );
-    assert!(said.contains(&line), "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.signs("c", "b");
+        g.leads("c");
+        g.be("a");
+        let w = g.session("moved", &[("m.txt", "m\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/moved");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        let doc = g.status_document();
+        assert_eq!(
+            doc["taken_in_by"],
+            serde_json::json!({ "host": "c" }),
+            "{doc}"
+        );
+        let row = row_of(&doc, n);
+        assert_eq!(
+            (&row["queue"]["host"], &row["queue"]["submission"]),
+            (&"b".into(), &1406.into()),
+            "{doc}"
+        );
+        let said = g.status_words();
+        assert!(said.contains("pull requests c takes in:"), "{said}");
+        let line = format!(
+            "#{n} {} · submission 1406 on b · queued: next on main",
+            pull.title
+        );
+        assert!(said.contains(&line), "{said}");
+    });
 }
 
 /// request-intake-host, "Merged", read by status: host A follows its pull
@@ -3843,21 +4027,23 @@ fn the_keeper_and_the_check_name_different_hosts() {
 /// the next status shows no row for it.
 #[test]
 fn a_status_says_a_merged_request_landed_once() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("merged");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    g.gh().merge(n).unwrap();
-    g.follow_due(n);
-    let said = g.status_words();
-    assert!(
-        said.contains(&format!("#{n} {} · landed", pull.title)),
-        "{said}"
-    );
-    assert!(g.follows()[n.to_string()].is_null(), "{}", g.follows());
-    let said = g.status_words();
-    assert!(!said.contains(&format!("#{n} ")), "{said}");
-    assert!(g.status_document()["pull_requests"].is_null());
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("merged");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        g.gh().merge(n).unwrap();
+        g.follow_due(n);
+        let said = g.status_words();
+        assert!(
+            said.contains(&format!("#{n} {} · landed", pull.title)),
+            "{said}"
+        );
+        assert!(g.follows()[n.to_string()].is_null(), "{}", g.follows());
+        let said = g.status_words();
+        assert!(!said.contains(&format!("#{n} ")), "{said}");
+        assert!(g.status_document()["pull_requests"].is_null());
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -3895,37 +4081,39 @@ impl OnGitHub {
 /// never withdrawn, its run ended, and a wait on it exits 0.
 #[test]
 fn landed_by_another_queue_while_queued() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, head) = g.by_hand("unit/elsewhere", &[("e.txt", Some("x\n"))], false);
-    g.step();
-    let id = g.of(n)[0]["id"].as_u64().unwrap();
-    assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.of(n));
-    let landing = g.landed_elsewhere(n, &head);
-    g.step();
-    let a = g.of(n);
-    assert_eq!(a.len(), 1, "{a:?}");
-    assert_eq!(a[0]["state"], "landed", "{a:?}");
-    assert_eq!(a[0]["landed_as"], landing.0.as_str());
-    assert_eq!(a[0]["landed_elsewhere"], true);
-    let log = g.log();
-    assert!(!log.iter().any(|l| l["event"] == "withdrawn"), "{log:?}");
-    assert!(
-        log.iter()
-            .any(|l| l["event"] == "found_landed" && l["to"] == landing.0.as_str()),
-        "{log:?}"
-    );
-    assert_eq!(
-        g.f.world.tip("main"),
-        landing,
-        "nothing more is landed of it"
-    );
-    assert_eq!(g.f.world.live_runs(), 0, "its run ended");
-    let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["state"], "landed");
-    assert_eq!(doc["landed_as"], landing.0.as_str());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/elsewhere", &[("e.txt", Some("x\n"))], false);
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap();
+        assert_eq!(g.of(n)[0]["state"], "testing", "{:?}", g.of(n));
+        let landing = g.landed_elsewhere(n, &head);
+        g.step();
+        let a = g.of(n);
+        assert_eq!(a.len(), 1, "{a:?}");
+        assert_eq!(a[0]["state"], "landed", "{a:?}");
+        assert_eq!(a[0]["landed_as"], landing.0.as_str());
+        assert_eq!(a[0]["landed_elsewhere"], true);
+        let log = g.log();
+        assert!(!log.iter().any(|l| l["event"] == "withdrawn"), "{log:?}");
+        assert!(
+            log.iter()
+                .any(|l| l["event"] == "found_landed" && l["to"] == landing.0.as_str()),
+            "{log:?}"
+        );
+        assert_eq!(
+            g.f.world.tip("main"),
+            landing,
+            "nothing more is landed of it"
+        );
+        assert_eq!(g.f.world.live_runs(), 0, "its run ended");
+        let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["state"], "landed");
+        assert_eq!(doc["landed_as"], landing.0.as_str());
+    });
 }
 
 /// 122: a submission withdrawn whose work the branch then took, as a copy
@@ -3934,32 +4122,34 @@ fn landed_by_another_queue_while_queued() {
 /// and by `sluice wait main` for its worktree, never as withdrawn.
 #[test]
 fn a_withdrawn_submission_whose_work_landed_is_reported_landed() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("withdrawn-landed", &[("w.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/withdrawn-landed");
-    let id = g.of(pull.number)[0]["id"].as_u64().unwrap();
-    let (code, said) = g.sluice(&["withdraw", &id.to_string()]);
-    assert_eq!(code, 0, "{said}");
-    let landing = g.landed_elsewhere(pull.number, &Rev::new(pull.head.clone()));
-    let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert_eq!(doc["landed_as"], landing.0.as_str());
-    assert_eq!(
-        g.of(pull.number)[0]["state"],
-        "withdrawn",
-        "its record stands"
-    );
-    let (code, said) = g.sluice(&["wait", "main", "--worktree", &w]);
-    assert_eq!(code, sluice::LANDED, "{said}");
-    assert!(
-        said.contains(&format!("landed as {}", &landing.0[..7])),
-        "{said}"
-    );
-    assert!(!said.contains("closed without landing"), "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("withdrawn-landed", &[("w.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/withdrawn-landed");
+        let id = g.of(pull.number)[0]["id"].as_u64().unwrap();
+        let (code, said) = g.sluice(&["withdraw", &id.to_string()]);
+        assert_eq!(code, 0, "{said}");
+        let landing = g.landed_elsewhere(pull.number, &Rev::new(pull.head.clone()));
+        let (code, out) = g.sluice(&["wait", &id.to_string(), "--json"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["state"], "landed", "{doc}");
+        assert_eq!(doc["landed_as"], landing.0.as_str());
+        assert_eq!(
+            g.of(pull.number)[0]["state"],
+            "withdrawn",
+            "its record stands"
+        );
+        let (code, said) = g.sluice(&["wait", "main", "--worktree", &w]);
+        assert_eq!(code, sluice::LANDED, "{said}");
+        assert!(
+            said.contains(&format!("landed as {}", &landing.0[..7])),
+            "{said}"
+        );
+        assert!(!said.contains("closed without landing"), "{said}");
+    });
 }
 
 /// 122; record 0100 D5: `sluice wait main` follows a pull request this host
@@ -3970,30 +4160,32 @@ fn a_withdrawn_submission_whose_work_landed_is_reported_landed() {
 /// without landing.
 #[test]
 fn a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("beside", &[("b.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/beside");
-    assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
-    let landing = std::cell::RefCell::new(None);
-    let pause = Then(Cell::new(0), |k| {
-        if k == 2 {
-            *landing.borrow_mut() =
-                Some(g.landed_elsewhere(pull.number, &Rev::new(pull.head.clone())));
-        }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("beside", &[("b.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/beside");
+        assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
+        let landing = std::cell::RefCell::new(None);
+        let pause = Then(Cell::new(0), |k| {
+            if k == 2 {
+                *landing.borrow_mut() =
+                    Some(g.landed_elsewhere(pull.number, &Rev::new(pull.head.clone())));
+            }
+        });
+        let (code, said) = g.sluice_pausing(
+            &["wait", "main", "--worktree", &w, "--timeout", "60s"],
+            &pause,
+        );
+        assert_eq!(code, sluice::LANDED, "{said}");
+        let landing = landing.into_inner().expect("landed while the wait went");
+        assert!(
+            said.contains(&format!("landed as {}", &landing.0[..7])),
+            "{said}"
+        );
+        assert!(!said.contains("closed without landing"), "{said}");
     });
-    let (code, said) = g.sluice_pausing(
-        &["wait", "main", "--worktree", &w, "--timeout", "60s"],
-        &pause,
-    );
-    assert_eq!(code, sluice::LANDED, "{said}");
-    let landing = landing.into_inner().expect("landed while the wait went");
-    assert!(
-        said.contains(&format!("landed as {}", &landing.0[..7])),
-        "{said}"
-    );
-    assert!(!said.contains("closed without landing"), "{said}");
 }
 
 /// 5, 120: the operator's withdrawal of a hand-opened pull request's
@@ -4001,18 +4193,20 @@ fn a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch()
 /// on, so a wait on it exits 4 at once.
 #[test]
 fn a_wait_on_a_request_the_operator_withdrew_exits_withdrawn() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, _) = g.by_hand("unit/rested", &[("r.txt", Some("x\n"))], false);
-    g.step();
-    let id = g.of(n)[0]["id"].as_u64().unwrap();
-    let (code, said) = g.sluice(&["withdraw", &id.to_string()]);
-    assert_eq!(code, 0, "{said}");
-    let (code, out) = g.sluice(&["wait", &id.to_string(), "--timeout", "20s", "--json"]);
-    assert_eq!(code, sluice::WITHDRAWN, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["state"], "withdrawn", "{doc}");
-    assert_eq!(doc["id"], id, "{doc}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, _) = g.by_hand("unit/rested", &[("r.txt", Some("x\n"))], false);
+        g.step();
+        let id = g.of(n)[0]["id"].as_u64().unwrap();
+        let (code, said) = g.sluice(&["withdraw", &id.to_string()]);
+        assert_eq!(code, 0, "{said}");
+        let (code, out) = g.sluice(&["wait", &id.to_string(), "--timeout", "20s", "--json"]);
+        assert_eq!(code, sluice::WITHDRAWN, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["state"], "withdrawn", "{doc}");
+        assert_eq!(doc["id"], id, "{doc}");
+    });
 }
 
 /// 67, 122; record 0100 D2, D4: a wait on a pull request's submission its
@@ -4021,35 +4215,37 @@ fn a_wait_on_a_request_the_operator_withdrew_exits_withdrawn() {
 /// that one's landing, naming it in `carried_by`.
 #[test]
 fn a_wait_follows_the_new_head_its_submit_withdrew_it_for() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("follow", &[("f.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/follow").number;
-    let first = g.of(n)[0]["id"].as_u64().unwrap();
-    let new = g.commit_in(&w, &[("more.txt", "more\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    let (code, out) = g.sluice(&["wait", &first.to_string(), "--timeout", "60s", "--json"]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    let subs = g.of(n);
-    let second = subs
-        .iter()
-        .find(|x| x["head"] == new.0.as_str())
-        .unwrap_or_else(|| panic!("{subs:?}"));
-    assert_eq!(second["state"], "landed", "{second}");
-    assert_eq!(doc["id"], first, "{doc}");
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert_eq!(doc["landed_elsewhere"], true, "{doc}");
-    assert_eq!(doc["landed_as"], second["landed_as"], "{doc}");
-    assert_eq!(
-        doc["carried_by"],
-        serde_json::json!({ "id": second["id"], "state": "landed" }),
-        "{doc}"
-    );
-    assert_eq!(g.of(n)[0]["state"], "withdrawn");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("follow", &[("f.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/follow").number;
+        let first = g.of(n)[0]["id"].as_u64().unwrap();
+        let new = g.commit_in(&w, &[("more.txt", "more\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        let (code, out) = g.sluice(&["wait", &first.to_string(), "--timeout", "60s", "--json"]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        let subs = g.of(n);
+        let second = subs
+            .iter()
+            .find(|x| x["head"] == new.0.as_str())
+            .unwrap_or_else(|| panic!("{subs:?}"));
+        assert_eq!(second["state"], "landed", "{second}");
+        assert_eq!(doc["id"], first, "{doc}");
+        assert_eq!(doc["state"], "landed", "{doc}");
+        assert_eq!(doc["landed_elsewhere"], true, "{doc}");
+        assert_eq!(doc["landed_as"], second["landed_as"], "{doc}");
+        assert_eq!(
+            doc["carried_by"],
+            serde_json::json!({ "id": second["id"], "state": "landed" }),
+            "{doc}"
+        );
+        assert_eq!(g.of(n)[0]["state"], "withdrawn");
+    });
 }
 
 /// 67, 120; record 0100 D2, D3: a pull request closed on the new head that
@@ -4062,29 +4258,31 @@ fn a_wait_follows_the_new_head_its_submit_withdrew_it_for() {
 /// submit's read of the request open.
 #[test]
 fn a_wait_exits_withdrawn_when_the_request_carrying_its_work_closes() {
-    let g = OnGitHub::unled("", "");
-    g.discovery(Duration::from_secs(3600));
-    g.f.sluice().as_peer(peer("a")).step("main").unwrap();
-    g.f.world.hold_runs(true);
-    let w = g.session("follow-closed", &[("c.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/follow-closed").number;
-    let first = g.of(n)[0]["id"].as_u64().unwrap();
-    g.commit_in(&w, &[("more.txt", "more\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    assert_eq!(g.of(n).len(), 2, "{:?}", g.of(n));
-    g.gh().close(n).unwrap();
-    g.interval_passes();
-    let (code, out) = g.sluice(&["wait", &first.to_string(), "--timeout", "60s", "--json"]);
-    assert_eq!(code, sluice::WITHDRAWN, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["id"], first, "{doc}");
-    assert_eq!(doc["state"], "withdrawn", "{doc}");
-    assert_eq!(
-        doc["carried_by"],
-        serde_json::json!({ "pull_request": n, "state": "closed" }),
-        "{out}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.discovery(Duration::from_secs(3600));
+        g.f.sluice().as_peer(peer("a")).step("main").unwrap();
+        g.f.world.hold_runs(true);
+        let w = g.session("follow-closed", &[("c.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/follow-closed").number;
+        let first = g.of(n)[0]["id"].as_u64().unwrap();
+        g.commit_in(&w, &[("more.txt", "more\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        assert_eq!(g.of(n).len(), 2, "{:?}", g.of(n));
+        g.gh().close(n).unwrap();
+        g.interval_passes();
+        let (code, out) = g.sluice(&["wait", &first.to_string(), "--timeout", "60s", "--json"]);
+        assert_eq!(code, sluice::WITHDRAWN, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["id"], first, "{doc}");
+        assert_eq!(doc["state"], "withdrawn", "{doc}");
+        assert_eq!(
+            doc["carried_by"],
+            serde_json::json!({ "pull_request": n, "state": "closed" }),
+            "{out}"
+        );
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -4126,50 +4324,52 @@ impl OnGitHub {
 /// and says sluice marked it a draft and what submits it again.
 #[test]
 fn a_submits_pull_request_sent_back_says_so() {
-    let g = OnGitHub::new("");
-    let w = g.session("blamed", &[("broken", "x\n")]);
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    let pull = g.pull_from("unit/blamed");
-    assert!(pull.draft, "{pull:?}");
-    assert_eq!(g.of_after(pull.number, 2).len(), 1, "{:?}", g.subs());
-    let head = Rev::new(pull.head.clone());
-    let (_, title, summary) = g.posted(&head).unwrap();
-    assert_eq!(title, "waiting: the next submit");
-    let held = g.forge.held().unwrap();
-    let sent = held
-        .posts
-        .iter()
-        .rfind(|(rev, name, _)| *rev == pull.head && name == "sluice")
-        .unwrap();
-    assert_eq!(
-        (sent.2.status, sent.2.title.as_str()),
-        (Status::Queued, "waiting: the next submit")
-    );
-    assert!(
-        summary.contains(
-            "The next `sluice submit main` from `unit/blamed`, or marking it ready for review, \
-             submits it again."
-        ),
-        "{summary}"
-    );
-    let delivered: Vec<String> = g
-        .comments(pull.number)
-        .into_iter()
-        .filter(|c| c.contains("told="))
-        .collect();
-    assert_eq!(delivered.len(), 1, "{delivered:?}");
-    let c = &delivered[0];
-    assert!(c.contains("`app:test` failed"), "{c}");
-    assert!(c.contains("[sluice's report]("), "{c}");
-    assert!(
-        c.contains(
-            "sluice marked it a draft. The next `sluice submit main` from `unit/blamed`, or \
-             marking it ready for review, submits it again."
-        ),
-        "{c}"
-    );
-    assert!(!c.contains("Push a fix"), "{c}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("blamed", &[("broken", "x\n")]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        let pull = g.pull_from("unit/blamed");
+        assert!(pull.draft, "{pull:?}");
+        assert_eq!(g.of_after(pull.number, 2).len(), 1, "{:?}", g.subs());
+        let head = Rev::new(pull.head.clone());
+        let (_, title, summary) = g.posted(&head).unwrap();
+        assert_eq!(title, "waiting: the next submit");
+        let held = g.forge.held().unwrap();
+        let sent = held
+            .posts
+            .iter()
+            .rfind(|(rev, name, _)| *rev == pull.head && name == "sluice")
+            .unwrap();
+        assert_eq!(
+            (sent.2.status, sent.2.title.as_str()),
+            (Status::Queued, "waiting: the next submit")
+        );
+        assert!(
+            summary.contains(
+                "The next `sluice submit main` from `unit/blamed`, or marking it ready for review, \
+                 submits it again."
+            ),
+            "{summary}"
+        );
+        let delivered: Vec<String> = g
+            .comments(pull.number)
+            .into_iter()
+            .filter(|c| c.contains("told="))
+            .collect();
+        assert_eq!(delivered.len(), 1, "{delivered:?}");
+        let c = &delivered[0];
+        assert!(c.contains("`app:test` failed"), "{c}");
+        assert!(c.contains("[sluice's report]("), "{c}");
+        assert!(
+            c.contains(
+                "sluice marked it a draft. The next `sluice submit main` from `unit/blamed`, or \
+                 marking it ready for review, submits it again."
+            ),
+            "{c}"
+        );
+        assert!(!c.contains("Push a fix"), "{c}");
+    });
 }
 
 /// Landed, merged by landing: the check is success and reads landed;
@@ -4178,28 +4378,30 @@ fn a_submits_pull_request_sent_back_says_so() {
 /// left, only the report (ADR 0044).
 #[test]
 fn landed_and_merged_by_landing() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
-    g.step_until("landed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "landed")
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
+        g.step_until("landed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "landed")
+        });
+        let landed = g.f.world.tip("main");
+        assert_eq!(g.f.world.parents(&landed).get(1), Some(&head));
+        let (status, title, _) = g.posted(&head).unwrap();
+        assert_eq!(status, Status::Success);
+        assert!(title.starts_with("landed as "), "{title}");
+        g.step();
+        let pull = g.forge.held().unwrap().pulls[0].clone();
+        assert!(!pull.open, "GitHub shows it merged");
+        let comments = g.comments(n);
+        assert!(
+            comments.iter().all(|c| !c.contains("told=")),
+            "{comments:?}"
+        );
+        assert!(g
+            .report(n)
+            .unwrap()
+            .contains("## sluice: landed on main as "));
     });
-    let landed = g.f.world.tip("main");
-    assert_eq!(g.f.world.parents(&landed).get(1), Some(&head));
-    let (status, title, _) = g.posted(&head).unwrap();
-    assert_eq!(status, Status::Success);
-    assert!(title.starts_with("landed as "), "{title}");
-    g.step();
-    let pull = g.forge.held().unwrap().pulls[0].clone();
-    assert!(!pull.open, "GitHub shows it merged");
-    let comments = g.comments(n);
-    assert!(
-        comments.iter().all(|c| !c.contains("told=")),
-        "{comments:?}"
-    );
-    assert!(g
-        .report(n)
-        .unwrap()
-        .contains("## sluice: landed on main as "));
 }
 
 /// 51, C.5; outcome-delivery spec, "A request's landing is posted" and "A
@@ -4211,59 +4413,61 @@ fn landed_and_merged_by_landing() {
 /// hand-over (record 0102, design D5).
 #[test]
 fn a_requests_post_confirms_its_outcome_on_receipt() {
-    let g = OnGitHub::new("");
-    let (n, head) = g.by_hand("unit/delivered", &[("t.txt", Some("t\n"))], false);
-    g.step_until("landed", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "landed")
-    });
-    let id = g.of(n)[0]["id"].clone();
-    let key = format!("{id}:landed");
-    let reader = format!("pull/{n}");
-    g.step_until("posted", |g| !g.logged("handed", &id).is_empty());
-    let delivery = g.delivery(&id);
-    assert_eq!(delivery["key"], key.as_str(), "{delivery}");
-    assert_eq!(delivery["state"], "done", "{delivery}");
-    let handed = g.logged("handed", &id);
-    assert_eq!(handed.len(), 1, "{handed:?}");
-    assert_eq!(handed[0]["by"], "pull-request");
-    assert_eq!(handed[0]["to"], reader.as_str());
-    let confirmed = g.logged("confirmed", &id);
-    assert_eq!(confirmed.len(), 1, "{confirmed:?}");
-    assert_eq!(confirmed[0]["reader"], reader.as_str());
-    assert_eq!(confirmed[0]["by"], "pull-request");
-    g.f.world.session("unit/delivered", "unit/delivered", &head);
-    let (code, out) = g.sluice(&["inbox", "--worktree", "unit/delivered", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc, serde_json::json!({ "outcomes": [] }));
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, head) = g.by_hand("unit/delivered", &[("t.txt", Some("t\n"))], false);
+        g.step_until("landed", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "landed")
+        });
+        let id = g.of(n)[0]["id"].clone();
+        let key = format!("{id}:landed");
+        let reader = format!("pull/{n}");
+        g.step_until("posted", |g| !g.logged("handed", &id).is_empty());
+        let delivery = g.delivery(&id);
+        assert_eq!(delivery["key"], key.as_str(), "{delivery}");
+        assert_eq!(delivery["state"], "done", "{delivery}");
+        let handed = g.logged("handed", &id);
+        assert_eq!(handed.len(), 1, "{handed:?}");
+        assert_eq!(handed[0]["by"], "pull-request");
+        assert_eq!(handed[0]["to"], reader.as_str());
+        let confirmed = g.logged("confirmed", &id);
+        assert_eq!(confirmed.len(), 1, "{confirmed:?}");
+        assert_eq!(confirmed[0]["reader"], reader.as_str());
+        assert_eq!(confirmed[0]["by"], "pull-request");
+        g.f.world.session("unit/delivered", "unit/delivered", &head);
+        let (code, out) = g.sluice(&["inbox", "--worktree", "unit/delivered", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc, serde_json::json!({ "outcomes": [] }));
 
-    let (m, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
-    g.forge.refuse_posts(true);
-    // Each step whose post GitHub refuses fails, as it says.
-    let step = || {
-        g.interval_passes();
-        g.sluice(&["step", "main"])
-    };
-    for _ in 0..20 {
-        if g.of(m).iter().any(|s| s["state"] == "failed") {
-            break;
+        let (m, _) = g.by_hand("unit/broken", &[("broken", Some("x\n"))], false);
+        g.forge.refuse_posts(true);
+        // Each step whose post GitHub refuses fails, as it says.
+        let step = || {
+            g.interval_passes();
+            g.sluice(&["step", "main"])
+        };
+        for _ in 0..20 {
+            if g.of(m).iter().any(|s| s["state"] == "failed") {
+                break;
+            }
+            step();
         }
-        step();
-    }
-    for _ in 0..2 {
-        step();
-    }
-    let id = g.of(m)[0]["id"].clone();
-    assert_eq!(g.of(m)[0]["state"], "failed", "{:?}", g.subs());
-    let delivery = g.delivery(&id);
-    assert_eq!(
-        delivery["reader"],
-        format!("pull/{m}").as_str(),
-        "{delivery}"
-    );
-    assert_eq!(delivery["state"], "owed", "{delivery}");
-    assert_eq!(delivery["handed"], serde_json::json!([]), "{delivery}");
-    assert!(g.logged("handed", &id).is_empty());
+        for _ in 0..2 {
+            step();
+        }
+        let id = g.of(m)[0]["id"].clone();
+        assert_eq!(g.of(m)[0]["state"], "failed", "{:?}", g.subs());
+        let delivery = g.delivery(&id);
+        assert_eq!(
+            delivery["reader"],
+            format!("pull/{m}").as_str(),
+            "{delivery}"
+        );
+        assert_eq!(delivery["state"], "owed", "{delivery}");
+        assert_eq!(delivery["handed"], serde_json::json!([]), "{delivery}");
+        assert!(g.logged("handed", &id).is_empty());
+    });
 }
 
 /// D1: the queue a check's summary carries in its block, as a program
@@ -4292,49 +4496,51 @@ fn id_of(subs: &[Value]) -> u64 {
 /// either (D1; rule core.32).
 #[test]
 fn the_check_names_its_host_and_queue() {
-    let g = OnGitHub::unled("reviews = 1", "parallel = 1\n");
-    g.leads("b");
-    g.f.world.hold_runs(true);
-    let (a, a_head) = g.by_hand("unit/ahead", &[("a.txt", Some("a\n"))], false);
-    let (b, b_head) = g.by_hand("unit/behind", &[("b.txt", Some("b\n"))], false);
-    let (_, c_head) = g.by_hand("unit/unreviewed", &[("c.txt", Some("c\n"))], false);
-    for (n, head) in [(a, &a_head), (b, &b_head)] {
-        g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
-    }
-    g.step();
-    let (ahead, behind) = (id_of(&g.of(a)), id_of(&g.of(b)));
-    let (status, title, summary) = g.posted(&b_head).unwrap();
-    assert_eq!(status, Status::Queued);
-    assert_eq!(title, format!("queued behind #{a}"));
-    assert!(
-        summary.starts_with(&format!("Submission {behind} on b.\n\n")),
-        "{summary}"
-    );
-    assert_eq!(
-        block(&summary),
-        serde_json::json!({
-            "host": "b", "taken_in": true, "submission": behind, "state": "queued",
-            "ahead": [{ "submission": ahead, "pull_request": a }], "waits_for": [],
-        })
-    );
-    let (_, title, summary) = g.posted(&c_head).unwrap();
-    assert_eq!(title, "waiting: needs 1 review");
-    assert!(
-        summary.starts_with("Waiting to be taken in on b.\n\n"),
-        "{summary}"
-    );
-    assert_eq!(
-        block(&summary),
-        serde_json::json!({
-            "host": "b", "taken_in": false, "submission": null, "state": null,
-            "ahead": [], "waits_for": ["1 review"],
-        })
-    );
-    g.step();
-    let (on_b, on_c) = (g.posts_on(&b_head), g.posts_on(&c_head));
-    g.step();
-    assert_eq!(g.posts_on(&b_head), on_b, "{:?}", g.posted(&b_head));
-    assert_eq!(g.posts_on(&c_head), on_c, "{:?}", g.posted(&c_head));
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "reviews = 1", "parallel = 1\n");
+        g.leads("b");
+        g.f.world.hold_runs(true);
+        let (a, a_head) = g.by_hand("unit/ahead", &[("a.txt", Some("a\n"))], false);
+        let (b, b_head) = g.by_hand("unit/behind", &[("b.txt", Some("b\n"))], false);
+        let (_, c_head) = g.by_hand("unit/unreviewed", &[("c.txt", Some("c\n"))], false);
+        for (n, head) in [(a, &a_head), (b, &b_head)] {
+            g.gh().review(n, "reviewer", "APPROVED", &head.0).unwrap();
+        }
+        g.step();
+        let (ahead, behind) = (id_of(&g.of(a)), id_of(&g.of(b)));
+        let (status, title, summary) = g.posted(&b_head).unwrap();
+        assert_eq!(status, Status::Queued);
+        assert_eq!(title, format!("queued behind #{a}"));
+        assert!(
+            summary.starts_with(&format!("Submission {behind} on b.\n\n")),
+            "{summary}"
+        );
+        assert_eq!(
+            block(&summary),
+            serde_json::json!({
+                "host": "b", "taken_in": true, "submission": behind, "state": "queued",
+                "ahead": [{ "submission": ahead, "pull_request": a }], "waits_for": [],
+            })
+        );
+        let (_, title, summary) = g.posted(&c_head).unwrap();
+        assert_eq!(title, "waiting: needs 1 review");
+        assert!(
+            summary.starts_with("Waiting to be taken in on b.\n\n"),
+            "{summary}"
+        );
+        assert_eq!(
+            block(&summary),
+            serde_json::json!({
+                "host": "b", "taken_in": false, "submission": null, "state": null,
+                "ahead": [], "waits_for": ["1 review"],
+            })
+        );
+        g.step();
+        let (on_b, on_c) = (g.posts_on(&b_head), g.posts_on(&c_head));
+        g.step();
+        assert_eq!(g.posts_on(&b_head), on_b, "{:?}", g.posted(&b_head));
+        assert_eq!(g.posts_on(&c_head), on_c, "{:?}", g.posted(&c_head));
+    });
 }
 
 /// pull-request-status, "The queue ahead moves": once the submission ahead
@@ -4342,35 +4548,37 @@ fn the_check_names_its_host_and_queue() {
 /// submission with nothing ahead of it (D1).
 #[test]
 fn the_queue_block_moves_with_the_queue_ahead() {
-    let g = OnGitHub::unled("", "parallel = 1\n");
-    g.leads("b");
-    g.f.world.hold_runs(true);
-    let (a, _) = g.by_hand("unit/first", &[("f.txt", Some("f\n"))], false);
-    let (b, b_head) = g.by_hand("unit/second", &[("s.txt", Some("s\n"))], false);
-    g.step();
-    let (ahead, behind) = (id_of(&g.of(a)), id_of(&g.of(b)));
-    let before = block(&g.posted(&b_head).unwrap().2);
-    assert_eq!(
-        before["ahead"],
-        serde_json::json!([{ "submission": ahead, "pull_request": a }])
-    );
-    g.f.world.complete_all();
-    g.step_until("the first landed", |g| {
-        g.of(a).first().is_some_and(|s| s["state"] == "landed")
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
+        g.leads("b");
+        g.f.world.hold_runs(true);
+        let (a, _) = g.by_hand("unit/first", &[("f.txt", Some("f\n"))], false);
+        let (b, b_head) = g.by_hand("unit/second", &[("s.txt", Some("s\n"))], false);
+        g.step();
+        let (ahead, behind) = (id_of(&g.of(a)), id_of(&g.of(b)));
+        let before = block(&g.posted(&b_head).unwrap().2);
+        assert_eq!(
+            before["ahead"],
+            serde_json::json!([{ "submission": ahead, "pull_request": a }])
+        );
+        g.f.world.complete_all();
+        g.step_until("the first landed", |g| {
+            g.of(a).first().is_some_and(|s| s["state"] == "landed")
+        });
+        g.step();
+        let (_, title, summary) = g.posted(&b_head).unwrap();
+        assert!(
+            title == "queued: next on main" || title == format!("testing main + #{b}"),
+            "{title}"
+        );
+        assert!(
+            summary.starts_with(&format!("Submission {behind} on b.\n\n")),
+            "{summary}"
+        );
+        let after = block(&summary);
+        assert_eq!(after["submission"], behind, "{after}");
+        assert_eq!(after["ahead"], serde_json::json!([]), "{after}");
     });
-    g.step();
-    let (_, title, summary) = g.posted(&b_head).unwrap();
-    assert!(
-        title == "queued: next on main" || title == format!("testing main + #{b}"),
-        "{title}"
-    );
-    assert!(
-        summary.starts_with(&format!("Submission {behind} on b.\n\n")),
-        "{summary}"
-    );
-    let after = block(&summary);
-    assert_eq!(after["submission"], behind, "{after}");
-    assert_eq!(after["ahead"], serde_json::json!([]), "{after}");
 }
 
 /// pull-request-status, "each submission ahead of it": the check's block
@@ -4381,55 +4589,57 @@ fn the_queue_block_moves_with_the_queue_ahead() {
 /// names only the first again, the third's both (6, 7; D1).
 #[test]
 fn the_queue_block_follows_the_queues_order() {
-    let g = OnGitHub::unled("", "parallel = 1\n");
-    g.leads("b");
-    g.f.world.hold_runs(true);
-    let (a, _) = g.by_hand("unit/tested", &[("t.txt", Some("t\n"))], false);
-    let (b, b_head) = g.by_hand("unit/second", &[("b.txt", Some("b\n"))], false);
-    let (c, c_head) = g.by_hand("unit/third", &[("c.txt", Some("c\n"))], false);
-    g.step();
-    let (first, second, third) = (id_of(&g.of(a)), id_of(&g.of(b)), id_of(&g.of(c)));
-    let amend = |args: &[&str]| {
-        let (code, said) = g.sluice(&[&["amend", &third.to_string()], args].concat());
-        assert_eq!(code, 0, "{said}");
-    };
-    let shown = |head: &Rev| {
-        let (_, title, summary) = g.posted(head).unwrap();
-        (title, block(&summary)["ahead"].clone())
-    };
-    let entry = |submission: u64, n: u64| serde_json::json!({ "submission": submission, "pull_request": n });
-    amend(&["--priority", "5"]);
-    g.step();
-    assert_eq!(
-        shown(&b_head),
-        (
-            format!("queued behind #{a}, #{c}"),
-            serde_json::json!([entry(first, a), entry(third, c)])
-        )
-    );
-    assert_eq!(
-        shown(&c_head),
-        (
-            format!("queued behind #{a}"),
-            serde_json::json!([entry(first, a)])
-        )
-    );
-    amend(&["--after", &second.to_string()]);
-    g.step();
-    assert_eq!(
-        shown(&b_head),
-        (
-            format!("queued behind #{a}"),
-            serde_json::json!([entry(first, a)])
-        )
-    );
-    assert_eq!(
-        shown(&c_head),
-        (
-            format!("queued behind #{a}, #{b}"),
-            serde_json::json!([entry(first, a), entry(second, b)])
-        )
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
+        g.leads("b");
+        g.f.world.hold_runs(true);
+        let (a, _) = g.by_hand("unit/tested", &[("t.txt", Some("t\n"))], false);
+        let (b, b_head) = g.by_hand("unit/second", &[("b.txt", Some("b\n"))], false);
+        let (c, c_head) = g.by_hand("unit/third", &[("c.txt", Some("c\n"))], false);
+        g.step();
+        let (first, second, third) = (id_of(&g.of(a)), id_of(&g.of(b)), id_of(&g.of(c)));
+        let amend = |args: &[&str]| {
+            let (code, said) = g.sluice(&[&["amend", &third.to_string()], args].concat());
+            assert_eq!(code, 0, "{said}");
+        };
+        let shown = |head: &Rev| {
+            let (_, title, summary) = g.posted(head).unwrap();
+            (title, block(&summary)["ahead"].clone())
+        };
+        let entry = |submission: u64, n: u64| serde_json::json!({ "submission": submission, "pull_request": n });
+        amend(&["--priority", "5"]);
+        g.step();
+        assert_eq!(
+            shown(&b_head),
+            (
+                format!("queued behind #{a}, #{c}"),
+                serde_json::json!([entry(first, a), entry(third, c)])
+            )
+        );
+        assert_eq!(
+            shown(&c_head),
+            (
+                format!("queued behind #{a}"),
+                serde_json::json!([entry(first, a)])
+            )
+        );
+        amend(&["--after", &second.to_string()]);
+        g.step();
+        assert_eq!(
+            shown(&b_head),
+            (
+                format!("queued behind #{a}"),
+                serde_json::json!([entry(first, a)])
+            )
+        );
+        assert_eq!(
+            shown(&c_head),
+            (
+                format!("queued behind #{a}, #{b}"),
+                serde_json::json!([entry(first, a), entry(second, b)])
+            )
+        );
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -4441,28 +4651,30 @@ fn the_queue_block_follows_the_queues_order() {
 /// <id>` does.
 #[test]
 fn wait_follows_a_pull_requests_submission() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("taken", &[("t.txt", "x\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-    let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "2s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let record: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(record["id"], id, "{record}");
-    assert!(
-        record["state"] == "queued" || record["state"] == "testing",
-        "{record}"
-    );
-    assert!(record.get("pull_request").is_none(), "{record}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("taken", &[("t.txt", "x\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+        let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "2s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let record: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(record["id"], id, "{record}");
+        assert!(
+            record["state"] == "queued" || record["state"] == "testing",
+            "{record}"
+        );
+        assert!(record.get("pull_request").is_none(), "{record}");
+    });
 }
 
 /// submission-wait, "Taken in here, out of time": this host took the
@@ -4472,37 +4684,39 @@ fn wait_follows_a_pull_requests_submission() {
 /// wait <id>` (record 0130 D5).
 #[test]
 fn a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("record", &[("r.txt", "x\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-    let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
-    let wait = |rest: &[&str]| {
-        g.sluice(
-            &[
-                &["wait", "main", "--worktree", &w, "--timeout", "2s"][..],
-                rest,
-            ]
-            .concat(),
-        )
-    };
-    let (code, out) = wait(&["--json"]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let record: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(record["id"], id, "{record}");
-    assert!(
-        record["state"] == "queued" || record["state"] == "testing",
-        "{record}"
-    );
-    assert!(record.get("wait").is_none(), "{record}");
-    let (code, out) = wait(&[]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let last = out.lines().rfind(|l| !l.trim().is_empty());
-    assert_eq!(
-        last,
-        Some(format!("still waiting: sluice wait {id}").as_str()),
-        "{out}"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("record", &[("r.txt", "x\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+        let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
+        let wait = |rest: &[&str]| {
+            g.sluice(
+                &[
+                    &["wait", "main", "--worktree", &w, "--timeout", "2s"][..],
+                    rest,
+                ]
+                .concat(),
+            )
+        };
+        let (code, out) = wait(&["--json"]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let record: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(record["id"], id, "{record}");
+        assert!(
+            record["state"] == "queued" || record["state"] == "testing",
+            "{record}"
+        );
+        assert!(record.get("wait").is_none(), "{record}");
+        let (code, out) = wait(&[]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let last = out.lines().rfind(|l| !l.trim().is_empty());
+        assert_eq!(
+            last,
+            Some(format!("still waiting: sluice wait {id}").as_str()),
+            "{out}"
+        );
+    });
 }
 
 /// submission-wait, "Into another branch" and "A branch that takes no
@@ -4513,26 +4727,28 @@ fn a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record() {
 /// 1 and follows nothing (record 0130 D3).
 #[test]
 fn a_wait_by_pull_request_into_another_branch_is_not_found() {
-    let g = OnGitHub::with_bolt();
-    let head = g.branch(&[("x.txt", Some("x\n"))]);
-    let n = g
-        .gh()
-        .open_by("person", "bolt/x", "unit/into-bolt", &head.0, false, None)
-        .unwrap();
-    let number = n.to_string();
-    let (code, out) = g.sluice(&["wait", "main", "--pull-request", &number, "--json"]);
-    assert_eq!(code, sluice::FAILED, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["error"]["kind"], "not_found", "{doc}");
-    assert_eq!(
-        doc["error"]["message"],
-        format!("no pull request #{n} into main").as_str(),
-        "{doc}"
-    );
-    let (code, out) = g.sluice(&["wait", "bolt/x", "--pull-request", &number]);
-    assert_eq!(code, sluice::FAILED, "{out}");
-    assert_eq!(out, format!("no pull request #{n} into bolt/x\n"));
-    assert!(g.subs().is_empty(), "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        let head = g.branch(&[("x.txt", Some("x\n"))]);
+        let n = g
+            .gh()
+            .open_by("person", "bolt/x", "unit/into-bolt", &head.0, false, None)
+            .unwrap();
+        let number = n.to_string();
+        let (code, out) = g.sluice(&["wait", "main", "--pull-request", &number, "--json"]);
+        assert_eq!(code, sluice::FAILED, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], "not_found", "{doc}");
+        assert_eq!(
+            doc["error"]["message"],
+            format!("no pull request #{n} into main").as_str(),
+            "{doc}"
+        );
+        let (code, out) = g.sluice(&["wait", "bolt/x", "--pull-request", &number]);
+        assert_eq!(code, sluice::FAILED, "{out}");
+        assert_eq!(out, format!("no pull request #{n} into bolt/x\n"));
+        assert!(g.subs().is_empty(), "{:?}", g.subs());
+    });
 }
 
 /// submission-wait, "Taken in here, out of time", by its number: this host
@@ -4542,27 +4758,29 @@ fn a_wait_by_pull_request_into_another_branch_is_not_found() {
 /// --json` prints it (record 0130 D2, D5).
 #[test]
 fn a_wait_by_pull_request_taken_in_here_prints_its_record() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("here", &[("h.txt", "x\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-    let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
-    let n = doc["pull_request"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{doc}"));
-    g.step();
-    let wait = |target: &str, rest: &[&str]| {
-        let (code, out) =
-            g.sluice(&[&["wait", target, "--timeout", "2s", "--json"][..], rest].concat());
-        assert_eq!(code, sluice::WAITING, "{out}");
-        serde_json::from_str::<Value>(&out).unwrap()
-    };
-    let record = wait("main", &["--pull-request", &n.to_string()]);
-    assert_eq!(record["id"], id, "{record}");
-    assert_eq!(record["state"], "testing", "{record}");
-    assert!(record.get("wait").is_none(), "{record}");
-    let by_id = wait(&id.to_string(), &[]);
-    assert_eq!(record, by_id);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("here", &[("h.txt", "x\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+        let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
+        let n = doc["pull_request"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{doc}"));
+        g.step();
+        let wait = |target: &str, rest: &[&str]| {
+            let (code, out) =
+                g.sluice(&[&["wait", target, "--timeout", "2s", "--json"][..], rest].concat());
+            assert_eq!(code, sluice::WAITING, "{out}");
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let record = wait("main", &["--pull-request", &n.to_string()]);
+        assert_eq!(record["id"], id, "{record}");
+        assert_eq!(record["state"], "testing", "{record}");
+        assert!(record.get("wait").is_none(), "{record}");
+        let by_id = wait(&id.to_string(), &[]);
+        assert_eq!(record, by_id);
+    });
 }
 
 /// submission-wait, "Another worktree's pull request": worktree `unit/a`
@@ -4574,47 +4792,50 @@ fn a_wait_by_pull_request_taken_in_here_prints_its_record() {
 /// landing over (51; rule core.52; record 0130 D2).
 #[test]
 fn a_wait_by_another_worktrees_pull_request_hands_nothing_over() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let submitted = |name: &str| {
-        let w = g.session(name, &[(&format!("{name}.txt"), "x\n")]);
-        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
-        let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
-        (w, id, doc["pull_request"].clone())
-    };
-    let (a, a_id, a_n) = submitted("a");
-    let (b, b_id, _) = submitted("b");
-    g.forge.refuse_posts(true);
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &b,
-        "--pull-request",
-        &a_n.to_string(),
-        "--timeout",
-        "1m",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let record: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(record["id"], a_id, "{record}");
-    assert_ne!(record["id"], b_id, "{record}");
-    assert_eq!(record["state"], "landed", "{record}");
-    let id = Value::from(a_id);
-    assert_eq!(g.delivery(&id)["state"], "owed", "{}", g.delivery(&id));
-    assert_eq!(g.delivery(&id)["handed"], serde_json::json!([]));
-    let (code, out) = g.sluice(&["inbox", "--worktree", &a, "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    let outcomes = doc["outcomes"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{doc}"));
-    assert_eq!(outcomes.len(), 1, "{doc}");
-    assert_eq!(outcomes[0]["id"], a_id, "{doc}");
-    assert_eq!(outcomes[0]["state"], "landed", "{doc}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let submitted = |name: &str| {
+            let w = g.session(name, &[(&format!("{name}.txt"), "x\n")]);
+            let doc: Value =
+                serde_json::from_str(&g.submitted(&w, &["--no-wait", "--json"])).unwrap();
+            let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
+            (w, id, doc["pull_request"].clone())
+        };
+        let (a, a_id, a_n) = submitted("a");
+        let (b, b_id, _) = submitted("b");
+        g.forge.refuse_posts(true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &b,
+            "--pull-request",
+            &a_n.to_string(),
+            "--timeout",
+            "1m",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let record: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(record["id"], a_id, "{record}");
+        assert_ne!(record["id"], b_id, "{record}");
+        assert_eq!(record["state"], "landed", "{record}");
+        let id = Value::from(a_id);
+        assert_eq!(g.delivery(&id)["state"], "owed", "{}", g.delivery(&id));
+        assert_eq!(g.delivery(&id)["handed"], serde_json::json!([]));
+        let (code, out) = g.sluice(&["inbox", "--worktree", &a, "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        let outcomes = doc["outcomes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{doc}"));
+        assert_eq!(outcomes.len(), 1, "{doc}");
+        assert_eq!(outcomes[0]["id"], a_id, "{doc}");
+        assert_eq!(outcomes[0]["state"], "landed", "{doc}");
+    });
 }
 
 /// 122, 123: a waiting submit whose pull request's submission lands, and
@@ -4623,24 +4844,26 @@ fn a_wait_by_another_worktrees_pull_request_hands_nothing_over() {
 /// nothing failed after the landing.
 #[test]
 fn a_landing_stands_when_its_release_then_fails() {
-    let g = OnGitHub::new("");
-    let w = g.session("release", &[("r.txt", "r\n")]);
-    g.f.world.fail_next_release();
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::LANDED, "{said}");
-    let n = g.pull_from("unit/release").number;
-    assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
-    let main = g.f.world.tip("main");
-    assert!(
-        said.lines()
-            .any(|l| l.starts_with("could not release sluice/try/main/")),
-        "{said}"
-    );
-    assert!(
-        said.ends_with(&format!("passed · landed as {}\n", &main.0[..7])),
-        "{said}"
-    );
-    assert!(!said.contains("sluice: after the landing: "), "{said}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("release", &[("r.txt", "r\n")]);
+        g.f.world.fail_next_release();
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::LANDED, "{said}");
+        let n = g.pull_from("unit/release").number;
+        assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
+        let main = g.f.world.tip("main");
+        assert!(
+            said.lines()
+                .any(|l| l.starts_with("could not release sluice/try/main/")),
+            "{said}"
+        );
+        assert!(
+            said.ends_with(&format!("passed · landed as {}\n", &main.0[..7])),
+            "{said}"
+        );
+        assert!(!said.contains("sluice: after the landing: "), "{said}");
+    });
 }
 
 /// Blamed, then submitted again on the same head (120): the submit marks
@@ -4649,34 +4872,36 @@ fn a_landing_stands_when_its_release_then_fails() {
 /// who fixes it, and the request is held for the next submit again.
 #[test]
 fn blamed_then_submitted_again_on_the_same_head() {
-    let g = OnGitHub::new("");
-    let w = g.session("again", &[("broken", "x\n")]);
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    let pull = g.pull_from("unit/again");
-    let n = pull.number;
-    assert!(pull.draft, "{pull:?}");
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    assert!(
-        said.contains(&format!("updated #{n}")) && said.contains("marked ready for review"),
-        "{said}"
-    );
-    assert!(!said.contains("nothing was queued or run again"), "{said}");
-    assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
-    assert!(said.contains("failed: app:test"), "{said}");
-    assert!(
-        said.lines().last().is_some_and(
-            |l| l == "the agent working in unit/again fixes it there and submits again"
-        ),
-        "{said}"
-    );
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], pull.head.as_str());
-    assert_eq!(subs[1]["state"], "failed", "{subs:?}");
-    assert!(g.pull_from("unit/again").draft);
-    assert_eq!(g.of_after(n, 2).len(), 2, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("again", &[("broken", "x\n")]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        let pull = g.pull_from("unit/again");
+        let n = pull.number;
+        assert!(pull.draft, "{pull:?}");
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        assert!(
+            said.contains(&format!("updated #{n}")) && said.contains("marked ready for review"),
+            "{said}"
+        );
+        assert!(!said.contains("nothing was queued or run again"), "{said}");
+        assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
+        assert!(said.contains("failed: app:test"), "{said}");
+        assert!(
+            said.lines().last().is_some_and(
+                |l| l == "the agent working in unit/again fixes it there and submits again"
+            ),
+            "{said}"
+        );
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], pull.head.as_str());
+        assert_eq!(subs[1]["state"], "failed", "{subs:?}");
+        assert!(g.pull_from("unit/again").draft);
+        assert_eq!(g.of_after(n, 2).len(), 2, "{:?}", g.subs());
+    });
 }
 
 /// Timed out, then submitted again on the same head: the advice to submit
@@ -4684,27 +4909,29 @@ fn blamed_then_submitted_again_on_the_same_head() {
 /// run again".
 #[test]
 fn timed_out_then_submitted_again_on_the_same_head() {
-    let g = OnGitHub::timed("2s");
-    g.f.world.hangs("app:test");
-    let w = g.session("slowly", &[("s.txt", "x\n")]);
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    assert!(
-        said.contains(
-            "if the host was slow, the agent working in unit/slowly submits the same head again"
-        ),
-        "{said}"
-    );
-    assert!(!said.contains("draft"), "{said}");
-    let n = g.pull_from("unit/slowly").number;
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    assert!(!said.contains("nothing was queued or run again"), "{said}");
-    assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
-    assert!(said.contains("timed out"), "{said}");
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["result"], "timed out", "{subs:?}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::timed(&kit, "2s");
+        g.f.world.hangs("app:test");
+        let w = g.session("slowly", &[("s.txt", "x\n")]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        assert!(
+            said.contains(
+                "if the host was slow, the agent working in unit/slowly submits the same head again"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("draft"), "{said}");
+        let n = g.pull_from("unit/slowly").number;
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        assert!(!said.contains("nothing was queued or run again"), "{said}");
+        assert!(said.contains(&format!("testing main + #{n} ·")), "{said}");
+        assert!(said.contains("timed out"), "{said}");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["result"], "timed out", "{subs:?}");
+    });
 }
 
 /// A submit on a queued pull request replaces its submission: the submit
@@ -4712,31 +4939,33 @@ fn timed_out_then_submitted_again_on_the_same_head() {
 /// with no draft and no hold.
 #[test]
 fn a_new_head_submitted_while_queued() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let w = g.session("replaced", &[("r.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/replaced").number;
-    let first = g.of(n);
-    assert_eq!(first.len(), 1, "{first:?}");
-    let new = g.commit_in(&w, &[("more.txt", "more\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(
-        said.contains(&format!("withdrew its submission {}", first[0]["id"])),
-        "{said}"
-    );
-    let pull = g.pull_from("unit/replaced");
-    assert!(!pull.draft && pull.head == new.0, "{pull:?}");
-    let subs = g.of_after(n, 1);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert_eq!(subs[0]["withdrawn"]["by"], "unit/replaced");
-    assert_eq!(subs[1]["head"], new.0.as_str());
-    assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
-    assert_ne!(
-        g.posted(&new).map(|p| p.1),
-        Some("waiting: the next submit".into())
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let w = g.session("replaced", &[("r.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/replaced").number;
+        let first = g.of(n);
+        assert_eq!(first.len(), 1, "{first:?}");
+        let new = g.commit_in(&w, &[("more.txt", "more\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(
+            said.contains(&format!("withdrew its submission {}", first[0]["id"])),
+            "{said}"
+        );
+        let pull = g.pull_from("unit/replaced");
+        assert!(!pull.draft && pull.head == new.0, "{pull:?}");
+        let subs = g.of_after(n, 1);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert_eq!(subs[0]["withdrawn"]["by"], "unit/replaced");
+        assert_eq!(subs[1]["head"], new.0.as_str());
+        assert_ne!(subs[1]["state"], "withdrawn", "{subs:?}");
+        assert_ne!(
+            g.posted(&new).map(|p| p.1),
+            Some("waiting: the next submit".into())
+        );
+    });
 }
 
 /// Submitted by the operator's ops: an agent's pull request, sent back, is
@@ -4745,30 +4974,32 @@ fn a_new_head_submitted_while_queued() {
 /// agent, and lands.
 #[test]
 fn submitted_by_the_operators_ops() {
-    let g = OnGitHub::new("");
-    let w = g.session("unit-1", &[("broken", "x\n")]);
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::FAILED, "{said}");
-    let n = g.pull_from("unit/unit-1").number;
-    assert!(g.pull_from("unit/unit-1").draft);
-    let at = g.f.seams().driver.session(&w).unwrap().head;
-    let fixed = g.f.world.work_saying(&at, &[("broken", None)], "ops's fix");
-    g.f.world.session(&w, "madswan-ops", &fixed);
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(said.contains("marked ready for review"), "{said}");
-    let pull = g.pull_from("unit/unit-1");
-    assert!(!pull.draft && pull.head == fixed.0, "{pull:?}");
-    assert!(
-        pull.body.contains("<!-- sluice: agent=madswan-ops -->")
-            && !pull.body.contains("agent=unit/unit-1"),
-        "{}",
-        pull.body
-    );
-    g.step_until("landed", |g| g.of(n).iter().any(|s| s["state"] == "landed"));
-    let subs = g.of(n);
-    let landed = subs.iter().find(|s| s["state"] == "landed").unwrap();
-    assert_eq!(landed["from"]["agent"], "madswan-ops", "{subs:?}");
-    assert_eq!(landed["head"], fixed.0.as_str());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let w = g.session("unit-1", &[("broken", "x\n")]);
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::FAILED, "{said}");
+        let n = g.pull_from("unit/unit-1").number;
+        assert!(g.pull_from("unit/unit-1").draft);
+        let at = g.f.seams().driver.session(&w).unwrap().head;
+        let fixed = g.f.world.work_saying(&at, &[("broken", None)], "ops's fix");
+        g.f.world.session(&w, "madswan-ops", &fixed);
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(said.contains("marked ready for review"), "{said}");
+        let pull = g.pull_from("unit/unit-1");
+        assert!(!pull.draft && pull.head == fixed.0, "{pull:?}");
+        assert!(
+            pull.body.contains("<!-- sluice: agent=madswan-ops -->")
+                && !pull.body.contains("agent=unit/unit-1"),
+            "{}",
+            pull.body
+        );
+        g.step_until("landed", |g| g.of(n).iter().any(|s| s["state"] == "landed"));
+        let subs = g.of(n);
+        let landed = subs.iter().find(|s| s["state"] == "landed").unwrap();
+        assert_eq!(landed["from"]["agent"], "madswan-ops", "{subs:?}");
+        assert_eq!(landed["head"], fixed.0.as_str());
+    });
 }
 
 impl OnGitHub {
@@ -4808,38 +5039,40 @@ impl OnGitHub {
 /// head, and it lands.
 #[test]
 fn s56_a_refused_request_waits_for_its_submitter() {
-    let g = OnGitHub::new("reviews = 1");
-    let w = g.session("s56", &[("plan.py", "agent\n")]);
-    g.s56_land_first();
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/s56");
-    let n = pull.number;
-    g.gh()
-        .review(n, "reviewer", "APPROVED", &pull.head)
-        .unwrap();
-    g.step_until("conflict", |g| {
-        g.of(n).iter().any(|s| s["state"] == "conflict")
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let w = g.session("s56", &[("plan.py", "agent\n")]);
+        g.s56_land_first();
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/s56");
+        let n = pull.number;
+        g.gh()
+            .review(n, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        g.step_until("conflict", |g| {
+            g.of(n).iter().any(|s| s["state"] == "conflict")
+        });
+        let main = g.f.world.tip("main");
+        let fixed = g.s56_fix_onto_main(n);
+        g.f.world.session(&w, &w, &fixed);
+        g.gh().review(n, "reviewer", "APPROVED", &fixed.0).unwrap();
+        let subs = g.of_after(n, 3);
+        assert_eq!(subs.len(), 1, "nothing submitted in its name: {subs:?}");
+        assert_eq!(subs[0]["state"], "conflict");
+        let pull = g.pull_from("unit/s56");
+        assert!(pull.draft && pull.head == fixed.0, "{pull:?}");
+        assert_eq!(g.f.world.tip("main"), main, "nothing landed in its name");
+        assert_eq!(g.posted(&fixed).unwrap().1, "waiting: the next submit");
+        let (code, said) = g.submit(&w, &[]);
+        assert_eq!(code, sluice::LANDED, "{said}");
+        assert!(said.contains("marked ready for review"), "{said}");
+        assert!(said.contains("landed as"), "{said}");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], fixed.0.as_str());
+        assert_eq!(subs[1]["state"], "landed");
+        assert_eq!(subs[1]["from"]["agent"], "unit/s56");
     });
-    let main = g.f.world.tip("main");
-    let fixed = g.s56_fix_onto_main(n);
-    g.f.world.session(&w, &w, &fixed);
-    g.gh().review(n, "reviewer", "APPROVED", &fixed.0).unwrap();
-    let subs = g.of_after(n, 3);
-    assert_eq!(subs.len(), 1, "nothing submitted in its name: {subs:?}");
-    assert_eq!(subs[0]["state"], "conflict");
-    let pull = g.pull_from("unit/s56");
-    assert!(pull.draft && pull.head == fixed.0, "{pull:?}");
-    assert_eq!(g.f.world.tip("main"), main, "nothing landed in its name");
-    assert_eq!(g.posted(&fixed).unwrap().1, "waiting: the next submit");
-    let (code, said) = g.submit(&w, &[]);
-    assert_eq!(code, sluice::LANDED, "{said}");
-    assert!(said.contains("marked ready for review"), "{said}");
-    assert!(said.contains("landed as"), "{said}");
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], fixed.0.as_str());
-    assert_eq!(subs[1]["state"], "landed");
-    assert_eq!(subs[1]["from"]["agent"], "unit/s56");
 }
 
 /// S56 (120): a pull request opened by hand, refused for a conflict, whose
@@ -4847,27 +5080,29 @@ fn s56_a_refused_request_waits_for_its_submitter() {
 /// holds on the new head.
 #[test]
 fn s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed() {
-    let g = OnGitHub::new("reviews = 1");
-    let (hand, hand_head) = g.by_hand("unit/hand", &[("plan.py", Some("hand\n"))], false);
-    g.s56_land_first();
-    g.gh()
-        .review(hand, "reviewer", "APPROVED", &hand_head.0)
-        .unwrap();
-    g.step_until("the hand-opened conflict", |g| {
-        g.of(hand).iter().any(|s| s["state"] == "conflict")
-    });
-    let moved = g.s56_fix_onto_main(hand);
-    let subs = g.of_after(hand, 2);
-    assert_eq!(subs.len(), 1, "waits for its review: {subs:?}");
-    assert!(!g.pull_from("unit/hand").draft);
-    assert_eq!(g.posted(&moved).unwrap().1, "waiting: needs 1 review");
-    g.gh()
-        .review(hand, "reviewer", "APPROVED", &moved.0)
-        .unwrap();
-    g.step_until("the hand-opened landed", |g| {
-        g.of(hand)
-            .iter()
-            .any(|s| s["state"] == "landed" && s["head"] == moved.0.as_str())
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        let (hand, hand_head) = g.by_hand("unit/hand", &[("plan.py", Some("hand\n"))], false);
+        g.s56_land_first();
+        g.gh()
+            .review(hand, "reviewer", "APPROVED", &hand_head.0)
+            .unwrap();
+        g.step_until("the hand-opened conflict", |g| {
+            g.of(hand).iter().any(|s| s["state"] == "conflict")
+        });
+        let moved = g.s56_fix_onto_main(hand);
+        let subs = g.of_after(hand, 2);
+        assert_eq!(subs.len(), 1, "waits for its review: {subs:?}");
+        assert!(!g.pull_from("unit/hand").draft);
+        assert_eq!(g.posted(&moved).unwrap().1, "waiting: needs 1 review");
+        g.gh()
+            .review(hand, "reviewer", "APPROVED", &moved.0)
+            .unwrap();
+        g.step_until("the hand-opened landed", |g| {
+            g.of(hand)
+                .iter()
+                .any(|s| s["state"] == "landed" && s["head"] == moved.0.as_str())
+        });
     });
 }
 
@@ -4875,29 +5110,31 @@ fn s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed() {
 /// rests, its review holding, until its author pushes a new head.
 #[test]
 fn s56_a_request_the_operator_withdrew_waits_for_a_new_head() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let (rest, rest_head) = g.by_hand("unit/rest", &[("r.txt", Some("x\n"))], false);
-    g.gh()
-        .review(rest, "reviewer", "APPROVED", &rest_head.0)
-        .unwrap();
-    g.step_until("the withdrawn one submitted", |g| !g.of(rest).is_empty());
-    let id = g.of(rest)[0]["id"].as_u64().unwrap().to_string();
-    let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
-    assert_eq!(code, 0, "{said}");
-    let subs = g.of_after(rest, 3);
-    assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
-    assert_eq!(subs[0]["state"], "withdrawn");
-    assert_eq!(
-        g.posted(&rest_head).unwrap().1,
-        "waiting: withdrawn by the operator"
-    );
-    let pushed = g.push_more(rest, "rest.txt");
-    g.gh()
-        .review(rest, "reviewer", "APPROVED", &pushed.0)
-        .unwrap();
-    g.step_until("the withdrawn one submitted again", |g| {
-        g.of(rest).iter().any(|s| s["head"] == pushed.0.as_str())
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (rest, rest_head) = g.by_hand("unit/rest", &[("r.txt", Some("x\n"))], false);
+        g.gh()
+            .review(rest, "reviewer", "APPROVED", &rest_head.0)
+            .unwrap();
+        g.step_until("the withdrawn one submitted", |g| !g.of(rest).is_empty());
+        let id = g.of(rest)[0]["id"].as_u64().unwrap().to_string();
+        let (code, said) = g.sluice(&["withdraw", &id, "--as", "operator"]);
+        assert_eq!(code, 0, "{said}");
+        let subs = g.of_after(rest, 3);
+        assert_eq!(subs.len(), 1, "never submitted again: {subs:?}");
+        assert_eq!(subs[0]["state"], "withdrawn");
+        assert_eq!(
+            g.posted(&rest_head).unwrap().1,
+            "waiting: withdrawn by the operator"
+        );
+        let pushed = g.push_more(rest, "rest.txt");
+        g.gh()
+            .review(rest, "reviewer", "APPROVED", &pushed.0)
+            .unwrap();
+        g.step_until("the withdrawn one submitted again", |g| {
+            g.of(rest).iter().any(|s| s["head"] == pushed.0.as_str())
+        });
     });
 }
 
@@ -4956,38 +5193,40 @@ impl OnGitHub {
 /// a review is read again only at that asking, by the one query.
 #[test]
 fn nothing_moved_asks_once_a_minute() {
-    let g = OnGitHub::new("reviews = 1");
-    g.discovery(HOUR);
-    let (n, head) = g.by_hand("unit/review", &[("r.txt", Some("r\n"))], false);
-    g.settle();
-    g.interval_passes();
-    let (lists, beside, queries) = (
-        g.calls("list"),
-        g.beside_reads(n, &head),
-        g.calls("query/main"),
-    );
-    g.passes(20);
-    assert_eq!(g.calls("list"), lists + 1);
-    assert_eq!(
-        g.calls("query/main"),
-        queries + 1,
-        "its reviews, at the asking"
-    );
-    assert_eq!(g.beside_reads(n, &head), beside, "nothing read alone");
-    assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
-    let posts = g.posts();
-    g.restart();
-    for _ in 0..3 {
-        g.steps();
-    }
-    assert_eq!(
-        g.calls("list"),
-        lists + 1,
-        "a restart asks nothing within the interval"
-    );
-    assert_eq!(g.calls("query/main"), queries + 1);
-    assert_eq!(g.beside_reads(n, &head), beside);
-    assert_eq!(g.posts(), posts);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.discovery(HOUR);
+        let (n, head) = g.by_hand("unit/review", &[("r.txt", Some("r\n"))], false);
+        g.settle();
+        g.interval_passes();
+        let (lists, beside, queries) = (
+            g.calls("list"),
+            g.beside_reads(n, &head),
+            g.calls("query/main"),
+        );
+        g.passes(20);
+        assert_eq!(g.calls("list"), lists + 1);
+        assert_eq!(
+            g.calls("query/main"),
+            queries + 1,
+            "its reviews, at the asking"
+        );
+        assert_eq!(g.beside_reads(n, &head), beside, "nothing read alone");
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+        let posts = g.posts();
+        g.restart();
+        for _ in 0..3 {
+            g.steps();
+        }
+        assert_eq!(
+            g.calls("list"),
+            lists + 1,
+            "a restart asks nothing within the interval"
+        );
+        assert_eq!(g.calls("query/main"), queries + 1);
+        assert_eq!(g.beside_reads(n, &head), beside);
+        assert_eq!(g.posts(), posts);
+    });
 }
 
 /// forge-reads, "Three branches, one list": main and two bolts take pull
@@ -4997,26 +5236,29 @@ fn nothing_moved_asks_once_a_minute() {
 /// (`one-forge-read-per-repository-per-interval@b3b6757cea2d`).
 #[test]
 fn a_repositorys_branches_share_one_list_each_interval() {
-    let g = OnGitHub::built(
-        "",
-        "",
-        "1h",
-        "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
-         remote = \"origin\"\n\n[branches.\"bolt/*\".pull_requests]\n",
-    );
-    g.discovery(HOUR);
-    for bolt in ["bolt/x", "bolt/y"] {
-        g.f.world.set_branch(bolt, &g.f.world.tip("main"));
-        g.f.world.on_remote(bolt);
-    }
-    for branch in ["main", "bolt/x", "bolt/y"] {
-        g.f.sluice().as_peer(peer("a")).step(branch).unwrap();
-    }
-    g.passes(2);
-    g.interval_passes();
-    let lists = g.calls("list");
-    g.passes(20);
-    assert_eq!(g.calls("list"), lists + 1);
+    support::in_kit(|kit| {
+        let g = OnGitHub::built(
+            &kit,
+            "",
+            "",
+            "1h",
+            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+             remote = \"origin\"\n\n[branches.\"bolt/*\".pull_requests]\n",
+        );
+        g.discovery(HOUR);
+        for bolt in ["bolt/x", "bolt/y"] {
+            g.f.world.set_branch(bolt, &g.f.world.tip("main"));
+            g.f.world.on_remote(bolt);
+        }
+        for branch in ["main", "bolt/x", "bolt/y"] {
+            g.f.sluice().as_peer(peer("a")).step(branch).unwrap();
+        }
+        g.passes(2);
+        g.interval_passes();
+        let lists = g.calls("list");
+        g.passes(20);
+        assert_eq!(g.calls("list"), lists + 1);
+    });
 }
 
 /// forge-reads, "The host sets the interval": forty passes within the
@@ -5025,15 +5267,17 @@ fn a_repositorys_branches_share_one_list_each_interval() {
 /// `the_host_sets_the_discovery_interval_ten_seconds_at_least`.
 #[test]
 fn the_host_sets_the_interval() {
-    let g = OnGitHub::new("reviews = 1");
-    g.discovery(2 * HOUR);
-    g.by_hand("unit/slowly", &[("s.txt", Some("s\n"))], false);
-    let lists = g.calls("list");
-    g.passes(40);
-    assert_eq!(g.calls("list"), lists + 1);
-    g.f.world.advance(chrono::Duration::hours(2));
-    g.passes(1);
-    assert_eq!(g.calls("list"), lists + 2, "asked again, the interval on");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.discovery(2 * HOUR);
+        g.by_hand("unit/slowly", &[("s.txt", Some("s\n"))], false);
+        let lists = g.calls("list");
+        g.passes(40);
+        assert_eq!(g.calls("list"), lists + 1);
+        g.f.world.advance(chrono::Duration::hours(2));
+        g.passes(1);
+        assert_eq!(g.calls("list"), lists + 2, "asked again, the interval on");
+    });
 }
 
 /// forge-reads, "A submit on the host asks at once": seconds after main's
@@ -5041,21 +5285,23 @@ fn the_host_sets_the_interval() {
 /// own pass asks for main's pull requests and takes it in.
 #[test]
 fn a_submit_on_the_host_asks_at_once() {
-    let g = OnGitHub::new("");
-    g.discovery(HOUR);
-    g.f.world.hold_runs(true);
-    g.step();
-    let asked = g.calls("list");
-    let w = g.session("prompt", &[("p.txt", "p\n")]);
-    let said = g.submitted(&w, &["--no-wait"]);
-    let n = g.pull_from("unit/prompt").number;
-    assert!(said.contains(&format!("from #{n}")), "taken in: {said}");
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    assert_eq!(
-        g.calls("list"),
-        asked + 2,
-        "the open's own list and the pass's"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.discovery(HOUR);
+        g.f.world.hold_runs(true);
+        g.step();
+        let asked = g.calls("list");
+        let w = g.session("prompt", &[("p.txt", "p\n")]);
+        let said = g.submitted(&w, &["--no-wait"]);
+        let n = g.pull_from("unit/prompt").number;
+        assert!(said.contains(&format!("from #{n}")), "taken in: {said}");
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        assert_eq!(
+            g.calls("list"),
+            asked + 2,
+            "the open's own list and the pass's"
+        );
+    });
 }
 
 /// forge-reads, "A landing asks at once": the pass after a round lands a
@@ -5063,22 +5309,24 @@ fn a_submit_on_the_host_asks_at_once() {
 /// the next asks nothing.
 #[test]
 fn a_landing_asks_at_once() {
-    let g = OnGitHub::new("");
-    g.discovery(HOUR);
-    let (n, _) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
-    g.interval_passes();
-    for _ in 0..20 {
-        if g.of(n).first().is_some_and(|s| s["state"] == "landed") {
-            break;
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.discovery(HOUR);
+        let (n, _) = g.by_hand("unit/lands", &[("l.txt", Some("l\n"))], false);
+        g.interval_passes();
+        for _ in 0..20 {
+            if g.of(n).first().is_some_and(|s| s["state"] == "landed") {
+                break;
+            }
+            g.steps();
         }
+        assert_eq!(g.of(n)[0]["state"], "landed", "{:?}", g.subs());
+        let asked = g.calls("list");
         g.steps();
-    }
-    assert_eq!(g.of(n)[0]["state"], "landed", "{:?}", g.subs());
-    let asked = g.calls("list");
-    g.steps();
-    assert_eq!(g.calls("list"), asked + 1, "the landing asks");
-    g.steps();
-    assert_eq!(g.calls("list"), asked + 1, "then nothing moved");
+        assert_eq!(g.calls("list"), asked + 1, "the landing asks");
+        g.steps();
+        assert_eq!(g.calls("list"), asked + 1, "then nothing moved");
+    });
 }
 
 /// forge-reads, "A waiting pull request that stands" and "Nothing new to
@@ -5087,42 +5335,44 @@ fn a_landing_asks_at_once() {
 /// its check is neither read back nor posted again.
 #[test]
 fn a_queued_pull_request_that_stands_is_read_by_the_list_alone() {
-    let g = OnGitHub::new("reviews = 1");
-    g.discovery(HOUR);
-    g.f.world.hold_runs(true);
-    let w = g.session("stands", &[("s.txt", "x\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/stands");
-    let n = pull.number;
-    let head = Rev::new(pull.head.clone());
-    g.gh()
-        .review(n, "reviewer", "APPROVED", &pull.head)
-        .unwrap();
-    let status = |g: &OnGitHub| {
-        g.interval_passes();
-        g.submitted(&w, &["--status"])
-    };
-    let said = status(&g);
-    assert_eq!(g.of(n).len(), 1, "taken in: {said}");
-    assert!(said.starts_with("queued"), "{said}");
-    let (lists, beside) = (g.calls("list"), g.beside_reads(n, &head));
-    let (read_back, posts) = (g.calls(&format!("posted/{head}")), g.posts());
-    for _ in 0..3 {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.discovery(HOUR);
+        g.f.world.hold_runs(true);
+        let w = g.session("stands", &[("s.txt", "x\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/stands");
+        let n = pull.number;
+        let head = Rev::new(pull.head.clone());
+        g.gh()
+            .review(n, "reviewer", "APPROVED", &pull.head)
+            .unwrap();
+        let status = |g: &OnGitHub| {
+            g.interval_passes();
+            g.submitted(&w, &["--status"])
+        };
         let said = status(&g);
+        assert_eq!(g.of(n).len(), 1, "taken in: {said}");
         assert!(said.starts_with("queued"), "{said}");
-    }
-    assert_eq!(
-        g.calls("list"),
-        lists + 6,
-        "each finds it in the list, and asks"
-    );
-    assert_eq!(g.beside_reads(n, &head), beside, "nothing beside the list");
-    assert_eq!(
-        g.calls(&format!("posted/{head}")),
-        read_back,
-        "its check not read back"
-    );
-    assert_eq!(g.posts(), posts, "nor posted again");
+        let (lists, beside) = (g.calls("list"), g.beside_reads(n, &head));
+        let (read_back, posts) = (g.calls(&format!("posted/{head}")), g.posts());
+        for _ in 0..3 {
+            let said = status(&g);
+            assert!(said.starts_with("queued"), "{said}");
+        }
+        assert_eq!(
+            g.calls("list"),
+            lists + 6,
+            "each finds it in the list, and asks"
+        );
+        assert_eq!(g.beside_reads(n, &head), beside, "nothing beside the list");
+        assert_eq!(
+            g.calls(&format!("posted/{head}")),
+            read_back,
+            "its check not read back"
+        );
+        assert_eq!(g.posts(), posts, "nor posted again");
+    });
 }
 
 /// forge-reads, "The state moves": the pull request's submission goes
@@ -5130,34 +5380,38 @@ fn a_queued_pull_request_that_stands_is_read_by_the_list_alone() {
 /// with no read of GitHub's copy first.
 #[test]
 fn the_state_moves_and_is_posted_unread() {
-    let g = OnGitHub::new("");
-    g.discovery(HOUR);
-    g.f.world.hold_runs(true);
-    let (n, head) = g.by_hand("unit/moves", &[("m.txt", Some("m\n"))], false);
-    g.interval_passes();
-    g.steps();
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    let (read_back, posts) = (g.calls(&format!("posted/{head}")), g.posts());
-    g.steps();
-    let (status, title, _) = g.posted(&head).unwrap();
-    assert_eq!(status, Status::InProgress, "{title}");
-    assert!(title.starts_with("testing main + #"), "{title}");
-    assert_eq!(g.posts(), posts + 1);
-    assert_eq!(g.calls(&format!("posted/{head}")), read_back);
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.discovery(HOUR);
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/moves", &[("m.txt", Some("m\n"))], false);
+        g.interval_passes();
+        g.steps();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        let (read_back, posts) = (g.calls(&format!("posted/{head}")), g.posts());
+        g.steps();
+        let (status, title, _) = g.posted(&head).unwrap();
+        assert_eq!(status, Status::InProgress, "{title}");
+        assert!(title.starts_with("testing main + #"), "{title}");
+        assert_eq!(g.posts(), posts + 1);
+        assert_eq!(g.calls(&format!("posted/{head}")), read_back);
+    });
 }
 
 /// forge-reads, "A draft": each asking reads a draft from the list alone.
 #[test]
 fn a_draft_is_read_from_the_list_alone() {
-    let g = OnGitHub::new("reviews = 1\nchecks = [\"qa/approved\"]");
-    let (n, head) = g.by_hand("unit/drafty", &[("d.txt", Some("d\n"))], true);
-    let lists = g.calls("list");
-    for _ in 0..3 {
-        g.step();
-    }
-    assert_eq!(g.calls("list"), lists + 3);
-    assert_eq!(g.beside_reads(n, &head), 0);
-    assert_eq!(g.posted(&head).unwrap().1, "waiting: a draft");
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/drafty", &[("d.txt", Some("d\n"))], true);
+        let lists = g.calls("list");
+        for _ in 0..3 {
+            g.step();
+        }
+        assert_eq!(g.calls("list"), lists + 3);
+        assert_eq!(g.beside_reads(n, &head), 0);
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: a draft");
+    });
 }
 
 /// forge-reads, "A pull request waiting on a check": out of draft, it
@@ -5167,24 +5421,26 @@ fn a_draft_is_read_from_the_list_alone() {
 /// submits it".
 #[test]
 fn a_pull_request_waiting_on_a_check_is_read_at_each_asking() {
-    let g = OnGitHub::new("checks = [\"qa/approved\"]");
-    let (n, head) = g.by_hand("unit/qa", &[("q.txt", Some("q\n"))], false);
-    g.step();
-    assert!(g.of(n).is_empty(), "{:?}", g.subs());
-    let (before, queries) = (g.calls(&format!("checks/{head}")), g.calls("query/main"));
-    let updated = g.pull_from("unit/qa").updated_at;
-    g.gh()
-        .check(&head.0, "qa/approved", Standing::Passed)
-        .unwrap();
-    assert_eq!(g.pull_from("unit/qa").updated_at, updated);
-    g.step();
-    assert_eq!(g.calls("query/main"), queries + 1);
-    assert_eq!(
-        g.calls(&format!("checks/{head}")),
-        before,
-        "nothing read alone"
-    );
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "checks = [\"qa/approved\"]");
+        let (n, head) = g.by_hand("unit/qa", &[("q.txt", Some("q\n"))], false);
+        g.step();
+        assert!(g.of(n).is_empty(), "{:?}", g.subs());
+        let (before, queries) = (g.calls(&format!("checks/{head}")), g.calls("query/main"));
+        let updated = g.pull_from("unit/qa").updated_at;
+        g.gh()
+            .check(&head.0, "qa/approved", Standing::Passed)
+            .unwrap();
+        assert_eq!(g.pull_from("unit/qa").updated_at, updated);
+        g.step();
+        assert_eq!(g.calls("query/main"), queries + 1);
+        assert_eq!(
+            g.calls(&format!("checks/{head}")),
+            before,
+            "nothing read alone"
+        );
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
 }
 
 /// forge-reads, "A new head": a pull request's head moves, and its reviews
@@ -5192,21 +5448,23 @@ fn a_pull_request_waiting_on_a_check_is_read_at_each_asking() {
 /// the one query.
 #[test]
 fn a_new_head_is_read_again() {
-    let g = OnGitHub::new("reviews = 1\nchecks = [\"qa/approved\"]");
-    let (n, old) = g.by_hand("unit/heads", &[("h.txt", Some("h\n"))], false);
-    g.step();
-    let reviews = g.calls(&format!("reviews/{n}"));
-    let queries = g.calls("query/main");
-    let new = g.push_more(n, "h2.txt");
-    g.step();
-    assert_eq!(g.calls("query/main"), queries + 1);
-    assert_eq!(g.calls(&format!("reviews/{n}")), reviews);
-    assert_eq!(g.beside_reads(n, &new), 0);
-    assert_eq!(
-        g.posted(&new).unwrap().1,
-        "waiting: needs 1 review, qa/approved"
-    );
-    assert!(g.posted(&old).is_some());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        let (n, old) = g.by_hand("unit/heads", &[("h.txt", Some("h\n"))], false);
+        g.step();
+        let reviews = g.calls(&format!("reviews/{n}"));
+        let queries = g.calls("query/main");
+        let new = g.push_more(n, "h2.txt");
+        g.step();
+        assert_eq!(g.calls("query/main"), queries + 1);
+        assert_eq!(g.calls(&format!("reviews/{n}")), reviews);
+        assert_eq!(g.beside_reads(n, &new), 0);
+        assert_eq!(
+            g.posted(&new).unwrap().1,
+            "waiting: needs 1 review, qa/approved"
+        );
+        assert!(g.posted(&old).is_some());
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -5268,24 +5526,26 @@ impl OnGitHub {
 /// GitHub keeps the check failed (120, 137, C.5; record 0096).
 #[test]
 fn held_then_marked_ready_waits_to_be_taken_in() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull, doc) = g.held_on_b_then_marked_ready("held", &[("broken", "b\n")]);
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(doc["state"], "waiting to be taken in by b", "{doc}");
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "5s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(doc["state"], "waiting to be taken in by b", "{doc}");
-    assert_eq!(g.of(pull.number).len(), 1, "B has not taken it in again");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull, doc) = g.held_on_b_then_marked_ready("held", &[("broken", "b\n")]);
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(doc["state"], "waiting to be taken in by b", "{doc}");
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "5s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(doc["state"], "waiting to be taken in by b", "{doc}");
+        assert_eq!(g.of(pull.number).len(), 1, "B has not taken it in again");
+    });
 }
 
 /// request-intake-host, "Taken in again while GitHub keeps the check
@@ -5296,57 +5556,59 @@ fn held_then_marked_ready_waits_to_be_taken_in() {
 /// each as it changes and exits 0 at the landing (137; record 0096).
 #[test]
 fn taken_in_again_while_github_keeps_the_check_failed() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull, _) = g.held_on_b_then_marked_ready("again", &[("broken", "b\n")]);
-    let n = pull.number;
-    let head = Rev::new(pull.head.clone());
-    // main's check mended, as a commit onto main that changes it, so
-    // `broken` no longer fails it.
-    g.mended.store(true, std::sync::atomic::Ordering::SeqCst);
-    g.f.world
-        .hand_commit("main", &[("check.mended", Some("x\n"))]);
-    g.f.world.hold_runs(true);
-    let pause = Then(Cell::new(0), |k| {
-        let (status, now, _) = g.posted(&head).unwrap();
-        if !now.starts_with("landed") {
-            assert_eq!(status, Status::Failure, "GitHub keeps the check failed");
-        }
-        // B passes at every other pause, A's wait reading what B's check
-        // says between them; B's run passes at every third of B's passes,
-        // so A reads it under test before it lands.
-        if k % 2 == 0 {
-            g.be("b");
-            if k % 6 == 0 {
-                g.f.world.complete_all();
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull, _) = g.held_on_b_then_marked_ready("again", &[("broken", "b\n")]);
+        let n = pull.number;
+        let head = Rev::new(pull.head.clone());
+        // main's check mended, as a commit onto main that changes it, so
+        // `broken` no longer fails it.
+        g.mended.store(true, std::sync::atomic::Ordering::SeqCst);
+        g.f.world
+            .hand_commit("main", &[("check.mended", Some("x\n"))]);
+        g.f.world.hold_runs(true);
+        let pause = Then(Cell::new(0), |k| {
+            let (status, now, _) = g.posted(&head).unwrap();
+            if !now.starts_with("landed") {
+                assert_eq!(status, Status::Failure, "GitHub keeps the check failed");
             }
-            g.round();
-            g.be("a");
-            g.follow_due(n);
-        }
+            // B passes at every other pause, A's wait reading what B's check
+            // says between them; B's run passes at every third of B's passes,
+            // so A reads it under test before it lands.
+            if k % 2 == 0 {
+                g.be("b");
+                if k % 6 == 0 {
+                    g.f.world.complete_all();
+                }
+                g.round();
+                g.be("a");
+                g.follow_due(n);
+            }
+        });
+        let (code, said) = g.sluice_pausing(
+            &["wait", "main", "--worktree", &w, "--timeout", "10m"],
+            &pause,
+        );
+        assert_eq!(code, sluice::LANDED, "{said}");
+        let at = |what: &str| {
+            said.find(what)
+                .unwrap_or_else(|| panic!("never said {what:?}: {said}"))
+        };
+        assert!(
+            at("waiting to be taken in by b") < at("queued: next on main"),
+            "{said}"
+        );
+        assert!(
+            at("queued: next on main") < at("testing main + #"),
+            "{said}"
+        );
+        assert!(at("testing main + #") < at("passed · landed"), "{said}");
+        assert!(!said.contains("failed: "), "{said}");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 2, "{subs:?}");
+        assert_eq!(subs[1]["head"], pull.head.as_str());
+        assert_eq!(subs[1]["state"], "landed", "{subs:?}");
     });
-    let (code, said) = g.sluice_pausing(
-        &["wait", "main", "--worktree", &w, "--timeout", "10m"],
-        &pause,
-    );
-    assert_eq!(code, sluice::LANDED, "{said}");
-    let at = |what: &str| {
-        said.find(what)
-            .unwrap_or_else(|| panic!("never said {what:?}: {said}"))
-    };
-    assert!(
-        at("waiting to be taken in by b") < at("queued: next on main"),
-        "{said}"
-    );
-    assert!(
-        at("queued: next on main") < at("testing main + #"),
-        "{said}"
-    );
-    assert!(at("testing main + #") < at("passed · landed"), "{said}");
-    assert!(!said.contains("failed: "), "{said}");
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 2, "{subs:?}");
-    assert_eq!(subs[1]["head"], pull.head.as_str());
-    assert_eq!(subs[1]["state"], "landed", "{subs:?}");
 }
 
 /// pull-request-submit, "Sent back on another host": B blamed `#n` and
@@ -5357,29 +5619,31 @@ fn taken_in_again_while_github_keeps_the_check_failed() {
 /// record 0096).
 #[test]
 fn status_of_a_request_another_host_sent_back() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.held_on_b("statused", &[("broken", "b\n")]);
-    let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
-    let (_, title, summary) = g.posted(&Rev::new(pull.head.clone())).unwrap();
-    assert_eq!(title, "waiting: the next submit");
-    let summary = summary
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("<!-- sluice:queue "))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim_end()
-        .to_string();
-    assert_eq!(
-        doc,
-        serde_json::json!({
-            "pull_request": pull.number, "branch": "main", "state": "failed",
-            "title": title, "summary": summary,
-            "head": pull.head, "draft": true, "sends": pull.head,
-        })
-    );
-    let said = g.submitted(&w, &["--status"]);
-    assert!(said.starts_with(&title), "{said}");
-    assert_eq!(g.of(pull.number).len(), 1, "A took nothing in");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.held_on_b("statused", &[("broken", "b\n")]);
+        let doc: Value = serde_json::from_str(&g.submitted(&w, &["--status", "--json"])).unwrap();
+        let (_, title, summary) = g.posted(&Rev::new(pull.head.clone())).unwrap();
+        assert_eq!(title, "waiting: the next submit");
+        let summary = summary
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("<!-- sluice:queue "))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim_end()
+            .to_string();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "pull_request": pull.number, "branch": "main", "state": "failed",
+                "title": title, "summary": summary,
+                "head": pull.head, "draft": true, "sends": pull.head,
+            })
+        );
+        let said = g.submitted(&w, &["--status"]);
+        assert!(said.starts_with(&title), "{said}");
+        assert_eq!(g.of(pull.number).len(), 1, "A took nothing in");
+    });
 }
 
 /// worktrunk-submit, "Sent back as a draft on another host", then "Run
@@ -5394,42 +5658,44 @@ fn status_of_a_request_another_host_sent_back() {
 /// a_pull_request_standing_is_followed.
 #[test]
 fn run_again_marks_ready_a_draft_another_host_sent_back() {
-    let g = OnGitHub::unled("", "");
-    let (w, pull) = g.held_on_b("redrafted", &[("broken", "b\n")]);
-    let n = pull.number;
-    let waiting = serde_json::json!({
-        "pull_request": n, "branch": "main", "state": "waiting to be taken in by b",
-        "wait": format!("sluice wait main --pull-request {n}"),
-        "taken_in_by": { "host": "b" },
-        "queue": {
-            "host": "b", "taken_in": true, "submission": g.of(n)[0]["id"],
-            "state": "failed", "ahead": [], "waits_for": ["the next submit"],
-        },
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (w, pull) = g.held_on_b("redrafted", &[("broken", "b\n")]);
+        let n = pull.number;
+        let waiting = serde_json::json!({
+            "pull_request": n, "branch": "main", "state": "waiting to be taken in by b",
+            "wait": format!("sluice wait main --pull-request {n}"),
+            "taken_in_by": { "host": "b" },
+            "queue": {
+                "host": "b", "taken_in": true, "submission": g.of(n)[0]["id"],
+                "state": "failed", "ahead": [], "waits_for": ["the next submit"],
+            },
+        });
+        let doc = last_document(&g.submitted(&w, &["--no-wait", "--json"]));
+        assert_eq!(doc, waiting);
+        let ready = g.pull_from("unit/redrafted");
+        assert!(!ready.draft && ready.head == pull.head, "{ready:?}");
+        let marks = || g.calls(&format!("draft/{n}")) + g.calls(&format!("ready/{n}"));
+        let (before, pushed) = (marks(), g.pushed("unit/redrafted"));
+        let (code, out) = g.sluice(&[
+            "wait",
+            "main",
+            "--worktree",
+            &w,
+            "--timeout",
+            "2s",
+            "--json",
+        ]);
+        assert_eq!(code, sluice::WAITING, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc, waiting);
+        assert_eq!(marks(), before, "nothing marked");
+        assert_eq!(g.pushed("unit/redrafted"), pushed);
+        assert!(!g.pull_from("unit/redrafted").draft);
+        g.be("b");
+        g.step_until("taken in again by B", |g| g.of(n).len() >= 2);
+        assert_eq!(g.of(n)[1]["head"], pull.head.as_str());
     });
-    let doc = last_document(&g.submitted(&w, &["--no-wait", "--json"]));
-    assert_eq!(doc, waiting);
-    let ready = g.pull_from("unit/redrafted");
-    assert!(!ready.draft && ready.head == pull.head, "{ready:?}");
-    let marks = || g.calls(&format!("draft/{n}")) + g.calls(&format!("ready/{n}"));
-    let (before, pushed) = (marks(), g.pushed("unit/redrafted"));
-    let (code, out) = g.sluice(&[
-        "wait",
-        "main",
-        "--worktree",
-        &w,
-        "--timeout",
-        "2s",
-        "--json",
-    ]);
-    assert_eq!(code, sluice::WAITING, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc, waiting);
-    assert_eq!(marks(), before, "nothing marked");
-    assert_eq!(g.pushed("unit/redrafted"), pushed);
-    assert!(!g.pull_from("unit/redrafted").draft);
-    g.be("b");
-    g.step_until("taken in again by B", |g| g.of(n).len() >= 2);
-    assert_eq!(g.of(n)[1]["head"], pull.head.as_str());
 }
 
 /// pull-request-submit, "Sent back, not a draft": host B blamed `#n`,
@@ -5441,51 +5707,53 @@ fn run_again_marks_ready_a_draft_another_host_sent_back() {
 /// (120, 137, C.5; record 0096).
 #[test]
 fn a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft() {
-    let g = OnGitHub::unled("", "");
-    g.leads("b");
-    g.be("a");
-    let w = g.session("review", &[("broken", "b\n")]);
-    let head = g.f.seams().driver.session(&w).unwrap().head;
-    g.gh().pushed(&w, &head.0).unwrap();
-    let n = g
-        .gh()
-        .open_by("person", "main", &w, &head.0, false, None)
-        .unwrap();
-    g.be("b");
-    g.step_until("blamed by B", |g| {
-        g.of(n).first().is_some_and(|s| s["state"] == "failed")
-            && g.posted(&head).is_some_and(|p| p.1.starts_with("failed: "))
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        g.leads("b");
+        g.be("a");
+        let w = g.session("review", &[("broken", "b\n")]);
+        let head = g.f.seams().driver.session(&w).unwrap().head;
+        g.gh().pushed(&w, &head.0).unwrap();
+        let n = g
+            .gh()
+            .open_by("person", "main", &w, &head.0, false, None)
+            .unwrap();
+        g.be("b");
+        g.step_until("blamed by B", |g| {
+            g.of(n).first().is_some_and(|s| s["state"] == "failed")
+                && g.posted(&head).is_some_and(|p| p.1.starts_with("failed: "))
+        });
+        assert!(
+            !g.pull_from("unit/review").draft,
+            "B leaves a request opened by hand out of draft"
+        );
+        g.be("a");
+        g.a_second_passes();
+        let (drafted, readied) = (
+            g.calls(&format!("draft/{n}")),
+            g.calls(&format!("ready/{n}")),
+        );
+        let (_, said) = g.submit(&w, &["--no-wait"]);
+        assert!(
+            said.contains(&format!("updated #{n}")) && said.contains("marked ready"),
+            "{said}"
+        );
+        assert_eq!(
+            g.calls(&format!("draft/{n}")),
+            drafted + 1,
+            "a draft first: {said}"
+        );
+        assert_eq!(
+            g.calls(&format!("ready/{n}")),
+            readied + 1,
+            "then ready: {said}"
+        );
+        let ready = g.pull_from("unit/review");
+        assert!(!ready.draft && ready.head == head.0, "{ready:?}");
+        g.be("b");
+        g.step_until("taken in again by B", |g| g.of(n).len() >= 2);
+        assert_eq!(g.of(n)[1]["head"], head.0.as_str());
     });
-    assert!(
-        !g.pull_from("unit/review").draft,
-        "B leaves a request opened by hand out of draft"
-    );
-    g.be("a");
-    g.a_second_passes();
-    let (drafted, readied) = (
-        g.calls(&format!("draft/{n}")),
-        g.calls(&format!("ready/{n}")),
-    );
-    let (_, said) = g.submit(&w, &["--no-wait"]);
-    assert!(
-        said.contains(&format!("updated #{n}")) && said.contains("marked ready"),
-        "{said}"
-    );
-    assert_eq!(
-        g.calls(&format!("draft/{n}")),
-        drafted + 1,
-        "a draft first: {said}"
-    );
-    assert_eq!(
-        g.calls(&format!("ready/{n}")),
-        readied + 1,
-        "then ready: {said}"
-    );
-    let ready = g.pull_from("unit/review");
-    assert!(!ready.draft && ready.head == head.0, "{ready:?}");
-    g.be("b");
-    g.step_until("taken in again by B", |g| g.of(n).len() >= 2);
-    assert_eq!(g.of(n)[1]["head"], head.0.as_str());
 }
 
 /// pull-request-submit, "Still queued on the other host": host B has `#n`
@@ -5495,38 +5763,40 @@ fn a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft() {
 /// draft mark would withdraw (C.5; record 0096).
 #[test]
 fn a_submit_leaves_a_request_queued_on_another_host() {
-    let g = OnGitHub::unled("", "parallel = 1\n");
-    g.leads("b");
-    g.be("a");
-    g.f.world.hold_runs(true);
-    let (ahead, _) = g.by_hand("unit/ahead", &[("ahead.txt", Some("x\n"))], false);
-    let w = g.session("queued", &[("q.txt", "q\n")]);
-    g.submitted(&w, &["--no-wait"]);
-    let pull = g.pull_from("unit/queued");
-    let n = pull.number;
-    let head = Rev::new(pull.head.clone());
-    g.be("b");
-    g.step_until("queued by B", |g| {
-        !g.of(ahead).is_empty() && g.posted(&head).is_some_and(|p| p.1.starts_with("queued"))
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "parallel = 1\n");
+        g.leads("b");
+        g.be("a");
+        g.f.world.hold_runs(true);
+        let (ahead, _) = g.by_hand("unit/ahead", &[("ahead.txt", Some("x\n"))], false);
+        let w = g.session("queued", &[("q.txt", "q\n")]);
+        g.submitted(&w, &["--no-wait"]);
+        let pull = g.pull_from("unit/queued");
+        let n = pull.number;
+        let head = Rev::new(pull.head.clone());
+        g.be("b");
+        g.step_until("queued by B", |g| {
+            !g.of(ahead).is_empty() && g.posted(&head).is_some_and(|p| p.1.starts_with("queued"))
+        });
+        let id = g.of(n)[0]["id"].clone();
+        assert_eq!(g.of(n)[0]["state"], "queued", "{:?}", g.of(n));
+        g.be("a");
+        let drafted = g.calls(&format!("draft/{n}"));
+        let said = g.submitted(&w, &["--no-wait"]);
+        assert!(!said.contains("marked ready"), "{said}");
+        assert_eq!(
+            g.calls(&format!("draft/{n}")),
+            drafted,
+            "never a draft: {said}"
+        );
+        assert!(!g.pull_from("unit/queued").draft);
+        g.be("b");
+        g.step();
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["id"], id, "{subs:?}");
+        assert_ne!(subs[0]["state"], "withdrawn", "{subs:?}");
     });
-    let id = g.of(n)[0]["id"].clone();
-    assert_eq!(g.of(n)[0]["state"], "queued", "{:?}", g.of(n));
-    g.be("a");
-    let drafted = g.calls(&format!("draft/{n}"));
-    let said = g.submitted(&w, &["--no-wait"]);
-    assert!(!said.contains("marked ready"), "{said}");
-    assert_eq!(
-        g.calls(&format!("draft/{n}")),
-        drafted,
-        "never a draft: {said}"
-    );
-    assert!(!g.pull_from("unit/queued").draft);
-    g.be("b");
-    g.step();
-    let subs = g.of(n);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["id"], id, "{subs:?}");
-    assert_ne!(subs[0]["state"], "withdrawn", "{subs:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -5540,31 +5810,33 @@ fn a_submit_leaves_a_request_queued_on_another_host() {
 /// ready marks or sluice's check runs; each is shown what it lacks.
 #[test]
 fn three_pull_requests_one_query() {
-    let g = OnGitHub::new("reviews = 1\nchecks = [\"qa/approved\"]");
-    let opened: Vec<(u64, Rev)> = ["a", "b", "c"]
-        .iter()
-        .map(|x| {
-            g.by_hand(
-                &format!("unit/three-{x}"),
-                &[(&format!("{x}.txt"), Some("x\n"))],
-                false,
-            )
-        })
-        .collect();
-    g.step();
-    assert_eq!(g.calls("query/main"), 1);
-    for (n, head) in &opened {
-        assert_eq!(g.beside_reads(*n, head), 0, "#{n} read alone");
-        assert_eq!(
-            g.calls(&format!("posted/{head}")),
-            0,
-            "#{n}'s check runs read back"
-        );
-        assert_eq!(
-            g.posted(head).unwrap().1,
-            "waiting: needs 1 review, qa/approved"
-        );
-    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1\nchecks = [\"qa/approved\"]");
+        let opened: Vec<(u64, Rev)> = ["a", "b", "c"]
+            .iter()
+            .map(|x| {
+                g.by_hand(
+                    &format!("unit/three-{x}"),
+                    &[(&format!("{x}.txt"), Some("x\n"))],
+                    false,
+                )
+            })
+            .collect();
+        g.step();
+        assert_eq!(g.calls("query/main"), 1);
+        for (n, head) in &opened {
+            assert_eq!(g.beside_reads(*n, head), 0, "#{n} read alone");
+            assert_eq!(
+                g.calls(&format!("posted/{head}")),
+                0,
+                "#{n}'s check runs read back"
+            );
+            assert_eq!(
+                g.posted(head).unwrap().1,
+                "waiting: needs 1 review, qa/approved"
+            );
+        }
+    });
 }
 
 /// forge-reads, "Reviews counted as before": one reviewer approved the
@@ -5573,20 +5845,22 @@ fn three_pull_requests_one_query() {
 /// head: the next asking submits it.
 #[test]
 fn the_querys_reviews_count_as_before() {
-    let g = OnGitHub::new("reviews = 2");
-    g.f.world.hold_runs(true);
-    let (n, old) = g.by_hand("unit/counted", &[("c.txt", Some("c\n"))], false);
-    g.gh().review(n, "ann", "APPROVED", &old.0).unwrap();
-    let head = g.push_more(n, "c2.txt");
-    g.gh().review(n, "bob", "APPROVED", &head.0).unwrap();
-    g.step();
-    assert_eq!(g.calls("query/main"), 1);
-    assert_eq!(g.beside_reads(n, &head), 0);
-    assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
-    g.gh().review(n, "cat", "APPROVED", &head.0).unwrap();
-    g.step();
-    assert_eq!(g.calls("query/main"), 2);
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 2");
+        g.f.world.hold_runs(true);
+        let (n, old) = g.by_hand("unit/counted", &[("c.txt", Some("c\n"))], false);
+        g.gh().review(n, "ann", "APPROVED", &old.0).unwrap();
+        let head = g.push_more(n, "c2.txt");
+        g.gh().review(n, "bob", "APPROVED", &head.0).unwrap();
+        g.step();
+        assert_eq!(g.calls("query/main"), 1);
+        assert_eq!(g.beside_reads(n, &head), 0);
+        assert_eq!(g.posted(&head).unwrap().1, "waiting: needs 1 review");
+        g.gh().review(n, "cat", "APPROVED", &head.0).unwrap();
+        g.step();
+        assert_eq!(g.calls("query/main"), 2);
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+    });
 }
 
 /// forge-reads, "The query refused": GitHub answers the query with an
@@ -5595,29 +5869,32 @@ fn the_querys_reviews_count_as_before() {
 /// answered again, the next asking reads them whole.
 #[test]
 fn a_refused_query_falls_back_to_the_reads_per_pull_request() {
-    let g = OnGitHub::new("reviews = 1");
-    g.f.world.hold_runs(true);
-    let (one, one_head) = g.by_hand("unit/refused-one", &[("1.txt", Some("1\n"))], false);
-    let (two, two_head) = g.by_hand("unit/refused-two", &[("2.txt", Some("2\n"))], false);
-    g.forge.refuse_query(true);
-    let warned = g.round().join("\n");
-    let warning = "GitHub refused the query that reads them whole, so each is read alone this pass";
-    assert_eq!(warned.matches(warning).count(), 1, "{warned}");
-    assert!(warned.contains("could not answer the query"), "{warned}");
-    assert_eq!(g.calls("query/main"), 1);
-    for (n, head) in [(one, &one_head), (two, &two_head)] {
-        assert_eq!(g.calls(&format!("reviews/{n}")), 1, "#{n}");
-        assert_eq!(g.posted(head).unwrap().1, "waiting: needs 1 review");
-    }
-    g.forge.refuse_query(false);
-    g.gh()
-        .review(one, "reviewer", "APPROVED", &one_head.0)
-        .unwrap();
-    let warned = g.round().join("\n");
-    assert!(!warned.contains(warning), "{warned}");
-    assert_eq!(g.calls("query/main"), 2);
-    assert_eq!(g.calls(&format!("reviews/{one}")), 1);
-    assert_eq!(g.of(one).len(), 1, "{:?}", g.subs());
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 1");
+        g.f.world.hold_runs(true);
+        let (one, one_head) = g.by_hand("unit/refused-one", &[("1.txt", Some("1\n"))], false);
+        let (two, two_head) = g.by_hand("unit/refused-two", &[("2.txt", Some("2\n"))], false);
+        g.forge.refuse_query(true);
+        let warned = g.round().join("\n");
+        let warning =
+            "GitHub refused the query that reads them whole, so each is read alone this pass";
+        assert_eq!(warned.matches(warning).count(), 1, "{warned}");
+        assert!(warned.contains("could not answer the query"), "{warned}");
+        assert_eq!(g.calls("query/main"), 1);
+        for (n, head) in [(one, &one_head), (two, &two_head)] {
+            assert_eq!(g.calls(&format!("reviews/{n}")), 1, "#{n}");
+            assert_eq!(g.posted(head).unwrap().1, "waiting: needs 1 review");
+        }
+        g.forge.refuse_query(false);
+        g.gh()
+            .review(one, "reviewer", "APPROVED", &one_head.0)
+            .unwrap();
+        let warned = g.round().join("\n");
+        assert!(!warned.contains(warning), "{warned}");
+        assert_eq!(g.calls("query/main"), 2);
+        assert_eq!(g.calls(&format!("reviews/{one}")), 1);
+        assert_eq!(g.of(one).len(), 1, "{:?}", g.subs());
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -5645,33 +5922,35 @@ impl OnGitHub {
 /// request opened or marked ready.
 #[test]
 fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
-    let g = OnGitHub::requiring("\"app:test\"", "", "", "1h", "");
-    g.f.sluice().as_peer(peer("a")).step("main").unwrap();
-    g.f.world.keeps_out("app:test");
-    let w = g.session("kept", &[("k.txt", "k\n")]);
-    g.f.world.at_path(&w, "/work/unit-kept");
-    let policy =
-        g.f.seams()
-            .branch
-            .read_file(&g.f.world.tip("main"), POLICY_PATH)
+    support::in_kit(|kit| {
+        let g = OnGitHub::requiring(&kit, "\"app:test\"", "", "", "1h", "");
+        g.f.sluice().as_peer(peer("a")).step("main").unwrap();
+        g.f.world.keeps_out("app:test");
+        let w = g.session("kept", &[("k.txt", "k\n")]);
+        g.f.world.at_path(&w, "/work/unit-kept");
+        let policy =
+            g.f.seams()
+                .branch
+                .read_file(&g.f.world.tip("main"), POLICY_PATH)
+                .unwrap()
+                .unwrap();
+        let line = 1 + String::from_utf8(policy)
             .unwrap()
-            .unwrap();
-    let line = 1 + String::from_utf8(policy)
-        .unwrap()
-        .lines()
-        .position(|l| l.starts_with("required = "))
-        .expect("main's required checks");
-    let (code, said) = g.submit(&w, &["--no-wait"]);
-    assert_eq!(code, 2, "{said}");
-    assert!(
-        said.contains(&format!(
-            "refused: main requires app:test (.config/sluice.toml line {line}), which \
-             the task runner in this worktree keeps out of CI"
-        )),
-        "{said}"
-    );
-    assert_eq!(g.pushed("unit/kept"), None);
-    assert!(g.forge.held().unwrap().pulls.is_empty());
+            .lines()
+            .position(|l| l.starts_with("required = "))
+            .expect("main's required checks");
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(
+            said.contains(&format!(
+                "refused: main requires app:test (.config/sluice.toml line {line}), which \
+                 the task runner in this worktree keeps out of CI"
+            )),
+            "{said}"
+        );
+        assert_eq!(g.pushed("unit/kept"), None);
+        assert!(g.forge.held().unwrap().pulls.is_empty());
+    });
 }
 
 /// 124, C.5, D7: `main` takes pull requests, and this host's `bolt/x`
@@ -5683,59 +5962,61 @@ fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
 /// request is titled by it.
 #[test]
 fn a_submit_by_name_opens_the_request_from_the_branch() {
-    let g = OnGitHub::with_bolt();
-    g.f.world.hold_runs(true);
-    let made = g.f.world.tip("bolt/x");
-    g.moved_on_github(&[("one.txt", Some("1\n"))]);
-    let remote = g.moved_on_github(&[("two.txt", Some("2\n"))]);
-    g.f.world.set_copy("bolt/x", Some(&made));
-    let doc: Value = {
-        let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
-        assert_eq!(code, 0, "{out}");
-        last_document(&out)
-    };
-    let pull = g.pull_from("bolt/x");
-    assert!(pull.open && !pull.draft && pull.base == "main", "{pull:?}");
-    assert_eq!(pull.title, "bolt/x");
-    assert_eq!(pull.head, remote.0);
-    assert_eq!(
-        g.pushed("bolt/x"),
-        None,
-        "nothing pushed to GitHub's bolt/x"
-    );
-    assert_eq!(
-        g.f.world.copy_of("bolt/x"),
-        Some(made),
-        "this host's bolt/x unmoved"
-    );
-    assert_eq!(doc["pull_request"], pull.number, "{doc}");
-    assert_eq!(doc["branch"], "main", "{doc}");
-    assert!(doc.get("copy").is_none(), "{doc}");
-    let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
-    let subs = g.of(pull.number);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert_eq!(subs[0]["id"], id);
-    assert_eq!(subs[0]["head"], remote.0.as_str());
-    assert_eq!(subs[0]["from"]["head"], "bolt/x");
-    assert_eq!(subs[0]["from"]["path"], Value::Null);
-    assert_eq!(subs[0]["from"]["session"], Value::Null);
-    let (code, said) = g.submit_by_name(
-        "bolt/x",
-        &["--subject", "Batch the review cards", "--no-wait"],
-    );
-    assert_eq!(code, 0, "{said}");
-    assert!(
-        said.contains(&format!("updated #{}: Batch the review cards", pull.number)),
-        "{said}"
-    );
-    assert!(
-        !said.contains("pushed") && !said.contains("this host's"),
-        "{said}"
-    );
-    let held = g.forge.held().unwrap();
-    assert_eq!(held.pulls.len(), 1);
-    assert_eq!(held.pulls[0].title, "Batch the review cards");
-    assert_eq!(g.pushed("bolt/x"), None);
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        g.f.world.hold_runs(true);
+        let made = g.f.world.tip("bolt/x");
+        g.moved_on_github(&[("one.txt", Some("1\n"))]);
+        let remote = g.moved_on_github(&[("two.txt", Some("2\n"))]);
+        g.f.world.set_copy("bolt/x", Some(&made));
+        let doc: Value = {
+            let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
+            assert_eq!(code, 0, "{out}");
+            last_document(&out)
+        };
+        let pull = g.pull_from("bolt/x");
+        assert!(pull.open && !pull.draft && pull.base == "main", "{pull:?}");
+        assert_eq!(pull.title, "bolt/x");
+        assert_eq!(pull.head, remote.0);
+        assert_eq!(
+            g.pushed("bolt/x"),
+            None,
+            "nothing pushed to GitHub's bolt/x"
+        );
+        assert_eq!(
+            g.f.world.copy_of("bolt/x"),
+            Some(made),
+            "this host's bolt/x unmoved"
+        );
+        assert_eq!(doc["pull_request"], pull.number, "{doc}");
+        assert_eq!(doc["branch"], "main", "{doc}");
+        assert!(doc.get("copy").is_none(), "{doc}");
+        let id = doc["id"].as_u64().unwrap_or_else(|| panic!("{doc}"));
+        let subs = g.of(pull.number);
+        assert_eq!(subs.len(), 1, "{subs:?}");
+        assert_eq!(subs[0]["id"], id);
+        assert_eq!(subs[0]["head"], remote.0.as_str());
+        assert_eq!(subs[0]["from"]["head"], "bolt/x");
+        assert_eq!(subs[0]["from"]["path"], Value::Null);
+        assert_eq!(subs[0]["from"]["session"], Value::Null);
+        let (code, said) = g.submit_by_name(
+            "bolt/x",
+            &["--subject", "Batch the review cards", "--no-wait"],
+        );
+        assert_eq!(code, 0, "{said}");
+        assert!(
+            said.contains(&format!("updated #{}: Batch the review cards", pull.number)),
+            "{said}"
+        );
+        assert!(
+            !said.contains("pushed") && !said.contains("this host's"),
+            "{said}"
+        );
+        let held = g.forge.held().unwrap();
+        assert_eq!(held.pulls.len(), 1);
+        assert_eq!(held.pulls[0].title, "Batch the review cards");
+        assert_eq!(g.pushed("bolt/x"), None);
+    });
 }
 
 /// pull-request-submit, "Submitted by name": `main` takes pull requests
@@ -5744,28 +6025,31 @@ fn a_submit_by_name_opens_the_request_from_the_branch() {
 /// wait that follows it, with no `id` (124; record 0130).
 #[test]
 fn a_submit_by_name_names_its_pull_requests_wait() {
-    let g = OnGitHub::built(
-        "reviews = 1",
-        "",
-        "1h",
-        "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
-         remote = \"origin\"\n",
-    );
-    g.f.sluice().as_peer(peer("a")).step("main").unwrap();
-    g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
-    g.f.world.on_remote("bolt/x");
-    g.moved_on_github(&[("x.txt", Some("x\n"))]);
-    let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc = last_document(&out);
-    let n = g.pull_from("bolt/x").number;
-    assert_eq!(doc["pull_request"], n, "{doc}");
-    assert_eq!(
-        doc["wait"],
-        format!("sluice wait main --pull-request {n}").as_str(),
-        "{doc}"
-    );
-    assert!(doc.get("id").is_none(), "{doc}");
+    support::in_kit(|kit| {
+        let g = OnGitHub::built(
+            &kit,
+            "reviews = 1",
+            "",
+            "1h",
+            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"a\", \"b\"]\n\
+             remote = \"origin\"\n",
+        );
+        g.f.sluice().as_peer(peer("a")).step("main").unwrap();
+        g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
+        g.f.world.on_remote("bolt/x");
+        g.moved_on_github(&[("x.txt", Some("x\n"))]);
+        let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc = last_document(&out);
+        let n = g.pull_from("bolt/x").number;
+        assert_eq!(doc["pull_request"], n, "{doc}");
+        assert_eq!(
+            doc["wait"],
+            format!("sluice wait main --pull-request {n}").as_str(),
+            "{doc}"
+        );
+        assert!(doc.get("id").is_none(), "{doc}");
+    });
 }
 
 /// 135, 67; record 0100 D2, D4: a waiting submit by name whose request
@@ -5774,38 +6058,41 @@ fn a_submit_by_name_names_its_pull_requests_wait() {
 /// naming it in `carried_by`, never with that one's record.
 #[test]
 fn a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it() {
-    let g = OnGitHub::with_bolt();
-    g.f.world.hold_runs(true);
-    g.moved_on_github(&[("b.txt", Some("b\n"))]);
-    let moved = std::cell::RefCell::new(None);
-    let pause = Then(Cell::new(0), |k| {
-        if k == 2 {
-            let head = g.moved_on_github(&[("more.txt", Some("more\n"))]);
-            let (code, said) = g.submit_by_name("bolt/x", &["--no-wait"]);
-            assert_eq!(code, 0, "{said}");
-            *moved.borrow_mut() = Some(head);
-            g.f.world.hold_runs(false);
-            g.f.world.complete_all();
-        }
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        g.f.world.hold_runs(true);
+        g.moved_on_github(&[("b.txt", Some("b\n"))]);
+        let moved = std::cell::RefCell::new(None);
+        let pause = Then(Cell::new(0), |k| {
+            if k == 2 {
+                let head = g.moved_on_github(&[("more.txt", Some("more\n"))]);
+                let (code, said) = g.submit_by_name("bolt/x", &["--no-wait"]);
+                assert_eq!(code, 0, "{said}");
+                *moved.borrow_mut() = Some(head);
+                g.f.world.hold_runs(false);
+                g.f.world.complete_all();
+            }
+        });
+        let (code, out) =
+            g.sluice_pausing(&["submit", "main", "--head", "bolt/x", "--json"], &pause);
+        assert_eq!(code, sluice::LANDED, "{out}");
+        let moved = moved
+            .into_inner()
+            .expect("bolt/x moved while the submit waited");
+        let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+        let n = g.pull_from("bolt/x").number;
+        let subs = g.of(n);
+        let first = subs[0]["id"].clone();
+        let second = subs
+            .iter()
+            .find(|x| x["head"] == moved.0.as_str())
+            .unwrap_or_else(|| panic!("{subs:?}"));
+        assert_eq!(second["state"], "landed", "{second}");
+        assert_eq!(doc["id"], first, "{doc}");
+        assert_eq!(doc["state"], "landed", "{doc}");
+        assert_eq!(doc["carried_by"]["id"], second["id"], "{doc}");
+        assert_eq!(doc["carried_by"]["state"], "landed", "{doc}");
     });
-    let (code, out) = g.sluice_pausing(&["submit", "main", "--head", "bolt/x", "--json"], &pause);
-    assert_eq!(code, sluice::LANDED, "{out}");
-    let moved = moved
-        .into_inner()
-        .expect("bolt/x moved while the submit waited");
-    let doc: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
-    let n = g.pull_from("bolt/x").number;
-    let subs = g.of(n);
-    let first = subs[0]["id"].clone();
-    let second = subs
-        .iter()
-        .find(|x| x["head"] == moved.0.as_str())
-        .unwrap_or_else(|| panic!("{subs:?}"));
-    assert_eq!(second["state"], "landed", "{second}");
-    assert_eq!(doc["id"], first, "{doc}");
-    assert_eq!(doc["state"], "landed", "{doc}");
-    assert_eq!(doc["carried_by"]["id"], second["id"], "{doc}");
-    assert_eq!(doc["carried_by"]["state"], "landed", "{doc}");
 }
 
 /// 124, 51, D6: the request a submit by name opened is blamed while GitHub
@@ -5816,50 +6103,52 @@ fn a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it(
 /// request, handed over by nothing (record 0102, D13).
 #[test]
 fn a_request_by_name_is_collected_by_no_worktree() {
-    let g = OnGitHub::with_bolt();
-    let broke = g.moved_on_github(&[("broken", Some("x\n"))]);
-    let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let id = last_document(&out)["id"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("{out}"));
-    let n = g.pull_from("bolt/x").number;
-    g.forge.refuse_posts(true);
-    for _ in 0..20 {
-        if g.of(n).iter().any(|s| s["state"] == "failed") {
-            break;
+    support::in_kit(|kit| {
+        let g = OnGitHub::with_bolt(&kit);
+        let broke = g.moved_on_github(&[("broken", Some("x\n"))]);
+        let (code, out) = g.submit_by_name("bolt/x", &["--no-wait", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let id = last_document(&out)["id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{out}"));
+        let n = g.pull_from("bolt/x").number;
+        g.forge.refuse_posts(true);
+        for _ in 0..20 {
+            if g.of(n).iter().any(|s| s["state"] == "failed") {
+                break;
+            }
+            g.interval_passes();
+            g.sluice(&["step", "main"]);
         }
-        g.interval_passes();
-        g.sluice(&["step", "main"]);
-    }
-    let sub = g.of(n).into_iter().find(|s| s["id"] == id).unwrap();
-    assert_eq!(sub["state"], "failed", "{sub}");
-    assert_eq!(sub["from"]["head"], "bolt/x", "{sub}");
-    assert_eq!(g.delivery(&sub["id"])["state"], "owed", "{sub}");
-    g.f.world.session("bolt/x", "bolt/x", &broke);
-    let (code, out) = g.sluice(&["inbox", "--worktree", "bolt/x", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(doc, serde_json::json!({ "outcomes": [] }));
-    let id = Value::from(id);
-    assert_eq!(g.delivery(&id)["reader"], format!("pull/{n}").as_str());
-    assert_eq!(g.delivery(&id)["handed"], serde_json::json!([]));
-    let said = g.status_words();
-    let owed = said
-        .split_once("OWED\n")
-        .unwrap_or_else(|| panic!("no OWED section: {said}"))
-        .1;
-    let mut lines = owed.lines();
-    assert!(
-        lines
-            .next()
-            .unwrap_or_default()
-            .starts_with(&format!("  pull/{n}")),
-        "{said}"
-    );
-    let row = lines.next().unwrap_or_default();
-    assert!(row.contains(&format!("{id}:failed #{id}")), "{said}");
-    assert!(row.contains("handed over by nothing"), "{said}");
+        let sub = g.of(n).into_iter().find(|s| s["id"] == id).unwrap();
+        assert_eq!(sub["state"], "failed", "{sub}");
+        assert_eq!(sub["from"]["head"], "bolt/x", "{sub}");
+        assert_eq!(g.delivery(&sub["id"])["state"], "owed", "{sub}");
+        g.f.world.session("bolt/x", "bolt/x", &broke);
+        let (code, out) = g.sluice(&["inbox", "--worktree", "bolt/x", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc, serde_json::json!({ "outcomes": [] }));
+        let id = Value::from(id);
+        assert_eq!(g.delivery(&id)["reader"], format!("pull/{n}").as_str());
+        assert_eq!(g.delivery(&id)["handed"], serde_json::json!([]));
+        let said = g.status_words();
+        let owed = said
+            .split_once("OWED\n")
+            .unwrap_or_else(|| panic!("no OWED section: {said}"))
+            .1;
+        let mut lines = owed.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap_or_default()
+                .starts_with(&format!("  pull/{n}")),
+            "{said}"
+        );
+        let row = lines.next().unwrap_or_default();
+        assert!(row.contains(&format!("{id}:failed #{id}")), "{said}");
+        assert!(row.contains("handed over by nothing"), "{said}");
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -5881,26 +6170,28 @@ const UNKEPT: &str = "main takes pull requests, which only the host that keeps i
 /// GitHub is asked nothing of main's pull requests.
 #[test]
 fn pull_requests_need_records_on_the_remote() {
-    let g = OnGitHub::unkept("");
-    g.by_hand("unit/each", &[("e.txt", Some("e\n"))], false);
-    let w = g.session("refused", &[("r.txt", "r\n")]);
-    let (code, said) = g.submit(&w, &["--no-wait"]);
-    assert_eq!(code, sluice::CONFLICT, "{said}");
-    assert!(said.contains(UNKEPT), "{said}");
-    assert!(
-        g.forge.by_ref("unit/refused").unwrap().is_none(),
-        "nothing opened"
-    );
-    assert_eq!(g.pushed("unit/refused"), None, "nothing pushed");
-    let (_, said) = g.sluice(&["step", "main"]);
-    assert!(said.contains(UNKEPT), "{said}");
-    let (_, said) = g.sluice(&["status", "main"]);
-    assert!(said.contains(UNKEPT), "{said}");
-    assert_eq!(
-        g.calls("list"),
-        0,
-        "GitHub was asked nothing of main's list"
-    );
+    support::in_kit(|kit| {
+        let g = OnGitHub::unkept(&kit, "");
+        g.by_hand("unit/each", &[("e.txt", Some("e\n"))], false);
+        let w = g.session("refused", &[("r.txt", "r\n")]);
+        let (code, said) = g.submit(&w, &["--no-wait"]);
+        assert_eq!(code, sluice::CONFLICT, "{said}");
+        assert!(said.contains(UNKEPT), "{said}");
+        assert!(
+            g.forge.by_ref("unit/refused").unwrap().is_none(),
+            "nothing opened"
+        );
+        assert_eq!(g.pushed("unit/refused"), None, "nothing pushed");
+        let (_, said) = g.sluice(&["step", "main"]);
+        assert!(said.contains(UNKEPT), "{said}");
+        let (_, said) = g.sluice(&["status", "main"]);
+        assert!(said.contains(UNKEPT), "{said}");
+        assert_eq!(
+            g.calls("list"),
+            0,
+            "GitHub was asked nothing of main's list"
+        );
+    });
 }
 
 /// pull-request-intake, "A refused main" (137, 56, S64; design D22): main
@@ -5908,27 +6199,30 @@ fn pull_requests_need_records_on_the_remote() {
 /// worktree's submission to `bolt/x`, which takes none, lands as before.
 #[test]
 fn a_refused_main_leaves_a_bolt_landing() {
-    let g = OnGitHub::unkept(
-        "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
-    );
-    g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
-    g.f.world.on_remote("bolt/x");
-    let w =
-        g.f.world
-            .work(&g.f.world.tip("bolt/x"), &[("b.txt", Some("b\n"))]);
-    g.f.world.session("unit/bolted", "unit/bolted", &w);
-    let (code, said) = g.sluice(&["submit", "bolt/x", "--worktree", "unit/bolted", "--no-wait"]);
-    assert_eq!(code, 0, "{said}");
-    for _ in 0..20 {
-        let (code, said) = g.sluice(&["step", "bolt/x"]);
+    support::in_kit(|kit| {
+        let g = OnGitHub::unkept(&kit,
+            "\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\ntimeout = \"1h\"\n",
+        );
+        g.f.world.set_branch("bolt/x", &g.f.world.tip("main"));
+        g.f.world.on_remote("bolt/x");
+        let w =
+            g.f.world
+                .work(&g.f.world.tip("bolt/x"), &[("b.txt", Some("b\n"))]);
+        g.f.world.session("unit/bolted", "unit/bolted", &w);
+        let (code, said) =
+            g.sluice(&["submit", "bolt/x", "--worktree", "unit/bolted", "--no-wait"]);
         assert_eq!(code, 0, "{said}");
-        let (_, out) = g.sluice(&["status", "bolt/x", "--json", "--all"]);
-        let v: Value = serde_json::from_str(&out).unwrap();
-        if v["submissions"][0]["state"] == "landed" {
-            return;
+        for _ in 0..20 {
+            let (code, said) = g.sluice(&["step", "bolt/x"]);
+            assert_eq!(code, 0, "{said}");
+            let (_, out) = g.sluice(&["status", "bolt/x", "--json", "--all"]);
+            let v: Value = serde_json::from_str(&out).unwrap();
+            if v["submissions"][0]["state"] == "landed" {
+                return;
+            }
         }
-    }
-    panic!("never landed");
+        panic!("never landed");
+    });
 }
 
 /// 133 (design D27): while this host's passes cannot take in one of
@@ -5937,32 +6231,34 @@ fn a_refused_main_leaves_a_bolt_landing() {
 /// meets nothing, it says nothing of it.
 #[test]
 fn status_shows_this_hosts_standing_intake_refusal() {
-    let g = OnGitHub::new("");
-    let (n, _) = g.by_hand("unit/headless", &[("h.txt", Some("h\n"))], false);
-    g.headless(n, true);
-    for _ in 0..2 {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        let (n, _) = g.by_hand("unit/headless", &[("h.txt", Some("h\n"))], false);
+        g.headless(n, true);
+        for _ in 0..2 {
+            g.interval_passes();
+            g.pass();
+        }
+        let words = g.status_words();
+        let line = "this host could not take in main's pull requests since ";
+        assert!(words.contains(line), "{words}");
+        assert!(
+            words.contains(&format!(": pull/{n}: pull/{n} has no head")),
+            "{words}"
+        );
+        let doc = g.status_document();
+        let refused = &doc["intake_refused"];
+        assert_eq!(refused["remote"], "origin", "{doc}");
+        assert_eq!(refused["asked"], format!("pull/{n}").as_str(), "{doc}");
+        assert!(refused["since"].is_string(), "{doc}");
+        assert!(refused["rounds"].as_u64().is_some_and(|r| r >= 2), "{doc}");
+        g.gh().close(n).unwrap();
         g.interval_passes();
         g.pass();
-    }
-    let words = g.status_words();
-    let line = "this host could not take in main's pull requests since ";
-    assert!(words.contains(line), "{words}");
-    assert!(
-        words.contains(&format!(": pull/{n}: pull/{n} has no head")),
-        "{words}"
-    );
-    let doc = g.status_document();
-    let refused = &doc["intake_refused"];
-    assert_eq!(refused["remote"], "origin", "{doc}");
-    assert_eq!(refused["asked"], format!("pull/{n}").as_str(), "{doc}");
-    assert!(refused["since"].is_string(), "{doc}");
-    assert!(refused["rounds"].as_u64().is_some_and(|r| r >= 2), "{doc}");
-    g.gh().close(n).unwrap();
-    g.interval_passes();
-    g.pass();
-    let doc = g.status_document();
-    assert!(doc.get("intake_refused").is_none(), "{doc}");
-    assert!(!g.status_words().contains(line));
+        let doc = g.status_document();
+        assert!(doc.get("intake_refused").is_none(), "{doc}");
+        assert!(!g.status_words().contains(line));
+    });
 }
 
 /// A failure that is no one pull request's: GitHub answers an error for the
@@ -5972,32 +6268,34 @@ fn status_shows_this_hosts_standing_intake_refusal() {
 /// lands. How many tries the list is given is the HTTP client's.
 #[test]
 fn a_failed_list_ends_intake_and_the_queue_still_lands() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let (n, head) = g.by_hand("unit/listed", &[("l.txt", Some("x\n"))], false);
-    g.step();
-    assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
-    g.forge.fail_pulls(true);
-    g.f.world.hold_runs(false);
-    g.f.world.complete_all();
-    for _ in 0..20 {
-        let warned = g.round().join("\n");
-        assert!(
-            warned.contains("taking in main's pull requests: main's pull requests: ")
-                && warned.contains("the list of pull requests")
-                && !warned.contains(&format!("pull/{n}: ")),
-            "{warned}"
-        );
-        let subs = g.of(n);
-        assert_eq!(subs.len(), 1, "{subs:?}");
-        assert_ne!(subs[0]["state"], "withdrawn", "{subs:?}");
-        if subs[0]["state"] == "landed" {
-            let landed = g.f.world.tip("main");
-            assert_eq!(g.f.world.parents(&landed).get(1), Some(&head));
-            return;
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/listed", &[("l.txt", Some("x\n"))], false);
+        g.step();
+        assert_eq!(g.of(n).len(), 1, "{:?}", g.subs());
+        g.forge.fail_pulls(true);
+        g.f.world.hold_runs(false);
+        g.f.world.complete_all();
+        for _ in 0..20 {
+            let warned = g.round().join("\n");
+            assert!(
+                warned.contains("taking in main's pull requests: main's pull requests: ")
+                    && warned.contains("the list of pull requests")
+                    && !warned.contains(&format!("pull/{n}: ")),
+                "{warned}"
+            );
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "{subs:?}");
+            assert_ne!(subs[0]["state"], "withdrawn", "{subs:?}");
+            if subs[0]["state"] == "landed" {
+                let landed = g.f.world.tip("main");
+                assert_eq!(g.f.world.parents(&landed).get(1), Some(&head));
+                return;
+            }
         }
-    }
-    panic!("never landed: {:?}", g.of(n));
+        panic!("never landed: {:?}", g.of(n));
+    });
 }
 
 /// `main`'s part of an overview document.
@@ -6015,49 +6313,51 @@ fn main_of(doc: &Value) -> &Value {
 /// its words list the same row under main.
 #[test]
 fn a_one_shot_overview_lists_requests_taken_in_elsewhere() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("listed");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    g.pass();
-    let (code, out) = g.sluice(&["overview", "--json"]);
-    assert_eq!(code, 0, "{out}");
-    let doc: Value = serde_json::from_str(&out).unwrap();
-    let main = main_of(&doc);
-    assert_eq!(
-        main["taken_in_by"],
-        serde_json::json!({ "host": "b" }),
-        "{doc}"
-    );
-    let row = row_of(main, n);
-    assert_eq!(
-        (&row["queue"]["host"], &row["queue"]["submission"]),
-        (&"b".into(), &1406.into()),
-        "{doc}"
-    );
-    assert_eq!(
-        (&row["state"], &row["from"], &row["head"]),
-        (
-            &"queued: next on main".into(),
-            &"unit/listed".into(),
-            &pull.head.as_str().into()
-        ),
-        "{doc}"
-    );
-    assert!(row["read_at"].is_string(), "{doc}");
-    let (code, said) = g.sluice(&["overview"]);
-    assert_eq!(code, 0, "{said}");
-    let under: Vec<&str> = said
-        .lines()
-        .skip_while(|l| !l.starts_with("main "))
-        .collect();
-    let rows = format!(
-        "\n  pull requests b takes in:\n    \
-         #{n} {} · submission 1406 there · queued: next on main",
-        pull.title
-    );
-    assert!(under.join("\n").contains(&rows), "{said}");
-    assert!(g.of(n).is_empty(), "A took nothing in");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("listed");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        g.pass();
+        let (code, out) = g.sluice(&["overview", "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        let main = main_of(&doc);
+        assert_eq!(
+            main["taken_in_by"],
+            serde_json::json!({ "host": "b" }),
+            "{doc}"
+        );
+        let row = row_of(main, n);
+        assert_eq!(
+            (&row["queue"]["host"], &row["queue"]["submission"]),
+            (&"b".into(), &1406.into()),
+            "{doc}"
+        );
+        assert_eq!(
+            (&row["state"], &row["from"], &row["head"]),
+            (
+                &"queued: next on main".into(),
+                &"unit/listed".into(),
+                &pull.head.as_str().into()
+            ),
+            "{doc}"
+        );
+        assert!(row["read_at"].is_string(), "{doc}");
+        let (code, said) = g.sluice(&["overview"]);
+        assert_eq!(code, 0, "{said}");
+        let under: Vec<&str> = said
+            .lines()
+            .skip_while(|l| !l.starts_with("main "))
+            .collect();
+        let rows = format!(
+            "\n  pull requests b takes in:\n    \
+             #{n} {} · submission 1406 there · queued: next on main",
+            pull.title
+        );
+        assert!(under.join("\n").contains(&rows), "{said}");
+        assert!(g.of(n).is_empty(), "A took nothing in");
+    });
 }
 
 /// A wait's every pause is a Ctrl-C: the wait stops at its first.
@@ -6075,21 +6375,23 @@ impl Pause for Stopped {
 /// that follows it by its number, and exits 130 (record 0130 D4).
 #[test]
 fn a_group_act_stopped_names_each_open_pull_requests_wait() {
-    let g = OnGitHub::new("");
-    g.f.world.hold_runs(true);
-    let ws = g.sessions(&["o1", "o2"]);
-    let mut args = vec!["submit", "main"];
-    for w in &ws {
-        args.extend(["--worktree", w.as_str()]);
-    }
-    let (code, said) = g.sluice_pausing(&args, &Stopped);
-    assert_eq!(code, sluice::STOPPED, "{said}");
-    let lines: Vec<&str> = said.lines().collect();
-    for name in ["o1", "o2"] {
-        let n = g.pull_of(name).number;
-        let still = format!("still open: #{n}; sluice wait main --pull-request {n}");
-        assert!(lines.contains(&still.as_str()), "{still:?} in {said}");
-    }
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.hold_runs(true);
+        let ws = g.sessions(&["o1", "o2"]);
+        let mut args = vec!["submit", "main"];
+        for w in &ws {
+            args.extend(["--worktree", w.as_str()]);
+        }
+        let (code, said) = g.sluice_pausing(&args, &Stopped);
+        assert_eq!(code, sluice::STOPPED, "{said}");
+        let lines: Vec<&str> = said.lines().collect();
+        for name in ["o1", "o2"] {
+            let n = g.pull_of(name).number;
+            let still = format!("still open: #{n}; sluice wait main --pull-request {n}");
+            assert!(lines.contains(&still.as_str()), "{still:?} in {said}");
+        }
+    });
 }
 
 /// overview, "A watch reads none of them itself": host A follows its pull
@@ -6100,38 +6402,36 @@ fn a_group_act_stopped_names_each_open_pull_requests_wait() {
 /// the next carries it moved (core.31; design D25).
 #[test]
 fn the_overview_a_watch_gets_carries_a_followed_request_as_kept() {
-    let g = OnGitHub::unled("", "");
-    let (_w, pull) = g.opened_here_held_by_b("watched");
-    let n = pull.number;
-    g.held_there(n, &pull.head, 1406);
-    g.pass();
-    let reads = |g: &OnGitHub| {
-        (
-            g.calls(&format!("pull/{n}")),
-            g.calls(&format!("posted/{}", pull.head)),
-            g.calls("list"),
-        )
-    };
-    let before = reads(&g);
-    let row = |g: &OnGitHub| {
-        let (code, out) = g.sluice(&["overview", "--json"]);
-        assert_eq!(code, 0, "{out}");
-        let doc: Value = serde_json::from_str(&out).unwrap();
-        row_of(main_of(&doc), n).clone()
-    };
-    let first = row(&g);
-    assert_eq!(first["queue"]["submission"], 1406, "{first}");
-    assert_eq!(first["state"], "queued: next on main", "{first}");
-    let path = g
-        .host()
-        .dir
-        .path()
-        .join("state/forge/follows/o/r/main.json");
-    let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    kept["requests"][n.to_string()]["title"] = "Renamed while watched".into();
-    std::fs::write(&path, kept.to_string()).unwrap();
-    let moved = row(&g);
-    assert_eq!(moved["title"], "Renamed while watched", "{moved}");
-    assert_eq!(reads(&g), before, "the overview read GitHub");
-    assert!(g.of(n).is_empty(), "A took nothing in");
+    support::in_kit(|kit| {
+        let g = OnGitHub::unled(&kit, "", "");
+        let (_w, pull) = g.opened_here_held_by_b("watched");
+        let n = pull.number;
+        g.held_there(n, &pull.head, 1406);
+        g.pass();
+        let reads = |g: &OnGitHub| {
+            (
+                g.calls(&format!("pull/{n}")),
+                g.calls(&format!("posted/{}", pull.head)),
+                g.calls("list"),
+            )
+        };
+        let before = reads(&g);
+        let row = |g: &OnGitHub| {
+            let (code, out) = g.sluice(&["overview", "--json"]);
+            assert_eq!(code, 0, "{out}");
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            row_of(main_of(&doc), n).clone()
+        };
+        let first = row(&g);
+        assert_eq!(first["queue"]["submission"], 1406, "{first}");
+        assert_eq!(first["state"], "queued: next on main", "{first}");
+        let path = g.host().dir.join("state/forge/follows/o/r/main.json");
+        let mut kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        kept["requests"][n.to_string()]["title"] = "Renamed while watched".into();
+        std::fs::write(&path, kept.to_string()).unwrap();
+        let moved = row(&g);
+        assert_eq!(moved["title"], "Renamed while watched", "{moved}");
+        assert_eq!(reads(&g), before, "the overview read GitHub");
+        assert!(g.of(n).is_empty(), "A took nothing in");
+    });
 }
