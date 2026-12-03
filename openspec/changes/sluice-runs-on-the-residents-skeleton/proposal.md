@@ -24,7 +24,9 @@ the person approved its design. Its section on sluice is this change's plan.
   process through `Direct`. Each seam of sluice's to a real program takes the
   skeleton's `Run`.
 - A worker that `sluice host` drops now ends with its whole group. What is
-  left of a worker's group once its leader ends is killed at once.
+  left of a worker's group once its leader ends is killed at once. weir's
+  child call holds this, and weir's own tests prove it, so no spec of
+  sluice's states it again.
 - The records of the workers move from `host/workers/`, in JSON, to the
   skeleton's `host/children/`, in its `weir-child/1` form.
 - The core never blocks on the start of a run's supervisor. The core answers
@@ -74,8 +76,6 @@ None.
 
 ### Modified Capabilities
 
-- `resident-workers`: a dropped worker ends with its whole group, and what is
-  left of a worker's group ends with its leader.
 - `host-process`: a command stops `sluice host` and waits for its end.
 - `test-children`: the kit, not a guard, ends what a test starts. A test
   gives the kit the stop command of each `sluice host` it starts. The

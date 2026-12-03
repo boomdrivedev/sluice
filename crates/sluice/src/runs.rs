@@ -882,8 +882,7 @@ impl Runs {
             .envs(&request.env);
         // Through the child call that the runs are given, in a group of its
         // own, to its limit and its grace: what is left of its group once
-        // it ends is killed at once (spec resident-workers, "What is left
-        // of a worker's group ends with its leader").
+        // it ends is killed at once, as weir's child call does.
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
         let call = weir_resident::children::Call::new("release", command)
             .with_limit(limit)
