@@ -204,51 +204,55 @@ mod tests {
     /// and `SIGPIPE` keeps its disposition (core.54; design D5).
     #[test]
     fn a_hand_over_that_cannot_start_leaves_the_process_as_it_was() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-        let sigpipe = || {
-            let mut old = std::mem::MaybeUninit::<nix::libc::sigaction>::zeroed();
-            // SAFETY: a null action only reads SIGPIPE's disposition into
-            // `old`, which the call fills.
-            unsafe {
-                assert_eq!(
-                    nix::libc::sigaction(nix::libc::SIGPIPE, std::ptr::null(), old.as_mut_ptr()),
-                    0
-                );
-                old.assume_init().sa_sigaction
-            }
-        };
-        let before = sigpipe();
-        let stop = Arc::new(AtomicBool::new(false));
-        let seen = Arc::new(AtomicUsize::new(0));
-        let reader = {
-            let (stop, seen) = (Arc::clone(&stop), Arc::clone(&seen));
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    if std::env::var_os(VAR).is_some() {
-                        seen.fetch_add(1, Ordering::Relaxed);
-                    }
+        crate::in_kit(|kit, _| {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            use std::sync::Arc;
+            let sigpipe = || {
+                let mut old = std::mem::MaybeUninit::<nix::libc::sigaction>::zeroed();
+                // SAFETY: a null action only reads SIGPIPE's disposition into
+                // `old`, which the call fills.
+                unsafe {
+                    assert_eq!(
+                        nix::libc::sigaction(
+                            nix::libc::SIGPIPE,
+                            std::ptr::null(),
+                            old.as_mut_ptr()
+                        ),
+                        0
+                    );
+                    old.assume_init().sa_sigaction
                 }
-            })
-        };
-        let program = std::env::temp_dir()
-            .join(format!("sluice-hand-over-none-{}", std::process::id()))
-            .join("sluice");
-        for _ in 0..50 {
-            let e = every().start(&program, &[], &[]);
-            assert!(
-                format!("{e:#}").contains("No such file or directory"),
-                "{e:#}"
+            };
+            let before = sigpipe();
+            let stop = Arc::new(AtomicBool::new(false));
+            let seen = Arc::new(AtomicUsize::new(0));
+            let reader = {
+                let (stop, seen) = (Arc::clone(&stop), Arc::clone(&seen));
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        if std::env::var_os(VAR).is_some() {
+                            seen.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+            };
+            let program = kit.state().join("none").join("sluice");
+            for _ in 0..50 {
+                let e = every().start(&program, &[], &[]);
+                assert!(
+                    format!("{e:#}").contains("No such file or directory"),
+                    "{e:#}"
+                );
+            }
+            stop.store(true, Ordering::Relaxed);
+            reader.join().unwrap();
+            assert_eq!(
+                seen.load(Ordering::Relaxed),
+                0,
+                "a thread read the environment handed over"
             );
-        }
-        stop.store(true, Ordering::Relaxed);
-        reader.join().unwrap();
-        assert_eq!(
-            seen.load(Ordering::Relaxed),
-            0,
-            "a thread read the environment handed over"
-        );
-        assert_eq!(sigpipe(), before, "SIGPIPE keeps its disposition");
+            assert_eq!(sigpipe(), before, "SIGPIPE keeps its disposition");
+        })
     }
 
     /// The settings-take-up spec's "An executable that cannot start": the
@@ -256,11 +260,12 @@ mod tests {
     /// design D5).
     #[test]
     fn a_hand_over_that_cannot_start_says_why() {
-        let dir = std::env::temp_dir().join(format!("sluice-hand-over-{}", std::process::id()));
-        let program = dir.join("no-such-sluice");
-        let e = every().start(&program, &[], &[]);
-        let words = format!("{e:#}");
-        assert!(words.contains(&program.display().to_string()), "{words}");
-        assert!(words.contains("No such file or directory"), "{words}");
+        crate::in_kit(|kit, _| {
+            let program = kit.state().join("no-such-sluice");
+            let e = every().start(&program, &[], &[]);
+            let words = format!("{e:#}");
+            assert!(words.contains(&program.display().to_string()), "{words}");
+            assert!(words.contains("No such file or directory"), "{words}");
+        })
     }
 }

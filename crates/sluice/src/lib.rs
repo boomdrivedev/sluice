@@ -252,6 +252,14 @@ pub(crate) fn kit_clock(
     }
 }
 
+/// The instant now on the kit's paused clock, as sluice's waits read one,
+/// for a test that runs in the kit: the instant the kit's clock moves on
+/// from, which moves only as the test moves it.
+#[cfg(test)]
+pub(crate) fn kit_instant() -> std::time::Instant {
+    tokio::time::Instant::now().into_std()
+}
+
 /// A lock of a part of a repository's bound core, which a thread's panic
 /// does not poison: the core moves between the threads of the host's
 /// pool for blocking work, so each part it shares is behind a `Mutex`, and
