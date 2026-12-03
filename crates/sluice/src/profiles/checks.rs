@@ -1120,6 +1120,24 @@ fn environment(
     env
 }
 
+/// A run's command's environment: [`environment`], with `telemetry`, the
+/// variables that join what the checks export to the round (ADR 0014),
+/// and, under the sandbox, `TMPDIR` the place's scratch.
+fn run_environment(
+    request: &RunRequest,
+    jobs: usize,
+    caches: &[HostCache],
+    kind: Kind,
+    telemetry: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = environment(request, jobs, caches);
+    env.extend(telemetry);
+    if kind == Kind::Sandbox {
+        env.insert("TMPDIR".into(), request.place.tmp.to_string_lossy().into());
+    }
+    env
+}
+
 /// 35: a cache whose `dir` is the run's checkout, holds it or lies inside
 /// it would let one checkout write another's; the run is refused before
 /// anything of it runs (design D2).
@@ -1937,18 +1955,13 @@ impl Tests for Checks {
         let kind = choose(&request.limits)?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
         let jobs = self.instance.jobs();
-        let run_env = |caches: &[HostCache]| {
-            let mut env = environment(request, jobs, caches);
-            // ADR 0014: what the checks export is found beside the round.
-            env.extend(crate::telemetry::run_env(&[
-                ("sluice.place", &request.place.name),
-                ("sluice.revision", request.revision.as_str()),
-            ]));
-            if kind == Kind::Sandbox {
-                env.insert("TMPDIR".into(), request.place.tmp.to_string_lossy().into());
-            }
-            env
-        };
+        // ADR 0014: what the checks export is found beside the round.
+        let telemetry = crate::telemetry::run_env(&[
+            ("sluice.place", &request.place.name),
+            ("sluice.revision", request.revision.as_str()),
+        ]);
+        let run_env =
+            |caches: &[HostCache]| run_environment(request, jobs, caches, kind, telemetry.clone());
         let env = run_env(&self.instance.caches);
         // A session's place takes a new run each time, and keeps the last
         // (session-runs-1 clause 94).
@@ -3953,6 +3966,44 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .into()
         );
+    }
+
+    /// ADR 0014, 35: a run's command is given the telemetry variables that
+    /// join its checks to the round, beside its place's own; under the
+    /// sandbox its temporary folder is its scratch, and in the open the
+    /// caller's.
+    #[test]
+    fn a_runs_environment_takes_its_telemetry_and_under_the_sandbox_its_scratch() {
+        let request = run_request(equipped_by("command", false));
+        let caller = [("PATH", "/usr/bin"), ("TMPDIR", "/caller-tmp")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let telemetry: BTreeMap<String, String> = [
+            (
+                "OTEL_RESOURCE_ATTRIBUTES",
+                "sluice.place=p,sluice.revision=c0ffee",
+            ),
+            (
+                "TRACEPARENT",
+                "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            ),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let env = |kind| {
+            with_run_env(caller.clone().into(), || {
+                run_environment(&request, 4, &[], kind, telemetry.clone())
+            })
+        };
+        for kind in [Kind::Open, Kind::Sandbox] {
+            let env = env(kind);
+            for (k, v) in &telemetry {
+                assert_eq!(env.get(k), Some(v), "{kind:?}: {k}");
+            }
+            assert_eq!(env["SLUICE_CHECKOUT"], "/w", "{kind:?}");
+            assert_eq!(env["SLUICE_PORT_WEB"], "20000", "{kind:?}");
+        }
+        assert_eq!(env(Kind::Sandbox)["TMPDIR"], "/w-tmp");
+        assert_eq!(env(Kind::Open)["TMPDIR"], "/caller-tmp");
     }
 
     /// Session-runs-1 clause 95: a session's place's release, built now
