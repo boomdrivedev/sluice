@@ -3190,7 +3190,7 @@ mod tests {
     /// starts a terminal multiplexer does: the profile opens `/dev/ptmx`,
     /// and the `ttys` it gives.
     #[test]
-    fn the_sandbox_lets_a_command_open_a_pseudo_terminal() {
+    fn the_seatbelt_profile_lets_a_command_open_a_pseudo_terminal() {
         let host = Host::new("pseudo-terminal");
         let place = host.place("a");
         let reach = sandbox_reach(
@@ -3423,6 +3423,73 @@ mod tests {
             network,
             docker,
         }
+    }
+
+    /// 31, 32, 34 (ADR 0016;
+    /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`):
+    /// two candidates' stacks side by side under the sandbox. Each run's
+    /// profile lets it reach the container engine's socket, listen and
+    /// connect on localhost, where its own server and the other's answer,
+    /// and start a browser, whose one socket is in the user's own
+    /// temporary directory. Each writes its own place and scratch and
+    /// never the other's, and both runs are given one grant.
+    #[test]
+    fn two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places() {
+        let host = Host::new("two-stacks");
+        let engine = host.dir("engine").join("docker.sock");
+        let user_tmp = std::fs::canonicalize(host.dir("user-tmp")).unwrap();
+        let profile = |place: &Place| {
+            sandbox_reach(
+                place,
+                &sandbox(Some(Network::Localhost), true),
+                &[],
+                &[],
+                &[],
+                vec![Endpoint::Unix(engine.clone())],
+                Some(user_tmp.clone()),
+            )
+            .profile()
+        };
+        let (a, b) = (host.place("a"), host.place("b"));
+        let (of_a, of_b) = (profile(&a), profile(&b));
+        let named = |p: &Path| [p.to_path_buf(), resolved(p)];
+        for (own, other, p) in [(&a, &b, &of_a), (&b, &a, &of_b)] {
+            let text = &p.text;
+            assert!(
+                text.contains(&format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
+                    engine.display()
+                )),
+                "the engine's socket: {text}"
+            );
+            assert!(
+                text.contains("(allow network-bind network-inbound (local ip \"localhost:*\"))")
+                    && text.contains("(allow network-outbound (remote ip \"localhost:*\"))"),
+                "localhost: {text}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "(regex #\"^{}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)",
+                    regex_quote(&user_tmp.to_string_lossy())
+                )),
+                "the browser's socket: {text}"
+            );
+            for dir in [&own.path, &own.tmp] {
+                let real = resolved(dir);
+                assert!(
+                    text.contains(&format!("(subpath \"{}\")", real.display())),
+                    "{text}"
+                );
+            }
+            for dir in [&other.path, &other.tmp].into_iter().flat_map(|d| named(d)) {
+                assert!(
+                    !text.contains(&*dir.to_string_lossy()),
+                    "{}: {text}",
+                    dir.display()
+                );
+            }
+        }
+        assert_eq!(of_a.grant, of_b.grant);
     }
 
     /// 83, 138, design D1 (the check-grant spec's "The grant is the
@@ -3995,7 +4062,7 @@ mod tests {
     /// sandbox its temporary folder is its scratch, and in the open the
     /// caller's.
     #[test]
-    fn a_runs_environment_takes_its_telemetry_and_under_the_sandbox_its_scratch() {
+    fn a_runs_environment_takes_its_telemetry_and_under_seatbelt_its_scratch() {
         let request = run_request(equipped_by("command", false));
         let caller = [("PATH", "/usr/bin"), ("TMPDIR", "/caller-tmp")]
             .map(|(k, v)| (k.to_string(), v.to_string()));
