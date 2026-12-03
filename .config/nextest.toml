@@ -4,7 +4,8 @@
 # process of its own. A test that leaves a process that holds its output
 # half a second after the test ends is reported as leaky. It does not fail
 # for that: on macOS, nextest sees a test's output pipe that another test
-# process inherited when nextest started the two at once. The test
-# support's guard fails a test that leaves a process.
+# process inherited when nextest started the two at once. The test's kit
+# ends what the test started (spec test-children, "No process of a test
+# runs after the test ends").
 [profile.default]
 leak-timeout = { period = "500ms", result = "pass" }

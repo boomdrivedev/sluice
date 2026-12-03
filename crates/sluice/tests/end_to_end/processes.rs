@@ -21,24 +21,6 @@ use weir_resident::kit::Kit;
 
 use crate::support;
 
-/// Block until `path` is there: a wait on the file system's events in its
-/// folder, with no bound on time of its own.
-fn until_there(path: &Path) {
-    use notify_debouncer_full::notify::{self, RecursiveMode, Watcher as _};
-    let (told, events) = std::sync::mpsc::channel();
-    let mut watcher = notify::recommended_watcher(told).expect("a watcher");
-    // The folder resolved: the system's events name resolved paths, and
-    // the watch passes over any other.
-    let folder = std::fs::canonicalize(path.parent().expect("a file in a folder"))
-        .expect("the folder, resolved");
-    watcher
-        .watch(&folder, RecursiveMode::NonRecursive)
-        .expect("a watch on the folder");
-    while !path.exists() {
-        let _ = events.recv().expect("the watcher's events");
-    }
-}
-
 /// The number the file at `path` holds.
 fn number(path: &Path) -> i32 {
     std::fs::read_to_string(path)
@@ -284,18 +266,19 @@ fn a_supervisor_dropped_with_its_task_ends_with_its_group() {
         std::fs::create_dir_all(&place).unwrap();
         let program = a_sluice(
             &kit.state().join("with-a-sleep"),
-            "sleep 600 & echo $! > \"$2/sleep.part\"; mv \"$2/sleep.part\" \"$2/sleep\"; \
-             echo $$ > \"$2/sh\"; wait",
+            "echo $$ > \"$2/sh.part\"; mv \"$2/sh.part\" \"$2/sh\"; \
+             sleep 600 & echo $! > \"$2/sleep.part\"; mv \"$2/sleep.part\" \"$2/sleep\"; wait",
         );
         let (runs, _told) = edge_runs(&kit, &common, program).await;
         let ending = runs.clone();
         let req = request(&place, "true", None);
+        let watching = kit.clone();
         let (sh, sleep) = kit
             .tasks()
             .core(move || {
                 ending.start("p1", &req).unwrap();
                 let dir = ending.dir("p1");
-                until_there(&dir.join("sleep"));
+                support::until_path(&watching, &dir.join("sleep"), true);
                 let pids = (number(&dir.join("sh")), number(&dir.join("sleep")));
                 ending.end("p1").unwrap();
                 pids
@@ -342,8 +325,8 @@ fn the_run_supervisor_against_real_processes() {
         req.env.insert("SLUICE_TMP".into(), "/scratch".into());
         r.start("p1", &req).unwrap();
         let run = r.dir("p1");
-        until_there(&run.join("pgid"));
-        until_there(&place.join("seen"));
+        support::until_path(&kit, &run.join("pgid"), true);
+        support::until_path(&kit, &place.join("seen"), true);
         let supervisor = Pid::from_raw(number(&run.join("lock")));
         assert_eq!(nix::unistd::getpgid(Some(supervisor)).unwrap(), supervisor);
         assert_eq!(
@@ -750,20 +733,15 @@ mod kit_end {
     use crate::resident::{alive, answering, queued_live, Held};
     use crate::support::{self, OnDisk};
 
-    /// A policy whose `main` runs one check of `sh`, which ends at once.
-    const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
-                          [branches.main]\ntimeout = \"1m\"\n";
-
     /// The host of `d`'s state folder, started by a command of the test,
-    /// `sluice overview`, which starts it where none answers: its pid.
-    fn started_by_a_command(d: &OnDisk) -> u32 {
-        let out = d.sluice(&["overview", "--json"]);
-        assert!(
-            out.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+    /// `sluice submit`, which starts it in a session of its own, once the
+    /// check of `held`'s that the submission's combination runs has
+    /// begun: its pid. The check runs until the kit ends it, and keeps the
+    /// host running until then, where a host with nothing to do ends a
+    /// moment after its last connection.
+    fn started_by_a_command(d: &OnDisk, held: &Held) -> u32 {
+        queued_live(d, &d.session("a"));
+        held.began();
         answering(d).expect("the host process runs")
     }
 
@@ -825,8 +803,9 @@ mod kit_end {
     #[test]
     fn a_host_in_a_session_of_its_own_ends_with_the_kit() {
         let host = support::in_kit(|kit| {
-            let d = OnDisk::new(&kit, "kit-session", POLICY);
-            let host = started_by_a_command(&d);
+            let held = Held::new(&kit, "kit-session-marks");
+            let d = OnDisk::new(&kit, "kit-session", &held.policy());
+            let host = started_by_a_command(&d, &held);
             let pid = nix::unistd::Pid::from_raw(host as i32);
             assert_eq!(
                 nix::unistd::getsid(Some(pid)).expect("its session"),
@@ -848,8 +827,9 @@ mod kit_end {
         let (first_done, first_ended) = mpsc::channel::<()>();
         let second = std::thread::spawn(move || {
             support::in_kit(move |kit| {
-                let d = OnDisk::new(&kit, "kit-second", POLICY);
-                let host = started_by_a_command(&d);
+                let held = Held::new(&kit, "kit-second-marks");
+                let d = OnDisk::new(&kit, "kit-second", &held.policy());
+                let host = started_by_a_command(&d, &held);
                 second_up.send(host).unwrap();
                 first_ended.recv().expect("the first test ends");
                 assert!(alive(host), "the second's host {host} was stopped");
@@ -857,8 +837,9 @@ mod kit_end {
             })
         });
         let (first, theirs) = support::in_kit(move |kit| {
-            let d = OnDisk::new(&kit, "kit-first", POLICY);
-            let host = started_by_a_command(&d);
+            let held = Held::new(&kit, "kit-first-marks");
+            let d = OnDisk::new(&kit, "kit-first", &held.policy());
+            let host = started_by_a_command(&d, &held);
             (host, second_host.recv().expect("the second's host runs"))
         });
         assert!(!alive(first), "the first's host {first} runs");

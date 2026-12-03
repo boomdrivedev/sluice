@@ -46,7 +46,7 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
         .collect();
     env.extend([
         ("XDG_STATE_HOME".into(), at("state")),
-        ("XDG_CONFIG_HOME".into(), at("config")),
+        ("XDG_CONFIG_HOME".into(), settings(kit).into_os_string()),
         ("TMPDIR".into(), at("tmp")),
         // Made by sluice, as a folder closed to everyone else.
         (
@@ -212,6 +212,79 @@ pub fn run(kit: &Kit, what: &str, mut command: Command) -> (u32, Output) {
     )
 }
 
+/// A watch on the file events of the kit's state folder and of all under
+/// it, live once it is made. The system's events begin a moment after a
+/// watch is set, and macOS's FSEvents tells no change made in that moment,
+/// even one made after a look found the path not there yet. So the watch
+/// writes a mark of its own in the folder, and is made only once the
+/// mark's event has come: each change after that is told. A test that
+/// waits on a path waits on this watch, with no bound on time of its own.
+pub struct Watched {
+    _watcher: notify_debouncer_full::notify::RecommendedWatcher,
+    events: std::sync::mpsc::Receiver<
+        notify_debouncer_full::notify::Result<notify_debouncer_full::notify::Event>,
+    >,
+}
+
+impl Watched {
+    /// A watch of `kit`'s state folder, live.
+    pub fn new(kit: &Kit) -> Watched {
+        use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
+        // The folder resolved: the system's events name resolved paths.
+        let root = std::fs::canonicalize(kit.state()).expect("the kit's state folder, resolved");
+        let (told, events) = std::sync::mpsc::channel();
+        let mut watcher = recommended_watcher(move |e| {
+            let _ = told.send(e);
+        })
+        .expect("a watcher");
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .expect("a watch on the kit's state folder");
+        let mark = tempfile::Builder::new()
+            .prefix(".watched")
+            .tempfile_in(&root)
+            .expect("the watch's mark");
+        loop {
+            let event = events.recv().expect("the folder's events");
+            if event.is_ok_and(|e| e.need_rescan() || e.paths.iter().any(|p| p == mark.path())) {
+                break;
+            }
+        }
+        drop(mark);
+        Watched {
+            _watcher: watcher,
+            events,
+        }
+    }
+
+    /// Blocks until `path`, under the kit's state folder, is there or
+    /// gone, as `there` says. A folder not there yet is waited for, never
+    /// made: sluice makes the user's short folder closed to everyone else,
+    /// and refuses one made otherwise.
+    pub fn until(&self, path: &Path, there: bool) {
+        while path.exists() != there {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+
+    /// Blocks until the file `path`, under the kit's state folder, holds
+    /// `words`.
+    pub fn until_holds(&self, path: &Path, words: &str) {
+        while !std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .contains(words)
+        {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+}
+
+/// Blocks until `path`, under `kit`'s state folder, is there or gone, as
+/// `there` says, on a live watch of the folder's file events.
+pub fn until_path(kit: &Kit, path: &Path, there: bool) {
+    Watched::new(kit).until(path, there);
+}
+
 /// The folder `name` under the kit's state folder, made once, by its real
 /// path, as git and sluice name the folders that they read.
 pub fn folder(kit: &Kit, name: &str) -> PathBuf {
@@ -267,7 +340,7 @@ pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
     }
     c.env_remove("TRACEPARENT").env_remove("TRACESTATE");
     c.env("SLUICE_RETRY_SLEEP", "record")
-        .env("XDG_CONFIG_HOME", no_host_settings(kit))
+        .env("XDG_CONFIG_HOME", settings(kit))
         .env(
             sluice::profiles::places::USER_SCRATCH_VAR,
             user_scratch(kit),
@@ -280,11 +353,12 @@ pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
         .env_remove("SSH_ASKPASS")
 }
 
-/// An empty settings folder in the kit's state folder, standing for the
-/// host's in every command [`isolated`] runs that names none of its own.
-fn no_host_settings(kit: &Kit) -> PathBuf {
-    let path = kit.state().join("no-settings");
-    std::fs::create_dir_all(&path).expect("the kit's empty settings folder");
+/// The settings folder of each sluice a test starts in the kit, standing
+/// for the host's: `config` in the kit's state folder, which holds no
+/// settings, made once. [`host_env`] and [`isolated`] name it alike.
+fn settings(kit: &Kit) -> PathBuf {
+    let path = kit.state().join("config");
+    std::fs::create_dir_all(&path).expect("the kit's settings folder");
     path
 }
 

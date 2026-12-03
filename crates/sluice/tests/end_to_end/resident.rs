@@ -14,8 +14,10 @@
 //!
 //! No test here waits on a clock. A host process stopped is waited on by
 //! its stop command, and one killed or ended for being idle by its lock,
-//! which it holds while it lives; a socket or a record by its folder's
-//! file events; a landing by `sluice wait`; and a check of a test says
+//! which it holds while it lives; a socket or a record by the file
+//! events of the kit's state folder, on a watch that is live before its
+//! first look (`support::Watched`); a landing by `sluice wait`; and a
+//! check of a test says
 //! that it began, and waits for the test's word, on FIFOs. The two tests
 //! whose names hold `speed` measure time, and run only in the `speed`
 //! task, which no gate runs.
@@ -150,79 +152,6 @@ fn ends(d: &OnDisk) {
         .unwrap();
     file.lock().unwrap();
     file.unlock().unwrap();
-}
-
-/// Wait until `path` is there or gone, as `there` says, on its folder's
-/// file events. A folder not there yet is waited for, never made: sluice
-/// makes the user's short folder closed to everyone else, and refuses one
-/// made otherwise.
-fn until_path(path: &Path, there: bool) {
-    use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
-    let dir = path.parent().expect("a folder");
-    if !dir.exists() {
-        if !there {
-            return;
-        }
-        until_path(dir, true);
-    }
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut watcher = recommended_watcher(move |e| {
-        let _ = tx.send(e);
-    })
-    .unwrap();
-    // The folder resolved: the system's events name resolved paths, and
-    // the watch passes over any other.
-    let resolved = std::fs::canonicalize(dir).expect("the folder, resolved");
-    watcher
-        .watch(&resolved, RecursiveMode::NonRecursive)
-        .unwrap();
-    while path.exists() != there {
-        let _event = rx.recv().expect("the folder's events");
-    }
-}
-
-/// A watch on the folder of the file `path`, set before whatever writes
-/// the file starts: the system's events begin a moment after a watch is
-/// set, and a write in that moment is told by none.
-struct Said {
-    path: PathBuf,
-    _watcher: notify_debouncer_full::notify::RecommendedWatcher,
-    events: std::sync::mpsc::Receiver<
-        notify_debouncer_full::notify::Result<notify_debouncer_full::notify::Event>,
-    >,
-}
-
-impl Said {
-    fn watch(path: &Path) -> Said {
-        use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
-        let dir = path.parent().expect("a folder");
-        let (tx, events) = std::sync::mpsc::channel();
-        let mut watcher = recommended_watcher(move |e| {
-            let _ = tx.send(e);
-        })
-        .unwrap();
-        // The folder resolved: the system's events name resolved paths,
-        // and the watch passes over any other.
-        let resolved = std::fs::canonicalize(dir).expect("the folder, resolved");
-        watcher
-            .watch(&resolved, RecursiveMode::NonRecursive)
-            .unwrap();
-        Said {
-            path: path.to_path_buf(),
-            _watcher: watcher,
-            events,
-        }
-    }
-
-    /// Wait until the file holds `words`.
-    fn until(&self, words: &str) {
-        while !std::fs::read_to_string(&self.path)
-            .unwrap_or_default()
-            .contains(words)
-        {
-            let _event = self.events.recv().expect("the folder's events");
-        }
-    }
 }
 
 /// Stop `d`'s host process, where one runs, with `sluice host --stop`,
@@ -489,9 +418,9 @@ fn the_host_process_starts() {
         assert!(client.paths().socket.exists(), "the socket it left");
 
         let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
-        // Closed on exec but for the copy at 9 that each submit takes,
-        // so a child that another test of this process starts meanwhile
-        // holds no end of it.
+        // Closed on exec but in each submit, which keeps the write end at
+        // its own number, so a child that another test of this process
+        // starts meanwhile holds no end of it.
         let (read, write) = nix::unistd::pipe().unwrap();
         for end in [&read, &write] {
             nix::fcntl::fcntl(
@@ -507,11 +436,14 @@ fn the_host_process_starts() {
             .map(|dir| {
                 let mut c = d.command(dir);
                 c.args(["submit", "main", "--no-wait", "--json"]);
-                // SAFETY: dup2 is async-signal-safe; the copy at 9 is not set
-                // to close on exec, as a caller's stray descriptor is not.
+                // SAFETY: fcntl is async-signal-safe. The write end is kept
+                // open across the exec, as a caller's stray descriptor is. A
+                // copy at a number of the test's choice would close what
+                // the kit's children hold open there, as their folder, whose
+                // record each child writes after this hook.
                 unsafe {
                     c.pre_exec(move || {
-                        if libc::dup2(raw, 9) < 0 {
+                        if libc::fcntl(raw, libc::F_SETFD, 0) < 0 {
                             return Err(std::io::Error::last_os_error());
                         }
                         Ok(())
@@ -681,7 +613,7 @@ fn the_host_process_hands_over() {
         held.go();
         lands(&d, d.repo.dir(), id);
         assert_eq!(held.runs(), 1, "no check ran again");
-        until_path(&workers_dir(&d).join(supervisor.to_string()), false);
+        support::until_path(&kit, &workers_dir(&d).join(supervisor.to_string()), false);
         assert!(
             nix::sys::signal::kill(nix::unistd::Pid::from_raw(supervisor), None).is_err(),
             "reaped, no zombie"
@@ -724,7 +656,7 @@ fn the_host_process_ends() {
         stopped(&d);
         assert!(!socket.exists(), "its socket went with it");
         let mut host = Resident::start(&d, d.repo.dir(), "host");
-        until_path(&socket, true);
+        support::until_path(&kit, &socket, true);
         assert_eq!(answering(&d), Some(host.pid()));
         held.began();
         let first = named(&d).unwrap();
@@ -1217,9 +1149,9 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
         // writes by a rename, which the folder's events tell, while it
         // holds the start lock; a command's reach waits on that lock, which
         // it lets go once its socket answers.
-        let said = Said::watch(&paths.version());
+        let said = support::Watched::new(&kit);
         let _daemon = Resident::start(&d, d.repo.dir(), "daemon");
-        said.until("\"daemon\":true");
+        said.until_holds(&paths.version(), "\"daemon\":true");
         let client = d.client(d.repo.dir());
         client.reach().expect("the daemon answers");
         let mut times: Vec<Duration> = (0..31)
