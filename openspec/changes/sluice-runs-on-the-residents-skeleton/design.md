@@ -204,6 +204,24 @@ The polls stay because the supervisor has no runtime, and each reads a file
 of the run's or the run's limit, which no event gives it. `end_group`,
 `forget`, and the watch's own `Watch` with its `reap` and `end` go.
 
+### A run whose host was killed has no outcome
+
+The move to weir's sweep needs this fix. sluice's own sweep gave each
+group that a killed host left `SIGTERM` and its grace at once, so a run's
+supervisor caught the signal and wrote no result. weir's sweep kills each
+recorded group with `SIGKILL`, one at a time, in the folder's order. A
+run's checks can then end before its supervisor, which would read their
+end as a failed check.
+
+So the supervisor reads its owner's start time. Where its owner, `sluice
+host`, no longer runs with the start time that its records name, it
+writes no result when its checks end, as a supervisor that its owner
+asked to stop writes none
+(`sluices-runs-end-with-its-host-process@e814b716f3b1`). The next host
+tests the combination again. `the_host_process_owns_its_workers` proves
+it: it kills the host while a check runs, and reads that the next host
+tests the combination again.
+
 ### The core answers that a run's supervisor starts, and the edge starts it
 
 The core never blocks on a start
