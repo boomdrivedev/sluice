@@ -42,7 +42,7 @@ from its line numbers. `<base>` below is `main`.
 
 ## 6. The git hook's script
 
-- [ ] 6.1 The shim reads its input with `read`, finds its folder with `${0%/*}`, starts the installed `sluice` only in `prepared`, and gives the chained hook the whole transaction in every state. Check: the unit tests of `protect.rs` that state the shim's text, with a new one `the_shim_starts_sluice_only_to_decide`: `cargo nextest run -p sluice the_shim_starts_sluice_only_to_decide`.
+- [x] 6.1 The shim reads its input with `read`, finds its folder with `${0%/*}`, starts the installed `sluice` only in `prepared`, and gives the chained hook the whole transaction in every state. Check: the unit tests of `protect.rs` that state the shim's text, with a new one `the_shim_starts_sluice_only_to_decide`: `cargo nextest run -p sluice the_shim_starts_sluice_only_to_decide`.
 - [ ] 6.2 One commit in a protected repository starts one `sluice` from the hook, and no `cat` or `dirname`; a chained hook gets the whole transaction in each state. Check: a new test `one_commit_starts_one_sluice_from_the_hook` in `end_to_end/git.rs`, with a recording `cat`, `dirname` and the chained hook: `sluice exec main -- cargo nextest run -p sluice --features tools --test end_to_end one_commit_starts_one_sluice_from_the_hook`.
 
 ## 7. The Claude Code hooks

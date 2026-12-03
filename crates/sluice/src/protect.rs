@@ -128,17 +128,30 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     Ok((hooks, worktree))
 }
 
+/// The hook sluice installs for the sluice at `program`: it reads its
+/// input and finds its folder with the shell's own `read` and parameter
+/// expansion, starts `program` only in the `prepared` state, where git asks
+/// for a decision, and gives the hook it chains the whole transaction in
+/// every state (the change `sluices-clients-reach-sluice-host-alone`,
+/// design "The git hook's script starts sluice only to decide"). git runs
+/// a hook by its path, so `${0%/*}` is the hooks folder.
 fn shim(program: &Path) -> String {
     let p = program.display().to_string().replace('\'', "'\\''");
     format!(
-        "#!/bin/sh\n{MARKER}\ninput=$(cat)\nd=$(dirname \"$0\")\n\
-         if [ -x '{p}' ]; then\n\
-         \x20 printf '%s\\n' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
-         else\n\
-         \x20 echo \"warning: sluice's branch protection is installed but {p} is missing\" >&2\n\
+        "#!/bin/sh\n{MARKER}\ninput=\n\
+         while IFS= read -r line || [ -n \"$line\" ]; do\n\
+         \x20 input=\"$input$line\n\"\n\
+         done\n\
+         d=${{0%/*}}\n\
+         if [ \"$1\" = prepared ]; then\n\
+         \x20 if [ -x '{p}' ]; then\n\
+         \x20   printf '%s' \"$input\" | '{p}' hook {HOOK} \"$1\" || exit $?\n\
+         \x20 else\n\
+         \x20   echo \"warning: sluice's branch protection is installed but {p} is missing\" >&2\n\
+         \x20 fi\n\
          fi\n\
          [ -x \"$d/{CHAINED}\" ] || exit 0\n\
-         printf '%s\\n' \"$input\" | \"$d/{CHAINED}\" \"$@\"\n"
+         printf '%s' \"$input\" | \"$d/{CHAINED}\" \"$@\"\n"
     )
 }
 
@@ -769,6 +782,50 @@ mod tests {
             "{hook}"
         );
         assert!(!hook.contains("| sluice "), "{hook}");
+    }
+
+    /// The change `sluices-clients-reach-sluice-host-alone`, design "The
+    /// git hook's script starts sluice only to decide": the shim reads its
+    /// input with the shell's `read`, keeping each line and its newline,
+    /// finds its folder with `${0%/*}`, and starts no `cat` and no
+    /// `dirname`; it starts the installed sluice only where the state is
+    /// `prepared`, and gives the hook it chains the whole transaction in
+    /// every state.
+    #[test]
+    fn the_shim_starts_sluice_only_to_decide() {
+        let hook = shim(Path::new("/opt/sluice/bin/sluice"));
+        let lines: Vec<&str> = hook.lines().collect();
+        assert_eq!(lines[0], "#!/bin/sh");
+        assert_eq!(lines[1], MARKER);
+        assert!(!hook.contains("cat") && !hook.contains("dirname"), "{hook}");
+        assert!(
+            hook.contains("while IFS= read -r line || [ -n \"$line\" ]; do"),
+            "{hook}"
+        );
+        assert!(hook.contains("  input=\"$input$line\n\"\n"), "{hook}");
+        assert!(hook.contains("d=${0%/*}\n"), "{hook}");
+        let decides = hook
+            .find("if [ \"$1\" = prepared ]; then")
+            .expect("the state's test");
+        let sluice = hook
+            .find("| '/opt/sluice/bin/sluice' hook reference-transaction \"$1\" || exit $?")
+            .expect("sluice's call");
+        let ends = hook[decides..]
+            .find("\nfi\n[ -x")
+            .map(|n| n + decides)
+            .expect("its end");
+        assert!(decides < sluice && sluice < ends, "{hook}");
+        assert_eq!(
+            hook.matches("/opt/sluice/bin/sluice' hook").count(),
+            1,
+            "{hook}"
+        );
+        assert!(
+            hook[ends..].contains(
+                "printf '%s' \"$input\" | \"$d/reference-transaction.pre-sluice\" \"$@\""
+            ),
+            "{hook}"
+        );
     }
 
     /// The change `the-git-hook-asks-sluice-host`, design D3: the name a
