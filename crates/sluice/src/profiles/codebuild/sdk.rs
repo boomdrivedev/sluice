@@ -47,13 +47,11 @@ pub struct Chain {
     /// of AWS answers there, with credentials of no one and nothing of the
     /// host's AWS files or environment read.
     pub endpoint: Option<String>,
-    /// For a test, the client and credentials every call is made with,
-    /// reading nothing of the host's.
-    #[cfg(test)]
-    pub given: Option<(
-        SharedHttpClient,
-        aws_sdk_codebuild::config::SharedCredentialsProvider,
-    )>,
+    /// For a test, the client every call is made through in place of
+    /// [`https`], as a fake of AWS answers each call in the test's own
+    /// process with no connection, with credentials of no one and nothing
+    /// of the host's AWS files or environment read.
+    pub client: Option<SharedHttpClient>,
 }
 
 impl Chain {
@@ -70,6 +68,15 @@ impl Chain {
     pub fn reaching(url: &str) -> Chain {
         Chain {
             endpoint: Some(url.into()),
+            ..Chain::default()
+        }
+    }
+
+    /// For a test: every call made through `client`, as [`Chain::client`]
+    /// says.
+    pub fn answered_by(client: SharedHttpClient) -> Chain {
+        Chain {
+            client: Some(client),
             ..Chain::default()
         }
     }
@@ -97,25 +104,25 @@ impl Chain {
         if let Some(files) = &self.files {
             loader = loader.profile_files(files.clone());
         }
-        if let Some(url) = &self.endpoint {
+        if self.endpoint.is_some() || self.client.is_some() {
             use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
             let none = EnvConfigFiles::builder()
                 .with_file(EnvConfigFileKind::Config, "/dev/null")
                 .with_file(EnvConfigFileKind::Credentials, "/dev/null")
                 .build();
-            return loader
+            loader = loader
+                .empty_test_environment()
                 .profile_files(none)
-                .endpoint_url(url)
                 .credentials_provider(aws_sdk_codebuild::config::Credentials::new(
                     "AKIATEST", "test", None, None, "a test",
                 ));
-        }
-        #[cfg(test)]
-        if let Some((http, credentials)) = &self.given {
-            return loader
-                .empty_test_environment()
-                .http_client(http.clone())
-                .credentials_provider(credentials.clone());
+            if let Some(url) = &self.endpoint {
+                loader = loader.endpoint_url(url);
+            }
+            if let Some(client) = &self.client {
+                loader = loader.http_client(client.clone());
+            }
+            return loader;
         }
         if let Some(profile) = &self.aws.profile {
             let reach = ProviderConfig::default()
@@ -571,7 +578,6 @@ impl Aws for Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_sdk_codebuild::config::{Credentials, SharedCredentialsProvider};
     use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
     use aws_smithy_types::body::SdkBody;
 
@@ -601,17 +607,8 @@ mod tests {
     /// The calls in us-east-1 through `replay`, with credentials of no one,
     /// under a policy whose pauses are skipped.
     fn sdk(replay: &StaticReplayClient) -> Sdk {
-        let chain = Chain {
-            given: Some((
-                SharedHttpClient::new(replay.clone()),
-                SharedCredentialsProvider::new(Credentials::new(
-                    "AKIA", "secret", None, None, "test",
-                )),
-            )),
-            ..Chain::default()
-        };
         Sdk::new(
-            chain,
+            Chain::answered_by(SharedHttpClient::new(replay.clone())),
             "us-east-1",
             Rc::new(retry::Policy::command().recording()),
         )

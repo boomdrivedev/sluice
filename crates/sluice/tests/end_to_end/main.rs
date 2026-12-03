@@ -37,6 +37,9 @@ mod git;
 /// The forge over GitHub's fake on HTTP, and the commands that read it.
 mod forge;
 
+/// The AWS SDK's calls over the fake of AWS on HTTP.
+mod aws;
+
 /// moon, and the main paths of the commands that run checks, previews,
 /// equip and the overview.
 mod commands;
