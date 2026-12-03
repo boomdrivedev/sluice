@@ -225,11 +225,6 @@ pub fn unavailable() -> Answer {
 // git's smart HTTP, as far as a fake remote speaks it: its listing of
 // refs, a push's commands and its report.
 
-/// A repository with nothing in it, as git's smart HTTP lists one.
-pub fn empty_repository() -> Answer {
-    listing("git-upload-pack", &[])
-}
-
 /// `s` as a pkt-line.
 pub fn pkt(s: &str) -> String {
     format!("{:04x}{s}", s.len() + 4)

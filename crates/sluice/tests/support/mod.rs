@@ -681,37 +681,6 @@ thread_local! {
     static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
 }
 
-/// The host process the overview `c` runs reaches, where one answers,
-/// killed and waited for: one keeps the settings it read until it ends,
-/// so the next command starts one from its own environment that reads the
-/// host's configuration as it then stands (135; rule core.51; design D13).
-pub fn kill_host_process(mut c: Command) {
-    c.args(["overview", "--json"]);
-    let out = child::output(c).unwrap();
-    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
-        panic!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        )
-    });
-    let Some(pid) = doc["host_process"]["pid"].as_i64() else {
-        return;
-    };
-    let _ = nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(pid as i32),
-        nix::sys::signal::Signal::SIGKILL,
-    );
-    // SIGKILL ends it: the wait is on its exit, and the window only bounds
-    // a system that never tells it.
-    guard::ended_within([pid as u32], std::time::Duration::from_secs(600));
-    assert!(
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), None).is_err()
-            || sluice::workers::started(pid as i32).is_none(),
-        "the host process lives on"
-    );
-}
-
 /// The fakes' host process on this thread sends `doc` to its subscribers,
 /// whatever the records hold, until the guard is dropped (design D6).
 pub fn host_sends(doc: &serde_json::Value) -> Sends {
