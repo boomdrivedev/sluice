@@ -598,10 +598,17 @@ fn the_host_process_ends() {
     ends(&d);
     assert!(!socket.exists(), "its socket went with it");
 
+    // b is queued first, under a host process that passes only when
+    // asked, which is then stopped: the host process the test starts finds
+    // b in play as it starts, so it lives on to test it, however slowly it
+    // starts, and no idle end comes first.
+    let id = queued(&d, "b");
+    let asked = answering(&d).expect("the host process that passes when asked");
+    signal(asked, nix::sys::signal::Signal::SIGTERM);
+    ends(&d);
+    assert!(!socket.exists(), "its socket went with it");
     let mut host = Resident::start(&d, d.repo.dir(), "host");
     until_path(&socket, true);
-    let b = d.session("b");
-    let id = queued_live(&d, &b);
     assert_eq!(answering(&d), Some(host.pid()));
     held.began();
     let first = named(&d).unwrap();
