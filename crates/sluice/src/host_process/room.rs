@@ -42,11 +42,7 @@ use tokio::time::Instant;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sluice_seams::{
-    AtBound, Equip, Equipped, HostRun, KeptOutTask, Launch, Limits, Part, Platform, Progress,
-    Proof, Reading, Reads, Refusals, RunHandle, RunKind, RunReport, RunRequest, Running, Setting,
-    Settings, TaskLog, TaskProgress, Tests,
-};
+use sluice_seams::{Part, RunKind, Running};
 
 use crate::host_count::{self, Admission, HostCount};
 
@@ -196,9 +192,6 @@ enum Count {
     /// The host's registry of running checks: every live entry, an older
     /// sluice's and the parts it holds among them.
     Registry(HostCount),
-    /// As last seen of a check seam that counts them itself, as the tests'
-    /// fakes do, with the parts it holds beside them.
-    Seen(Running),
 }
 
 /// The host's room: see the module's documentation.
@@ -253,23 +246,6 @@ impl Room {
         }
     }
 
-    /// A room of `bound` runs, `reserved` of them kept for combinations,
-    /// counting the runs going as [`Room::see`] last saw them.
-    pub fn seeing(bound: usize, reserved: usize) -> Room {
-        Room {
-            count: Count::Seen(Running::default()),
-            ..Room::new(bound, reserved)
-        }
-    }
-
-    /// The runs going on the host as a check seam that counts them itself
-    /// sees them now, the parts this room holds apart.
-    pub fn see(&mut self, running: Running) {
-        if let Count::Seen(r) = &mut self.count {
-            *r = running;
-        }
-    }
-
     pub fn bound(&self) -> usize {
         self.bound
     }
@@ -294,7 +270,6 @@ impl Room {
         let (mut out, going): (Running, Vec<RunKind>) = match &self.count {
             Count::Registry(r) => return r.running(),
             Count::Own(going) => (Running::default(), going.values().map(|g| g.0).collect()),
-            Count::Seen(r) => (*r, Vec::new()),
         };
         for kind in self.held.values().map(|h| h.kind).chain(going) {
             match kind {
@@ -318,7 +293,6 @@ impl Room {
                 }
                 out
             }
-            Count::Seen(_) => BTreeMap::new(),
         };
         for h in self.held.values() {
             *out.entry(h.repository.clone()).or_default() += 1;
@@ -353,7 +327,6 @@ impl Room {
                 }
                 out
             }
-            Count::Seen(_) => BTreeMap::new(),
         };
         for h in self.held.values() {
             if let Some(branch) = &h.branch {
@@ -564,7 +537,7 @@ impl Room {
                     }
                 }
             }
-            Count::Own(_) | Count::Seen(_) => None,
+            Count::Own(_) => None,
         };
         // 154 (design D7): the run's wait for room, from the ask first
         // refused to this hold, zero where none was.
@@ -842,161 +815,6 @@ impl Drop for Holding {
                 self.room.tell(&repository);
             }
         }
-    }
-}
-
-/// A check seam whose parts are held of a room, every other ask its own:
-/// the tests' fakes as sluice's host process holds them (design D14). The
-/// room counts the runs going as the seam sees them.
-pub struct Roomed<'a> {
-    pub inner: &'a dyn Tests,
-    pub room: Shared,
-    /// The repository its runs are for.
-    pub repository: PathBuf,
-}
-
-impl Roomed<'_> {
-    /// Ask for a part for `asker` now, for `branch` where it names one:
-    /// held, or refused with why.
-    pub fn ask(&self, asker: &Asker, branch: Option<&str>) -> Result<Asked> {
-        let running = self.inner.running()?;
-        let mut room = self.room.lock();
-        room.see(running);
-        room.ask(asker, &self.repository, branch, Instant::now())
-    }
-}
-
-impl Tests for Roomed<'_> {
-    fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
-        let kind = part.kind();
-        let Ok(held) = part.take::<Holding>() else {
-            return Err(AtBound.into());
-        };
-        // The seam counts the run from its start; the part is the room's
-        // until then, and given back where the start fails.
-        let run = self.inner.start(request, Part::new(kind, ()))?;
-        held.started();
-        Ok(run)
-    }
-
-    fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>> {
-        let asked = match kind {
-            RunKind::Queue => self.ask(&Asker::Queue(self.repository.clone()), Some(branch))?,
-            RunKind::Session => {
-                let waiter = self.room.lock().wait(&self.repository, Some(branch));
-                let asked = self.ask(&Asker::Session(waiter), Some(branch));
-                self.room.lock().let_go(waiter);
-                asked?
-            }
-        };
-        Ok(match asked {
-            Asked::Held(id) => Some(self.room.part(kind, id)),
-            Asked::Refused(_) => None,
-        })
-    }
-
-    fn found(&self, place: &str) -> Result<Option<sluice_seams::Found>> {
-        self.inner.found(place)
-    }
-
-    fn progress(&self, run: &RunHandle) -> Result<Progress> {
-        self.inner.progress(run)
-    }
-
-    fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
-        self.inner.unmet(limits)
-    }
-
-    fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
-        self.inner.switched(run)
-    }
-
-    fn refused(&self, run: &RunHandle) -> Result<Refusals> {
-        self.inner.refused(run)
-    }
-
-    fn bound(&self) -> Result<usize> {
-        self.inner.bound()
-    }
-
-    fn platform(&self) -> Result<Platform> {
-        self.inner.platform()
-    }
-
-    fn launch(&self, launch: &Launch) -> Result<()> {
-        self.inner.launch(launch)
-    }
-
-    fn job(
-        &self,
-        kind: &(String, Setting),
-        runners: &std::collections::BTreeMap<String, String>,
-        claim: &str,
-        remote: Option<&str>,
-    ) -> Result<sluice_seams::Job> {
-        self.inner.job(kind, runners, claim, remote)
-    }
-
-    fn wake(&self, kind: &(String, Setting), branch: &str, remote: Option<&str>) -> Result<()> {
-        self.inner.wake(kind, branch, remote)
-    }
-
-    fn running(&self) -> Result<Running> {
-        let running = self.inner.running()?;
-        let mut room = self.room.lock();
-        room.see(running);
-        room.running()
-    }
-
-    fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
-        self.inner.proven(run, report)
-    }
-
-    fn keep_proof(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
-        self.inner.keep_proof(run, report, dir)
-    }
-
-    fn proven_from(
-        &self,
-        dir: &Path,
-        revision: &sluice_seams::Rev,
-        tests: &sluice_seams::Settings,
-        report: &RunReport,
-    ) -> Result<Proof> {
-        self.inner.proven_from(dir, revision, tests, report)
-    }
-
-    fn session_runs(&self) -> Result<Vec<HostRun>> {
-        self.inner.session_runs()
-    }
-
-    fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>> {
-        self.inner.logs(run, tasks)
-    }
-
-    fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
-        self.inner.tasks(run)
-    }
-
-    fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
-        self.inner.timed(run)
-    }
-
-    fn kept_out(
-        &self,
-        worktree: &Path,
-        tests: &Settings,
-        required: &[String],
-    ) -> Result<Vec<KeptOutTask>> {
-        self.inner.kept_out(worktree, tests, required)
-    }
-
-    fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
-        self.inner.reads(reading)
-    }
-
-    fn equip(&self, equip: &Equip) -> Result<Equipped> {
-        self.inner.equip(equip)
     }
 }
 

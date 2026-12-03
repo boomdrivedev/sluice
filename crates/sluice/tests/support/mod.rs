@@ -13,6 +13,7 @@
 
 pub mod aws;
 pub mod http;
+pub mod roomed;
 
 use sluice::Locked as _;
 use std::cell::{Cell, RefCell};
@@ -889,7 +890,7 @@ pub fn fake_room(bound: usize, reserved: usize) -> sluice::host_process::room::S
         let room = r
             .borrow_mut()
             .get_or_insert_with(|| {
-                sluice::host_process::room::Shared::new(sluice::host_process::room::Room::seeing(
+                sluice::host_process::room::Shared::new(sluice::host_process::room::Room::new(
                     bound, reserved,
                 ))
             })
@@ -942,11 +943,13 @@ impl FakeProcess {
     fn roomed<'a>(
         &self,
         here: &sluice::host_process::Here<'a, '_>,
-    ) -> anyhow::Result<sluice::host_process::room::Roomed<'a>> {
-        Ok(sluice::host_process::room::Roomed {
+    ) -> anyhow::Result<roomed::Roomed<'a>> {
+        Ok(roomed::Roomed {
             inner: here.s.seams().tests,
             room: self.room(here)?,
             repository: here.repository()?,
+            bound: here.s.seams().tests.bound()?,
+            reserved: self.reserved,
         })
     }
 }
@@ -1065,7 +1068,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
         let mut room = roomed.room.lock();
         let now = tokio::time::Instant::now();
         let view = sluice::host_process::protocol::RoomView {
-            bound: room.bound(),
+            bound: roomed.bound,
             reserve: room.reserved(),
             queue: running.queue,
             sessions: running.sessions,
@@ -1242,7 +1245,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
 /// A session's or a preview's ask of the fakes' room, its wait let go
 /// when it is dropped.
 struct FakeHolding<'a> {
-    roomed: sluice::host_process::room::Roomed<'a>,
+    roomed: roomed::Roomed<'a>,
     waiter: u64,
     kind: sluice_seams::RunKind,
     said: Option<sluice::host_process::room::Why>,
@@ -1256,7 +1259,7 @@ impl sluice::host_process::Holding for FakeHolding<'_> {
         use sluice::host_process::room::{Asked, Asker};
         match self.roomed.ask(&Asker::Session(self.waiter), None)? {
             Asked::Held(id) => Ok(Some(sluice::host_process::Holds::Held(
-                self.roomed.room.part(self.kind, id),
+                self.roomed.part(self.kind, id),
             ))),
             Asked::Refused(why) if self.said != Some(why) => {
                 self.said = Some(why);
