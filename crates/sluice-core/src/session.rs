@@ -908,6 +908,37 @@ mod tests {
         );
     }
 
+    /// 97 (the fix `a-hosts-sign-of-life-keeps-its-own-clock`): a round of
+    /// a sluice that releases apart from its rounds leaves a removed
+    /// worktree's place to that release, which frees it once.
+    #[test]
+    fn a_round_that_releases_apart_leaves_a_gone_place_to_the_release() {
+        let f = Fakes::new();
+        let policy = "[tests]\nrunner = \"fake\"\n\n[branches.main]\n\
+                      required = [\"#gate\"]\ntimeout = \"20m\"\n";
+        let rev = f.world.init("main", &[(POLICY_PATH, policy), ("lib", "1")]);
+        f.world.session("/w/a", "agent-a", &rev);
+        f.checkout
+            .adopt("/w/a", "main", &Settings::new(), "2026-10-27T09:00:00Z")
+            .unwrap();
+        f.world.remove_worktree("/w/a");
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+        };
+        let s = Sluice::new(seams, &Noon).releasing_apart();
+        let round = s.round("main").unwrap();
+        assert!(round.released.is_empty(), "{:?}", round.released);
+        assert_eq!(f.checkout.session_places().unwrap().len(), 1, "held");
+        let freed = s.release_abandoned().unwrap();
+        assert_eq!(freed.len(), 1);
+        assert!(freed[0].freed, "{freed:?}");
+        assert!(f.checkout.session_places().unwrap().is_empty());
+    }
+
     /// A session run of the checks in the worktree `worktree`, started and
     /// finished as `sluice exec` does.
     fn run_checks(s: &Sluice<'_>, worktree: &str) -> super::Finished {

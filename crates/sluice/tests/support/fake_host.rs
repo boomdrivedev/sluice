@@ -193,6 +193,9 @@ impl sluice::host_process::HostProcess for FakeProcess {
         let s = sluice_core::Sluice::new(seams, here.clock)
             .as_peer(here.host.peer())
             .keeping(&self.policies);
+        // 97, previews-1 101: the fake host process has no task beside its
+        // passes, so each pass releases first itself.
+        let released = sluice::host_process::pass::release(&s);
         sluice::host_process::pass::pass(
             &s,
             here.host,
@@ -200,6 +203,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             here.clock,
             true,
             &mut self.kept.locked(),
+            &released,
         )
     }
 

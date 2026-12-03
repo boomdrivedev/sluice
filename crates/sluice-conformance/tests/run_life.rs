@@ -850,6 +850,61 @@ fn a_change_of_lead_keeps_a_live_claim() {
     assert_eq!(h.w().requests().len(), 1, "run once");
 }
 
+/// `host`'s last sign of life, as its document says it.
+fn beat_doc(h: &Harness, host: &str) -> serde_json::Value {
+    use sluice_seams::State as _;
+    let (_, beat) = h.f.state.beats().unwrap().remove(host).expect("a beat");
+    serde_json::from_slice(&beat).unwrap()
+}
+
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`
+/// (the fix `a-hosts-sign-of-life-keeps-its-own-clock`): a claim holder
+/// whose rounds stop for longer than the bound, as a host's do while its
+/// pass waits on a long release or round, keeps its claim while it shows
+/// its sign of life again between them, as its last round showed it; once
+/// it shows none, its claim lapses at the bound.
+#[test]
+fn a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds() {
+    let h = signed();
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let one = h.submit("unit/a");
+    let alive = sluice_core::SignOfLife::default();
+    let again = || on(&h, "a").showing(&alive).show_alive_again().unwrap();
+    assert!(!again(), "no round has shown it yet");
+    on(&h, "a").showing(&alive).step(BRANCH).unwrap();
+    assert_eq!(runs_of(&h, &[one])[0].holder(), Some("a"));
+    assert_eq!(alive.rounds(), 1);
+    let shown = beat_doc(&h, "a");
+    // a's rounds stop for five bounds; it shows its sign of life again
+    // each minute, half the bound. b takes the lead past the lease.
+    for _ in 0..10 {
+        h.w().advance(chrono::Duration::minutes(1));
+        assert!(again());
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.doc().lead.as_deref(), Some("b"));
+    assert!(!h.events().iter().any(|e| matches!(e, Event::Lapsed { .. })));
+    assert_eq!(runs_of(&h, &[one])[0].holder(), Some("a"));
+    assert_eq!(runs_of(&h, &[one])[0].state, RunState::Running);
+    let last = beat_doc(&h, "a");
+    for field in ["host", "signer", "system", "systems", "bound"] {
+        assert_eq!(last[field], shown[field], "{field}");
+    }
+    assert_ne!(last["at"], shown["at"], "its time read afresh");
+    assert_eq!(alive.rounds(), 1, "shown again is no round's");
+    // a shows nothing more: b lapses its claim once it has seen a's sign
+    // of life stand for the bound.
+    for _ in 0..3 {
+        h.w().advance(chrono::Duration::minutes(1));
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert!(h
+        .events()
+        .iter()
+        .any(|e| matches!(e, Event::Lapsed { host, .. } if host == "a")));
+}
+
 /// satisfies: record 0122; 73, 77; the run-life spec's "A change of lead
 /// changes no run", a lead that stops
 #[test]

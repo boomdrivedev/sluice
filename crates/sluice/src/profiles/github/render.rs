@@ -346,6 +346,13 @@ fn info(r: &Row, markdown: bool) -> String {
     if let Some(why) = &r.not_run {
         parts.push(cell(why));
     }
+    // C.6, 20 (design D5 of the change
+    // `a-signed-run-without-a-sandbox-proves-its-passes`): a check failed
+    // under a key the combination's tree does not bear out, with the
+    // check profile's words for why, as `sluice wait` says it.
+    if let Some(why) = &r.unsigned {
+        parts.push(cell(&crate::words::key_not_borne_out(why)));
+    }
     // 149: the tasks it depends on that failed it, each with a row of its
     // own; in a check's title, which GitHub shows as it is, unquoted.
     if !r.failed_by.is_empty() {
@@ -561,6 +568,7 @@ mod tests {
             flaky: None,
             not_run: None,
             failed_by: Vec::new(),
+            unsigned: None,
             log: None,
         }
     }
@@ -744,6 +752,41 @@ mod tests {
         assert_eq!(
             info(&two, true),
             "failed by `api:integration` and `ui:integration`"
+        );
+    }
+
+    /// C.6, 20; the pull-request-status spec's "A key the tree does not
+    /// bear out": a check failed under a key the combination's tree does
+    /// not bear out is drawn failed with its key, saying why in the check
+    /// profile's words, on the report's row and on its own check.
+    #[test]
+    fn a_check_whose_key_the_tree_does_not_bear_out_says_why() {
+        let why = "a:test: the manifest under its key does not hash to it";
+        let mut check = row("a:test", RowResult::Failed);
+        check.host = None;
+        check.executor = None;
+        check.took_ms = None;
+        check.attempts = None;
+        check.unsigned = Some(why.into());
+        let v = view(Standing::Blamed { timed_out: false }, vec![check]);
+        let s = with(None, |cx| report(&v, cx));
+        assert!(
+            s.contains(&format!(
+                "| 🟥 | `a:test` |  | Failed | the combination's tree does not bear its key out: {why} |"
+            )),
+            "{s}"
+        );
+
+        let (_, posting) = with(None, |cx| row_check(&v.rows[0], cx));
+        assert_eq!(posting.status, Status::Failure);
+        assert_eq!(
+            posting.title,
+            format!("failed · the combination's tree does not bear its key out: {why}")
+        );
+        assert!(
+            posting.summary.contains("\nKey `a:test-key`.\n"),
+            "{}",
+            posting.summary
         );
     }
 

@@ -266,7 +266,13 @@ pub fn refusals_unread(why: &str) -> String {
 /// under a key the combination's tree does not bear out, with the check
 /// profile's words for why.
 pub fn not_borne_out(task: &str, why: &str) -> String {
-    format!("{task}: the combination's tree does not bear its key out: {why}")
+    format!("{task}: {}", key_not_borne_out(why))
+}
+
+/// C.6, 20: why a check failed under its key, as its row in a report
+/// says it beside the check's name.
+pub fn key_not_borne_out(why: &str) -> String {
+    format!("the combination's tree does not bear its key out: {why}")
 }
 
 /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: the

@@ -4303,6 +4303,7 @@ mod tests {
             flaky: None,
             not_run: None,
             failed_by: Vec::new(),
+            unsigned: None,
             log: None,
         }
     }
