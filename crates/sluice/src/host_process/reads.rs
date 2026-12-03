@@ -37,24 +37,20 @@ pub(crate) struct Reads {
 }
 
 impl Reads {
-    pub fn new(tracker: tokio_util::task::TaskTracker) -> Reads {
+    pub fn new(tasks: weir_resident::tasks::Tasks) -> Reads {
         Reads {
-            folders: Joined::new(tracker),
+            folders: Joined::new(tasks),
             asks: Default::default(),
         }
     }
 
     /// `repository`'s map of reads.
-    fn of(
-        &self,
-        repository: &Path,
-        tracker: &tokio_util::task::TaskTracker,
-    ) -> Joined<String, Output> {
+    fn of(&self, repository: &Path, tasks: &weir_resident::tasks::Tasks) -> Joined<String, Output> {
         self.asks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(repository.to_path_buf())
-            .or_insert_with(|| Joined::new(tracker.clone()))
+            .or_insert_with(|| Joined::new(tasks.clone()))
             .clone()
     }
 }

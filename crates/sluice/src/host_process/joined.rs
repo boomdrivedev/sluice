@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::watch;
 use tokio::time::Instant;
-use tokio_util::task::TaskTracker;
+use weir_resident::tasks::Tasks;
 
 /// A moment in the order of the moments that the process marks. Two
 /// moments are always in an order, also where a paused clock gives the
@@ -70,7 +70,7 @@ struct Entry<V> {
 
 struct Inner<K, V> {
     keys: Mutex<HashMap<K, Entry<V>>>,
-    tracker: TaskTracker,
+    tasks: Tasks,
 }
 
 /// Asks of each key joined to one call in flight.
@@ -87,11 +87,11 @@ where
     K: Eq + Hash + Clone + Send + 'static,
     V: Clone + Send + Sync + 'static,
 {
-    /// A map whose calls are tasks on `tracker`.
-    pub fn new(tracker: TaskTracker) -> Joined<K, V> {
+    /// A map whose calls are tasks of `tasks`.
+    pub fn new(tasks: Tasks) -> Joined<K, V> {
         Joined(Arc::new(Inner {
             keys: Mutex::new(HashMap::new()),
-            tracker,
+            tasks,
         }))
     }
 
@@ -177,14 +177,14 @@ where
         answer
     }
 
-    /// Start the call of `generation` for `key`, on the tracker.
+    /// Start the call of `generation` for `key`, as a task of its tasks.
     fn begin(&self, key: &K, entry: &mut Entry<V>, generation: u64, start: Start<V>) {
         entry.flight = Some((generation, Moment::now()));
         entry.last = generation;
         let call = start();
         let joined = self.clone();
         let key = key.clone();
-        self.0.tracker.spawn(async move {
+        self.0.tasks.spawn(move |_| async move {
             let answer = call.await;
             joined.ended(&key, generation, answer);
         });
@@ -268,7 +268,7 @@ mod tests {
     /// Ten asks that come while one call is in flight share that call.
     #[tokio::test(start_paused = true)]
     async fn asks_in_flight_share_one_call() {
-        let joined: Joined<&str, usize> = Joined::new(TaskTracker::new());
+        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let (gate, _) = watch::channel(false);
         let mut asks = Vec::new();
@@ -291,7 +291,7 @@ mod tests {
     /// change is in flight, make one more call, and no third.
     #[tokio::test(start_paused = true)]
     async fn an_ask_after_a_change_makes_one_more_call() {
-        let joined: Joined<&str, usize> = Joined::new(TaskTracker::new());
+        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let (gate, _) = watch::channel(false);
         let first = {
@@ -322,7 +322,7 @@ mod tests {
     /// The channel holds the newest answer alone.
     #[tokio::test(start_paused = true)]
     async fn the_newest_answer_replaces_the_older() {
-        let joined: Joined<&str, usize> = Joined::new(TaskTracker::new());
+        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let (gate, _) = watch::channel(true);
         for n in 1..=3 {
@@ -337,7 +337,7 @@ mod tests {
     /// call 2's answer.
     #[tokio::test(start_paused = true)]
     async fn a_late_ask_reads_the_newest_answer() {
-        let joined: Joined<&str, usize> = Joined::new(TaskTracker::new());
+        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let (gate, _) = watch::channel(false);
         let mut first = Box::pin(joined.ask("main", None, None, counted(&calls, &gate)));
@@ -364,7 +364,7 @@ mod tests {
     /// bound passes gives nothing, and its key leaves once its call ends.
     #[tokio::test(start_paused = true)]
     async fn a_key_with_no_ask_leaves_the_map() {
-        let joined: Joined<&str, usize> = Joined::new(TaskTracker::new());
+        let joined: Joined<&str, usize> = Joined::new(Tasks::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let (gate, _) = watch::channel(false);
         let call = counted(&calls, &gate);

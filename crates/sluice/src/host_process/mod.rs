@@ -92,7 +92,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use weir_resident::tasks::Tasks as Resident;
 
 use crate::exec::Host;
 use crate::host_settings::{HostSettings, Look};
@@ -149,8 +149,9 @@ pub fn read_for() -> Duration {
 }
 
 /// The threads of tokio's pool for blocking work, at most: a worker for
-/// each repository in play, the looks, and the connections that read.
-const BLOCKING_THREADS: usize = 256;
+/// each repository in play, the looks, and the connections that read. The
+/// tests' kit bounds its own pool to it, as `main` bounds the host's.
+pub const BLOCKING_THREADS: usize = 256;
 
 /// The longest line a connection reads.
 const LINE_MAX: usize = 1 << 20;
@@ -404,12 +405,16 @@ pub(crate) struct Hosting {
     pub unanswered: Arc<Unanswered>,
     /// A connection closed: the host process looks at whether it is idle.
     pub nudge: Notify,
-    /// The host process ends: every connection ends.
-    pub stop: CancellationToken,
     /// What a connection asks of the host process itself: a hand-over.
     pub control: mpsc::UnboundedSender<Control>,
-    /// The connections' tasks.
-    pub connected: TaskTracker,
+    /// The host process's tasks, on one tracker under one tree of stop
+    /// tokens (`a-resident-tracks-its-tasks-with-tokio-util-and-uses-no-actor-crate@c8571790c0d3`):
+    /// each scope of it, its stores' among them, ends with its stop.
+    pub resident: Resident,
+    /// The scope of the connections: each connection, each subscription
+    /// and each read runs as its task, and its stop ends every connection
+    /// as the host process ends.
+    pub connected: Resident,
     /// Its folder, `host/`, held open since it started: every file it
     /// opens or moves there is named through it, and its device and inode
     /// tell a folder made again at that path, which is not its own
@@ -657,17 +662,6 @@ pub fn close_inherited() -> Vec<RawFd> {
     closed
 }
 
-/// The host process's runtime: many threads, and a bounded pool for
-/// blocking work (design D1 of `sluice-host-runs-on-a-tokio-edge`).
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .max_blocking_threads(BLOCKING_THREADS)
-        .thread_name("sluice-host")
-        .build()
-        .context("starting the host process's runtime")
-}
-
 /// `sluice host`: run as the host process of this user's state folder,
 /// or, where another holds its lock, end at once and move nothing (135;
 /// design D1). `choices` are the telemetry its own command line and
@@ -721,7 +715,11 @@ pub fn run_in(
             }
         },
     };
-    let runtime = runtime()?;
+    // The resident's one runtime, of many threads, with its pool for
+    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
+    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
+        .context("starting the host process's runtime")?;
     run_holding(
         &runtime,
         Holder {
@@ -747,7 +745,11 @@ pub fn run_in(
 /// (D7). The start lock its last image handed it is held until its socket
 /// answers (D6). Its exit.
 pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Result<i32> {
-    let runtime = runtime()?;
+    // The resident's one runtime, of many threads, with its pool for
+    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
+    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
+        .context("starting the host process's runtime")?;
     let successor = Successor::now();
     let paths = Paths::host()?;
     // Its last image noted it: one started afresh notes nothing, so it
@@ -1220,7 +1222,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
-        let connected = TaskTracker::new();
+        let resident = Resident::new();
+        let connected = resident.scope();
         let hosting = Arc::new(Hosting {
             reads: reads::Reads::new(connected.clone()),
             followed: Default::default(),
@@ -1232,8 +1235,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             connections: AtomicUsize::new(0),
             unanswered: Arc::new(Unanswered::new()),
             nudge: Notify::new(),
-            stop: CancellationToken::new(),
             control,
+            resident,
             connected,
             folder,
             settings,
@@ -1335,13 +1338,14 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 r.held.as_ref().map_or("a worker", |h| h.what.as_str())
             ));
         }
-        hosting.connected.close();
-        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.wait()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
         // Every task has had its last round: each drive's store it opened
         // is shut, so the process after it finds every event committed
         // (design D6 of the change
         // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
         hosting.stores.shut().await;
+        // Every task left of the host process is stopped and waited for.
+        let _ = tokio::time::timeout(tasks::FINISH_FOR, hosting.resident.stop()).await;
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -2009,7 +2013,7 @@ fn idle(hosting: &Hosting) -> bool {
 /// The process ends: every connection ends, and every scheduler finishes
 /// its reading and lets its worker go, as a hand-over ends it.
 async fn end(hosting: &Arc<Hosting>) -> Result<Ending> {
-    hosting.stop.cancel();
+    hosting.connected.token().cancel();
     hosting.tasks.stop_all().await;
     Ok(Ending::Ended)
 }
@@ -2176,7 +2180,7 @@ fn connect(hosting: &Arc<Hosting>, stream: UnixStream) {
     hosting.connections.fetch_add(1, Ordering::SeqCst);
     let asking = hosting.unanswered.hold();
     let held = hosting.clone();
-    hosting.connected.spawn(async move {
+    hosting.connected.spawn(move |_| async move {
         if let Err(e) = answer(&held, stream, asking).await {
             log(&format!("sluice host: a connection: {e:#}"));
         }
@@ -2568,7 +2572,7 @@ impl subscription::Serves for Subscribed {
         if hosting.named.asked_only && kind != FollowKind::Run {
             let tasks = hosting.tasks.clone();
             let read = repository.clone();
-            hosting.connected.spawn(async move {
+            hosting.connected.spawn(move |_| async move {
                 tasks.read(&read, READ_TICK, read_for(), true).await;
             });
         }
@@ -2620,7 +2624,7 @@ async fn subscribe(
         folders,
         lines,
         sink,
-        hosting.stop.child_token(),
+        hosting.connected.token().child_token(),
     )
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))

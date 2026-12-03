@@ -252,7 +252,7 @@ pub(crate) async fn answer(
         sent,
         running,
         super::closed(lines),
-        &hosting.stop,
+        hosting.connected.token(),
         &stopped,
         json,
     )
