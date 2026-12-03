@@ -312,19 +312,25 @@ fn group_of(pid: u32) -> Option<i32> {
         .map(|g| g.as_raw())
 }
 
-/// The workers' folder of `d`'s host.
+/// The children's folder of `d`'s host, where each of its children's
+/// records is named by its group.
 fn workers_dir(d: &OnDisk) -> PathBuf {
     d.state
         .path()
         .join("sluice/host")
-        .join(sluice::workers::DIR)
+        .join(weir_resident::children::record::FOLDER)
 }
 
-/// The process groups that `d`'s host state names as workers.
+/// The process groups that `d`'s host state names as its children, each
+/// whose record reads.
 fn recorded_groups(d: &OnDisk) -> Vec<i32> {
-    sluice::workers::records(&workers_dir(d))
-        .into_iter()
-        .map(|r| r.pid)
+    let Ok(entries) = std::fs::read_dir(workers_dir(d)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|e| weir_resident::children::record::read(&e.path()).is_ok())
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
         .collect()
 }
 
@@ -671,8 +677,9 @@ fn the_host_process_ends() {
 /// a combination's check is a worker of `sluice host`, its parent chain
 /// reaching it, in a process group of its own that the host's state
 /// names. Killed with `SIGKILL`, the host process leaves the check
-/// running; the next host process ends its group before it starts a
-/// worker, says so, and tests the combination again, which lands.
+/// running; the next host process's children's sweep ends its group
+/// before it starts a child, and the host tests the combination again,
+/// which lands.
 #[test]
 fn the_host_process_owns_its_workers() {
     let held = Held::new("host-workers-marks");
@@ -704,11 +711,6 @@ fn the_host_process_owns_its_workers() {
     let wait = child::spawn(wait).unwrap();
     held.began();
     assert!(!alive(check), "the next host process ended it");
-    assert!(
-        host_logs(&d).contains("which a stopped host process left"),
-        "{}",
-        host_logs(&d)
-    );
     held.go();
     let out = wait.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", text(&out));

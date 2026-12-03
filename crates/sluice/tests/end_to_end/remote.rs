@@ -10,7 +10,6 @@ use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,7 +33,9 @@ fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tri
         held: None,
         limit,
     };
-    Git.call(&reach, &call).unwrap()
+    Git(crate::support::direct_programs(&git_dir))
+        .call(&reach, &call)
+        .unwrap()
 }
 
 /// One try of `call` from `repo` to its `origin`, by real git.
@@ -403,14 +404,21 @@ fn the_records_on_a_remote_against_real_git() {
 }
 
 /// A command's retry policy whose pauses are skipped, as if taken.
-fn recorded() -> Rc<retry::Policy> {
-    Rc::new(retry::Policy::command().recording())
+fn recorded() -> Arc<retry::Policy> {
+    Arc::new(retry::Policy::command().recording())
 }
 
 /// `repo`'s records of `origin`, on the host's own credentials.
 fn host(repo: &Repo) -> RemoteRefs {
-    let pushed = PushedRefs::open_as(repo.dir(), "origin", None, recorded()).unwrap();
-    RemoteRefs::new(&repo.dir().join(".git"), Rc::new(pushed), None)
+    let pushed = PushedRefs::open_as(
+        repo.dir(),
+        "origin",
+        None,
+        recorded(),
+        crate::support::direct_programs(&repo.dir().join(".git")),
+    )
+    .unwrap();
+    RemoteRefs::new(&repo.dir().join(".git"), Arc::new(pushed), None)
 }
 
 /// The change putting `branch.json` as `doc`.
@@ -446,7 +454,7 @@ fn count_fetches(repo: &Repo) -> PathBuf {
 struct FakeIdentity {
     url: String,
     token: String,
-    renewed: std::cell::Cell<usize>,
+    renewed: std::sync::atomic::AtomicUsize,
 }
 
 impl FakeIdentity {
@@ -454,7 +462,7 @@ impl FakeIdentity {
         FakeIdentity {
             url: url.into(),
             token: token.into(),
-            renewed: std::cell::Cell::new(0),
+            renewed: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -478,7 +486,7 @@ impl Identity for FakeIdentity {
 
     fn credentials(&self, url: &str) -> anyhow::Result<Credentials> {
         assert_eq!(url, self.url);
-        let n = self.renewed.get();
+        let n = self.renewed.load(std::sync::atomic::Ordering::SeqCst);
         Ok(Credentials {
             username: "x-fake".into(),
             password: self.token(n),
@@ -487,8 +495,12 @@ impl Identity for FakeIdentity {
     }
 
     fn renew(&self, url: &str, refused: &str) -> anyhow::Result<Credentials> {
-        assert_eq!(refused, self.token(self.renewed.get()));
-        self.renewed.set(self.renewed.get() + 1);
+        assert_eq!(
+            refused,
+            self.token(self.renewed.load(std::sync::atomic::Ordering::SeqCst))
+        );
+        self.renewed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.credentials(url)
     }
 
@@ -502,12 +514,19 @@ impl Identity for FakeIdentity {
 
 /// The pushed refs of `repo`'s `origin`, reached as `identity`, git
 /// running the `sluice` under test as its credential helper.
-fn as_identity(repo: &Repo, identity: &Rc<FakeIdentity>) -> PushedRefs {
+fn as_identity(repo: &Repo, identity: &Arc<FakeIdentity>) -> PushedRefs {
     let speaker = (
-        identity.clone() as Rc<dyn Identity>,
+        identity.clone() as Arc<dyn Identity>,
         PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
     );
-    PushedRefs::open_as(repo.dir(), "origin", Some(speaker), recorded()).unwrap()
+    PushedRefs::open_as(
+        repo.dir(),
+        "origin",
+        Some(speaker),
+        recorded(),
+        crate::support::direct_programs(&repo.dir().join(".git")),
+    )
+    .unwrap()
 }
 
 /// The `Authorization` header git sends with the fake's `token`.
@@ -569,11 +588,11 @@ fn sluices_credential_helper_against_real_git() {
     let refuses = forge(|_, _| (403, vec![], "refused\n".into()));
     let url = format!("{}/o/r.git", refuses.url());
     let token = format!("fake-token-{}", std::process::id());
-    let identity = Rc::new(FakeIdentity::new(&url, &token));
+    let identity = Arc::new(FakeIdentity::new(&url, &token));
     let p = as_identity(&repo, &identity);
     assert_eq!(p.identity().unwrap().as_deref(), Some("a fake identity"));
     assert!(sluice_seams::Branch::read(&p, "main").is_err());
-    let tokens: Vec<String> = (0..=identity.renewed.get())
+    let tokens: Vec<String> = (0..=identity.renewed.load(std::sync::atomic::Ordering::SeqCst))
         .map(|n| basic("x-fake", &identity.token(n)))
         .collect();
     assert!(tokens.len() > 1, "a fresh token was asked for");
@@ -612,7 +631,7 @@ fn sluices_credential_helper_against_real_git() {
     let at = format!("{}/", takes_ours.url());
     let header = format!("http.{at}.extraheader");
     repo.git(&["config", &header, &format!("AUTHORIZATION: {jobs}")]);
-    let identity = Rc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
+    let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
     as_identity(&repo, &identity)
         .push_branch(&Rev::new(base.clone()), "unit/u")
         .unwrap();
@@ -655,7 +674,7 @@ fn sluices_credential_helper_against_real_git() {
                 )
             }
         };
-        let identity = Rc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
+        let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
         let err = format!(
             "{:#}",
             as_identity(&repo, &identity)
@@ -675,7 +694,11 @@ fn sluices_credential_helper_against_real_git() {
         );
         assert!(!err.contains("the-jobs-token"), "{err}");
         assert_eq!(given(&denies), [sent], "one push, on git's own credential");
-        assert_eq!(identity.renewed.get(), 0, "no token bought afresh");
+        assert_eq!(
+            identity.renewed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no token bought afresh"
+        );
     }
 }
 

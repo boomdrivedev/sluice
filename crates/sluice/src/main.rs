@@ -70,11 +70,6 @@ fn main() {
         // A host process keeps no descriptor that its starter's caller
         // left open (`nothing-detached@f807c7f5fcea`).
         sluice::host_process::close_inherited();
-        // Each git command it runs carries its name, so the hook lets its
-        // transaction go with no ask (the change
-        // `the-git-hook-asks-sluice-host`, design D3). Set before any
-        // thread starts.
-        sluice::protect::name_this_host();
     }
     if let Some(Command::Host) = &cli.command {
         match sluice::host_process::run(cli.choices(), carried) {

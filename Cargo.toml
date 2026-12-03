@@ -41,16 +41,13 @@ chrono = { version = "0.4", default-features = false, features = [
   "std",
 ] }
 clap = { version = "4", features = ["derive", "env"] }
-# A command starts sluice's host process in a session of its own, and
-# sluice host starts each worker in a process group of its own that ends
-# when it drops the worker, through process-wrap
-# (`each-worker-starts-through-process-wrap@025fae162990`).
+# A command starts sluice's host process in a session of its own, through
+# process-wrap (`each-worker-starts-through-process-wrap@025fae162990`).
+# Each other process starts through weir-resident's child call (the change
+# `sluice-runs-on-the-residents-skeleton`).
 process-wrap = { version = "11", default-features = false, features = [
   "std",
-  "tokio1",
   "process-session",
-  "process-group",
-  "kill-on-drop",
 ] }
 # A command's standard input, written whole before it starts, in a
 # process with no runtime: no thread writes it beside the read.

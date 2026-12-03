@@ -41,12 +41,13 @@
 //!
 //! Each worker of the host process, a run's supervisor, a git command, a
 //! credential command, an equip step or a release command, is its child in
-//! a process group of its own, recorded in `host/workers/`
-//! (`crate::workers`; the change `sluice-host-owns-its-workers`). A stop
-//! ends the workers, and a run that ends so has no outcome. A hand-over
-//! starts the newer image afresh in place, with the same pid, so the
-//! workers stay its children. A host process that starts ends the groups
-//! that a killed host process left.
+//! a process group of its own, started through weir-resident's
+//! `Children` and recorded in `host/children/` (the change
+//! `sluice-runs-on-the-residents-skeleton`). A stop ends the children, and
+//! a run that ends so has no outcome. A hand-over starts the newer image
+//! afresh in place, with the same pid, so the children stay its own. A
+//! host process that starts ends the groups that a killed host process
+//! left.
 //!
 //! `sluice daemon` is the same process with its idle end off, on a machine
 //! that chooses to keep it running (137; record 0093 as amended 2026-11-08
@@ -439,6 +440,10 @@ pub(crate) struct Hosting {
     /// name, which each git command of theirs carries to the git hook
     /// (the change `sluice-runs-on-the-residents-skeleton`).
     pub programs: crate::programs::Programs,
+    /// Its children: each worker it starts, a run's supervisor and each
+    /// core call's child, and the count of those that run, which its idle
+    /// check reads and its loop wakes on.
+    pub children: weir_resident::children::Children,
     /// The reads joined: a folder's repository, and each read of a
     /// repository (the change `sluice-host-answers-every-read`, design D5).
     pub reads: reads::Reads,
@@ -1185,9 +1190,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // environment names it, names the drive, its tokens signed by the key
     // the host's credential store keeps (design decision 5 of
     // `sluices-store-syncs-a-landing-live`).
-    // Each program its bindings run, through the host's child call, each
-    // git command of theirs naming this host to the git hook.
-    let programs = host_programs(&paths)?;
     // The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
     let stores = {
@@ -1212,22 +1214,25 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }),
         None => stores,
     });
-    // Each worker that it starts is its child, in a process group of its
-    // own, recorded in `host/workers/` (`workers-end-with-their-owner@292e869158d6`).
-    // A worker's end is an event at its edge.
-    let (worker_ended, workers_ended) = mpsc::unbounded_channel();
-    let owner = crate::workers::own(&paths.dir, move || {
-        let _ = worker_ended.send(());
-    })
-    .context("taking the host's workers")?;
     let ending = runtime.block_on(async {
-        // Its children, owned on its folder before its first worker: the
-        // sweep of what an earlier image left, each child's record in
-        // `host/children/`, its end with its owner, and the limit, the
-        // bound of its pool for blocking work (design "sluice host owns its
-        // children through Children").
+        // Its children, owned on its folder before its first worker, as a
+        // scope of its tasks: the sweep of what a stopped host process left
+        // and the children of an earlier image owned again
+        // (`nothing-detached@f807c7f5fcea`), each child in a process group
+        // of its own, recorded in `host/children/`, killed whole where it
+        // drops, and ended with its owner
+        // (`workers-end-with-their-owner@292e869158d6`). The limit is the
+        // bound of its pool for blocking work: a run's supervisor, which
+        // `[runs] max` already bounds, or a core call's child, which the
+        // pool's bound holds, so no git command or credential command
+        // waits for a slot of `[runs] max`
+        // (`runs-max-counts-checks-only@2409f7ec2f4f`). That departs in part
+        // from `workers-within-their-tools-limit@205585d82c6b`, which has
+        // the host's settings give the limit: they give `[runs] max` for
+        // checks, and the rest of the limit is the pool's bound.
+        let owning = resident.scope();
         let children =
-            weir_resident::children::Children::own(&paths.dir, &resident, BLOCKING_THREADS)
+            weir_resident::children::Children::own(&paths.dir, &owning, BLOCKING_THREADS)
                 .await
                 .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
         // Each run's supervisor is started on its edge, as a task of the
@@ -1247,7 +1252,16 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 }
             }),
         ));
-        let programs = programs.clone().starting(supervisors);
+        // Each program of its bindings runs through its children, served
+        // from its pool for blocking work, each git command of theirs
+        // naming this host to the git hook (the change
+        // `the-git-hook-asks-sluice-host`, design D3).
+        let owner = children.owner_of();
+        let programs = crate::programs::Programs::new(
+            Arc::new(children.clone()),
+            Some(crate::protect::host_name(owner.pid, owner.start)),
+        )
+        .starting(supervisors);
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
@@ -1308,6 +1322,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             tokens,
             stores,
             programs: programs.clone(),
+            children,
         });
         // Design D6: each repository's document is the one-shot overview's
         // read, joined with it.
@@ -1337,34 +1352,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 ""
             }
         ));
-        // Before it claims a run or starts a worker: the groups that a
-        // killed host process left are ended, and the workers that an
-        // earlier image of this process started are its own again
-        // (`nothing-detached@f807c7f5fcea`).
-        // Each worker starts on this runtime, through process-wrap, owned by
-        // a task of the edge (`each-worker-starts-through-process-wrap@025fae162990`).
-        crate::workers::edge(tokio::runtime::Handle::current());
-        let swept = tokio::task::block_in_place(|| crate::workers::sweep(&owner));
-        for r in &swept.ended {
-            log(&format!(
-                "sluice host: ended the process group {} of {}, which a stopped host process \
-                 left",
-                r.pid,
-                r.held.as_ref().map_or("a worker", |h| h.what.as_str())
-            ));
-        }
-        if !swept.kept.is_empty() {
-            log(&format!(
-                "sluice host: it keeps the workers {:?} of its last image",
-                swept.kept
-            ));
-        }
-        if !swept.reaped.is_empty() {
-            log(&format!(
-                "sluice host: it reaped the children {:?} of its last image, which had ended",
-                swept.reaped
-            ));
-        }
         // 135 (design D4): the repositories it holds, found again; a gone
         // one, or one with no sluice, leaves the index.
         let index = hosting.index();
@@ -1389,21 +1376,12 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             &successor,
             telemetry.as_ref(),
             controls,
-            workers_ended,
-            &owner,
         )
         .await;
         let _ = std::fs::remove_file(&hosting.paths.socket);
-        // A stop ends its workers: a run that ended so has no outcome
-        // (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-        let ended = tokio::task::block_in_place(|| crate::workers::stop(&owner));
-        for r in &ended {
-            log(&format!(
-                "sluice host: ended the process group {} of {} as it stops",
-                r.pid,
-                r.held.as_ref().map_or("a worker", |h| h.what.as_str())
-            ));
-        }
+        // A stop ends its children, each with its grace: a run that ended
+        // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+        let _ = tokio::time::timeout(tasks::FINISH_FOR, owning.stop()).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
         // Every task has had its last round: each drive's store it opened
         // is shut, so the process after it finds every event committed
@@ -1817,8 +1795,6 @@ async fn serve(
     successor: &Successor,
     telemetry: Option<&crate::telemetry::Telemetry>,
     mut controls: mpsc::UnboundedReceiver<Control>,
-    mut workers_ended: mpsc::UnboundedReceiver<()>,
-    owner: &crate::workers::Owner,
 ) -> Result<Ending> {
     let (mut watch, mut seen) = match watch::Watch::new() {
         Ok((w, bursts)) => (Some(w), Some(bursts)),
@@ -1852,6 +1828,9 @@ async fn serve(
         None
     });
     let mut signalled = Box::pin(signalled_to_stop());
+    // A child's end, a run's supervisor's among them, moves the count of
+    // its live children: an event at its edge.
+    let mut children = hosting.children.count();
     let mut activity = hosting.tasks.activity();
     let mut room = hosting.room.subscribe();
     let mut backstop = tokio::time::interval_at(Instant::now() + IDLE_ASK, IDLE_ASK);
@@ -2013,9 +1992,9 @@ async fn serve(
                 take_up.look(hosting);
             }
             () = hosting.nudge.notified() => count(&EDGE.events),
-            // A worker ended: a run's part of the bound is free whatever
-            // way its run ended.
-            Some(()) = workers_ended.recv() => {
+            // A child ended: a run's part of the bound is free whatever way
+            // its run ended.
+            Ok(()) = children.changed() => {
                 count(&EDGE.events);
                 runs_changed(hosting, &registry, watch.as_mut());
             }
@@ -2039,8 +2018,6 @@ async fn serve(
                 take_up.look(hosting);
                 scan_with(hosting, watch.as_mut());
                 runs_changed(hosting, &registry, watch.as_mut());
-                let dir = owner.dir.clone();
-                let _ = tokio::task::spawn_blocking(move || crate::workers::prune(&dir)).await;
                 send_room(hosting, telemetry, &mut sent, &mut names);
             }
         }
@@ -2072,9 +2049,10 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
 
 /// Whether nothing keeps a host process that is no daemon: no scheduler
 /// busy, no connection open, no part held or run waiting (D6), and no
-/// worker of its own running, which would end with it.
+/// child of its own running, which would end with it: a run's supervisor
+/// that a hand-over owned again counts (`an-idle-host-process-ends@6928bb83d559`).
 fn idle(hosting: &Hosting) -> bool {
-    crate::workers::children() == 0
+    *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
         && hosting.connections.load(Ordering::SeqCst) == 0
         && !hosting.room.lock().busy(Instant::now())

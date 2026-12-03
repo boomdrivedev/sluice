@@ -366,7 +366,7 @@ mod workers {
 
     /// That `pid` runs below the host process of `state` and not below
     /// `client`, in a process group of its own that the host's state
-    /// records as its worker (`workers-end-with-their-owner@292e869158d6`).
+    /// records as its child (`workers-end-with-their-owner@292e869158d6`).
     pub fn a_worker_of_sluice_host(pid: u32, state: &Path, client: u32) {
         let chain = ancestors(pid);
         let host = host_pid(state);
@@ -385,7 +385,7 @@ mod workers {
         };
         assert_ne!(group(pid), group(host), "{pid} is in the host's own group");
         let record = state
-            .join("sluice/host/workers")
+            .join("sluice/host/children")
             .join(group(pid).to_string());
         assert!(record.exists(), "no record of its group at {record:?}");
     }

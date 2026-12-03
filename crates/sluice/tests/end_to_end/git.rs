@@ -277,7 +277,7 @@ fn the_git_worktree_places_against_real_git() {
         )
     };
     let before = others();
-    let w = GitWorktrees::new(&common);
+    let w = GitWorktrees::new(&common, crate::support::direct_programs(&common));
 
     // Exactly the candidate, as git made it, with no hook run in it.
     let place = at.path().join("place");
@@ -478,7 +478,7 @@ fn the_worktrunk_driver_against_real_git() {
     let repo = Repo::new("wt-driver");
     repo.git(&["switch", "-q", "main"]);
     let at = Scratch::new("wt-driver-worktrees");
-    let driver = Worktrunk::new("h");
+    let driver = Worktrunk::new("h", crate::support::direct_programs(at.path()));
     let read = |f: &dyn Fn() -> anyhow::Result<()>| {
         sluice::caller::as_caller(Default::default(), f).unwrap();
     };

@@ -5,16 +5,16 @@
 //!
 //! A step holds nothing between steps (rule core.14) and exits while a run
 //! takes minutes, so the step does not wait for the run. [`Runs::start`]
-//! spawns `sluice supervise <run dir>`, which outlives the step, runs the
-//! command as the leader of a new process group, ends the group, by
-//! weir-bounded's `end_group` (record 0109 as amended 2026-11-11), when the
-//! command exits or its time runs out, and writes `result.json` last.
+//! has `sluice supervise <run dir>` started, which outlives the step, runs
+//! the command as the leader of a new process group through its `Direct`,
+//! ends the group with its grace when its time runs out, kills what is
+//! left of it once the command exits, and writes `result.json` last.
 //! [`Runs::state`] reads what it wrote.
 //!
-//! In `sluice host`, the supervisor is a worker of the host process
-//! (`crate::workers`; `workers-end-with-their-owner@292e869158d6`): its
-//! child, in a process group of its own, and the command's group is
-//! recorded as the host's worker too. When the host process stops, the
+//! In `sluice host`, the supervisor is a child of the host process, which
+//! its edge starts through its `Children`
+//! (`workers-end-with-their-owner@292e869158d6`): in a process group of its
+//! own, and the command's group is recorded as the host's child too. When the host process stops, the
 //! supervisor ends the command's group and writes no result, so the run
 //! has no outcome and is tested again
 //! (`sluices-runs-end-with-its-host-process@e814b716f3b1`).

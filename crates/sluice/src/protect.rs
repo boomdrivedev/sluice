@@ -372,18 +372,6 @@ pub fn host_name(pid: u32, start: u64) -> String {
     format!("{pid} {start}")
 }
 
-/// Name this process, `sluice host`, in [`HOST_VAR`] in its own
-/// environment, so each git command it starts carries it, whatever starts
-/// it (design D3); where its start time cannot be read, it names none.
-/// Called before any thread starts.
-pub fn name_this_host() {
-    let pid = std::process::id();
-    match started(pid as i32) {
-        Some(start) => std::env::set_var(HOST_VAR, host_name(pid, start)),
-        None => std::env::remove_var(HOST_VAR),
-    }
-}
-
 /// Whether `value`, as [`HOST_VAR`] holds it, names a `sluice host` that
 /// runs: its pid runs and started at the time it names (design D3). A
 /// value an ended `sluice host` gave names none, whatever runs at its pid
