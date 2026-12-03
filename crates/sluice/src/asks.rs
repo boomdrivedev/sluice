@@ -29,6 +29,16 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
     use crate::host_process::protocol::Request;
     let folder_of = |path: &str| from_folder(folder, path);
     Some(match &cli.command {
+        // The patterns the policy at the folder's head protects (the change
+        // `sluices-clients-reach-sluice-host-alone`, design "The session
+        // start note takes the patterns from `sluice protect --list
+        // --json`").
+        Some(Command::Protect {
+            list: true, json, ..
+        }) => Request::Protected {
+            folder: folder.to_path_buf(),
+            json: *json,
+        },
         None => Request::Home {
             folder: folder.to_path_buf(),
             caller: crate::caller::here(),
@@ -203,7 +213,11 @@ fn change_request_from(
             caller,
             branch: command.clone(),
         },
-        Some(Command::Protect { remove, json }) => Request::Protect {
+        Some(Command::Protect {
+            remove,
+            json,
+            list: false,
+        }) => Request::Protect {
             folder,
             caller,
             remove: *remove,

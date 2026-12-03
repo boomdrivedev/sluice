@@ -1536,3 +1536,67 @@ mod guard {
         });
     }
 }
+
+/// `sluice protect --list` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The session start
+/// note takes the patterns from `sluice protect --list --json`").
+#[cfg(feature = "tools")]
+mod protect_list {
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+        [branches.\"feature/*\"]\nparallel = 2\n\n\
+        [branches.main]\nremote = \"origin\"\n\n\
+        [branches.main.pull_requests]\nreviews = 0\n";
+
+    /// `sluice protect --list` answers, through `sluice host`, the
+    /// patterns of the policy committed at the folder's head, one a line,
+    /// or with `--json` as `{"protected", "pull_requests"}`: a worktree cut
+    /// before a change of the policy lists the patterns it holds, and a
+    /// folder of a repository with no policy lists none. It installs no
+    /// hook, and starts no git.
+    #[test]
+    fn protect_lists_the_patterns_at_the_folders_head() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-protect-list", POLICY);
+            d.repo.bare_origin();
+            let a = d.session("a");
+            d.repo.write(
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[branches.\"release/*\"]\n"),
+            );
+            d.repo.git(&["commit", "-q", "-am", "release branches"]);
+            let list = |dir: &std::path::Path, args: &[&str]| {
+                let mut c = d.command(dir);
+                c.args(["protect", "--list"]).args(args);
+                let out = d.output(c);
+                assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+                String::from_utf8(out.stdout).unwrap()
+            };
+            assert_eq!(list(d.repo.dir(), &[]), "feature/*\nmain\nrelease/*\n");
+            assert_eq!(list(&a, &[]), "feature/*\nmain\n");
+            let doc: serde_json::Value = serde_json::from_str(&list(&a, &["--json"])).unwrap();
+            assert_eq!(
+                doc,
+                serde_json::json!({"protected": ["feature/*", "main"], "pull_requests": ["main"]})
+            );
+            let plain = support::Repo::new(&kit, "e2e-protect-list-plain");
+            let mut c = d.command(plain.dir());
+            c.args(["protect", "--list", "--json"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                doc,
+                serde_json::json!({"protected": [], "pull_requests": []})
+            );
+            assert!(!d
+                .repo
+                .dir()
+                .join(".git/hooks/reference-transaction")
+                .exists());
+            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
+        });
+    }
+}

@@ -406,7 +406,11 @@ fn cli_of(request: Request) -> Cli {
             json,
         }),
         Request::Branch { branch, .. } => Some(Command::Branch { command: branch }),
-        Request::Protect { remove, json, .. } => Some(Command::Protect { remove, json }),
+        Request::Protect { remove, json, .. } => Some(Command::Protect {
+            remove,
+            json,
+            list: false,
+        }),
         Request::Previews { json, .. } => Some(Command::Previews { json }),
         _ => None,
     };

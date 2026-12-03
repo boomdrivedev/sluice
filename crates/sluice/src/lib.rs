@@ -716,11 +716,18 @@ pub enum Command {
     HandOver,
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
-    #[command(after_help = "Examples:\n  $ sluice protect\n  $ sluice protect --remove")]
+    #[command(
+        after_help = "Examples:\n  $ sluice protect\n  $ sluice protect --remove\n  $ sluice protect --list --json"
+    )]
     Protect {
         /// Take it out instead.
         #[arg(long)]
         remove: bool,
+        /// List the patterns of the branches the policy committed at this
+        /// folder's head protects, one a line, or with `--json` as
+        /// `{"protected", "pull_requests"}`; install nothing.
+        #[arg(long, conflicts_with = "remove")]
+        list: bool,
         /// One JSON document on stdout; the rest on stderr.
         #[arg(long)]
         json: bool,
@@ -2854,7 +2861,7 @@ fn dispatch(
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
         // main answers it before any repository is read.
         Command::HandOver => Ok(0),
-        Command::Protect { remove, json } => {
+        Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {
                 let removed = protect::remove(&dir)?;
