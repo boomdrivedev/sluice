@@ -2472,6 +2472,72 @@ mod tests {
         write_atomic(&dir.join("result.json"), ended.as_bytes()).unwrap();
     }
 
+    /// A run's release command goes to the child call that the runs are
+    /// given as a call of its own: the word `release`, its program and its
+    /// arguments, in its working copy, to the request's limit and with its
+    /// grace, which the child call holds it to.
+    #[test]
+    fn a_release_gives_its_call_its_limit_and_its_grace() {
+        use weir_resident::children::{Call, Ended, Run};
+        use weir_resident::kit::{Answer, Called, Scripted};
+        /// The kit's scripted child call, each call's folder, limit and
+        /// grace kept.
+        struct Reading {
+            scripted: Scripted,
+            seen: std::sync::Mutex<Vec<(Option<PathBuf>, Option<Duration>, Duration)>>,
+        }
+        impl Run for Reading {
+            fn output(&self, call: Call) -> std::io::Result<Ended> {
+                self.seen.lock().unwrap().push((
+                    call.command().get_current_dir().map(Path::to_path_buf),
+                    call.limit(),
+                    call.grace(),
+                ));
+                self.scripted.output(call)
+            }
+        }
+        crate::in_kit(|kit, _| {
+            let place = kit.state().join("place");
+            std::fs::create_dir_all(&place).unwrap();
+            let scripted = kit.scripted();
+            scripted.script("/bin/sh", &["-c", "make clean"], Answer::code(0));
+            let reading = Arc::new(Reading {
+                scripted: scripted.clone(),
+                seen: std::sync::Mutex::default(),
+            });
+            let runs = Runs::new(
+                kit.state(),
+                "sluice".into(),
+                crate::programs::Programs::new(reading.clone(), None).starting(Host::new()),
+            );
+            let request = Request {
+                limit: Some(30),
+                grace: 5,
+                ..releasing(&place, "true", "make clean")
+            };
+            let dir = laid(&runs, "p1", &request);
+            runs.release_keeping("p1").unwrap();
+            assert_eq!(
+                scripted.calls(),
+                [Called {
+                    what: "release".into(),
+                    program: "/bin/sh".into(),
+                    arguments: vec!["-c".into(), "make clean".into()],
+                    input: None,
+                }]
+            );
+            assert_eq!(
+                *reading.seen.lock().unwrap(),
+                [(
+                    Some(place),
+                    Some(Duration::from_secs(30)),
+                    Duration::from_secs(5)
+                )]
+            );
+            assert!(dir.join("released").exists(), "the release is noted");
+        })
+    }
+
     /// `nothing-detached@f807c7f5fcea`: a pool's job waits for its
     /// supervisor to hold its run on the clock of the runs' `Processes`
     /// seam, here the kit's, moved by each pause. A supervisor that never
