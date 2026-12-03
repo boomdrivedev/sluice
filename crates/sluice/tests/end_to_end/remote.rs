@@ -20,7 +20,7 @@ use sluice::retry;
 use sluice_seams::{Changes, Rev, State, Written};
 
 use crate::support::http::{is_push, takes, unavailable, Answer, Fake};
-use crate::support::{child, git_command, OnDisk, Repo};
+use crate::support::{git_command, OnDisk, Repo};
 
 /// One try of `call` from `repo` to `remote`, by real git, given `limit`.
 fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tried {
@@ -33,9 +33,7 @@ fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tri
         held: None,
         limit,
     };
-    Git(crate::support::direct_programs(&git_dir))
-        .call(&reach, &call)
-        .unwrap()
+    Git(repo.programs().clone()).call(&reach, &call).unwrap()
 }
 
 /// One try of `call` from `repo` to its `origin`, by real git.
@@ -50,13 +48,14 @@ fn said(t: &Tried) -> (String, String) {
     )
 }
 
-/// The revision the bare remote's ref `name` holds, or `None`.
-fn on(bare: &Path, name: &str) -> Option<String> {
-    let mut c = git_command();
+/// The revision the bare remote's ref `name` holds, or `None`, read by
+/// git through the kit of `repo`.
+fn on(repo: &Repo, bare: &Path, name: &str) -> Option<String> {
+    let mut c = git_command(repo.kit());
     c.arg("--git-dir")
         .arg(bare)
         .args(["rev-parse", "--verify", "-q", name]);
-    let out = child::output(c).unwrap();
+    let out = repo.programs().output("git", c).unwrap();
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -153,196 +152,197 @@ impl Silent {
 /// every process it started.
 #[test]
 fn the_pushed_refs_against_real_git() {
-    let a = Repo::new("transport-a");
-    let bare = a.bare_origin();
-    let base = a.rev("main");
-    let b = Repo::clone_of(bare.path(), "transport-b");
-    let moved = b.push_change("b", "2\n");
+    crate::support::in_kit(|kit| {
+        let a = Repo::new(&kit, "transport-a");
+        let bare = a.bare_origin();
+        let base = a.rev("main");
+        let b = Repo::clone_of(&kit, &bare, "transport-b");
+        let moved = b.push_change("b", "2\n");
 
-    // A fetch brings each ref its refspecs name, with its objects.
-    let t = git(
-        &a,
-        Call::Fetch {
-            refspecs: &[
-                "+refs/heads/main:refs/remotes/origin/main",
-                "+refs/heads/*:refs/sluice-fetched/origin/heads/*",
-            ],
-            prune: false,
-        },
-    );
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(held(&a, "refs/remotes/origin/main"), Some(moved.clone()));
-    assert_eq!(
-        held(&a, "refs/sluice-fetched/origin/heads/main"),
-        Some(moved.clone())
-    );
-    a.git(&["cat-file", "-e", &format!("{moved}^{{commit}}")]);
-
-    // Pruned, a pattern's destination loses what the remote does not hold.
-    a.git(&["update-ref", "refs/sluice-fetched/origin/heads/gone", &base]);
-    let t = git(
-        &a,
-        Call::Fetch {
-            refspecs: &["+refs/heads/*:refs/sluice-fetched/origin/heads/*"],
-            prune: true,
-        },
-    );
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(held(&a, "refs/sluice-fetched/origin/heads/gone"), None);
-
-    // An exact ref the remote lacks: nothing of the fetch is written.
-    let t = git(
-        &a,
-        Call::Fetch {
-            refspecs: &[
-                "+refs/heads/main:refs/x/main",
-                "+refs/heads/none:refs/x/none",
-            ],
-            prune: false,
-        },
-    );
-    assert!(!t.out.status.success());
-    assert!(
-        said(&t)
-            .1
-            .contains("couldn't find remote ref refs/heads/none"),
-        "{:?}",
-        said(&t)
-    );
-    assert_eq!(held(&a, "refs/x/main"), None);
-
-    // A leased push makes a ref the remote lacks, and moves it from what
-    // it holds; a stale lease is refused at the ref, which stays.
-    let state = "refs/sluice/state/main";
-    let push = |rev: &str, name: &str, lease: Option<(&str, &str)>| {
-        let refspec = format!("{rev}:{name}");
-        git(
-            &a,
-            Call::Push {
-                refspec: &refspec,
-                lease,
-            },
-        )
-    };
-    let t = push(&base, state, Some((state, "")));
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(on(bare.path(), state), Some(base.clone()));
-    let t = push(&moved, state, Some((state, "")));
-    assert_eq!(t.out.status.code(), Some(1));
-    let (out, _) = said(&t);
-    assert!(
-        out.lines().any(|l| l.starts_with("!\t")
-            && l.contains(&format!(":{state}\t"))
-            && l.contains("[rejected] (stale info)")),
-        "{out}"
-    );
-    assert_eq!(on(bare.path(), state), Some(base.clone()));
-    let t = push(&moved, state, Some((state, &base)));
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(on(bare.path(), state), Some(moved.clone()));
-
-    // Forced with no lease, a push sets the ref whatever it held.
-    let t = push(&format!("+{base}"), state, None);
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(on(bare.path(), state), Some(base.clone()));
-
-    // A listing names each ref a pattern matches, `*` across `/`.
-    let nested = "refs/sluice/state/bolt/x";
-    assert!(push(&moved, nested, None).out.status.success());
-    let t = git(
-        &a,
-        Call::List {
-            patterns: &["refs/sluice/state/*"],
-        },
-    );
-    assert!(t.out.status.success(), "{:?}", said(&t));
-    assert_eq!(said(&t).0, format!("{moved}\t{nested}\n{base}\t{state}\n"));
-
-    // A removal is done whether the remote holds the ref or not.
-    for _ in 0..2 {
-        let t = push("", nested, None);
-        assert!(t.out.status.success(), "{:?}", said(&t));
-        assert!(said(&t).0.contains("[deleted]"), "{:?}", said(&t));
-        assert_eq!(on(bare.path(), nested), None);
-    }
-
-    // A push the remote's hook declines is refused at its ref, with the
-    // hook's words beside git's.
-    pre_receive(
-        bare.path(),
-        "echo 'push declined due to repository rule violations' >&2\nexit 1\n",
-    );
-    let t = push(&moved, state, Some((state, &base)));
-    std::fs::remove_file(bare.path().join("hooks/pre-receive")).unwrap();
-    let (out, err) = said(&t);
-    assert!(!t.out.status.success());
-    assert!(
-        out.lines()
-            .any(|l| l.starts_with("!\t")
-                && l.contains("[remote rejected] (pre-receive hook declined)")),
-        "{out}"
-    );
-    assert!(
-        err.contains("push declined due to repository rule violations"),
-        "{err}"
-    );
-    assert_eq!(on(bare.path(), state), Some(base.clone()));
-
-    // A remote whose address holds no repository: git's words, each call.
-    let aside = bare.path().with_extension("aside");
-    std::fs::rename(bare.path(), &aside).unwrap();
-    let words = format!(
-        "fatal: '{}' does not appear to be a git repository",
-        bare.path().display()
-    );
-    let refused = [
-        git(
+        // A fetch brings each ref its refspecs name, with its objects.
+        let t = git(
             &a,
             Call::Fetch {
-                refspecs: &["+refs/heads/main:refs/remotes/origin/main"],
+                refspecs: &[
+                    "+refs/heads/main:refs/remotes/origin/main",
+                    "+refs/heads/*:refs/sluice-fetched/origin/heads/*",
+                ],
                 prune: false,
             },
-        ),
-        push(&moved, state, None),
-        git(
+        );
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(held(&a, "refs/remotes/origin/main"), Some(moved.clone()));
+        assert_eq!(
+            held(&a, "refs/sluice-fetched/origin/heads/main"),
+            Some(moved.clone())
+        );
+        a.git(&["cat-file", "-e", &format!("{moved}^{{commit}}")]);
+
+        // Pruned, a pattern's destination loses what the remote does not hold.
+        a.git(&["update-ref", "refs/sluice-fetched/origin/heads/gone", &base]);
+        let t = git(
+            &a,
+            Call::Fetch {
+                refspecs: &["+refs/heads/*:refs/sluice-fetched/origin/heads/*"],
+                prune: true,
+            },
+        );
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(held(&a, "refs/sluice-fetched/origin/heads/gone"), None);
+
+        // An exact ref the remote lacks: nothing of the fetch is written.
+        let t = git(
+            &a,
+            Call::Fetch {
+                refspecs: &[
+                    "+refs/heads/main:refs/x/main",
+                    "+refs/heads/none:refs/x/none",
+                ],
+                prune: false,
+            },
+        );
+        assert!(!t.out.status.success());
+        assert!(
+            said(&t)
+                .1
+                .contains("couldn't find remote ref refs/heads/none"),
+            "{:?}",
+            said(&t)
+        );
+        assert_eq!(held(&a, "refs/x/main"), None);
+
+        // A leased push makes a ref the remote lacks, and moves it from what
+        // it holds; a stale lease is refused at the ref, which stays.
+        let state = "refs/sluice/state/main";
+        let push = |rev: &str, name: &str, lease: Option<(&str, &str)>| {
+            let refspec = format!("{rev}:{name}");
+            git(
+                &a,
+                Call::Push {
+                    refspec: &refspec,
+                    lease,
+                },
+            )
+        };
+        let t = push(&base, state, Some((state, "")));
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(on(&a, &bare, state), Some(base.clone()));
+        let t = push(&moved, state, Some((state, "")));
+        assert_eq!(t.out.status.code(), Some(1));
+        let (out, _) = said(&t);
+        assert!(
+            out.lines().any(|l| l.starts_with("!\t")
+                && l.contains(&format!(":{state}\t"))
+                && l.contains("[rejected] (stale info)")),
+            "{out}"
+        );
+        assert_eq!(on(&a, &bare, state), Some(base.clone()));
+        let t = push(&moved, state, Some((state, &base)));
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(on(&a, &bare, state), Some(moved.clone()));
+
+        // Forced with no lease, a push sets the ref whatever it held.
+        let t = push(&format!("+{base}"), state, None);
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(on(&a, &bare, state), Some(base.clone()));
+
+        // A listing names each ref a pattern matches, `*` across `/`.
+        let nested = "refs/sluice/state/bolt/x";
+        assert!(push(&moved, nested, None).out.status.success());
+        let t = git(
             &a,
             Call::List {
                 patterns: &["refs/sluice/state/*"],
             },
-        ),
-    ];
-    std::fs::rename(&aside, bare.path()).unwrap();
-    for t in refused {
-        assert_eq!(t.out.status.code(), Some(128));
-        assert!(said(&t).1.starts_with(&words), "{:?}", said(&t));
-    }
+        );
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(said(&t).0, format!("{moved}\t{nested}\n{base}\t{state}\n"));
 
-    // Over HTTP: git's words for a forge's 404 and its 503, which the
-    // profile reads as a credential refused and as a remote unable to
-    // answer, and for a credential asked for that the host cannot give,
-    // failing with no prompt.
-    let fetch = Call::Fetch {
-        refspecs: &["+refs/heads/main:refs/remotes/forge/main"],
-        prune: false,
-    };
-    for (answer, words) in [
-        (not_found as fn() -> Answer, "not found"),
-        (unavailable, "The requested URL returned error: 503"),
-        (ask, "could not read Username"),
-    ] {
-        let forge = Fake::start(move |_| answer());
-        let url = format!("{}/o/r.git", forge.url());
-        let t = git_within(&a, &url, fetch, Duration::from_secs(600));
+        // A removal is done whether the remote holds the ref or not.
+        for _ in 0..2 {
+            let t = push("", nested, None);
+            assert!(t.out.status.success(), "{:?}", said(&t));
+            assert!(said(&t).0.contains("[deleted]"), "{:?}", said(&t));
+            assert_eq!(on(&a, &bare, nested), None);
+        }
+
+        // A push the remote's hook declines is refused at its ref, with the
+        // hook's words beside git's.
+        pre_receive(
+            bare.as_path(),
+            "echo 'push declined due to repository rule violations' >&2\nexit 1\n",
+        );
+        let t = push(&moved, state, Some((state, &base)));
+        std::fs::remove_file(bare.as_path().join("hooks/pre-receive")).unwrap();
+        let (out, err) = said(&t);
         assert!(!t.out.status.success());
-        assert!(said(&t).1.contains(words), "{words}: {:?}", said(&t));
-    }
+        assert!(
+            out.lines().any(|l| l.starts_with("!\t")
+                && l.contains("[remote rejected] (pre-receive hook declined)")),
+            "{out}"
+        );
+        assert!(
+            err.contains("push declined due to repository rule violations"),
+            "{err}"
+        );
+        assert_eq!(on(&a, &bare, state), Some(base.clone()));
 
-    // A try whose remote never answers ends at its limit, stopped, with
-    // the helper git ran for it.
-    let silent = Silent::start();
-    let t = git_within(&a, &silent.url, fetch, Duration::from_millis(300));
-    assert!(t.stopped, "{:?}", said(&t));
-    assert!(silent.let_go() > 0, "git reached the remote");
+        // A remote whose address holds no repository: git's words, each call.
+        let aside = bare.as_path().with_extension("aside");
+        std::fs::rename(bare.as_path(), &aside).unwrap();
+        let words = format!(
+            "fatal: '{}' does not appear to be a git repository",
+            bare.as_path().display()
+        );
+        let refused = [
+            git(
+                &a,
+                Call::Fetch {
+                    refspecs: &["+refs/heads/main:refs/remotes/origin/main"],
+                    prune: false,
+                },
+            ),
+            push(&moved, state, None),
+            git(
+                &a,
+                Call::List {
+                    patterns: &["refs/sluice/state/*"],
+                },
+            ),
+        ];
+        std::fs::rename(&aside, bare.as_path()).unwrap();
+        for t in refused {
+            assert_eq!(t.out.status.code(), Some(128));
+            assert!(said(&t).1.starts_with(&words), "{:?}", said(&t));
+        }
+
+        // Over HTTP: git's words for a forge's 404 and its 503, which the
+        // profile reads as a credential refused and as a remote unable to
+        // answer, and for a credential asked for that the host cannot give,
+        // failing with no prompt.
+        let fetch = Call::Fetch {
+            refspecs: &["+refs/heads/main:refs/remotes/forge/main"],
+            prune: false,
+        };
+        for (answer, words) in [
+            (not_found as fn() -> Answer, "not found"),
+            (unavailable, "The requested URL returned error: 503"),
+            (ask, "could not read Username"),
+        ] {
+            let forge = Fake::start(move |_| answer());
+            let url = format!("{}/o/r.git", forge.url());
+            let t = git_within(&a, &url, fetch, Duration::from_secs(600));
+            assert!(!t.out.status.success());
+            assert!(said(&t).1.contains(words), "{words}: {:?}", said(&t));
+        }
+
+        // A try whose remote never answers ends at its limit, stopped, with
+        // the helper git ran for it.
+        let silent = Silent::start();
+        let t = git_within(&a, &silent.url, fetch, Duration::from_millis(300));
+        assert!(t.stopped, "{:?}", said(&t));
+        assert!(silent.let_go() > 0, "git reached the remote");
+    });
 }
 
 /// The records on a remote, against real git (C.6; 62, 63, 80, 129): the
@@ -354,53 +354,55 @@ fn the_pushed_refs_against_real_git() {
 /// the ask still brings its records and prunes its tracking ref.
 #[test]
 fn the_records_on_a_remote_against_real_git() {
-    let a = Repo::new("records-a");
-    let bare = a.bare_origin();
-    let b = Repo::clone_of(bare.path(), "records-b");
-    let (ha, hb) = (host(&a), host(&b));
+    crate::support::in_kit(|kit| {
+        let a = Repo::new(&kit, "records-a");
+        let bare = a.bare_origin();
+        let b = Repo::clone_of(&kit, &bare, "records-b");
+        let (ha, hb) = (host(&a), host(&b));
 
-    let at_a = ha.read("main").unwrap().version;
-    let at_b = hb.read("main").unwrap().version;
-    let wa = ha.write("main", at_a, put("{\"a\":1}\n")).unwrap();
-    let wb = hb.write("main", at_b, put("{\"b\":1}\n")).unwrap();
-    assert_eq!((wa, wb), (Written::Written(1), Written::Refused));
-    let seen = hb.read("main").unwrap();
-    assert_eq!(
-        (seen.version, &seen.files["branch.json"][..]),
-        (1, &b"{\"a\":1}\n"[..])
-    );
-    let mut fsck = git_command();
-    fsck.arg("--git-dir")
-        .arg(bare.path())
-        .args(["fsck", "--strict", "--no-dangling"]);
-    let checked = child::output(fsck).unwrap();
-    assert!(checked.status.success(), "{checked:?}");
+        let at_a = ha.read("main").unwrap().version;
+        let at_b = hb.read("main").unwrap().version;
+        let wa = ha.write("main", at_a, put("{\"a\":1}\n")).unwrap();
+        let wb = hb.write("main", at_b, put("{\"b\":1}\n")).unwrap();
+        assert_eq!((wa, wb), (Written::Written(1), Written::Refused));
+        let seen = hb.read("main").unwrap();
+        assert_eq!(
+            (seen.version, &seen.files["branch.json"][..]),
+            (1, &b"{\"a\":1}\n"[..])
+        );
+        let mut fsck = git_command(&kit);
+        fsck.arg("--git-dir")
+            .arg(bare.as_path())
+            .args(["fsck", "--strict", "--no-dangling"]);
+        let checked = a.programs().output("git", fsck).unwrap();
+        assert!(checked.status.success(), "{checked:?}");
 
-    let moved = b.push_change("moved", "on the remote\n");
-    let head = b.branch("unit/b", "main", &[("work", Some("b's\n"))]);
-    hb.publish_head("main", &Rev::new(head.clone())).unwrap();
-    let combination = b.branch("combined", "main", &[("both", Some("1 and 2\n"))]);
-    hb.publish_candidate("main", "c1", &Rev::new(combination.clone()))
-        .unwrap();
-    let fetches = count_fetches(&a);
-    ha.refresh().unwrap();
-    let fetched = std::fs::read_to_string(&fetches).unwrap();
-    assert_eq!(fetched.lines().count(), 1, "one fetch: {fetched}");
-    assert_eq!(ha.read_held("main").unwrap().version, 1);
-    assert_eq!(held(&a, "refs/remotes/origin/main"), Some(moved));
-    for rev in [&head, &combination] {
-        a.git(&["cat-file", "-e", &format!("{rev}^{{commit}}")]);
-    }
+        let moved = b.push_change("moved", "on the remote\n");
+        let head = b.branch("unit/b", "main", &[("work", Some("b's\n"))]);
+        hb.publish_head("main", &Rev::new(head.clone())).unwrap();
+        let combination = b.branch("combined", "main", &[("both", Some("1 and 2\n"))]);
+        hb.publish_candidate("main", "c1", &Rev::new(combination.clone()))
+            .unwrap();
+        let fetches = count_fetches(&a);
+        ha.refresh().unwrap();
+        let fetched = std::fs::read_to_string(&fetches).unwrap();
+        assert_eq!(fetched.lines().count(), 1, "one fetch: {fetched}");
+        assert_eq!(ha.read_held("main").unwrap().version, 1);
+        assert_eq!(held(&a, "refs/remotes/origin/main"), Some(moved));
+        for rev in [&head, &combination] {
+            a.git(&["cat-file", "-e", &format!("{rev}^{{commit}}")]);
+        }
 
-    let mut gone = git_command();
-    gone.arg("--git-dir")
-        .arg(bare.path())
-        .args(["update-ref", "-d", "refs/heads/main"]);
-    assert!(child::output(gone).unwrap().status.success());
-    ha.refresh().unwrap();
-    assert_eq!(ha.read_held("main").unwrap().version, 1);
-    assert_eq!(ha.stale("main"), None);
-    assert_eq!(held(&a, "refs/remotes/origin/main"), None);
+        let mut gone = git_command(&kit);
+        gone.arg("--git-dir")
+            .arg(bare.as_path())
+            .args(["update-ref", "-d", "refs/heads/main"]);
+        assert!(a.programs().output("git", gone).unwrap().status.success());
+        ha.refresh().unwrap();
+        assert_eq!(ha.read_held("main").unwrap().version, 1);
+        assert_eq!(ha.stale("main"), None);
+        assert_eq!(held(&a, "refs/remotes/origin/main"), None);
+    });
 }
 
 /// A command's retry policy whose pauses are skipped, as if taken.
@@ -415,7 +417,7 @@ fn host(repo: &Repo) -> RemoteRefs {
         "origin",
         None,
         recorded(),
-        crate::support::direct_programs(&repo.dir().join(".git")),
+        repo.programs().clone(),
     )
     .unwrap();
     RemoteRefs::new(&repo.dir().join(".git"), Arc::new(pushed), None)
@@ -524,7 +526,7 @@ fn as_identity(repo: &Repo, identity: &Arc<FakeIdentity>) -> PushedRefs {
         "origin",
         Some(speaker),
         recorded(),
-        crate::support::direct_programs(&repo.dir().join(".git")),
+        repo.programs().clone(),
     )
     .unwrap()
 }
@@ -580,126 +582,128 @@ fn denied() -> Answer {
 /// it, never blaming the identity.
 #[test]
 fn sluices_credential_helper_against_real_git() {
-    let repo = Repo::new("credential");
-    let _bare = repo.bare_origin();
-    let base = repo.rev("main");
+    crate::support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "credential");
+        let _bare = repo.bare_origin();
+        let base = repo.rev("main");
 
-    // git asks sluice's helper, and again for a fresh token once refused.
-    let refuses = forge(|_, _| (403, vec![], "refused\n".into()));
-    let url = format!("{}/o/r.git", refuses.url());
-    let token = format!("fake-token-{}", std::process::id());
-    let identity = Arc::new(FakeIdentity::new(&url, &token));
-    let p = as_identity(&repo, &identity);
-    assert_eq!(p.identity().unwrap().as_deref(), Some("a fake identity"));
-    assert!(sluice_seams::Branch::read(&p, "main").is_err());
-    let tokens: Vec<String> = (0..=identity.renewed.load(std::sync::atomic::Ordering::SeqCst))
-        .map(|n| basic("x-fake", &identity.token(n)))
-        .collect();
-    assert!(tokens.len() > 1, "a fresh token was asked for");
-    assert_eq!(given(&refuses), tokens, "the helper's tokens, in order");
-    let config = std::fs::read_to_string(repo.dir().join(".git/config")).unwrap();
-    assert!(!config.contains(&token), "{config}");
-    assert!(std::env::vars().all(|(_, v)| !v.contains(&token)));
+        // git asks sluice's helper, and again for a fresh token once refused.
+        let refuses = forge(|_, _| (403, vec![], "refused\n".into()));
+        let url = format!("{}/o/r.git", refuses.url());
+        let token = format!("fake-token-{}", std::process::id());
+        let identity = Arc::new(FakeIdentity::new(&url, &token));
+        let p = as_identity(&repo, &identity);
+        assert_eq!(p.identity().unwrap().as_deref(), Some("a fake identity"));
+        assert!(sluice_seams::Branch::read(&p, "main").is_err());
+        let tokens: Vec<String> = (0..=identity.renewed.load(std::sync::atomic::Ordering::SeqCst))
+            .map(|n| basic("x-fake", &identity.token(n)))
+            .collect();
+        assert!(tokens.len() > 1, "a fresh token was asked for");
+        assert_eq!(given(&refuses), tokens, "the helper's tokens, in order");
+        let config = std::fs::read_to_string(repo.dir().join(".git/config")).unwrap();
+        assert!(!config.contains(&token), "{config}");
+        assert!(std::env::vars().all(|(_, v)| !v.contains(&token)));
 
-    // A session's own git reaches the forge with none of sluice's.
-    let worktree = repo.dir().join("agent");
-    let at = worktree.to_str().unwrap();
-    repo.git(&["worktree", "add", "-q", "-b", "agent", at]);
-    let before = refuses.requests().len();
-    let mut own = git_command();
-    own.current_dir(&worktree)
-        .args(["push", &url, "HEAD:main"])
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .stdin(Stdio::null());
-    assert!(!child::output(own).unwrap().status.success());
-    let seen = refuses.requests();
-    assert!(seen.len() > before, "the session's push reached the forge");
-    assert!(seen[before..].iter().all(|r| r
-        .header("Authorization")
-        .is_none_or(|a| !tokens.iter().any(|t| t == a))));
+        // A session's own git reaches the forge with none of sluice's.
+        let worktree = repo.dir().join("agent");
+        let at = worktree.to_str().unwrap();
+        repo.git(&["worktree", "add", "-q", "-b", "agent", at]);
+        let before = refuses.requests().len();
+        let mut own = git_command(&kit);
+        own.current_dir(&worktree)
+            .args(["push", &url, "HEAD:main"])
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .stdin(Stdio::null());
+        assert!(!repo.programs().output("git", own).unwrap().status.success());
+        let seen = refuses.requests();
+        assert!(seen.len() > before, "the session's push reached the forge");
+        assert!(seen[before..].iter().all(|r| r
+            .header("Authorization")
+            .is_none_or(|a| !tokens.iter().any(|t| t == a))));
 
-    // A header stored for the forge's address is not sent as the identity.
-    let jobs = basic("x-access-token", "the-jobs-token");
-    let takes_ours = {
-        let (jobs, base) = (jobs.clone(), base.clone());
-        forge(move |a, r| match a == jobs {
-            true => denied(),
-            false => takes(r, &[("refs/heads/main", &base)]),
-        })
-    };
-    let at = format!("{}/", takes_ours.url());
-    let header = format!("http.{at}.extraheader");
-    repo.git(&["config", &header, &format!("AUTHORIZATION: {jobs}")]);
-    let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
-    as_identity(&repo, &identity)
-        .push_branch(&Rev::new(base.clone()), "unit/u")
-        .unwrap();
-    let ours = basic("x-fake", "fake-token");
-    assert!(
-        given(&takes_ours).iter().all(|a| *a == ours),
-        "git sent {:?}",
-        given(&takes_ours)
-    );
-    assert!(takes_ours.requests().iter().any(is_push));
-    repo.git(&["config", "--unset", &header]);
-
-    // An address rewritten to carry a credential, or to one a header is
-    // stored for: git sends that, never asking the helper, and the push
-    // fails once, naming where git found it.
-    for n in 0..2 {
-        let denies = forge(|_, _| denied());
-        let at = format!("{}/", denies.url());
-        let (sent, named) = match n {
-            0 => {
-                let carrying = at.replace("://", "://job:the-jobs-token@");
-                repo.git(&["config", &format!("url.{carrying}.insteadOf"), &at]);
-                (
-                    basic("job", "the-jobs-token"),
-                    "the user name \"job\" and the password in the address git reached it by"
-                        .to_string(),
-                )
-            }
-            _ => {
-                let elsewhere = format!("{at}mirror/");
-                repo.git(&["config", &format!("url.{elsewhere}.insteadOf"), &at]);
-                repo.git(&[
-                    "config",
-                    &format!("http.{elsewhere}.extraheader"),
-                    &format!("AUTHORIZATION: {jobs}"),
-                ]);
-                (
-                    jobs.clone(),
-                    format!("the header git's configuration stores for {elsewhere}o/r.git"),
-                )
-            }
+        // A header stored for the forge's address is not sent as the identity.
+        let jobs = basic("x-access-token", "the-jobs-token");
+        let takes_ours = {
+            let (jobs, base) = (jobs.clone(), base.clone());
+            forge(move |a, r| match a == jobs {
+                true => denied(),
+                false => takes(r, &[("refs/heads/main", &base)]),
+            })
         };
+        let at = format!("{}/", takes_ours.url());
+        let header = format!("http.{at}.extraheader");
+        repo.git(&["config", &header, &format!("AUTHORIZATION: {jobs}")]);
         let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
-        let err = format!(
-            "{:#}",
-            as_identity(&repo, &identity)
-                .push_branch(&Rev::new(base.clone()), "agent")
-                .unwrap_err()
-        );
+        as_identity(&repo, &identity)
+            .push_branch(&Rev::new(base.clone()), "unit/u")
+            .unwrap();
+        let ours = basic("x-fake", "fake-token");
         assert!(
-            err.contains("Permission to o/r.git denied to github-actions[bot]."),
-            "{err}"
+            given(&takes_ours).iter().all(|a| *a == ours),
+            "git sent {:?}",
+            given(&takes_ours)
         );
-        assert!(
-            err.ends_with(&format!(
-                "origin refused {named}, which git sent in place of a fake identity's \
-                 credentials, never asking sluice for them"
-            )),
-            "{err}"
-        );
-        assert!(!err.contains("the-jobs-token"), "{err}");
-        assert_eq!(given(&denies), [sent], "one push, on git's own credential");
-        assert_eq!(
-            identity.renewed.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "no token bought afresh"
-        );
-    }
+        assert!(takes_ours.requests().iter().any(is_push));
+        repo.git(&["config", "--unset", &header]);
+
+        // An address rewritten to carry a credential, or to one a header is
+        // stored for: git sends that, never asking the helper, and the push
+        // fails once, naming where git found it.
+        for n in 0..2 {
+            let denies = forge(|_, _| denied());
+            let at = format!("{}/", denies.url());
+            let (sent, named) = match n {
+                0 => {
+                    let carrying = at.replace("://", "://job:the-jobs-token@");
+                    repo.git(&["config", &format!("url.{carrying}.insteadOf"), &at]);
+                    (
+                        basic("job", "the-jobs-token"),
+                        "the user name \"job\" and the password in the address git reached it by"
+                            .to_string(),
+                    )
+                }
+                _ => {
+                    let elsewhere = format!("{at}mirror/");
+                    repo.git(&["config", &format!("url.{elsewhere}.insteadOf"), &at]);
+                    repo.git(&[
+                        "config",
+                        &format!("http.{elsewhere}.extraheader"),
+                        &format!("AUTHORIZATION: {jobs}"),
+                    ]);
+                    (
+                        jobs.clone(),
+                        format!("the header git's configuration stores for {elsewhere}o/r.git"),
+                    )
+                }
+            };
+            let identity = Arc::new(FakeIdentity::new(&format!("{at}o/r.git"), "fake-token"));
+            let err = format!(
+                "{:#}",
+                as_identity(&repo, &identity)
+                    .push_branch(&Rev::new(base.clone()), "agent")
+                    .unwrap_err()
+            );
+            assert!(
+                err.contains("Permission to o/r.git denied to github-actions[bot]."),
+                "{err}"
+            );
+            assert!(
+                err.ends_with(&format!(
+                    "origin refused {named}, which git sent in place of a fake identity's \
+                     credentials, never asking sluice for them"
+                )),
+                "{err}"
+            );
+            assert!(!err.contains("the-jobs-token"), "{err}");
+            assert_eq!(given(&denies), [sent], "one push, on git's own credential");
+            assert_eq!(
+                identity.renewed.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "no token bought afresh"
+            );
+        }
+    });
 }
 
 /// The policy keeping `main` and every bolt on `origin`, each tested by
@@ -719,7 +723,7 @@ fn text(out: &std::process::Output) -> String {
 /// A session's worktree on `unit/<name>`, cut from `base`, with one commit
 /// of its own file: its directory.
 fn session_on(od: &OnDisk, name: &str, base: &str) -> PathBuf {
-    let dir = od.sessions.path().join(name);
+    let dir = od.sessions.join(name);
     let at = dir.to_str().unwrap();
     od.repo.git(&[
         "worktree",
@@ -742,7 +746,7 @@ fn land(od: &OnDisk, dir: &Path, branch: &str) {
     let mut c = od.command(dir);
     c.env("SLUICE_ROUND_SLEEP", "record")
         .args(["submit", branch, "--json"]);
-    let out = child::output(c).unwrap();
+    let out = od.output(c);
     assert!(out.status.success(), "{}", text(&out));
 }
 
@@ -753,13 +757,14 @@ fn ran(od: &OnDisk, args: &[&str]) -> std::process::Output {
     out
 }
 
-/// Every ref of the bare remote, with its revision.
-fn refs_of(bare: &Path) -> Vec<String> {
-    let mut c = git_command();
+/// Every ref of the bare remote, with its revision, read by git through
+/// the kit of `repo`.
+fn refs_of(repo: &Repo, bare: &Path) -> Vec<String> {
+    let mut c = git_command(repo.kit());
     c.arg("--git-dir")
         .arg(bare)
         .args(["for-each-ref", "--format=%(refname) %(objectname)"]);
-    let out = child::output(c).unwrap();
+    let out = repo.programs().output("git", c).unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(String::from)
@@ -785,20 +790,22 @@ fn states(od: &OnDisk, branch: &str) -> Vec<String> {
 /// the remote.
 #[test]
 fn sluice_submit_lands_on_the_remote() {
-    let od = OnDisk::new("remote-submit", ON_ORIGIN);
-    let origin = od.repo.bare_origin();
-    let others = || -> Vec<String> {
-        refs_of(origin.path())
-            .into_iter()
-            .filter(|r| !r.starts_with("refs/heads/main "))
-            .collect()
-    };
-    let before = others();
-    land(&od, &od.session("a"), "main");
-    assert_eq!(states(&od, "main"), ["landed"]);
-    let main = on(origin.path(), "refs/heads/main").unwrap();
-    od.repo.git(&["cat-file", "-e", &format!("{main}:a.txt")]);
-    assert_eq!(others(), before);
+    crate::support::in_kit(|kit| {
+        let od = OnDisk::new(&kit, "remote-submit", ON_ORIGIN);
+        let origin = od.repo.bare_origin();
+        let others = || -> Vec<String> {
+            refs_of(&od.repo, &origin)
+                .into_iter()
+                .filter(|r| !r.starts_with("refs/heads/main "))
+                .collect()
+        };
+        let before = others();
+        land(&od, &od.session("a"), "main");
+        assert_eq!(states(&od, "main"), ["landed"]);
+        let main = on(&od.repo, &origin, "refs/heads/main").unwrap();
+        od.repo.git(&["cat-file", "-e", &format!("{main}:a.txt")]);
+        assert_eq!(others(), before);
+    });
 }
 
 /// `sluice branch create` and `sluice branch delete` on a remote
@@ -808,25 +815,27 @@ fn sluice_submit_lands_on_the_remote() {
 /// copy and its tracking ref here.
 #[test]
 fn a_bolt_is_made_landed_on_and_deleted_on_its_remote() {
-    let od = OnDisk::new("remote-bolt-life", ON_ORIGIN);
-    let origin = od.repo.bare_origin();
-    od.repo.git(&["branch", "bolt/x", "main"]);
-    let main = on(origin.path(), "refs/heads/main").unwrap();
-    let out = ran(
-        &od,
-        &["branch", "create", "bolt/x", "--from", "main", "--json"],
-    );
-    let made: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(made["created"], main.as_str());
-    assert_eq!(on(origin.path(), "refs/heads/bolt/x"), Some(main));
+    crate::support::in_kit(|kit| {
+        let od = OnDisk::new(&kit, "remote-bolt-life", ON_ORIGIN);
+        let origin = od.repo.bare_origin();
+        od.repo.git(&["branch", "bolt/x", "main"]);
+        let main = on(&od.repo, &origin, "refs/heads/main").unwrap();
+        let out = ran(
+            &od,
+            &["branch", "create", "bolt/x", "--from", "main", "--json"],
+        );
+        let made: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(made["created"], main.as_str());
+        assert_eq!(on(&od.repo, &origin, "refs/heads/bolt/x"), Some(main));
 
-    land(&od, &session_on(&od, "a", "bolt/x"), "bolt/x");
-    let bolt = on(origin.path(), "refs/heads/bolt/x").unwrap();
-    od.repo.git(&["cat-file", "-e", &format!("{bolt}:a.txt")]);
+        land(&od, &session_on(&od, "a", "bolt/x"), "bolt/x");
+        let bolt = on(&od.repo, &origin, "refs/heads/bolt/x").unwrap();
+        od.repo.git(&["cat-file", "-e", &format!("{bolt}:a.txt")]);
 
-    land(&od, &session_on(&od, "land", "origin/bolt/x"), "main");
-    ran(&od, &["branch", "delete", "bolt/x"]);
-    assert_eq!(on(origin.path(), "refs/heads/bolt/x"), None);
-    assert_eq!(held(&od.repo, "refs/heads/bolt/x"), None);
-    assert_eq!(held(&od.repo, "refs/remotes/origin/bolt/x"), None);
+        land(&od, &session_on(&od, "land", "origin/bolt/x"), "main");
+        ran(&od, &["branch", "delete", "bolt/x"]);
+        assert_eq!(on(&od.repo, &origin, "refs/heads/bolt/x"), None);
+        assert_eq!(held(&od.repo, "refs/heads/bolt/x"), None);
+        assert_eq!(held(&od.repo, "refs/remotes/origin/bolt/x"), None);
+    });
 }

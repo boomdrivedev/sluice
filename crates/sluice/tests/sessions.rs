@@ -9,7 +9,6 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use sluice::sessions::{SessionRun, Sessions};
-use support::Scratch;
 
 fn run(worktree: &str, run_dir: &Path) -> SessionRun {
     SessionRun {
@@ -44,60 +43,64 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, File) {
 /// its end removes it.
 #[test]
 fn a_session_run_is_written_read_and_ended() {
-    let dir = Scratch::new("sessions");
-    let s = Sessions::new(dir.path().join("sessions"));
-    assert!(s.running().unwrap().is_empty());
-    let (da, _la) = supervised(dir.path(), "run-a");
-    let (db, _lb) = supervised(dir.path(), "run-b");
-    let a = run("/work/a", &da);
-    let b = run("/work/b", &db);
-    {
-        let held = s.lock().unwrap();
-        s.begin(&held, &a).unwrap();
-        s.begin(&held, &b).unwrap();
-    }
-    assert_eq!(
-        Sessions::new(dir.path().join("sessions"))
-            .running()
-            .unwrap(),
-        vec![a.clone(), b.clone()]
-    );
-    let file = dir.path().join("sessions/%2Fwork%2Fa.json");
-    let on_disk: SessionRun = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(on_disk, a);
-    s.end("/work/a").unwrap();
-    assert!(!file.exists());
-    assert_eq!(s.running().unwrap(), vec![b]);
-    // Ending one never recorded is nothing.
-    s.end("/work/none").unwrap();
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "sessions");
+        let s = Sessions::new(dir.as_path().join("sessions"));
+        assert!(s.running().unwrap().is_empty());
+        let (da, _la) = supervised(dir.as_path(), "run-a");
+        let (db, _lb) = supervised(dir.as_path(), "run-b");
+        let a = run("/work/a", &da);
+        let b = run("/work/b", &db);
+        {
+            let held = s.lock().unwrap();
+            s.begin(&held, &a).unwrap();
+            s.begin(&held, &b).unwrap();
+        }
+        assert_eq!(
+            Sessions::new(dir.as_path().join("sessions"))
+                .running()
+                .unwrap(),
+            vec![a.clone(), b.clone()]
+        );
+        let file = dir.as_path().join("sessions/%2Fwork%2Fa.json");
+        let on_disk: SessionRun = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(on_disk, a);
+        s.end("/work/a").unwrap();
+        assert!(!file.exists());
+        assert_eq!(s.running().unwrap(), vec![b]);
+        // Ending one never recorded is nothing.
+        s.end("/work/none").unwrap();
+    });
 }
 
 /// ADR 0035: a running session run's tasks are kept on its record, the
 /// rest of it as it was; keeping them for a run not recorded is nothing.
 #[test]
 fn a_session_runs_tasks_are_kept_on_its_record() {
-    use sluice_seams::{TaskProgress, TaskState};
-    let dir = Scratch::new("sessions");
-    let s = Sessions::new(dir.path().join("sessions"));
-    let (da, _la) = supervised(dir.path(), "run-a");
-    let mut a = run("/work/a", &da);
-    a.command = Some("make e2e".into());
-    {
-        let held = s.lock().unwrap();
-        s.begin(&held, &a).unwrap();
-    }
-    let tasks = vec![TaskProgress {
-        target: "web:test".into(),
-        state: TaskState::Running,
-        started: None,
-        ended: None,
-        exit: None,
-    }];
-    s.keep_tasks("/work/a", &tasks).unwrap();
-    a.tasks = tasks;
-    assert_eq!(s.running().unwrap(), vec![a]);
-    s.keep_tasks("/work/none", &[]).unwrap();
-    assert_eq!(s.running().unwrap().len(), 1);
+    support::in_kit(|kit| {
+        use sluice_seams::{TaskProgress, TaskState};
+        let dir = support::folder(&kit, "sessions");
+        let s = Sessions::new(dir.as_path().join("sessions"));
+        let (da, _la) = supervised(dir.as_path(), "run-a");
+        let mut a = run("/work/a", &da);
+        a.command = Some("make e2e".into());
+        {
+            let held = s.lock().unwrap();
+            s.begin(&held, &a).unwrap();
+        }
+        let tasks = vec![TaskProgress {
+            target: "web:test".into(),
+            state: TaskState::Running,
+            started: None,
+            ended: None,
+            exit: None,
+        }];
+        s.keep_tasks("/work/a", &tasks).unwrap();
+        a.tasks = tasks;
+        assert_eq!(s.running().unwrap(), vec![a]);
+        s.keep_tasks("/work/none", &[]).unwrap();
+        assert_eq!(s.running().unwrap().len(), 1);
+    });
 }
 
 /// 89, core.14: a session run whose supervisor let go of its run
@@ -105,26 +108,28 @@ fn a_session_runs_tasks_are_kept_on_its_record() {
 /// drops its record.
 #[test]
 fn a_session_run_whose_supervisor_is_gone_is_dropped() {
-    let dir = Scratch::new("sessions-dead");
-    let s = Sessions::new(dir.path().join("sessions"));
-    let (dead_dir, dead) = supervised(dir.path(), "run-dead");
-    s.begin(&s.lock().unwrap(), &run("/work/dead", &dead_dir))
-        .unwrap();
-    assert_eq!(s.running().unwrap().len(), 1);
-    drop(dead);
-    assert!(s.running().unwrap().is_empty());
-    // A run directory that never had a supervisor is no run either.
-    let never = dir.path().join("run-never");
-    s.begin(&s.lock().unwrap(), &run("/work/never", &never))
-        .unwrap();
-    assert!(s.running().unwrap().is_empty());
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "sessions-dead");
+        let s = Sessions::new(dir.as_path().join("sessions"));
+        let (dead_dir, dead) = supervised(dir.as_path(), "run-dead");
+        s.begin(&s.lock().unwrap(), &run("/work/dead", &dead_dir))
+            .unwrap();
+        assert_eq!(s.running().unwrap().len(), 1);
+        drop(dead);
+        assert!(s.running().unwrap().is_empty());
+        // A run directory that never had a supervisor is no run either.
+        let never = dir.as_path().join("run-never");
+        s.begin(&s.lock().unwrap(), &run("/work/never", &never))
+            .unwrap();
+        assert!(s.running().unwrap().is_empty());
 
-    let (live_dir, _live_lock) = supervised(dir.path(), "run-live");
-    let live = run("/work/live", &live_dir);
-    s.begin(&s.lock().unwrap(), &live).unwrap();
-    assert!(!dir.path().join("sessions/%2Fwork%2Fdead.json").exists());
-    assert!(!dir.path().join("sessions/%2Fwork%2Fnever.json").exists());
-    assert_eq!(s.running().unwrap(), vec![live]);
+        let (live_dir, _live_lock) = supervised(dir.as_path(), "run-live");
+        let live = run("/work/live", &live_dir);
+        s.begin(&s.lock().unwrap(), &live).unwrap();
+        assert!(!dir.as_path().join("sessions/%2Fwork%2Fdead.json").exists());
+        assert!(!dir.as_path().join("sessions/%2Fwork%2Fnever.json").exists());
+        assert_eq!(s.running().unwrap(), vec![live]);
+    });
 }
 
 /// 89, 91: a starter holds the host's lock across reading the count and
@@ -133,23 +138,25 @@ fn a_session_run_whose_supervisor_is_gone_is_dropped() {
 /// file holds off every other.
 #[test]
 fn a_session_run_is_begun_under_the_hosts_lock() {
-    let dir = Scratch::new("sessions-lock");
-    let first = Sessions::new(dir.path().join("sessions"));
-    let held = first.lock().unwrap();
-    let path = dir.path().to_path_buf();
-    let waiter = std::thread::spawn(move || {
-        let (run_dir, lock) = supervised(&path, "run-b");
-        let s = Sessions::new(path.join("sessions"));
-        s.begin(&s.lock().unwrap(), &run("/work/b", &run_dir))
-            .unwrap();
-        let n = s.running().unwrap().len();
-        drop(lock);
-        n
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "sessions-lock");
+        let first = Sessions::new(dir.as_path().join("sessions"));
+        let held = first.lock().unwrap();
+        let path = dir.clone();
+        let waiter = std::thread::spawn(move || {
+            let (run_dir, lock) = supervised(&path, "run-b");
+            let s = Sessions::new(path.join("sessions"));
+            s.begin(&s.lock().unwrap(), &run("/work/b", &run_dir))
+                .unwrap();
+            let n = s.running().unwrap().len();
+            drop(lock);
+            n
+        });
+        assert!(
+            !waiter.is_finished(),
+            "began a session run under a lock the first starter holds"
+        );
+        drop(held);
+        assert_eq!(waiter.join().unwrap(), 1);
     });
-    assert!(
-        !waiter.is_finished(),
-        "began a session run under a lock the first starter holds"
-    );
-    drop(held);
-    assert_eq!(waiter.join().unwrap(), 1);
 }

@@ -5,9 +5,12 @@
 //! The set has one test for each command's main path, one contract test
 //! for each seam with a real tool, and one test for each part of the
 //! resident's life. Each other behaviour is a unit test in the crate that
-//! holds its logic, over the seam's fake. Each child a test starts goes
-//! through `support::child`, in a process group of its own that ends when
-//! the test drops it (`a-leaked-child-fails-its-test@9a82a5147ba6`).
+//! holds its logic, over the seam's fake. Each test runs in the kit: each
+//! child it starts goes through the kit's children, in a process group of
+//! its own that the kit ends, and the kit holds the stop command of each
+//! `sluice host` it starts, by itself or through a command, which the kit
+//! runs at its end (spec test-children;
+//! `a-leaked-child-fails-its-test@9a82a5147ba6`).
 //!
 //! The tests that need a real tool beyond `sh` (git, moon, wt, a
 //! container engine) are in the check-tools tier, under `--features
