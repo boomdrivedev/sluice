@@ -240,8 +240,9 @@ fn worktree_line(
 /// sends it, its repository, top, branch, head and remotes, with the
 /// commits it is ahead of each branch the overview lists once that is
 /// read;
-/// a folder in no repository gets one line with no repository, and the
-/// subscription serves on.
+/// a folder in no repository gets one line with no repository, and one in
+/// a repository sluice does not serve one line with `set_up` false, which
+/// the host's index does not list; the subscription serves on.
 #[test]
 fn a_followed_worktree_gets_its_line() {
     support::in_kit(|kit| {
@@ -267,6 +268,7 @@ fn a_followed_worktree_gets_its_line() {
         assert_eq!(line.branch.as_deref(), Some("unit/a"));
         assert_eq!(line.head, Some(d.repo.rev("unit/a")));
         assert_eq!(line.ahead.get("main"), Some(&1), "{line:?}");
+        assert!(line.set_up, "{line:?}");
         assert_eq!(
             line.remotes,
             [("origin".to_string(), origin.display().to_string())].into()
@@ -286,6 +288,17 @@ fn a_followed_worktree_gets_its_line() {
                 ..Default::default()
             }
         );
+        let plain = support::Repo::new(&kit, "worktree-line-plain");
+        sub.say(&SubscriptionAsk::Worktree {
+            worktree: plain.dir().to_path_buf(),
+        })
+        .unwrap();
+        let line = worktree_line(&mut sub, |w| w.folder == plain.dir());
+        let common = real(&plain.dir().join(".git"));
+        assert_eq!(line.repository.as_ref(), Some(&common), "{line:?}");
+        assert!(!line.set_up, "{line:?}");
+        let index = d.client(d.repo.dir()).paths().index();
+        assert!(!index.list().unwrap().contains(&common));
         sub.say(&SubscriptionAsk::Worktree {
             worktree: dir.clone(),
         })

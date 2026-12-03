@@ -13,6 +13,12 @@
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
 //! A follow has no timer of its own.
 //!
+//! `sluice host` follows a folder only in a repository that sluice serves:
+//! one its index lists, or whose records or a revision it holds say so,
+//! read with no remote asked. A folder in any other repository gets its
+//! one line, with `set_up` false, which ends the follow; the repository is
+//! noted nowhere and its remote is asked nothing.
+//!
 //! A read that fails ends no follow: the line says the failure and keeps
 //! what the last read gave, and the follow reads again at the next event
 //! or the backstop. Only a folder that no folder up from it holds a
@@ -119,8 +125,9 @@ pub(crate) struct Following(#[allow(dead_code)] Arc<Shared>);
 /// Follow the worktree that holds `folder` for a subscription of
 /// `hosting`'s: the folder's follow that runs, or one started now, whose
 /// task reads the line at once and again as the module says. A folder in
-/// no repository gets its one line, which ends the follow; a first read
-/// that fails is said, and read again at the backstop.
+/// no repository, or in one sluice does not serve, gets its one line,
+/// which ends the follow; a first read that fails is said, and read again
+/// at the backstop.
 pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<WorktreeLine, Following> {
     let mut follows = hosting
         .worktree_follows
@@ -145,13 +152,29 @@ pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<Worktr
     hosting.connected.spawn(move |_| async move {
         let read = reader(held.clone(), folder);
         let backstop = held.worktree_events.backstop();
-        let Some(first) = first_line(&read, backstop, &lines, &token).await else {
+        let Some(mut first) = first_line(&read, backstop, &lines, &token).await else {
             return;
         };
         let repository = first.repository.clone();
+        first.set_up = match &repository {
+            Some(repository) => served(&held, repository).await,
+            None => false,
+        };
+        let set_up = first.set_up;
         lines.send_replace(Some(first));
-        let Some(repository) = repository else {
+        let (Some(repository), true) = (repository, set_up) else {
             return;
+        };
+        // A repository sluice serves: each line read of it says so, but
+        // one of a folder that has left it.
+        let read = move |overview| {
+            let read = read(overview);
+            async move {
+                read.await.map(|mut line| {
+                    line.set_up = line.repository.is_some();
+                    line
+                })
+            }
         };
         // Watched and held as a watch's `add` of the folder holds it, so
         // its events and its documents come; where the host passes only
@@ -184,6 +207,26 @@ type Read = Box<
         + Send
         + Sync,
 >;
+
+/// Whether sluice serves `repository`: the host's index lists it, or its
+/// records list a branch, or a revision this host holds has the policy,
+/// read on `hosting`'s pool for blocking work with no remote asked.
+async fn served(hosting: &Arc<Hosting>, repository: &Path) -> bool {
+    if hosting
+        .index()
+        .list()
+        .is_ok_and(|listed| listed.iter().any(|r| r == repository))
+    {
+        return true;
+    }
+    let programs = hosting.programs.clone();
+    let repository = repository.to_path_buf();
+    hosting
+        .connected
+        .core_caught(move || super::index::has_sluice(&repository, &programs).unwrap_or(false))
+        .await
+        .unwrap_or(false)
+}
 
 /// The first line of a follow that `read` gives with no failure; each
 /// failed read before it goes to `lines`, and is read again at the next of

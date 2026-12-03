@@ -173,6 +173,8 @@ export type WatchedWorktree = {
   folder: string;
   /** The repository's common git folder; null for a folder in no repository. */
   repository: string | null;
+  /** Whether sluice serves the repository; false ends the follow after this line. The board doesn't read it. */
+  set_up?: boolean;
   /** The worktree's top; null in a bare repository or its git folder. */
   top: string | null;
   /** The branch checked out; null for a detached head. */

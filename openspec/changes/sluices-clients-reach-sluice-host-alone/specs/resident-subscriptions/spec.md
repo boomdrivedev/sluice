@@ -26,6 +26,15 @@ A client SHALL follow a worktree on its subscription with a line `{"worktree": "
 - **WHEN** a subscription follows a folder that is in no git repository
 - **THEN** the client gets one line with that `folder` and `repository` null, and no other line for it
 
+### Requirement: A worktree is followed only in a repository sluice serves
+
+`sluice host` SHALL follow a folder only in a repository that sluice serves: one its index lists, or whose records list a branch, or where a revision it holds has the policy. A folder in any other repository SHALL get one line with `set_up` false, which ends its follow. `sluice host` SHALL note that repository nowhere and ask its remote nothing for the follow. (`a-refused-read-ends-no-watch@ea8e09104f65`, `residents-do-the-network-and-git-work@a2d68cf95ffe`)
+
+#### Scenario: A folder in a repository with no sluice
+
+- **WHEN** a subscription follows a folder of a git repository that has no policy and no records
+- **THEN** the client gets one line with that `repository` and `set_up` false, and no other line for it, and the host's index does not list the repository
+
 ### Requirement: A worktree's read that fails ends no follow
 
 A read of a followed worktree that fails SHALL end no follow. `sluice host` SHALL send the last line with `error`, the failure's words, and read again at the next event or its backstop. Only a folder that no folder up from it holds a repository in SHALL read as one with `repository` null. (`a-refused-read-ends-no-watch@ea8e09104f65`)

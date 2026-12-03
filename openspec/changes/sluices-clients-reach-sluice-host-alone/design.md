@@ -155,6 +155,14 @@ both. `sluice host` sends a new kind of line:
 - `repository` is the common folder, absolute with no links; null for a
   folder in no repository, which then leaves the subscription. Only a
   folder that no folder up from it holds a repository in reads so.
+- `set_up` says whether sluice serves the repository: the host's index
+  lists it, or its records list a branch, or a revision the host holds
+  has the policy, read with no remote asked. `sluice host` follows a
+  folder only in a repository sluice serves. A folder in any other gets
+  its one line with `set_up` false, which ends the follow, and the
+  repository is noted nowhere and its remote asked nothing. herdr follows
+  every pane's folder, so this keeps the host's index and its remote asks
+  to sluice's repositories.
 - `error`, present only where the last read failed, gives the failure's
   words, and the other fields stay as the last read that did not fail
   gave them. A read that fails ends no follow: `sluice host` reads again

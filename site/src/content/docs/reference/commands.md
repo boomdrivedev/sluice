@@ -790,6 +790,7 @@ branch it counts against. The line holds:
 |---|---|
 | `folder` | The folder named on the input. |
 | `repository` | The repository's common git folder, absolute, with no links. `null` for a folder in no repository, whose one line ends its follow. |
+| `set_up` | Whether sluice serves the repository. `false` for a folder in no repository, or in one with no policy and no state, whose one line ends its follow. |
 | `top` | The worktree's top. `null` in a bare repository or its git folder. |
 | `branch` | The branch checked out. `null` for a detached head. |
 | `head` | The commit of the head. `null` where the branch has no commit yet. |

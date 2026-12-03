@@ -89,6 +89,13 @@ pub struct WorktreeLine {
     /// The repository's common folder, absolute with no links; `None` for
     /// a folder in no repository, which then leaves the subscription.
     pub repository: Option<PathBuf>,
+    /// Whether sluice serves the repository: the host's index lists it,
+    /// or its records list a branch, or a revision this host holds has
+    /// the policy. A line where it does not, a folder in no repository's
+    /// among them, ends its follow, and `sluice host` notes the repository
+    /// nowhere and asks its remote nothing for it.
+    #[serde(default)]
+    pub set_up: bool,
     /// The worktree's top; `None` in a bare repository or its git folder.
     pub top: Option<PathBuf>,
     /// The branch checked out; `None` for a detached head.

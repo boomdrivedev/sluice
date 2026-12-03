@@ -2809,10 +2809,11 @@ impl subscription::Serves for Subscribed {
         worktrees::follow(&self.0, folder)
     }
 
-    /// A folder in no repository leaves the subscription after its line;
-    /// a line that says a read failed ends no follow.
+    /// A folder in no repository, or in one sluice does not serve,
+    /// leaves the subscription after its line; a line that says a read
+    /// failed ends no follow.
     fn unfollowed(&self, line: &protocol::WorktreeLine) -> bool {
-        line.repository.is_none() && line.error.is_none()
+        !line.set_up && line.error.is_none()
     }
 }
 
