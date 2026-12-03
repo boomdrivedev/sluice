@@ -12,7 +12,6 @@
 //! holds the repository holds no commit.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
@@ -105,7 +104,7 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
         let bound = match crate::profiles::Bound::guarding(
             dir,
             program,
-            Rc::new(crate::retry::Policy::command().recording_where_set()),
+            Arc::new(crate::retry::Policy::command().recording_where_set()),
             &hosting.tokens,
             &hosting.stores,
         ) {

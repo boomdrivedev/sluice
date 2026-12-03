@@ -24,7 +24,6 @@ use crate::workers::Run as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -68,7 +67,7 @@ pub struct Bound {
     /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D4).
     pub state: Recorded<records::Records>,
     /// The pull request driver, which also takes pull requests in.
-    pub pulls: Rc<github::pulls::Pulls>,
+    pub pulls: Arc<github::pulls::Pulls>,
     /// 135: sluice's host process, reached through its socket, or, in its
     /// own repositories' tasks, read in place.
     pub host_process: Box<dyn crate::host_process::HostProcess>,
@@ -82,7 +81,7 @@ pub struct Bound {
 /// (C.5).
 pub struct Drivers {
     worktrunk: worktrunk::Worktrunk,
-    pulls: Rc<github::pulls::Pulls>,
+    pulls: Arc<github::pulls::Pulls>,
 }
 
 impl sluice_seams::Driver for Drivers {
@@ -117,7 +116,7 @@ impl Bound {
     /// Bind the repository holding `dir`, a worktree or a git directory,
     /// for this executable and this instance's settings, every call to a
     /// remote under the command's `retry` policy (134).
-    pub fn open(dir: &Path, retry: Rc<retry::Policy>) -> Result<Self> {
+    pub fn open(dir: &Path, retry: Arc<retry::Policy>) -> Result<Self> {
         Bound::open_with(dir, std::env::current_exe()?, Instance::read()?, retry)
     }
 
@@ -126,7 +125,7 @@ impl Bound {
         dir: &Path,
         program: PathBuf,
         instance: Instance,
-        retry: Rc<retry::Policy>,
+        retry: Arc<retry::Policy>,
     ) -> Result<Self> {
         Bound::open_holding(dir, program, instance, retry, &Tokens::default(), None)
     }
@@ -140,7 +139,7 @@ impl Bound {
         dir: &Path,
         program: PathBuf,
         instance: Instance,
-        retry: Rc<retry::Policy>,
+        retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: Option<&Arc<Stores>>,
     ) -> Result<Self> {
@@ -157,7 +156,7 @@ impl Bound {
     pub fn guarding(
         dir: &Path,
         program: PathBuf,
-        retry: Rc<retry::Policy>,
+        retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: &Arc<Stores>,
     ) -> Result<Self> {
@@ -177,7 +176,7 @@ impl Bound {
         program: PathBuf,
         instance: Instance,
         guarding: bool,
-        retry: Rc<retry::Policy>,
+        retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: Option<&Arc<Stores>>,
     ) -> Result<Self> {
@@ -185,7 +184,7 @@ impl Bound {
         // C.5: what reads and posts pull requests there, holding its
         // tokens where `tokens` says (record 0108 as amended 2026-11-19).
         let app = match &instance.forge {
-            Some(f) => Some(Rc::new(
+            Some(f) => Some(Arc::new(
                 github::App::open(f, retry.clone())?.holding(tokens.clone()),
             )),
             None => None,
@@ -193,8 +192,8 @@ impl Bound {
         let app_for_pool = app.clone();
         let identity = app
             .clone()
-            .map(|a| (a as Rc<dyn Identity>, program.clone()));
-        let forge = app.map(|a| a as Rc<dyn github::Forge>);
+            .map(|a| (a as Arc<dyn Identity>, program.clone()));
+        let forge = app.map(|a| a as Arc<dyn github::Forge>);
         let branch = branches::Branches::open_as(dir, identity.clone(), retry.clone())?;
         let common = branch.common_dir()?;
         // Rule core.66: the repository each metric names, read once.
@@ -217,8 +216,8 @@ impl Bound {
             systems: instance.systems.clone(),
             expire_after: instance.expire_after,
         };
-        let pulls = Rc::new(github::pulls::Pulls::new(
-            Rc::new(github::request_refs::GitRefs::new(
+        let pulls = Arc::new(github::pulls::Pulls::new(
+            Arc::new(github::request_refs::GitRefs::new(
                 branch.git_dir(),
                 identity.clone(),
                 retry.clone(),
@@ -258,8 +257,8 @@ impl Bound {
                 let processes = runs.shared_processes();
                 let places = places::Places::new(
                     &common,
-                    std::rc::Rc::new(places::GitWorktrees::new(&common)),
-                    std::rc::Rc::new(runs),
+                    std::sync::Arc::new(places::GitWorktrees::new(&common)),
+                    std::sync::Arc::new(runs),
                 )
                 .with_release(
                     Box::new(checks::names_release),
@@ -318,11 +317,11 @@ impl Bound {
                     "codebuild",
                     Box::new(codebuild::CodeBuild::new(
                         Box::new(move |region| {
-                            Rc::new(codebuild::sdk::Sdk::new(
+                            Arc::new(codebuild::sdk::Sdk::new(
                                 codebuild::sdk::Chain::of(&aws),
                                 region,
                                 calls.clone(),
-                            )) as Rc<dyn codebuild::aws::Aws>
+                            )) as Arc<dyn codebuild::aws::Aws>
                         }),
                         reader,
                         &common,
@@ -364,7 +363,7 @@ pub fn forge_check(
     branch: Option<&str>,
     json: bool,
     out: &mut dyn Write,
-    retry: Rc<retry::Policy>,
+    retry: Arc<retry::Policy>,
 ) -> Result<i32> {
     let branch = match branch {
         Some(b) => b.to_string(),
@@ -413,7 +412,7 @@ fn told(
 fn forge_findings(
     dir: &Path,
     branch: &str,
-    retry: Rc<retry::Policy>,
+    retry: Arc<retry::Policy>,
 ) -> Result<Vec<github::check::Finding>> {
     let instance = match Instance::read() {
         Ok(i) => i,
@@ -443,7 +442,7 @@ fn findings(
     instance: &Instance,
     open: &dyn Fn(&crate::instance::Forge) -> Result<github::App>,
     operator: &dyn Fn() -> Option<String>,
-    retry: Rc<retry::Policy>,
+    retry: Arc<retry::Policy>,
 ) -> Result<Vec<github::check::Finding>> {
     let mut found = Vec::new();
     let mut said = |ok: bool, what: String| found.push(github::check::Finding { ok, what });

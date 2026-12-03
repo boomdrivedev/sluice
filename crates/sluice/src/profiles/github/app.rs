@@ -50,9 +50,7 @@
 //! day, standing while GitHub cannot be read after it ([`App::author`];
 //! record 0019 as amended 2026-11-18; rule core.43).
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -71,6 +69,7 @@ use super::kept::{self, Allowance, Bot, Kept, Pause};
 use crate::identity::{Asked, Author, CredentialCommand};
 use crate::instance::{Forge, Source};
 use crate::retry::{Failed, Judged, Kind, Limited, Policy};
+use crate::Locked as _;
 
 /// GitHub's API.
 pub const API: &str = "https://api.github.com";
@@ -100,7 +99,7 @@ const LONGEST_PAUSE: TimeDelta = TimeDelta::minutes(30);
 const BOT_FOR: TimeDelta = TimeDelta::days(1);
 
 /// The time now; a test's own clock in tests.
-pub type Now = Box<dyn Fn() -> DateTime<Utc>>;
+pub type Now = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// The app's installation on a repository.
 pub struct Installation {
@@ -242,7 +241,7 @@ pub struct App {
     now: Now,
     /// The client its calls go through, made at its first call
     /// ([`super::client`]).
-    client: std::cell::OnceCell<Client>,
+    client: std::sync::OnceLock<Client>,
     /// How its calls reach GitHub: over a connection to the address each
     /// call names, or a test's way.
     transport: Transport,
@@ -250,14 +249,14 @@ pub struct App {
     /// apps ([`App::holding`]).
     tokens: Tokens,
     /// The app's bot, once read.
-    login: RefCell<Option<String>>,
+    login: Mutex<Option<String>>,
     /// The bot commits name, where nothing is kept on the host.
-    bot: RefCell<Option<Bot>>,
-    policy: Rc<Policy>,
+    bot: Mutex<Option<Bot>>,
+    policy: Arc<Policy>,
     /// The host's answers and pauses; none, nothing is kept.
     kept: Option<Kept>,
     /// The end of the last pause this process said it waits out.
-    told: Cell<Option<DateTime<Utc>>>,
+    told: Mutex<Option<DateTime<Utc>>>,
 }
 
 /// What GitHub said of its allowance with an answer, and of the answer's
@@ -284,7 +283,7 @@ struct Reply {
 impl App {
     /// The app `id`, signing with the PEM private key `pem`, calling the
     /// API at `api`, each call under `policy`.
-    pub fn new(id: u64, pem: &[u8], api: &str, now: Now, policy: Rc<Policy>) -> Result<App> {
+    pub fn new(id: u64, pem: &[u8], api: &str, now: Now, policy: Arc<Policy>) -> Result<App> {
         let key = EncodingKey::from_rsa_pem(pem).context("the app's key is no RSA private key")?;
         Ok(App::made(id, Mint::Key(key), api, now, policy))
     }
@@ -297,26 +296,26 @@ impl App {
         command: CredentialCommand,
         api: &str,
         now: Now,
-        policy: Rc<Policy>,
+        policy: Arc<Policy>,
     ) -> App {
         App::made(id, Mint::Command(command), api, now, policy)
     }
 
-    fn made(id: u64, mint: Mint, api: &str, now: Now, policy: Rc<Policy>) -> App {
+    fn made(id: u64, mint: Mint, api: &str, now: Now, policy: Arc<Policy>) -> App {
         App {
             id,
             mint,
             api: api.trim_end_matches('/').into(),
             git: GIT.into(),
             now,
-            client: std::cell::OnceCell::new(),
+            client: std::sync::OnceLock::new(),
             transport: Transport::Network,
             tokens: Tokens::default(),
-            login: RefCell::default(),
-            bot: RefCell::default(),
+            login: Mutex::default(),
+            bot: Mutex::default(),
             policy,
             kept: None,
-            told: Cell::new(None),
+            told: Mutex::new(None),
         }
     }
 
@@ -333,7 +332,7 @@ impl App {
     /// keeping its answers and pauses in the host's state: its tokens
     /// minted with its key, or given by its credential command, which is
     /// run only once a token is needed (record 0108).
-    pub fn open(forge: &Forge, policy: Rc<Policy>) -> Result<App> {
+    pub fn open(forge: &Forge, policy: Arc<Policy>) -> Result<App> {
         let faked = std::env::var(API_VAR).ok();
         let api = faked.clone().unwrap_or_else(|| API.into());
         let app = match &forge.source {
@@ -387,7 +386,7 @@ impl App {
     #[cfg(test)]
     pub fn answered_by(mut self, answerer: Answerer) -> App {
         self.transport = Transport::Answered(answerer);
-        self.client = std::cell::OnceCell::new();
+        self.client = std::sync::OnceLock::new();
         self
     }
 
@@ -433,14 +432,14 @@ impl App {
     /// its key alone (C.5 pull request, 120; record 0108). Read once in
     /// this process, and kept.
     pub fn bot(&self, repo: &Repo) -> Result<String> {
-        if let Some(login) = self.login.borrow().as_ref() {
+        if let Some(login) = self.login.locked().as_ref() {
             return Ok(login.clone());
         }
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
             Mint::Command(_) => self.viewer(repo)?,
         };
-        *self.login.borrow_mut() = Some(login.clone());
+        *self.login.locked() = Some(login.clone());
         Ok(login)
     }
 
@@ -458,7 +457,7 @@ impl App {
         let now = (self.now)();
         let kept = match &self.kept {
             Some(k) => k.bot(self.id),
-            None => self.bot.borrow().clone(),
+            None => self.bot.locked().clone(),
         };
         if let Some(bot) = kept.as_ref().filter(|b| now - b.read_at < BOT_FOR) {
             return Ok(authored(bot));
@@ -484,7 +483,7 @@ impl App {
                     tracing::warn!("keeping app {}'s bot {}: {e:#}", self.id, bot.login);
                 }
             }
-            None => *self.bot.borrow_mut() = Some(bot.clone()),
+            None => *self.bot.locked() = Some(bot.clone()),
         }
         Ok(authored(&bot))
     }
@@ -1116,8 +1115,9 @@ impl App {
         // Said once by this binding, and once by a wait over every step
         // `sluice host` takes of it (the change
         // `sluice-host-makes-each-change`, design D2).
-        if self.policy.waits() && self.told.get() != Some(until) && crate::caller::untold(until) {
-            self.told.set(Some(until));
+        if self.policy.waits() && *self.told.locked() != Some(until) && crate::caller::untold(until)
+        {
+            *self.told.locked() = Some(until);
             // Said to the caller, whose call `sluice host` makes keeps
             // what it says on stderr (the change
             // `sluice-host-makes-each-change`, design D1).
@@ -1501,7 +1501,7 @@ mod tests {
     #[test]
     fn a_jwt_verifies_with_the_public_half() {
         let at = Utc::now();
-        let policy = Rc::new(Policy::command());
+        let policy = Arc::new(Policy::command());
         let app = App::new(4242, KEY, API, Box::new(move || at), policy).unwrap();
         let jwt = app.jwt().unwrap();
         let mut v = Validation::new(Algorithm::RS256);
@@ -1555,7 +1555,7 @@ mod tests {
                 _ => json(404, serde_json::json!({"message": "Not Found"})),
             }
         });
-        let policy = Rc::new(Policy::command().recording());
+        let policy = Arc::new(Policy::command().recording());
         let app = App::new(4242, KEY, api.url(), Box::new(Utc::now), policy)
             .unwrap()
             .answered_by(api.answerer());
@@ -1595,7 +1595,7 @@ mod tests {
             "/opt/forge/bin/token-helper",
             vec!["--app".into(), "sluice".into()],
         );
-        let policy = Rc::new(Policy::command());
+        let policy = Arc::new(Policy::command());
         let app = App::commanded(4242, command, API, Box::new(Utc::now), policy);
         let repo = Repo {
             owner: "acme".into(),
@@ -1743,7 +1743,7 @@ mod tests {
         assert_eq!(app.pull(&o_r(), g.n).unwrap().unwrap().number, g.n);
         assert_eq!(g.gh.answered("GET", &path, 403), 1);
         assert_eq!(g.gh.answered("GET", &path, 200), 1);
-        let pauses = pauses.borrow().clone();
+        let pauses = pauses.locked().clone();
         assert_eq!(pauses.len(), 1, "the pause alone, no backoff: {pauses:?}");
         // Until the reset, which GitHub gives to the second.
         let twenty = std::time::Duration::from_secs(20 * 60);
@@ -1788,7 +1788,7 @@ mod tests {
                 let (policy, pauses) = pausing_as(Policy::waiting(None));
                 let read = g.kept(policy).pull(&o_r(), g.n).unwrap();
                 assert_eq!(read.map(|p| p.number), Some(g.n));
-                assert_eq!(pauses.borrow().len(), 1, "the pause waited out");
+                assert_eq!(pauses.locked().len(), 1, "the pause waited out");
             })
         };
         let (told, said) = crate::telemetry::capturing(|| {
@@ -1816,7 +1816,7 @@ mod tests {
         let g = OnGitHub::new();
         let reset = Utc::now() + TimeDelta::minutes(20);
         g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-        let run = g.kept(Rc::new(Policy::round().recording()));
+        let run = g.kept(Arc::new(Policy::round().recording()));
         let e = run.pulls(&o_r(), "main").unwrap_err();
         let limited = crate::retry::limited(&e).expect("a spent allowance");
         assert_eq!(limited.until.timestamp(), reset.timestamp());
@@ -1835,7 +1835,7 @@ mod tests {
             1,
             "one call, refused"
         );
-        assert!(pauses.borrow().is_empty(), "a round waits no pause");
+        assert!(pauses.locked().is_empty(), "a round waits no pause");
     }
 
     /// The forge-allowance spec's "A command's token honours the pause": a
@@ -1862,7 +1862,7 @@ mod tests {
         let g = OnGitHub::new();
         let reset = Utc::now() + TimeDelta::minutes(20);
         g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-        let run = g.kept(Rc::new(Policy::round().recording()));
+        let run = g.kept(Arc::new(Policy::round().recording()));
         let e = run.pulls(&o_r(), "main").unwrap_err();
         assert!(crate::retry::limited(&e).is_some(), "{e:#}");
         let command = CredentialCommand::answered_by("/opt/token-helper", Arc::new(Fixed));
@@ -1871,7 +1871,7 @@ mod tests {
             command,
             g.gh.url(),
             Box::new(Utc::now),
-            Rc::new(Policy::round().recording()),
+            Arc::new(Policy::round().recording()),
         )
         .answered_by(g.gh.answerer())
         .keeping(Kept::new(g.state.path()));
@@ -1898,7 +1898,7 @@ mod tests {
         let path = format!("/repos/o/r/pulls/{}", g.n);
         g.gh.trouble("GET", &path, 1, primary_spent(reset));
         {
-            let first = g.kept(Rc::new(Policy::round().recording()));
+            let first = g.kept(Arc::new(Policy::round().recording()));
             assert!(first.pull(&o_r(), g.n).is_err());
         }
         let (policy, pauses) = pausing_as(Policy::command());
@@ -1909,7 +1909,7 @@ mod tests {
             2,
             "one refused, one after the pause"
         );
-        assert_eq!(pauses.borrow().len(), 1);
+        assert_eq!(pauses.locked().len(), 1);
     }
 
     /// The forge-allowance spec's "GraphQL's allowance spent" and
@@ -1921,7 +1921,7 @@ mod tests {
         let reset = Utc::now() + TimeDelta::minutes(20);
         let query = serde_json::json!({ "query": "query { viewer { login } }" }).to_string();
         let g = OnGitHub::new();
-        let app = g.kept(Rc::new(Policy::round().recording()));
+        let app = g.kept(Arc::new(Policy::round().recording()));
         // REST spent: the query is made all the same.
         g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
         assert!(app.pulls(&o_r(), "main").is_err());
@@ -1946,7 +1946,7 @@ mod tests {
                 }] }),
             },
         );
-        let app = g.kept(Rc::new(Policy::round().recording()));
+        let app = g.kept(Arc::new(Policy::round().recording()));
         for _ in 0..2 {
             let e = app
                 .post_api(Call::Read, "/graphql", Bearer::Repo(&o_r()), &query)
@@ -1985,7 +1985,7 @@ mod tests {
             let app = g.kept(policy);
             assert!(app.pull(&o_r(), g.n).unwrap().is_some());
             assert_eq!(g.gh.calls("GET", &path), 2);
-            assert_eq!(*pauses.borrow(), [std::time::Duration::from_secs(secs)]);
+            assert_eq!(*pauses.locked(), [std::time::Duration::from_secs(secs)]);
         }
     }
 
@@ -2010,7 +2010,7 @@ mod tests {
         assert!(app.pull(&o_r(), g.n).unwrap().is_some());
         assert_eq!(g.gh.calls("GET", &path), 3);
         assert_eq!(
-            *pauses.borrow(),
+            *pauses.locked(),
             [
                 std::time::Duration::from_secs(60),
                 std::time::Duration::from_secs(120)
@@ -2034,7 +2034,7 @@ mod tests {
                 ("x-ratelimit-reset", reset.timestamp().to_string()),
             ])),
         );
-        let app = g.kept(Rc::new(Policy::round().recording()));
+        let app = g.kept(Arc::new(Policy::round().recording()));
         assert_eq!(app.pulls(&o_r(), "main").unwrap().len(), 1);
         let e = app.pull(&o_r(), g.n).unwrap_err();
         assert_eq!(

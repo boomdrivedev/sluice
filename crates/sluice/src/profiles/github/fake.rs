@@ -23,8 +23,9 @@ pub mod api {
     /// open pull request in a folder of the test's own, the folder standing
     /// for the host's state, and the retry policies they call under.
     pub(crate) mod testing {
-        use std::cell::{Cell, RefCell};
-        use std::rc::Rc;
+        use crate::Locked as _;
+        use std::sync::Arc;
+        use std::sync::Mutex;
         use std::time::{Duration, Instant};
 
         use chrono::Utc;
@@ -65,7 +66,7 @@ pub mod api {
             }
 
             /// The app on the fake under `policy`, keeping nothing on the host.
-            pub fn app(&self, policy: Rc<Policy>) -> App {
+            pub fn app(&self, policy: Arc<Policy>) -> App {
                 App::new(super::APP, KEY, self.gh.url(), Box::new(Utc::now), policy)
                     .unwrap()
                     .answered_by(self.gh.answerer())
@@ -73,30 +74,30 @@ pub mod api {
 
             /// The app on the fake under `policy`, keeping its answers and
             /// pauses in the host's state, as each process on one host does.
-            pub fn kept(&self, policy: Rc<Policy>) -> App {
+            pub fn kept(&self, policy: Arc<Policy>) -> App {
                 self.app(policy).keeping(Kept::new(self.state.path()))
             }
         }
 
         /// A command's retry policy, its pauses skipped.
-        pub fn skipping() -> Rc<Policy> {
-            Rc::new(Policy::command().recording())
+        pub fn skipping() -> Arc<Policy> {
+            Arc::new(Policy::command().recording())
         }
 
         /// `policy`, each pause kept and skipped, its clock moved on by each.
-        pub fn pausing_as(policy: Policy) -> (Rc<Policy>, Rc<RefCell<Vec<Duration>>>) {
-            let pauses = Rc::new(RefCell::new(Vec::new()));
-            let clock = Rc::new(Cell::new(Instant::now()));
+        pub fn pausing_as(policy: Policy) -> (Arc<Policy>, Arc<Mutex<Vec<Duration>>>) {
+            let pauses = Arc::new(Mutex::new(Vec::new()));
+            let clock = Arc::new(Mutex::new(Instant::now()));
             let (kept, moved) = (pauses.clone(), clock.clone());
             let policy = policy.pausing(
                 move |d| {
-                    kept.borrow_mut().push(d);
-                    moved.set(moved.get() + d);
+                    kept.locked().push(d);
+                    *moved.locked() += d;
                     true
                 },
-                move || clock.get(),
+                move || *clock.locked(),
             );
-            (Rc::new(policy), pauses)
+            (Arc::new(policy), pauses)
         }
     }
 }

@@ -1,8 +1,6 @@
 //! sluice's identity on GitHub, against a fake of GitHub's API that
 //! answers each call in this process, with no connection (C.4 pushed
 //! refs). Nothing here starts a process or binds a socket.
-
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use crate::identity::{CredentialCommand, Identity};
@@ -213,8 +211,8 @@ impl Forge {
 }
 
 /// The retry policy, its pauses skipped.
-fn policy() -> Rc<Policy> {
-    Rc::new(Policy::command().recording())
+fn policy() -> Arc<Policy> {
+    Arc::new(Policy::command().recording())
 }
 
 fn app(fake: &Fake, clock: &Clock) -> App {
@@ -1001,7 +999,7 @@ fn live_pull_request_calls() {
         &key,
         crate::profiles::github::app::API,
         Box::new(Utc::now),
-        Rc::new(Policy::command()),
+        Arc::new(Policy::command()),
     )
     .unwrap();
     let base = std::env::var("SLUICE_GITHUB_TEST_BASE").unwrap_or_else(|_| "main".into());

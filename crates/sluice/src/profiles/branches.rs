@@ -2,11 +2,9 @@
 //! its policy chooses, `pushed refs` for a branch that names a `remote`
 //! and `local refs` for any other (C.4, C.7 `remote`). Calls that name no
 //! branch go to local refs, since every object is on this host.
-
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::policy::{Policy, POLICY_PATH};
@@ -16,29 +14,30 @@ use super::local_refs::LocalRefs;
 use super::pushed_refs::{Git, PushedRefs, Transport};
 use crate::identity::Identity;
 use crate::retry;
+use crate::Locked as _;
 use crate::{Pusher, Pushers};
 
 pub struct Branches {
     local: LocalRefs,
     dir: PathBuf,
-    identity: Option<(Rc<dyn Identity>, PathBuf)>,
+    identity: Option<(Arc<dyn Identity>, PathBuf)>,
     /// The retry policy every call to a remote runs under (134).
-    retry: Rc<retry::Policy>,
+    retry: Arc<retry::Policy>,
     /// The way to every remote: git, or a unit test's fake.
-    transport: Rc<dyn Transport>,
-    pushed: RefCell<BTreeMap<String, Rc<PushedRefs>>>,
+    transport: Arc<dyn Transport>,
+    pushed: Mutex<BTreeMap<String, Arc<PushedRefs>>>,
     /// 129: each policy the routing read, by the revision it was read at:
     /// as far as guarding needs, or the words it was refused with; and the
     /// revisions this pass used, the rest dropped at the next.
-    guarded: RefCell<BTreeMap<Rev, std::result::Result<Option<Policy>, String>>>,
-    used: RefCell<std::collections::BTreeSet<Rev>>,
+    guarded: Mutex<BTreeMap<Rev, std::result::Result<Option<Policy>, String>>>,
+    used: Mutex<std::collections::BTreeSet<Rev>>,
 }
 
 impl Branches {
     /// The repository holding `path`, a worktree or a git directory, its
     /// remotes reached under a command's retry policy.
     pub fn open(path: &Path) -> Result<Self> {
-        Branches::open_as(path, None, Rc::new(retry::Policy::command()))
+        Branches::open_as(path, None, Arc::new(retry::Policy::command()))
     }
 
     /// As [`Branches::open`], each remote reached as `identity` where it
@@ -47,8 +46,8 @@ impl Branches {
     /// helper.
     pub fn open_as(
         path: &Path,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        retry: Rc<retry::Policy>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        retry: Arc<retry::Policy>,
     ) -> Result<Self> {
         let local = LocalRefs::open(path)?;
         Ok(Branches {
@@ -56,26 +55,24 @@ impl Branches {
             local,
             identity,
             retry,
-            transport: Rc::new(Git),
-            pushed: RefCell::default(),
-            guarded: RefCell::default(),
-            used: RefCell::default(),
+            transport: Arc::new(Git),
+            pushed: Mutex::default(),
+            guarded: Mutex::default(),
+            used: Mutex::default(),
         })
     }
 
     /// The same binding, reaching every remote through `transport`.
     #[cfg(test)]
-    pub(crate) fn through(self, transport: Rc<dyn Transport>) -> Self {
+    pub(crate) fn through(self, transport: Arc<dyn Transport>) -> Self {
         Branches { transport, ..self }
     }
 
     /// 129: start a pass, a tick or a wait's read: the policies the last
     /// did not use are forgotten.
     pub fn next_pass(&self) {
-        let used = std::mem::take(&mut *self.used.borrow_mut());
-        self.guarded
-            .borrow_mut()
-            .retain(|rev, _| used.contains(rev));
+        let used = std::mem::take(&mut *self.used.locked());
+        self.guarded.locked().retain(|rev, _| used.contains(rev));
     }
 
     /// The repository's git directory.
@@ -153,7 +150,7 @@ impl Branches {
     }
 
     /// The pushed refs profile for `remote`, as this binding reaches it.
-    pub fn pushed_refs(&self, remote: &str) -> Result<Rc<PushedRefs>> {
+    pub fn pushed_refs(&self, remote: &str) -> Result<Arc<PushedRefs>> {
         self.pushed(remote, remote)
     }
 
@@ -202,15 +199,13 @@ impl Branches {
     /// 129: read from git once per revision while it is kept, a refusal in
     /// the same words; a read that failed is made again.
     fn policy_at(&self, name: &str, rev: &Rev) -> Result<Option<Policy>> {
-        self.used.borrow_mut().insert(rev.clone());
-        let kept = self.guarded.borrow().get(rev).cloned();
+        self.used.locked().insert(rev.clone());
+        let kept = self.guarded.locked().get(rev).cloned();
         let decided = match kept {
             Some(d) => d,
             None => {
                 let decided = guarded(self.local.read_file(rev, POLICY_PATH)?.as_deref());
-                self.guarded
-                    .borrow_mut()
-                    .insert(rev.clone(), decided.clone());
+                self.guarded.locked().insert(rev.clone(), decided.clone());
                 decided
             }
         };
@@ -218,7 +213,7 @@ impl Branches {
     }
 
     /// The profile for `branch`: its remote's, or `None` for local refs.
-    fn route(&self, branch: &str) -> Result<Option<Rc<PushedRefs>>> {
+    fn route(&self, branch: &str) -> Result<Option<Arc<PushedRefs>>> {
         let Some(remote) = self.remote(branch)? else {
             return Ok(None);
         };
@@ -226,11 +221,11 @@ impl Branches {
     }
 
     /// The pushed refs profile for `remote`, opened once.
-    fn pushed(&self, remote: &str, branch: &str) -> Result<Rc<PushedRefs>> {
-        if let Some(p) = self.pushed.borrow().get(remote) {
+    fn pushed(&self, remote: &str, branch: &str) -> Result<Arc<PushedRefs>> {
+        if let Some(p) = self.pushed.locked().get(remote) {
             return Ok(p.clone());
         }
-        let p = Rc::new(
+        let p = Arc::new(
             PushedRefs::open_through(
                 &self.dir,
                 remote,
@@ -240,7 +235,7 @@ impl Branches {
             )
             .with_context(|| format!("{branch}'s remote"))?,
         );
-        self.pushed.borrow_mut().insert(remote.into(), p.clone());
+        self.pushed.locked().insert(remote.into(), p.clone());
         Ok(p)
     }
 }
@@ -617,7 +612,7 @@ mod tests {
         let b = Branches::open_as(
             repo.path(),
             None,
-            Rc::new(retry::Policy::command().recording()),
+            Arc::new(retry::Policy::command().recording()),
         )
         .unwrap()
         .through(world.remotes.clone());

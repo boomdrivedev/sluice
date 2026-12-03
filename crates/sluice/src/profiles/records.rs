@@ -8,10 +8,9 @@
 //! are numbered once across every host and the host's own once on the
 //! host (record 0114).
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
 use sluice_core::home::{HomeStore, Owed};
@@ -29,17 +28,18 @@ use super::local_files::LocalFiles;
 use super::remote_refs::{RemoteRefs, SignerKey, Signing};
 use crate::instance;
 use crate::signing::ssh;
+use crate::Locked as _;
 
 pub struct Records {
     local: LocalFiles,
     /// The locks of the branches routed to a remote: one host's steps,
     /// one at a time (core.14). Each remote's profile shares them, so a
     /// round keeps its tasks under the lock it took.
-    locks: Rc<LocalFiles>,
+    locks: Arc<LocalFiles>,
     branches: Branches,
     common: PathBuf,
     signing: Option<instance::Signing>,
-    remotes: RefCell<BTreeMap<String, Rc<RemoteRefs>>>,
+    remotes: Mutex<BTreeMap<String, Arc<RemoteRefs>>>,
     /// The branches whose locks this binding holds, shared with each
     /// remote's profile, which fetches a branch's state once a round (the
     /// change `the-gate-runs-in-five-minutes`, design D6).
@@ -47,26 +47,26 @@ pub struct Records {
     /// Record 0122 (design D2): where each branch was last routed within
     /// this pass, read again at every lock, read and write and forgotten
     /// at the next pass.
-    routes: RefCell<BTreeMap<String, Route>>,
+    routes: Mutex<BTreeMap<String, Route>>,
     /// The branches `sluice host`'s last ask read as last fetched, with the
     /// remote's refusal, which a read's binding holds as the host does (the
     /// change `sluice-host-answers-every-read`, design D3).
     seeded: BTreeMap<String, ReadRefused>,
     /// Where each branch was last read from, so a write is refused where
     /// a move took its records elsewhere since (62).
-    read_from: RefCell<BTreeMap<String, Option<String>>>,
+    read_from: Mutex<BTreeMap<String, Option<String>>>,
     /// 51, record 0122 (design D4): this host as its peers name it, which
     /// a submission it made names as its host.
     host: String,
     /// The branches whose state is on each remote, as listed once before
     /// a tick asked it.
-    listed: RefCell<Option<BTreeMap<String, Vec<String>>>>,
+    listed: Mutex<Option<BTreeMap<String, Vec<String>>>>,
     /// 129: the remotes a tick has asked, whose branches are listed from
     /// what the ask fetched.
-    asked: RefCell<std::collections::BTreeSet<String>>,
+    asked: Mutex<std::collections::BTreeSet<String>>,
     /// 129 (design D16): whether every remote is read as the host
     /// process's last ask fetched it, and none is asked ([`State::hold`]).
-    held: Cell<bool>,
+    held: std::sync::atomic::AtomicBool,
     /// 124: whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
@@ -74,11 +74,11 @@ pub struct Records {
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
     /// revision moves (56; rule core.31).
-    lists: RefCell<BTreeMap<String, (Option<Rev>, Signers)>>,
+    lists: Mutex<BTreeMap<String, (Option<Rev>, Signers)>>,
     /// How many times a branch's policy was read whole for its signers.
-    lists_read: Cell<u64>,
+    lists_read: std::sync::atomic::AtomicU64,
     /// The public half of the key this host signs with, once read.
-    own_key: RefCell<Option<ssh_key::PublicKey>>,
+    own_key: Mutex<Option<ssh_key::PublicKey>>,
     /// Where the results log is read from (design D17).
     results_from: ResultsFrom,
 }
@@ -100,7 +100,7 @@ pub enum ResultsFrom {
 }
 
 /// A branch's signers and the keys its runs are verified with (78).
-type Signers = Rc<BTreeMap<String, SignerKey>>;
+type Signers = Arc<BTreeMap<String, SignerKey>>;
 
 /// Record 0122 (design D2): where a branch's records are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl HomeStore for OwnHome<'_> {
 /// Record 0122 (design D3): a remote's refs as one home of a branch, for
 /// the core's carry, its state written leased on the version read.
 struct RemoteHome {
-    refs: Rc<RemoteRefs>,
+    refs: Arc<RemoteRefs>,
     branch: String,
 }
 
@@ -193,23 +193,23 @@ impl Records {
     pub fn new(common: &Path, branches: Branches, signing: Option<instance::Signing>) -> Self {
         Records {
             local: LocalFiles::new(common),
-            locks: Rc::new(LocalFiles::at(common.join("sluice-remote").join("locks"))),
+            locks: Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks"))),
             branches,
             common: common.to_path_buf(),
             signing,
-            remotes: RefCell::default(),
-            rounds: Rc::default(),
-            routes: RefCell::default(),
+            remotes: Mutex::default(),
+            rounds: Arc::default(),
+            routes: Mutex::default(),
             seeded: BTreeMap::new(),
-            read_from: RefCell::default(),
+            read_from: Mutex::default(),
             host: super::checks::hostname(),
-            listed: RefCell::default(),
-            asked: RefCell::default(),
-            held: Cell::new(false),
+            listed: Mutex::default(),
+            asked: Mutex::default(),
+            held: std::sync::atomic::AtomicBool::new(false),
             guarding: false,
-            lists: RefCell::default(),
-            lists_read: Cell::new(0),
-            own_key: RefCell::default(),
+            lists: Mutex::default(),
+            lists_read: std::sync::atomic::AtomicU64::new(0),
+            own_key: Mutex::default(),
             results_from: ResultsFrom::Here,
         }
     }
@@ -237,7 +237,7 @@ impl Records {
     /// Each branch its remotes read as last fetched, with the refusal.
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
         let mut all = self.seeded.clone();
-        for r in self.remotes.borrow().values() {
+        for r in self.opened() {
             all.extend(r.stale_all());
         }
         all
@@ -256,7 +256,7 @@ impl Records {
     fn results_here(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         let mut bytes = self.local.results_for(branch, ask)?;
         let routed = self.route(branch)?;
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         if remotes.is_empty() {
             return Ok(bytes);
         }
@@ -278,7 +278,7 @@ impl Records {
         let own = results::of(&self.local.results_path());
         let mut bytes = own.answer(ask, &[])?;
         let routed = self.route(branch)?;
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         if remotes.is_empty() {
             return Ok(bytes);
         }
@@ -308,7 +308,7 @@ impl Records {
     /// signers its runs are verified with: once a revision the branch
     /// moves to, never again while it stands (rule core.31).
     pub fn lists_read(&self) -> u64 {
-        self.lists_read.get()
+        self.lists_read.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The same binding, for branch protection: a remote's profile is
@@ -326,7 +326,7 @@ impl Records {
     /// did not use are forgotten.
     pub fn next_pass(&self) {
         self.branches.next_pass();
-        self.routes.borrow_mut().clear();
+        self.routes.locked().clear();
     }
 
     /// The host's own records, for what only this host keeps.
@@ -350,13 +350,13 @@ impl Records {
     /// are the branch's own, read from its revision on the remote, never
     /// from the host's own copy nor from another branch's policy
     /// ([`Records::signers_of`]; 56, 78, 124; rule core.22).
-    pub fn route(&self, branch: &str) -> Result<Option<Rc<RemoteRefs>>> {
+    pub fn route(&self, branch: &str) -> Result<Option<Arc<RemoteRefs>>> {
         let route = self.find_route(branch)?;
         let remote = match &route.remote {
             Some(r) => Some(self.open(r)?),
             None => None,
         };
-        self.routes.borrow_mut().insert(branch.into(), route);
+        self.routes.locked().insert(branch.into(), route);
         Ok(remote)
     }
 
@@ -507,8 +507,14 @@ impl Records {
     /// reads no signer: each branch's runs on it are verified with the
     /// signers that branch's own policy names ([`Records::signers_of`]; 27,
     /// 78; rule core.22). Bound for guarding, it is given no signing.
-    fn open(&self, remote: &str) -> Result<Rc<RemoteRefs>> {
-        if let Some(r) = self.remotes.borrow().get(remote) {
+    /// Each remote's profile opened so far, taken out of the lock before
+    /// any is called.
+    fn opened(&self) -> Vec<Arc<RemoteRefs>> {
+        self.remotes.locked().values().cloned().collect()
+    }
+
+    fn open(&self, remote: &str) -> Result<Arc<RemoteRefs>> {
+        if let Some(r) = self.remotes.locked().get(remote) {
             return Ok(r.clone());
         }
         let signing = match self.signing.as_ref().filter(|_| !self.guarding) {
@@ -518,15 +524,15 @@ impl Records {
             }),
             None => None,
         };
-        let r = Rc::new(
+        let r = Arc::new(
             RemoteRefs::new(&self.common, self.branches.pushed_refs(remote)?, signing)
                 .sharing_locks(self.locks.clone())
                 .sharing_rounds(self.rounds.clone()),
         );
-        if self.held.get() {
+        if self.held.load(std::sync::atomic::Ordering::SeqCst) {
             r.hold();
         }
-        self.remotes.borrow_mut().insert(remote.into(), r.clone());
+        self.remotes.locked().insert(remote.into(), r.clone());
         Ok(r)
     }
 
@@ -568,17 +574,17 @@ impl Records {
     /// the revision it was read at, otherwise read whole there and kept in
     /// its place (rule core.31).
     fn signers_at(&self, branch: &str, routed: Option<&str>, rev: Option<Rev>) -> Result<Signers> {
-        if let Some((at, list)) = self.lists.borrow().get(branch) {
+        if let Some((at, list)) = self.lists.locked().get(branch) {
             if *at == rev {
                 return Ok(list.clone());
             }
         }
         let list = match &rev {
-            Some(at) => Rc::new(self.read_signers(branch, routed, at)?),
+            Some(at) => Arc::new(self.read_signers(branch, routed, at)?),
             None => Signers::default(),
         };
         self.lists
-            .borrow_mut()
+            .locked()
             .insert(branch.into(), (rev, list.clone()));
         Ok(list)
     }
@@ -588,10 +594,10 @@ impl Records {
     /// and as last fetched otherwise; `None` when the host holds none.
     fn revision_on(&self, remote: &str, branch: &str) -> Result<Option<Rev>> {
         let p = self.branches.pushed_refs(remote)?;
-        let first = !self.lists.borrow().contains_key(branch);
+        let first = !self.lists.locked().contains_key(branch);
         // 129: the tick's one ask of the remote brought every branch on it,
         // so its tracking ref is the branch's revision there.
-        if first && !self.asked.borrow().contains(remote) {
+        if first && !self.asked.locked().contains(remote) {
             match p.read(branch) {
                 Ok(Some(at)) => return Ok(Some(at)),
                 Ok(None) => {}
@@ -604,11 +610,11 @@ impl Records {
 
     /// The public half of the key `signing` names, read once.
     fn own_key(&self, signing: &instance::Signing) -> Result<ssh_key::PublicKey> {
-        if let Some(k) = self.own_key.borrow().as_ref() {
+        if let Some(k) = self.own_key.locked().as_ref() {
             return Ok(k.clone());
         }
         let k = ssh::private_key(&signing.key)?.public_key().clone();
-        *self.own_key.borrow_mut() = Some(k.clone());
+        *self.own_key.locked() = Some(k.clone());
         Ok(k)
     }
 
@@ -624,7 +630,8 @@ impl Records {
         let Some(bytes) = self.branches.file_at(rev, POLICY_PATH)? else {
             return Ok(signers);
         };
-        self.lists_read.set(self.lists_read.get() + 1);
+        self.lists_read
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let policy = Policy::parse(std::str::from_utf8(&bytes)?).with_context(|| match remote {
             Some(remote) => format!("{branch}'s policy on {remote} at {rev}"),
             None => format!("{branch}'s policy at {rev}"),
@@ -695,8 +702,8 @@ impl Records {
 
     /// The first remote opened, which keeps what this host has observed
     /// of the others' signs of life.
-    fn shared(&self) -> Option<Rc<RemoteRefs>> {
-        self.remotes.borrow().values().next().cloned()
+    fn shared(&self) -> Option<Arc<RemoteRefs>> {
+        self.remotes.locked().values().next().cloned()
     }
 }
 
@@ -752,7 +759,7 @@ impl State for Records {
     }
 
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         for r in remotes {
             r.beat(host, beat)?;
         }
@@ -761,7 +768,7 @@ impl State for Records {
 
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         let mut all = BTreeMap::new();
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         for r in remotes {
             all.extend(r.beats()?);
         }
@@ -938,7 +945,7 @@ impl State for Records {
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
         let routed = self.route(branch)?;
-        self.read_from.borrow_mut().insert(
+        self.read_from.locked().insert(
             branch.into(),
             routed.as_ref().map(|r| r.remote().to_string()),
         );
@@ -960,13 +967,13 @@ impl State for Records {
                 Ok(()) => None,
                 Err(e) => Some(read_refused(&e).cloned().ok_or(e)?),
             };
-            self.asked.borrow_mut().insert(remote.clone());
+            self.asked.locked().insert(remote.clone());
             for (branch, _) in super::remote_refs::fetched_branches(&p)? {
                 // A branch whose policy cannot be read is that branch's
                 // alone, said wherever it is read (26).
                 let _ = self.route(&branch);
             }
-            let opened = self.remotes.borrow().get(&remote).cloned();
+            let opened = self.remotes.locked().get(&remote).cloned();
             if let Some(r) = opened {
                 r.asked(refused.as_ref())?;
             }
@@ -985,20 +992,20 @@ impl State for Records {
     /// what the host process's last ask fetched, and the remotes opened
     /// now or later fetch no signs of life of their own (129; design D16).
     fn hold(&self) {
-        self.held.set(true);
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
         let Ok(remotes) = self.signed_remotes() else {
             return;
         };
-        self.asked.borrow_mut().extend(remotes);
-        for r in self.remotes.borrow().values() {
+        self.asked.locked().extend(remotes);
+        for r in self.opened() {
             r.hold();
         }
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
         let own = || {
-            let remote = self.routes.borrow().get(branch)?.remote.clone()?;
-            let r = self.remotes.borrow().get(&remote).cloned()?;
+            let remote = self.routes.locked().get(branch)?.remote.clone()?;
+            let r = self.remotes.locked().get(&remote).cloned()?;
             r.stale(branch)
         };
         own().or_else(|| self.seeded.get(branch).cloned())
@@ -1068,14 +1075,14 @@ impl State for Records {
     fn write(&self, branch: &str, read_at: u64, mut changes: Changes) -> Result<Written> {
         let routed = self.route(branch)?;
         let now = routed.as_ref().map(|r| r.remote().to_string());
-        if let Some(read) = self.read_from.borrow().get(branch) {
+        if let Some(read) = self.read_from.locked().get(branch) {
             if *read != now {
                 return Ok(Written::Refused);
             }
         }
         let by_policy = self
             .routes
-            .borrow()
+            .locked()
             .get(branch)
             .and_then(|r| r.by_policy.clone());
         if let Some(chosen_at) = by_policy {
@@ -1098,7 +1105,7 @@ impl State for Records {
     /// tick asked it, as the remote lists them, read once (80).
     fn branches(&self) -> Result<Vec<String>> {
         let mut all = self.local.branches()?;
-        let asked: Vec<String> = self.asked.borrow().iter().cloned().collect();
+        let asked: Vec<String> = self.asked.locked().iter().cloned().collect();
         let mut found = Vec::new();
         for remote in &asked {
             let p = self.branches.pushed_refs(remote)?;
@@ -1108,7 +1115,7 @@ impl State for Records {
                     .map(|(b, _)| b),
             );
         }
-        if self.listed.borrow().is_none() {
+        if self.listed.locked().is_none() {
             let mut listed = BTreeMap::new();
             for remote in self.signed_remotes()? {
                 if asked.contains(&remote) {
@@ -1131,9 +1138,9 @@ impl State for Records {
                     .collect();
                 listed.insert(remote, on);
             }
-            *self.listed.borrow_mut() = Some(listed);
+            *self.listed.locked() = Some(listed);
         }
-        for (remote, on) in self.listed.borrow().iter().flatten() {
+        for (remote, on) in self.listed.locked().iter().flatten() {
             if !asked.contains(remote) {
                 found.extend(on.iter().cloned());
             }
@@ -1213,7 +1220,7 @@ impl State for Records {
             match route {
                 None => self.local.record_results(&bytes)?,
                 Some(remote) => {
-                    let r = self.remotes.borrow()[&remote].clone();
+                    let r = self.remotes.locked()[&remote].clone();
                     r.record_results(&bytes)?;
                 }
             }
@@ -1258,7 +1265,7 @@ impl State for Records {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use sluice_core::records::{parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE};
     use sluice_seams::{Changes, Enforced, Outcome, ResultAsk, Rev, State, Written};
@@ -1320,7 +1327,7 @@ mod tests {
         repo: &ScratchRepo,
         signing: Option<crate::instance::Signing>,
     ) -> Records {
-        let policy = Rc::new(crate::retry::Policy::command().recording());
+        let policy = Arc::new(crate::retry::Policy::command().recording());
         let branches = Branches::open_as(repo.path(), None, policy)
             .unwrap()
             .through(world.remotes.clone());
@@ -1342,7 +1349,7 @@ mod tests {
     ) -> RemoteRefs {
         RemoteRefs::new(
             &repo.git_dir(),
-            Rc::new(world.pushed(repo)),
+            Arc::new(world.pushed(repo)),
             signing.map(|(signer, key)| Signing {
                 signer: signer.into(),
                 key: key.clone(),

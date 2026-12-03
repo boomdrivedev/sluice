@@ -13,10 +13,11 @@
 //! as amended 2026-11-18; rules core.6, core.17, core.43, core.58).
 
 use crate::workers::Run as _;
-use std::cell::RefCell;
+use crate::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
 use gix::refs::file::transaction::prepare::ReferenceOutOfDate;
@@ -28,13 +29,13 @@ use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
 use crate::identity::Author;
 
 pub struct LocalRefs {
-    repo: gix::Repository,
+    repo: Mutex<gix::Repository>,
     git_dir: PathBuf,
     /// The repository as its configuration was when `<common>/config` had
     /// the length and modification time kept with it: gix reads the
     /// configuration once, when it opens a repository, so a remote added
     /// since is seen by opening it again (129).
-    config: RefCell<(Option<Stamp>, gix::Repository)>,
+    config: Mutex<(Option<Stamp>, gix::Repository)>,
 }
 
 /// A file's length and modification time, `None` when it can't be read.
@@ -105,9 +106,9 @@ impl LocalRefs {
         // Taken after the opening, so a configuration that moved between
         // the two is read again at the next asking.
         let at = stamp(&repo.common_dir().join("config"));
-        let config = RefCell::new((at, repo.clone()));
+        let config = Mutex::new((at, repo.clone()));
         Ok(LocalRefs {
-            repo,
+            repo: Mutex::new(repo),
             git_dir,
             config,
         })
@@ -116,15 +117,15 @@ impl LocalRefs {
     /// The repository with its configuration as `<common>/config` holds it
     /// now, opened again only when that file's length or modification time
     /// moved since it was last read (129).
-    fn configured(&self) -> Result<std::cell::Ref<'_, gix::Repository>> {
-        let now = stamp(&self.repo.common_dir().join("config"));
-        if self.config.borrow().0 != now {
+    fn configured(&self) -> Result<gix::Repository> {
+        let now = stamp(&self.repo.locked().common_dir().join("config"));
+        if self.config.locked().0 != now {
             let repo = gix::open(&self.git_dir).map_err(|e| {
                 anyhow!("opening the repository at {}: {e}", self.git_dir.display())
             })?;
-            *self.config.borrow_mut() = (now, repo);
+            *self.config.locked() = (now, repo);
         }
-        Ok(std::cell::Ref::map(self.config.borrow(), |(_, r)| r))
+        Ok(self.config.locked().1.clone())
     }
 
     /// The names of the repository's remotes, as `git remote` lists them,
@@ -173,8 +174,8 @@ impl LocalRefs {
     /// symbolic-ref --short -q HEAD` names it there. `None` when HEAD names
     /// no branch. Read with no process (129).
     pub fn default_branch(&self) -> Result<Option<String>> {
-        let head = self
-            .repo
+        let repo = self.repo.locked();
+        let head = repo
             .try_find_reference("main-worktree/HEAD")
             .map_err(|e| anyhow!("reading the repository's HEAD: {e}"))?;
         Ok(head.and_then(|h| match h.target() {
@@ -186,8 +187,8 @@ impl LocalRefs {
     /// The repository's branches, `refs/heads/*`, by name, read with no
     /// process (129).
     pub fn branch_names(&self) -> Result<Vec<String>> {
-        let refs = self
-            .repo
+        let repo = self.repo.locked();
+        let refs = repo
             .references()
             .map_err(|e| anyhow!("reading the branches: {e}"))?;
         let mut names = Vec::new();
@@ -207,8 +208,8 @@ impl LocalRefs {
     /// tracking branch as last fetched, each once, read with no process
     /// (129).
     pub fn tips(&self) -> Result<Vec<Rev>> {
-        let refs = self
-            .repo
+        let repo = self.repo.locked();
+        let refs = repo
             .references()
             .map_err(|e| anyhow!("reading the branches: {e}"))?;
         let mut tips: Vec<Rev> = Vec::new();
@@ -231,7 +232,7 @@ impl LocalRefs {
     /// The repository's common git directory, the same from every
     /// worktree, canonicalized (section 1, *Common dir and opening*).
     pub fn common_dir(&self) -> Result<PathBuf> {
-        std::fs::canonicalize(self.repo.common_dir())
+        std::fs::canonicalize(self.repo.locked().common_dir())
             .context("canonicalizing the common git directory")
     }
 
@@ -243,8 +244,8 @@ impl LocalRefs {
     /// The revision a full ref name points at, or `None` when it does not
     /// exist.
     pub fn read_ref(&self, name: &str) -> Result<Option<Rev>> {
-        let found = self
-            .repo
+        let repo = self.repo.locked();
+        let found = repo
             .try_find_reference(name)
             .map_err(|e| anyhow!("reading {name}: {e}"))?;
         let Some(mut r) = found else { return Ok(None) };
@@ -256,8 +257,8 @@ impl LocalRefs {
     /// by the rest of its name, with the revision it names; read with no
     /// process (129).
     pub fn refs_under(&self, prefix: &str) -> Result<Vec<(String, Rev)>> {
-        let refs = self
-            .repo
+        let repo = self.repo.locked();
+        let refs = repo
             .references()
             .map_err(|e| anyhow!("reading {prefix}: {e}"))?;
         let mut out = Vec::new();
@@ -282,8 +283,8 @@ impl LocalRefs {
     pub fn tree_files(&self, commit: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         let id = ObjectId::from_hex(commit.as_bytes())
             .map_err(|e| anyhow!("{commit} is not an object id: {e}"))?;
-        let tree = self
-            .repo
+        let repo = self.repo.locked();
+        let tree = repo
             .find_object(id)
             .map_err(|e| anyhow!("reading {commit}: {e}"))?
             .peel_to_tree()
@@ -299,8 +300,8 @@ impl LocalRefs {
     pub fn tree_entries(&self, commit: &str) -> Result<Vec<(String, String)>> {
         let id = ObjectId::from_hex(commit.as_bytes())
             .map_err(|e| anyhow!("{commit} is not an object id: {e}"))?;
-        let tree = self
-            .repo
+        let repo = self.repo.locked();
+        let tree = repo
             .find_object(id)
             .map_err(|e| anyhow!("reading {commit}: {e}"))?
             .peel_to_tree()
@@ -322,7 +323,8 @@ impl LocalRefs {
         for e in &decoded.entries {
             let path = format!("{under}{}", e.filename);
             if e.mode.is_tree() {
-                let object = self
+                // The tree's own repository, held by the caller's lock.
+                let object = tree
                     .repo
                     .find_object(e.oid)
                     .map_err(|err| anyhow!("reading {path}: {err}"))?;
@@ -340,6 +342,7 @@ impl LocalRefs {
             .map_err(|e| anyhow!("{oid} is not an object id: {e}"))?;
         Ok(self
             .repo
+            .locked()
             .find_object(id)
             .map_err(|e| anyhow!("reading {oid}: {e}"))?
             .data
@@ -357,7 +360,8 @@ impl LocalRefs {
             .map_err(|e| anyhow!("reading the tree {}: {e}", tree.id))?;
         for e in &decoded.entries {
             let path = format!("{under}{}", e.filename);
-            let object = self
+            // The tree's own repository, held by the caller's lock.
+            let object = tree
                 .repo
                 .find_object(e.oid)
                 .map_err(|err| anyhow!("reading {path}: {err}"))?;
@@ -478,6 +482,7 @@ impl LocalRefs {
         let mut buf = gix::date::parse::TimeBuf::default();
         match self
             .repo
+            .locked()
             .edit_references_as([edit], Some(who.to_ref(&mut buf)))
         {
             Ok(_) => Ok(Moved::Moved),
@@ -506,6 +511,7 @@ impl LocalRefs {
         let id = ObjectId::from_hex(rev.as_str().as_bytes())
             .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
         self.repo
+            .locked()
             .find_object(id)
             .map_err(|e| anyhow!("no object {rev}: {e}"))?;
         Ok(id)
@@ -518,6 +524,7 @@ impl LocalRefs {
         let tested = self.id(&commit.tree_of)?;
         let tree = self
             .repo
+            .locked()
             .find_commit(tested)
             .map_err(|e| anyhow!("{} is not a commit: {e}", commit.tree_of))?
             .tree_id()
@@ -550,6 +557,7 @@ impl LocalRefs {
     /// no process.
     fn base(&self, a: ObjectId, b: ObjectId) -> Result<Option<ObjectId>> {
         self.repo
+            .locked()
             .merge_base(a, b)
             .map(|found| found.map(gix::Id::detach))
             .map_err(|e| anyhow!("the merge base of {a} and {b}: {e}"))
@@ -575,6 +583,7 @@ impl LocalRefs {
         };
         let id = self
             .repo
+            .locked()
             .write_object(&commit)
             .map_err(|e| anyhow!("writing a commit: {e}"))?
             .detach();
@@ -672,7 +681,8 @@ impl Branch for LocalRefs {
     /// 64: an object lookup; a revision that names no object id is none
     /// the host holds.
     fn holds(&self, rev: &Rev) -> Result<bool> {
-        Ok(ObjectId::from_hex(rev.as_str().as_bytes()).is_ok_and(|id| self.repo.has_object(id)))
+        Ok(ObjectId::from_hex(rev.as_str().as_bytes())
+            .is_ok_and(|id| self.repo.locked().has_object(id)))
     }
 
     /// The host's ref is the branch here: it has no copy apart from it.
@@ -686,8 +696,8 @@ impl Branch for LocalRefs {
 
     fn read_file(&self, rev: &Rev, path: &str) -> Result<Option<Vec<u8>>> {
         let id = self.id(rev)?;
-        let tree = self
-            .repo
+        let repo = self.repo.locked();
+        let tree = repo
             .find_object(id)
             .map_err(|e| anyhow!("{e}"))?
             .peel_to_tree()
@@ -738,11 +748,14 @@ impl Branch for LocalRefs {
         // the remote has since lost, is in no revision read here.
         let rev = ObjectId::from_hex(rev.as_str().as_bytes())
             .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
-        let found = self
-            .repo
-            .try_find_object(rev)
-            .map_err(|e| anyhow!("reading {rev}: {e}"))?;
-        if !found.is_some_and(|o| o.kind == gix::object::Kind::Commit) {
+        let commit = {
+            let repo = self.repo.locked();
+            let found = repo
+                .try_find_object(rev)
+                .map_err(|e| anyhow!("reading {rev}: {e}"))?;
+            found.is_some_and(|o| o.kind == gix::object::Kind::Commit)
+        };
+        if !commit {
             return Ok(false);
         }
         // `rev` is in `tip`'s history exactly where it is their best common

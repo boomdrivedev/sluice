@@ -12,12 +12,11 @@
 //!   .refused/<branch>.json                a refusal of the branch's
 //!                                         remote that stands (133)
 //! ```
-
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -26,6 +25,7 @@ use sluice_seams::{
 };
 
 use crate::runs::flat_name;
+use crate::Locked as _;
 
 const VERSION: &str = "version";
 const LOCK: &str = "lock";
@@ -55,10 +55,10 @@ pub struct LocalFiles {
     root: PathBuf,
     /// The branches whose lock this process holds through a live guard:
     /// `write` refuses any other.
-    held: RefCell<BTreeSet<String>>,
+    held: Mutex<BTreeSet<String>>,
     /// 129: each branch's records as last read whole, answered again while
     /// their version stands and no write is pending.
-    kept: RefCell<BTreeMap<String, Snapshot>>,
+    kept: Mutex<BTreeMap<String, Snapshot>>,
 }
 
 /// A write in progress, written before any file it changes and removed
@@ -86,7 +86,7 @@ impl Guard for BranchGuard<'_> {}
 
 impl Drop for BranchGuard<'_> {
     fn drop(&mut self) {
-        self.files.held.borrow_mut().remove(&self.branch);
+        self.files.held.locked().remove(&self.branch);
     }
 }
 
@@ -102,8 +102,8 @@ impl LocalFiles {
     pub fn at(root: PathBuf) -> Self {
         LocalFiles {
             root,
-            held: RefCell::new(BTreeSet::new()),
-            kept: RefCell::default(),
+            held: Mutex::new(BTreeSet::new()),
+            kept: Mutex::default(),
         }
     }
 
@@ -210,7 +210,7 @@ impl LocalFiles {
     /// mark the branch held by this process.
     fn locked<'a>(&'a self, branch: &str, dir: &Path, file: File) -> Result<Box<dyn Guard + 'a>> {
         self.finish_pending(dir)?;
-        self.held.borrow_mut().insert(branch.to_string());
+        self.held.locked().insert(branch.to_string());
         Ok(Box::new(BranchGuard {
             files: self,
             branch: branch.to_string(),
@@ -247,7 +247,7 @@ impl LocalFiles {
         // Beside the branch's records, as its kept logs are: no read of the
         // branch sees them, and they move no version (ADR 0028). Kept by a
         // round, under the branch's lock (rule core.14).
-        if !lock.held.borrow().contains(branch) {
+        if !lock.held.locked().contains(branch) {
             bail!("keeping {branch}'s tasks without holding its lock");
         }
         self.dir(branch)?;
@@ -486,7 +486,7 @@ impl State for LocalFiles {
         let at = read_version(&dir)?;
         let pending_at = dir.join(PENDING).exists();
         if !pending_at {
-            if let Some(kept) = self.kept.borrow().get(branch).filter(|k| k.version == at) {
+            if let Some(kept) = self.kept.locked().get(branch).filter(|k| k.version == at) {
                 return Ok(kept.clone());
             }
         }
@@ -520,9 +520,7 @@ impl State for LocalFiles {
         // Kept only when no write was pending, or finished, while it was
         // walked: nothing kept is part of a write.
         if !pending_at && !pending && walked_at == at {
-            self.kept
-                .borrow_mut()
-                .insert(branch.to_string(), read.clone());
+            self.kept.locked().insert(branch.to_string(), read.clone());
         }
         Ok(read)
     }
@@ -582,7 +580,7 @@ impl State for LocalFiles {
     }
 
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
-        if !self.held.borrow().contains(branch) {
+        if !self.held.locked().contains(branch) {
             bail!("writing {branch}'s records without holding its lock");
         }
         let dir = self.dir(branch)?;

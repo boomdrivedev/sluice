@@ -1382,12 +1382,12 @@ pub enum RunKind {
 /// once, whatever it holds doing so as it drops.
 pub struct Part {
     kind: RunKind,
-    held: Box<dyn std::any::Any>,
+    held: Box<dyn std::any::Any + Send>,
 }
 
 impl Part {
     /// A part of `kind`, holding `held`, whose drop gives the room back.
-    pub fn new(kind: RunKind, held: impl std::any::Any) -> Part {
+    pub fn new(kind: RunKind, held: impl std::any::Any + Send) -> Part {
         Part {
             kind,
             held: Box::new(held),

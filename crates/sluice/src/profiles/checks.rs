@@ -57,6 +57,7 @@
 //! repository's (rules core.37, core.38).
 
 use crate::workers::Run as _;
+use crate::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -222,7 +223,7 @@ struct Meta {
 }
 
 /// A pool the binding hands this profile, to start runs on (88; ADR 0034).
-pub trait Launcher {
+pub trait Launcher: Send + Sync {
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
     fn job(
         &self,
@@ -251,7 +252,7 @@ pub struct Checks {
     running: Option<HostCount>,
     /// How its runs hold their parts of the host's bound (71, 150; rule
     /// core.49; design D12), once reached.
-    room: std::cell::OnceCell<RoomHandle>,
+    room: std::sync::OnceLock<RoomHandle>,
     /// Where the container engine is looked for, when not where the
     /// sandbox lets a run reach it.
     engines: Option<Vec<Endpoint>>,
@@ -269,7 +270,7 @@ impl Checks {
             instance,
             sessions: None,
             running: None,
-            room: std::cell::OnceCell::new(),
+            room: std::sync::OnceLock::new(),
             pools: BTreeMap::new(),
             engines: None,
             engine: Box::new(engine::Sockets),
@@ -307,7 +308,7 @@ impl Checks {
     /// The same profile, holding its runs' parts through `room`: the host
     /// process's own room, in the process that holds it (design D12).
     pub fn with_room(mut self, room: RoomHandle) -> Self {
-        self.room = std::cell::OnceCell::from(room);
+        self.room = std::sync::OnceLock::from(room);
         self
     }
 
@@ -1023,8 +1024,8 @@ thread_local! {
     /// The caller's run variables while `sluice host` runs a session's
     /// command on this thread (the change
     /// `sluice-host-runs-a-sessions-checks`, design D2).
-    static RUN_ENV: std::cell::RefCell<Option<BTreeMap<String, String>>> =
-        const { std::cell::RefCell::new(None) };
+    static RUN_ENV: std::sync::Mutex<Option<BTreeMap<String, String>>> =
+        const { std::sync::Mutex::new(None) };
 }
 
 /// The variables of this process's environment that a run keeps: what a
@@ -1039,9 +1040,9 @@ pub fn run_env_here() -> BTreeMap<String, String> {
 /// started in it takes those of `env` in place of this process's own
 /// (design D2).
 pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> T {
-    let before = RUN_ENV.with(|c| c.borrow_mut().replace(env));
+    let before = RUN_ENV.with(|c| c.locked().replace(env));
     let ran = f();
-    RUN_ENV.with(|c| *c.borrow_mut() = before);
+    RUN_ENV.with(|c| *c.locked() = before);
     ran
 }
 
@@ -1050,13 +1051,13 @@ pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> 
 /// D2).
 fn run_vars() -> BTreeMap<String, String> {
     RUN_ENV
-        .with(|c| c.borrow().clone())
+        .with(|c| c.locked().clone())
         .unwrap_or_else(|| std::env::vars().collect())
 }
 
 /// `name` of the run variables, as [`run_vars`] gives them.
 fn run_var(name: &str) -> Option<String> {
-    match RUN_ENV.with(|c| c.borrow().as_ref().map(|env| env.get(name).cloned())) {
+    match RUN_ENV.with(|c| c.locked().as_ref().map(|env| env.get(name).cloned())) {
         Some(value) => value,
         None => std::env::var(name).ok(),
     }
@@ -3185,12 +3186,12 @@ mod tests {
     }
 
     /// A launcher that says which it is in `calls` at each call.
-    struct Named(&'static str, std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+    struct Named(&'static str, std::sync::Arc<std::sync::Mutex<Vec<String>>>);
 
     impl Launcher for Named {
         fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {
             self.1
-                .borrow_mut()
+                .locked()
                 .push(format!("{} launch {}", self.0, launch.claim));
             Ok(())
         }
@@ -3204,7 +3205,7 @@ mod tests {
         ) -> Result<sluice_seams::Job> {
             let on: Vec<&String> = runners.values().collect();
             self.1
-                .borrow_mut()
+                .locked()
                 .push(format!("{} job {claim} {on:?}", self.0));
             Ok(sluice_seams::Job::None)
         }
@@ -3215,9 +3216,7 @@ mod tests {
             branch: &str,
             _remote: Option<&str>,
         ) -> Result<()> {
-            self.1
-                .borrow_mut()
-                .push(format!("{} wake {branch}", self.0));
+            self.1.locked().push(format!("{} wake {branch}", self.0));
             Ok(())
         }
     }
@@ -3254,7 +3253,7 @@ mod tests {
     #[test]
     fn a_pool_is_reached_by_its_kind() {
         use sluice_seams::Tests as _;
-        let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let checks = Checks::new(
             Path::new("/nonexistent/repo.git"),
             PathBuf::from("sluice"),
@@ -3289,7 +3288,7 @@ mod tests {
             .unwrap();
         checks.wake(&kind("codebuild"), "main", None).unwrap();
         assert_eq!(
-            *calls.borrow(),
+            *calls.locked(),
             [
                 "fleet launch pool/codebuild/4",
                 "actions launch pool/forge/5",
@@ -3310,7 +3309,7 @@ mod tests {
         );
         assert!(e.contains("no pool of kind gitlab"), "{e}");
         checks.wake(&kind("gitlab"), "main", None).unwrap();
-        assert_eq!(calls.borrow().len(), 5);
+        assert_eq!(calls.locked().len(), 5);
     }
 
     /// 84, record 0097 (design D2, D4), the host-requirements spec's "A

@@ -36,7 +36,7 @@ pub struct Credentials {
 }
 
 /// An identity sluice has on a forge.
-pub trait Identity {
+pub trait Identity: Send + Sync {
     /// What it is called, for `sluice status`.
     fn name(&self) -> String;
 

@@ -14,7 +14,6 @@
 //! worker, so a round never holds it.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -403,7 +402,7 @@ fn bind_read_with(
         folder,
         std::env::current_exe()?,
         settings,
-        Rc::new(policy.recording_where_set()),
+        Arc::new(policy.recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
     )?;

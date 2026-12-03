@@ -37,7 +37,7 @@
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -61,10 +61,10 @@ pub struct PushedRefs {
     remote: String,
     /// sluice's identity, where it has one, and the helper command that
     /// gives git its credentials.
-    identity: Option<(Rc<dyn Identity>, String)>,
-    policy: Rc<Policy>,
+    identity: Option<(Arc<dyn Identity>, String)>,
+    policy: Arc<Policy>,
     /// The way to the remote: git, or a unit test's fake.
-    transport: Rc<dyn Transport>,
+    transport: Arc<dyn Transport>,
 }
 
 /// sluice's identity on the remote as one call reaches it: the URL its
@@ -81,7 +81,7 @@ impl PushedRefs {
     /// reached with the host's own credentials under a command's retry
     /// policy. Refused when the repository has no remote of that name.
     pub fn open(path: &Path, remote: &str) -> Result<Self> {
-        PushedRefs::open_as(path, remote, None, Rc::new(Policy::command()))
+        PushedRefs::open_as(path, remote, None, Arc::new(Policy::command()))
     }
 
     /// As [`PushedRefs::open`], reaching the remote as `identity` where it
@@ -90,10 +90,10 @@ impl PushedRefs {
     pub fn open_as(
         path: &Path,
         remote: &str,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        policy: Rc<Policy>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        policy: Arc<Policy>,
     ) -> Result<Self> {
-        PushedRefs::open_through(path, remote, identity, policy, Rc::new(Git))
+        PushedRefs::open_through(path, remote, identity, policy, Arc::new(Git))
     }
 
     /// As [`PushedRefs::open_as`], reaching the remote through `transport`:
@@ -101,9 +101,9 @@ impl PushedRefs {
     pub(crate) fn open_through(
         path: &Path,
         remote: &str,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        policy: Rc<Policy>,
-        transport: Rc<dyn Transport>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        policy: Arc<Policy>,
+        transport: Arc<dyn Transport>,
     ) -> Result<Self> {
         let local = LocalRefs::open(path)?;
         if !local.remotes()?.iter().any(|n| n == remote) {
@@ -1096,9 +1096,10 @@ impl PushedRefs {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use crate::Locked as _;
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt as _;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::{
@@ -1207,14 +1208,14 @@ mod tests {
     /// why, and that keeps each address its author is asked for.
     struct Named {
         author: Result<Author, String>,
-        asked: RefCell<Vec<String>>,
+        asked: Mutex<Vec<String>>,
     }
 
     impl Named {
-        fn new(author: Result<Author, String>) -> std::rc::Rc<Named> {
-            std::rc::Rc::new(Named {
+        fn new(author: Result<Author, String>) -> std::sync::Arc<Named> {
+            std::sync::Arc::new(Named {
                 author,
-                asked: RefCell::default(),
+                asked: Mutex::default(),
             })
         }
     }
@@ -1237,7 +1238,7 @@ mod tests {
         }
 
         fn author(&self, url: &str) -> anyhow::Result<Author> {
-            self.asked.borrow_mut().push(url.into());
+            self.asked.locked().push(url.into());
             self.author.clone().map_err(|why| anyhow::anyhow!("{why}"))
         }
     }
@@ -1252,10 +1253,10 @@ mod tests {
 
     /// `identity`, with the `sluice` that git would run as its helper.
     fn as_named(
-        identity: &std::rc::Rc<Named>,
-    ) -> Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)> {
+        identity: &std::sync::Arc<Named>,
+    ) -> Option<(std::sync::Arc<dyn Identity>, std::path::PathBuf)> {
         Some((
-            identity.clone() as std::rc::Rc<dyn Identity>,
+            identity.clone() as std::sync::Arc<dyn Identity>,
             std::path::PathBuf::from("sluice"),
         ))
     }
@@ -1296,7 +1297,7 @@ mod tests {
             repo.path(),
             "origin",
             as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
         )
         .unwrap();
         let landed = p.commit("main", &landing(&repo, &onto, &head)).unwrap();
@@ -1320,7 +1321,7 @@ mod tests {
             repo.path(),
             "origin",
             as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
         )
         .unwrap();
         let e = p.commit("main", &landing(&repo, &onto, &head)).unwrap_err();
@@ -1343,7 +1344,7 @@ mod tests {
             repo.path(),
             "origin",
             as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
         )
         .unwrap();
         p.author().unwrap();
@@ -1355,7 +1356,7 @@ mod tests {
         .unwrap();
         p.author().unwrap();
         assert_eq!(
-            *identity.asked.borrow(),
+            *identity.asked.locked(),
             [
                 "https://forge.invalid/o/old.git",
                 "https://forge.invalid/o/new.git"
@@ -1369,7 +1370,7 @@ mod tests {
     fn routed(
         name: &str,
         policy: &str,
-        identity: Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)>,
+        identity: Option<(std::sync::Arc<dyn Identity>, std::path::PathBuf)>,
     ) -> (ScratchRepo, crate::profiles::branches::Branches, Rev) {
         let repo = ScratchRepo::new(name);
         repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
@@ -1380,7 +1381,7 @@ mod tests {
         let b = crate::profiles::branches::Branches::open_as(
             repo.path(),
             identity,
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
         )
         .unwrap();
         (repo, b, base)
@@ -1421,7 +1422,7 @@ mod tests {
         let b = crate::profiles::branches::Branches::open_as(
             repo.path(),
             None,
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
         )
         .unwrap();
         assert_eq!(b.remote("main").unwrap(), None);
@@ -1469,10 +1470,10 @@ mod tests {
     /// saying `refuses`, or gives none at all, as `withholds` says.
     #[derive(Default)]
     struct Fake {
-        renewed: Cell<usize>,
+        renewed: std::sync::atomic::AtomicUsize,
         refuses: Option<String>,
         withholds: Option<Withheld>,
-        asked: Cell<usize>,
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl Fake {
@@ -1494,11 +1495,11 @@ mod tests {
         }
 
         fn credentials(&self, _: &str) -> anyhow::Result<Credentials> {
-            self.asked.set(self.asked.get() + 1);
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(w) = &self.withholds {
                 return Err(w.clone().into());
             }
-            let n = self.renewed.get();
+            let n = self.renewed.load(std::sync::atomic::Ordering::SeqCst);
             Ok(Credentials {
                 username: "x-fake".into(),
                 password: self.token(n),
@@ -1509,11 +1510,15 @@ mod tests {
         /// Renewed in place of the token it gave last, which is the one
         /// the remote refused.
         fn renew(&self, url: &str, refused: &str) -> anyhow::Result<Credentials> {
-            assert_eq!(refused, self.token(self.renewed.get()));
+            assert_eq!(
+                refused,
+                self.token(self.renewed.load(std::sync::atomic::Ordering::SeqCst))
+            );
             if let Some(why) = &self.refuses {
                 anyhow::bail!("{why}");
             }
-            self.renewed.set(self.renewed.get() + 1);
+            self.renewed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.credentials(url)
         }
 
@@ -1636,7 +1641,7 @@ mod tests {
     }
 
     /// What the tries of a call were given: its line and the password.
-    type Given = RefCell<Vec<(Vec<String>, Option<String>)>>;
+    type Given = Mutex<Vec<(Vec<String>, Option<String>)>>;
 
     /// The tries of `line`, as `kind` under `policy`, as `speaker`, each
     /// answered in turn by `answers`; what each try was given.
@@ -1649,8 +1654,8 @@ mod tests {
         anyhow::Result<super::Called>,
         Vec<(Vec<String>, Option<String>)>,
     ) {
-        let answers = RefCell::new(VecDeque::from(answers));
-        let given: Given = RefCell::default();
+        let answers = std::cell::RefCell::new(VecDeque::from(answers));
+        let given: Given = Mutex::default();
         let line = [
             "push",
             "--porcelain",
@@ -1665,7 +1670,7 @@ mod tests {
             speaker,
             &line,
             &mut |line, c| {
-                given.borrow_mut().push((
+                given.locked().push((
                     line.iter().map(|a| a.to_string()).collect(),
                     c.map(|c| c.password.clone()),
                 ));
@@ -1676,7 +1681,12 @@ mod tests {
             },
             &|_, _| "git sent its own".into(),
         );
-        (called, given.into_inner())
+        (
+            called,
+            given
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     fn recorded() -> Policy {
@@ -1721,7 +1731,7 @@ mod tests {
             given.iter().all(|(line, _)| *line == given[0].0),
             "{given:?}"
         );
-        assert_eq!(fake.renewed.get(), 2);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// 134: a push refused on every token until the retry policy's time is
@@ -1787,7 +1797,7 @@ mod tests {
             "origin refused the fake's token number 0, and none could be made afresh: \
              the forge made no token"
         );
-        assert_eq!(fake.renewed.get(), 0);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// 134 (forge-identity): a push whose request for the remote's refs is
@@ -1806,7 +1816,7 @@ mod tests {
         assert!(called.unwrap().out.status.success());
         let passwords: Vec<_> = given.iter().map(|(_, p)| p.clone()).collect();
         assert_eq!(passwords, [Some("t".into()), Some("t".into())]);
-        assert_eq!(fake.renewed.get(), 0);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// 134: on the host's own credentials, which sluice cannot make
@@ -1912,7 +1922,11 @@ mod tests {
         let s = speaker(&fake);
         let (called, given) = call(&recorded(), Kind::Read, Some(&s), vec![done()]);
         assert!(given.is_empty(), "no git ran");
-        assert_eq!(fake.asked.get(), 1, "asked once");
+        assert_eq!(
+            fake.asked.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "asked once"
+        );
         let read = withheld_read("origin", "refs/heads/main", called.err().unwrap());
         assert_eq!(
             sluice_seams::read_refused(&read),
@@ -2185,18 +2199,18 @@ mod tests {
 
     /// The lock a try held and the password it was given, for each try
     /// a way to the remote was asked for.
-    type Tries = RefCell<Vec<(Option<std::path::PathBuf>, Option<String>)>>;
+    type Tries = Mutex<Vec<(Option<std::path::PathBuf>, Option<String>)>>;
 
     /// A way to the remote that answers each try as `answer` says, given
     /// its reach, keeping each try's lock and password.
-    struct Answering<F: Fn(&super::Reach<'_>) -> Tried> {
+    struct Answering<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync> {
         answer: F,
         tries: Tries,
     }
 
-    impl<F: Fn(&super::Reach<'_>) -> Tried> super::Transport for Answering<F> {
+    impl<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync> super::Transport for Answering<F> {
         fn call(&self, reach: &super::Reach<'_>, _: &super::Call<'_>) -> anyhow::Result<Tried> {
-            self.tries.borrow_mut().push((
+            self.tries.locked().push((
                 reach.held.map(std::path::Path::to_path_buf),
                 reach.speaker.as_ref().map(|s| s.given.password.clone()),
             ));
@@ -2213,21 +2227,21 @@ mod tests {
 
     /// The pushed refs of `repo`'s `origin`, reached as `identity` where
     /// there is one, under `policy`, each try answered as `answer` says.
-    fn answered_by<F: Fn(&super::Reach<'_>) -> Tried + 'static>(
+    fn answered_by<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync + 'static>(
         repo: &ScratchRepo,
-        identity: Option<std::rc::Rc<dyn Identity>>,
+        identity: Option<std::sync::Arc<dyn Identity>>,
         policy: Policy,
         answer: F,
-    ) -> (super::PushedRefs, std::rc::Rc<Answering<F>>) {
-        let way = std::rc::Rc::new(Answering {
+    ) -> (super::PushedRefs, std::sync::Arc<Answering<F>>) {
+        let way = std::sync::Arc::new(Answering {
             answer,
-            tries: RefCell::default(),
+            tries: Mutex::default(),
         });
         let p = super::PushedRefs::open_through(
             repo.path(),
             "origin",
             identity.map(|i| (i, std::path::PathBuf::from("sluice"))),
-            std::rc::Rc::new(policy),
+            std::sync::Arc::new(policy),
             way.clone(),
         )
         .unwrap();
@@ -2249,7 +2263,7 @@ mod tests {
     #[test]
     fn a_read_refused_on_every_token_is_refused_naming_each_apart() {
         let (repo, _, _) = on_origin("pushed-refused-tokens");
-        let fake = std::rc::Rc::new(Fake::default());
+        let fake = std::sync::Arc::new(Fake::default());
         let (p, way) = answered_by(
             &repo,
             Some(fake.clone()),
@@ -2257,7 +2271,7 @@ mod tests {
             |_| tried(not_found()),
         );
         let err = p.read("main").unwrap_err();
-        let tries = way.tries.borrow().clone();
+        let tries = way.tries.locked().clone();
         assert!(tries.len() > 2, "more than two tries: {}", tries.len());
         let given: Vec<Option<String>> = tries.into_iter().map(|(_, p)| p).collect();
         let tokens: Vec<Option<String>> = (0..given.len()).map(|n| Some(fake.token(n))).collect();
@@ -2293,7 +2307,11 @@ mod tests {
         assert!(called.unwrap().out.status.success());
         let passwords: Vec<_> = given.iter().map(|(_, p)| p.clone()).collect();
         assert_eq!(passwords, vec![Some("t".to_string()); 3]);
-        assert_eq!(fake.renewed.get(), 0, "a 503 buys no token");
+        assert_eq!(
+            fake.renewed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a 503 buys no token"
+        );
     }
 
     /// `name` in the repository at `git_dir` set to `to`, as a fetch sets
@@ -2315,13 +2333,13 @@ mod tests {
         let lock_path = repo.git_dir().join("sluice-fetch.lock");
         let held = std::fs::File::create(&lock_path).unwrap();
         held.lock().unwrap();
-        let other = std::rc::Rc::new(RefCell::new(Some(held)));
+        let other = std::sync::Arc::new(Mutex::new(Some(held)));
         let let_go = other.clone();
         let policy = Policy::command()
             .trying_for(Duration::from_millis(1))
             .pausing(
                 move |_| {
-                    let_go.borrow_mut().take();
+                    let_go.locked().take();
                     true
                 },
                 std::time::Instant::now,
@@ -2336,8 +2354,8 @@ mod tests {
             tried(done())
         });
         assert_eq!(p.read("main").unwrap(), Some(base));
-        assert!(other.borrow().is_none(), "the other fetch let go first");
-        assert_eq!(way.tries.borrow().len(), 1, "no try beside the other");
+        assert!(other.locked().is_none(), "the other fetch let go first");
+        assert_eq!(way.tries.locked().len(), 1, "no try beside the other");
     }
 
     /// 134, rule core.29, record 0109: a fetch whose every try outlasts
@@ -2352,7 +2370,7 @@ mod tests {
             .trying_for(Duration::from_millis(300));
         let (p, way) = answered_by(&repo, None, policy, |_| tried(stopped()));
         let err = p.read("main").unwrap_err();
-        assert!(way.tries.borrow().len() > 1, "tried again");
+        assert!(way.tries.locked().len() > 1, "tried again");
         let refused = sluice_seams::read_refused(&err).expect("a refused read");
         assert!(
             refused.said.ends_with(
@@ -2387,7 +2405,11 @@ mod tests {
         assert_eq!(given.len(), 1, "one push");
         assert_eq!(called.judged, Some(Judged::Answered));
         assert_eq!(called.note.as_deref(), Some("git sent its own"));
-        assert_eq!(fake.renewed.get(), 0, "no token bought afresh");
+        assert_eq!(
+            fake.renewed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no token bought afresh"
+        );
     }
 
     /// branches-1 104, 105: a branch is made on its remote at the revision

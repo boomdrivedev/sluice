@@ -9,7 +9,7 @@
 //! so a wake dispatches nothing (design D11).
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -28,13 +28,13 @@ pub const RUN_JOB: &str = "run";
 pub const SIGN_JOB: &str = "sign";
 
 pub struct Actions {
-    app: Rc<App>,
+    app: Arc<App>,
     dir: PathBuf,
 }
 
 impl Actions {
     /// The pool of the repository holding `dir`, reached as `app`.
-    pub fn new(app: Rc<App>, dir: &Path) -> Actions {
+    pub fn new(app: Arc<App>, dir: &Path) -> Actions {
         Actions {
             app,
             dir: dir.to_path_buf(),
@@ -343,7 +343,7 @@ mod tests {
             .unwrap()
             .answered_by(api.answerer());
         let kind = github(&[("workflow", ".github/workflows/sluice.yml")]);
-        let pool = Actions::new(Rc::new(app), dir.path());
+        let pool = Actions::new(Arc::new(app), dir.path());
         pool.launch(&Launch {
             pool: "forge".into(),
             kind: kind.clone(),

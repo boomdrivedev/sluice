@@ -21,7 +21,7 @@ pub mod template;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -44,11 +44,11 @@ pub const READ_TOKEN: &str = "SLUICE_READ_TOKEN";
 pub const RUN_BUILD: &str = "SLUICE_RUN_BUILD";
 
 /// How the profile reaches AWS in a region.
-pub type Reach = Box<dyn Fn(&str) -> Rc<dyn Aws>>;
+pub type Reach = Box<dyn Fn(&str) -> Arc<dyn Aws> + Send + Sync>;
 
 /// How the profile buys the token a run build reads its repository with,
 /// for the remote a branch is on (design D4).
-pub type Reader = Box<dyn Fn(Option<&str>) -> Result<String>>;
+pub type Reader = Box<dyn Fn(Option<&str>) -> Result<String> + Send + Sync>;
 
 /// A `codebuild = { region, sign }` table: where the projects are, and
 /// the sign project.
@@ -87,7 +87,7 @@ pub struct CodeBuild {
     kept: PathBuf,
     /// `[peers] alive`: how long a run build may wait for its sign build.
     alive: Duration,
-    now: Box<dyn Fn() -> DateTime<Utc>>,
+    now: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
 
 impl CodeBuild {
@@ -113,7 +113,7 @@ impl CodeBuild {
 
     /// The same pool, reading the time from `now`.
     #[cfg(test)]
-    pub fn at(mut self, now: impl Fn() -> DateTime<Utc> + 'static) -> CodeBuild {
+    pub fn at(mut self, now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) -> CodeBuild {
         self.now = Box::new(now);
         self
     }
@@ -386,10 +386,10 @@ mod tests {
     }
 
     /// The pool over `aws`, its state in `scratch`, buying `ghs_reads`.
-    fn pool(aws: &Rc<Fake>, scratch: &Scratch) -> CodeBuild {
+    fn pool(aws: &Arc<Fake>, scratch: &Scratch) -> CodeBuild {
         let aws = aws.clone();
         CodeBuild::new(
-            Box::new(move |_| aws.clone() as Rc<dyn Aws>),
+            Box::new(move |_| aws.clone() as Arc<dyn Aws>),
             Some(Box::new(|_| Ok("ghs_reads".into()))),
             &scratch.0.join("repo.git"),
             &scratch.0.join("state"),
@@ -419,7 +419,7 @@ mod tests {
     #[test]
     fn a_run_build_is_started_with_its_claim_and_nothing_else() {
         let scratch = Scratch::new("start");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         pool(&aws, &scratch)
             .launch(&launch("pool/codebuild/4"))
             .unwrap();
@@ -441,10 +441,10 @@ mod tests {
         assert_eq!(s.tokens["pool/codebuild/4"], b.id);
         drop(s);
 
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         let reach = aws.clone();
         let no_app = CodeBuild::new(
-            Box::new(move |_| reach.clone() as Rc<dyn Aws>),
+            Box::new(move |_| reach.clone() as Arc<dyn Aws>),
             None,
             &scratch.0.join("repo.git"),
             &scratch.0.join("state"),
@@ -464,10 +464,10 @@ mod tests {
     #[test]
     fn a_launch_on_a_host_with_no_app_names_the_host_that_runs_the_queue() {
         let scratch = Scratch::new("no-app");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         let reach = aws.clone();
         let no_app = CodeBuild::new(
-            Box::new(move |_| reach.clone() as Rc<dyn Aws>),
+            Box::new(move |_| reach.clone() as Arc<dyn Aws>),
             None,
             &scratch.0.join("repo.git"),
             &scratch.0.join("state"),
@@ -494,7 +494,7 @@ mod tests {
     #[test]
     fn a_run_build_found_is_not_started_again() {
         let scratch = Scratch::new("found");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         aws.put_build(RUN, &[(CLAIM, "pool/codebuild/3"), (BRANCH, "main")]);
         let started = aws.put_build(RUN, &[(CLAIM, "pool/codebuild/4"), (BRANCH, "main")]);
         aws.put_build(RUN, &[(CLAIM, "pool/codebuild/5"), (BRANCH, "main")]);
@@ -531,7 +531,7 @@ mod tests {
     }
 
     /// A pool whose clock reads `now`.
-    fn pool_at(aws: &Rc<Fake>, scratch: &Scratch, now: i64) -> CodeBuild {
+    fn pool_at(aws: &Arc<Fake>, scratch: &Scratch, now: i64) -> CodeBuild {
         pool(aws, scratch).at(move || at(now))
     }
 
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn a_claims_builds_read_as_its_job() {
         let scratch = Scratch::new("life");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         let p = pool_at(&aws, &scratch, 600);
         p.launch(&launch("pool/codebuild/4")).unwrap();
         let job = || {
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn a_stopped_run_build_is_a_job_ended_with_no_record() {
         let scratch = Scratch::new("stopped");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         let p = pool_at(&aws, &scratch, 600);
         p.launch(&launch("pool/codebuild/4")).unwrap();
         let run = aws.state().builds[0].clone();
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn a_run_build_no_sign_build_took_is_a_job_ended_with_no_record() {
         let scratch = Scratch::new("untaken");
-        let aws = Rc::new(Fake::new());
+        let aws = Arc::new(Fake::new());
         pool_at(&aws, &scratch, 0)
             .launch(&launch("pool/codebuild/4"))
             .unwrap();

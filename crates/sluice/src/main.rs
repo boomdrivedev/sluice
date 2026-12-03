@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::Parser;
@@ -183,7 +183,7 @@ fn main() {
     if let Some(code) = session(&cli) {
         std::process::exit(code);
     }
-    let retry = Rc::new(retry(&cli));
+    let retry = Arc::new(retry(&cli));
     // The forge check reads the host's config itself, and says what in it
     // is wrong rather than failing on it.
     if let Some(Command::Forge {

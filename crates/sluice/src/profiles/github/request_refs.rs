@@ -5,10 +5,9 @@
 //! pushed. [`GitRefs`] reads the repository with gix and reaches its
 //! remotes as [`PushedRefs`] does (129, 134).
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use sluice_seams::Rev;
@@ -20,7 +19,7 @@ use crate::retry;
 use crate::workers::Run as _;
 
 /// The repository as the pull request driver reads and writes it.
-pub trait RequestRefs {
+pub trait RequestRefs: Send + Sync {
     /// The address of `remote`.
     fn remote_url(&self, remote: &str) -> Result<String>;
     /// The branch the repository's `HEAD` names, `None` where it names
@@ -71,23 +70,23 @@ impl RemoteRefs for PushedRefs {
 /// call under `retry` (134).
 pub struct GitRefs {
     dir: PathBuf,
-    identity: Option<(Rc<dyn Identity>, PathBuf)>,
-    retry: Rc<retry::Policy>,
+    identity: Option<(Arc<dyn Identity>, PathBuf)>,
+    retry: Arc<retry::Policy>,
     /// The repository, as gix reads it, once opened.
-    local: OnceCell<LocalRefs>,
+    local: std::sync::OnceLock<LocalRefs>,
 }
 
 impl GitRefs {
     pub fn new(
         dir: &Path,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        retry: Rc<retry::Policy>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        retry: Arc<retry::Policy>,
     ) -> GitRefs {
         GitRefs {
             dir: dir.to_path_buf(),
             identity,
             retry,
-            local: OnceCell::new(),
+            local: std::sync::OnceLock::new(),
         }
     }
 

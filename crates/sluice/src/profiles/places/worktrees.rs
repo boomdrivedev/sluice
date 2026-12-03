@@ -16,7 +16,7 @@ use super::{parse_worktree_entries, Listed};
 use crate::workers::Run as _;
 
 /// A repository's worktrees as the places profile makes and removes them.
-pub trait Worktrees {
+pub trait Worktrees: Send + Sync {
     /// Records 0120 and 0115: whether git lists the folder `path` as one
     /// of the repository's worktrees, detached or not, matched by what it
     /// is on disk and never by how its path is spelled.
@@ -48,27 +48,28 @@ pub trait Worktrees {
 pub struct GitWorktrees {
     common: PathBuf,
     /// The repository, as gix reads it, once opened: its worktrees, read
-    /// with no process (129).
-    repo: std::cell::OnceCell<gix::Repository>,
+    /// with no process (129). It is taken into the thread of each read, as
+    /// the bound core moves between threads.
+    repo: std::sync::OnceLock<gix::ThreadSafeRepository>,
 }
 
 impl GitWorktrees {
     pub fn new(common: &Path) -> GitWorktrees {
         GitWorktrees {
             common: common.to_path_buf(),
-            repo: std::cell::OnceCell::new(),
+            repo: std::sync::OnceLock::new(),
         }
     }
 
     /// The repository at its common directory, opened at its first
     /// reading.
-    fn repo(&self) -> Result<&gix::Repository> {
+    fn repo(&self) -> Result<gix::Repository> {
         if let Some(r) = self.repo.get() {
-            return Ok(r);
+            return Ok(r.to_thread_local());
         }
         let r = gix::open(&self.common)
             .map_err(|e| anyhow!("opening the repository at {}: {e}", self.common.display()))?;
-        Ok(self.repo.get_or_init(|| r))
+        Ok(self.repo.get_or_init(|| r.into_sync()).to_thread_local())
     }
 
     /// `git` in the common dir, with nothing of a caller's repository or
@@ -160,7 +161,7 @@ impl Worktrees for GitWorktrees {
         let mut found = Vec::new();
         if !repo.is_bare() {
             if let Some(dir) = repo.workdir() {
-                found.extend(on_branch(repo, "main-worktree/HEAD", dir.to_path_buf())?);
+                found.extend(on_branch(&repo, "main-worktree/HEAD", dir.to_path_buf())?);
             }
         }
         let linked = repo
@@ -174,7 +175,7 @@ impl Worktrees for GitWorktrees {
             let (Ok(base), Ok(id)) = (w.base(), w.id()) else {
                 continue;
             };
-            found.extend(on_branch(repo, &format!("worktrees/{id}/HEAD"), base)?);
+            found.extend(on_branch(&repo, &format!("worktrees/{id}/HEAD"), base)?);
         }
         Ok(found
             .into_iter()

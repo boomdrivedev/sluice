@@ -153,8 +153,8 @@ pub struct Sluice<'a> {
 /// keeping it holds nothing the core decides between steps (rule core.14).
 #[derive(Default)]
 pub struct Policies {
-    kept: std::cell::RefCell<std::collections::BTreeMap<(Rev, bool), Decided>>,
-    used: std::cell::RefCell<std::collections::BTreeSet<(Rev, bool)>>,
+    kept: std::sync::Mutex<std::collections::BTreeMap<(Rev, bool), Decided>>,
+    used: std::sync::Mutex<std::collections::BTreeSet<(Rev, bool)>>,
 }
 
 /// What a policy's bytes decided at a revision.
@@ -169,21 +169,43 @@ impl Policies {
     /// Start a pass, a tick or a wait's read: forget every policy the last
     /// did not use.
     pub fn next_pass(&self) {
-        let used = std::mem::take(&mut *self.used.borrow_mut());
-        self.kept.borrow_mut().retain(|k, _| used.contains(k));
+        let used = std::mem::take(
+            &mut *self
+                .used
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|k, _| used.contains(k));
     }
 
     fn get(&self, key: &(Rev, bool)) -> Option<Decided> {
-        let found = self.kept.borrow().get(key).cloned();
+        let found = self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .cloned();
         if found.is_some() {
-            self.used.borrow_mut().insert(key.clone());
+            self.used
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key.clone());
         }
         found
     }
 
     fn keep(&self, key: (Rev, bool), decided: Decided) {
-        self.used.borrow_mut().insert(key.clone());
-        self.kept.borrow_mut().insert(key, decided);
+        self.used
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key.clone());
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, decided);
     }
 }
 

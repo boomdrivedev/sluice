@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use base64::Engine as _;
@@ -146,10 +146,10 @@ fn fleet(
 ) -> Result<Vec<Line>> {
     let at = format!("[pools.{}]", pool.name);
     let (region, sign) = codebuild::table(&pool.kind)?;
-    let calls: Rc<dyn Aws> = Rc::new(Sdk::new(
+    let calls: Arc<dyn Aws> = Arc::new(Sdk::new(
         chain.clone(),
         &region,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
     ));
     let mut lines = Vec::new();
     match calls.caller_identity() {

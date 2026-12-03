@@ -11,7 +11,6 @@
 mod github;
 
 use std::process::{Command, Output};
-use std::rc::Rc;
 
 use chrono::{TimeDelta, Utc};
 use serde_json::json;
@@ -68,7 +67,7 @@ fn the_github_seam_over_http() {
             KEY,
             gh.url(),
             Box::new(Utc::now),
-            Rc::new(policy),
+            std::sync::Arc::new(policy),
         )
         .unwrap()
         .keeping(Kept::new(state.path()))
@@ -168,7 +167,7 @@ fn the_github_seam_over_http() {
         KEY,
         "http://127.0.0.1:0",
         Box::new(Utc::now),
-        Rc::new(Policy::command().recording()),
+        std::sync::Arc::new(Policy::command().recording()),
     )
     .unwrap()
     .holding(tokens);

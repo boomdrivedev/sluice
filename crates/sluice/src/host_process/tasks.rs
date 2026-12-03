@@ -37,7 +37,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -92,7 +91,7 @@ pub struct Looked {
 pub type InPlay = Arc<dyn Fn(&Path, bool) -> Looked + Send + Sync>;
 
 /// A repository's binding, as its worker holds it on one thread.
-pub trait Worker {
+pub trait Worker: Send {
     /// Whether work is in play, read as an idle tick reads it.
     fn in_play(&mut self) -> bool;
     /// One pass, which asks the remote where `asks`, at its asker's time
@@ -1987,7 +1986,7 @@ fn bind(
         &open_dir(common),
         std::env::current_exe()?,
         instance,
-        Rc::new(crate::retry::Policy::round().recording_where_set()),
+        Arc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
         Some(stores),
     )?;

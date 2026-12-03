@@ -123,7 +123,7 @@ pub struct Reached {
 
 /// The way to a remote: one try of each call, answered as git answers it,
 /// and git's reading of the address a call reaches.
-pub trait Transport {
+pub trait Transport: Send + Sync {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried>;
 
     /// Where a call to `url` from the repository at `git_dir` reaches the

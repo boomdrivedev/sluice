@@ -19,7 +19,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -200,7 +199,7 @@ fn make(
                 // them as it started; a round takes a change up only
                 // between rounds (rule core.54).
                 crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
-                Rc::new(policy.recording_where_set()),
+                Arc::new(policy.recording_where_set()),
                 &hosting.tokens,
                 Some(&hosting.stores),
             )?;

@@ -204,6 +204,23 @@ Exit codes:
        there; or sluice itself failed
   64   a command line sluice cannot read";
 
+/// A lock of a part of a repository's bound core, which a thread's panic
+/// does not poison: the core moves between the threads of the host's
+/// pool for blocking work, so each part it shares is behind a `Mutex`, and
+/// each lock is held within one call, never across a call to another seam
+/// (`a-residents-core-stays-synchronous-behind-a-tokio-edge@914dd32ed8dd`).
+pub trait Locked<T> {
+    /// The value, locked until the guard drops.
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for std::sync::Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// `--timeout`'s value, read as the policy reads a duration; one it cannot
 /// read is a command line sluice cannot read (64). `wt submit`'s own
 /// `--timeout` is read by it too.
@@ -2835,7 +2852,7 @@ fn dispatch(
             branch.as_deref(),
             json,
             out,
-            std::rc::Rc::new(retry::Policy::command()),
+            std::sync::Arc::new(retry::Policy::command()),
         ),
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
@@ -8175,7 +8192,7 @@ mod tests {
             branch: "main".into(),
             ..Status::default()
         };
-        let said = |identity: Option<(std::rc::Rc<dyn crate::identity::Identity>, PathBuf)>| {
+        let said = |identity: Option<(std::sync::Arc<dyn crate::identity::Identity>, PathBuf)>| {
             let branches =
                 crate::profiles::branches::Branches::open_as(repo.path(), identity, skipping())
                     .unwrap();
@@ -8193,7 +8210,10 @@ mod tests {
             ),
             "{without}"
         );
-        let with = said(Some((std::rc::Rc::new(app), PathBuf::from("/bin/sluice"))));
+        let with = said(Some((
+            std::sync::Arc::new(app),
+            PathBuf::from("/bin/sluice"),
+        )));
         assert!(
             with.contains("pushed to origin as GitHub app 4242"),
             "{with}"

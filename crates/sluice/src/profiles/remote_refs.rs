@@ -23,10 +23,9 @@
 //! the records seam that routes the branch here, and a run's tasks are
 //! kept only while that lock is held (rule core.14).
 
-use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::records::{
@@ -43,6 +42,7 @@ use super::pushed_refs::{Call, Pushed, PushedRefs};
 use crate::signing::dsse::Envelope;
 use crate::signing::ssh;
 use crate::signing::statement::{Claims, Held, Run, RunResult, Statement};
+use crate::Locked as _;
 
 /// Every head submitted to the remote, by its revision (82).
 const HEADS: &str = "refs/sluice/heads/*";
@@ -152,31 +152,31 @@ struct Read {
 }
 
 pub struct RemoteRefs {
-    pushed: Rc<PushedRefs>,
+    pushed: Arc<PushedRefs>,
     /// The repository as gix writes the records' objects to it, with no
     /// process (129), opened at the first write.
-    objects: OnceCell<gix::Repository>,
+    objects: std::sync::OnceLock<gix::ThreadSafeRepository>,
     own: LocalFiles,
     /// The host's locks of the branches on its remotes, one each whatever
     /// remote holds it (rule core.14).
-    locks: Rc<LocalFiles>,
+    locks: Arc<LocalFiles>,
     signing: Option<Signing>,
-    read: RefCell<BTreeMap<String, Read>>,
+    read: Mutex<BTreeMap<String, Read>>,
     /// The branches whose last read could not reach the remote, and why
     /// (80, 133).
-    stale: RefCell<BTreeMap<String, ReadRefused>>,
+    stale: Mutex<BTreeMap<String, ReadRefused>>,
     /// Statements already verified, by their blob, the signer they were
     /// read for and the digest of the key they were verified with, so a
     /// round verifies only what it has not seen and a statement verified
     /// with one branch's key is never read as verified with another's
     /// (78; rule core.22).
-    verified: RefCell<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
+    verified: Mutex<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
     /// 129: a tick's ask fetched the hosts' signs of life since
     /// [`State::beats`] last answered: the next answers from it.
-    asked: std::cell::Cell<bool>,
+    asked: std::sync::atomic::AtomicBool,
     /// 129 (design D16): every answer reads what the host process's last
     /// ask fetched, and none fetches ([`RemoteRefs::hold`]).
-    held: std::cell::Cell<bool>,
+    held: std::sync::atomic::AtomicBool,
     /// The branches whose lock this binding holds, each with whether its
     /// state was fetched, or written, since the lock was taken: a round
     /// fetches a branch's state once and reads what it fetched or wrote
@@ -188,7 +188,7 @@ pub struct RemoteRefs {
 
 /// The branches whose lock a binding holds, each with the remotes whose
 /// copy of its state was fetched or written since ([`RemoteRefs::rounds`]).
-pub(crate) type Rounds = Rc<RefCell<BTreeMap<String, BTreeSet<String>>>>;
+pub(crate) type Rounds = Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>;
 
 /// `lock`, a branch's lock taken for a round: `rounds` knows the branch
 /// is locked, its state not yet fetched, while the lock lives, and
@@ -198,9 +198,7 @@ pub(crate) fn round<'a>(
     branch: &str,
     lock: Box<dyn Guard + 'a>,
 ) -> Box<dyn Guard + 'a> {
-    rounds
-        .borrow_mut()
-        .insert(branch.to_string(), BTreeSet::new());
+    rounds.locked().insert(branch.to_string(), BTreeSet::new());
     Box::new(RoundGuard {
         _lock: lock,
         rounds: rounds.clone(),
@@ -220,7 +218,7 @@ impl Guard for RoundGuard<'_> {}
 
 impl Drop for RoundGuard<'_> {
     fn drop(&mut self) {
-        self.rounds.borrow_mut().remove(&self.branch);
+        self.rounds.locked().remove(&self.branch);
     }
 }
 
@@ -228,21 +226,21 @@ impl RemoteRefs {
     /// The remote `pushed` names. It keeps no signer's key: a branch's
     /// runs are verified with the list its own policy names, handed to
     /// [`RemoteRefs::results_with`] (78; rule core.22).
-    pub fn new(common: &Path, pushed: Rc<PushedRefs>, signing: Option<Signing>) -> Self {
+    pub fn new(common: &Path, pushed: Arc<PushedRefs>, signing: Option<Signing>) -> Self {
         let own = LocalFiles::at(common.join("sluice-remote").join(pushed.remote()));
-        let locks = Rc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
+        let locks = Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
         RemoteRefs {
             pushed,
-            objects: OnceCell::new(),
+            objects: std::sync::OnceLock::new(),
             own,
             locks,
             signing,
-            read: RefCell::default(),
-            stale: RefCell::default(),
-            verified: RefCell::default(),
-            asked: std::cell::Cell::new(false),
-            held: std::cell::Cell::new(false),
-            rounds: Rc::default(),
+            read: Mutex::default(),
+            stale: Mutex::default(),
+            verified: Mutex::default(),
+            asked: std::sync::atomic::AtomicBool::new(false),
+            held: std::sync::atomic::AtomicBool::new(false),
+            rounds: Arc::default(),
         }
     }
 
@@ -255,7 +253,7 @@ impl RemoteRefs {
     /// Whether `branch`'s state on this remote is fetched in the round
     /// that holds its lock, or `known` sets it so.
     fn fresh(&self, branch: &str, known: Option<bool>) -> bool {
-        let mut rounds = self.rounds.borrow_mut();
+        let mut rounds = self.rounds.locked();
         let remote = self.remote();
         match (rounds.get_mut(branch), known) {
             (Some(fresh), Some(true)) => fresh.insert(remote.to_string()) || true,
@@ -272,13 +270,13 @@ impl RemoteRefs {
     /// the host process's last ask fetched them, with no fetch: a one-shot
     /// read's.
     pub fn hold(&self) {
-        self.held.set(true);
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same profile, its branches locked through `locks`, the lock the
     /// records seam takes for every branch it routes to a remote: a round
     /// keeps its tasks under the lock it took (rule core.14).
-    pub fn sharing_locks(self, locks: Rc<LocalFiles>) -> Self {
+    pub fn sharing_locks(self, locks: Arc<LocalFiles>) -> Self {
         RemoteRefs { locks, ..self }
     }
 
@@ -287,9 +285,10 @@ impl RemoteRefs {
     /// with the refusal as its stale read, or as fetched now with none,
     /// and the next [`State::beats`] answers from what was fetched.
     pub fn asked(&self, refused: Option<&ReadRefused>) -> Result<()> {
-        self.asked.set(true);
-        let mut stale = self.stale.borrow_mut();
-        for (branch, _) in fetched_branches(&self.pushed)? {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        let fetched = fetched_branches(&self.pushed)?;
+        let mut stale = self.stale.locked();
+        for (branch, _) in fetched {
             match refused {
                 Some(r) => stale.insert(branch, r.clone()),
                 None => stale.remove(&branch),
@@ -305,7 +304,7 @@ impl RemoteRefs {
     /// Each branch it reads as last fetched, with the refusal (the change
     /// `sluice-host-answers-every-read`, design D3).
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
-        self.stale.borrow().clone()
+        self.stale.locked().clone()
     }
 
     /// Record 0122 (design D5; record 0114): raise the remote's count past
@@ -411,7 +410,7 @@ impl RemoteRefs {
 
     /// `branch`'s state at `commit`, as kept when it was last read there.
     fn state_at(&self, branch: &str, name: &str, commit: Option<String>) -> Result<Read> {
-        let kept = self.read.borrow().get(branch).cloned();
+        let kept = self.read.locked().get(branch).cloned();
         let read = match (commit, kept) {
             (None, _) => Read::default(),
             (Some(commit), Some(r)) if r.commit.as_deref() == Some(commit.as_str()) => r,
@@ -431,25 +430,30 @@ impl RemoteRefs {
                 }
             }
         };
-        self.read.borrow_mut().insert(branch.into(), read.clone());
+        self.read.locked().insert(branch.into(), read.clone());
         Ok(read)
     }
 
-    /// The repository, as gix writes objects to it.
-    fn objects(&self) -> Result<&gix::Repository> {
+    /// The repository, as gix writes objects to it: opened once, and
+    /// taken into this thread at each call, as the bound core moves between
+    /// threads.
+    fn objects(&self) -> Result<gix::Repository> {
         if let Some(repo) = self.objects.get() {
-            return Ok(repo);
+            return Ok(repo.to_thread_local());
         }
         let dir = self.pushed.git_dir();
         let repo = gix::open(dir)
             .map_err(|e| anyhow!("opening the repository at {}: {e}", dir.display()))?;
-        Ok(self.objects.get_or_init(|| repo))
+        Ok(self
+            .objects
+            .get_or_init(|| repo.into_sync())
+            .to_thread_local())
     }
 
     /// A blob of `bytes` in the repository, written with no process (129).
     fn blob(&self, bytes: &[u8]) -> Result<String> {
-        let id = self
-            .objects()?
+        let repo = self.objects()?;
+        let id = repo
             .write_blob(bytes)
             .map_err(|e| anyhow!("writing a blob: {e}"))?;
         Ok(id.to_string())
@@ -624,7 +628,7 @@ impl RemoteRefs {
         // last fetched, readable, and the read says so.
         let fetched = match self.fetch(&name) {
             Ok(f) => {
-                self.stale.borrow_mut().remove(branch);
+                self.stale.locked().remove(branch);
                 self.fresh(branch, Some(true));
                 f
             }
@@ -642,7 +646,7 @@ impl RemoteRefs {
                     said: format!("{e:#}"),
                     note: None,
                 });
-                self.stale.borrow_mut().insert(branch.into(), refused);
+                self.stale.locked().insert(branch.into(), refused);
                 Some(last.0)
             }
         };
@@ -667,7 +671,7 @@ impl RemoteRefs {
         let mut out = Vec::new();
         for (path, (oid, bytes)) in self.tree(&commit)? {
             let seen = (oid, signer.to_string(), key.digest().to_string());
-            if let Some(known) = self.verified.borrow().get(&seen) {
+            if let Some(known) = self.verified.locked().get(&seen) {
                 out.extend(known.clone().unwrap_or_default());
                 continue;
             }
@@ -683,7 +687,7 @@ impl RemoteRefs {
                 }
             };
             out.extend(lines.clone().unwrap_or_default());
-            self.verified.borrow_mut().insert(seen, lines);
+            self.verified.locked().insert(seen, lines);
         }
         Ok(out)
     }
@@ -1161,7 +1165,9 @@ impl State for RemoteRefs {
     /// 129: once a tick's ask fetched them, the next answer reads what it
     /// fetched, with no fetch of its own.
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        if !self.asked.replace(false) && !self.held.get() {
+        if !self.asked.swap(false, std::sync::atomic::Ordering::SeqCst)
+            && !self.held.load(std::sync::atomic::Ordering::SeqCst)
+        {
             let spec = format!(
                 "+refs/sluice/hosts/*:refs/sluice-fetched/{}/hosts/*",
                 self.remote()
@@ -1278,7 +1284,7 @@ impl State for RemoteRefs {
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
-        self.stale.borrow().get(branch).cloned()
+        self.stale.locked().get(branch).cloned()
     }
 
     fn intake_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
@@ -1361,7 +1367,7 @@ impl State for RemoteRefs {
     }
 
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
-        let held = self.read.borrow().get(branch).cloned();
+        let held = self.read.locked().get(branch).cloned();
         let read = match held {
             Some(r) if r.version == read_at => r,
             _ => {
@@ -1400,11 +1406,11 @@ impl State for RemoteRefs {
         let commit = self.commit(&files, None, &format!("{branch} at {version}"))?;
         let name = state_ref(branch)?;
         if !self.push_leased(&commit, &name, read.commit.as_deref())? {
-            self.read.borrow_mut().remove(branch);
+            self.read.locked().remove(branch);
             self.fresh(branch, Some(false));
             return Ok(Written::Refused);
         }
-        self.read.borrow_mut().remove(branch);
+        self.read.locked().remove(branch);
         // Record 0122 (design D2): the state this write left is the state
         // this host holds of the remote, so what it reads with no fetch,
         // the home among it, is what it wrote.
@@ -1918,7 +1924,7 @@ mod tests {
     ) -> RemoteRefs {
         RemoteRefs::new(
             &repo.git_dir(),
-            Rc::new(world.pushed(repo)),
+            Arc::new(world.pushed(repo)),
             signing.map(|(signer, key)| Signing {
                 signer: signer.into(),
                 key,
@@ -2006,7 +2012,7 @@ mod tests {
         let (world, a, b) = two_hosts("rr-author");
         let named = RemoteRefs::new(
             &a.git_dir(),
-            Rc::new(world.pushed_as(&a, Some(Rc::new(Named)))),
+            Arc::new(world.pushed_as(&a, Some(Arc::new(Named)))),
             None,
         );
         assert_eq!(

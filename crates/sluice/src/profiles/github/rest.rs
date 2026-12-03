@@ -667,7 +667,7 @@ impl Forge for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use crate::profiles::github::fake::api::testing::{skipping, OnGitHub};
     use crate::profiles::github::fake::api::{self as fake, Trouble};
@@ -1003,7 +1003,7 @@ mod tests {
                 }] }),
             },
         );
-        let app = g.app(Rc::new(Policy::round()));
+        let app = g.app(Arc::new(Policy::round()));
         let e = app.requests(&o_r(), "main").unwrap_err();
         let l = crate::retry::limited(&e).unwrap_or_else(|| panic!("not limited: {e:#}"));
         assert_eq!(l.until.timestamp(), reset.timestamp());

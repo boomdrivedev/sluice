@@ -120,7 +120,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context as _, Result};
@@ -141,22 +141,23 @@ pub use worktrees::{GitWorktrees, Worktrees};
 /// and limits, under the executor its runs had, writing what the
 /// toolchain and the executor need in the directory given: the check
 /// seam's, handed to this profile by the binding (rule core.2).
-pub type ReleaseBuilder = Box<dyn Fn(&Place, &Settings, &Limits, &Path) -> Result<Option<Request>>>;
+pub type ReleaseBuilder =
+    Box<dyn Fn(&Place, &Settings, &Limits, &Path) -> Result<Option<Request>> + Send + Sync>;
 
 /// Whether the policy's `[tests]` name a release command, read from them
 /// alone, with nothing made: the check seam's, handed to this profile by
 /// the binding beside its [`ReleaseBuilder`] (rule core.2; record 0120 as
 /// amended 2026-11-17).
-pub type ReleaseNamed = Box<dyn Fn(&Settings) -> Result<bool>>;
+pub type ReleaseNamed = Box<dyn Fn(&Settings) -> Result<bool> + Send + Sync>;
 
 /// Ends what the engine holds for a place: the check seam's, handed to
 /// this profile by the binding (rule core.2; record 0121).
-pub type ContainerEnd = Box<dyn Fn(&Place) -> Result<()>>;
+pub type ContainerEnd = Box<dyn Fn(&Place) -> Result<()> + Send + Sync>;
 
 /// The runs of a repository's places as this profile ends and releases
 /// them: [`Runs`], whose supervisors and release commands are processes
 /// of their own (34, 95, 123; rule core.10).
-pub trait PlaceRuns {
+pub trait PlaceRuns: Send + Sync {
     /// [`Runs::any_going`].
     fn any_going(&self, place: &str) -> Result<bool>;
     /// [`Runs::discard`].
@@ -743,7 +744,7 @@ fn free_ports(dir: &Path, ports: &BTreeMap<String, String>, record: &Path) -> Re
 
 pub struct Places {
     common: PathBuf,
-    runs: Rc<dyn PlaceRuns>,
+    runs: Arc<dyn PlaceRuns>,
     /// Where the host's ports are held; the default when `None`.
     ports: Option<PathBuf>,
     /// The directory standing for the user's, [`user_scratch`] when
@@ -756,19 +757,19 @@ pub struct Places {
     /// `None`.
     containers: Option<ContainerEnd>,
     /// The repository's worktrees, as git keeps them.
-    worktrees: Rc<dyn Worktrees>,
+    worktrees: Arc<dyn Worktrees>,
     /// Whether a port of the host is free, as [`port_free`] reads the
     /// host's own: the one reading of the host's listeners a place's ports
     /// are held against.
-    free: Rc<dyn Fn(u16) -> bool>,
+    free: Arc<dyn Fn(u16) -> bool + Send + Sync>,
     /// The repository's key, [`repository_key`], once made.
-    key: std::cell::OnceCell<String>,
+    key: std::sync::OnceLock<String>,
 }
 
 impl Places {
     /// The places of the repository whose common directory is `common`,
     /// made and removed as `worktrees` keeps them, their runs `runs`.
-    pub fn new(common: &Path, worktrees: Rc<dyn Worktrees>, runs: Rc<dyn PlaceRuns>) -> Self {
+    pub fn new(common: &Path, worktrees: Arc<dyn Worktrees>, runs: Arc<dyn PlaceRuns>) -> Self {
         Places {
             common: common.to_path_buf(),
             worktrees,
@@ -777,16 +778,16 @@ impl Places {
             scratch_root: None,
             release: None,
             containers: None,
-            free: Rc::new(port_free),
-            key: std::cell::OnceCell::new(),
+            free: Arc::new(port_free),
+            key: std::sync::OnceLock::new(),
         }
     }
 
     /// Read whether a port of the host is free with `free`, in place of
     /// the host's own listeners: a unit's table of the ports in use.
     #[cfg(test)]
-    pub fn probing_ports(mut self, free: impl Fn(u16) -> bool + 'static) -> Self {
-        self.free = Rc::new(free);
+    pub fn probing_ports(mut self, free: impl Fn(u16) -> bool + Send + Sync + 'static) -> Self {
+        self.free = Arc::new(free);
         self
     }
 
@@ -2178,12 +2179,13 @@ mod tests {
         PlaceRuns, Places, Ports, Worktrees,
     };
     use crate::runs::{dir_name, ReleaseWith, Runs};
+    use crate::Locked as _;
     use sluice_seams::{
         CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
     };
     use std::collections::BTreeMap;
     use std::path::Path;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     fn last() -> LastResult {
         LastResult {
@@ -2308,8 +2310,8 @@ mod tests {
         std::fs::write(root.join("not-a-dir"), "").unwrap();
         let places = Places::new(
             &root,
-            Rc::new(GitWorktrees::new(&root)),
-            Rc::new(Runs::new(&root, "sluice".into())),
+            Arc::new(GitWorktrees::new(&root)),
+            Arc::new(Runs::new(&root, "sluice".into())),
         )
         .with_ports(root.join("not-a-dir/blocks"));
         let name = "try/main/90";
@@ -2336,8 +2338,8 @@ mod tests {
         let open = || {
             Places::new(
                 &root,
-                Rc::new(GitWorktrees::new(&root)),
-                Rc::new(Runs::new(&root, "sluice".into())),
+                Arc::new(GitWorktrees::new(&root)),
+                Arc::new(Runs::new(&root, "sluice".into())),
             )
             .with_ports(root.join("blocks"))
         };
@@ -2452,8 +2454,8 @@ mod tests {
         let root = Path::new("/s");
         let places = Places::new(
             common,
-            Rc::new(GitWorktrees::new(common)),
-            Rc::new(Runs::new(common, "sluice".into())),
+            Arc::new(GitWorktrees::new(common)),
+            Arc::new(Runs::new(common, "sluice".into())),
         )
         .with_scratch_root(root.into());
         for name in [
@@ -2541,8 +2543,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let places = Places::new(
             &root,
-            Rc::new(GitWorktrees::new(&root)),
-            Rc::new(Runs::new(&root, "sluice".into())),
+            Arc::new(GitWorktrees::new(&root)),
+            Arc::new(Runs::new(&root, "sluice".into())),
         )
         .with_scratch_root(root.join("user"));
         let users = places.repository_dir().unwrap().join("abcdef0123");
@@ -2667,15 +2669,15 @@ mod tests {
     /// process: a checkout added is a folder, and one locked is refused
     /// removal in git's words, as `git worktree remove --force` refuses it.
     #[derive(Default)]
-    struct Kept(std::cell::RefCell<BTreeMap<std::path::PathBuf, Listed>>);
+    struct Kept(std::sync::Mutex<BTreeMap<std::path::PathBuf, Listed>>);
 
     impl Worktrees for Kept {
         fn listed(&self, path: &Path) -> anyhow::Result<bool> {
-            Ok(self.0.borrow().contains_key(path))
+            Ok(self.0.locked().contains_key(path))
         }
 
         fn entry(&self, path: &Path) -> anyhow::Result<Option<Listed>> {
-            Ok(self.0.borrow().get(path).cloned())
+            Ok(self.0.locked().get(path).cloned())
         }
 
         fn checked_out(&self) -> anyhow::Result<Vec<CheckedOut>> {
@@ -2684,7 +2686,7 @@ mod tests {
 
         fn add(&self, path: &Path, rev: &Rev) -> anyhow::Result<()> {
             std::fs::create_dir_all(path)?;
-            self.0.borrow_mut().insert(
+            self.0.locked().insert(
                 path.to_path_buf(),
                 Listed {
                     head: Some(rev.clone()),
@@ -2699,20 +2701,20 @@ mod tests {
         }
 
         fn unlock(&self, path: &Path) -> anyhow::Result<()> {
-            if let Some(listed) = self.0.borrow_mut().get_mut(path) {
+            if let Some(listed) = self.0.locked().get_mut(path) {
                 listed.locked = None;
             }
             Ok(())
         }
 
         fn remove(&self, path: &Path) -> anyhow::Result<Result<(), String>> {
-            if let Some(why) = self.0.borrow().get(path).and_then(|l| l.locked.clone()) {
+            if let Some(why) = self.0.locked().get(path).and_then(|l| l.locked.clone()) {
                 return Ok(Err(format!(
                     "fatal: cannot remove a locked working tree, lock reason: {why}"
                 )));
             }
             std::fs::remove_dir_all(path)?;
-            self.0.borrow_mut().remove(path);
+            self.0.locked().remove(path);
             Ok(Ok(()))
         }
 
@@ -2756,8 +2758,8 @@ mod tests {
 
     /// The places of a repository whose common directory is `dir`, over
     /// `kept` and no runs.
-    fn kept_places(dir: &Dir, kept: &Rc<Kept>) -> Places {
-        Places::new(&dir.0, kept.clone(), Rc::new(NoRuns)).with_scratch_root(dir.0.join("u"))
+    fn kept_places(dir: &Dir, kept: &Arc<Kept>) -> Places {
+        Places::new(&dir.0, kept.clone(), Arc::new(NoRuns)).with_scratch_root(dir.0.join("u"))
     }
 
     /// 123, record 0122 (design D4): a candidate's checkout locked for any
@@ -2767,7 +2769,7 @@ mod tests {
     #[test]
     fn a_checkout_locked_for_another_reason_is_held() {
         let dir = Dir::new("locked-held");
-        let kept = Rc::new(Kept::default());
+        let kept = Arc::new(Kept::default());
         let p = kept_places(&dir, &kept);
         let name = "sluice/try/bolt/x/1";
         let rev = Rev("0123456789abcdef0123456789abcdef01234567".into());
@@ -2776,7 +2778,7 @@ mod tests {
             ("", "no reason given"),
         ] {
             let place = p.materialize(name, &rev, &Settings::new()).unwrap();
-            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = Some(reason.into());
+            kept.0.locked().get_mut(&place.path).unwrap().locked = Some(reason.into());
             let err = format!("{:#}", p.release(name).unwrap_err());
             assert!(
                 err.contains(&format!(
@@ -2788,7 +2790,7 @@ mod tests {
             );
             assert!(place.path.is_dir(), "the checkout stays");
             assert_eq!(p.made().unwrap(), [name]);
-            kept.0.borrow_mut().get_mut(&place.path).unwrap().locked = None;
+            kept.0.locked().get_mut(&place.path).unwrap().locked = None;
             p.release(name).unwrap();
             assert!(!place.path.exists());
             assert!(p.made().unwrap().is_empty());
@@ -2801,7 +2803,7 @@ mod tests {
     #[test]
     fn a_worktrees_place_is_gone_only_with_its_folder() {
         let dir = Dir::new("session-gone");
-        let kept = Rc::new(Kept::default());
+        let kept = Arc::new(Kept::default());
         let p = kept_places(&dir, &kept);
         let worktree = dir.0.join("wt");
         std::fs::create_dir_all(&worktree).unwrap();

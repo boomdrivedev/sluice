@@ -12,7 +12,6 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -141,7 +140,7 @@ pub fn has_sluice(repository: &Path) -> Result<bool> {
         repository,
         std::env::current_exe()?,
         crate::instance::Instance::from_file(None, 1)?,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
     )?;
     sluice_seams::State::hold(&bound.state);
     if !sluice_seams::State::branches(&bound.state)?.is_empty() {
@@ -178,7 +177,7 @@ pub fn in_play(
         repository,
         std::env::current_exe()?,
         instance,
-        Rc::new(crate::retry::Policy::round().recording_where_set()),
+        Arc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
         Some(stores),
     )?;

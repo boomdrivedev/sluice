@@ -8,10 +8,11 @@
 
 mod support;
 
-use std::cell::{Cell, RefCell};
+use sluice::Locked as _;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
@@ -57,9 +58,9 @@ fn peer(name: &str) -> sluice_core::Peer {
 /// keeps of GitHub.
 struct Host {
     peer: sluice_core::Peer,
-    refs: Rc<FakeRefs>,
+    refs: Arc<FakeRefs>,
     pulls: Pulls,
-    dir: Rc<Scratch>,
+    dir: Arc<Scratch>,
 }
 
 /// The repository's git as the pull request driver reaches it, over the
@@ -67,13 +68,13 @@ struct Host {
 /// standing for GitHub holds for it, as GitHub's `refs/pull/<n>/head` is.
 struct FakeRefs {
     world: World,
-    forge: Rc<FileForge>,
+    forge: Arc<FileForge>,
     /// The host's own refs the driver fetched into.
-    own: RefCell<BTreeMap<String, Rev>>,
+    own: Mutex<BTreeMap<String, Rev>>,
     /// Each branch pushed to GitHub, in order, with what was pushed.
-    pushed: RefCell<Vec<(String, Rev)>>,
+    pushed: Mutex<Vec<(String, Rev)>>,
     /// The pull requests whose head GitHub serves no longer.
-    headless: RefCell<BTreeSet<u64>>,
+    headless: Mutex<BTreeSet<u64>>,
 }
 
 impl RequestRefs for FakeRefs {
@@ -117,7 +118,7 @@ impl RemoteRefs for FakeRemote<'_> {
     }
 
     fn read_ref(&self, name: &str) -> Result<Option<Rev>> {
-        Ok(self.0.own.borrow().get(name).cloned())
+        Ok(self.0.own.locked().get(name).cloned())
     }
 
     fn fetch_ref(&self, src: &str, dst: &str) -> Result<Option<Rev>> {
@@ -126,22 +127,19 @@ impl RemoteRefs for FakeRemote<'_> {
             .and_then(|s| s.strip_suffix("/head"))
             .and_then(|n| n.parse().ok())
             .ok_or_else(|| anyhow!("GitHub holds no {src}"))?;
-        if self.0.headless.borrow().contains(&n) {
+        if self.0.headless.locked().contains(&n) {
             return Ok(None);
         }
         let Some(pull) = self.0.forge.pull(&repo(), n)? else {
             return Ok(None);
         };
         let head = Rev::new(pull.head);
-        self.0.own.borrow_mut().insert(dst.into(), head.clone());
+        self.0.own.locked().insert(dst.into(), head.clone());
         Ok(Some(head))
     }
 
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
-        self.0
-            .pushed
-            .borrow_mut()
-            .push((branch.into(), rev.clone()));
+        self.0.pushed.locked().push((branch.into(), rev.clone()));
         self.0.forge.pushed(branch, &rev.0)
     }
 }
@@ -154,14 +152,14 @@ impl RemoteRefs for FakeRemote<'_> {
 /// `src/profiles/github/tests.rs`).
 struct Stamped {
     world: World,
-    forge: Rc<FileForge>,
-    spent: Rc<RefCell<Option<Limited>>>,
+    forge: Arc<FileForge>,
+    spent: Arc<Mutex<Option<Limited>>>,
 }
 
 impl Stamped {
     fn now(&self) -> Result<&FileForge> {
         let at = self.world.now();
-        if let Some(l) = self.spent.borrow().as_ref().filter(|l| at < l.until) {
+        if let Some(l) = self.spent.locked().as_ref().filter(|l| at < l.until) {
             return Err(l.clone().into());
         }
         self.forge.stamp_at(at);
@@ -305,25 +303,25 @@ impl Pause for Rounds {
 /// `main` and takes its requests in (C.6; 137; design D28).
 struct OnGitHub {
     f: Fakes,
-    forge: Rc<FileForge>,
+    forge: Arc<FileForge>,
     /// Each host that has run a command, by name.
-    hosts: RefCell<BTreeMap<String, Rc<Host>>>,
+    hosts: Mutex<BTreeMap<String, Arc<Host>>>,
     /// The host the next command runs on.
-    here: RefCell<String>,
+    here: Mutex<String>,
     /// The hosts' `[forge] discovery`.
     discovery: Cell<Duration>,
     /// The `[peers]` lease and liveness each host is set up with, where a
     /// test gives one.
-    leases: RefCell<BTreeMap<String, (Duration, Duration)>>,
+    leases: Mutex<BTreeMap<String, (Duration, Duration)>>,
     /// The signer each host signs as, where a test gives one.
-    signers: RefCell<BTreeMap<String, String>>,
+    signers: Mutex<BTreeMap<String, String>>,
     /// Each host's state on disk, which outlives its processes.
-    dirs: RefCell<BTreeMap<String, Rc<Scratch>>>,
+    dirs: Mutex<BTreeMap<String, Arc<Scratch>>>,
     /// Whether main's check is mended, so a file named `broken` no longer
     /// fails it.
-    mended: Rc<Cell<bool>>,
+    mended: Arc<std::sync::atomic::AtomicBool>,
     /// GitHub's allowance of calls, where it is spent.
-    spent: Rc<RefCell<Option<Limited>>>,
+    spent: Arc<Mutex<Option<Limited>>>,
     _dir: Scratch,
 }
 
@@ -418,60 +416,60 @@ impl OnGitHub {
         // `main`'s one gate task reads every file, and fails on a tree
         // holding one named `broken`.
         f.world.task("app:test", "");
-        let mended = Rc::new(Cell::new(false));
+        let mended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mending = mended.clone();
         f.world.fails_when("app:test", move |t| {
-            !mending.get() && t.contains_key("broken")
+            !mending.load(std::sync::atomic::Ordering::SeqCst) && t.contains_key("broken")
         });
         f.world.on_remote("main");
         f.world.be_host("a");
         f.world.signs_as("a");
         let dir = Scratch::new("requests");
-        let forge = Rc::new(FileForge::new(&dir.path().join("github.json"), &repo()));
+        let forge = Arc::new(FileForge::new(&dir.path().join("github.json"), &repo()));
         forge.stamp_at(f.world.now());
         OnGitHub {
             f,
             forge,
-            hosts: RefCell::default(),
-            here: RefCell::new("a".into()),
+            hosts: Mutex::default(),
+            here: Mutex::new("a".into()),
             discovery: Cell::new(DISCOVERY),
-            leases: RefCell::default(),
-            signers: RefCell::default(),
-            dirs: RefCell::default(),
+            leases: Mutex::default(),
+            signers: Mutex::default(),
+            dirs: Mutex::default(),
             mended,
-            spent: Rc::default(),
+            spent: Arc::default(),
             _dir: dir,
         }
     }
 
     /// The host the next command runs on, made at its first command.
-    fn host(&self) -> Rc<Host> {
-        let name = self.here.borrow().clone();
-        if let Some(h) = self.hosts.borrow().get(&name) {
+    fn host(&self) -> Arc<Host> {
+        let name = self.here.locked().clone();
+        if let Some(h) = self.hosts.locked().get(&name) {
             return h.clone();
         }
         let mut peer = peer(&name);
         peer.signer = Some(self.signer(&name));
-        if let Some((lease, alive)) = self.leases.borrow().get(&name) {
+        if let Some((lease, alive)) = self.leases.locked().get(&name) {
             (peer.lease, peer.alive) = (*lease, *alive);
         }
         let dir = self
             .dirs
-            .borrow_mut()
+            .locked()
             .entry(name.clone())
-            .or_insert_with(|| Rc::new(Scratch::new(&format!("requests-{name}"))))
+            .or_insert_with(|| Arc::new(Scratch::new(&format!("requests-{name}"))))
             .clone();
-        let refs = Rc::new(FakeRefs {
+        let refs = Arc::new(FakeRefs {
             world: self.f.world.clone(),
             forge: self.forge.clone(),
-            own: RefCell::default(),
-            pushed: RefCell::default(),
-            headless: RefCell::default(),
+            own: Mutex::default(),
+            pushed: Mutex::default(),
+            headless: Mutex::default(),
         });
         let pulls = Pulls::new(
             refs.clone(),
             dir.path(),
-            Some(Rc::new(Stamped {
+            Some(Arc::new(Stamped {
                 world: self.f.world.clone(),
                 forge: self.forge.clone(),
                 spent: self.spent.clone(),
@@ -480,26 +478,26 @@ impl OnGitHub {
             self.discovery.get(),
             peer.clone(),
         );
-        let host = Rc::new(Host {
+        let host = Arc::new(Host {
             peer,
             refs,
             pulls,
             dir,
         });
-        self.hosts.borrow_mut().insert(name, host.clone());
+        self.hosts.locked().insert(name, host.clone());
         host
     }
 
     /// This host's process starts afresh: what it held in memory is gone,
     /// and what it keeps on disk, the host's state, stands.
     fn restart(&self) {
-        let name = self.here.borrow().clone();
-        self.hosts.borrow_mut().remove(&name);
+        let name = self.here.locked().clone();
+        self.hosts.locked().remove(&name);
     }
 
     /// The next commands run on host `name`, signing as its signer.
     fn be(&self, name: &str) {
-        *self.here.borrow_mut() = name.into();
+        *self.here.locked() = name.into();
         self.f.world.be_host(name);
         self.f.world.signs_as(&self.signer(name));
     }
@@ -507,7 +505,7 @@ impl OnGitHub {
     /// The signer host `name` signs as: its own name, unless set otherwise.
     fn signer(&self, name: &str) -> String {
         self.signers
-            .borrow()
+            .locked()
             .get(name)
             .cloned()
             .unwrap_or_else(|| name.into())
@@ -515,7 +513,7 @@ impl OnGitHub {
 
     /// Host `name` signs as `signer`, set before its first command.
     fn signs(&self, name: &str, signer: &str) {
-        self.signers.borrow_mut().insert(name.into(), signer.into());
+        self.signers.locked().insert(name.into(), signer.into());
     }
 
     /// Host `name` keeps main: a round of it takes the lead (72, 137). The
@@ -586,7 +584,7 @@ impl OnGitHub {
     /// command.
     fn discovery(&self, every: Duration) {
         self.discovery.set(every);
-        self.hosts.borrow_mut().clear();
+        self.hosts.locked().clear();
     }
 
     /// The host main's records name as keeping it (72, 137; design D25);
@@ -855,7 +853,7 @@ impl OnGitHub {
         self.host()
             .refs
             .pushed
-            .borrow()
+            .locked()
             .iter()
             .rev()
             .find(|(b, _)| b == branch)
@@ -866,7 +864,7 @@ impl OnGitHub {
     /// `false`, serves it again, its branch pushed again.
     fn headless(&self, n: u64, gone: bool) {
         let host = self.host();
-        let mut headless = host.refs.headless.borrow_mut();
+        let mut headless = host.refs.headless.locked();
         match gone {
             true => headless.insert(n),
             false => headless.remove(&n),
@@ -3089,7 +3087,7 @@ impl OnGitHub {
     /// returns when it ends.
     fn spent_for(&self, minutes: i64) -> DateTime<Utc> {
         let until = self.f.world.now() + chrono::Duration::minutes(minutes);
-        *self.spent.borrow_mut() = Some(Limited {
+        *self.spent.locked() = Some(Limited {
             app: APP,
             until,
             words: SPENT.into(),
@@ -3978,7 +3976,7 @@ fn a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch()
     g.submitted(&w, &["--no-wait"]);
     let pull = g.pull_from("unit/beside");
     assert_eq!(g.of(pull.number).len(), 1, "{:?}", g.subs());
-    let landing = RefCell::new(None);
+    let landing = std::cell::RefCell::new(None);
     let pause = Then(Cell::new(0), |k| {
         if k == 2 {
             *landing.borrow_mut() =
@@ -5304,7 +5302,7 @@ fn taken_in_again_while_github_keeps_the_check_failed() {
     let head = Rev::new(pull.head.clone());
     // main's check mended, as a commit onto main that changes it, so
     // `broken` no longer fails it.
-    g.mended.set(true);
+    g.mended.store(true, std::sync::atomic::Ordering::SeqCst);
     g.f.world
         .hand_commit("main", &[("check.mended", Some("x\n"))]);
     g.f.world.hold_runs(true);
@@ -5779,7 +5777,7 @@ fn a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it(
     let g = OnGitHub::with_bolt();
     g.f.world.hold_runs(true);
     g.moved_on_github(&[("b.txt", Some("b\n"))]);
-    let moved = RefCell::new(None);
+    let moved = std::cell::RefCell::new(None);
     let pause = Then(Cell::new(0), |k| {
         if k == 2 {
             let head = g.moved_on_github(&[("more.txt", Some("more\n"))]);

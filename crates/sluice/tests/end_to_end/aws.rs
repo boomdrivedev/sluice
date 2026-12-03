@@ -6,8 +6,6 @@
 //! fake in the test's own process (`tests/cli.rs`) and by the units of
 //! `src/profiles/codebuild/sdk.rs`.
 
-use std::rc::Rc;
-
 use sluice::profiles::codebuild::aws::Aws as _;
 use sluice::profiles::codebuild::sdk::Sdk;
 use sluice::retry::Policy;
@@ -31,7 +29,7 @@ fn the_aws_calls_over_http() {
     let sdk = Sdk::new(
         crate::support::aws::as_no_one(Some(served.url())),
         "us-east-1",
-        Rc::new(Policy::command()),
+        std::sync::Arc::new(Policy::command()),
     );
 
     assert_eq!(

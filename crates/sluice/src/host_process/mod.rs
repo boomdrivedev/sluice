@@ -1554,7 +1554,7 @@ fn binds(
     tokens: &crate::profiles::Tokens,
     stores: &Arc<crate::profiles::Stores>,
 ) -> Result<()> {
-    let retry = std::rc::Rc::new(crate::retry::Policy::round().recording_where_set());
+    let retry = std::sync::Arc::new(crate::retry::Policy::round().recording_where_set());
     if let Some(forge) = &instance.forge {
         crate::profiles::github::App::open(forge, retry.clone())?;
     }
@@ -2238,7 +2238,7 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
         &tasks::open_dir(repository),
         std::env::current_exe().ok()?,
         hosting.settings.instance(),
-        std::rc::Rc::new(crate::retry::Policy::round()),
+        std::sync::Arc::new(crate::retry::Policy::round()),
         &hosting.tokens,
         Some(&hosting.stores),
     );
@@ -2644,7 +2644,7 @@ fn results_of(
         &tasks::open_dir(repository),
         std::env::current_exe()?,
         hosting.settings.instance(),
-        std::rc::Rc::new(crate::retry::Policy::round().recording_where_set()),
+        std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
     )?;

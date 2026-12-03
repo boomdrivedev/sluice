@@ -6,14 +6,13 @@
 //! test's own process, starting no process and no git; git's own part,
 //! what a checkout holds and how git lists and locks one, is the contract
 //! test `tests/end_to_end/git.rs::the_git_worktree_places_against_real_git`.
-
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::profiles::places::{Listed, PlaceRuns, Places, Worktrees};
 use crate::runs::ReleaseWith;
+use crate::Locked as _;
 use anyhow::{bail, Result};
 use sluice_seams::{CheckedOut, Checkout, Place, Rev, Setting, Settings};
 
@@ -51,7 +50,7 @@ struct Entry {
 /// refuses one.
 #[derive(Default)]
 struct FakeWorktrees {
-    list: RefCell<BTreeMap<PathBuf, Entry>>,
+    list: Mutex<BTreeMap<PathBuf, Entry>>,
 }
 
 impl FakeWorktrees {
@@ -65,7 +64,7 @@ impl FakeWorktrees {
     /// session's is.
     fn on_branch(&self, path: &Path, branch: &str, head: &Rev) {
         std::fs::create_dir_all(path).unwrap();
-        self.list.borrow_mut().insert(
+        self.list.locked().insert(
             FakeWorktrees::key(path),
             Entry {
                 head: head.clone(),
@@ -80,26 +79,26 @@ impl FakeWorktrees {
     /// 2026-11-10: `Directory not empty`, then `is not a working tree`).
     fn forget(&self, path: &Path) {
         assert!(path.is_dir());
-        self.list.borrow_mut().remove(&FakeWorktrees::key(path));
+        self.list.locked().remove(&FakeWorktrees::key(path));
     }
 
     /// The checkout at `path` locked with `reason`, as `git worktree lock`
     /// or an add stopped part way leaves it.
     fn lock(&self, path: &Path, reason: &str) {
-        let mut list = self.list.borrow_mut();
+        let mut list = self.list.locked();
         list.get_mut(&FakeWorktrees::key(path)).unwrap().locked = Some(reason.into());
     }
 }
 
 impl Worktrees for FakeWorktrees {
     fn listed(&self, path: &Path) -> Result<bool> {
-        Ok(self.list.borrow().contains_key(&FakeWorktrees::key(path)))
+        Ok(self.list.locked().contains_key(&FakeWorktrees::key(path)))
     }
 
     fn entry(&self, path: &Path) -> Result<Option<Listed>> {
         Ok(self
             .list
-            .borrow()
+            .locked()
             .get(&FakeWorktrees::key(path))
             .map(|e| Listed {
                 head: Some(e.head.clone()),
@@ -110,7 +109,7 @@ impl Worktrees for FakeWorktrees {
     fn checked_out(&self) -> Result<Vec<CheckedOut>> {
         Ok(self
             .list
-            .borrow()
+            .locked()
             .iter()
             .filter_map(|(path, e)| {
                 e.branch.as_ref().map(|b| CheckedOut {
@@ -127,7 +126,7 @@ impl Worktrees for FakeWorktrees {
             bail!("'{}' already exists", path.display());
         }
         std::fs::create_dir_all(path)?;
-        self.list.borrow_mut().insert(
+        self.list.locked().insert(
             FakeWorktrees::key(path),
             Entry {
                 head: rev.clone(),
@@ -143,7 +142,7 @@ impl Worktrees for FakeWorktrees {
     }
 
     fn unlock(&self, path: &Path) -> Result<()> {
-        if let Some(e) = self.list.borrow_mut().get_mut(&FakeWorktrees::key(path)) {
+        if let Some(e) = self.list.locked().get_mut(&FakeWorktrees::key(path)) {
             e.locked = None;
         }
         Ok(())
@@ -151,7 +150,7 @@ impl Worktrees for FakeWorktrees {
 
     fn remove(&self, path: &Path) -> Result<std::result::Result<(), String>> {
         let key = FakeWorktrees::key(path);
-        if let Some(why) = self.list.borrow().get(&key).and_then(|e| e.locked.clone()) {
+        if let Some(why) = self.list.locked().get(&key).and_then(|e| e.locked.clone()) {
             return Ok(Err(format!(
                 "fatal: cannot remove a locked working tree, lock reason: {why}"
             )));
@@ -159,12 +158,12 @@ impl Worktrees for FakeWorktrees {
         if path.exists() {
             std::fs::remove_dir_all(path)?;
         }
-        self.list.borrow_mut().remove(&key);
+        self.list.locked().remove(&key);
         Ok(Ok(()))
     }
 
     fn prune(&self) -> Result<()> {
-        self.list.borrow_mut().retain(|p, _| p.exists());
+        self.list.locked().retain(|p, _| p.exists());
         Ok(())
     }
 }
@@ -175,17 +174,17 @@ impl Worktrees for FakeWorktrees {
 #[derive(Default)]
 struct FakeRuns {
     dir: PathBuf,
-    calls: RefCell<Vec<String>>,
-    going: RefCell<BTreeSet<String>>,
-    failing: RefCell<Option<String>>,
+    calls: Mutex<Vec<String>>,
+    going: Mutex<BTreeSet<String>>,
+    failing: Mutex<Option<String>>,
     /// The places whose runs stored a release command.
-    stored: RefCell<BTreeSet<String>>,
+    stored: Mutex<BTreeSet<String>>,
 }
 
 impl FakeRuns {
     fn noted(&self, call: String) -> Result<()> {
-        self.calls.borrow_mut().push(call);
-        match self.failing.borrow().as_ref() {
+        self.calls.locked().push(call);
+        match self.failing.locked().as_ref() {
             Some(words) => bail!("{words}"),
             None => Ok(()),
         }
@@ -194,7 +193,7 @@ impl FakeRuns {
     /// The calls made of `name`, each by its method alone.
     fn of(&self, name: &str) -> Vec<String> {
         self.calls
-            .borrow()
+            .locked()
             .iter()
             .filter_map(|c| {
                 let (method, rest) = c.split_once(' ')?;
@@ -206,18 +205,18 @@ impl FakeRuns {
 
 impl PlaceRuns for FakeRuns {
     fn any_going(&self, place: &str) -> Result<bool> {
-        Ok(self.going.borrow().contains(place))
+        Ok(self.going.locked().contains(place))
     }
     fn discard(&self, name: &str) -> Result<()> {
-        self.calls.borrow_mut().push(format!("discard {name}"));
+        self.calls.locked().push(format!("discard {name}"));
         Ok(())
     }
     fn discard_all(&self, place: &str) -> Result<()> {
-        self.calls.borrow_mut().push(format!("discard_all {place}"));
+        self.calls.locked().push(format!("discard_all {place}"));
         Ok(())
     }
     fn end_keeping(&self, name: &str) -> Result<()> {
-        self.calls.borrow_mut().push(format!("end_keeping {name}"));
+        self.calls.locked().push(format!("end_keeping {name}"));
         Ok(())
     }
     fn release_dir(&self, place: &str) -> PathBuf {
@@ -225,7 +224,7 @@ impl PlaceRuns for FakeRuns {
     }
     fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
         self.noted(format!("release_gone {name} {}", cwd.display()))?;
-        Ok(self.stored.borrow().contains(name))
+        Ok(self.stored.locked().contains(name))
     }
     fn remove(&self, name: &str) -> Result<()> {
         self.noted(format!("remove {name}"))
@@ -240,7 +239,7 @@ impl PlaceRuns for FakeRuns {
             ReleaseWith::LastRun => "last-run".to_string(),
             ReleaseWith::Fresh(None) => {
                 let call = format!("remove_all_with {place} none");
-                self.calls.borrow_mut().push(call);
+                self.calls.locked().push(call);
                 return Ok(());
             }
             ReleaseWith::Fresh(Some(r)) => r.release.unwrap_or(r.argv).join(" "),
@@ -254,11 +253,11 @@ impl PlaceRuns for FakeRuns {
 /// the ports something else on the host listens on.
 struct Repo {
     common: PathBuf,
-    worktrees: Rc<FakeWorktrees>,
-    runs: Rc<FakeRuns>,
+    worktrees: Arc<FakeWorktrees>,
+    runs: Arc<FakeRuns>,
     user: Scratch,
     ports: Scratch,
-    listened: Rc<RefCell<std::collections::BTreeSet<u16>>>,
+    listened: Arc<Mutex<std::collections::BTreeSet<u16>>>,
     _dir: Scratch,
 }
 
@@ -267,24 +266,24 @@ impl Repo {
         let dir = Scratch::new(name);
         let common = dir.path().join(name).join(".git");
         std::fs::create_dir_all(&common).unwrap();
-        let runs = Rc::new(FakeRuns {
+        let runs = Arc::new(FakeRuns {
             dir: dir.path().join("runs"),
             ..FakeRuns::default()
         });
         Repo {
             common,
-            worktrees: Rc::default(),
+            worktrees: Arc::default(),
             runs,
             user: Scratch::new("u"),
             ports: Scratch::new(&format!("{name}-ports")),
-            listened: Rc::default(),
+            listened: Arc::default(),
             _dir: dir,
         }
     }
 
     /// Something else on the host listens on `port` from now.
     fn listen(&self, port: u16) {
-        self.listened.borrow_mut().insert(port);
+        self.listened.locked().insert(port);
     }
 
     /// The directory standing for the user's scratch directory: a path
@@ -299,7 +298,7 @@ impl Repo {
         Places::new(&self.common, self.worktrees.clone(), self.runs.clone())
             .with_scratch_root(self.user_dir())
             .with_ports(self.ports.path().to_path_buf())
-            .probing_ports(move |port| !listened.borrow().contains(&port))
+            .probing_ports(move |port| !listened.locked().contains(&port))
     }
 
     /// The ports the host holds, `held/<port>`, each naming the record of
@@ -531,7 +530,7 @@ fn listed(repo: &Repo) -> Vec<PathBuf> {
 
 /// Whether the call `call` was made, as [`FakeRuns`] notes it.
 fn called(repo: &Repo, call: &str) -> bool {
-    repo.runs.calls.borrow().iter().any(|c| c == call)
+    repo.runs.calls.locked().iter().any(|c| c == call)
 }
 
 /// Session-runs-1 clause 90, 25: a session's worktree is adopted as
@@ -779,7 +778,7 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
     ));
     assert!(p.session_places().unwrap().is_empty());
 
-    *repo.runs.failing.borrow_mut() = Some("emulator still answers".into());
+    *repo.runs.failing.locked() = Some("emulator still answers".into());
     let e = p.release_session(&name, Some(&policy)).unwrap_err();
     assert!(format!("{e:#}").contains("emulator still answers"), "{e:#}");
     assert!(called(&repo, &format!("discard_all {name}")));
@@ -835,7 +834,7 @@ fn a_failed_session_release_keeps_its_place_with_what_failed() {
             "now",
         )
         .unwrap();
-    *repo.runs.failing.borrow_mut() = Some("release: usage: scripts/preview up".into());
+    *repo.runs.failing.locked() = Some("release: usage: scripts/preview up".into());
 
     let e = p.release_session(&place.name, None).unwrap_err();
     assert!(
@@ -864,7 +863,7 @@ fn a_failed_session_release_keeps_its_place_with_what_failed() {
         .unwrap();
     assert_eq!(again.tries, 2);
 
-    *repo.runs.failing.borrow_mut() = None;
+    *repo.runs.failing.locked() = None;
     p.free(&place.name).unwrap();
     assert!(p.session_places().unwrap().is_empty());
     assert!(!place.tmp.exists());
@@ -1246,7 +1245,7 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
     let repo = Repo::new("checkouts-preview-release-failed");
     let p = repo.places();
     let (name, place) = ported_preview(&p, &rev());
-    *repo.runs.failing.borrow_mut() = Some("usage: scripts/preview up".into());
+    *repo.runs.failing.locked() = Some("usage: scripts/preview up".into());
 
     p.release_preview(&name, None, 1).unwrap_err();
     let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
@@ -1260,7 +1259,7 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
     let kept = p.previews().unwrap()[0].release_failed.clone().unwrap();
     assert_eq!((kept.tries, kept.stopped), (2, true));
 
-    *repo.runs.failing.borrow_mut() = None;
+    *repo.runs.failing.locked() = None;
     let tried = repo.runs.of(&name).len();
     p.free(&name).unwrap();
     assert_eq!(
@@ -1275,15 +1274,15 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
 /// What a preview's containers' end saw at each call: the place it was
 /// handed, whether the checkout was there, how many ports were held, and
 /// what had been asked of its runs.
-type Seen = Rc<RefCell<Vec<(Place, bool, usize, Vec<String>)>>>;
+type Seen = Arc<Mutex<Vec<(Place, bool, usize, Vec<String>)>>>;
 
 /// The place profile of `repo`, ending a preview's containers by noting
 /// what each end was handed (record 0121, design D1, D3), refusing while
 /// `refusing` counts down; which containers an end removes is the check
 /// profile's, `src/profiles/checks/profile_tests.rs`'s.
-fn ending(repo: &Repo) -> (Places, Seen, Rc<std::cell::Cell<usize>>) {
-    let seen: Seen = Rc::default();
-    let refusing = Rc::new(std::cell::Cell::new(0));
+fn ending(repo: &Repo) -> (Places, Seen, Arc<std::sync::atomic::AtomicUsize>) {
+    let seen: Seen = Arc::default();
+    let refusing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (noted, refused, held, runs) = (
         seen.clone(),
         refusing.clone(),
@@ -1292,14 +1291,14 @@ fn ending(repo: &Repo) -> (Places, Seen, Rc<std::cell::Cell<usize>>) {
     );
     let p = repo.places().with_containers(Box::new(move |place| {
         let count = std::fs::read_dir(&held).map_or(0, |d| d.count());
-        noted.borrow_mut().push((
+        noted.locked().push((
             place.clone(),
             place.path.exists(),
             count,
             runs.of(&place.name),
         ));
-        if refused.get() > 0 {
-            refused.set(refused.get() - 1);
+        if refused.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            refused.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             bail!("could not remove the containers: publishes: the engine refused");
         }
         Ok(())
@@ -1320,7 +1319,7 @@ fn a_released_preview_ends_its_containers_before_its_ports_go() {
 
     assert!(p.release_preview(&name, None, 3).unwrap());
     assert_eq!(repo.runs.of(&name), ["release_keeping", "remove"]);
-    let seen = seen.borrow();
+    let seen = seen.locked();
     assert_eq!(seen.len(), 1);
     let (handed, checkout, held, ran) = &seen[0];
     assert_eq!(handed, &place, "the place its command was given");
@@ -1340,7 +1339,7 @@ fn a_gone_previews_containers_end_after_its_stored_release() {
     let repo = Repo::new("checkouts-preview-gone-containers");
     let (p, seen, _) = ending(&repo);
     let (name, place) = ported_preview(&p, &rev());
-    *repo.runs.failing.borrow_mut() = Some("sh: infra/release.sh: No such file".into());
+    *repo.runs.failing.locked() = Some("sh: infra/release.sh: No such file".into());
 
     std::fs::remove_dir_all(&place.path).unwrap();
     let gone = p.release_gone(&name).unwrap();
@@ -1351,7 +1350,7 @@ fn a_gone_previews_containers_end_after_its_stored_release() {
         repo.runs.of(&name),
         ["release_gone", "end_keeping", "discard"]
     );
-    let seen = seen.borrow();
+    let seen = seen.locked();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, place);
     assert_eq!(seen[0].2, 1, "its port went before its containers ended");
@@ -1377,7 +1376,7 @@ fn an_accepted_previews_containers_end_with_nothing_run() {
 
     p.free(&name).unwrap();
     assert_eq!(repo.runs.of(&name), ["end_keeping", "discard"]);
-    let seen = seen.borrow();
+    let seen = seen.locked();
     assert_eq!(seen.len(), 1);
     assert_eq!(
         (&seen[0].0, seen[0].1, seen[0].2, &seen[0].3[..]),
@@ -1401,7 +1400,7 @@ fn a_container_left_keeps_the_preview_and_its_ports() {
     let (name, place) = ported_preview(&p, &rev());
     let refused = "publishes: the engine refused";
 
-    refusing.set(1);
+    refusing.store(1, std::sync::atomic::Ordering::SeqCst);
     let e = format!("{:#}", p.release_preview(&name, None, 3).unwrap_err());
     assert!(e.contains("could not remove the containers"), "{e}");
     assert!(e.contains(refused), "{e}");
@@ -1412,7 +1411,7 @@ fn a_container_left_keeps_the_preview_and_its_ports() {
     assert_eq!(repo.held().len(), 1, "its port stays held");
 
     std::fs::remove_dir_all(&place.path).unwrap();
-    refusing.set(1);
+    refusing.store(1, std::sync::atomic::Ordering::SeqCst);
     let e = format!("{:#}", p.release_gone(&name).unwrap_err());
     assert!(e.contains(refused), "{e}");
     let listed = p.previews().unwrap();
@@ -1475,7 +1474,7 @@ fn a_deleted_checkouts_stored_release_runs_once_from_its_scratch_directory() {
     let p = repo.places();
     let settings = ported(&["web"], &ports(1).to_string());
     let place = p.materialize(NAME, &rev(), &settings).unwrap();
-    repo.runs.stored.borrow_mut().insert(NAME.into());
+    repo.runs.stored.locked().insert(NAME.into());
 
     std::fs::remove_dir_all(&place.path).unwrap();
     assert!(p.gone(NAME).unwrap());
@@ -1520,13 +1519,13 @@ fn a_gone_checkout_is_freed_whatever_its_stored_release_did() {
     let p = repo.places();
     let settings = ported(&["web"], &ports(1).to_string());
     let place = p.materialize(NAME, &rev(), &settings).unwrap();
-    *repo.runs.failing.borrow_mut() = Some("exit status: 2: usage: scripts/preview up".into());
+    *repo.runs.failing.locked() = Some("exit status: 2: usage: scripts/preview up".into());
     std::fs::remove_dir_all(&place.path).unwrap();
     let gone = p.release_gone(NAME).unwrap();
     assert!(gone.ran);
     let failed = gone.failed.expect("its failure is returned");
     assert!(failed.contains("usage: scripts/preview up"), "{failed}");
-    *repo.runs.failing.borrow_mut() = None;
+    *repo.runs.failing.locked() = None;
     left_behind(&repo, &place);
     assert!(p.made().unwrap().is_empty());
     assert!(!p.gone(NAME).unwrap());
@@ -1539,7 +1538,7 @@ fn a_gone_checkout_is_freed_whatever_its_stored_release_did() {
     );
 
     // Its gone release noted started before: nothing runs again.
-    repo.runs.stored.borrow_mut().insert(next_name.into());
+    repo.runs.stored.locked().insert(next_name.into());
     std::fs::remove_dir_all(&next.path).unwrap();
     let file = "sluice%2Ftry%2Fbolt%2Fx%2F2.json";
     let mut made = repo.record(file);
@@ -1605,7 +1604,7 @@ fn a_checkout_git_no_longer_lists_is_freed() {
 
     // Released once: its stored release runs, and what is left goes.
     let first = p.materialize(NAME, &rev(), &settings).unwrap();
-    repo.runs.stored.borrow_mut().insert(NAME.into());
+    repo.runs.stored.locked().insert(NAME.into());
     let _unlock = read_only(&first);
     repo.worktrees.forget(&first.path);
     assert!(p.gone(NAME).unwrap());
@@ -1989,14 +1988,14 @@ fn a_place_with_a_run_going_keeps_its_former_scratch_for_it() {
     let kept = repo.common.join("sluice/.tmp/fedcba9876");
     let name = session_from_before(&repo, &session, Some(&kept), &kept);
     // A run of it going, as its supervisor holds it.
-    repo.runs.going.borrow_mut().insert(name.clone());
+    repo.runs.going.locked().insert(name.clone());
 
     let beside = adopted(&p, &session).unwrap();
     assert_eq!(beside.tmp, kept);
     assert_eq!(record_of(&repo, &name)["scratch"].as_str(), kept.to_str());
     assert!(kept.join("kept").exists(), "its scratch was emptied");
 
-    repo.runs.going.borrow_mut().remove(&name);
+    repo.runs.going.locked().remove(&name);
     let next = adopted(&p, &session).unwrap();
     assert!(short_scratch(&repo, &next.tmp), "{}", next.tmp.display());
     assert!(next.tmp.join("kept").exists(), "its scratch was emptied");

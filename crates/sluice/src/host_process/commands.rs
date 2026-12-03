@@ -28,7 +28,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -415,7 +414,7 @@ fn bind(
         dir,
         std::env::current_exe()?,
         settings,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
     )?;

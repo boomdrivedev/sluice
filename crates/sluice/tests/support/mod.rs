@@ -8,6 +8,7 @@ pub mod child;
 pub mod guard;
 pub mod http;
 
+use sluice::Locked as _;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -758,7 +759,7 @@ fn overview_document(h: &sluice::host_process::Here<'_, '_>) -> serde_json::Valu
 #[derive(Default)]
 pub struct FakeProcess {
     reserved: usize,
-    kept: RefCell<sluice::host_process::pass::Kept>,
+    kept: std::sync::Mutex<sluice::host_process::pass::Kept>,
     /// The policies its passes read, kept across them as the host
     /// process's task keeps them (129).
     policies: sluice_core::Policies,
@@ -827,7 +828,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
         here: &sluice::host_process::Here<'_, '_>,
     ) -> anyhow::Result<sluice::host_process::pass::Report> {
         if ENDS.with(|e| e.replace(false)) {
-            *self.kept.borrow_mut() = Default::default();
+            *self.kept.locked() = Default::default();
             anyhow::bail!("sluice's host process ended");
         }
         PASSES.with(|p| p.set(p.get() + 1));
@@ -845,7 +846,7 @@ impl sluice::host_process::HostProcess for FakeProcess {
             here.pulls,
             here.clock,
             true,
-            &mut self.kept.borrow_mut(),
+            &mut self.kept.locked(),
         )
     }
 
