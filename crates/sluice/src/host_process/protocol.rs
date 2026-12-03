@@ -100,6 +100,11 @@ pub struct WorktreeLine {
     pub ahead: std::collections::BTreeMap<String, u64>,
     /// Each remote's address as it is configured, before any rewrite.
     pub remotes: std::collections::BTreeMap<String, String>,
+    /// The words of the last read, where it failed: the line keeps what
+    /// the last read that did not fail gave, and the follow reads again
+    /// at the next event or the backstop. A read error ends no follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// A submission a wait follows: its number and its branch.

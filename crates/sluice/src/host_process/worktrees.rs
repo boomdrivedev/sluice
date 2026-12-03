@@ -13,6 +13,11 @@
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
 //! A follow has no timer of its own.
 //!
+//! A read that fails ends no follow: the line says the failure and keeps
+//! what the last read gave, and the follow reads again at the next event
+//! or the backstop. Only a folder that no folder up from it holds a
+//! repository in ends its follow, after its one line.
+//!
 //! The followers of one folder share one follow and its one read in
 //! flight (`one-read-in-flight@46e5af6765be`), whatever connection each
 //! follows on; the follows of one repository's worktrees share its watch.
@@ -34,13 +39,30 @@ use super::Hosting;
 use crate::profiles::git_read;
 
 /// The events of each repository whose worktrees are followed: a count
-/// that moves at each file event that can change a worktree's line.
-#[derive(Default)]
-pub(crate) struct Events(Mutex<BTreeMap<PathBuf, watch::Sender<u64>>>);
+/// that moves at each file event that can change a worktree's line, and
+/// the backstop's count, for a follow whose first read failed.
+pub(crate) struct Events {
+    repositories: Mutex<BTreeMap<PathBuf, watch::Sender<u64>>>,
+    backstop: watch::Sender<u64>,
+}
+
+impl Default for Events {
+    fn default() -> Events {
+        Events {
+            repositories: Mutex::default(),
+            backstop: watch::Sender::new(0),
+        }
+    }
+}
 
 impl Events {
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, watch::Sender<u64>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.repositories.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The backstop's ticks, from now on.
+    pub fn backstop(&self) -> watch::Receiver<u64> {
+        self.backstop.subscribe()
     }
 
     /// The events of `repository`, from now on.
@@ -69,6 +91,7 @@ impl Events {
     /// follow of every repository reads its line again, for a change no
     /// event reported. A repository no follow holds any more is let go.
     pub fn all(&self) {
+        self.backstop.send_modify(|n| *n += 1);
         self.held().retain(|_, tx| {
             let held = tx.receiver_count() > 0;
             if held {
@@ -96,7 +119,8 @@ pub(crate) struct Following(#[allow(dead_code)] Arc<Shared>);
 /// Follow the worktree that holds `folder` for a subscription of
 /// `hosting`'s: the folder's follow that runs, or one started now, whose
 /// task reads the line at once and again as the module says. A folder in
-/// no repository gets its one line, which ends the follow.
+/// no repository gets its one line, which ends the follow; a first read
+/// that fails is said, and read again at the backstop.
 pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<WorktreeLine, Following> {
     let mut follows = hosting
         .worktree_follows
@@ -120,7 +144,8 @@ pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<Worktr
     let held = hosting.clone();
     hosting.connected.spawn(move |_| async move {
         let read = reader(held.clone(), folder);
-        let Some(first) = read(None).await else {
+        let backstop = held.worktree_events.backstop();
+        let Some(first) = first_line(&read, backstop, &lines, &token).await else {
             return;
         };
         let repository = first.repository.clone();
@@ -160,9 +185,38 @@ type Read = Box<
         + Sync,
 >;
 
+/// The first line of a follow that `read` gives with no failure; each
+/// failed read before it goes to `lines`, and is read again at the next of
+/// `backstop`. `None` where `token` ends the follow first.
+pub(crate) async fn first_line<F, Fut>(
+    read: &F,
+    mut backstop: watch::Receiver<u64>,
+    lines: &watch::Sender<Option<WorktreeLine>>,
+    token: &CancellationToken,
+) -> Option<WorktreeLine>
+where
+    F: Fn(Option<serde_json::Value>) -> Fut,
+    Fut: Future<Output = Option<WorktreeLine>>,
+{
+    loop {
+        match read(None).await {
+            Some(line) if line.error.is_none() => return Some(line),
+            Some(failed) => {
+                lines.send_replace(Some(failed));
+            }
+            None => {}
+        }
+        tokio::select! {
+            () = token.cancelled() => return None,
+            changed = backstop.changed() => changed.ok()?,
+        }
+    }
+}
+
 /// What reads `folder`'s line on `hosting`'s pool for blocking work, given
-/// the repository's overview, else the one its task holds: `None` where
-/// the read panicked.
+/// the repository's overview, else the one its task holds: a line with
+/// only its folder and the failure's words where the read failed, and
+/// `None` where it panicked.
 fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
     Box::new(move |overview| {
         let hosting = hosting.clone();
@@ -180,6 +234,11 @@ fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
                         });
                         revisions(overview.as_ref())
                     })
+                    .unwrap_or_else(|error| WorktreeLine {
+                        folder: folder.clone(),
+                        error: Some(error),
+                        ..Default::default()
+                    })
                 })
                 .await
                 .ok()
@@ -190,7 +249,8 @@ fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
 /// Reads a followed worktree's line again, with `read`, on each of
 /// `events`, the backstop's among them, and on each new document of
 /// `documents`; each line goes to `lines` where it differs from the one
-/// there. It ends with `token`.
+/// there. A read that failed keeps the line there, with the failure's
+/// words. It ends with `token`.
 pub(crate) async fn following_loop<F, Fut>(
     read: F,
     events: watch::Receiver<u64>,
@@ -220,8 +280,14 @@ pub(crate) async fn following_loop<F, Fut>(
             }
         }
         let overview = documents.as_ref().and_then(|d| d.borrow().clone());
-        if let Some(line) = read(overview).await {
+        if let Some(mut line) = read(overview).await {
             lines.send_if_modified(|held| {
+                if let (Some(error), Some(last)) = (line.error.take(), held.as_ref()) {
+                    line = WorktreeLine {
+                        error: Some(error),
+                        ..last.clone()
+                    };
+                }
                 let differs = held.as_ref() != Some(&line);
                 if differs {
                     *held = Some(line);
@@ -262,21 +328,21 @@ fn revisions(overview: Option<&serde_json::Value>) -> Vec<(String, String)> {
 /// `folder`'s line, read with gix: its repository, top, branch and head,
 /// how many commits of the head are not on each of the revisions that
 /// `revisions_of` gives for the repository, and the remotes' addresses as
-/// configured. A folder in no repository has none of them.
+/// configured. A folder that no folder up from it holds a repository in
+/// has none of them. Any other failure gives its words.
 pub fn line(
     folder: &Path,
     revisions_of: impl FnOnce(&Path) -> Vec<(String, String)>,
-) -> WorktreeLine {
+) -> Result<WorktreeLine, String> {
     let mut line = WorktreeLine {
         folder: folder.to_path_buf(),
         ..Default::default()
     };
-    let Ok(repo) = git_read::open(folder) else {
-        return line;
+    let failed = |e: anyhow::Error| format!("reading {}: {e:#}", folder.display());
+    let Some(repo) = git_read::found(folder).map_err(failed)? else {
+        return Ok(line);
     };
-    let Ok(seen) = git_read::seen(&repo, folder) else {
-        return line;
-    };
+    let seen = git_read::seen(&repo, folder).map_err(failed)?;
     let head = seen
         .head
         .as_deref()
@@ -296,7 +362,7 @@ pub fn line(
     line.top = seen.top;
     line.branch = seen.branch;
     line.head = seen.head;
-    line
+    Ok(line)
 }
 
 /// How many commits of `head` are not on `at`, as `git rev-list --count
@@ -393,6 +459,101 @@ mod tests {
             for (_, task) in follows {
                 task.await.unwrap();
             }
+        });
+    }
+
+    /// A read error ends no follow. A repository whose branch holds no
+    /// commit id fails to read, where a folder in no repository reads as
+    /// one with no repository. A first read that fails is said, and read
+    /// again at the backstop; a later one keeps the last line with the
+    /// failure's words, and the next read that does not fail clears them.
+    #[test]
+    fn a_read_error_ends_no_follow() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let nowhere = tempfile::tempdir().unwrap();
+            let none = line(nowhere.path(), |_| Vec::new()).unwrap();
+            assert_eq!(none.repository, None);
+            assert_eq!(none.error, None);
+            let broken = tempfile::tempdir().unwrap();
+            let git = broken.path().join(".git");
+            std::fs::create_dir_all(git.join("objects")).unwrap();
+            std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+            std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::write(git.join("refs/heads/main"), "no commit id\n").unwrap();
+            let failed = line(broken.path(), |_| Vec::new()).unwrap_err();
+            assert!(failed.starts_with("reading "), "{failed}");
+
+            // Each read's answer, in turn: failed, failed, then head 1.
+            let answers = Arc::new(Mutex::new(vec![Some("1".to_string()), None, None]));
+            let read = {
+                let answers = answers.clone();
+                move |_: Option<serde_json::Value>| {
+                    let head = answers.lock().unwrap().pop().unwrap_or(Some("2".into()));
+                    async move {
+                        Some(match head {
+                            Some(head) => WorktreeLine {
+                                head: Some(head),
+                                repository: Some("/r".into()),
+                                ..Default::default()
+                            },
+                            None => WorktreeLine {
+                                error: Some("reading /w: refused".into()),
+                                ..Default::default()
+                            },
+                        })
+                    }
+                }
+            };
+            let events = Events::default();
+            let (lines, mut rx) = watch::channel(None);
+            let token = CancellationToken::new();
+            let first = {
+                let waiting = first_line(&read, events.backstop(), &lines, &token);
+                tokio::pin!(waiting);
+                for _ in 0..2 {
+                    tokio::select! {
+                        _ = &mut waiting => panic!("a failed read is no first line"),
+                        changed = rx.changed() => changed.unwrap(),
+                    }
+                    assert_eq!(
+                        rx.borrow_and_update().as_ref().unwrap().error.as_deref(),
+                        Some("reading /w: refused")
+                    );
+                    events.all();
+                }
+                waiting.await
+            };
+            assert_eq!(first.unwrap().head.as_deref(), Some("1"));
+
+            // A later read that fails keeps the line held.
+            answers.lock().unwrap().push(None);
+            lines.send_replace(Some(WorktreeLine {
+                head: Some("1".into()),
+                repository: Some("/r".into()),
+                ..Default::default()
+            }));
+            rx.mark_unchanged();
+            let (repository_events, repository_rx) = watch::channel(0u64);
+            let task = tokio::spawn(following_loop(
+                read,
+                repository_rx,
+                None,
+                lines,
+                token.clone(),
+            ));
+            repository_events.send_modify(|n| *n += 1);
+            rx.changed().await.unwrap();
+            let held = rx.borrow_and_update().clone().unwrap();
+            assert_eq!(held.head.as_deref(), Some("1"), "{held:?}");
+            assert_eq!(held.repository.as_deref(), Some(Path::new("/r")));
+            assert_eq!(held.error.as_deref(), Some("reading /w: refused"));
+            repository_events.send_modify(|n| *n += 1);
+            rx.changed().await.unwrap();
+            let held = rx.borrow().clone().unwrap();
+            assert_eq!(held.head.as_deref(), Some("2"));
+            assert_eq!(held.error, None);
+            token.cancel();
+            task.await.unwrap();
         });
     }
 }

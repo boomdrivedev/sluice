@@ -153,7 +153,13 @@ both. `sluice host` sends a new kind of line:
 ```
 
 - `repository` is the common folder, absolute with no links; null for a
-  folder in no repository, which then leaves the subscription.
+  folder in no repository, which then leaves the subscription. Only a
+  folder that no folder up from it holds a repository in reads so.
+- `error`, present only where the last read failed, gives the failure's
+  words, and the other fields stay as the last read that did not fail
+  gave them. A read that fails ends no follow: `sluice host` reads again
+  at the next event or its backstop, as a refused read ends no watch
+  (`a-refused-read-ends-no-watch@ea8e09104f65`).
 - `top` is the worktree's top; null in a bare repository or its git
   folder. `branch` is null for a detached head. `head` is null where the
   branch has no commit.

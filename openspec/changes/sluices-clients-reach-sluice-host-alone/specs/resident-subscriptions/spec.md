@@ -26,6 +26,15 @@ A client SHALL follow a worktree on its subscription with a line `{"worktree": "
 - **WHEN** a subscription follows a folder that is in no git repository
 - **THEN** the client gets one line with that `folder` and `repository` null, and no other line for it
 
+### Requirement: A worktree's read that fails ends no follow
+
+A read of a followed worktree that fails SHALL end no follow. `sluice host` SHALL send the last line with `error`, the failure's words, and read again at the next event or its backstop. Only a folder that no folder up from it holds a repository in SHALL read as one with `repository` null. (`a-refused-read-ends-no-watch@ea8e09104f65`)
+
+#### Scenario: A read that fails
+
+- **WHEN** a subscription follows a worktree, and a read of it fails while its branch's file holds no commit id
+- **THEN** the client gets the last line with `error` in the failure's words, and once the branch's file holds a commit again, a line with the new `head` and no `error`
+
 ### Requirement: A worktree's line is read from file events and once a minute
 
 `sluice host` SHALL read a followed worktree again when a file event comes for its repository's refs, its `packed-refs`, its config or the worktree's `HEAD`. `sluice host` SHALL also read it at its one backstop, once a minute, and SHALL hold no timer for one worktree. It SHALL send a line only where the read differs from the last line sent. (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`)

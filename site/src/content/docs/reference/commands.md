@@ -780,7 +780,8 @@ adds a folder, and `remove <folder>` removes it. Each line it prints is
 one folder's document with `folder` in it.
 
 An input line `worktree <folder>` follows the worktree that holds the
-folder, and `remove <folder>` ends the follow. For it the watch prints a
+folder, and `remove <folder>` ends the follow; an `add` of the same
+folder keeps it. For it the watch prints a
 line `{"worktree": {...}}` at once, and again each time the worktree
 changes: a commit, a checkout, a remote set, or a landing that moves a
 branch it counts against. The line holds:
@@ -794,10 +795,11 @@ branch it counts against. The line holds:
 | `head` | The commit of the head. `null` where the branch has no commit yet. |
 | `ahead` | For each branch the overview lists at a revision, how many commits of the head aren't on that revision. |
 | `remotes` | Each remote's address as it's configured, before any `insteadOf`. |
+| `error` | Present only where the last read failed, in its words. The other fields stay as the last read that didn't fail gave them, and the host process reads again at the next change or within a minute. A read that fails ends no follow. |
 
 The host process reads the line itself, with no git, at each change of
-the repository's refs, `HEAD`s or `config`, and once a minute where none
-came. A line the same as the last one isn't printed again.
+the repository's refs, `HEAD`s or `config`, and once a minute. A line
+the same as the last one isn't printed again.
 
 The watch ends when its input ends and it serves no folder and follows
 no worktree, or when it is stopped, and exits `3` where the host process

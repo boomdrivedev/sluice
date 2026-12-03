@@ -16,6 +16,28 @@ pub fn open(folder: &Path) -> Result<gix::Repository> {
     Ok(gix::discover(folder)?)
 }
 
+/// The repository that holds `folder`, as [`open`] finds it; `None` where
+/// no folder from `folder` up holds one. Any other failure is an error.
+pub fn found(folder: &Path) -> Result<Option<gix::Repository>> {
+    use gix::discover::upwards::Error as Upwards;
+    match gix::discover(folder) {
+        Ok(repo) => Ok(Some(repo)),
+        Err(e)
+            if matches!(
+                e.downcast_any_ref::<Upwards>(),
+                Some(
+                    Upwards::NoGitRepository { .. }
+                        | Upwards::NoGitRepositoryWithinCeiling { .. }
+                        | Upwards::NoGitRepositoryWithinFs { .. }
+                )
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// A folder's worktree as gix reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {

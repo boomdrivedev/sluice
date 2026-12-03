@@ -183,6 +183,8 @@ export type WatchedWorktree = {
   ahead: Record<string, number>;
   /** Each remote's address as configured. */
   remotes: Record<string, string>;
+  /** The last read's failure, where it failed: the other fields are the last read's that didn't. */
+  error?: string;
 };
 
 /** The session's worktree as the board keeps it: its last line, but for its remotes' addresses. */
