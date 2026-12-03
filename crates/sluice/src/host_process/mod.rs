@@ -2089,6 +2089,7 @@ async fn serve(
                 scan_with(hosting, watch.as_mut());
                 runs_changed(hosting, &registry, watch.as_mut());
                 send_room(hosting, telemetry, &mut sent, &mut names);
+                hosting.worktree_events.all();
             }
         }
     }

@@ -168,8 +168,9 @@ events it already gets for the repository: its `refs`, `packed-refs` and
 each linked worktree's `HEAD`. The watch adds the common folder's own
 `HEAD`, for a main worktree, and its `config`, for the remotes. It also
 reads the line again when a round moves a branch of the overview, since
-`ahead` changes then. Where no event came for a followed worktree in a
-minute, it reads the line once. It sends a line only where the read
+`ahead` changes then. At the host process's one backstop, its edge's
+tick once a minute (`IDLE_ASK`), it reads each followed worktree's line
+once; a follow holds no timer of its own. It sends a line only where the read
 differs from the last line sent on that connection. Lines of one
 repository's worktrees share the repository's watch: a new follow adds
 no watch where the repository is watched.

@@ -28,7 +28,7 @@ A client SHALL follow a worktree on its subscription with a line `{"worktree": "
 
 ### Requirement: A worktree's line is read from file events and once a minute
 
-`sluice host` SHALL read a followed worktree again when a file event comes for its repository's refs, its `packed-refs`, its config or the worktree's `HEAD`. Where no event came for it in a minute, `sluice host` SHALL read it once. It SHALL send a line only where the read differs from the last line sent. (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`)
+`sluice host` SHALL read a followed worktree again when a file event comes for its repository's refs, its `packed-refs`, its config or the worktree's `HEAD`. `sluice host` SHALL also read it at its one backstop, once a minute, and SHALL hold no timer for one worktree. It SHALL send a line only where the read differs from the last line sent. (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`)
 
 #### Scenario: A branch moved by another worktree
 

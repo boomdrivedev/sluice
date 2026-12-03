@@ -9,8 +9,9 @@
 //! repository that can change it, the refs, `packed-refs`, `config`, the
 //! common folder's `HEAD` and each linked worktree's `HEAD`; on each new
 //! document of the repository, as a round that moves a branch makes one;
-//! and once a minute where neither came
+//! and at the host process's one backstop, its edge's tick once a minute
 //! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
+//! A follow has no timer of its own.
 //!
 //! The followers of one folder share one follow and its one read in
 //! flight (`one-read-in-flight@46e5af6765be`), whatever connection each
@@ -22,7 +23,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 use gix::ObjectId;
 use tokio::sync::watch;
@@ -32,10 +32,6 @@ use super::protocol::WorktreeLine;
 use super::subscription::Followed;
 use super::Hosting;
 use crate::profiles::git_read;
-
-/// How long a followed worktree goes with no event and no document before
-/// its line is read again.
-pub const BACKSTOP: Duration = Duration::from_secs(60);
 
 /// The events of each repository whose worktrees are followed: a count
 /// that moves at each file event that can change a worktree's line.
@@ -67,6 +63,19 @@ impl Events {
         } else {
             tx.send_modify(|n| *n += 1);
         }
+    }
+
+    /// The host process's backstop, its edge's tick once a minute: each
+    /// follow of every repository reads its line again, for a change no
+    /// event reported. A repository no follow holds any more is let go.
+    pub fn all(&self) {
+        self.held().retain(|_, tx| {
+            let held = tx.receiver_count() > 0;
+            if held {
+                tx.send_modify(|n| *n += 1);
+            }
+            held
+        });
     }
 }
 
@@ -179,9 +188,9 @@ fn reader(hosting: Arc<Hosting>, folder: PathBuf) -> Read {
 }
 
 /// Reads a followed worktree's line again, with `read`, on each of
-/// `events`, on each new document of `documents`, and a [`BACKSTOP`] after
-/// the last read where neither came; each line goes to `lines` where it
-/// differs from the one there. It ends with `token`.
+/// `events`, the backstop's among them, and on each new document of
+/// `documents`; each line goes to `lines` where it differs from the one
+/// there. It ends with `token`.
 pub(crate) async fn following_loop<F, Fut>(
     read: F,
     events: watch::Receiver<u64>,
@@ -209,7 +218,6 @@ pub(crate) async fn following_loop<F, Fut>(
                     continue;
                 }
             }
-            () = tokio::time::sleep(BACKSTOP) => {}
         }
         let overview = documents.as_ref().and_then(|d| d.borrow().clone());
         if let Some(line) = read(overview).await {
@@ -320,21 +328,19 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`:
-    /// where no event came for a followed worktree in a minute, its line
-    /// is read once; an event reads it at once, and the next read with no
-    /// event comes a minute after that one. A read that gives the line
-    /// already held sends nothing. On the kit's paused clock.
+    /// a followed worktree has no timer of its own: with no event, its
+    /// line is not read for an hour. The host's backstop reads each
+    /// follow of every repository once, and a read that gives the line
+    /// already held sends nothing. A repository no follow holds any more
+    /// is let go at the backstop. On the kit's paused clock.
     #[test]
-    fn a_worktree_with_no_event_is_read_once_a_minute() {
+    fn the_backstop_reads_each_followed_worktree_once() {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let start = tokio::time::Instant::now();
-            let reads = Arc::new(Mutex::new(Vec::<Duration>::new()));
+            let reads = Arc::new(AtomicUsize::new(0));
             let heads = Arc::new(AtomicUsize::new(0));
-            let read = {
-                let reads = reads.clone();
-                let heads = heads.clone();
+            let read = |reads: Arc<AtomicUsize>, heads: Arc<AtomicUsize>| {
                 move |_: Option<serde_json::Value>| {
-                    reads.lock().unwrap().push(start.elapsed());
+                    reads.fetch_add(1, Ordering::SeqCst);
                     let head = heads.load(Ordering::SeqCst);
                     async move {
                         Some(WorktreeLine {
@@ -344,36 +350,49 @@ mod tests {
                     }
                 }
             };
-            let (events, events_rx) = watch::channel(0u64);
-            let (lines, mut lines_rx) = watch::channel(Some(WorktreeLine {
-                head: Some("0".into()),
-                ..Default::default()
-            }));
-            lines_rx.mark_unchanged();
+            let events = Events::default();
             let token = CancellationToken::new();
-            let task = tokio::spawn(following_loop(read, events_rx, None, lines, token.clone()));
+            let mut follows = Vec::new();
+            for repository in ["/r/a", "/r/b"] {
+                let (lines, mut rx) = watch::channel(Some(WorktreeLine {
+                    head: Some("0".into()),
+                    ..Default::default()
+                }));
+                rx.mark_unchanged();
+                let task = tokio::spawn(following_loop(
+                    read(reads.clone(), heads.clone()),
+                    events.subscribe(Path::new(repository)),
+                    None,
+                    lines,
+                    token.clone(),
+                ));
+                follows.push((rx, task));
+            }
+            drop(events.subscribe(Path::new("/r/gone")));
 
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            assert!(reads.lock().unwrap().is_empty(), "no read before a minute");
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            assert_eq!(reads.load(Ordering::SeqCst), 0, "no timer of its own");
             heads.store(1, Ordering::SeqCst);
-            events.send_modify(|n| *n += 1);
-            lines_rx.changed().await.unwrap();
-            assert_eq!(
-                lines_rx.borrow().as_ref().unwrap().head.as_deref(),
-                Some("1")
-            );
-            tokio::time::sleep(Duration::from_secs(100)).await;
-            assert_eq!(
-                *reads.lock().unwrap(),
-                [Duration::from_secs(30), Duration::from_secs(90)],
-                "an event's read, then one a minute after it"
-            );
-            assert!(
-                !lines_rx.has_changed().unwrap(),
-                "the same line is not sent again"
-            );
+            events.all();
+            for (rx, _) in &mut follows {
+                rx.changed().await.unwrap();
+                assert_eq!(rx.borrow().as_ref().unwrap().head.as_deref(), Some("1"));
+            }
+            assert_eq!(reads.load(Ordering::SeqCst), 2, "one read of each follow");
+            assert!(!events.held().contains_key(Path::new("/r/gone")));
+            events.all();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(reads.load(Ordering::SeqCst), 4);
+            for (rx, _) in &follows {
+                assert!(
+                    !rx.has_changed().unwrap(),
+                    "the same line is not sent again"
+                );
+            }
             token.cancel();
-            task.await.unwrap();
+            for (_, task) in follows {
+                task.await.unwrap();
+            }
         });
     }
 }
