@@ -23,7 +23,8 @@ mod support;
 mod resident;
 
 /// The supervisor, the command runner, the sandbox and the workers'
-/// process groups against real processes.
+/// process groups against real processes, and the container engine's
+/// client over its sockets.
 mod processes;
 
 /// The records and refs on a remote against real git, and the commands

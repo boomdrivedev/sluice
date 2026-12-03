@@ -594,10 +594,13 @@ fn the_sandbox_against_real_processes() {
 /// The container engine's client against an engine's API over each of its
 /// transports (34, 84; records 0074 and 0121; design D2, D4, D5): over a
 /// unix socket, at a TCP address, and over TLS with the client's
-/// certificate and the engine verified against its CA, the client's ping
-/// is answered, the engine's containers are listed, a place's container is
-/// removed, and a removal the engine refuses is read with the engine's
-/// words; the next try removes it. What sluice decides of each answer is a
+/// certificate and the engine verified against its CA, and over a unix
+/// socket to an engine that answers in HTTP/1.1 and holds each connection
+/// open after its answer, as one host's did (2026-11-11), the client's
+/// ping is answered, the engine's containers are listed, a place's
+/// container is removed, and a removal the engine refuses is read with the
+/// engine's words; the next try removes it. The client reads each answer
+/// to the end it gives itself, and never waits for a close. What sluice decides of each answer is a
 /// unit over the engine's fake, in `src/profiles/checks.rs` and
 /// `src/profiles/checks/engine.rs`.
 #[test]
@@ -621,6 +624,10 @@ fn the_container_engine_over_its_sockets() {
         tls,
     };
     let unix = crate::support::containers_engine(short.path());
+    let held_open = short.path().join("open");
+    std::fs::create_dir_all(&held_open).unwrap();
+    let open = crate::support::containers_engine(&held_open);
+    open.keep_open();
     let plain = crate::support::tcp_containers_engine();
     let tls = crate::support::tls_containers_engine(certs.path());
     let client = EngineTls {
@@ -629,6 +636,7 @@ fn the_container_engine_over_its_sockets() {
     };
     for (engine, at) in [
         (&unix, Endpoint::Unix(unix.socket())),
+        (&open, Endpoint::Unix(open.socket())),
         (&plain, tcp(plain.port(), None)),
         (&tls, tcp(tls.port(), Some(client))),
     ] {
