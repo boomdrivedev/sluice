@@ -73,7 +73,7 @@ use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
 use crate::instance::{HostCache, Instance};
-use crate::runs::{Ended, Request, RunState, Runs};
+use crate::runs::{Ended, Processes, Request, RunState, Runs, System};
 use crate::sessions::Sessions;
 
 mod engine;
@@ -89,6 +89,8 @@ pub struct Context<'a> {
     pub toolchain: Option<&'a Path>,
     /// The cores the run is given.
     pub jobs: usize,
+    /// What runs each command to its end: the system's, or a unit's fake.
+    pub processes: &'a dyn Processes,
 }
 
 impl Context<'_> {
@@ -121,13 +123,16 @@ impl Context<'_> {
             return Ok(self.env.clone());
         }
         let argv = self.argv(&["env", "-0"]);
-        let out = crate::workers::command(&argv[0], "equip")
+        let mut command = crate::workers::command(&argv[0], "equip");
+        command
             .args(&argv[1..])
             .current_dir(&self.request.place.path)
             .env_clear()
             .envs(self.env)
-            .stdin(std::process::Stdio::null())
-            .worker_output()
+            .stdin(std::process::Stdio::null());
+        let out = self
+            .processes
+            .output(command, None)
             .with_context(|| format!("running {}", argv.join(" ")))?;
         if !out.status.success() {
             bail!(
@@ -783,18 +788,19 @@ fn toolchain(
     place: &Path,
     env: &BTreeMap<String, String>,
     script: &Path,
+    processes: &dyn Processes,
 ) -> Result<EquipStep> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| anyhow!("[tests] toolchain names no command"))?;
-    let out = match crate::workers::command(program, "equip")
+    let mut command = crate::workers::command(program, "equip");
+    command
         .args(args)
         .current_dir(place)
         .env_clear()
         .envs(env)
-        .stdin(std::process::Stdio::null())
-        .worker_output()
-    {
+        .stdin(std::process::Stdio::null());
+    let out = match processes.output(command, None) {
         Ok(out) => out,
         Err(e) => return Ok(failed(TOOLCHAIN, &format!("could not be run: {e}"), "")),
     };
@@ -876,16 +882,20 @@ pub struct Equipping<'a> {
     runner: Vec<moon::Step>,
     /// The steps run so far, in order.
     steps: Vec<EquipStep>,
+    /// What runs each step's command.
+    processes: &'a dyn Processes,
 }
 
 impl<'a> Equipping<'a> {
     /// The sequence for `request`'s place by its `[tests]`, each step run
-    /// with `env`, the toolchain's output kept in `script`. Runs nothing.
+    /// with `env` by `processes`, the toolchain's output kept in `script`.
+    /// Runs nothing.
     pub fn new(
         request: &'a RunRequest,
         env: &'a BTreeMap<String, String>,
         jobs: usize,
         script: &'a Path,
+        processes: &'a dyn Processes,
     ) -> Result<Self> {
         let toolchain = toolchain_argv(&request.tests)?;
         let runner = match text(&request.tests, "runner")? {
@@ -904,6 +914,7 @@ impl<'a> Equipping<'a> {
             script,
             runner,
             steps: Vec::new(),
+            processes,
         })
     }
 
@@ -912,9 +923,13 @@ impl<'a> Equipping<'a> {
     pub fn through(&mut self, stop: Through) -> Result<()> {
         while let Some(next) = self.next(stop) {
             let step = match next {
-                Next::Toolchain(argv) => {
-                    toolchain(argv, &self.request.place.path, self.env, self.script)?
-                }
+                Next::Toolchain(argv) => toolchain(
+                    argv,
+                    &self.request.place.path,
+                    self.env,
+                    self.script,
+                    self.processes,
+                )?,
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
             };
             self.steps.push(step);
@@ -971,6 +986,7 @@ impl<'a> Equipping<'a> {
             env: self.env,
             toolchain: sourced.then_some(self.script),
             jobs: self.jobs,
+            processes: self.processes,
         }
     }
 
@@ -1820,7 +1836,7 @@ pub fn release_request(
     // 95: the working copy was equipped by the run it releases; the
     // release enters its toolchain alone.
     if let Some(argv) = &tool_argv {
-        let step = toolchain(argv, &place.path, &env, &script)?;
+        let step = toolchain(argv, &place.path, &env, &script, &System)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
@@ -1830,6 +1846,7 @@ pub fn release_request(
         env: &env,
         toolchain: tool_argv.is_some().then_some(script.as_path()),
         jobs,
+        processes: &System,
     };
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
     let mut argv = cx.argv(&r);
@@ -1982,7 +1999,7 @@ impl Tests for Checks {
         let script = dir.join("toolchain.sh");
         // 147: equipped up to the version check before the runner is
         // asked anything, and through the setup only where it runs a check.
-        let mut equipping = Equipping::new(request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         let cx = equipping.context();
         let sourced = cx.toolchain.is_some();
@@ -2056,6 +2073,7 @@ impl Tests for Checks {
                     env: &env,
                     toolchain: sourced.then_some(script.as_path()),
                     jobs,
+                    processes: self.runs.processes(),
                 };
                 Some(super::moon::store(
                     &request.place.path,
@@ -2699,7 +2717,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         Moon.kept_out(&equipping.context())
     }
@@ -2742,7 +2760,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         Moon.reads(&equipping.context(), &reading.pairs)
     }
@@ -2778,7 +2796,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.through(equip.through)?;
         Ok(equipping.equipped())
     }
@@ -3862,7 +3880,8 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let fake = crate::runs::fake::Host::new();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         e.runner = Moon::sequence(true);
         assert_eq!(
             walk(&mut e, Through::Reading, ""),
@@ -3881,7 +3900,8 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let fake = crate::runs::fake::Host::new();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         e.runner = Moon::sequence(false);
         assert_eq!(
             walk(&mut e, Through::Running, ""),
@@ -3895,11 +3915,12 @@ mod tests {
     fn the_command_runner_is_equipped_by_its_toolchain_alone() {
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
+        let fake = crate::runs::fake::Host::new();
         let request = run_request(equipped_by("command", true));
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         assert_eq!(walk(&mut e, Through::Running, ""), ["toolchain"]);
         let request = run_request(equipped_by("command", false));
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         assert!(walk(&mut e, Through::Running, "").is_empty());
     }
 
@@ -3911,8 +3932,9 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
+        let fake = crate::runs::fake::Host::new();
         let fresh = || {
-            let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+            let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
             e.runner = Moon::sequence(true);
             e
         };
@@ -4196,14 +4218,15 @@ mod tests {
     /// is run at, `moon query tasks` [`TASKS`], none of them affected by a
     /// change, and `git diff` the paths `changed`, each ended by a NUL.
     fn moon_answers(
-        asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         changed: &'static str,
     ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
-    {
+           + Send
+           + 'static {
         use std::os::unix::process::ExitStatusExt as _;
         move |command, _input| {
             let line = said(command);
-            asked.borrow_mut().push(line.clone());
+            asked.lock().unwrap().push(line.clone());
             let stdout = match line.as_str() {
                 l if l.starts_with("devenv") => "export ENTERED=yes\n",
                 "moon --version" => "moon 2.6.1\n",
@@ -4232,11 +4255,17 @@ mod tests {
         request
     }
 
-    /// The commands `f` asked, answered as [`moon_answers`] answers them.
-    fn asked_by(changed: &'static str, f: impl FnOnce()) -> Vec<String> {
-        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        crate::workers::answers::with(moon_answers(asked.clone(), changed), f);
-        let asked = asked.borrow().clone();
+    /// The commands `f` asked of `fake`, answered as [`moon_answers`]
+    /// answers them.
+    fn asked_by(
+        fake: &crate::runs::fake::Host,
+        changed: &'static str,
+        f: impl FnOnce(),
+    ) -> Vec<String> {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        fake.running(moon_answers(asked.clone(), changed));
+        f();
+        let asked = asked.lock().unwrap().clone();
         asked
     }
 
@@ -4251,25 +4280,30 @@ mod tests {
     /// which runs the check.
     #[test]
     fn a_run_that_runs_a_check_is_set_up() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let host = Host::new("equip-run-set-up");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
         let request = moon_run(&host, "p1");
         let run = checks.runs().dir("p1").join("request.json");
-        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut answer = moon_answers(asked.clone(), "");
-        let set_up_first = std::rc::Rc::new(std::cell::Cell::new(false));
+        let set_up_first = std::sync::Arc::new(AtomicBool::new(false));
         let first = set_up_first.clone();
-        let watched = move |c: &std::process::Command, input: Option<&[u8]>| {
+        fake.running(move |c, input| {
             if said(c) == "moon setup" {
-                first.set(!run.exists());
+                first.store(!run.exists(), Ordering::SeqCst);
             }
             answer(c, input)
-        };
-        let handle = crate::workers::answers::with(watched, || started(&checks, &request));
+        });
+        let handle = started(&checks, &request);
         let mut want = TOOLCHAIN_AND_VERSION.to_vec();
         want.extend(["moon query tasks", "moon setup", "env -0"]);
-        assert_eq!(*asked.borrow(), want);
-        assert!(set_up_first.get(), "the run started before its setup");
+        assert_eq!(*asked.lock().unwrap(), want);
+        assert!(
+            set_up_first.load(Ordering::SeqCst),
+            "the run started before its setup"
+        );
         let argv = checks.runs().request(&handle.0).unwrap().argv;
         assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
     }
@@ -4283,12 +4317,13 @@ mod tests {
     #[test]
     fn a_run_that_runs_nothing_is_never_set_up() {
         let host = Host::new("equip-run-nothing");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
         let request = RunRequest {
             since: Some(Rev::new("base")),
             ..moon_run(&host, "p1")
         };
-        let asked = asked_by("docs/note\0", || {
+        let asked = asked_by(&fake, "docs/note\0", || {
             started(&checks, &request);
         });
         let mut want = TOOLCHAIN_AND_VERSION.to_vec();
@@ -4306,7 +4341,7 @@ mod tests {
             since: Some(Rev::new("head")),
             ..moon_run(&host, "p2")
         };
-        let asked = asked_by("", || {
+        let asked = asked_by(&fake, "", || {
             started(&checks, &request);
         });
         assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
@@ -4320,14 +4355,15 @@ mod tests {
     #[test]
     fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
         let host = Host::new("equip-command");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
         let command = "echo command";
         let request = RunRequest {
             command: Some(command.into()),
             ..moon_run(&host, "p1")
         };
         let mut handle = None;
-        let asked = asked_by("", || handle = Some(started(&checks, &request)));
+        let asked = asked_by(&fake, "", || handle = Some(started(&checks, &request)));
         let mut want = TOOLCHAIN_AND_VERSION.to_vec();
         want.push("moon setup");
         assert_eq!(asked, want);
@@ -4343,10 +4379,11 @@ mod tests {
     #[test]
     fn the_submitters_read_is_never_set_up() {
         let host = Host::new("equip-submitters-read");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
         let request = moon_run(&host, "p1");
         let mut kept = None;
-        let asked = asked_by("", || {
+        let asked = asked_by(&fake, "", || {
             kept = Some(
                 checks
                     .kept_out(&request.place.path, &request.tests, &["app:test".into()])
@@ -4365,31 +4402,34 @@ mod tests {
     #[test]
     fn equip_keeps_nothing() {
         let host = Host::new("equip-keeps-nothing");
-        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
         let request = moon_run(&host, "p1");
-        let tmp = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let tmp = std::sync::Arc::new(std::sync::Mutex::new(None));
         let seen = tmp.clone();
         let mut answer = moon_answers(Default::default(), "");
-        let watched = move |c: &std::process::Command, input: Option<&[u8]>| {
+        fake.running(move |c, input| {
             if said(c).starts_with("devenv") {
-                *seen.borrow_mut() = c
+                *seen.lock().unwrap() = c
                     .get_envs()
                     .find(|(k, _)| *k == "SLUICE_TMP")
                     .and_then(|(_, v)| v.map(PathBuf::from));
             }
             answer(c, input)
-        };
-        let equipped = crate::workers::answers::with(watched, || {
-            checks
-                .equip(&Equip {
-                    working_copy: request.place.path.clone(),
-                    tests: request.tests.clone(),
-                    through: Through::Running,
-                })
-                .unwrap()
         });
+        let equipped = checks
+            .equip(&Equip {
+                working_copy: request.place.path.clone(),
+                tests: request.tests.clone(),
+                through: Through::Running,
+            })
+            .unwrap();
         assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
-        let tmp = tmp.borrow().clone().expect("the toolchain's SLUICE_TMP");
+        let tmp = tmp
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the toolchain's SLUICE_TMP");
         let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
         assert!(tmp.starts_with(&runs), "{}", tmp.display());
         assert!(!tmp.exists(), "{} is left", tmp.display());

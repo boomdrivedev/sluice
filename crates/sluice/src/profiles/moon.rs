@@ -32,7 +32,6 @@
 //! moon is only asked a question in is equipped up to the version check;
 //! one moon runs a task in, through the setup.
 
-use crate::workers::Run as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -118,7 +117,7 @@ impl Asks for InPlace<'_, '_> {
     }
 
     fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        changed_files(&self.0.request.place.path, base, head)
+        changed_files(&self.0.request.place.path, base, head, self.0.processes)
     }
 }
 
@@ -533,10 +532,7 @@ impl Moon {
             .env_clear()
             .envs(cx.env)
             .envs(env.iter().copied());
-        match input {
-            None => command.worker_output(),
-            Some(input) => command.worker_output_with(input.to_vec()),
-        }
+        cx.processes.output(command, input.map(<[u8]>::to_vec))
     }
 
     /// The moon the toolchain puts first, refused below `FLOOR`. Its
@@ -955,16 +951,24 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The files that differ between two revisions, by git, in the place.
-fn changed_files(place: &Path, base: &str, head: &str) -> Result<Vec<String>> {
-    let out = crate::workers::command("git", "git")
+/// The files that differ between two revisions, by git in the place, run
+/// by `processes`.
+fn changed_files(
+    place: &Path,
+    base: &str,
+    head: &str,
+    processes: &dyn crate::runs::Processes,
+) -> Result<Vec<String>> {
+    let mut command = crate::workers::command("git", "git");
+    command
         .current_dir(place)
         .args(["diff", "--name-only", "-z", "--no-renames", base, head])
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
-        .worker_output()
+        .stdin(Stdio::null());
+    let out = processes
+        .output(command, None)
         .context("running git diff")?;
     if !out.status.success() {
         bail!(
@@ -3298,12 +3302,14 @@ mod tests {
             Copy { dir, request, env }
         }
 
-        fn cx(&self) -> Context<'_> {
+        /// Its context, each command run by `processes`.
+        fn cx<'a>(&'a self, processes: &'a dyn crate::runs::Processes) -> Context<'a> {
             Context {
                 request: &self.request,
                 env: &self.env,
                 toolchain: None,
                 jobs: 1,
+                processes,
             }
         }
     }
@@ -3359,7 +3365,13 @@ mod tests {
     fn a_step_whose_program_could_not_be_run_says_why() {
         let copy = Copy::new("unrun");
         let missing = copy.dir.join("no-such-proto");
-        let (step, out) = Moon.step(&copy.cx(), "proto install", &[missing.to_str().unwrap()]);
+        let none = crate::runs::fake::Host::new();
+        none.running(|_, _| Err(std::io::ErrorKind::NotFound.into()));
+        let (step, out) = Moon.step(
+            &copy.cx(&*none),
+            "proto install",
+            &[missing.to_str().unwrap()],
+        );
         assert!(out.is_none());
         assert!(!step.passed);
         assert!(
@@ -3594,22 +3606,26 @@ mod tests {
 
         fn plan(asks: &Answers, request: &RunRequest) -> Plan {
             let env = BTreeMap::new();
+            let none = crate::runs::fake::Host::new();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
+                processes: &*none,
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
 
         fn reads(asks: &Answers, request: &RunRequest, pairs: &[(&str, &str)]) -> Vec<Reads> {
             let env = BTreeMap::new();
+            let none = crate::runs::fake::Host::new();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
+                processes: &*none,
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()

@@ -170,12 +170,13 @@ pub struct Runs {
     processes: Arc<dyn Processes>,
 }
 
-/// What [`Runs`] does to processes and to time: it starts a run's
+/// What sluice does to processes and to time: [`Runs`] starts a run's
 /// supervisor, runs a release command, ends a process group, and waits
-/// between two looks at a run's lock. The system's own is [`System`]. A
-/// unit test gives a fake, so the decisions of this module are proven
-/// with no process started.
-pub(crate) trait Processes: Send + Sync {
+/// between two looks at a run's lock; the check seam and the profiles run
+/// a command to its end. The system's own is [`System`]. A unit test
+/// gives a fake, so the decisions that run a process are proven with no
+/// process started.
+pub trait Processes: Send + Sync {
     /// Start `command`, a run's supervisor, as a worker of this process's
     /// owner: ended, its group is asked to end and given
     /// [`crate::workers::STOP_GRACE`].
@@ -196,6 +197,11 @@ pub(crate) trait Processes: Send + Sync {
     fn now(&self) -> Instant;
     /// Wait `pause` before the next look.
     fn pause(&self, pause: Duration);
+    /// `command` run to its end, its standard output and error kept, with
+    /// `input` its standard input where it is given and none where not,
+    /// as [`crate::workers::output`] and [`crate::workers::output_with`]
+    /// run it.
+    fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output>;
 }
 
 impl std::fmt::Debug for dyn Processes {
@@ -205,7 +211,7 @@ impl std::fmt::Debug for dyn Processes {
 }
 
 /// A run's supervisor, as the step that started it holds it.
-pub(crate) trait Started {
+pub trait Started {
     /// How it ended, where it has.
     fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
     /// End it now, its group with it.
@@ -215,7 +221,7 @@ pub(crate) trait Started {
 }
 
 /// The system's processes and clock.
-pub(crate) struct System;
+pub struct System;
 
 impl Processes for System {
     fn supervise(&self, mut command: Command) -> std::io::Result<Box<dyn Started>> {
@@ -243,6 +249,13 @@ impl Processes for System {
     fn pause(&self, pause: Duration) {
         std::thread::sleep(pause);
     }
+
+    fn output(&self, mut command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
+        match input {
+            None => crate::workers::output(&mut command),
+            Some(input) => crate::workers::output_with(&mut command, input),
+        }
+    }
 }
 
 impl Started for crate::workers::Worker {
@@ -269,6 +282,12 @@ impl Runs {
             start_within: Duration::from_secs(60),
             processes: Arc::new(System),
         }
+    }
+
+    /// What its supervisors, release commands, groups and waits are, and
+    /// what runs the check seam's commands to their end.
+    pub(crate) fn processes(&self) -> &dyn Processes {
+        &*self.processes
     }
 
     /// The same runs, their supervisors, release commands, groups and
@@ -1667,12 +1686,18 @@ pub(crate) mod fake {
     /// What [`Runs`] starts, releases and ends, none of it a process:
     /// each supervisor does as the next [`Supervises`] says, one whose
     /// command exits 0 at once where none is left; each release answers
-    /// the next answer given, a pass where none is left. Its clock moves
-    /// only as [`Runs`] waits. It says what it did in its log.
+    /// the next answer given, a pass where none is left; each command run
+    /// to its end is answered by what [`Host::running`] gave. Its clock
+    /// moves only as [`Runs`] waits. It says what it did in its log.
     pub(crate) struct Host {
         state: Mutex<State>,
         log: Arc<Mutex<Vec<String>>>,
+        runs: Mutex<Option<Run>>,
     }
+
+    /// What answers a command run to its end, given its standard input
+    /// where it has one.
+    type Run = Box<dyn FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + Send>;
 
     struct State {
         base: Instant,
@@ -1699,7 +1724,17 @@ pub(crate) mod fake {
                     next: 4000,
                 }),
                 log: Arc::new(Mutex::new(Vec::new())),
+                runs: Mutex::new(None),
             })
+        }
+
+        /// Each command run to its end from now is answered by `answer`,
+        /// and none is started.
+        pub(crate) fn running(
+            &self,
+            answer: impl FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + Send + 'static,
+        ) {
+            *self.runs.lock().expect("the fake's answer") = Some(Box::new(answer));
         }
 
         /// The next supervisor started does as `does` says.
@@ -1855,6 +1890,20 @@ pub(crate) mod fake {
 
         fn pause(&self, pause: Duration) {
             self.state().at += pause;
+        }
+
+        /// The answer [`Host::running`] gave; a command a test gave no
+        /// answer for fails the test, naming it, as a unit starts none.
+        fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
+            let mut runs = self.runs.lock().expect("the fake's answer");
+            let Some(answer) = runs.as_mut() else {
+                let argv: Vec<String> = std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                panic!("a unit ran `{}` with no answer given", argv.join(" "));
+            };
+            answer(&command, input.as_deref())
         }
     }
 }

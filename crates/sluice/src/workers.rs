@@ -465,10 +465,6 @@ fn run(
     input: Option<Vec<u8>>,
     limit: Option<(Duration, Duration)>,
 ) -> std::io::Result<Option<Output>> {
-    #[cfg(test)]
-    if let Some(answered) = answers::to(command, input.as_deref()) {
-        return answered.map(Some);
-    }
     let command = std::mem::replace(command, Command::new("/"));
     let Some(edge) = EDGE.get() else {
         return run_here(command, input, limit.map(|(limit, _)| limit));
@@ -586,40 +582,6 @@ async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::R
         tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut bytes).await?;
     }
     Ok(bytes)
-}
-
-/// A unit test's answers to the commands its thread runs through this
-/// module, the one way sluice runs a command to its end ([`output`],
-/// [`output_with`], [`output_within`], [`status`]): each is answered and
-/// none is started.
-#[cfg(test)]
-pub(crate) mod answers {
-    use std::cell::RefCell;
-    use std::process::{Command, Output};
-
-    /// What answers a command, given its standard input where it has one.
-    type Answer = Box<dyn FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output>>;
-
-    thread_local! {
-        static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) };
-    }
-
-    /// Run `f`, each command this thread runs through this module answered
-    /// by `answer`.
-    pub(crate) fn with<T>(
-        answer: impl FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + 'static,
-        f: impl FnOnce() -> T,
-    ) -> T {
-        let before = ANSWER.with(|a| a.borrow_mut().replace(Box::new(answer)));
-        let ran = f();
-        ANSWER.with(|a| *a.borrow_mut() = before);
-        ran
-    }
-
-    /// The answer to `command`, where this thread's test gives one.
-    pub(super) fn to(command: &Command, input: Option<&[u8]>) -> Option<std::io::Result<Output>> {
-        ANSWER.with(|a| a.borrow_mut().as_mut().map(|answer| answer(command, input)))
-    }
 }
 
 /// `command` run in this process, which has no edge, as std runs it.

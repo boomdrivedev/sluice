@@ -219,7 +219,7 @@ pub(crate) async fn answer(
         true => {
             let folder = call.folder.clone();
             tokio::task::spawn_blocking(move || {
-                crate::profiles::worktree_top(&folder)
+                crate::profiles::worktree_top(&folder, &crate::runs::System)
                     .ok()
                     .flatten()
                     .map_or(folder, PathBuf::from)
