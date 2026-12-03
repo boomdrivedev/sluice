@@ -466,26 +466,35 @@ host, and read the repository outside `sluice host`, which
 
 ### The measure
 
-The measure runs on deneb once with main's sluice and plugins and once
-with this change's, under one Claude Code session in a place of sluice's
-repository, with the sluice, sluice-board and herdr plugins on. The
-session runs a fixed script: five commits, a push of the branch after
-each, and twenty Bash calls that are no push. Each run's `sluice host`
-is of the run's build, with a state folder of its own, so deneb's own
-`sluice host` serves nothing of it.
+The change is proven by the processes started each minute on deneb,
+before and after, counted by one method. The measure needs a sluice
+release that holds the change installed on deneb, so it runs after the
+change lands, as a step of the plan after landing, and is no task of the
+code.
+
+It runs twice under one Claude Code session in a place of sluice's
+repository, with the sluice, sluice-board and herdr plugins on: once
+with the sluice release before this change and its plugins, once with
+the release that holds it and its plugins. The session runs a fixed
+script: five commits, a push of the branch after each, and twenty Bash
+calls that are no push. Each run's `sluice host` is of the run's
+release, with a state folder of its own, so deneb's own `sluice host`
+serves nothing of it.
 
 Count: `sudo eslogger exec fork` writes each `exec` and `fork` of the
-host for the run's span. A script keeps the events whose process
+host for the run's span. A script keeps the `exec` events whose process
 descends from the session's `claude` process, from the run's `sluice
 host`, or from the herdr server's segment and plugin runs, and counts
 them by program and by minute. The result gives both runs' processes
-started each minute, by program, and says how they were counted. The
-result, with the counting script in it as a block of code, is
-`measure.md` in this change's folder, so it is archived with the change.
+started each minute, by program, says how they were counted, and holds
+the counting script as a block of code. The change holds where the
+second run's count is the lower and no client of it starts git, `gh`,
+`wt` or `jq`. The result is `measure.md` in the change's archived
+folder, beside its design.
 
 `eslogger` needs root, and deneb's agents run `sudo` with no password.
 Where the system refuses `eslogger` its Endpoint Security client, the
-stage stops short and says so, rather than count another way.
+measure stops and says so, rather than count another way.
 
 ## Every caller, and what it becomes
 

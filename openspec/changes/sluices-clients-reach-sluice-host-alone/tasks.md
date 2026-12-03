@@ -80,4 +80,5 @@ from its line numbers. `<base>` below is `main`.
 
 ## 11. The measure
 
-- [ ] 11.1 On deneb, one Claude Code session in a place of sluice's repository, with the sluice, sluice-board and herdr plugins on, makes five commits, pushes after each and runs twenty Bash calls that are no push: once with main's sluice and plugins, once with this change's, each with a `sluice host` of its build and a state folder of its own. `sudo eslogger exec fork` records each run's span, and a script counts the `exec` events whose process descends from the session's `claude`, from the run's `sluice host`, or from the herdr server's segment and plugin runs, by program and by minute. `measure.md` in this change's folder gives both counts each minute, by program, with the script, and says how it counted. Check: `measure.md` shows the change's count the lower, with no git, `gh`, `wt` or `jq` started by a client. Where the system refuses `eslogger`, stop short with `flume needs` and say so.
+The measure runs after the change lands, once a sluice release that
+holds it is installed on deneb, as design.md's section The measure says.
