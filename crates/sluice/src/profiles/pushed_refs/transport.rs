@@ -15,6 +15,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use gix::bstr::ByteSlice as _;
 
 use super::{command, FETCH_HELD_VAR};
 use crate::identity::{Credentials, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR};
@@ -199,39 +200,166 @@ impl Transport for Git {
         })
     }
 
-    /// git's own reading of the address, `git ls-remote --get-url`, and of
-    /// a header stored for the address a rewrite reached, `git config
-    /// --get-urlmatch http.extraheader`, which the header a call empties
-    /// for its own address does not cover.
+    /// The address as git reaches it, read with gix from the repository's
+    /// configuration with no git (the change
+    /// `sluices-clients-reach-sluice-host-alone`): `url` rewritten by its
+    /// longest matching `url.<base>.insteadOf`, as `git ls-remote
+    /// --get-url` gives it, and whether a header is stored for the address
+    /// a rewrite reached, as `git config --get-urlmatch http.extraheader`
+    /// reads it, which the header a call empties for its own address does
+    /// not cover.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached {
-        let reached = self
-            .0
-            .output(
-                "git",
-                command(&self.0, git_dir, &["ls-remote", "--get-url", url]),
-            )
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| url.to_string());
-        let header = reached != url
-            && self
-                .0
-                .output(
-                    "git",
-                    command(
-                        &self.0,
-                        git_dir,
-                        &["config", "--get-urlmatch", "http.extraheader", &reached],
-                    ),
-                )
-                .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+        let Ok(repo) = gix::open(git_dir) else {
+            return Reached {
+                url: url.to_string(),
+                header: false,
+            };
+        };
+        let config = repo.config_snapshot();
+        let reached = rewritten(config.plumbing(), url);
+        let header = reached != url && stored_header(config.plumbing(), &reached);
         Reached {
             url: reached,
             header,
         }
     }
+}
+
+/// `url` as git rewrites it before it reaches the remote: the base of the
+/// longest `url.<base>.insteadOf` prefix that starts it, the first of
+/// equal ones, put in that prefix's place; `url` itself where none does.
+fn rewritten(config: &gix::config::File, url: &str) -> String {
+    let mut best: Option<(usize, String)> = None;
+    for section in config.sections_by_name("url").into_iter().flatten() {
+        let Some(base) = section.header().subsection_name() else {
+            continue;
+        };
+        for prefix in section.values("insteadOf") {
+            let prefix = prefix.to_str_lossy();
+            let longer = best.as_ref().is_none_or(|(len, _)| prefix.len() > *len);
+            if !prefix.is_empty() && url.starts_with(prefix.as_ref()) && longer {
+                best = Some((prefix.len(), base.to_str_lossy().into_owned()));
+            }
+        }
+    }
+    match best {
+        Some((len, base)) => format!("{base}{}", &url[len..]),
+        None => url.to_string(),
+    }
+}
+
+/// Whether the configuration stores a header for `url`, as git's URL
+/// match reads `http.<pattern>.extraHeader`: the value of the best match,
+/// the last read of equal ones, is not empty. A match is better for a
+/// longer host, then a longer path, then a user named; the section with
+/// no pattern matches every address, below every pattern.
+fn stored_header(config: &gix::config::File, url: &str) -> bool {
+    let Some(target) = Address::parse(url) else {
+        return false;
+    };
+    let mut best: Option<((usize, usize, bool), bool)> = None;
+    for section in config.sections_by_name("http").into_iter().flatten() {
+        let priority = match section.header().subsection_name() {
+            None => (0, 0, false),
+            Some(pattern) => {
+                let Some(priority) =
+                    Address::parse(&pattern.to_str_lossy()).and_then(|p| p.matches(&target))
+                else {
+                    continue;
+                };
+                priority
+            }
+        };
+        for value in section.values("extraHeader") {
+            if best.as_ref().is_none_or(|(held, _)| priority >= *held) {
+                best = Some((priority, !value.trim().is_empty()));
+            }
+        }
+    }
+    best.is_some_and(|(_, stored)| stored)
+}
+
+/// An address as git's URL match reads it: its scheme and host in lower
+/// case, the user it names, its port where it is not the scheme's own,
+/// and its path.
+#[derive(Debug, PartialEq, Eq)]
+struct Address {
+    scheme: String,
+    user: Option<String>,
+    host: String,
+    port: Option<u16>,
+    path: String,
+}
+
+impl Address {
+    /// `text`, `<scheme>://[<user>[:<password>]@]<host>[:<port>][<path>]`;
+    /// `None` for any other form.
+    fn parse(text: &str) -> Option<Address> {
+        let (scheme, rest) = text.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        let (authority, path) = match rest.find('/') {
+            Some(i) => (&rest[..i], &rest[i..]),
+            None => (rest, ""),
+        };
+        let (user, at) = match authority.rsplit_once('@') {
+            Some((user, at)) => (user.split(':').next().map(str::to_string), at),
+            None => (None, authority),
+        };
+        let (host, port) = match at.rsplit_once(':') {
+            Some((host, "")) => (host, None),
+            Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+            None => (at, None),
+        };
+        let own = match scheme.as_str() {
+            "http" => Some(80),
+            "https" => Some(443),
+            _ => None,
+        };
+        Some(Address {
+            scheme,
+            user,
+            host: host.to_ascii_lowercase(),
+            port: port.filter(|p| Some(*p) != own),
+            path: path.to_string(),
+        })
+    }
+
+    /// How well this address, a pattern, matches `url`, as git ranks it:
+    /// the length of its host, of the path it matched, and whether it
+    /// named the user; `None` where it does not match. A host label `*`
+    /// matches any one label, and the path matches up to a `/`.
+    fn matches(&self, url: &Address) -> Option<(usize, usize, bool)> {
+        if self.scheme != url.scheme || self.port != url.port {
+            return None;
+        }
+        let user = match &self.user {
+            Some(user) if url.user.as_ref() == Some(user) => true,
+            Some(_) => return None,
+            None => false,
+        };
+        let (mine, theirs): (Vec<&str>, Vec<&str>) = (
+            self.host.split('.').collect(),
+            url.host.split('.').collect(),
+        );
+        if mine.len() != theirs.len() || !mine.iter().zip(&theirs).all(|(m, t)| *m == "*" || m == t)
+        {
+            return None;
+        }
+        let path = path_match(&url.path, &self.path)?;
+        Some((self.host.len(), path, user))
+    }
+}
+
+/// The length git's URL match gives `prefix` matching the path `path`:
+/// whole components, counting the `/` that ends it, implicit or not;
+/// `None` where it does not match.
+fn path_match(path: &str, prefix: &str) -> Option<usize> {
+    if prefix.is_empty() || prefix == "/" {
+        return (path.is_empty() || path.starts_with('/')).then_some(1);
+    }
+    let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+    let rest = path.strip_prefix(prefix)?;
+    (rest.is_empty() || rest.starts_with('/')).then_some(prefix.len() + 1)
 }
 
 /// The file a git call as sluice's identity names to its helper in

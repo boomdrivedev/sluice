@@ -954,6 +954,76 @@ fn the_commit_that_landed_a_revision_is_found_with_no_git() {
     });
 }
 
+/// A remote's address, with its `insteadOf` rewrites, and a stored
+/// `http.<url>.extraHeader` for it, read with gix as git reads them, with
+/// no git (the change `sluices-clients-reach-sluice-host-alone`): the
+/// longest prefix rewrites, as `git ls-remote --get-url` answers; a header
+/// is stored for an exact URL, a path prefix on a whole component, and a
+/// wildcard host label, the best match's value deciding, as `git config
+/// --get-urlmatch http.extraheader` answers; an address nothing rewrites
+/// has no header to read.
+#[test]
+fn a_remotes_address_and_header_read_as_git_reads_them() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "address-and-header");
+        let config = |key: &str, value: &str| {
+            repo.git(&["config", "--add", key, value]);
+        };
+        config("url.https://forge.test/o/.insteadOf", "ex:");
+        config("url.https://forge.test/.insteadOf", "e");
+        config("url.https://forge.test/team/.insteadOf", "team:");
+        config("url.https://forge.test/teamwork/.insteadOf", "teamwork:");
+        config("url.https://git.wild.test/.insteadOf", "wild:");
+        config("url.https://a.b.wild.test/.insteadOf", "deep:");
+        config("url.https://forge.test/quiet/.insteadOf", "quiet:");
+        config(
+            "http.https://forge.test/o/r.git.extraheader",
+            "AUTHORIZATION: exact",
+        );
+        config(
+            "http.https://forge.test/team.extraheader",
+            "AUTHORIZATION: team",
+        );
+        config(
+            "http.https://*.wild.test.extraheader",
+            "AUTHORIZATION: wild",
+        );
+        config(
+            "http.https://forge.test/quiet.extraheader",
+            "AUTHORIZATION: shadowed",
+        );
+        config("http.https://forge.test/quiet/r.git.extraheader", "");
+
+        let git_dir = repo.dir().join(".git");
+        let way = Git(support::no_programs(&kit));
+        let git_url = |url: &str| repo.git(&["ls-remote", "--get-url", url]);
+        let git_header = |url: &str| {
+            let out = repo.git_raw(&["config", "--get-urlmatch", "http.extraheader", url]);
+            out.status.success() && !out.stdout.trim_ascii().is_empty()
+        };
+        for (url, reached, header) in [
+            ("ex:r.git", "https://forge.test/o/r.git", true),
+            ("team:r.git", "https://forge.test/team/r.git", true),
+            ("teamwork:r.git", "https://forge.test/teamwork/r.git", false),
+            ("wild:r.git", "https://git.wild.test/r.git", true),
+            ("deep:r.git", "https://a.b.wild.test/r.git", false),
+            ("quiet:r.git", "https://forge.test/quiet/r.git", false),
+            (
+                "https://forge.test/o/r.git",
+                "https://forge.test/o/r.git",
+                false,
+            ),
+        ] {
+            let read = way.reached(&git_dir, url);
+            assert_eq!(read.url, reached, "{url}");
+            assert_eq!(read.url, git_url(url), "{url}");
+            assert_eq!(read.header, header, "{url}");
+            assert_eq!(read.header, reached != url && git_header(reached), "{url}");
+        }
+    });
+}
+
 fn sluice_bin() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_sluice"))
 }
