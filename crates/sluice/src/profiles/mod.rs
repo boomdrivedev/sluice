@@ -887,23 +887,21 @@ mod tests {
     /// prints nothing, has none (equip's and exec's working copy).
     #[test]
     fn a_folder_in_no_worktree_has_no_top() {
-        crate::in_kit(|_kit, _| {
-            let (asked, git) = asking_git(0, "/work/tree\n");
-            let top = worktree_top(Path::new("/work/tree/a"), &git.programs());
-            assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
-            assert_eq!(
-                asked.lock().unwrap().as_slice(),
-                [(
-                    vec!["rev-parse".to_string(), "--show-toplevel".to_string()],
-                    Some(PathBuf::from("/work/tree/a"))
-                )]
-            );
-            for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
-                let (_, git) = asking_git(code, stdout);
-                let top = worktree_top(Path::new("/bare.git"), &git.programs());
-                assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
-            }
-        })
+        let (asked, git) = asking_git(0, "/work/tree\n");
+        let top = worktree_top(Path::new("/work/tree/a"), &git.programs());
+        assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [(
+                vec!["rev-parse".to_string(), "--show-toplevel".to_string()],
+                Some(PathBuf::from("/work/tree/a"))
+            )]
+        );
+        for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
+            let (_, git) = asking_git(code, stdout);
+            let top = worktree_top(Path::new("/bare.git"), &git.programs());
+            assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
+        }
     }
 
     /// A revision reads as the commit git names for it, asked in the
@@ -911,32 +909,30 @@ mod tests {
     /// branch or commit has among them, reads as none.
     #[test]
     fn a_revision_reads_as_the_commit_git_verifies() {
-        crate::in_kit(|_kit, _| {
-            let full = "0123456789abcdef0123456789abcdef01234567";
-            let (asked, git) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
-            let read = revision_in(Path::new("/work/tree"), "-main", &git.programs());
-            assert_eq!(read.unwrap().as_deref(), Some(full));
-            let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
-            assert_eq!(
-                asked.lock().unwrap().as_slice(),
-                [(
-                    words(&[
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        "--end-of-options",
-                        "-main^{commit}"
-                    ]),
-                    Some(PathBuf::from("/work/tree"))
-                )],
-                "a revision that starts with a dash is never read as an option"
-            );
-            for (code, stdout) in [(1, ""), (0, "")] {
-                let (_, git) = asking_git(code, stdout);
-                let read = revision_in(Path::new("/w"), "nowhere", &git.programs());
-                assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
-            }
-        })
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        let (asked, git) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
+        let read = revision_in(Path::new("/work/tree"), "-main", &git.programs());
+        assert_eq!(read.unwrap().as_deref(), Some(full));
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [(
+                words(&[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    "-main^{commit}"
+                ]),
+                Some(PathBuf::from("/work/tree"))
+            )],
+            "a revision that starts with a dash is never read as an option"
+        );
+        for (code, stdout) in [(1, ""), (0, "")] {
+            let (_, git) = asking_git(code, stdout);
+            let read = revision_in(Path::new("/w"), "nowhere", &git.programs());
+            assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
+        }
     }
 
     // `sluice forge check` over a repository built with gix and the fake
