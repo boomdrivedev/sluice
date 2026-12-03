@@ -2199,15 +2199,12 @@ mod tests {
         }
     }
 
-    /// A directory of the test's own for held ports and the records that
-    /// hold them, and the first port of its runs: the host's listeners are
+    /// A directory of the test's own under the kit's state folder for held
+    /// ports and the records that hold them, and the first port of its runs: the host's listeners are
     /// a table of the test's (`in_use`), so no port of the host is bound.
-    fn ports_scratch(test: &str, from: u32, _n: u32) -> (std::path::PathBuf, u32) {
-        let root = tempfile::Builder::new()
-            .prefix(&format!("sluice-{test}-"))
-            .tempdir()
-            .unwrap()
-            .keep();
+    fn ports_scratch(state: &Path, test: &str, from: u32, _n: u32) -> (std::path::PathBuf, u32) {
+        let root = state.join(test);
+        std::fs::create_dir_all(&root).unwrap();
         (root, from)
     }
 
@@ -2240,63 +2237,67 @@ mod tests {
     /// port the first holds.
     #[test]
     fn policies_of_different_lengths_hold_no_port_twice() {
-        let (root, base) = ports_scratch("ports-lengths", 30000, 60);
-        let dir = root.join("ports");
-        let a = hold_ports(&dir, &ports(21, base), &record(&root, "a"), &in_use(&[])).unwrap();
-        assert_eq!(held(&a), (base..base + 21).collect());
-        let b = hold_ports(&dir, &ports(19, base), &record(&root, "b"), &in_use(&[])).unwrap();
-        assert_eq!(b.len(), 19);
-        assert!(held(&a).is_disjoint(&held(&b)), "{a:?} {b:?}");
-        assert_eq!(held(&b), (base + 21..base + 40).collect());
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let (root, base) = ports_scratch(kit.state(), "ports-lengths", 30000, 60);
+            let dir = root.join("ports");
+            let a = hold_ports(&dir, &ports(21, base), &record(&root, "a"), &in_use(&[])).unwrap();
+            assert_eq!(held(&a), (base..base + 21).collect());
+            let b = hold_ports(&dir, &ports(19, base), &record(&root, "b"), &in_use(&[])).unwrap();
+            assert_eq!(b.len(), 19);
+            assert!(held(&a).is_disjoint(&held(&b)), "{a:?} {b:?}");
+            assert_eq!(held(&b), (base + 21..base + 40).collect());
+        })
     }
 
     /// 31, record 0016 as amended 2026-11-13: the ports of a place whose
     /// record is gone are free again, and freed ports too.
     #[test]
     fn a_gone_places_ports_are_free_again() {
-        let (root, base) = ports_scratch("ports-gone", 33000, 10);
-        let dir = root.join("ports");
-        let first = record(&root, "first");
-        let a = hold_ports(&dir, &ports(3, base), &first, &in_use(&[])).unwrap();
-        assert_eq!(held(&a), (base..base + 3).collect());
-        std::fs::remove_file(&first).unwrap();
-        let second = record(&root, "second");
-        let b = hold_ports(&dir, &ports(3, base), &second, &in_use(&[])).unwrap();
-        assert_eq!(held(&b), (base..base + 3).collect());
-        // Freed by its release, they go to the next place.
-        free_ports(&dir, &b, &second).unwrap();
-        let c = hold_ports(&dir, &ports(3, base), &record(&root, "third"), &in_use(&[])).unwrap();
-        assert_eq!(held(&c), (base..base + 3).collect());
-        // A release of a place whose ports went to another frees none of
-        // them.
-        free_ports(&dir, &a, &first).unwrap();
-        let d = hold_ports(
-            &dir,
-            &ports(3, base),
-            &record(&root, "fourth"),
-            &in_use(&[]),
-        )
-        .unwrap();
-        assert!(held(&c).is_disjoint(&held(&d)), "{c:?} {d:?}");
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let (root, base) = ports_scratch(kit.state(), "ports-gone", 33000, 10);
+            let dir = root.join("ports");
+            let first = record(&root, "first");
+            let a = hold_ports(&dir, &ports(3, base), &first, &in_use(&[])).unwrap();
+            assert_eq!(held(&a), (base..base + 3).collect());
+            std::fs::remove_file(&first).unwrap();
+            let second = record(&root, "second");
+            let b = hold_ports(&dir, &ports(3, base), &second, &in_use(&[])).unwrap();
+            assert_eq!(held(&b), (base..base + 3).collect());
+            // Freed by its release, they go to the next place.
+            free_ports(&dir, &b, &second).unwrap();
+            let c =
+                hold_ports(&dir, &ports(3, base), &record(&root, "third"), &in_use(&[])).unwrap();
+            assert_eq!(held(&c), (base..base + 3).collect());
+            // A release of a place whose ports went to another frees none of
+            // them.
+            free_ports(&dir, &a, &first).unwrap();
+            let d = hold_ports(
+                &dir,
+                &ports(3, base),
+                &record(&root, "fourth"),
+                &in_use(&[]),
+            )
+            .unwrap();
+            assert!(held(&c).is_disjoint(&held(&d)), "{c:?} {d:?}");
+        })
     }
 
     /// 31, record 0016 as amended 2026-11-13: a port no place holds that a
     /// process listens on is passed by, with the run it would begin.
     #[test]
     fn a_port_in_use_is_passed_by() {
-        let (root, base) = ports_scratch("ports-in-use", 36000, 10);
-        let dir = root.join("ports");
-        let a = hold_ports(
-            &dir,
-            &ports(2, base),
-            &record(&root, "a"),
-            &in_use(&[base + 1]),
-        )
-        .unwrap();
-        assert_eq!(held(&a), [base + 2, base + 3].into());
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|kit, _| {
+            let (root, base) = ports_scratch(kit.state(), "ports-in-use", 36000, 10);
+            let dir = root.join("ports");
+            let a = hold_ports(
+                &dir,
+                &ports(2, base),
+                &record(&root, "a"),
+                &in_use(&[base + 1]),
+            )
+            .unwrap();
+            assert_eq!(held(&a), [base + 2, base + 3].into());
+        })
     }
 
     /// A place with no ports is released without touching the host's
@@ -2304,34 +2305,27 @@ mod tests {
     /// candidate's, and a session's.
     #[test]
     fn a_release_without_ports_never_takes_the_hosts_lock() {
-        let root = std::env::temp_dir().join(format!("sluice-let-go-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("not-a-dir"), "").unwrap();
-        let places = Places::new(
-            &root,
-            Arc::new(GitWorktrees::new(
+        crate::in_kit(|kit, programs| {
+            let root = kit.state().join("let-go");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("not-a-dir"), "").unwrap();
+            let places = Places::new(
                 &root,
-                crate::runs::fake::Host::new().programs(),
-            )),
-            Arc::new(Runs::new(
-                &root,
-                "sluice".into(),
-                crate::runs::fake::Host::new().programs(),
-            )),
-        )
-        .with_ports(root.join("not-a-dir/blocks"));
-        let name = "try/main/90";
-        let made = Made::new(Kind::Made, "worktree");
-        places.write_record(name, &made).unwrap();
-        places.let_go(name, Some(&made)).unwrap();
-        assert!(!places.record(name).exists());
-        let session = format!("session/{}", root.join("wt").display());
-        let made = Made::new(Kind::Session, "session");
-        places.write_record(&session, &made).unwrap();
-        places.let_go(&session, Some(&made)).unwrap();
-        assert!(!places.record(&session).exists());
-        std::fs::remove_dir_all(&root).unwrap();
+                Arc::new(GitWorktrees::new(&root, programs.clone())),
+                Arc::new(Runs::new(&root, "sluice".into(), programs.clone())),
+            )
+            .with_ports(root.join("not-a-dir/blocks"));
+            let name = "try/main/90";
+            let made = Made::new(Kind::Made, "worktree");
+            places.write_record(name, &made).unwrap();
+            places.let_go(name, Some(&made)).unwrap();
+            assert!(!places.record(name).exists());
+            let session = format!("session/{}", root.join("wt").display());
+            let made = Made::new(Kind::Session, "session");
+            places.write_record(&session, &made).unwrap();
+            places.let_go(&session, Some(&made)).unwrap();
+            assert!(!places.record(&session).exists());
+        })
     }
 
     /// 95, 97: a result kept as a release removes the place's record waits
@@ -2339,59 +2333,52 @@ mod tests {
     /// released place is never written again.
     #[test]
     fn a_result_is_never_kept_on_a_released_place() {
-        let root = std::env::temp_dir().join(format!("sluice-ran-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let open = || {
-            Places::new(
-                &root,
-                Arc::new(GitWorktrees::new(
+        crate::in_kit(|kit, programs| {
+            let root = kit.state().join("ran");
+            std::fs::create_dir_all(&root).unwrap();
+            let open = || {
+                Places::new(
                     &root,
-                    crate::runs::fake::Host::new().programs(),
-                )),
-                Arc::new(Runs::new(
-                    &root,
-                    "sluice".into(),
-                    crate::runs::fake::Host::new().programs(),
-                )),
-            )
-            .with_ports(root.join("blocks"))
-        };
-        let places = open();
-        let name = format!("session/{}", root.join("wt").display());
-        let record = places.record(&name);
+                    Arc::new(GitWorktrees::new(&root, programs.clone())),
+                    Arc::new(Runs::new(&root, "sluice".into(), programs.clone())),
+                )
+                .with_ports(root.join("blocks"))
+            };
+            let places = open();
+            let name = format!("session/{}", root.join("wt").display());
+            let record = places.record(&name);
 
-        // No record: nothing to keep it on, and nothing made.
-        places.ran(&name, &last()).unwrap();
-        assert!(!record.exists());
+            // No record: nothing to keep it on, and nothing made.
+            places.ran(&name, &last()).unwrap();
+            assert!(!record.exists());
 
-        let made = Made {
-            path: Some(root.join("wt")),
-            ..Made::new(Kind::Session, "session")
-        };
-        places.write_record(&name, &made).unwrap();
-        let held = places.lock_records().unwrap();
-        std::thread::scope(|s| {
-            // While the test holds the lock, the keeper keeps nothing,
-            // however far it has gone: it waits for the lock, or has not
-            // reached it.
-            let keeping = s.spawn(|| open().ran(&name, &last()));
-            assert!(
-                places
-                    .read_record(&name)
-                    .unwrap()
-                    .unwrap()
-                    .last_result
-                    .is_none(),
-                "kept without the lock"
-            );
-            // A release removes the record under the lock.
-            std::fs::remove_file(&record).unwrap();
-            drop(held);
-            keeping.join().unwrap().unwrap();
-        });
-        assert!(!record.exists(), "a released place's record written again");
-        std::fs::remove_dir_all(&root).unwrap();
+            let made = Made {
+                path: Some(root.join("wt")),
+                ..Made::new(Kind::Session, "session")
+            };
+            places.write_record(&name, &made).unwrap();
+            let held = places.lock_records().unwrap();
+            std::thread::scope(|s| {
+                // While the test holds the lock, the keeper keeps nothing,
+                // however far it has gone: it waits for the lock, or has not
+                // reached it.
+                let keeping = s.spawn(|| open().ran(&name, &last()));
+                assert!(
+                    places
+                        .read_record(&name)
+                        .unwrap()
+                        .unwrap()
+                        .last_result
+                        .is_none(),
+                    "kept without the lock"
+                );
+                // A release removes the record under the lock.
+                std::fs::remove_file(&record).unwrap();
+                drop(held);
+                keeping.join().unwrap().unwrap();
+            });
+            assert!(!record.exists(), "a released place's record written again");
+        })
     }
 
     /// 35: a record an older sluice wrote with the caches it kept reads,
@@ -2455,43 +2442,38 @@ mod tests {
     /// directory whatever the place is called.
     #[test]
     fn a_scratch_is_the_users_directory_the_repositorys_key_and_its_name() {
-        let common = Path::new("/Users/me/code/sluice/.git");
-        let key = repository_key(common);
-        assert_eq!(key.len(), 10, "{key}");
-        assert!(
-            key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
-            "{key}"
-        );
-        assert_eq!(key, repository_key(common), "one path, two keys");
-        assert_ne!(key, repository_key(Path::new("/Users/me/code/other/.git")));
-
-        let root = Path::new("/s");
-        let places = Places::new(
-            common,
-            Arc::new(GitWorktrees::new(
-                common,
-                crate::runs::fake::Host::new().programs(),
-            )),
-            Arc::new(Runs::new(
-                common,
-                "sluice".into(),
-                crate::runs::fake::Host::new().programs(),
-            )),
-        )
-        .with_scratch_root(root.into());
-        for name in [
-            "sluice/try/main/39",
-            &format!("session//{}", "w".repeat(300)),
-        ] {
-            let tmp = places.new_scratch(name).unwrap();
-            assert_eq!(tmp, root.join(&key).join(scratch_name(name)));
-            assert_eq!(
-                tmp.as_os_str().len(),
-                root.as_os_str().len() + 22,
-                "{}",
-                tmp.display()
+        crate::in_kit(|_kit, programs| {
+            let common = Path::new("/Users/me/code/sluice/.git");
+            let key = repository_key(common);
+            assert_eq!(key.len(), 10, "{key}");
+            assert!(
+                key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+                "{key}"
             );
-        }
+            assert_eq!(key, repository_key(common), "one path, two keys");
+            assert_ne!(key, repository_key(Path::new("/Users/me/code/other/.git")));
+
+            let root = Path::new("/s");
+            let places = Places::new(
+                common,
+                Arc::new(GitWorktrees::new(common, programs.clone())),
+                Arc::new(Runs::new(common, "sluice".into(), programs.clone())),
+            )
+            .with_scratch_root(root.into());
+            for name in [
+                "sluice/try/main/39",
+                &format!("session//{}", "w".repeat(300)),
+            ] {
+                let tmp = places.new_scratch(name).unwrap();
+                assert_eq!(tmp, root.join(&key).join(scratch_name(name)));
+                assert_eq!(
+                    tmp.as_os_str().len(),
+                    root.as_os_str().len() + 22,
+                    "{}",
+                    tmp.display()
+                );
+            }
+        })
     }
 
     /// 35 as amended, rule core.30: the user's directory is `/tmp`
@@ -2517,31 +2499,31 @@ mod tests {
     /// permission for others are each refused with what is wrong.
     #[test]
     fn only_the_users_own_closed_directory_holds_a_scratch() {
-        let root = std::env::temp_dir().join(format!("sluice-own-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("dir")).unwrap();
-        std::fs::write(root.join("file"), "").unwrap();
-        std::os::unix::fs::symlink(root.join("dir"), root.join("link")).unwrap();
-        let kind = |p: &str| std::fs::symlink_metadata(root.join(p)).unwrap().file_type();
-        let uid = 501;
-        assert_eq!(own_dir(kind("dir"), uid, 0o40700, uid), Ok(()));
-        assert_eq!(own_dir(kind("link"), uid, 0o700, uid), Err("is a link"));
-        assert_eq!(
-            own_dir(kind("file"), uid, 0o600, uid),
-            Err("is not a directory")
-        );
-        assert_eq!(
-            own_dir(kind("dir"), uid + 1, 0o700, uid),
-            Err("belongs to another user")
-        );
-        for bit in [0o001, 0o002, 0o004, 0o010, 0o020, 0o040] {
+        crate::in_kit(|kit, _| {
+            let root = kit.state().join("own");
+            std::fs::create_dir_all(root.join("dir")).unwrap();
+            std::fs::write(root.join("file"), "").unwrap();
+            std::os::unix::fs::symlink(root.join("dir"), root.join("link")).unwrap();
+            let kind = |p: &str| std::fs::symlink_metadata(root.join(p)).unwrap().file_type();
+            let uid = 501;
+            assert_eq!(own_dir(kind("dir"), uid, 0o40700, uid), Ok(()));
+            assert_eq!(own_dir(kind("link"), uid, 0o700, uid), Err("is a link"));
             assert_eq!(
-                own_dir(kind("dir"), uid, 0o700 | bit, uid),
-                Err("may be entered by others"),
-                "{bit:o}"
+                own_dir(kind("file"), uid, 0o600, uid),
+                Err("is not a directory")
             );
-        }
-        std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                own_dir(kind("dir"), uid + 1, 0o700, uid),
+                Err("belongs to another user")
+            );
+            for bit in [0o001, 0o002, 0o004, 0o010, 0o020, 0o040] {
+                assert_eq!(
+                    own_dir(kind("dir"), uid, 0o700 | bit, uid),
+                    Err("may be entered by others"),
+                    "{bit:o}"
+                );
+            }
+        })
     }
 
     /// 35, rule core.30: a record an older sluice wrote names no scratch.
@@ -2559,45 +2541,38 @@ mod tests {
     /// directory either listing held that no record names is removed.
     #[test]
     fn a_scratch_made_after_the_listing_is_kept() {
-        let root = std::env::temp_dir().join(format!("sluice-sweep-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let places = Places::new(
-            &root,
-            Arc::new(GitWorktrees::new(
+        crate::in_kit(|kit, programs| {
+            let root = kit.state().join("sweep");
+            std::fs::create_dir_all(&root).unwrap();
+            let places = Places::new(
                 &root,
-                crate::runs::fake::Host::new().programs(),
-            )),
-            Arc::new(Runs::new(
-                &root,
-                "sluice".into(),
-                crate::runs::fake::Host::new().programs(),
-            )),
-        )
-        .with_scratch_root(root.join("user"));
-        let users = places.repository_dir().unwrap().join("abcdef0123");
-        places.make_scratch(&users).unwrap();
-        let former = root.join("sluice/.tmp/0123456789");
-        std::fs::create_dir_all(&former).unwrap();
-        let listed = places.list_scratch().unwrap();
-        assert_eq!(listed, vec![users.clone(), former.clone()]);
+                Arc::new(GitWorktrees::new(&root, programs.clone())),
+                Arc::new(Runs::new(&root, "sluice".into(), programs.clone())),
+            )
+            .with_scratch_root(root.join("user"));
+            let users = places.repository_dir().unwrap().join("abcdef0123");
+            places.make_scratch(&users).unwrap();
+            let former = root.join("sluice/.tmp/0123456789");
+            std::fs::create_dir_all(&former).unwrap();
+            let listed = places.list_scratch().unwrap();
+            assert_eq!(listed, vec![users.clone(), former.clone()]);
 
-        let name = "sluice/try/main/7";
-        let made = Made {
-            scratch: Some(places.new_scratch(name).unwrap()),
-            ..Made::new(Kind::Made, "git-worktree")
-        };
-        places.write_record(name, &made).unwrap();
-        let tmp = places.scratch(name, &made);
-        places.make_scratch(&tmp).unwrap();
+            let name = "sluice/try/main/7";
+            let made = Made {
+                scratch: Some(places.new_scratch(name).unwrap()),
+                ..Made::new(Kind::Made, "git-worktree")
+            };
+            places.write_record(name, &made).unwrap();
+            let tmp = places.scratch(name, &made);
+            places.make_scratch(&tmp).unwrap();
 
-        assert_eq!(
-            places.remove_unnamed(listed).unwrap(),
-            vec![users.clone(), former.clone()]
-        );
-        assert!(tmp.is_dir(), "a scratch made after the listing was removed");
-        assert!(!users.exists() && !former.exists());
-        std::fs::remove_dir_all(&root).unwrap();
+            assert_eq!(
+                places.remove_unnamed(listed).unwrap(),
+                vec![users.clone(), former.clone()]
+            );
+            assert!(tmp.is_dir(), "a scratch made after the listing was removed");
+            assert!(!users.exists() && !former.exists());
+        })
     }
 
     /// 99: a name is one label of lower-case letters, digits and hyphens.
@@ -2674,22 +2649,14 @@ mod tests {
         );
     }
 
-    /// A folder of the test's own, removed when dropped.
+    /// A folder of the test's own under the kit's state folder.
     struct Dir(std::path::PathBuf);
 
     impl Dir {
-        fn new(what: &str) -> Dir {
-            let dir =
-                std::env::temp_dir().join(format!("sluice-places-{what}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, what: &str) -> Dir {
+            let dir = state.join(what);
             std::fs::create_dir_all(&dir).unwrap();
             Dir(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -2796,33 +2763,35 @@ mod tests {
     /// git's words; the checkout stays, and once unlocked it is released.
     #[test]
     fn a_checkout_locked_for_another_reason_is_held() {
-        let dir = Dir::new("locked-held");
-        let kept = Arc::new(Kept::default());
-        let p = kept_places(&dir, &kept);
-        let name = "sluice/try/bolt/x/1";
-        let rev = Rev("0123456789abcdef0123456789abcdef01234567".into());
-        for (reason, said) in [
-            ("a person looks at it", "reason: a person looks at it"),
-            ("", "no reason given"),
-        ] {
-            let place = p.materialize(name, &rev, &Settings::new()).unwrap();
-            kept.0.locked().get_mut(&place.path).unwrap().locked = Some(reason.into());
-            let err = format!("{:#}", p.release(name).unwrap_err());
-            assert!(
-                err.contains(&format!(
-                    "{} is locked ({said}), a hold sluice keeps: git worktree remove: \
-                     fatal: cannot remove a locked working tree",
-                    place.path.display()
-                )),
-                "{err}"
-            );
-            assert!(place.path.is_dir(), "the checkout stays");
-            assert_eq!(p.made().unwrap(), [name]);
-            kept.0.locked().get_mut(&place.path).unwrap().locked = None;
-            p.release(name).unwrap();
-            assert!(!place.path.exists());
-            assert!(p.made().unwrap().is_empty());
-        }
+        crate::in_kit(|kit, _| {
+            let dir = Dir::new(kit.state(), "locked-held");
+            let kept = Arc::new(Kept::default());
+            let p = kept_places(&dir, &kept);
+            let name = "sluice/try/bolt/x/1";
+            let rev = Rev("0123456789abcdef0123456789abcdef01234567".into());
+            for (reason, said) in [
+                ("a person looks at it", "reason: a person looks at it"),
+                ("", "no reason given"),
+            ] {
+                let place = p.materialize(name, &rev, &Settings::new()).unwrap();
+                kept.0.locked().get_mut(&place.path).unwrap().locked = Some(reason.into());
+                let err = format!("{:#}", p.release(name).unwrap_err());
+                assert!(
+                    err.contains(&format!(
+                        "{} is locked ({said}), a hold sluice keeps: git worktree remove: \
+                         fatal: cannot remove a locked working tree",
+                        place.path.display()
+                    )),
+                    "{err}"
+                );
+                assert!(place.path.is_dir(), "the checkout stays");
+                assert_eq!(p.made().unwrap(), [name]);
+                kept.0.locked().get_mut(&place.path).unwrap().locked = None;
+                p.release(name).unwrap();
+                assert!(!place.path.exists());
+                assert!(p.made().unwrap().is_empty());
+            }
+        })
     }
 
     /// 97, 123, record 0115; rule core.16: a worktree's place is no place
@@ -2830,25 +2799,27 @@ mod tests {
     /// such worktree leaves it held.
     #[test]
     fn a_worktrees_place_is_gone_only_with_its_folder() {
-        let dir = Dir::new("session-gone");
-        let kept = Arc::new(Kept::default());
-        let p = kept_places(&dir, &kept);
-        let worktree = dir.0.join("wt");
-        std::fs::create_dir_all(&worktree).unwrap();
-        let place = p
-            .adopt(
-                worktree.to_str().unwrap(),
-                "bolt/x",
-                &Settings::new(),
-                "now",
-            )
-            .unwrap();
-        assert!(!kept.listed(&worktree).unwrap());
-        assert!(!p.gone(&place.name).unwrap());
-        assert!(!p.session_places().unwrap()[0].gone);
-        std::fs::remove_dir_all(&worktree).unwrap();
-        assert!(p.gone(&place.name).unwrap());
-        assert!(p.session_places().unwrap()[0].gone);
+        crate::in_kit(|kit, _| {
+            let dir = Dir::new(kit.state(), "session-gone");
+            let kept = Arc::new(Kept::default());
+            let p = kept_places(&dir, &kept);
+            let worktree = dir.0.join("wt");
+            std::fs::create_dir_all(&worktree).unwrap();
+            let place = p
+                .adopt(
+                    worktree.to_str().unwrap(),
+                    "bolt/x",
+                    &Settings::new(),
+                    "now",
+                )
+                .unwrap();
+            assert!(!kept.listed(&worktree).unwrap());
+            assert!(!p.gone(&place.name).unwrap());
+            assert!(!p.session_places().unwrap()[0].gone);
+            std::fs::remove_dir_all(&worktree).unwrap();
+            assert!(p.gone(&place.name).unwrap());
+            assert!(p.session_places().unwrap()[0].gone);
+        })
     }
 
     /// `git worktree list --porcelain -z` as git writes it: the main

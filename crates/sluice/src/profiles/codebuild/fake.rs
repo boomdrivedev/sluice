@@ -34,6 +34,9 @@ pub struct State {
     pub refusing: Option<String>,
     /// Each start's idempotency token and the build it started.
     pub tokens: BTreeMap<String, String>,
+    /// The test's clock, which a build's start is read from; with none, a
+    /// build has no start.
+    pub now: Option<Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send>>,
 }
 
 #[derive(Default)]
@@ -45,6 +48,12 @@ impl Fake {
             identity: format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host"),
             ..State::default()
         }))
+    }
+
+    /// The fake, each build it starts started at `now`'s time.
+    pub fn at(self, now: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + 'static) -> Fake {
+        self.0.locked().now = Some(Box::new(now));
+        self
     }
 
     /// The fake holding a P-256 key aliased `alias`.
@@ -108,7 +117,7 @@ fn new_build(s: &State, project: &str, variables: impl Iterator<Item = (String, 
         status: "IN_PROGRESS".into(),
         phase: "SUBMITTED".into(),
         complete: false,
-        start: Some(chrono::Utc::now()),
+        start: s.now.as_ref().map(|now| now()),
         variables: variables.collect(),
         ..Build::default()
     }

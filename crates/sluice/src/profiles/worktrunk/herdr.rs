@@ -119,39 +119,41 @@ mod tests {
     /// submit recorded (`a_round_in_another_pane_reaches_the_recorded_server`).
     #[test]
     fn a_prompt_carries_none_of_this_panes_variables() {
-        let held = [
-            "HERDR_PANE_ID",
-            "HERDR_SOCKET_PATH",
-            "HERDR_SESSION",
-            "PATH",
-        ]
-        .into_iter()
-        .map(std::ffi::OsString::from);
-        let c = prompt_command(
-            &crate::runs::fake::Host::new().programs(),
-            "w1:p2",
-            "/run/a.sock",
-            "[sluice] #1 landed",
-            held,
-        );
-        let args: Vec<_> = c
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["agent", "prompt", "w1:p2", "[sluice] #1 landed"]);
-        let envs: std::collections::BTreeMap<_, _> = c
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(envs.get(SOCKET), Some(&Some("/run/a.sock".to_string())));
-        assert_eq!(envs.get(PANE), Some(&None));
-        assert_eq!(envs.get("HERDR_SESSION"), Some(&None));
-        assert!(!envs.contains_key("PATH"), "{envs:?}");
+        crate::in_kit(|_kit, programs| {
+            let held = [
+                "HERDR_PANE_ID",
+                "HERDR_SOCKET_PATH",
+                "HERDR_SESSION",
+                "PATH",
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from);
+            let c = prompt_command(
+                &programs.clone(),
+                "w1:p2",
+                "/run/a.sock",
+                "[sluice] #1 landed",
+                held,
+            );
+            let args: Vec<_> = c
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args, ["agent", "prompt", "w1:p2", "[sluice] #1 landed"]);
+            let envs: std::collections::BTreeMap<_, _> = c
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect();
+            assert_eq!(envs.get(SOCKET), Some(&Some("/run/a.sock".to_string())));
+            assert_eq!(envs.get(PANE), Some(&None));
+            assert_eq!(envs.get("HERDR_SESSION"), Some(&None));
+            assert!(!envs.contains_key("PATH"), "{envs:?}");
+        })
     }
 
     #[test]
