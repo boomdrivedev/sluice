@@ -8,10 +8,9 @@
 //! are numbered once across every host and the host's own once on the
 //! host (record 0114).
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
 use sluice_core::home::{HomeStore, Owed};
@@ -29,17 +28,18 @@ use super::local_files::LocalFiles;
 use super::remote_refs::{RemoteRefs, SignerKey, Signing};
 use crate::instance;
 use crate::signing::ssh;
+use crate::Locked as _;
 
 pub struct Records {
     local: LocalFiles,
     /// The locks of the branches routed to a remote: one host's steps,
     /// one at a time (core.14). Each remote's profile shares them, so a
     /// round keeps its tasks under the lock it took.
-    locks: Rc<LocalFiles>,
+    locks: Arc<LocalFiles>,
     branches: Branches,
     common: PathBuf,
     signing: Option<instance::Signing>,
-    remotes: RefCell<BTreeMap<String, Rc<RemoteRefs>>>,
+    remotes: Mutex<BTreeMap<String, Arc<RemoteRefs>>>,
     /// The branches whose locks this binding holds, shared with each
     /// remote's profile, which fetches a branch's state once a round (the
     /// change `the-gate-runs-in-five-minutes`, design D6).
@@ -47,26 +47,26 @@ pub struct Records {
     /// Record 0122 (design D2): where each branch was last routed within
     /// this pass, read again at every lock, read and write and forgotten
     /// at the next pass.
-    routes: RefCell<BTreeMap<String, Route>>,
+    routes: Mutex<BTreeMap<String, Route>>,
     /// The branches `sluice host`'s last ask read as last fetched, with the
     /// remote's refusal, which a read's binding holds as the host does (the
     /// change `sluice-host-answers-every-read`, design D3).
     seeded: BTreeMap<String, ReadRefused>,
     /// Where each branch was last read from, so a write is refused where
     /// a move took its records elsewhere since (62).
-    read_from: RefCell<BTreeMap<String, Option<String>>>,
+    read_from: Mutex<BTreeMap<String, Option<String>>>,
     /// 51, record 0122 (design D4): this host as its peers name it, which
     /// a submission it made names as its host.
     host: String,
     /// The branches whose state is on each remote, as listed once before
     /// a tick asked it.
-    listed: RefCell<Option<BTreeMap<String, Vec<String>>>>,
+    listed: Mutex<Option<BTreeMap<String, Vec<String>>>>,
     /// 129: the remotes a tick has asked, whose branches are listed from
     /// what the ask fetched.
-    asked: RefCell<std::collections::BTreeSet<String>>,
+    asked: Mutex<std::collections::BTreeSet<String>>,
     /// 129 (design D16): whether every remote is read as the host
     /// process's last ask fetched it, and none is asked ([`State::hold`]).
-    held: Cell<bool>,
+    held: std::sync::atomic::AtomicBool,
     /// 124: whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
@@ -74,11 +74,11 @@ pub struct Records {
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
     /// revision moves (56; rule core.31).
-    lists: RefCell<BTreeMap<String, (Option<Rev>, Signers)>>,
+    lists: Mutex<BTreeMap<String, (Option<Rev>, Signers)>>,
     /// How many times a branch's policy was read whole for its signers.
-    lists_read: Cell<u64>,
+    lists_read: std::sync::atomic::AtomicU64,
     /// The public half of the key this host signs with, once read.
-    own_key: RefCell<Option<ssh_key::PublicKey>>,
+    own_key: Mutex<Option<ssh_key::PublicKey>>,
     /// Where the results log is read from (design D17).
     results_from: ResultsFrom,
 }
@@ -100,7 +100,7 @@ pub enum ResultsFrom {
 }
 
 /// A branch's signers and the keys its runs are verified with (78).
-type Signers = Rc<BTreeMap<String, SignerKey>>;
+type Signers = Arc<BTreeMap<String, SignerKey>>;
 
 /// Record 0122 (design D2): where a branch's records are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,7 +148,7 @@ impl HomeStore for OwnHome<'_> {
 /// Record 0122 (design D3): a remote's refs as one home of a branch, for
 /// the core's carry, its state written leased on the version read.
 struct RemoteHome {
-    refs: Rc<RemoteRefs>,
+    refs: Arc<RemoteRefs>,
     branch: String,
 }
 
@@ -193,23 +193,23 @@ impl Records {
     pub fn new(common: &Path, branches: Branches, signing: Option<instance::Signing>) -> Self {
         Records {
             local: LocalFiles::new(common),
-            locks: Rc::new(LocalFiles::at(common.join("sluice-remote").join("locks"))),
+            locks: Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks"))),
             branches,
             common: common.to_path_buf(),
             signing,
-            remotes: RefCell::default(),
-            rounds: Rc::default(),
-            routes: RefCell::default(),
+            remotes: Mutex::default(),
+            rounds: Arc::default(),
+            routes: Mutex::default(),
             seeded: BTreeMap::new(),
-            read_from: RefCell::default(),
+            read_from: Mutex::default(),
             host: super::checks::hostname(),
-            listed: RefCell::default(),
-            asked: RefCell::default(),
-            held: Cell::new(false),
+            listed: Mutex::default(),
+            asked: Mutex::default(),
+            held: std::sync::atomic::AtomicBool::new(false),
             guarding: false,
-            lists: RefCell::default(),
-            lists_read: Cell::new(0),
-            own_key: RefCell::default(),
+            lists: Mutex::default(),
+            lists_read: std::sync::atomic::AtomicU64::new(0),
+            own_key: Mutex::default(),
             results_from: ResultsFrom::Here,
         }
     }
@@ -237,7 +237,7 @@ impl Records {
     /// Each branch its remotes read as last fetched, with the refusal.
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
         let mut all = self.seeded.clone();
-        for r in self.remotes.borrow().values() {
+        for r in self.opened() {
             all.extend(r.stale_all());
         }
         all
@@ -256,7 +256,7 @@ impl Records {
     fn results_here(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         let mut bytes = self.local.results_for(branch, ask)?;
         let routed = self.route(branch)?;
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         if remotes.is_empty() {
             return Ok(bytes);
         }
@@ -278,7 +278,7 @@ impl Records {
         let own = results::of(&self.local.results_path());
         let mut bytes = own.answer(ask, &[])?;
         let routed = self.route(branch)?;
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         if remotes.is_empty() {
             return Ok(bytes);
         }
@@ -308,7 +308,7 @@ impl Records {
     /// signers its runs are verified with: once a revision the branch
     /// moves to, never again while it stands (rule core.31).
     pub fn lists_read(&self) -> u64 {
-        self.lists_read.get()
+        self.lists_read.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The same binding, for branch protection: a remote's profile is
@@ -326,7 +326,7 @@ impl Records {
     /// did not use are forgotten.
     pub fn next_pass(&self) {
         self.branches.next_pass();
-        self.routes.borrow_mut().clear();
+        self.routes.locked().clear();
     }
 
     /// The host's own records, for what only this host keeps.
@@ -350,13 +350,13 @@ impl Records {
     /// are the branch's own, read from its revision on the remote, never
     /// from the host's own copy nor from another branch's policy
     /// ([`Records::signers_of`]; 56, 78, 124; rule core.22).
-    pub fn route(&self, branch: &str) -> Result<Option<Rc<RemoteRefs>>> {
+    pub fn route(&self, branch: &str) -> Result<Option<Arc<RemoteRefs>>> {
         let route = self.find_route(branch)?;
         let remote = match &route.remote {
             Some(r) => Some(self.open(r)?),
             None => None,
         };
-        self.routes.borrow_mut().insert(branch.into(), route);
+        self.routes.locked().insert(branch.into(), route);
         Ok(remote)
     }
 
@@ -507,8 +507,14 @@ impl Records {
     /// reads no signer: each branch's runs on it are verified with the
     /// signers that branch's own policy names ([`Records::signers_of`]; 27,
     /// 78; rule core.22). Bound for guarding, it is given no signing.
-    fn open(&self, remote: &str) -> Result<Rc<RemoteRefs>> {
-        if let Some(r) = self.remotes.borrow().get(remote) {
+    /// Each remote's profile opened so far, taken out of the lock before
+    /// any is called.
+    fn opened(&self) -> Vec<Arc<RemoteRefs>> {
+        self.remotes.locked().values().cloned().collect()
+    }
+
+    fn open(&self, remote: &str) -> Result<Arc<RemoteRefs>> {
+        if let Some(r) = self.remotes.locked().get(remote) {
             return Ok(r.clone());
         }
         let signing = match self.signing.as_ref().filter(|_| !self.guarding) {
@@ -518,15 +524,15 @@ impl Records {
             }),
             None => None,
         };
-        let r = Rc::new(
+        let r = Arc::new(
             RemoteRefs::new(&self.common, self.branches.pushed_refs(remote)?, signing)
                 .sharing_locks(self.locks.clone())
                 .sharing_rounds(self.rounds.clone()),
         );
-        if self.held.get() {
+        if self.held.load(std::sync::atomic::Ordering::SeqCst) {
             r.hold();
         }
-        self.remotes.borrow_mut().insert(remote.into(), r.clone());
+        self.remotes.locked().insert(remote.into(), r.clone());
         Ok(r)
     }
 
@@ -568,17 +574,17 @@ impl Records {
     /// the revision it was read at, otherwise read whole there and kept in
     /// its place (rule core.31).
     fn signers_at(&self, branch: &str, routed: Option<&str>, rev: Option<Rev>) -> Result<Signers> {
-        if let Some((at, list)) = self.lists.borrow().get(branch) {
+        if let Some((at, list)) = self.lists.locked().get(branch) {
             if *at == rev {
                 return Ok(list.clone());
             }
         }
         let list = match &rev {
-            Some(at) => Rc::new(self.read_signers(branch, routed, at)?),
+            Some(at) => Arc::new(self.read_signers(branch, routed, at)?),
             None => Signers::default(),
         };
         self.lists
-            .borrow_mut()
+            .locked()
             .insert(branch.into(), (rev, list.clone()));
         Ok(list)
     }
@@ -588,10 +594,10 @@ impl Records {
     /// and as last fetched otherwise; `None` when the host holds none.
     fn revision_on(&self, remote: &str, branch: &str) -> Result<Option<Rev>> {
         let p = self.branches.pushed_refs(remote)?;
-        let first = !self.lists.borrow().contains_key(branch);
+        let first = !self.lists.locked().contains_key(branch);
         // 129: the tick's one ask of the remote brought every branch on it,
         // so its tracking ref is the branch's revision there.
-        if first && !self.asked.borrow().contains(remote) {
+        if first && !self.asked.locked().contains(remote) {
             match p.read(branch) {
                 Ok(Some(at)) => return Ok(Some(at)),
                 Ok(None) => {}
@@ -604,11 +610,11 @@ impl Records {
 
     /// The public half of the key `signing` names, read once.
     fn own_key(&self, signing: &instance::Signing) -> Result<ssh_key::PublicKey> {
-        if let Some(k) = self.own_key.borrow().as_ref() {
+        if let Some(k) = self.own_key.locked().as_ref() {
             return Ok(k.clone());
         }
         let k = ssh::private_key(&signing.key)?.public_key().clone();
-        *self.own_key.borrow_mut() = Some(k.clone());
+        *self.own_key.locked() = Some(k.clone());
         Ok(k)
     }
 
@@ -624,7 +630,8 @@ impl Records {
         let Some(bytes) = self.branches.file_at(rev, POLICY_PATH)? else {
             return Ok(signers);
         };
-        self.lists_read.set(self.lists_read.get() + 1);
+        self.lists_read
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let policy = Policy::parse(std::str::from_utf8(&bytes)?).with_context(|| match remote {
             Some(remote) => format!("{branch}'s policy on {remote} at {rev}"),
             None => format!("{branch}'s policy at {rev}"),
@@ -695,8 +702,8 @@ impl Records {
 
     /// The first remote opened, which keeps what this host has observed
     /// of the others' signs of life.
-    fn shared(&self) -> Option<Rc<RemoteRefs>> {
-        self.remotes.borrow().values().next().cloned()
+    fn shared(&self) -> Option<Arc<RemoteRefs>> {
+        self.remotes.locked().values().next().cloned()
     }
 }
 
@@ -752,7 +759,7 @@ impl State for Records {
     }
 
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         for r in remotes {
             r.beat(host, beat)?;
         }
@@ -761,7 +768,7 @@ impl State for Records {
 
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         let mut all = BTreeMap::new();
-        let remotes: Vec<Rc<RemoteRefs>> = self.remotes.borrow().values().cloned().collect();
+        let remotes: Vec<Arc<RemoteRefs>> = self.remotes.locked().values().cloned().collect();
         for r in remotes {
             all.extend(r.beats()?);
         }
@@ -938,7 +945,7 @@ impl State for Records {
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
         let routed = self.route(branch)?;
-        self.read_from.borrow_mut().insert(
+        self.read_from.locked().insert(
             branch.into(),
             routed.as_ref().map(|r| r.remote().to_string()),
         );
@@ -960,13 +967,13 @@ impl State for Records {
                 Ok(()) => None,
                 Err(e) => Some(read_refused(&e).cloned().ok_or(e)?),
             };
-            self.asked.borrow_mut().insert(remote.clone());
+            self.asked.locked().insert(remote.clone());
             for (branch, _) in super::remote_refs::fetched_branches(&p)? {
                 // A branch whose policy cannot be read is that branch's
                 // alone, said wherever it is read (26).
                 let _ = self.route(&branch);
             }
-            let opened = self.remotes.borrow().get(&remote).cloned();
+            let opened = self.remotes.locked().get(&remote).cloned();
             if let Some(r) = opened {
                 r.asked(refused.as_ref())?;
             }
@@ -985,20 +992,20 @@ impl State for Records {
     /// what the host process's last ask fetched, and the remotes opened
     /// now or later fetch no signs of life of their own (129; design D16).
     fn hold(&self) {
-        self.held.set(true);
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
         let Ok(remotes) = self.signed_remotes() else {
             return;
         };
-        self.asked.borrow_mut().extend(remotes);
-        for r in self.remotes.borrow().values() {
+        self.asked.locked().extend(remotes);
+        for r in self.opened() {
             r.hold();
         }
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
         let own = || {
-            let remote = self.routes.borrow().get(branch)?.remote.clone()?;
-            let r = self.remotes.borrow().get(&remote).cloned()?;
+            let remote = self.routes.locked().get(branch)?.remote.clone()?;
+            let r = self.remotes.locked().get(&remote).cloned()?;
             r.stale(branch)
         };
         own().or_else(|| self.seeded.get(branch).cloned())
@@ -1068,14 +1075,14 @@ impl State for Records {
     fn write(&self, branch: &str, read_at: u64, mut changes: Changes) -> Result<Written> {
         let routed = self.route(branch)?;
         let now = routed.as_ref().map(|r| r.remote().to_string());
-        if let Some(read) = self.read_from.borrow().get(branch) {
+        if let Some(read) = self.read_from.locked().get(branch) {
             if *read != now {
                 return Ok(Written::Refused);
             }
         }
         let by_policy = self
             .routes
-            .borrow()
+            .locked()
             .get(branch)
             .and_then(|r| r.by_policy.clone());
         if let Some(chosen_at) = by_policy {
@@ -1098,7 +1105,7 @@ impl State for Records {
     /// tick asked it, as the remote lists them, read once (80).
     fn branches(&self) -> Result<Vec<String>> {
         let mut all = self.local.branches()?;
-        let asked: Vec<String> = self.asked.borrow().iter().cloned().collect();
+        let asked: Vec<String> = self.asked.locked().iter().cloned().collect();
         let mut found = Vec::new();
         for remote in &asked {
             let p = self.branches.pushed_refs(remote)?;
@@ -1108,7 +1115,7 @@ impl State for Records {
                     .map(|(b, _)| b),
             );
         }
-        if self.listed.borrow().is_none() {
+        if self.listed.locked().is_none() {
             let mut listed = BTreeMap::new();
             for remote in self.signed_remotes()? {
                 if asked.contains(&remote) {
@@ -1131,9 +1138,9 @@ impl State for Records {
                     .collect();
                 listed.insert(remote, on);
             }
-            *self.listed.borrow_mut() = Some(listed);
+            *self.listed.locked() = Some(listed);
         }
-        for (remote, on) in self.listed.borrow().iter().flatten() {
+        for (remote, on) in self.listed.locked().iter().flatten() {
             if !asked.contains(remote) {
                 found.extend(on.iter().cloned());
             }
@@ -1213,7 +1220,7 @@ impl State for Records {
             match route {
                 None => self.local.record_results(&bytes)?,
                 Some(remote) => {
-                    let r = self.remotes.borrow()[&remote].clone();
+                    let r = self.remotes.locked()[&remote].clone();
                     r.record_results(&bytes)?;
                 }
             }
@@ -1258,7 +1265,7 @@ impl State for Records {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use sluice_core::records::{parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE};
     use sluice_seams::{Changes, Enforced, Outcome, ResultAsk, Rev, State, Written};
@@ -1308,8 +1315,8 @@ mod tests {
     }
 
     /// A world whose `origin` holds `main` with `policy` as its policy.
-    fn under(name: &str, policy: &str) -> World {
-        World::new(name, &[(".config/sluice.toml", policy)])
+    fn under(kit: &weir_resident::kit::Kit, name: &str, policy: &str) -> World {
+        World::new(kit, name, &[(".config/sluice.toml", policy)])
     }
 
     /// `repo`'s records, as a command binds them, reaching `origin`
@@ -1320,8 +1327,8 @@ mod tests {
         repo: &ScratchRepo,
         signing: Option<crate::instance::Signing>,
     ) -> Records {
-        let policy = Rc::new(crate::retry::Policy::command().recording());
-        let branches = Branches::open_as(repo.path(), None, policy)
+        let policy = Arc::new(crate::retry::Policy::command().recording());
+        let branches = Branches::open_as(repo.path(), None, policy, world.programs())
             .unwrap()
             .through(world.remotes.clone());
         Records::new(&repo.git_dir(), branches, signing)
@@ -1342,7 +1349,7 @@ mod tests {
     ) -> RemoteRefs {
         RemoteRefs::new(
             &repo.git_dir(),
-            Rc::new(world.pushed(repo)),
+            Arc::new(world.pushed(repo)),
             signing.map(|(signer, key)| Signing {
                 signer: signer.into(),
                 key: key.clone(),
@@ -1351,15 +1358,18 @@ mod tests {
     }
 
     /// A key file of `k`'s, as a host's `[signing]` names one, in a folder
-    /// the test keeps.
-    fn key_file(k: &PrivateKey) -> (tempfile::TempDir, std::path::PathBuf) {
+    /// of its own under the kit's state folder.
+    fn key_file(state: &std::path::Path, k: &PrivateKey) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("signing");
+        static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = state.join(format!("keys-{n}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("signing");
         k.write_openssh_file(&path, ssh_key::LineEnding::LF)
             .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        (dir, path)
+        path
     }
 
     /// The revision `repo`'s ref `name` holds.
@@ -1471,8 +1481,11 @@ mod tests {
     /// each branch's records written once from another host: the world,
     /// this host's clone, and the other host's records of origin, with
     /// its clone.
-    fn asked(name: &str) -> (World, ScratchRepo, (RemoteRefs, ScratchRepo)) {
-        let world = under(name, &signers_policy(&[("box", &[&key()])]));
+    fn asked(
+        kit: &weir_resident::kit::Kit,
+        name: &str,
+    ) -> (World, ScratchRepo, (RemoteRefs, ScratchRepo)) {
+        let world = under(kit, name, &signers_policy(&[("box", &[&key()])]));
         let main = world.on_origin("refs/heads/main").unwrap();
         world.origin.set_ref("refs/heads/release", &main);
         let a = world.clone("a");
@@ -1504,35 +1517,37 @@ mod tests {
     /// next ask.
     #[test]
     fn one_ask_brings_every_branchs_records() {
-        let (world, a, (other, _b)) = asked("records-ask");
-        let r = records(&world, &a);
-        r.refresh().unwrap();
-        let before = world.remotes.made("fetch");
-        r.refresh().unwrap();
-        assert_eq!(
-            world.remotes.made("fetch"),
-            before + 1,
-            "one fetch for two branches"
-        );
-        for branch in ["main", "release"] {
-            let held = r.read_held(branch).unwrap();
-            assert_eq!(held.version, 1, "{branch}");
-            assert_eq!(held.files["branch.json"], b"{}\n", "{branch}");
-            assert_eq!(r.stale(branch), None, "{branch}");
-        }
-        assert_eq!(
-            world.remotes.made("fetch"),
-            before + 1,
-            "held, nothing fetched"
-        );
-        assert_eq!(r.branches().unwrap(), ["main", "release"]);
+        crate::in_kit(|kit, _| {
+            let (world, a, (other, _b)) = asked(&kit, "records-ask");
+            let r = records(&world, &a);
+            r.refresh().unwrap();
+            let before = world.remotes.made("fetch");
+            r.refresh().unwrap();
+            assert_eq!(
+                world.remotes.made("fetch"),
+                before + 1,
+                "one fetch for two branches"
+            );
+            for branch in ["main", "release"] {
+                let held = r.read_held(branch).unwrap();
+                assert_eq!(held.version, 1, "{branch}");
+                assert_eq!(held.files["branch.json"], b"{}\n", "{branch}");
+                assert_eq!(r.stale(branch), None, "{branch}");
+            }
+            assert_eq!(
+                world.remotes.made("fetch"),
+                before + 1,
+                "held, nothing fetched"
+            );
+            assert_eq!(r.branches().unwrap(), ["main", "release"]);
 
-        other
-            .write("bolt/y", 0, put(&[("branch.json", "{}\n")]))
-            .unwrap();
-        assert_eq!(r.branches().unwrap(), ["main", "release"]);
-        r.refresh().unwrap();
-        assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
+            other
+                .write("bolt/y", 0, put(&[("branch.json", "{}\n")]))
+                .unwrap();
+            assert_eq!(r.branches().unwrap(), ["main", "release"]);
+            r.refresh().unwrap();
+            assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
+        })
     }
 
     /// 129, 80, 133: an ask origin refuses leaves both branches read as
@@ -1540,60 +1555,65 @@ mod tests {
     /// the next ask, answered, ends it.
     #[test]
     fn a_refused_ask_leaves_every_branch_as_last_fetched() {
-        let (world, a, (other, _b)) = asked("records-ask-refused");
-        let r = records(&world, &a);
-        r.refresh().unwrap();
-        write_elsewhere(&other, "main");
-        let away = world.origin.path().with_extension("away");
-        std::fs::rename(world.origin.path(), &away).unwrap();
-        let refreshed = r.refresh();
-        let held: Vec<_> = ["main", "release"]
-            .iter()
-            .map(|b| (r.read_held(b).unwrap().version, r.stale(b)))
-            .collect();
-        std::fs::rename(&away, world.origin.path()).unwrap();
-        refreshed.unwrap();
-        for (version, stale) in held {
-            assert_eq!(version, 1, "as last fetched");
-            let stale = stale.expect("stale");
-            assert_eq!(stale.remote, "origin");
-            assert!(
-                stale
-                    .said
-                    .contains("does not appear to be a git repository"),
-                "{stale:?}"
-            );
-        }
-        r.refresh().unwrap();
-        assert_eq!(r.stale("main"), None);
-        assert_eq!(r.read_held("main").unwrap().version, 2);
+        crate::in_kit(|kit, _| {
+            let (world, a, (other, _b)) = asked(&kit, "records-ask-refused");
+            let r = records(&world, &a);
+            r.refresh().unwrap();
+            write_elsewhere(&other, "main");
+            let away = world.origin.path().with_extension("away");
+            std::fs::rename(world.origin.path(), &away).unwrap();
+            let refreshed = r.refresh();
+            let held: Vec<_> = ["main", "release"]
+                .iter()
+                .map(|b| (r.read_held(b).unwrap().version, r.stale(b)))
+                .collect();
+            std::fs::rename(&away, world.origin.path()).unwrap();
+            refreshed.unwrap();
+            for (version, stale) in held {
+                assert_eq!(version, 1, "as last fetched");
+                let stale = stale.expect("stale");
+                assert_eq!(stale.remote, "origin");
+                assert!(
+                    stale
+                        .said
+                        .contains("does not appear to be a git repository"),
+                    "{stale:?}"
+                );
+            }
+            r.refresh().unwrap();
+            assert_eq!(r.stale("main"), None);
+            assert_eq!(r.read_held("main").unwrap().version, 2);
+        })
     }
 
     /// 129: a round's read of a branch still fetches its records, whatever
     /// the tick's ask brought.
     #[test]
     fn a_rounds_read_still_fetches_its_branch() {
-        let (world, a, (other, _b)) = asked("records-ask-round");
-        let r = records(&world, &a);
-        r.refresh().unwrap();
-        write_elsewhere(&other, "main");
-        let before = world.remotes.made("fetch");
-        assert_eq!(r.read_held("main").unwrap().version, 1);
-        assert_eq!(world.remotes.made("fetch"), before);
-        assert_eq!(r.read("main").unwrap().version, 2);
-        assert_eq!(world.remotes.made("fetch"), before + 1);
-        assert_eq!(r.read_held("main").unwrap().version, 2);
+        crate::in_kit(|kit, _| {
+            let (world, a, (other, _b)) = asked(&kit, "records-ask-round");
+            let r = records(&world, &a);
+            r.refresh().unwrap();
+            write_elsewhere(&other, "main");
+            let before = world.remotes.made("fetch");
+            assert_eq!(r.read_held("main").unwrap().version, 1);
+            assert_eq!(world.remotes.made("fetch"), before);
+            assert_eq!(r.read("main").unwrap().version, 2);
+            assert_eq!(world.remotes.made("fetch"), before + 1);
+            assert_eq!(r.read_held("main").unwrap().version, 2);
+        })
     }
 
     /// A world whose `main` names `main`'s signers and whose `release`, a
     /// branch of it on origin too, names `release`'s; and a host's clone
     /// holding both.
     fn branches_on_origin(
+        kit: &weir_resident::kit::Kit,
         name: &str,
         main: &[(&str, &[&PrivateKey])],
         release: &[(&str, &[&PrivateKey])],
     ) -> (World, ScratchRepo) {
-        let world = under(name, &signers_policy(main));
+        let world = under(kit, name, &signers_policy(main));
         let a = world.clone("a");
         let policy = signers_policy(release);
         branch(
@@ -1612,18 +1632,24 @@ mod tests {
     /// branch one binding reads first.
     #[test]
     fn each_branch_reads_runs_with_its_own_key_whichever_is_read_first() {
-        let (ka, kb) = (key(), key());
-        let (world, a) =
-            branches_on_origin("records-own-keys", &[("box", &[&ka])], &[("box", &[&kb])]);
-        sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
-        sign(&world, &a, "box", &kb, &[passed_on("b:test", "release")]);
-        for order in [["main", "release"], ["release", "main"]] {
-            let r = records(&world, &a);
-            let read: BTreeMap<&str, Vec<String>> =
-                order.iter().map(|b| (*b, signed(&r, b))).collect();
-            assert_eq!(read["main"], ["a:test"], "read {order:?}");
-            assert_eq!(read["release"], ["b:test"], "read {order:?}");
-        }
+        crate::in_kit(|kit, _| {
+            let (ka, kb) = (key(), key());
+            let (world, a) = branches_on_origin(
+                &kit,
+                "records-own-keys",
+                &[("box", &[&ka])],
+                &[("box", &[&kb])],
+            );
+            sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
+            sign(&world, &a, "box", &kb, &[passed_on("b:test", "release")]);
+            for order in [["main", "release"], ["release", "main"]] {
+                let r = records(&world, &a);
+                let read: BTreeMap<&str, Vec<String>> =
+                    order.iter().map(|b| (*b, signed(&r, b))).collect();
+                assert_eq!(read["main"], ["a:test"], "read {order:?}");
+                assert_eq!(read["release"], ["b:test"], "read {order:?}");
+            }
+        })
     }
 
     /// 78, 87, rule core.22: a host signing as `box` with key A has runs
@@ -1632,25 +1658,31 @@ mod tests {
     /// nothing has none; each branch's list is read once at a revision.
     #[test]
     fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
-        let (ka, kb) = (key(), key());
-        let (world, a) =
-            branches_on_origin("records-own-claims", &[("box", &[&ka])], &[("box", &[&kb])]);
-        let (_keys, path) = key_file(&ka);
-        let r = records_signing(
-            &world,
-            &a,
-            Some(crate::instance::Signing {
-                signer: "box".into(),
-                key: path,
-            }),
-        );
-        let (main, release) = (at(&a, "refs/heads/main"), at(&a, "refs/heads/release"));
-        assert!(r.verifies_own("main", &main).unwrap());
-        assert!(!r.verifies_own("release", &release).unwrap());
-        assert!(!records(&world, &a).verifies_own("main", &main).unwrap());
-        assert_eq!(r.lists_read(), 2, "no read again at a revision read");
-        assert!(r.verifies_own("main", &main).unwrap());
-        assert_eq!(r.lists_read(), 2);
+        crate::in_kit(|kit, _| {
+            let (ka, kb) = (key(), key());
+            let (world, a) = branches_on_origin(
+                &kit,
+                "records-own-claims",
+                &[("box", &[&ka])],
+                &[("box", &[&kb])],
+            );
+            let path = key_file(kit.state(), &ka);
+            let r = records_signing(
+                &world,
+                &a,
+                Some(crate::instance::Signing {
+                    signer: "box".into(),
+                    key: path,
+                }),
+            );
+            let (main, release) = (at(&a, "refs/heads/main"), at(&a, "refs/heads/release"));
+            assert!(r.verifies_own("main", &main).unwrap());
+            assert!(!r.verifies_own("release", &release).unwrap());
+            assert!(!records(&world, &a).verifies_own("main", &main).unwrap());
+            assert_eq!(r.lists_read(), 2, "no read again at a revision read");
+            assert!(r.verifies_own("main", &main).unwrap());
+            assert_eq!(r.lists_read(), 2);
+        })
     }
 
     /// 78, 56, rule core.31: a signer only the second branch names counts
@@ -1659,35 +1691,38 @@ mod tests {
     /// once for the move and not again while the revision stands.
     #[test]
     fn a_signer_only_the_second_branch_names_and_a_key_added_later_count() {
-        let (ka, kb, kc) = (key(), key(), key());
-        let (world, a) = branches_on_origin(
-            "records-later-key",
-            &[("box", &[&ka])],
-            &[("box", &[&ka]), ("ci", &[&kc])],
-        );
-        sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
-        sign(&world, &a, "box", &kb, &[passed_on("b:test", "main")]);
-        sign(&world, &a, "ci", &kc, &[passed_on("c:test", "release")]);
-        let r = records(&world, &a);
-        assert_eq!(signed(&r, "main"), ["a:test"]);
-        assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
-        let read = r.lists_read();
-        assert_eq!(signed(&r, "main"), ["a:test"]);
-        assert_eq!(r.lists_read(), read, "nothing moved, nothing read");
+        crate::in_kit(|kit, _| {
+            let (ka, kb, kc) = (key(), key(), key());
+            let (world, a) = branches_on_origin(
+                &kit,
+                "records-later-key",
+                &[("box", &[&ka])],
+                &[("box", &[&ka]), ("ci", &[&kc])],
+            );
+            sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
+            sign(&world, &a, "box", &kb, &[passed_on("b:test", "main")]);
+            sign(&world, &a, "ci", &kc, &[passed_on("c:test", "release")]);
+            let r = records(&world, &a);
+            assert_eq!(signed(&r, "main"), ["a:test"]);
+            assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
+            let read = r.lists_read();
+            assert_eq!(signed(&r, "main"), ["a:test"]);
+            assert_eq!(r.lists_read(), read, "nothing moved, nothing read");
 
-        world.moved(
-            "main",
-            &[(
-                ".config/sluice.toml",
-                &signers_policy(&[("box", &[&ka, &kb])]),
-            )],
-        );
-        world.fetch(&a, &[TRACKING]);
-        assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
-        assert_eq!(r.lists_read(), read + 1, "read again for the move");
-        assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
-        assert_eq!(r.lists_read(), read + 1, "not again at the same revision");
-        assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
+            world.moved(
+                "main",
+                &[(
+                    ".config/sluice.toml",
+                    &signers_policy(&[("box", &[&ka, &kb])]),
+                )],
+            );
+            world.fetch(&a, &[TRACKING]);
+            assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
+            assert_eq!(r.lists_read(), read + 1, "read again for the move");
+            assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
+            assert_eq!(r.lists_read(), read + 1, "not again at the same revision");
+            assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
+        })
     }
 
     /// 124: `release` is routed to origin, which holds no `release`, and
@@ -1695,22 +1730,24 @@ mod tests {
     /// while `main`, which origin holds, reads box's run.
     #[test]
     fn a_branch_its_remote_does_not_hold_reads_no_signed_run() {
-        let ka = key();
-        let world = under("records-unheld", &signers_policy(&[("box", &[&ka])]));
-        let a = world.clone("a");
-        branch(
-            &world,
-            &a,
-            "release",
-            "main",
-            &[("notes", "only here\n")],
-            false,
-        );
-        sign(&world, &a, "box", &ka, &[passed_on("a:test", "release")]);
-        let r = records(&world, &a);
-        assert!(r.route("release").unwrap().is_some(), "routed to origin");
-        assert!(signed(&r, "release").is_empty());
-        assert_eq!(signed(&r, "main"), ["a:test"]);
+        crate::in_kit(|kit, _| {
+            let ka = key();
+            let world = under(&kit, "records-unheld", &signers_policy(&[("box", &[&ka])]));
+            let a = world.clone("a");
+            branch(
+                &world,
+                &a,
+                "release",
+                "main",
+                &[("notes", "only here\n")],
+                false,
+            );
+            sign(&world, &a, "box", &ka, &[passed_on("a:test", "release")]);
+            let r = records(&world, &a);
+            assert!(r.route("release").unwrap().is_some(), "routed to origin");
+            assert!(signed(&r, "release").is_empty());
+            assert_eq!(signed(&r, "main"), ["a:test"]);
+        })
     }
 
     /// Rule core.14 (ADR 0028): a round of a branch whose records are on
@@ -1720,31 +1757,37 @@ mod tests {
     /// its tasks, so it wrote nothing).
     #[test]
     fn a_branch_on_its_remote_keeps_its_tasks_under_the_lock_its_records_took() {
-        use sluice_seams::{TaskProgress, TaskState};
-        let world = under("records-tasks", &signers_policy(&[("box", &[&key()])]));
-        let a = world.clone("a");
-        let r = records(&world, &a);
-        assert!(r.route("main").unwrap().is_some(), "routed to origin");
-        let tasks = [TaskProgress {
-            target: "a:test".into(),
-            state: TaskState::Running,
-            started: None,
-            ended: None,
-            exit: None,
-        }];
-        assert!(r.put_progress("main", "c1", Some(&tasks)).is_err());
-        {
-            let _g = r.lock("main").unwrap().expect("main's lock is free");
-            r.put_progress("main", "c1", Some(&tasks)).unwrap();
+        crate::in_kit(|kit, _| {
+            use sluice_seams::{TaskProgress, TaskState};
+            let world = under(
+                &kit,
+                "records-tasks",
+                &signers_policy(&[("box", &[&key()])]),
+            );
+            let a = world.clone("a");
+            let r = records(&world, &a);
+            assert!(r.route("main").unwrap().is_some(), "routed to origin");
+            let tasks = [TaskProgress {
+                target: "a:test".into(),
+                state: TaskState::Running,
+                started: None,
+                ended: None,
+                exit: None,
+            }];
+            assert!(r.put_progress("main", "c1", Some(&tasks)).is_err());
+            {
+                let _g = r.lock("main").unwrap().expect("main's lock is free");
+                r.put_progress("main", "c1", Some(&tasks)).unwrap();
+                assert_eq!(r.progress("main").unwrap()["c1"], tasks);
+            }
+            assert!(r.put_progress("main", "c1", None).is_err());
             assert_eq!(r.progress("main").unwrap()["c1"], tasks);
-        }
-        assert!(r.put_progress("main", "c1", None).is_err());
-        assert_eq!(r.progress("main").unwrap()["c1"], tasks);
-        {
-            let _g = r.wait_lock("main").unwrap();
-            r.put_progress("main", "c1", None).unwrap();
-        }
-        assert!(r.progress("main").unwrap().is_empty());
+            {
+                let _g = r.wait_lock("main").unwrap();
+                r.put_progress("main", "c1", None).unwrap();
+            }
+            assert!(r.progress("main").unwrap().is_empty());
+        })
     }
 
     /// 78, rule core.22: `scratch` keeps its records in the host's own
@@ -1752,16 +1795,22 @@ mod tests {
     /// `box`. None of box's runs is read for `scratch`.
     #[test]
     fn a_branch_in_the_hosts_own_files_reads_with_its_own_list() {
-        let ka = key();
-        let world = under("records-own-files", &signers_policy(&[("box", &[&ka])]));
-        let a = world.clone("a");
-        let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
-        branch(&world, &a, "scratch", "main", &scratch, false);
-        sign(&world, &a, "box", &ka, &[passed_on("a:test", "scratch")]);
-        let r = records(&world, &a);
-        assert_eq!(signed(&r, "main"), ["a:test"]);
-        assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
-        assert!(signed(&r, "scratch").is_empty());
+        crate::in_kit(|kit, _| {
+            let ka = key();
+            let world = under(
+                &kit,
+                "records-own-files",
+                &signers_policy(&[("box", &[&ka])]),
+            );
+            let a = world.clone("a");
+            let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
+            branch(&world, &a, "scratch", "main", &scratch, false);
+            sign(&world, &a, "box", &ka, &[passed_on("a:test", "scratch")]);
+            let r = records(&world, &a);
+            assert_eq!(signed(&r, "main"), ["a:test"]);
+            assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
+            assert!(signed(&r, "scratch").is_empty());
+        })
     }
 
     /// Record 0114, rule core.41: with origin's records open for `main`,
@@ -1772,38 +1821,44 @@ mod tests {
     /// while the host's stood at 267).
     #[test]
     fn a_branch_in_the_hosts_own_files_numbers_from_the_hosts_count() {
-        let world = under("records-own-count", &signers_policy(&[("box", &[&key()])]));
-        let a = world.clone("a");
-        let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
-        branch(&world, &a, "scratch", "main", &scratch, false);
-        let own = LocalFiles::new(&a.git_dir());
-        let held: Vec<(String, String)> = (0..3)
-            .map(|_| own.allocate_id("scratch").unwrap())
-            .map(|id| {
-                (
-                    format!("submissions/{id}.json"),
-                    format!(
-                        "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"scratch\",\"state\":\"queued\"}}\n"
-                    ),
-                )
-            })
-            .collect();
-        {
-            let _g = own.lock("scratch").unwrap().unwrap();
-            let files: Vec<(&str, &str)> = held.iter().map(|(p, d)| (&p[..], &d[..])).collect();
-            own.write("scratch", 0, put(&files)).unwrap();
-        }
-        let r = records(&world, &a);
-        assert!(r.route("main").unwrap().is_some(), "origin's records open");
-        assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
-        let next = r.allocate_id("scratch").unwrap();
-        assert_eq!(next, 4, "the host's count");
-        let holds = r.read("scratch").unwrap();
-        assert!(!holds
-            .files
-            .contains_key(&format!("submissions/{next}.json")));
-        assert_eq!(r.allocate_id("main").unwrap(), 1, "origin's count");
-        assert_eq!(r.allocate_id("scratch").unwrap(), 5);
+        crate::in_kit(|kit, _| {
+            let world = under(
+                &kit,
+                "records-own-count",
+                &signers_policy(&[("box", &[&key()])]),
+            );
+            let a = world.clone("a");
+            let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
+            branch(&world, &a, "scratch", "main", &scratch, false);
+            let own = LocalFiles::new(&a.git_dir());
+            let held: Vec<(String, String)> = (0..3)
+                .map(|_| own.allocate_id("scratch").unwrap())
+                .map(|id| {
+                    (
+                        format!("submissions/{id}.json"),
+                        format!(
+                            "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"scratch\",\"state\":\"queued\"}}\n"
+                        ),
+                    )
+                })
+                .collect();
+            {
+                let _g = own.lock("scratch").unwrap().unwrap();
+                let files: Vec<(&str, &str)> = held.iter().map(|(p, d)| (&p[..], &d[..])).collect();
+                own.write("scratch", 0, put(&files)).unwrap();
+            }
+            let r = records(&world, &a);
+            assert!(r.route("main").unwrap().is_some(), "origin's records open");
+            assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
+            let next = r.allocate_id("scratch").unwrap();
+            assert_eq!(next, 4, "the host's count");
+            let holds = r.read("scratch").unwrap();
+            assert!(!holds
+                .files
+                .contains_key(&format!("submissions/{next}.json")));
+            assert_eq!(r.allocate_id("main").unwrap(), 1, "origin's count");
+            assert_eq!(r.allocate_id("scratch").unwrap(), 5);
+        })
     }
 
     /// A submission's document, `id` on `branch` from `worktree`.
@@ -1855,38 +1910,42 @@ mod tests {
     /// a move closes it; origin is given no state of it.
     #[test]
     fn a_branchs_home_is_read_from_its_records_not_its_policy() {
-        use sluice_core::records::{HomeState, HERE};
-        let k = key();
-        let world = under(
-            "records-home-records",
-            "[branches.main]\nremote = \"origin\"\n",
-        );
-        let a = world.clone("a");
-        let r = records(&world, &a);
-        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
-        let own = home_of(&r.read("main").unwrap().files).expect("its first write wrote its home");
-        assert_eq!((own.at.as_str(), own.state), (HERE, HomeState::Open));
+        crate::in_kit(|kit, _| {
+            use sluice_core::records::{HomeState, HERE};
+            let k = key();
+            let world = under(
+                &kit,
+                "records-home-records",
+                "[branches.main]\nremote = \"origin\"\n",
+            );
+            let a = world.clone("a");
+            let r = records(&world, &a);
+            assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+            let own =
+                home_of(&r.read("main").unwrap().files).expect("its first write wrote its home");
+            assert_eq!((own.at.as_str(), own.state), (HERE, HomeState::Open));
 
-        let signed = signers_policy(&[("box", &[&k])]);
-        pushed_change(&world, &a, "main", &[(".config/sluice.toml", &signed)]);
-        for r in [r, records(&world, &a)] {
-            r.next_pass();
-            assert!(r.route("main").unwrap().is_none(), "this host's own files");
-            assert!(matches!(submit_through(&r, "main", 2), Written::Written(_)));
-            let read = r.read("main").unwrap();
-            assert!(read.files.contains_key("submissions/1.json"));
-            assert_eq!(home_of(&read.files), Some(own.clone()));
-            // Written again by the next binding: back to one submission.
-            let _g = r.wait_lock("main").unwrap();
-            let at = r.read("main").unwrap().version;
-            let mut c = put(&[]);
-            c.remove.insert("submissions/2.json".into());
-            r.write("main", at, c).unwrap();
-        }
-        assert!(
-            on_origin(&world, "refs/sluice/state/").is_empty(),
-            "origin holds no state of main"
-        );
+            let signed = signers_policy(&[("box", &[&k])]);
+            pushed_change(&world, &a, "main", &[(".config/sluice.toml", &signed)]);
+            for r in [r, records(&world, &a)] {
+                r.next_pass();
+                assert!(r.route("main").unwrap().is_none(), "this host's own files");
+                assert!(matches!(submit_through(&r, "main", 2), Written::Written(_)));
+                let read = r.read("main").unwrap();
+                assert!(read.files.contains_key("submissions/1.json"));
+                assert_eq!(home_of(&read.files), Some(own.clone()));
+                // Written again by the next binding: back to one submission.
+                let _g = r.wait_lock("main").unwrap();
+                let at = r.read("main").unwrap().version;
+                let mut c = put(&[]);
+                c.remove.insert("submissions/2.json".into());
+                r.write("main", at, c).unwrap();
+            }
+            assert!(
+                on_origin(&world, "refs/sluice/state/").is_empty(),
+                "origin holds no state of main"
+            );
+        })
     }
 
     /// satisfies: record 0122, 129 (design D2); the queue-home spec's "A
@@ -1898,49 +1957,55 @@ mod tests {
     /// home as A wrote it.
     #[test]
     fn a_host_with_no_records_of_a_branch_finds_its_home_on_the_remote() {
-        let k = key();
-        let world = under("records-home-found", &signers_policy(&[("box", &[&k])]));
-        let a = world.clone("a");
-        let signed_x = signers_policy(&[("box", &[&k])])
-            .replace("[branches.release]", "[branches.\"bolt/x\"]");
-        branch(
-            &world,
-            &a,
-            "bolt/x",
-            "main",
-            &[(".config/sluice.toml", &signed_x)],
-            true,
-        );
-        let ra = records(&world, &a);
-        assert!(
-            ra.route("bolt/x").unwrap().is_some(),
-            "by its policy, origin"
-        );
-        let first = ra.allocate_id("bolt/x").unwrap();
-        assert_eq!(submit_through(&ra, "bolt/x", first), Written::Written(1));
-        let homed = home_of(&ra.read("bolt/x").unwrap().files).expect("written on origin");
-        assert_eq!(homed.at, "origin");
-        // A landing drops bolt/x's signers; its remote stays named.
-        let unsigned = "[branches.\"bolt/x\"]\nremote = \"origin\"\n";
-        pushed_change(&world, &a, "bolt/x", &[(".config/sluice.toml", unsigned)]);
+        crate::in_kit(|kit, _| {
+            let k = key();
+            let world = under(
+                &kit,
+                "records-home-found",
+                &signers_policy(&[("box", &[&k])]),
+            );
+            let a = world.clone("a");
+            let signed_x = signers_policy(&[("box", &[&k])])
+                .replace("[branches.release]", "[branches.\"bolt/x\"]");
+            branch(
+                &world,
+                &a,
+                "bolt/x",
+                "main",
+                &[(".config/sluice.toml", &signed_x)],
+                true,
+            );
+            let ra = records(&world, &a);
+            assert!(
+                ra.route("bolt/x").unwrap().is_some(),
+                "by its policy, origin"
+            );
+            let first = ra.allocate_id("bolt/x").unwrap();
+            assert_eq!(submit_through(&ra, "bolt/x", first), Written::Written(1));
+            let homed = home_of(&ra.read("bolt/x").unwrap().files).expect("written on origin");
+            assert_eq!(homed.at, "origin");
+            // A landing drops bolt/x's signers; its remote stays named.
+            let unsigned = "[branches.\"bolt/x\"]\nremote = \"origin\"\n";
+            pushed_change(&world, &a, "bolt/x", &[(".config/sluice.toml", unsigned)]);
 
-        let b = world.clone("b");
-        b.set_ref("refs/heads/bolt/x", &at(&b, "refs/remotes/origin/bolt/x"));
-        let rb = records(&world, &b);
-        let own = LocalFiles::new(&b.git_dir());
-        assert!(own.read("bolt/x").unwrap().files.is_empty());
-        rb.refresh().unwrap();
-        assert!(
-            rb.route("bolt/x").unwrap().is_some(),
-            "origin, as its records say"
-        );
-        let next = rb.allocate_id("bolt/x").unwrap();
-        assert_eq!(next, first + 1, "origin's next number");
-        assert_eq!(submit_through(&rb, "bolt/x", next), Written::Written(2));
-        let on = rb.read("bolt/x").unwrap();
-        assert!(on.files.contains_key(&format!("submissions/{next}.json")));
-        assert_eq!(home_of(&on.files), Some(homed));
-        assert!(own.read("bolt/x").unwrap().files.is_empty());
+            let b = world.clone("b");
+            b.set_ref("refs/heads/bolt/x", &at(&b, "refs/remotes/origin/bolt/x"));
+            let rb = records(&world, &b);
+            let own = LocalFiles::new(&b.git_dir());
+            assert!(own.read("bolt/x").unwrap().files.is_empty());
+            rb.refresh().unwrap();
+            assert!(
+                rb.route("bolt/x").unwrap().is_some(),
+                "origin, as its records say"
+            );
+            let next = rb.allocate_id("bolt/x").unwrap();
+            assert_eq!(next, first + 1, "origin's next number");
+            assert_eq!(submit_through(&rb, "bolt/x", next), Written::Written(2));
+            let on = rb.read("bolt/x").unwrap();
+            assert!(on.files.contains_key(&format!("submissions/{next}.json")));
+            assert_eq!(home_of(&on.files), Some(homed));
+            assert!(own.read("bolt/x").unwrap().files.is_empty());
+        })
     }
 
     /// satisfies: record 0122, 26 (design D2); the queue-home spec's "Two
@@ -1950,52 +2015,58 @@ mod tests {
     /// are refused naming both homes, and `main` is read as before.
     #[test]
     fn two_open_homes_refuse_the_branch_naming_both() {
-        use sluice_core::records::{to_document, CameFrom, HERE};
-        let k = key();
-        let world = under("records-two-homes", &signers_policy(&[("box", &[&k])]));
-        let a = world.clone("a");
-        let signed_x = signers_policy(&[("box", &[&k])])
-            .replace("[branches.release]", "[branches.\"bolt/x\"]");
-        branch(
-            &world,
-            &a,
-            "bolt/x",
-            "main",
-            &[(".config/sluice.toml", &signed_x)],
-            true,
-        );
-        let mut theirs = HomeDoc::open("origin", None);
-        theirs.came_from = Some(CameFrom {
-            home: HERE.into(),
-            host: Some("host-a".into()),
-            carried: BTreeMap::new(),
-        });
-        remote(&world, &a, None)
-            .write(
+        crate::in_kit(|kit, _| {
+            use sluice_core::records::{to_document, CameFrom, HERE};
+            let k = key();
+            let world = under(
+                &kit,
+                "records-two-homes",
+                &signers_policy(&[("box", &[&k])]),
+            );
+            let a = world.clone("a");
+            let signed_x = signers_policy(&[("box", &[&k])])
+                .replace("[branches.release]", "[branches.\"bolt/x\"]");
+            branch(
+                &world,
+                &a,
                 "bolt/x",
-                0,
-                put(&[(HOME_FILE, &String::from_utf8(to_document(&theirs)).unwrap())]),
-            )
-            .unwrap();
-        let own = LocalFiles::new(&a.git_dir());
-        {
-            let _g = own.lock("bolt/x").unwrap().unwrap();
-            let doc = String::from_utf8(to_document(&HomeDoc::open(HERE, None))).unwrap();
-            own.write("bolt/x", 0, put(&[(HOME_FILE, &doc)])).unwrap();
-        }
-        let r = records(&world, &a).as_host("host-a");
-        r.refresh().unwrap();
-        let said = r.read("bolt/x").unwrap_err().to_string();
-        assert!(
-            said.contains("this host's own files") && said.contains("origin"),
-            "{said}"
-        );
-        assert!(r.lock("bolt/x").is_err());
-        assert!(r.write("bolt/x", 1, put(&[])).is_err());
-        assert!(
-            r.read("main").is_ok(),
-            "every other branch is read as before"
-        );
+                "main",
+                &[(".config/sluice.toml", &signed_x)],
+                true,
+            );
+            let mut theirs = HomeDoc::open("origin", None);
+            theirs.came_from = Some(CameFrom {
+                home: HERE.into(),
+                host: Some("host-a".into()),
+                carried: BTreeMap::new(),
+            });
+            remote(&world, &a, None)
+                .write(
+                    "bolt/x",
+                    0,
+                    put(&[(HOME_FILE, &String::from_utf8(to_document(&theirs)).unwrap())]),
+                )
+                .unwrap();
+            let own = LocalFiles::new(&a.git_dir());
+            {
+                let _g = own.lock("bolt/x").unwrap().unwrap();
+                let doc = String::from_utf8(to_document(&HomeDoc::open(HERE, None))).unwrap();
+                own.write("bolt/x", 0, put(&[(HOME_FILE, &doc)])).unwrap();
+            }
+            let r = records(&world, &a).as_host("host-a");
+            r.refresh().unwrap();
+            let said = r.read("bolt/x").unwrap_err().to_string();
+            assert!(
+                said.contains("this host's own files") && said.contains("origin"),
+                "{said}"
+            );
+            assert!(r.lock("bolt/x").is_err());
+            assert!(r.write("bolt/x", 1, put(&[])).is_err());
+            assert!(
+                r.read("main").is_ok(),
+                "every other branch is read as before"
+            );
+        })
     }
 
     /// satisfies: record 0122, C.6 (design D2); the queue-home spec's "The
@@ -2009,46 +2080,53 @@ mod tests {
     /// policy names no signers, nothing under `refs/sluice/` pushed.
     #[test]
     fn the_first_write_writes_the_home_its_policy_chose() {
-        use sluice_core::records::{HomeState, HERE};
-        let k = key();
-        let world = under("records-first-home", &signers_policy(&[("box", &[&k])]));
-        let a = world.clone("a");
-        let chose = at(&a, "refs/heads/main");
-        let r = records(&world, &a);
-        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
-        let on = remote(&world, &a, None).read("main").unwrap();
-        assert!(on.files.contains_key("submissions/1.json"));
-        let home = home_of(&on.files).expect("origin holds main's home");
-        assert_eq!(
-            (home.at.as_str(), home.state, home.chosen_at),
-            ("origin", HomeState::Open, Some(chose))
-        );
-        let own = LocalFiles::new(&a.git_dir());
-        assert!(
-            own.read("main").unwrap().files.is_empty(),
-            "the host's own files are not written"
-        );
+        crate::in_kit(|kit, _| {
+            use sluice_core::records::{HomeState, HERE};
+            let k = key();
+            let world = under(
+                &kit,
+                "records-first-home",
+                &signers_policy(&[("box", &[&k])]),
+            );
+            let a = world.clone("a");
+            let chose = at(&a, "refs/heads/main");
+            let r = records(&world, &a);
+            assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+            let on = remote(&world, &a, None).read("main").unwrap();
+            assert!(on.files.contains_key("submissions/1.json"));
+            let home = home_of(&on.files).expect("origin holds main's home");
+            assert_eq!(
+                (home.at.as_str(), home.state, home.chosen_at),
+                ("origin", HomeState::Open, Some(chose))
+            );
+            let own = LocalFiles::new(&a.git_dir());
+            assert!(
+                own.read("main").unwrap().files.is_empty(),
+                "the host's own files are not written"
+            );
 
-        let local = under(
-            "records-first-home-local",
-            "[branches.main]\nremote = \"origin\"\n",
-        );
-        let b = local.clone("b");
-        let chose = at(&b, "refs/heads/main");
-        let r = records(&local, &b);
-        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
-        let read = LocalFiles::new(&b.git_dir()).read("main").unwrap();
-        assert!(read.files.contains_key("submissions/1.json"));
-        let home = home_of(&read.files).expect("the host's own files hold main's home");
-        assert_eq!(
-            (home.at.as_str(), home.state, home.chosen_at),
-            (HERE, HomeState::Open, Some(chose))
-        );
-        assert!(
-            on_origin(&local, "refs/sluice/").is_empty(),
-            "nothing pushed"
-        );
-        assert_eq!(local.remotes.made("push"), 0);
+            let local = under(
+                &kit,
+                "records-first-home-local",
+                "[branches.main]\nremote = \"origin\"\n",
+            );
+            let b = local.clone("b");
+            let chose = at(&b, "refs/heads/main");
+            let r = records(&local, &b);
+            assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+            let read = LocalFiles::new(&b.git_dir()).read("main").unwrap();
+            assert!(read.files.contains_key("submissions/1.json"));
+            let home = home_of(&read.files).expect("the host's own files hold main's home");
+            assert_eq!(
+                (home.at.as_str(), home.state, home.chosen_at),
+                (HERE, HomeState::Open, Some(chose))
+            );
+            assert!(
+                on_origin(&local, "refs/sluice/").is_empty(),
+                "nothing pushed"
+            );
+            assert_eq!(local.remotes.made("push"), 0);
+        })
     }
 
     /// The key in KMS a CodeBuild pool's sign build signs with, by its ARN.
@@ -2074,24 +2152,26 @@ mod tests {
     /// accepted, leads nothing and claims nothing.
     #[test]
     fn a_kms_record_is_never_a_hosts() {
-        let kms_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
-        let policy = format!(
-            "[signers.codebuild]\nkms = {{ key = \"{KMS_KEY}\", public = \"{}\" }}\n\
-             \n[branches.main]\nremote = \"origin\"\ntrust = [\"codebuild\"]\n",
-            kms_public(&kms_key)
-        );
-        let world = under("records-kms-host", &policy);
-        let a = world.clone("a");
-        let (_keys, path) = key_file(&key());
-        let r = records_signing(
-            &world,
-            &a,
-            Some(crate::instance::Signing {
-                signer: "codebuild".into(),
-                key: path,
-            }),
-        );
-        assert!(!r.verifies_own("main", &at(&a, "refs/heads/main")).unwrap());
+        crate::in_kit(|kit, _| {
+            let kms_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+            let policy = format!(
+                "[signers.codebuild]\nkms = {{ key = \"{KMS_KEY}\", public = \"{}\" }}\n\
+                 \n[branches.main]\nremote = \"origin\"\ntrust = [\"codebuild\"]\n",
+                kms_public(&kms_key)
+            );
+            let world = under(&kit, "records-kms-host", &policy);
+            let a = world.clone("a");
+            let path = key_file(kit.state(), &key());
+            let r = records_signing(
+                &world,
+                &a,
+                Some(crate::instance::Signing {
+                    signer: "codebuild".into(),
+                    key: path,
+                }),
+            );
+            assert!(!r.verifies_own("main", &at(&a, "refs/heads/main")).unwrap());
+        })
     }
 
     /// 26, S64: the host's own `main`, the default branch, holds a policy
@@ -2102,34 +2182,36 @@ mod tests {
     /// reads from origin as before.
     #[test]
     fn a_refused_main_hides_no_branch_this_host_has_read() {
-        let k = key();
-        let policy = signers_policy(&[("box", &[&k])])
-            .replace("[branches.release]", "[branches.\"bolt/*\"]");
-        let world = under("records-refused-main", &policy);
-        let main = world.on_origin("refs/heads/main").unwrap();
-        world.origin.set_ref("refs/heads/bolt/a", &main);
-        let a = world.clone("a");
-        a.set_ref("refs/heads/bolt/a", &main);
-        let theirs = remote(&world, &a, None);
-        for branch in ["main", "bolt/a"] {
-            theirs
-                .write(branch, 0, put(&[("branch.json", "{}\n")]))
-                .unwrap();
-        }
-        records(&world, &a).refresh().unwrap();
-        let refused = policy.replacen("remote = \"origin\"", "remote = 1", 1);
-        let own = commit_over(&a, &main, &[(".config/sluice.toml", &refused)]);
-        a.set_ref("refs/heads/main", &own);
+        crate::in_kit(|kit, _| {
+            let k = key();
+            let policy = signers_policy(&[("box", &[&k])])
+                .replace("[branches.release]", "[branches.\"bolt/*\"]");
+            let world = under(&kit, "records-refused-main", &policy);
+            let main = world.on_origin("refs/heads/main").unwrap();
+            world.origin.set_ref("refs/heads/bolt/a", &main);
+            let a = world.clone("a");
+            a.set_ref("refs/heads/bolt/a", &main);
+            let theirs = remote(&world, &a, None);
+            for branch in ["main", "bolt/a"] {
+                theirs
+                    .write(branch, 0, put(&[("branch.json", "{}\n")]))
+                    .unwrap();
+            }
+            records(&world, &a).refresh().unwrap();
+            let refused = policy.replacen("remote = \"origin\"", "remote = 1", 1);
+            let own = commit_over(&a, &main, &[(".config/sluice.toml", &refused)]);
+            a.set_ref("refs/heads/main", &own);
 
-        let r = records(&world, &a);
-        assert_eq!(r.branches().unwrap(), ["bolt/a", "main"]);
-        let said = format!("{:#}", r.read("main").unwrap_err());
-        assert!(
-            said.contains("remote must be the name of a git remote"),
-            "{said}"
-        );
-        assert!(r.route("bolt/a").unwrap().is_some(), "on origin");
-        assert_eq!(r.read("bolt/a").unwrap().version, 1);
+            let r = records(&world, &a);
+            assert_eq!(r.branches().unwrap(), ["bolt/a", "main"]);
+            let said = format!("{:#}", r.read("main").unwrap_err());
+            assert!(
+                said.contains("remote must be the name of a git remote"),
+                "{said}"
+            );
+            assert!(r.route("bolt/a").unwrap().is_some(), "on origin");
+            assert_eq!(r.read("bolt/a").unwrap().version, 1);
+        })
     }
 
     /// 124, 27, record 0069: the host's own `main`, moved past the
@@ -2140,28 +2222,31 @@ mod tests {
     /// names.
     #[test]
     fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
-        let kbox = key();
-        let policy = signers_policy(&[("box", &[&kbox])]);
-        let world = under("records-own-main-refused", &policy);
-        let a = world.clone("a");
-        let theirs = at(&a, "refs/remotes/origin/main");
-        let cache =
-            format!("{policy}\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n");
-        let own = commit_over(&a, &theirs, &[(".config/sluice.toml", &cache)]);
-        a.set_ref("refs/heads/main", &own);
-        sign(&world, &a, "box", &kbox, &[passed_on("a:test", "main")]);
-        let (_keys, path) = key_file(&kbox);
-        let r = records_signing(
-            &world,
-            &a,
-            Some(crate::instance::Signing {
-                signer: "box".into(),
-                key: path,
-            }),
-        );
-        assert!(r.route("main").unwrap().is_some(), "on origin");
-        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
-        assert!(r.verifies_own("main", &theirs).unwrap());
-        assert_eq!(signed(&r, "main"), ["a:test"]);
+        crate::in_kit(|kit, _| {
+            let kbox = key();
+            let policy = signers_policy(&[("box", &[&kbox])]);
+            let world = under(&kit, "records-own-main-refused", &policy);
+            let a = world.clone("a");
+            let theirs = at(&a, "refs/remotes/origin/main");
+            let cache = format!(
+                "{policy}\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n"
+            );
+            let own = commit_over(&a, &theirs, &[(".config/sluice.toml", &cache)]);
+            a.set_ref("refs/heads/main", &own);
+            sign(&world, &a, "box", &kbox, &[passed_on("a:test", "main")]);
+            let path = key_file(kit.state(), &kbox);
+            let r = records_signing(
+                &world,
+                &a,
+                Some(crate::instance::Signing {
+                    signer: "box".into(),
+                    key: path,
+                }),
+            );
+            assert!(r.route("main").unwrap().is_some(), "on origin");
+            assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+            assert!(r.verifies_own("main", &theirs).unwrap());
+            assert_eq!(signed(&r, "main"), ["a:test"]);
+        })
     }
 }

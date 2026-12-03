@@ -3,8 +3,9 @@
 //! projects, fleets, objects and a P-256 key in place of CodeBuild's, S3's
 //! and KMS's, so no test reaches AWS.
 
-use std::cell::{RefCell, RefMut};
+use crate::Locked as _;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use anyhow::{anyhow, bail, Result};
 use p256::ecdsa::signature::hazmat::PrehashSigner as _;
@@ -33,35 +34,43 @@ pub struct State {
     pub refusing: Option<String>,
     /// Each start's idempotency token and the build it started.
     pub tokens: BTreeMap<String, String>,
+    /// The test's clock, which a build's start is read from; with none, a
+    /// build has no start.
+    pub now: Option<Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send>>,
 }
 
 #[derive(Default)]
-pub struct Fake(RefCell<State>);
+pub struct Fake(Mutex<State>);
 
 impl Fake {
     pub fn new() -> Fake {
-        Fake(RefCell::new(State {
+        Fake(Mutex::new(State {
             identity: format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host"),
             ..State::default()
         }))
+    }
+
+    /// The fake, each build it starts started at `now`'s time.
+    pub fn at(self, now: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + 'static) -> Fake {
+        self.0.locked().now = Some(Box::new(now));
+        self
     }
 
     /// The fake holding a P-256 key aliased `alias`.
     pub fn with_key(self, alias: &str) -> Fake {
         let arn =
             format!("arn:aws:kms:us-east-1:{ACCOUNT}:key/1234abcd-12ab-34cd-56ef-1234567890ab");
-        self.0.borrow_mut().key =
-            Some((arn, alias.into(), SigningKey::random(&mut rand_core::OsRng)));
+        self.0.locked().key = Some((arn, alias.into(), SigningKey::random(&mut rand_core::OsRng)));
         self
     }
 
-    pub fn state(&self) -> RefMut<'_, State> {
-        self.0.borrow_mut()
+    pub fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.locked()
     }
 
     /// The build `id`, changed by `change`.
     pub fn change(&self, id: &str, change: impl FnOnce(&mut Build)) {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.0.locked();
         let b = s
             .builds
             .iter_mut()
@@ -72,7 +81,7 @@ impl Fake {
 
     /// A build of `project` the fake holds, as if another started it.
     pub fn put_build(&self, project: &str, variables: &[(&str, &str)]) -> Build {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.0.locked();
         let b = new_build(
             &s,
             project,
@@ -86,11 +95,11 @@ impl Fake {
 
     /// Each call made, in order.
     pub fn calls(&self) -> Vec<String> {
-        self.0.borrow().calls.clone()
+        self.0.locked().calls.clone()
     }
 
     fn read(&self, call: String) -> Result<()> {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.0.locked();
         s.calls.push(call.clone());
         match &s.refusing {
             Some(words) => bail!("{call}: {words}"),
@@ -108,7 +117,7 @@ fn new_build(s: &State, project: &str, variables: impl Iterator<Item = (String, 
         status: "IN_PROGRESS".into(),
         phase: "SUBMITTED".into(),
         complete: false,
-        start: Some(chrono::Utc::now()),
+        start: s.now.as_ref().map(|now| now()),
         variables: variables.collect(),
         ..Build::default()
     }
@@ -121,7 +130,7 @@ impl Aws for Fake {
         variables: &[(String, String)],
         token: &str,
     ) -> Result<Build> {
-        let mut s = self.0.borrow_mut();
+        let mut s = self.0.locked();
         s.calls.push(format!("StartBuild {project}"));
         if let Some(id) = s.tokens.get(token).cloned() {
             return Ok(s
@@ -139,7 +148,7 @@ impl Aws for Fake {
 
     fn list_builds_for_project(&self, project: &str) -> Result<Vec<String>> {
         self.read(format!("ListBuildsForProject {project}"))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         Ok(s.builds
             .iter()
             .rev()
@@ -150,7 +159,7 @@ impl Aws for Fake {
 
     fn batch_get_builds(&self, ids: &[String]) -> Result<Vec<Build>> {
         self.read(format!("BatchGetBuilds {}", ids.join(" ")))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         Ok(ids
             .iter()
             .filter_map(|id| {
@@ -164,7 +173,7 @@ impl Aws for Fake {
 
     fn batch_get_projects(&self, names: &[String]) -> Result<Vec<Project>> {
         self.read(format!("BatchGetProjects {}", names.join(" ")))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         Ok(names
             .iter()
             .filter_map(|n| s.projects.get(n).cloned())
@@ -173,7 +182,7 @@ impl Aws for Fake {
 
     fn batch_get_fleets(&self, arns: &[String]) -> Result<Vec<Fleet>> {
         self.read(format!("BatchGetFleets {}", arns.join(" ")))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         Ok(arns
             .iter()
             .filter_map(|a| s.fleets.get(a).cloned())
@@ -182,7 +191,7 @@ impl Aws for Fake {
 
     fn get_object(&self, bucket: &str, key: &str) -> Result<Vec<u8>> {
         self.read(format!("GetObject s3://{bucket}/{key}"))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         s.objects
             .get(&(bucket.to_string(), key.to_string()))
             .cloned()
@@ -194,7 +203,7 @@ impl Aws for Fake {
             "Sign {key} {}",
             crate::profiles::remote_refs::sha256_hex(digest)
         ))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         let Some((arn, _, signing)) = &s.key else {
             bail!("NotFoundException: no key {key}");
         };
@@ -207,7 +216,7 @@ impl Aws for Fake {
 
     fn get_public_key(&self, key: &str) -> Result<PublicKey> {
         self.read(format!("GetPublicKey {key}"))?;
-        let s = self.0.borrow();
+        let s = self.0.locked();
         let Some((arn, alias, signing)) = &s.key else {
             bail!("NotFoundException: no key {key}");
         };
@@ -224,6 +233,6 @@ impl Aws for Fake {
 
     fn caller_identity(&self) -> Result<String> {
         self.read("GetCallerIdentity".into())?;
-        Ok(self.0.borrow().identity.clone())
+        Ok(self.0.locked().identity.clone())
     }
 }

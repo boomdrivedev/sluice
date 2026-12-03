@@ -1,114 +1,291 @@
-//! Scratch directories and repositories for the profiles' acceptance
-//! tests.
-
-#![allow(dead_code)]
+//! The support of sluice's tests: the end-to-end set's own, and the parts
+//! that each other test binary takes. Each binary takes the parts that it
+//! uses, in a private module `support` of its own, so the dead-code lint
+//! reads each part in each binary that takes it. The end-to-end set takes
+//! every part, through this file.
+//!
+//! Each test that makes a folder, opens a store, reads the time or runs a
+//! program runs in the resident's kit, with [`setup`]: its folders are
+//! under the kit's state folder, each program that it runs goes through
+//! the kit's children, and each `sluice host` that it starts, by itself or
+//! through a command, has its stop command given to the kit, which runs
+//! it at its end (the change `sluice-runs-on-the-residents-skeleton`,
+//! design "Each test takes the kit"; spec test-children).
 
 pub mod aws;
-pub mod child;
-pub mod guard;
+pub mod fake_host;
+pub mod fake_http;
+pub mod folders;
 pub mod http;
+pub mod isolation;
+pub mod kit;
 
-use std::cell::{Cell, RefCell};
+pub use fake_host::*;
+pub use folders::*;
+pub use isolation::*;
+pub use kit::*;
+
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+#[cfg(feature = "tools")]
+use std::process::Stdio;
+use std::process::{Command, Output};
+use std::sync::Arc;
 
-/// herdr's variables, which every pane it runs sets (51).
-pub const HERDR: [&str; 8] = [
-    "HERDR_ENV",
-    "HERDR_SESSION",
-    "HERDR_SOCKET_PATH",
-    "HERDR_PANE_ID",
-    "HERDR_TAB_ID",
-    "HERDR_WORKSPACE_ID",
-    "HERDR_AGENT",
-    "HERDR_BIN_PATH",
-];
+use sluice::programs::Programs;
+use weir_resident::children::Call;
+#[cfg(feature = "tools")]
+use weir_resident::children::Child;
+use weir_resident::kit::Kit;
 
-/// The directory standing for the user's scratch directory (35 as
-/// amended, rule core.30) for every sluice a test starts and every place
-/// seam a test builds beside one: `sluice-test-<uid>` in the tests'
-/// temporary directory, resolved, shared by every test process of the
-/// user as a host's processes share the user's directory, and made by the
-/// first place made under it. sluice's gate runs the tests under the
-/// sandbox, which lets them write there and not in `/tmp/sluice-<uid>`.
-pub fn test_user_scratch() -> PathBuf {
-    let tmp = std::env::temp_dir();
-    std::fs::canonicalize(&tmp)
-        .unwrap_or(tmp)
-        .join(format!("sluice-test-{}", nix::unistd::geteuid()))
+/// The environment of a `sluice` a test starts in the kit: this
+/// process's, with its state folder, its settings folder, its temporary
+/// folder and its user's short folder under the kit's state folder, so it
+/// reaches no host but its own and leaves nothing behind the kit.
+pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
+    let at = |name: &str| {
+        let folder = kit.state().join(name);
+        std::fs::create_dir_all(&folder).expect("a folder of the kit's");
+        folder.into_os_string()
+    };
+    let mut env: Vec<_> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !["XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMPDIR"]
+                .iter()
+                .any(|v| k == v)
+                && k != sluice::profiles::places::USER_SCRATCH_VAR
+        })
+        .collect();
+    env.extend([
+        ("XDG_STATE_HOME".into(), at("state")),
+        ("XDG_CONFIG_HOME".into(), settings(kit).into_os_string()),
+        ("TMPDIR".into(), at("tmp")),
+        // Made by sluice, as a folder closed to everyone else.
+        (
+            sluice::profiles::places::USER_SCRATCH_VAR.into(),
+            user_scratch(kit).into_os_string(),
+        ),
+    ]);
+    env
 }
 
-/// Out of reach of whatever runs git under `c`, sluice included: the
-/// user's and the system's git config, so their credential helpers, and
-/// every prompt and askpass program. No test may reach the user's
-/// credentials or ask anyone anything. A sluice run under `c` skips the
-/// retry policy's pauses, which the fakes count tries through (134), and
-/// is in no herdr pane, so it records none and pushes into none (51).
-/// It is started under no caller's trace context, so a suite run under
-/// `sluice exec` while it sends traces nests none of its sluices in its
-/// own trace or keeps it on their records (153; design D9 of
-/// `a-sluice-command-shows-inside-its-callers-trace`). It reads none of
-/// the host's settings, `~/.config/sluice/config.toml`, but those a test
-/// gives it by an `XDG_CONFIG_HOME` of its own: a host whose service
-/// manager keeps `sluice daemon` (`[daemon] managed`) would otherwise
-/// have its commands start no host process.
-pub fn isolated(c: &mut Command) -> &mut Command {
-    for v in HERDR {
-        c.env_remove(v);
-    }
-    c.env_remove("TRACEPARENT").env_remove("TRACESTATE");
-    c.env("SLUICE_RETRY_SLEEP", "record")
-        .env("XDG_CONFIG_HOME", no_host_settings())
-        .env(
-            sluice::profiles::places::USER_SCRATCH_VAR,
-            test_user_scratch(),
+/// sluice at a path in the kit's state folder: a script that runs the
+/// binary with the state folder and the user's scratch folder of
+/// [`host_env`]. A run's supervisor takes the environment of the process
+/// that starts it, so a test's runs started with this as their sluice
+/// keep their state in the kit, and the test changes nothing of its own
+/// process's environment, which the other tests of the process share.
+pub fn kit_sluice(kit: &Kit) -> PathBuf {
+    let env = host_env(kit);
+    let var = |name: &str| {
+        let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
+        value.to_string_lossy().into_owned()
+    };
+    let path = kit.state().join("bin/sluice");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nXDG_STATE_HOME='{}' {}='{}' exec '{}' \"$@\"\n",
+                var("XDG_STATE_HOME"),
+                sluice::profiles::places::USER_SCRATCH_VAR,
+                var(sluice::profiles::places::USER_SCRATCH_VAR),
+                env!("CARGO_BIN_EXE_sluice"),
+            ),
         )
-        .env("GIT_CONFIG_GLOBAL", test_git_config())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env_remove("GIT_ASKPASS")
-        .env_remove("SSH_ASKPASS")
-}
-
-/// An empty settings folder, standing for the host's in every command
-/// [`isolated`] runs that names none of its own.
-pub fn no_host_settings() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "sluice-test-{}-no-settings",
-        nix::unistd::geteuid()
-    ));
-    std::fs::create_dir_all(&path).expect("the tests' empty settings folder");
-    path
-}
-
-/// The global git configuration of every git a test runs, sluice's own
-/// among them: nothing but git's maintenance turned off. A push into a
-/// test's bare repository otherwise starts `git maintenance run --auto
-/// --detach`, which outlives the test, and the guard fails it. The file
-/// holds no credential helper, as `/dev/null` held none. A push to a local
-/// repository keeps this variable for the receiving side, where it clears
-/// `GIT_CONFIG_COUNT`.
-pub fn test_git_config() -> PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("sluice-test-{}.gitconfig", nix::unistd::geteuid()));
-    let text = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n";
-    if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).expect("the tests' git configuration");
-        std::fs::rename(&tmp, &path).expect("the tests' git configuration");
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     path
+}
+
+/// `sluice` with `args`, in `env`, as a call of the kit's children.
+pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
+    command.args(args).env_clear().envs(env.iter().cloned());
+    Call::new("sluice", command)
+}
+
+#[cfg(feature = "tools")]
+/// Gives the kit `sluice host --stop` in `env`: the stop command of each
+/// `sluice host` that a command of the test starts there, in a session of
+/// its own, which the kit runs at its end (spec test-children, "A test
+/// gives the kit the stop command of each sluice host it starts"). The
+/// kit keeps a stop command beside the server it starts, and the host is
+/// the command's to start, so the server given is `true`, which ends at
+/// once. Called from a body on the kit's pool for blocking work.
+pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
+    let handle = tokio::runtime::Handle::current();
+    let mut none = handle
+        .block_on(kit.serve(
+            Call::new("true", Command::new("true")),
+            sluice_call(env, &["host", "--stop"]),
+        ))
+        .expect("the kit keeps the host's stop command");
+    handle.block_on(none.wait()).expect("true ends");
+}
+
+/// The programs of the kit, for a body on the kit's pool for blocking
+/// work: each runs through the kit's children, and a run's supervisor
+/// starts through a `Direct` on the kit's state folder, as a pool's job
+/// starts it, so that its start waits until it holds its run, and its
+/// record is among the records of the kit's children.
+pub fn programs(kit: &Kit) -> Programs {
+    let children = tokio::runtime::Handle::current().block_on(kit.children());
+    Programs::new(
+        Arc::new(children),
+        None,
+        Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
+    )
+}
+
+#[cfg(feature = "tools")]
+/// `command`, a child that the test calls `what`, started through the
+/// kit's children, from a body on the kit's pool for blocking work: the
+/// leader of a group of its own, killed whole where it drops, and ended
+/// at the kit's end where it still runs.
+pub fn started(kit: &Kit, what: &str, command: Command) -> Child {
+    let handle = tokio::runtime::Handle::current();
+    let children = handle.block_on(kit.children());
+    handle
+        .block_on(children.start(Call::new(what, command)))
+        .unwrap_or_else(|e| panic!("the child `{what}` did not start: {e}"))
+}
+
+#[cfg(feature = "tools")]
+/// The end of `child`, a child of the kit's, waited for from a body on
+/// the kit's pool for blocking work: its leader's exit, once what is left
+/// of its group is killed.
+pub fn ended(child: &mut Child) -> std::process::ExitStatus {
+    let exit = tokio::runtime::Handle::current()
+        .block_on(child.wait())
+        .unwrap_or_else(|e| panic!("the child `{}` did not end: {e}", child.what()));
+    exit.status
+}
+
+#[cfg(feature = "tools")]
+/// `command`, a child that the test calls `what`, run to its end through
+/// the kit's children, from a body on the kit's pool for blocking work,
+/// its output and its errors written to unnamed files: its pid, for a
+/// test that reads what the process did by its pid, and what it printed.
+pub fn run(kit: &Kit, what: &str, mut command: Command) -> (u32, Output) {
+    use std::io::{Read as _, Seek as _};
+    let (mut out, mut err) = (tempfile::tempfile().unwrap(), tempfile::tempfile().unwrap());
+    command
+        .stdout(out.try_clone().unwrap())
+        .stderr(err.try_clone().unwrap());
+    let mut child = started(kit, what, command);
+    let pid = child.pid();
+    let status = ended(&mut child);
+    let read = |file: &mut std::fs::File| {
+        let mut bytes = Vec::new();
+        file.rewind().unwrap();
+        file.read_to_end(&mut bytes).unwrap();
+        bytes
+    };
+    let (stdout, stderr) = (read(&mut out), read(&mut err));
+    (
+        pid,
+        Output {
+            status,
+            stdout,
+            stderr,
+        },
+    )
+}
+
+/// A watch on the file events of the kit's state folder and of all under
+/// it, live once it is made. The system's events begin a moment after a
+/// watch is set, and macOS's FSEvents tells no change made in that moment,
+/// even one made after a look found the path not there yet. So the watch
+/// writes a mark of its own in the folder, and is made only once the
+/// mark's event has come: each change after that is told. A test that
+/// waits on a path waits on this watch, with no bound on time of its own.
+pub struct Watched {
+    _watcher: notify_debouncer_full::notify::RecommendedWatcher,
+    events: std::sync::mpsc::Receiver<
+        notify_debouncer_full::notify::Result<notify_debouncer_full::notify::Event>,
+    >,
+}
+
+impl Watched {
+    /// A watch of `kit`'s state folder, live.
+    pub fn new(kit: &Kit) -> Watched {
+        use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
+        // The folder resolved: the system's events name resolved paths.
+        let root = std::fs::canonicalize(kit.state()).expect("the kit's state folder, resolved");
+        let (told, events) = std::sync::mpsc::channel();
+        let mut watcher = recommended_watcher(move |e| {
+            let _ = told.send(e);
+        })
+        .expect("a watcher");
+        watcher
+            .watch(&root, RecursiveMode::Recursive)
+            .expect("a watch on the kit's state folder");
+        let mark = tempfile::Builder::new()
+            .prefix(".watched")
+            .tempfile_in(&root)
+            .expect("the watch's mark");
+        loop {
+            let event = events.recv().expect("the folder's events");
+            if event.is_ok_and(|e| e.need_rescan() || e.paths.iter().any(|p| p == mark.path())) {
+                break;
+            }
+        }
+        drop(mark);
+        Watched {
+            _watcher: watcher,
+            events,
+        }
+    }
+
+    /// Blocks until `path`, under the kit's state folder, is there or
+    /// gone, as `there` says. A folder not there yet is waited for, never
+    /// made: sluice makes the user's short folder closed to everyone else,
+    /// and refuses one made otherwise.
+    pub fn until(&self, path: &Path, there: bool) {
+        while path.exists() != there {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    /// Blocks until the file `path`, under the kit's state folder, holds
+    /// other than `was`.
+    pub fn until_other(&self, path: &Path, was: &str) {
+        while std::fs::read_to_string(path).unwrap_or_default() == was {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+
+    #[cfg(feature = "tools")]
+    /// Blocks until the file `path`, under the kit's state folder, holds
+    /// `words`.
+    pub fn until_holds(&self, path: &Path, words: &str) {
+        while !std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .contains(words)
+        {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+}
+
+/// Blocks until `path`, under `kit`'s state folder, is there or gone, as
+/// `there` says, on a live watch of the folder's file events.
+pub fn until_path(kit: &Kit, path: &Path, there: bool) {
+    Watched::new(kit).until(path, there);
 }
 
 /// git, [`isolated`], with every credential helper cleared before any a
 /// test gives. A `sluice host` its hook starts passes only when asked, as
 /// the ones the tests' commands start do, so a git command of a test moves
 /// no queue (the change `the-git-hook-asks-sluice-host`, design D1).
-pub fn git_command() -> Command {
+pub fn git_command(kit: &Kit) -> Command {
     let mut c = Command::new("git");
-    isolated(&mut c)
+    isolated(&mut c, kit)
         .args(["-c", "credential.helper="])
         .env("SLUICE_ROUND_SLEEP", "record");
     c
@@ -116,11 +293,11 @@ pub fn git_command() -> Command {
 
 /// A repository's own config clears credential helpers and askpass, so
 /// the git sluice's profiles run in it reaches none of the user's.
-fn no_credentials(dir: &Path) {
+fn no_credentials(dir: &Path, kit: &Kit, programs: &Programs) {
     for (key, value) in [("credential.helper", ""), ("core.askPass", "")] {
-        let mut git = git_command();
+        let mut git = git_command(kit);
         git.arg("--git-dir").arg(dir).args(["config", key, value]);
-        let out = child::output(git).expect("run git");
+        let out = programs.output("git", git).expect("run git");
         assert!(out.status.success(), "git config {key}");
     }
 }
@@ -138,90 +315,41 @@ pub fn start(
     tests.start(request, part)
 }
 
-/// A directory removed when the test ends.
-pub struct Scratch(pub PathBuf);
-
-impl Scratch {
-    pub fn new(name: &str) -> Scratch {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "sluice-test-{}-{}-{name}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        Scratch::made(&dir)
-    }
-
-    /// `dir` made afresh, a live folder of the test (design D1 of the
-    /// change `a-test-stops-the-hosts-it-starts`).
-    fn made(dir: &Path) -> Scratch {
-        let _ = std::fs::remove_dir_all(dir);
-        std::fs::create_dir_all(dir).expect("scratch dir");
-        let path = std::fs::canonicalize(dir).expect("canonical scratch dir");
-        guard::hold(&path);
-        Scratch(path)
-    }
-
-    /// A scratch directory with as short a path as the host's temporary
-    /// directory allows, for a socket: its path is at most 104 bytes on
-    /// macOS, and a run's temporary directory under `sluice exec` is long.
-    pub fn short() -> Scratch {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "s{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        Scratch::made(&dir)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-/// A scratch folder that a process still uses when the test ends fails
-/// the test, and the process is ended (`a-leaked-child-fails-its-test@9a82a5147ba6`).
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        guard::Guard::new(&[&self.0]).judge();
-        let _ = std::fs::remove_dir_all(&self.0);
-        guard::let_go(&self.0);
-    }
-}
-
-/// A git that counts its starts (129): a directory holding a `git` script
-/// that appends the pid of the process that started it and its arguments,
-/// one line per start, to a log, then runs the
-/// git found on the path when it was made, by its absolute path. A test
-/// puts the directory first on the path of the sluice it starts, and
-/// every other isolation stays.
+#[cfg(feature = "tools")]
+/// A git that counts its starts (129): a folder of the kit's holding a
+/// `git` script that appends the pid of the process that started it and
+/// its arguments, one line per start, to a log, then runs the git found
+/// on the path when it was made, by its absolute path. A test puts the
+/// folder first on the path of the sluice it starts, and every other
+/// isolation stays.
 pub struct CountingGit {
-    scratch: Scratch,
+    dir: PathBuf,
 }
 
+#[cfg(feature = "tools")]
 impl CountingGit {
-    pub fn new() -> CountingGit {
+    /// The counting git in the kit's folder `name`.
+    pub fn new(kit: &Kit, name: &str) -> CountingGit {
         let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|d| d.join("git"))
             .find(|p| p.is_file())
             .expect("git on the path");
-        let scratch = Scratch::new("counting-git");
-        let bin = scratch.path().join("bin");
+        let dir = folder(kit, name);
+        let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("git");
         std::fs::write(
             &script,
             format!(
                 "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PPID\" \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-                scratch.path().join("log").display(),
+                dir.join("log").display(),
                 real.display()
             ),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        CountingGit { scratch }
+        CountingGit { dir }
     }
 
     /// `c` with this git first on its path: the path `c` was given, or
@@ -234,7 +362,7 @@ impl CountingGit {
         let rest = given
             .or_else(|| std::env::var_os("PATH"))
             .unwrap_or_default();
-        let mut path = vec![self.scratch.path().join("bin")];
+        let mut path = vec![self.dir.join("bin")];
         path.extend(std::env::split_paths(&rest));
         c.env("PATH", std::env::join_paths(path).unwrap())
     }
@@ -247,7 +375,7 @@ impl CountingGit {
     /// Each start so far: the pid of the process that started it, and its
     /// arguments as one line.
     pub fn parented(&self) -> Vec<(u32, String)> {
-        std::fs::read_to_string(self.scratch.path().join("log"))
+        std::fs::read_to_string(self.dir.join("log"))
             .unwrap_or_default()
             .lines()
             .map(|l| match l.split_once('\t') {
@@ -263,63 +391,63 @@ impl CountingGit {
     }
 }
 
+#[cfg(feature = "tools")]
 /// A repository on disk whose `main` holds a policy, driven through the
-/// binary with the host's config and state its own and git counting its
-/// starts (129).
+/// binary with the host's config and state its own, folders of the kit's,
+/// and git counting its starts (129). The kit holds the stop command of
+/// the `sluice host` that its commands start, which ends the host and its
+/// runs at the kit's end.
 pub struct OnDisk {
     pub repo: Repo,
     pub git: CountingGit,
-    pub config: Scratch,
-    pub state: Scratch,
-    pub sessions: Scratch,
+    pub config: PathBuf,
+    pub state: PathBuf,
+    pub sessions: PathBuf,
 }
 
-/// As the test ends, the guard stops its host processes and judges all its
-/// folders at once, before any of them goes (design D7, D8 of
-/// `sluice-host-owns-its-workers`).
-impl Drop for OnDisk {
-    fn drop(&mut self) {
-        self.guard().judge();
-    }
-}
-
+#[cfg(feature = "tools")]
 impl OnDisk {
-    /// The guard of the test's folders.
-    pub fn guard(&self) -> guard::Guard {
-        guard::Guard::new(&[
-            self.repo.dir(),
-            self.config.path(),
-            self.state.path(),
-            self.sessions.path(),
-        ])
-    }
-
-    /// `policy` committed on `main`, the branch checked out.
-    pub fn new(name: &str, policy: &str) -> OnDisk {
-        let repo = Repo::new(name);
+    /// `policy` committed on `main` of a repository in the kit's folder
+    /// `name`, the branch checked out.
+    pub fn new(kit: &Kit, name: &str, policy: &str) -> OnDisk {
+        let repo = Repo::new(kit, name);
         repo.write(".config/sluice.toml", policy);
         repo.git(&["add", "-A"]);
         repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-        let config = Scratch::new(&format!("{name}-config"));
-        let state = Scratch::new(&format!("{name}-state"));
-        repo.with_host(config.path(), state.path());
-        OnDisk {
+        OnDisk::with_repo(kit, name, repo)
+    }
+
+    /// `repo`, driven with config, state and sessions of its own in the
+    /// kit's folders named after `name`; the kit is given the stop
+    /// command of the host its commands start.
+    pub fn with_repo(kit: &Kit, name: &str, repo: Repo) -> OnDisk {
+        let config = folder(kit, &format!("{name}-config"));
+        let state = folder(kit, &format!("{name}-state"));
+        repo.with_host(&config, &state);
+        let d = OnDisk {
             repo,
-            git: CountingGit::new(),
+            git: CountingGit::new(kit, &format!("{name}-git")),
             config,
             state,
-            sessions: Scratch::new(&format!("{name}-sessions")),
-        }
+            sessions: folder(kit, &format!("{name}-sessions")),
+        };
+        stops_host(kit, &env_of(&d.command(d.repo.dir())));
+        d
+    }
+
+    /// The kit this setup is in.
+    pub fn kit(&self) -> &Kit {
+        &self.repo.kit
     }
 
     /// The binary, run in `dir` under [`isolated`], with this setup's
     /// config, state and counting git, in no session.
     pub fn command(&self, dir: &Path) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sluice"));
-        isolated(&mut c)
+        isolated(&mut c, self.kit())
             .current_dir(dir)
-            .env("XDG_CONFIG_HOME", self.config.path())
-            .env("XDG_STATE_HOME", self.state.path())
+            .env("XDG_CONFIG_HOME", &self.config)
+            .env("XDG_STATE_HOME", &self.state)
             .env_remove("SLUICE_AGENT")
             .env_remove("SLUICE_OTEL")
             .env_remove("GIT_DIR")
@@ -329,12 +457,21 @@ impl OnDisk {
         c
     }
 
+    /// `c`, a command of this setup's, run to its end through the kit's
+    /// children, what it printed kept.
+    pub fn output(&self, c: Command) -> Output {
+        self.repo
+            .programs
+            .output("sluice", c)
+            .expect("the command ran")
+    }
+
     /// The binary run in the repository with `args`, its pauses between
     /// rounds skipped.
-    pub fn sluice(&self, args: &[&str]) -> std::process::Output {
+    pub fn sluice(&self, args: &[&str]) -> Output {
         let mut c = self.command(self.repo.dir());
         c.env("SLUICE_ROUND_SLEEP", "record").args(args);
-        child::output(c).unwrap()
+        self.output(c)
     }
 
     /// A session's worktree on `unit/<name>` off `main`, with one commit
@@ -345,7 +482,7 @@ impl OnDisk {
 
     /// [`OnDisk::session`], its commit also writing `files`.
     pub fn session_with(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
-        let dir = self.sessions.path().join(name);
+        let dir = self.sessions.join(name);
         self.repo.git(&[
             "worktree",
             "add",
@@ -378,7 +515,7 @@ impl OnDisk {
         let mut c = self.command(&dir);
         c.env("SLUICE_ROUND_SLEEP", "record")
             .args(["submit", "main"]);
-        let out = child::output(c).unwrap();
+        let out = self.output(c);
         assert!(
             out.status.success(),
             "{}{}",
@@ -388,11 +525,11 @@ impl OnDisk {
     }
 }
 
+#[cfg(feature = "tools")]
 /// The environment `c` runs with: the test's own, with what `c` sets and
 /// removes.
-pub fn env_of(c: &Command) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let mut env: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString> =
-        std::env::vars_os().collect();
+pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
+    let mut env: std::collections::BTreeMap<OsString, OsString> = std::env::vars_os().collect();
     for (k, v) in c.get_envs() {
         match v {
             Some(v) => {
@@ -406,6 +543,7 @@ pub fn env_of(c: &Command) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     env.into_iter().collect()
 }
 
+#[cfg(feature = "tools")]
 impl OnDisk {
     /// The way to this setup's host process, as a command run in `dir`
     /// with this setup's environment reaches it (135).
@@ -417,36 +555,24 @@ impl OnDisk {
         .expect("the host process's paths")
     }
 
-    /// A second repository on this host, its `main` holding `policy`,
-    /// driven with this setup's config and state.
+    /// A second repository on this host, in the kit's folder `name`, its
+    /// `main` holding `policy`, driven with this setup's config and state.
     pub fn another(&self, name: &str, policy: &str) -> Repo {
-        let repo = Repo::new(name);
-        repo.with_host(self.config.path(), self.state.path());
+        let repo = Repo::new(self.kit(), name);
+        repo.with_host(&self.config, &self.state);
         repo.write(".config/sluice.toml", policy);
         repo.git(&["add", "-A"]);
         repo.git(&["commit", "-q", "-m", "sluice's policy"]);
         repo
     }
-
-    /// The repository holding `dir`, as sluice names it: its common git
-    /// directory, as the overview's `repository` gives it.
-    pub fn repository(&self, dir: &Path) -> String {
-        let mut c = self.command(dir);
-        c.env("SLUICE_ROUND_SLEEP", "record")
-            .args(["overview", "--json"]);
-        let out = child::output(c).unwrap();
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)));
-        doc["repository"]
-            .as_str()
-            .expect("a repository")
-            .to_string()
-    }
 }
 
-/// A repository with one worktree, built with the git command.
+/// A repository with one worktree in a folder of the kit's, built with
+/// the git command, each git run through the kit's children.
 pub struct Repo {
-    pub scratch: Scratch,
+    dir: PathBuf,
+    kit: Kit,
+    programs: Programs,
     /// The settings and state folders its git's hook reaches `sluice host`
     /// with, where a setup names them: the hook asks the setup's own
     /// `sluice host` (the change `the-git-hook-asks-sluice-host`, design
@@ -454,69 +580,76 @@ pub struct Repo {
     host: std::sync::Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
-/// What a place sluice made in the repository keeps outside it, its
-/// directory under the user's scratch directory (35 as amended, rule
-/// core.30), the tests' own and the user's, goes with it.
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let Ok(common) = std::fs::canonicalize(self.dir().join(".git")) else {
-            return;
-        };
-        let key = sluice::profiles::places::repository_key(&common);
-        let _ = std::fs::remove_dir_all(test_user_scratch().join(&key));
-        if let Ok(user) = sluice::profiles::places::user_scratch() {
-            let _ = std::fs::remove_dir_all(user.join(&key));
-        }
-    }
-}
-
 impl Repo {
-    pub fn new(name: &str) -> Repo {
-        let repo = Repo {
-            scratch: Scratch::new(name),
-            host: Default::default(),
-        };
+    /// A repository in the kit's folder `name`, its `main` holding one
+    /// commit.
+    pub fn new(kit: &Kit, name: &str) -> Repo {
+        let repo = Repo::at(kit, folder(kit, name));
         repo.git(&["init", "-q", "-b", "main"]);
-        no_credentials(&repo.dir().join(".git"));
+        no_credentials(&repo.dir().join(".git"), kit, &repo.programs);
         repo.write("README", "scratch\n");
         repo.git(&["add", "-A"]);
         repo.git(&["commit", "-q", "-m", "root"]);
         repo
     }
 
-    pub fn dir(&self) -> &Path {
-        self.scratch.path()
+    /// The repository to be in `dir`, a folder of the kit's.
+    fn at(kit: &Kit, dir: PathBuf) -> Repo {
+        Repo {
+            dir,
+            kit: kit.clone(),
+            programs: programs(kit),
+            host: Default::default(),
+        }
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The kit it is in.
+    pub fn kit(&self) -> &Kit {
+        &self.kit
+    }
+
+    /// The programs of its kit, through which each of its gits runs.
+    pub fn programs(&self) -> &Programs {
+        &self.programs
+    }
+
+    #[cfg(feature = "tools")]
     /// From now on, the hook of its git reaches the `sluice host` of the
     /// settings folder `config` and the state folder `state`.
     pub fn with_host(&self, config: &Path, state: &Path) {
         *self.host.lock().unwrap() = Some((config.to_path_buf(), state.to_path_buf()));
     }
 
-    /// A bare clone of this repository, added as its remote `origin`: a
-    /// remote to git as a forge is.
-    pub fn bare_origin(&self) -> Scratch {
-        let bare = Scratch::new("origin.git");
-        let at = bare.path().to_str().unwrap();
+    #[cfg(feature = "tools")]
+    /// A bare clone of this repository, in the kit's folder named after
+    /// it, added as its remote `origin`: a remote to git as a forge is.
+    /// Its folder.
+    pub fn bare_origin(&self) -> PathBuf {
+        let name = self.dir.file_name().unwrap().to_string_lossy();
+        let bare = folder(&self.kit, &format!("{name}-origin.git"));
+        let at = bare.to_str().unwrap();
         self.git(&["clone", "-q", "--bare", ".", at]);
-        no_credentials(bare.path());
+        no_credentials(&bare, &self.kit, &self.programs);
         self.git(&["remote", "add", "origin", at]);
         self.git(&["fetch", "-q", "origin"]);
         bare
     }
 
-    /// A clone of `remote`, as another host's repository.
-    pub fn clone_of(remote: &Path, name: &str) -> Repo {
-        let repo = Repo {
-            scratch: Scratch::new(name),
-            host: Default::default(),
-        };
+    #[cfg(feature = "tools")]
+    /// A clone of `remote` in the kit's folder `name`, as another host's
+    /// repository.
+    pub fn clone_of(kit: &Kit, remote: &Path, name: &str) -> Repo {
+        let repo = Repo::at(kit, folder(kit, name));
         repo.git(&["clone", "-q", remote.to_str().unwrap(), "."]);
-        no_credentials(&repo.dir().join(".git"));
+        no_credentials(&repo.dir().join(".git"), kit, &repo.programs);
         repo
     }
 
+    #[cfg(feature = "tools")]
     /// Commit `changes` on the branch checked out and push it to `origin`;
     /// returns the new head.
     pub fn push_change(&self, path: &str, content: &str) -> String {
@@ -542,16 +675,17 @@ impl Repo {
     /// git in the worktree, as a session runs it. Where the repository has
     /// sluice's hook, the hook asks the `sluice host` of the setup's
     /// settings and state where [`Repo::with_host`] named them, and else
-    /// of the test's own folders in the repository, which the test's guard
-    /// stops (the change `the-git-hook-asks-sluice-host`, design D1).
-    pub fn git_raw(&self, args: &[&str]) -> std::process::Output {
+    /// of the test's own folders in the repository, whose stop command the
+    /// test gives the kit (the change `the-git-hook-asks-sluice-host`,
+    /// design D1).
+    pub fn git_raw(&self, args: &[&str]) -> Output {
         let (config, state) = self.host.lock().unwrap().clone().unwrap_or_else(|| {
             (
                 self.dir().join(".git/no-config"),
                 self.dir().join(".git/no-state"),
             )
         });
-        let mut git = git_command();
+        let mut git = git_command(&self.kit);
         git.current_dir(self.dir())
             .args(args)
             .env_remove("GIT_DIR")
@@ -563,7 +697,7 @@ impl Repo {
             .env("GIT_AUTHOR_EMAIL", "test@localhost")
             .env("GIT_COMMITTER_NAME", "test")
             .env("GIT_COMMITTER_EMAIL", "test@localhost");
-        child::output(git).expect("run git")
+        self.programs.output("git", git).expect("run git")
     }
 
     pub fn write(&self, path: &str, content: &str) {
@@ -576,12 +710,14 @@ impl Repo {
         self.git(&["rev-parse", name])
     }
 
+    #[cfg(feature = "tools")]
     /// A branch off `from` with one commit applying `changes` (`None`
     /// deletes, `Some((from, to))` in `renames` renames); returns its head.
     pub fn branch(&self, name: &str, from: &str, changes: &[(&str, Option<&str>)]) -> String {
         self.branch_with(name, from, changes, &[])
     }
 
+    #[cfg(feature = "tools")]
     pub fn branch_with(
         &self,
         name: &str,
@@ -609,617 +745,11 @@ impl Repo {
     }
 }
 
-thread_local! {
-    /// The version of sluice this thread's fakes' host is (129).
-    static VERSION: Cell<&'static str> = const { Cell::new(sluice::VERSION) };
-}
-
-/// The version of sluice the fakes' host is on this thread: `VERSION`,
-/// unless [`set_version`] gave it another.
-pub fn version() -> &'static str {
-    VERSION.with(Cell::get)
-}
-
-/// Make the fakes' host on this thread a sluice of `version`, as a
-/// process of a newer or older sluice than a reader the test holds.
-pub fn set_version(version: &'static str) {
-    VERSION.with(|v| v.set(version));
-}
-
-/// The host over the fakes: session runs counted by the fake check seam,
-/// a reserve, no run directories, the test's own [`readers`], the thread's
-/// [`version`], and the host process in the test's own process.
-pub struct FakeHost {
-    pub world: sluice_fakes::World,
-    pub reserved: usize,
-    pub process: FakeProcess,
-    /// This host as its peers name it, the span an outcome stays owed
-    /// among it (the host's `[deliveries] expire_after`).
-    pub peer: sluice_core::Peer,
-}
-
-impl FakeHost {
-    pub fn new(world: sluice_fakes::World, reserved: usize) -> FakeHost {
-        FakeHost {
-            world,
-            reserved,
-            process: FakeProcess {
-                reserved,
-                ..FakeProcess::default()
-            },
-            peer: sluice_core::Peer::default(),
-        }
-    }
-
-    /// This host, its outcomes owed for `span` once recorded (weir 104).
-    pub fn owing_for(mut self, span: std::time::Duration) -> FakeHost {
-        self.peer.expire_after = span;
-        self
-    }
-}
-
-thread_local! {
-    /// The chain the tests' host on this thread reaches AWS through, where
-    /// a test points it at the fake of AWS, which answers each call in the
-    /// test's own process ([`aws::FakeAws::point_here`]).
-    pub(crate) static AWS_AT: RefCell<Option<sluice::profiles::codebuild::sdk::Chain>> =
-        const { RefCell::new(None) };
-    /// A document the fakes' host process on this thread sends its
-    /// subscribers in place of its own reading's, as a test sets it (the
-    /// change `sluice-host-answers-every-read`, design D6).
-    static SENDS: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
-    /// The last document the fakes' host process on this thread sent.
-    static SENT: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
-    /// How many passes the fakes' host process on this thread made: its
-    /// document is read again after each, as `sluice host` reads it after
-    /// each reading (design D6).
-    static PASSES: Cell<u64> = const { Cell::new(0) };
-    /// Whether the fakes' host process on this thread is to end at its
-    /// next ask, as one killed does.
-    static ENDS: Cell<bool> = const { Cell::new(false) };
-    /// The room of the fakes' host process on this thread, which outlives
-    /// each command a test runs, as sluice's host process outlives the
-    /// commands that reach it (record 0087; design D12).
-    static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
-}
-
-/// The fakes' host process on this thread sends `doc` to its subscribers,
-/// whatever the records hold, until the guard is dropped (design D6).
-pub fn host_sends(doc: &serde_json::Value) -> Sends {
-    host_sends_on(doc);
-    Sends
-}
-
-/// The fakes' host process on this thread sends `doc` from now on.
-pub fn host_sends_on(doc: &serde_json::Value) {
-    SENDS.with(|s| *s.borrow_mut() = Some(doc.clone()));
-}
-
-/// The document the fakes' host process on this thread last sent a
-/// subscriber; `None` before the first.
-pub fn sent() -> Option<serde_json::Value> {
-    SENT.with(|s| s.borrow().clone())
-}
-
-/// While it lives, the fakes' host process sends the document a test set.
-pub struct Sends;
-
-impl Drop for Sends {
-    fn drop(&mut self) {
-        SENDS.with(|s| *s.borrow_mut() = None);
-    }
-}
-
-/// The fakes' host process on this thread ends at its next ask, killed:
-/// it lets the reader's place go, answers that ask with nothing, and the
-/// next ask finds one started again, which takes the place afresh (129).
-pub fn end_host_process() {
-    ENDS.with(|e| e.set(true));
-}
-
-/// The fakes' host's room on this thread, bounded as the check seam and
-/// `reserved` say now.
-pub fn fake_room(bound: usize, reserved: usize) -> sluice::host_process::room::Shared {
-    ROOM.with(|r| {
-        let room = r
-            .borrow_mut()
-            .get_or_insert_with(|| {
-                sluice::host_process::room::Shared::new(sluice::host_process::room::Room::seeing(
-                    bound, reserved,
-                ))
-            })
-            .clone();
-        room.lock().bounds(bound, reserved);
-        room
-    })
-}
-
-/// The document that the fakes' host process sends a subscriber of the
-/// repository `h` binds: the overview that `sluice overview --json` prints,
-/// as sluice's host process reads it, or its error document where the read
-/// failed, naming the follower's tick of a second.
-fn overview_document(h: &sluice::host_process::Here<'_, '_>) -> serde_json::Value {
-    let mut out = Vec::new();
-    let mut doc = match sluice::overview::run(h.s, h.host, h.clock, h.pulls, true, &mut out) {
-        Ok(_) => serde_json::from_slice(&out).expect("the overview's JSON"),
-        Err(e) => sluice::told::document(sluice::told::Kind::Internal, &format!("{e:#}"), &[]),
-    };
-    doc["tick"] = 1.into();
-    doc
-}
-
-/// sluice's host process as the fakes' host answers it, in the test's own
-/// process (design D13): a pass and a step run the pass or the round on
-/// the fakes' seams there, through the same `host_process::pass` the host
-/// process runs; a session's or a preview's room is asked of the room it
-/// keeps; and it passes only when asked, so a follower asks a pass at each
-/// tick and a serve holds the repository for the next ask. What it reads
-/// with lasts one command.
-#[derive(Default)]
-pub struct FakeProcess {
-    reserved: usize,
-    kept: RefCell<sluice::host_process::pass::Kept>,
-    /// The policies its passes read, kept across them as the host
-    /// process's task keeps them (129).
-    policies: sluice_core::Policies,
-}
-
-impl FakeProcess {
-    fn room(
-        &self,
-        here: &sluice::host_process::Here<'_, '_>,
-    ) -> anyhow::Result<sluice::host_process::room::Shared> {
-        Ok(fake_room(here.s.seams().tests.bound()?, self.reserved))
-    }
-
-    /// The fakes' seams with their parts held of the room, as the host
-    /// process holds a repository's.
-    fn roomed<'a>(
-        &self,
-        here: &sluice::host_process::Here<'a, '_>,
-    ) -> anyhow::Result<sluice::host_process::room::Roomed<'a>> {
-        Ok(sluice::host_process::room::Roomed {
-            inner: here.s.seams().tests,
-            room: self.room(here)?,
-            repository: here.repository()?,
-        })
-    }
-}
-
-impl sluice::host_process::HostProcess for FakeProcess {
-    fn asked_only(&self) -> bool {
-        true
-    }
-
-    fn note(&self, _: &sluice::host_process::Here<'_, '_>) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    /// It passes only when asked: a serve holds the repository, and the
-    /// test's next command that asks moves it.
-    fn serve(&self, _: &sluice::host_process::Here<'_, '_>) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    /// The fakes' host process is the test's own process: it answers.
-    fn reach(&self, _: &sluice::host_process::Here<'_, '_>) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn step(
-        &self,
-        here: &sluice::host_process::Here<'_, '_>,
-        branch: &str,
-    ) -> anyhow::Result<serde_json::Value> {
-        let roomed = self.roomed(here)?;
-        let seams = sluice_core::Seams {
-            tests: &roomed,
-            ..here.s.seams()
-        };
-        let s = sluice_core::Sluice::new(seams, here.clock)
-            .as_peer(here.host.peer())
-            .keeping(&self.policies);
-        sluice::host_process::pass::step(&s, here.pulls, here.clock, branch)
-    }
-
-    fn pass(
-        &self,
-        here: &sluice::host_process::Here<'_, '_>,
-    ) -> anyhow::Result<sluice::host_process::pass::Report> {
-        if ENDS.with(|e| e.replace(false)) {
-            *self.kept.borrow_mut() = Default::default();
-            anyhow::bail!("sluice's host process ended");
-        }
-        PASSES.with(|p| p.set(p.get() + 1));
-        let roomed = self.roomed(here)?;
-        let seams = sluice_core::Seams {
-            tests: &roomed,
-            ..here.s.seams()
-        };
-        let s = sluice_core::Sluice::new(seams, here.clock)
-            .as_peer(here.host.peer())
-            .keeping(&self.policies);
-        sluice::host_process::pass::pass(
-            &s,
-            here.host,
-            here.pulls,
-            here.clock,
-            true,
-            &mut self.kept.borrow_mut(),
-        )
-    }
-
-    /// It passes only when asked: a read is answered at once, as the
-    /// fakes' records stand, which every read reads directly.
-    fn read(
-        &self,
-        here: &sluice::host_process::Here<'_, '_>,
-        _: bool,
-    ) -> anyhow::Result<sluice::host_process::protocol::Reading> {
-        Ok(sluice::host_process::protocol::Reading {
-            current: true,
-            ended: Some(
-                here.clock
-                    .now()
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            ),
-            refused: None,
-            looked: false,
-            stale: Default::default(),
-        })
-    }
-
-    fn hold<'a>(
-        &'a self,
-        here: &sluice::host_process::Here<'a, '_>,
-        kind: sluice_seams::RunKind,
-        _place: &str,
-        branch: &str,
-    ) -> anyhow::Result<Box<dyn sluice::host_process::Holding + 'a>> {
-        let roomed = self.roomed(here)?;
-        let waiter = roomed.room.lock().wait(&roomed.repository, Some(branch));
-        Ok(Box::new(FakeHolding {
-            roomed,
-            waiter,
-            kind,
-            said: None,
-        }))
-    }
-
-    fn room(
-        &self,
-        here: &sluice::host_process::Here<'_, '_>,
-    ) -> anyhow::Result<
-        Option<(
-            sluice::host_process::protocol::Named,
-            sluice::host_process::protocol::RoomView,
-        )>,
-    > {
-        let roomed = self.roomed(here)?;
-        let running = sluice_seams::Tests::running(&roomed)?;
-        let mut room = roomed.room.lock();
-        let now = tokio::time::Instant::now();
-        let view = sluice::host_process::protocol::RoomView {
-            bound: room.bound(),
-            reserve: room.reserved(),
-            queue: running.queue,
-            sessions: running.sessions,
-            waiting: room.waiting(now),
-            turn: room.turn(),
-            repositories: room.repositories(now)?,
-        };
-        let named = sluice::host_process::protocol::Named {
-            version: here.host.version().to_string(),
-            pid: std::process::id(),
-            since: "2026-11-07T00:00:00Z".into(),
-            asked_only: true,
-            daemon: false,
-            program: None,
-        };
-        Ok(Some((named, view)))
-    }
-
-    fn subscribe<'a>(
-        &'a self,
-        here: Option<&'a sluice::host_process::Here<'a, 'a>>,
-        folders: Vec<sluice::host_process::protocol::Added>,
-    ) -> anyhow::Result<Box<dyn sluice::host_process::Subscription + 'a>> {
-        if ENDS.with(|e| e.replace(false)) {
-            anyhow::bail!("sluice's host process ended");
-        }
-        let here = here.ok_or_else(|| anyhow::anyhow!("the fakes' host reads in a binding"))?;
-        let documents = folders
-            .iter()
-            .any(|f| f.kind != sluice::host_process::protocol::FollowKind::Run);
-        Ok(Box::new(FakeSubscription {
-            here,
-            last: None,
-            documents,
-            read_at: None,
-        }))
-    }
-
-    fn wait(
-        &self,
-        here: Option<&sluice::host_process::Here<'_, '_>>,
-        _: &std::path::Path,
-        ask: &sluice::host_process::protocol::WaitAsk,
-    ) -> anyhow::Result<sluice::host_process::protocol::WaitStep> {
-        use sluice::host_process::protocol::{Output, WaitStep};
-        let here = here.ok_or_else(|| anyhow::anyhow!("the fakes' host reads in a binding"))?;
-        let mut out = Vec::new();
-        Ok(
-            match sluice::wait_step(here.s, here.host, here.pulls, here.clock, ask, &mut out)? {
-                sluice::WaitStepped::Ended(code) => WaitStep::Ended(Output {
-                    stdout: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: Vec::new(),
-                    code,
-                    pass: None,
-                }),
-                sluice::WaitStepped::Follow(own, follows) => WaitStep::Follow {
-                    own,
-                    follows,
-                    said: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: Vec::new(),
-                },
-                sluice::WaitStepped::Pull(pull) => WaitStep::Pull {
-                    pull: Box::new(pull),
-                    said: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: Vec::new(),
-                },
-                sluice::WaitStepped::Pulls(pulls) => WaitStep::Pulls {
-                    pulls: Box::new(pulls),
-                    said: String::from_utf8_lossy(&out).into_owned(),
-                    stderr: Vec::new(),
-                },
-            },
-        )
-    }
-
-    fn pass_of(
-        &self,
-        here: Option<&sluice::host_process::Here<'_, '_>>,
-        _: &std::path::Path,
-        _: &dyn sluice_core::Clock,
-    ) -> anyhow::Result<sluice::host_process::pass::Report> {
-        let here = here.ok_or_else(|| anyhow::anyhow!("the fakes' host reads in a binding"))?;
-        sluice::host_process::HostProcess::pass(self, here)
-    }
-}
-
-/// A subscription of the fakes' host process (the change
-/// `sluice-host-answers-every-read`, design D6): the overview of the
-/// repository that the command binds, sent where it changed in a part
-/// other than its time, as `sluice host` sends it.
-struct FakeSubscription<'a> {
-    here: &'a sluice::host_process::Here<'a, 'a>,
-    last: Option<serde_json::Value>,
-    /// Whether it serves documents: `sluice run`'s takes none.
-    documents: bool,
-    /// The passes made when it last read the document.
-    read_at: Option<u64>,
-}
-
-impl sluice::host_process::Subscription for FakeSubscription<'_> {
-    fn asked_only(&self) -> bool {
-        true
-    }
-
-    fn say(&mut self, _: &sluice::host_process::protocol::SubscriptionAsk) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    fn next(
-        &mut self,
-        _: std::time::Duration,
-    ) -> anyhow::Result<Option<sluice::host_process::protocol::SubscriptionLine>> {
-        if ENDS.with(|e| e.replace(false)) {
-            anyhow::bail!("sluice's host process ended");
-        }
-        if !self.documents {
-            return Ok(None);
-        }
-        let h = self.here;
-        // A repository gone: the document that says so, in the words its
-        // read failed with (design D6).
-        let repository = h.host.repository()?;
-        if h.host.repository_gone(&repository) {
-            let mut doc = overview_document(h);
-            if doc.get("error").is_none() {
-                let words = format!("the repository at {repository} is gone");
-                doc = sluice::told::document(sluice::told::Kind::Internal, &words, &[]);
-            }
-            doc["gone"] = true.into();
-            if self.last.as_ref() == Some(&doc) {
-                return Ok(None);
-            }
-            self.last = Some(doc.clone());
-            return Ok(Some(
-                sluice::host_process::protocol::SubscriptionLine::Document(
-                    sluice::host_process::subscription::Document {
-                        folder: std::path::PathBuf::from("."),
-                        overview: doc,
-                    },
-                ),
-            ));
-        }
-        let passes = PASSES.with(Cell::get);
-        let sent = SENDS.with(|s| s.borrow().clone());
-        if sent.is_none() && self.read_at == Some(passes) {
-            return Ok(None);
-        }
-        self.read_at = Some(passes);
-        let doc = sent.unwrap_or_else(|| overview_document(h));
-        // A document not yet made: the first reading's follows.
-        if doc.is_null() {
-            return Ok(None);
-        }
-        SENT.with(|s| *s.borrow_mut() = Some(doc.clone()));
-        let mut untimed = doc.clone();
-        if let Some(o) = untimed.as_object_mut() {
-            o.remove("at");
-        }
-        if self.last.as_ref() == Some(&untimed) {
-            return Ok(None);
-        }
-        self.last = Some(untimed);
-        Ok(Some(
-            sluice::host_process::protocol::SubscriptionLine::Document(
-                sluice::host_process::subscription::Document {
-                    folder: std::path::PathBuf::from("."),
-                    overview: doc,
-                },
-            ),
-        ))
-    }
-}
-
-/// A session's or a preview's ask of the fakes' room, its wait let go
-/// when it is dropped.
-struct FakeHolding<'a> {
-    roomed: sluice::host_process::room::Roomed<'a>,
-    waiter: u64,
-    kind: sluice_seams::RunKind,
-    said: Option<sluice::host_process::room::Why>,
-}
-
-impl sluice::host_process::Holding for FakeHolding<'_> {
-    fn next(
-        &mut self,
-        _: std::time::Duration,
-    ) -> anyhow::Result<Option<sluice::host_process::Holds>> {
-        use sluice::host_process::room::{Asked, Asker};
-        match self.roomed.ask(&Asker::Session(self.waiter), None)? {
-            Asked::Held(id) => Ok(Some(sluice::host_process::Holds::Held(
-                self.roomed.room.part(self.kind, id),
-            ))),
-            Asked::Refused(why) if self.said != Some(why) => {
-                self.said = Some(why);
-                Ok(Some(sluice::host_process::Holds::Waiting(why)))
-            }
-            Asked::Refused(_) => Ok(None),
-        }
-    }
-}
-
-impl Drop for FakeHolding<'_> {
-    fn drop(&mut self) {
-        self.roomed.room.lock().let_go(self.waiter);
-    }
-}
-
-impl sluice::exec::Host for FakeHost {
-    fn reserved(&self) -> usize {
-        self.reserved
-    }
-
-    /// The chain to the fake of AWS a test on this thread pointed its
-    /// host at, else the host's settings, as sluice's own host reaches AWS.
-    fn aws(&self, settings: &sluice::instance::Aws) -> sluice::profiles::codebuild::sdk::Chain {
-        use sluice::profiles::codebuild::sdk::Chain;
-        match AWS_AT.with(|a| a.borrow().clone()) {
-            Some(chain) => chain,
-            None => Chain::of(settings),
-        }
-    }
-
-    fn peer(&self) -> sluice_core::Peer {
-        self.peer.clone()
-    }
-
-    fn host_process(&self) -> &dyn sluice::host_process::HostProcess {
-        &self.process
-    }
-
-    fn worktree(&self, dir: &str) -> anyhow::Result<String> {
-        Ok(dir.to_string())
-    }
-
-    fn lock_sessions(&self) -> anyhow::Result<Box<dyn std::any::Any>> {
-        Ok(Box::new(()))
-    }
-
-    fn begin_session(
-        &self,
-        _: &dyn std::any::Any,
-        run: &sluice::sessions::SessionRun,
-    ) -> anyhow::Result<()> {
-        self.world.begin_host_run(sluice_seams::HostRun {
-            worktree: run.worktree.clone(),
-            branch: run.branch.clone(),
-            started: run.started.clone(),
-            command: run.command.clone(),
-            tasks: run.tasks.clone(),
-        });
-        Ok(())
-    }
-
-    fn end_session(&self, worktree: &str) -> anyhow::Result<()> {
-        self.world.kill_session(worktree);
-        Ok(())
-    }
-
-    fn session_tasks(
-        &self,
-        worktree: &str,
-        tasks: &[sluice_seams::TaskProgress],
-    ) -> anyhow::Result<()> {
-        self.world.session_tasks(worktree, tasks);
-        Ok(())
-    }
-
-    fn run_dir(&self, _: &sluice_seams::RunHandle) -> Option<PathBuf> {
-        None
-    }
-
-    fn end_run(&self, _: &sluice_seams::RunHandle) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    /// The fakes' revisions are named whole.
-    fn revision(&self, rev: &str) -> anyhow::Result<Option<String>> {
-        Ok(Some(rev.to_string()))
-    }
-
-    fn name(&self) -> String {
-        "fake-host".into()
-    }
-
-    fn repository(&self) -> anyhow::Result<String> {
-        Ok("/fake/repo.git".into())
-    }
-
-    /// The fakes' repository is no directory: it is gone when the world
-    /// says so.
-    fn repository_gone(&self, _: &str) -> bool {
-        self.world.is_repository_gone()
-    }
-
-    fn tips(&self) -> anyhow::Result<Vec<sluice_seams::Rev>> {
-        self.world.tips()
-    }
-
-    /// The fakes hold every tip [`FakeHost::tips`] reads.
-    fn holds_policy(&self, _tips: &[sluice_seams::Rev]) -> anyhow::Result<bool> {
-        self.world.holds_path(sluice_core::policy::POLICY_PATH)
-    }
-
-    fn version(&self) -> &str {
-        version()
-    }
-
-    fn default_branch(&self) -> anyhow::Result<Option<sluice_core::overview::OrderFrom>> {
-        Ok(self
-            .world
-            .head()
-            .map(|(branch, local)| sluice_core::overview::OrderFrom { branch, local }))
-    }
-}
-
+#[cfg(feature = "tools")]
 /// A fake container engine listening at `e.sock` in `dir`, answering a
 /// `GET /_ping` with `status` and anything else with a 404; its socket's
-/// path. Make `dir` with [`Scratch::short`]: a socket's path is at most
-/// 104 bytes on macOS.
+/// path. Make `dir` as short as the kit's state folder allows: a socket's
+/// path is at most 104 bytes on macOS.
 pub fn engine(dir: &Path, status: &'static str) -> PathBuf {
     let path = dir.join("e.sock");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -1232,6 +762,7 @@ pub fn engine(dir: &Path, status: &'static str) -> PathBuf {
     path
 }
 
+#[cfg(feature = "tools")]
 /// A fake container engine's answer on `c`: `status` to a `GET /_ping`,
 /// a 404 to anything else.
 fn answer_ping(c: &mut (impl std::io::Read + std::io::Write), status: &str) {
@@ -1254,6 +785,7 @@ fn answer_ping(c: &mut (impl std::io::Read + std::io::Write), status: &str) {
     let _ = c.flush();
 }
 
+#[cfg(feature = "tools")]
 /// A fake container engine on a local TCP port, answering a `GET /_ping`
 /// with `status` and anything else with a 404 (design D5): its port.
 pub fn tcp_engine(status: &'static str) -> u16 {
@@ -1457,8 +989,9 @@ impl Engine {
     }
 }
 
-/// A fake [`Engine`] at `e.sock` in `dir`. Make `dir` with
-/// [`Scratch::short`]: a socket's path is at most 104 bytes on macOS.
+/// A fake [`Engine`] at `e.sock` in `dir`. Make `dir` as short as the
+/// kit's state folder allows: a socket's path is at most 104 bytes on
+/// macOS.
 pub fn containers_engine(dir: &Path) -> Engine {
     let path = dir.join("e.sock");
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
@@ -1512,15 +1045,16 @@ pub fn container(
     })
 }
 
+#[cfg(feature = "tools")]
 /// A moon workspace on `main` (moon 2.6 or later on the path): projects
 /// `alpha`, `beta` and `gamma`, each with a `test` task whose inputs are
 /// its `value.txt` and `notes.md`. `beta:test` depends on `alpha:test`,
 /// both tagged `check-fast`, and `alpha:test` fails unless its `value.txt`
 /// holds a line `ok`; `gamma:test` is tagged `check-tools`. moon's cache
 /// is ignored. A run of `#check-fast` ([`moon_request`]) runs `alpha:test`
-/// and `beta:test`, each passing.
-pub fn moon_workspace(name: &str) -> Repo {
-    let repo = Repo::new(name);
+/// and `beta:test`, each passing. It is in the kit's folder `name`.
+pub fn moon_workspace(kit: &Kit, name: &str) -> Repo {
+    let repo = Repo::new(kit, name);
     repo.write(
         ".moon/workspace.yml",
         "projects:\n  alpha: 'alpha'\n  beta: 'beta'\n  gamma: 'gamma'\n\
@@ -1556,11 +1090,13 @@ pub fn moon_workspace(name: &str) -> Repo {
 /// The check profile of the repository whose common directory is
 /// `common`, on a host of 8 cores whose bound is 2, holding its runs'
 /// parts as the host process holds them
-/// ([`sluice::profiles::checks::Checks::with_running`]).
-pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
+/// ([`sluice::profiles::checks::Checks::with_running`]), each of its
+/// programs run through the kit's, its runs supervised by
+/// [`kit_sluice`].
+pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks {
     sluice::profiles::checks::Checks::new(
         common,
-        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        kit_sluice(kit),
         sluice::instance::Instance {
             bound: 2,
             reserved: 0,
@@ -1575,6 +1111,7 @@ pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
             aws: Default::default(),
             managed: false,
         },
+        programs(kit),
     )
     .with_running(common.join("host-running"))
 }
@@ -1707,4 +1244,13 @@ pub fn tls_containers_engine(dir: &Path) -> Engine {
         }
     });
     engine
+}
+
+impl aws::FakeAws {
+    /// The fake served on HTTP at an address the system picks, as the
+    /// SDK's calls reach it over a connection: the end-to-end set's.
+    pub fn serve(&self) -> fake_http::Fake {
+        let aws = self.clone();
+        fake_http::Fake::start(move |r| aws.take(r))
+    }
 }

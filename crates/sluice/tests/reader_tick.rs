@@ -2,7 +2,14 @@
 //! clock (129, 152): the passes of the host process run here as
 //! `host_process::pass` runs them, in the test's own process.
 
-mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+    pub mod kit;
+
+    pub use fake_host::*;
+    pub use kit::*;
+}
 
 /// refused-landing, "Refused every round" and design D3 of the change
 /// `sluice-host-makes-each-change`, on the fakes' paused clock: a branch
@@ -12,78 +19,88 @@ mod support;
 /// records alone.
 #[test]
 fn a_held_landing_is_pushed_once_a_minute() {
-    use sluice_core::ops::{SubmitHead, SubmitRequest};
-    const BRANCH: &str = "bolt/x";
-    let f = sluice_fakes::Fakes::new();
-    f.world.init(
-        BRANCH,
-        &[
-            (
-                ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
-            ),
-            ("lib/a.py", "a"),
-        ],
-    );
-    f.world.task("lib:test", "lib/");
-    f.world.forge_refuses(BRANCH, Some("push declined"));
-    let head = f
-        .world
-        .work(&f.world.tip(BRANCH), &[("lib/a.py", Some("b"))]);
-    f.world.session("unit/a", "agent-a", &head);
-    let host = support::FakeHost::new(f.world.clone(), 0);
-    let s = sluice_core::Sluice::new(f.seams(), &f.clock).as_peer(sluice::exec::Host::peer(&host));
-    s.submit(&SubmitRequest {
-        head: SubmitHead::Worktree("unit/a".into()),
-        branch: BRANCH.into(),
-        after: vec![],
-        priority: 0,
-        subject: None,
-        trace: None,
-        drive: None,
-    })
-    .unwrap()
-    .unwrap();
-    for _ in 0..10 {
-        if s.holds_refused_landing(BRANCH).unwrap() {
-            break;
+    support::in_kit(|kit| {
+        use sluice_core::ops::{SubmitHead, SubmitRequest};
+        const BRANCH: &str = "bolt/x";
+        let f = sluice_fakes::Fakes::new();
+        f.world.init(
+            BRANCH,
+            &[
+                (
+                    ".config/sluice.toml",
+                    "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+                ),
+                ("lib/a.py", "a"),
+            ],
+        );
+        f.world.task("lib:test", "lib/");
+        f.world.forge_refuses(BRANCH, Some("push declined"));
+        let head = f
+            .world
+            .work(&f.world.tip(BRANCH), &[("lib/a.py", Some("b"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let host = support::FakeHost::new(f.world.clone(), 0);
+        let s =
+            sluice_core::Sluice::new(f.seams(), &f.clock).as_peer(sluice::exec::Host::peer(&host));
+        s.submit(&SubmitRequest {
+            head: SubmitHead::Worktree("unit/a".into()),
+            branch: BRANCH.into(),
+            after: vec![],
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .unwrap()
+        .unwrap();
+        for _ in 0..10 {
+            if s.holds_refused_landing(BRANCH).unwrap() {
+                break;
+            }
+            s.round(BRANCH).unwrap();
         }
-        s.round(BRANCH).unwrap();
-    }
-    assert!(s.holds_refused_landing(BRANCH).unwrap(), "a landing held");
-    let pushes = || f.world.refused_moves().len();
-    // The pass's own clock, paused: it moves only as the test moves it.
-    struct Paused(std::cell::Cell<chrono::DateTime<chrono::Utc>>);
-    impl sluice_core::Clock for Paused {
-        fn now(&self) -> chrono::DateTime<chrono::Utc> {
-            self.0.get()
+        assert!(s.holds_refused_landing(BRANCH).unwrap(), "a landing held");
+        let pushes = || f.world.refused_moves().len();
+        // The pass's clock, the kit's on tokio's paused clock: it moves
+        // only as the test moves it.
+        struct Paused(weir_resident::tasks::Clock);
+        impl sluice_core::Clock for Paused {
+            fn now(&self) -> chrono::DateTime<chrono::Utc> {
+                let now = self.0.now();
+                chrono::DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
+                    .expect("a time")
+            }
         }
-    }
-    let clock = Paused(std::cell::Cell::new(chrono::Utc::now()));
-    let advance = |secs: i64| clock.0.set(clock.0.get() + chrono::Duration::seconds(secs));
-    let mut kept = sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
-    let mut pass =
-        || sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept).unwrap();
-    // Its combination's checkout released first, each round that releases
-    // it in play: two minutes of passes.
-    for _ in 0..40 {
+        let clock = Paused(kit.clock());
+        let advance = |secs: u64| {
+            tokio::runtime::Handle::current()
+                .block_on(tokio::time::advance(std::time::Duration::from_secs(secs)))
+        };
+        let mut kept =
+            sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
+        let mut pass =
+            || sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept).unwrap();
+        // Its combination's checkout released first, each round that releases
+        // it in play: two minutes of passes.
+        for _ in 0..40 {
+            advance(3);
+            pass();
+        }
+        advance(61);
+        let before = pushes();
+        let report = pass();
+        assert!(report.held, "{report:?}");
+        assert!(!report.in_play, "{report:?}");
+        assert_eq!(pushes(), before + 1, "pushed at the minute");
+        for _ in 0..19 {
+            advance(3);
+            pass();
+        }
+        assert_eq!(pushes(), before + 1, "no push within the minute");
         advance(3);
         pass();
-    }
-    advance(61);
-    let before = pushes();
-    let report = pass();
-    assert!(report.held, "{report:?}");
-    assert!(!report.in_play, "{report:?}");
-    assert_eq!(pushes(), before + 1, "pushed at the minute");
-    for _ in 0..19 {
-        advance(3);
-        pass();
-    }
-    assert_eq!(pushes(), before + 1, "no push within the minute");
-    advance(3);
-    pass();
-    assert_eq!(pushes(), before + 2, "pushed again a minute on");
+        assert_eq!(pushes(), before + 2, "pushed again a minute on");
+    });
 }
 
 /// 129, 137: a pass of a repository with nothing in play builds no

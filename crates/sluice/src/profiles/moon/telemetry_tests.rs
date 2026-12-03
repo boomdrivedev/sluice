@@ -37,68 +37,70 @@ impl Asks for OneTask {
 
 #[test]
 fn moon_runs_with_otel_while_telemetry_is_on() {
-    // A collector no one answers at: no connection is made to port 0.
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:0");
-    // This binary runs with the host's environment: a host, or a sluice
-    // run, that turns OpenTelemetry's signals off would leave telemetry
-    // off here.
-    for setting in [
-        "OTEL_SDK_DISABLED",
-        "OTEL_TRACES_EXPORTER",
-        "OTEL_METRICS_EXPORTER",
-        "OTEL_LOGS_EXPORTER",
-    ] {
-        std::env::remove_var(setting);
-    }
-    // Chosen as a command given `--otel --otel-logs off` chooses on a host
-    // with no `[telemetry]`, so the environment says where it goes.
-    let settings = Chosen::choose(
-        Choices {
-            otel: Some(true),
-            logs: Some(Logs::Off),
-            ..Choices::default()
-        },
-        None,
-        "host-a",
-        std::env::vars(),
-    );
-    let telemetry = Telemetry::start_with(
-        &settings,
-        Some(InMemorySpanExporter::default()),
-        None::<InMemoryLogExporter>,
-    )
-    .unwrap();
+    crate::in_kit(|kit, programs| {
+        // A collector no one answers at: no connection is made to port 0.
+        std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:0");
+        // This binary runs with the host's environment: a host, or a sluice
+        // run, that turns OpenTelemetry's signals off would leave telemetry
+        // off here.
+        for setting in [
+            "OTEL_SDK_DISABLED",
+            "OTEL_TRACES_EXPORTER",
+            "OTEL_METRICS_EXPORTER",
+            "OTEL_LOGS_EXPORTER",
+        ] {
+            std::env::remove_var(setting);
+        }
+        // Chosen as a command given `--otel --otel-logs off` chooses on a host
+        // with no `[telemetry]`, so the environment says where it goes.
+        let settings = Chosen::choose(
+            Choices {
+                otel: Some(true),
+                logs: Some(Logs::Off),
+                ..Choices::default()
+            },
+            None,
+            "host-a",
+            std::env::vars(),
+        );
+        let telemetry = Telemetry::start_with(
+            &settings,
+            Some(InMemorySpanExporter::default()),
+            None::<InMemoryLogExporter>,
+        )
+        .unwrap();
 
-    let scratch = tempfile::tempdir().unwrap();
-    let request = RunRequest {
-        place: Place {
-            name: "p1".into(),
-            path: scratch.path().to_path_buf(),
-            tmp: scratch.path().join("tmp"),
-            env: Default::default(),
-        },
-        revision: Rev::new("0".repeat(40)),
-        required: vec!["#check-fast".into()],
-        since: None,
-        beyond: Vec::new(),
-        limit: Some(Duration::from_secs(60)),
-        limits: Limits::default(),
-        tests: Settings::new(),
-        command: None,
-        replay: true,
-        system: None,
-    };
-    let env = BTreeMap::new();
-    // The plan asks moon through `OneTask`, so it runs no command through
-    // the context's processes.
-    let cx = Context {
-        request: &request,
-        env: &env,
-        toolchain: None,
-        jobs: 2,
-        processes: &crate::runs::System,
-    };
-    let argv = Moon.plan_by(&cx, &OneTask).unwrap().argv.expect("a run");
-    assert_eq!(argv[..4], ["moon", "--otel", "exec", "a:test"], "{argv:?}");
-    telemetry.finish();
+        let scratch = kit.state();
+        let request = RunRequest {
+            place: Place {
+                name: "p1".into(),
+                path: scratch.to_path_buf(),
+                tmp: scratch.join("tmp"),
+                env: Default::default(),
+            },
+            revision: Rev::new("0".repeat(40)),
+            required: vec!["#check-fast".into()],
+            since: None,
+            beyond: Vec::new(),
+            limit: Some(Duration::from_secs(60)),
+            limits: Limits::default(),
+            tests: Settings::new(),
+            command: None,
+            replay: true,
+            system: None,
+        };
+        let env = BTreeMap::new();
+        // The plan asks moon through `OneTask`, so it runs no command through
+        // the context's programs, the kit's scripted call, which answers none.
+        let cx = Context {
+            request: &request,
+            env: &env,
+            toolchain: None,
+            jobs: 2,
+            programs: &programs,
+        };
+        let argv = Moon.plan_by(&cx, &OneTask).unwrap().argv.expect("a run");
+        assert_eq!(argv[..4], ["moon", "--otel", "exec", "a:test"], "{argv:?}");
+        telemetry.finish();
+    })
 }

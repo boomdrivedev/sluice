@@ -4,7 +4,7 @@
 //! their groups and the sandbox do at each of the seam's calls, and what
 //! the container engine's client reads over real sockets. What sluice
 //! decides at each call is a unit over the seam's fake, in the module that
-//! holds the logic (`src/runs.rs`, `src/workers.rs`,
+//! holds the logic (`src/runs.rs`,
 //! `src/profiles/checks.rs`, `src/profiles/checks/engine.rs`). No test
 //! here waits a fixed time: each waits on the fact, a lock let go or a
 //! file made.
@@ -17,23 +17,9 @@ use nix::errno::Errno;
 use nix::sys::signal::{kill, killpg};
 use nix::unistd::Pid;
 use sluice::runs::{Ended, Request, RunState, Runs};
+use weir_resident::kit::Kit;
 
-use crate::support::Scratch;
-
-/// Block until `path` is there: a wait on the file system's events in its
-/// folder, with no bound on time of its own.
-fn until_there(path: &Path) {
-    use notify_debouncer_full::notify::{self, RecursiveMode, Watcher as _};
-    let (told, events) = std::sync::mpsc::channel();
-    let mut watcher = notify::recommended_watcher(told).expect("a watcher");
-    let folder = path.parent().expect("a file in a folder");
-    watcher
-        .watch(folder, RecursiveMode::NonRecursive)
-        .expect("a watch on the folder");
-    while !path.exists() {
-        let _ = events.recv().expect("the watcher's events");
-    }
-}
+use crate::support;
 
 /// The number the file at `path` holds.
 fn number(path: &Path) -> i32 {
@@ -49,9 +35,10 @@ fn group_gone(pgid: i32) -> bool {
     killpg(Pid::from_raw(pgid), None) == Err(Errno::ESRCH)
 }
 
-/// The runs of `common`, supervised by `sluice supervise`.
-fn runs(common: &Path) -> Runs {
-    Runs::new(common, PathBuf::from(env!("CARGO_BIN_EXE_sluice")))
+/// The runs of `common`, supervised by the kit's `sluice supervise`, each
+/// program of their places run through the kit's.
+fn runs(kit: &Kit, common: &Path) -> Runs {
+    Runs::new(common, support::kit_sluice(kit), support::programs(kit))
 }
 
 /// `script` run under `sh` in `place`, with `limit`, given a second's grace.
@@ -92,6 +79,94 @@ fn finished(runs: &Runs, name: &str) -> Ended {
     }
 }
 
+/// The runs of `common`, their supervisors `program`, started on the edge
+/// as `sluice host` starts them: through the host's `children`, as tasks
+/// of a scope of the host's tasks `host`, each start's outcome sent on the
+/// channel given back.
+fn edge_runs(
+    host: &weir_resident::tasks::Tasks,
+    children: weir_resident::children::Children,
+    common: &Path,
+    program: PathBuf,
+) -> (
+    Runs,
+    tokio::sync::mpsc::UnboundedReceiver<(PathBuf, Result<(), String>)>,
+) {
+    let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+    let supervisors = std::sync::Arc::new(sluice::runs::EdgeSupervisors::new(
+        sluice::runs::HostChildren::new(children.clone(), host.token().clone()),
+        host.scope(),
+        std::sync::Arc::new(move |dir: &Path, outcome| {
+            let _ = tell.send((dir.to_path_buf(), outcome));
+        }),
+    ));
+    let programs =
+        sluice::programs::Programs::new(std::sync::Arc::new(children), None, supervisors);
+    (Runs::new(common, program, programs), told)
+}
+
+/// The change `sluice-runs-on-the-residents-skeleton`, design "The core
+/// answers that a run's supervisor starts, and the edge starts it": the
+/// edge hears the real `sluice supervise` say that it holds its run, by
+/// its word and not at the run's time to start, and the run reads as
+/// running. A stop of the host in the run's first minute ends its checks
+/// and leaves the run with no result
+/// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+#[test]
+fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        // The host: its tasks a scope of the kit's, and its children owned
+        // on a state folder of its own, as `sluice host` owns them.
+        let host = kit.tasks().scope();
+        let state = kit.state().join("host");
+        std::fs::create_dir_all(&state).unwrap();
+        let children = weir_resident::children::Children::own(
+            &state,
+            &host,
+            sluice::host_process::BLOCKING_THREADS,
+        )
+        .await
+        .unwrap();
+        let (runs, mut told) = edge_runs(&host, children, &common, support::kit_sluice(&kit));
+        let run = runs.dir("p1");
+        // The kit's clock stands still while a core call runs, so the edge
+        // hears the start by the supervisor's word alone, never at the
+        // run's time to start; and the host's stop gives the supervisor
+        // the time it takes to end its checks.
+        let (starting, watching) = (runs.clone(), kit.clone());
+        let (began, at) = (place.join("began"), run.clone());
+        let outcome = kit
+            .tasks()
+            .core(move || {
+                let req = request(&place, "echo $$ > began; exec sleep 600", None);
+                starting.start("p1", &req).unwrap();
+                let outcome = told.blocking_recv().expect("the start's outcome");
+                support::until_path(&watching, &began, true);
+                support::until_path(&watching, &at.join("pgid"), true);
+                outcome
+            })
+            .await;
+        assert_eq!(outcome, (run.clone(), Ok(())));
+        assert_eq!(runs.state("p1").unwrap(), RunState::Running);
+        let pgid = number(&run.join("pgid"));
+        assert!(!group_gone(pgid), "the run's checks run");
+        let handle = tokio::runtime::Handle::current();
+        kit.tasks().core(move || handle.block_on(host.stop())).await;
+        assert!(
+            group_gone(pgid),
+            "the run's checks outlived the host's stop"
+        );
+        assert!(
+            !run.join("result.json").exists(),
+            "the host's stop left a result"
+        );
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+    });
+}
+
 /// The run supervisor's contract with real processes, which is also
 /// `sluice supervise`'s main path (32, 34, 35, 37, 66; design D5; rule
 /// core.10; `nothing-detached@f807c7f5fcea`): the supervisor leads a
@@ -103,258 +178,62 @@ fn finished(runs: &Runs, name: &str) -> Ended {
 /// limit is ended with a member that ignores `SIGTERM`.
 #[test]
 fn the_run_supervisor_against_real_processes() {
-    let dir = Scratch::new("e2e-supervisor");
-    let state = Scratch::new("e2e-supervisor-state");
-    std::env::set_var("XDG_STATE_HOME", state.path());
-    std::env::set_var("SLUICE_TEST_LEAK", "leaked");
-    let place = dir.path().join("place");
-    std::fs::create_dir_all(&place).unwrap();
-    let r = runs(dir.path());
+    support::in_kit(|kit| {
+        let dir = support::folder(&kit, "e2e-supervisor");
+        std::env::set_var("SLUICE_TEST_LEAK", "leaked");
+        let place = dir.join("place");
+        std::fs::create_dir_all(&place).unwrap();
+        let r = runs(&kit, &dir);
 
-    // A run in progress, beside its watch.
-    let mut req = watched(
-        &place,
-        "env > seen.part && mv seen.part seen; exec sleep 300",
-    );
-    req.env.insert("SLUICE_TMP".into(), "/scratch".into());
-    r.start("p1", &req).unwrap();
-    let run = r.dir("p1");
-    until_there(&run.join("pgid"));
-    until_there(&place.join("seen"));
-    let supervisor = Pid::from_raw(number(&run.join("lock")));
-    assert_eq!(nix::unistd::getpgid(Some(supervisor)).unwrap(), supervisor);
-    assert_eq!(
-        nix::unistd::getsid(Some(supervisor)).unwrap(),
-        nix::unistd::getsid(None).unwrap()
-    );
-    let (pgid, watch) = (number(&run.join("pgid")), number(&run.join("watch.pgid")));
-    assert_ne!(pgid, watch);
-    assert!(!group_gone(pgid) && !group_gone(watch));
-    r.remove("p1").unwrap();
-    assert!(group_gone(pgid), "the run's group outlived its removal");
-    assert!(group_gone(watch), "the watch outlived its run's removal");
-    assert!(!run.exists());
-    let seen = std::fs::read_to_string(place.join("seen")).unwrap();
-    assert!(seen.contains("SLUICE_TMP=/scratch"), "{seen}");
-    assert!(!seen.contains("SLUICE_TEST_LEAK"), "{seen}");
+        // A run in progress, beside its watch.
+        let mut req = watched(
+            &place,
+            "env > seen.part && mv seen.part seen; exec sleep 300",
+        );
+        req.env.insert("SLUICE_TMP".into(), "/scratch".into());
+        r.start("p1", &req).unwrap();
+        let run = r.dir("p1");
+        support::until_path(&kit, &run.join("pgid"), true);
+        support::until_path(&kit, &place.join("seen"), true);
+        let supervisor = Pid::from_raw(number(&run.join("lock")));
+        assert_eq!(nix::unistd::getpgid(Some(supervisor)).unwrap(), supervisor);
+        assert_eq!(
+            nix::unistd::getsid(Some(supervisor)).unwrap(),
+            nix::unistd::getsid(None).unwrap()
+        );
+        let (pgid, watch) = (number(&run.join("pgid")), number(&run.join("watch.pgid")));
+        assert_ne!(pgid, watch);
+        assert!(!group_gone(pgid) && !group_gone(watch));
+        r.remove("p1").unwrap();
+        assert!(group_gone(pgid), "the run's group outlived its removal");
+        assert!(group_gone(watch), "the watch outlived its run's removal");
+        assert!(!run.exists());
+        let seen = std::fs::read_to_string(place.join("seen")).unwrap();
+        assert!(seen.contains("SLUICE_TMP=/scratch"), "{seen}");
+        assert!(!seen.contains("SLUICE_TEST_LEAK"), "{seen}");
 
-    // A command that leaves a process behind and exits 0.
-    r.start("p2", &watched(&place, "sleep 300 & echo $! > left; exit 0"))
-        .unwrap();
-    let e = finished(&r, "p2");
-    assert!(e.passed(), "{e:?}");
-    let left = Pid::from_raw(number(&place.join("left")));
-    assert_eq!(
-        kill(left, None),
-        Err(Errno::ESRCH),
-        "{left} outlived its run"
-    );
-    assert!(group_gone(number(&r.dir("p2").join("pgid"))));
-    assert!(group_gone(number(&r.dir("p2").join("watch.pgid"))));
+        // A command that leaves a process behind and exits 0.
+        r.start("p2", &watched(&place, "sleep 300 & echo $! > left; exit 0"))
+            .unwrap();
+        let e = finished(&r, "p2");
+        assert!(e.passed(), "{e:?}");
+        let left = Pid::from_raw(number(&place.join("left")));
+        assert_eq!(
+            kill(left, None),
+            Err(Errno::ESRCH),
+            "{left} outlived its run"
+        );
+        assert!(group_gone(number(&r.dir("p2").join("pgid"))));
+        assert!(group_gone(number(&r.dir("p2").join("watch.pgid"))));
 
-    // A run over its limit, every member of it ignoring `SIGTERM`.
-    let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
-    r.start("p3", &request(&place, ignores, Some(1))).unwrap();
-    let e = finished(&r, "p3");
-    assert!(e.timed_out && !e.passed(), "{e:?}");
-    assert_eq!(e.signal, Some(libc::SIGKILL), "{e:?}");
-    assert!(group_gone(number(&r.dir("p3").join("pgid"))));
-}
-
-/// Run `f` on a thread of its own and wait for its answer: a call of the
-/// workers' core waits on the edge, which runs on this test's thread, and
-/// a blocking task of tokio would hold its paused clock.
-async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let (answer, answered) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = answer.send(f());
+        // A run over its limit, every member of it ignoring `SIGTERM`.
+        let ignores = "trap '' TERM; sleep 300 & sleep 300; wait";
+        r.start("p3", &request(&place, ignores, Some(1))).unwrap();
+        let e = finished(&r, "p3");
+        assert!(e.timed_out && !e.passed(), "{e:?}");
+        assert_eq!(e.signal, Some(libc::SIGKILL), "{e:?}");
+        assert!(group_gone(number(&r.dir("p3").join("pgid"))));
     });
-    answered.await.expect("the thread's answer")
-}
-
-/// A pipe whose writing end each process of a group inherits as the
-/// descriptor its `FD` names: its reading end reads to its end once no
-/// process of the group is left.
-fn group_pipe(command: &mut std::process::Command) -> (File, std::os::fd::OwnedFd) {
-    use std::os::fd::AsRawFd as _;
-    let (read, write) = nix::unistd::pipe().expect("a pipe");
-    command.env("FD", write.as_raw_fd().to_string());
-    (File::from(read), write)
-}
-
-/// The first line `pipe` gives, a pid, and the rest of the pipe.
-fn first_pid(pipe: File) -> (i32, std::io::BufReader<File>) {
-    use std::io::BufRead as _;
-    let mut pipe = std::io::BufReader::new(pipe);
-    let mut line = String::new();
-    pipe.read_line(&mut line).expect("a line");
-    (line.trim().parse().expect("a pid"), pipe)
-}
-
-/// Read `pipe` to its end: no process holds it any more.
-fn to_its_end(mut pipe: impl std::io::Read) {
-    let mut rest = Vec::new();
-    pipe.read_to_end(&mut rest)
-        .expect("the pipe read to its end");
-}
-
-/// Block until the child `pid` has ended, and leave it unwaited on, a
-/// zombie: the system's `waitid` with `WNOWAIT`, which nix gives on Linux
-/// alone.
-fn until_ended_unwaited(pid: i32) {
-    // SAFETY: siginfo_t is plain data, and zeroed is a valid value.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    loop {
-        // SAFETY: waitid writes only `info`, which it is given.
-        let asked = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if asked == 0 {
-            return;
-        }
-        let e = std::io::Error::last_os_error();
-        assert_eq!(e.raw_os_error(), Some(libc::EINTR), "waitid {pid}: {e}");
-    }
-}
-
-/// The workers' contract with real processes and process-wrap
-/// (`each-worker-starts-through-process-wrap@025fae162990`,
-/// `workers-end-with-their-owner@292e869158d6`,
-/// `nothing-detached@f807c7f5fcea`): the system's table gives a live
-/// child's parent, start and arguments, and nothing of a zombie; the
-/// sweep reaps a child that ended unwaited; a worker records itself
-/// before its command runs; a worker leads a group of its own, dropping
-/// it ends the whole group and its leader is reaped; what its leader left
-/// in its group is ended once the leader ends; and a command at its limit
-/// ends with its group. tokio's clock is paused: it moves only while no
-/// blocking read holds it, so the limit comes once the group is there. It
-/// makes this process the owner of its workers and binds their edge to
-/// its runtime, which hold for the process's life, so it needs the
-/// process of its own that cargo-nextest gives each test
-/// (`each-tools-tests-run-under-cargo-nextest@e5955548c6c9`).
-#[tokio::test(start_paused = true)]
-async fn the_workers_against_real_processes() {
-    use sluice::workers;
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
-
-    let me = std::process::id() as i32;
-    let host = Scratch::new("e2e-workers-host");
-    let group_of = |p: i32| {
-        nix::unistd::getpgid(Some(Pid::from_raw(p)))
-            .unwrap()
-            .as_raw()
-    };
-
-    // The system's table of a live child, then of a zombie.
-    let before = workers::now();
-    let mut sleep = Command::new("sleep");
-    sleep.arg("30");
-    let child = crate::support::child::spawn(sleep).unwrap();
-    let pid = child.id() as i32;
-    assert_eq!(workers::parent(pid), Some(me));
-    let started = workers::started(pid).expect("the child's start");
-    assert!((before..=workers::now()).contains(&started), "{started}");
-    assert_eq!(
-        workers::arguments(pid),
-        Some(vec!["sleep".to_string(), "30".to_string()])
-    );
-    kill(Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL).unwrap();
-    until_ended_unwaited(pid);
-    assert_eq!(workers::started(pid), None, "a zombie runs no more");
-    assert_eq!(workers::parent(pid), None, "a zombie runs no more");
-
-    // The sweep at start reaps it, a child this image left unwaited.
-    let (told, mut ended) = tokio::sync::mpsc::unbounded_channel();
-    let owner = workers::own(host.path(), move || {
-        let _ = told.send(());
-    })
-    .unwrap();
-    let swept = workers::sweep(&owner);
-    assert!(swept.reaped.contains(&pid), "{swept:?}");
-    assert_eq!(
-        kill(Pid::from_raw(pid), None),
-        Err(Errno::ESRCH),
-        "a zombie"
-    );
-    drop(child);
-    workers::edge(tokio::runtime::Handle::current());
-
-    // A worker's record, written before its command runs.
-    let mut cat = workers::command("/bin/sh", "test");
-    cat.args(["-c", "cat \"$0/$$\""]).arg(&owner.dir);
-    let out = off(move || workers::output(&mut cat)).await.unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let held: workers::Held = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        held,
-        workers::Held {
-            owner: owner.pid,
-            owner_start: owner.start,
-            what: "test".into()
-        }
-    );
-
-    // A worker dropped while it runs.
-    let mut leader = workers::command("/bin/sh", "test");
-    leader
-        .args(["-c", "sleep 600 & echo $! >&$FD; wait"])
-        .stdin(Stdio::null());
-    let (pipe, write) = group_pipe(&mut leader);
-    let worker = off(move || workers::start(&mut leader, Duration::from_secs(1)))
-        .await
-        .unwrap();
-    drop(write);
-    let group = worker.id() as i32;
-    let (left, pipe) = off(move || first_pid(pipe)).await;
-    assert_eq!((group_of(group), group_of(left)), (group, group));
-    drop(worker);
-    ended.recv().await.expect("its owner said it ended");
-    assert_eq!(
-        kill(Pid::from_raw(group), None),
-        Err(Errno::ESRCH),
-        "a zombie"
-    );
-    off(move || to_its_end(pipe)).await;
-
-    // A worker whose leader ends, leaving a process in its group.
-    let mut leaves = workers::command("/bin/sh", "test");
-    leaves
-        .args(["-c", "sleep 600 & echo $! >&$FD"])
-        .stdin(Stdio::null());
-    let (pipe, write) = group_pipe(&mut leaves);
-    let worker = off(move || workers::start(&mut leaves, Duration::from_secs(1)))
-        .await
-        .unwrap();
-    drop(write);
-    worker.keep();
-    ended.recv().await.expect("its owner said it ended");
-    off(move || to_its_end(pipe)).await;
-
-    // A command at its limit: the clock moves once its group is there.
-    let mut limited = workers::command("/bin/sh", "test");
-    limited
-        .args(["-c", "sleep 600 & echo $! >&$FD; wait"])
-        .stdin(Stdio::null());
-    let (pipe, write) = group_pipe(&mut limited);
-    let there = tokio::task::spawn_blocking(move || first_pid(pipe));
-    let ran = off(move || {
-        workers::output_within(
-            &mut limited,
-            Duration::from_secs(60),
-            Duration::from_secs(1),
-        )
-    });
-    let (there, ran) = tokio::join!(there, ran);
-    let (_, pipe) = there.unwrap();
-    assert!(ran.unwrap().is_none(), "the command came before its limit");
-    drop(write);
-    off(move || to_its_end(pipe)).await;
 }
 
 /// The `command` runner's `[tests]` running `command`, with the toolchain
@@ -396,31 +275,32 @@ fn run_request(
 /// bash.
 #[test]
 fn the_command_runner_against_real_processes() {
-    use crate::support::{moon_checks, run_to_its_end, Repo};
-    use sluice_seams::Outcome;
-    let state = Scratch::new("e2e-command-runner-state");
-    std::env::set_var("XDG_STATE_HOME", state.path());
-    let repo = Repo::new("e2e-command-runner");
-    repo.write(
-        "tools",
-        // bash 4's case fall-through, as real toolchains print: sourced by a
-        // bash 3 it stops the script before the export.
-        "#!/bin/sh\necho 'echo setting up'\n\
-         echo 'case x in x) true ;& y) true ;; esac'\n\
-         echo 'export ENTERED=yes'\n",
-    );
-    let tools = repo.dir().join("tools");
-    std::fs::set_permissions(&tools, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let checks = moon_checks(&repo.dir().join(".git"));
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice_seams::Outcome;
+        let repo = Repo::new(&kit, "e2e-command-runner");
+        repo.write(
+            "tools",
+            // bash 4's case fall-through, as real toolchains print: sourced by a
+            // bash 3 it stops the script before the export.
+            "#!/bin/sh\necho 'echo setting up'\n\
+             echo 'case x in x) true ;& y) true ;; esac'\n\
+             echo 'export ENTERED=yes'\n",
+        );
+        let tools = repo.dir().join("tools");
+        std::fs::set_permissions(&tools, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
 
-    let passes = command_tests("test -f README && test \"$ENTERED\" = yes", Some(&tools));
-    let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p1", passes));
-    assert_eq!(report.tasks.len(), 1, "{report:?}");
-    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+        let passes = command_tests("test -f README && test \"$ENTERED\" = yes", Some(&tools));
+        let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p1", passes));
+        assert_eq!(report.tasks.len(), 1, "{report:?}");
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
 
-    let fails = command_tests("exit 3", None);
-    let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p2", fails));
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail, "{report:?}");
+        let fails = command_tests("exit 3", None);
+        let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p2", fails));
+        assert_eq!(report.tasks[0].outcome, Outcome::Fail, "{report:?}");
+    });
 }
 
 /// The sandbox's contract with real processes on macOS (83, 84, 35, 139;
@@ -438,156 +318,157 @@ fn the_command_runner_against_real_processes() {
 #[cfg(all(target_os = "macos", feature = "tools"))]
 #[test]
 fn the_sandbox_against_real_processes() {
-    use crate::support::{moon_checks, run_to_its_end, Repo};
-    use sluice::profiles::checks::{Checks, ENGINE_SOCKETS_VAR};
-    use sluice_seams::{Limits, Network, Outcome, Refusals, RunReport, Source, Tests as _};
-    let state = Scratch::new("e2e-sandbox-state");
-    std::env::set_var("XDG_STATE_HOME", state.path());
-    let repo = Repo::new("e2e-sandbox");
-    let outside = Scratch::new("e2e-sandbox-outside");
-    let short = Scratch::short();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let engine_port = crate::support::tcp_engine("HTTP/1.0 200 OK");
-    let engine_socket = crate::support::engine(short.path(), "HTTP/1.0 200 OK");
-    // The engine where the host's environment names it alone: its socket
-    // and its TCP address.
-    std::env::set_var(
-        ENGINE_SOCKETS_VAR,
-        format!("{}:tcp://127.0.0.1:{engine_port}", engine_socket.display()),
-    );
-    let checks = moon_checks(&repo.dir().join(".git"));
-    let request = |name: &str, cmd: &str, network: Option<Network>, docker: bool| {
-        let mut req = run_request(&repo, name, command_tests(cmd, None));
+    support::in_kit(|kit| {
+        use crate::support::{moon_checks, run_to_its_end, Repo};
+        use sluice::profiles::checks::{Checks, ENGINE_SOCKETS_VAR};
+        use sluice_seams::{Limits, Network, Outcome, Refusals, RunReport, Source, Tests as _};
+        let repo = Repo::new(&kit, "e2e-sandbox");
+        let outside = support::folder(&kit, "e2e-sandbox-outside");
+        let short = support::folder(&kit, "s");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let engine_port = crate::support::tcp_engine("HTTP/1.0 200 OK");
+        let engine_socket = crate::support::engine(&short, "HTTP/1.0 200 OK");
+        // The engine where the host's environment names it alone: its socket
+        // and its TCP address.
+        std::env::set_var(
+            ENGINE_SOCKETS_VAR,
+            format!("{}:tcp://127.0.0.1:{engine_port}", engine_socket.display()),
+        );
+        let checks = moon_checks(&kit, &repo.dir().join(".git"));
+        let request = |name: &str, cmd: &str, network: Option<Network>, docker: bool| {
+            let mut req = run_request(&repo, name, command_tests(cmd, None));
+            req.limits = Limits {
+                executor: Some("sandbox".into()),
+                network,
+                memory: None,
+                docker,
+            };
+            req
+        };
+        let ran =
+            |c: &Checks, req| -> (sluice_seams::RunHandle, RunReport) { run_to_its_end(c, &req) };
+        let outcome = |name: &str, cmd: &str, network, docker| {
+            ran(&checks, request(name, cmd, network, docker)).1.tasks[0].outcome
+        };
+
+        // Its own folders, and nothing outside them.
+        let inside = "touch \"$SLUICE_CHECKOUT/in\" \"$SLUICE_TMP/in\" \"$TMPDIR/t\"";
+        let (_, report) = ran(&checks, request("p1", inside, Some(Network::Denied), false));
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+        assert_eq!(report.executor.kind, "sandbox");
+        assert!(!report.executor.confined);
+        assert_eq!(report.executor.network, Some(Network::Denied));
+        let escape = format!("/usr/bin/touch {}/escaped", outside.as_path().display());
+        let (run, report) = ran(&checks, request("p2", &escape, None, false));
+        assert_eq!(report.tasks[0].outcome, Outcome::Fail);
+        assert!(!outside.as_path().join("escaped").exists());
+        match checks.refused(&run).unwrap() {
+            Refusals::Refused(words) => {
+                assert!(
+                    words.starts_with("sluice's sandbox refused the run file-write-create "),
+                    "{words}"
+                );
+                assert!(words.contains("/escaped (by touch)"), "{words}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let stamp = format!("touch {}/.last-used", outside.as_path().display());
+        assert_eq!(outcome("p3", &stamp, None, false), Outcome::Fail);
+        std::fs::write(repo.dir().join(".prototools"), "").unwrap();
+        assert_eq!(outcome("p4", &stamp, None, false), Outcome::Pass);
+        std::fs::remove_file(repo.dir().join(".prototools")).unwrap();
+
+        // The network: none, all of it, or localhost alone.
+        let connect = format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}");
+        assert_eq!(
+            outcome("p5", &connect, Some(Network::Denied), false),
+            Outcome::Fail
+        );
+        let (_, open) = ran(&checks, request("p6", &connect, None, false));
+        assert_eq!(open.tasks[0].outcome, Outcome::Pass);
+        assert_eq!(open.executor.network, None);
+        let (_, local) = ran(
+            &checks,
+            request("p7", &connect, Some(Network::Localhost), false),
+        );
+        assert_eq!(local.tasks[0].outcome, Outcome::Pass);
+        assert_eq!(local.executor.network, Some(Network::Localhost));
+        // Passes only when the connection is refused as not permitted.
+        let elsewhere = "/usr/bin/perl -MIO::Socket::INET -e \
+            'IO::Socket::INET->new(PeerAddr => \"192.0.2.1:9\", Timeout => 1) and exit 2; \
+             exit($! =~ /not permitted/ ? 0 : 1)'";
+        assert_eq!(
+            outcome("p8", elsewhere, Some(Network::Localhost), false),
+            Outcome::Pass
+        );
+
+        // A socket bound in a folder under its scratch, whose path fits.
+        let bind = "d=\"$SLUICE_TMP/x/sessions/work\" && mkdir -p \"$d\" && \
+            /usr/bin/perl -MIO::Socket::UNIX -e \
+            'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die \"binding $ARGV[0]: $!\\n\"' \
+            \"$d/x.sock\"";
+        let mut req = request("p9", bind, Some(Network::Localhost), false);
+        req.place.tmp = short.join("t");
+        std::fs::create_dir_all(&req.place.tmp).unwrap();
+        let (_, report) = ran(&checks, req);
+        assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+
+        // The container engine: its TCP address where the run may reach it,
+        // and its socket beside a server on localhost.
+        let engine = format!("/usr/bin/nc -z -w 2 127.0.0.1 {engine_port}");
+        assert_eq!(
+            outcome("p10", &engine, Some(Network::Denied), true),
+            Outcome::Pass
+        );
+        assert_eq!(
+            outcome("p11", &engine, Some(Network::Denied), false),
+            Outcome::Fail
+        );
+        let beside = format!(
+            "/usr/bin/perl -MIO::Socket::UNIX -e \
+             'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[0]: $!\\n\"' '{}' && {connect}",
+            engine_socket.display()
+        );
+        assert_eq!(
+            outcome("p12", &beside, Some(Network::Localhost), true),
+            Outcome::Pass
+        );
+        drop(listener);
+
+        // moon's tasks, run and then replayed.
+        let workspace = crate::support::moon_workspace(&kit, "e2e-sandbox-moon");
+        let moon = moon_checks(&kit, &workspace.dir().join(".git"));
+        let mut req = crate::support::moon_request(&workspace, "p1", &["#check-fast"], None);
         req.limits = Limits {
             executor: Some("sandbox".into()),
-            network,
+            network: Some(Network::Denied),
             memory: None,
-            docker,
+            docker: false,
         };
-        req
-    };
-    let ran = |c: &Checks, req| -> (sluice_seams::RunHandle, RunReport) { run_to_its_end(c, &req) };
-    let outcome = |name: &str, cmd: &str, network, docker| {
-        ran(&checks, request(name, cmd, network, docker)).1.tasks[0].outcome
-    };
-
-    // Its own folders, and nothing outside them.
-    let inside = "touch \"$SLUICE_CHECKOUT/in\" \"$SLUICE_TMP/in\" \"$TMPDIR/t\"";
-    let (_, report) = ran(&checks, request("p1", inside, Some(Network::Denied), false));
-    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
-    assert_eq!(report.executor.kind, "sandbox");
-    assert!(!report.executor.confined);
-    assert_eq!(report.executor.network, Some(Network::Denied));
-    let escape = format!("/usr/bin/touch {}/escaped", outside.path().display());
-    let (run, report) = ran(&checks, request("p2", &escape, None, false));
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
-    assert!(!outside.path().join("escaped").exists());
-    match checks.refused(&run).unwrap() {
-        Refusals::Refused(words) => {
-            assert!(
-                words.starts_with("sluice's sandbox refused the run file-write-create "),
-                "{words}"
-            );
-            assert!(words.contains("/escaped (by touch)"), "{words}");
-        }
-        other => panic!("{other:?}"),
-    }
-    let stamp = format!("touch {}/.last-used", outside.path().display());
-    assert_eq!(outcome("p3", &stamp, None, false), Outcome::Fail);
-    std::fs::write(repo.dir().join(".prototools"), "").unwrap();
-    assert_eq!(outcome("p4", &stamp, None, false), Outcome::Pass);
-    std::fs::remove_file(repo.dir().join(".prototools")).unwrap();
-
-    // The network: none, all of it, or localhost alone.
-    let connect = format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}");
-    assert_eq!(
-        outcome("p5", &connect, Some(Network::Denied), false),
-        Outcome::Fail
-    );
-    let (_, open) = ran(&checks, request("p6", &connect, None, false));
-    assert_eq!(open.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(open.executor.network, None);
-    let (_, local) = ran(
-        &checks,
-        request("p7", &connect, Some(Network::Localhost), false),
-    );
-    assert_eq!(local.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(local.executor.network, Some(Network::Localhost));
-    // Passes only when the connection is refused as not permitted.
-    let elsewhere = "/usr/bin/perl -MIO::Socket::INET -e \
-        'IO::Socket::INET->new(PeerAddr => \"192.0.2.1:9\", Timeout => 1) and exit 2; \
-         exit($! =~ /not permitted/ ? 0 : 1)'";
-    assert_eq!(
-        outcome("p8", elsewhere, Some(Network::Localhost), false),
-        Outcome::Pass
-    );
-
-    // A socket bound in a folder under its scratch, whose path fits.
-    let bind = "d=\"$SLUICE_TMP/x/sessions/work\" && mkdir -p \"$d\" && \
-        /usr/bin/perl -MIO::Socket::UNIX -e \
-        'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die \"binding $ARGV[0]: $!\\n\"' \
-        \"$d/x.sock\"";
-    let mut req = request("p9", bind, Some(Network::Localhost), false);
-    req.place.tmp = short.path().join("t");
-    std::fs::create_dir_all(&req.place.tmp).unwrap();
-    let (_, report) = ran(&checks, req);
-    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
-
-    // The container engine: its TCP address where the run may reach it,
-    // and its socket beside a server on localhost.
-    let engine = format!("/usr/bin/nc -z -w 2 127.0.0.1 {engine_port}");
-    assert_eq!(
-        outcome("p10", &engine, Some(Network::Denied), true),
-        Outcome::Pass
-    );
-    assert_eq!(
-        outcome("p11", &engine, Some(Network::Denied), false),
-        Outcome::Fail
-    );
-    let beside = format!(
-        "/usr/bin/perl -MIO::Socket::UNIX -e \
-         'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[0]: $!\\n\"' '{}' && {connect}",
-        engine_socket.display()
-    );
-    assert_eq!(
-        outcome("p12", &beside, Some(Network::Localhost), true),
-        Outcome::Pass
-    );
-    drop(listener);
-
-    // moon's tasks, run and then replayed.
-    let workspace = crate::support::moon_workspace("e2e-sandbox-moon");
-    let moon = moon_checks(&workspace.dir().join(".git"));
-    let mut req = crate::support::moon_request(&workspace, "p1", &["#check-fast"], None);
-    req.limits = Limits {
-        executor: Some("sandbox".into()),
-        network: Some(Network::Denied),
-        memory: None,
-        docker: false,
-    };
-    let tasks = |r: &RunReport| -> Vec<(String, Outcome, bool)> {
-        r.tasks
-            .iter()
-            .map(|t| {
-                let replayed = matches!(t.source, Source::Replayed { .. });
-                (t.task.clone(), t.outcome, replayed)
-            })
-            .collect()
-    };
-    let (_, first) = run_to_its_end(&moon, &req);
-    assert_eq!(
-        tasks(&first),
-        [
-            ("alpha:test".into(), Outcome::Pass, false),
-            ("beta:test".into(), Outcome::Pass, false)
-        ]
-    );
-    assert_eq!(first.executor.kind, "sandbox");
-    assert_eq!(first.executor.network, Some(Network::Denied));
-    req.place.name = "p2".into();
-    let (_, second) = run_to_its_end(&moon, &req);
-    assert!(tasks(&second).iter().all(|t| t.2), "{:?}", tasks(&second));
+        let tasks = |r: &RunReport| -> Vec<(String, Outcome, bool)> {
+            r.tasks
+                .iter()
+                .map(|t| {
+                    let replayed = matches!(t.source, Source::Replayed { .. });
+                    (t.task.clone(), t.outcome, replayed)
+                })
+                .collect()
+        };
+        let (_, first) = run_to_its_end(&moon, &req);
+        assert_eq!(
+            tasks(&first),
+            [
+                ("alpha:test".into(), Outcome::Pass, false),
+                ("beta:test".into(), Outcome::Pass, false)
+            ]
+        );
+        assert_eq!(first.executor.kind, "sandbox");
+        assert_eq!(first.executor.network, Some(Network::Denied));
+        req.place.name = "p2".into();
+        let (_, second) = run_to_its_end(&moon, &req);
+        assert!(tasks(&second).iter().all(|t| t.2), "{:?}", tasks(&second));
+    });
 }
 
 /// The host's settings of a check profile that holds no repository.
@@ -622,86 +503,220 @@ fn instance() -> sluice::instance::Instance {
 /// `src/profiles/checks/engine.rs`.
 #[test]
 fn the_container_engine_over_its_sockets() {
-    use crate::support::{container, REFUSED};
-    use sluice::profiles::checks::{
-        end_containers, Checks, Endpoint, EngineTls, ENGINE_SOCKETS_VAR, PLACE_LABEL,
-    };
-    use sluice_seams::{Limits, Tests as _};
-
-    let short = Scratch::short();
-    let certs = Scratch::new("e2e-engine-certs");
-    let place = sluice_seams::Place {
-        name: "preview/0123456789ab".into(),
-        path: short.path().join("checkout"),
-        tmp: short.path().join("scratch"),
-        env: BTreeMap::from([("SLUICE_PLACE".into(), "sluice-0a1b2c3d4e".into())]),
-    };
-    let tcp = |port, tls| Endpoint::Tcp {
-        host: "127.0.0.1".into(),
-        port,
-        tls,
-    };
-    let unix = crate::support::containers_engine(short.path());
-    let held_open = short.path().join("open");
-    std::fs::create_dir_all(&held_open).unwrap();
-    let open = crate::support::containers_engine(&held_open);
-    open.keep_open();
-    let plain = crate::support::tcp_containers_engine();
-    let tls = crate::support::tls_containers_engine(certs.path());
-    let client = EngineTls {
-        verify: true,
-        certs: certs.path().to_path_buf(),
-    };
-    for (engine, at) in [
-        (&unix, Endpoint::Unix(unix.socket())),
-        (&open, Endpoint::Unix(open.socket())),
-        (&plain, tcp(plain.port(), None)),
-        (&tls, tcp(tls.port(), Some(client))),
-    ] {
-        let label = [(PLACE_LABEL, "sluice-0a1b2c3d4e")];
-        engine.hold(serde_json::json!([
-            container("ended", &[], &[], &label),
-            container("refused", &[], &[], &label),
-        ]));
-        engine.refuse("refused", 1);
-        // The look a run that may reach the engine is held to, at the
-        // endpoints that the host's environment names alone.
-        std::env::set_var(ENGINE_SOCKETS_VAR, at.to_string());
-        match &at {
-            Endpoint::Tcp { tls: Some(t), .. } => {
-                std::env::set_var("DOCKER_TLS_VERIFY", "1");
-                std::env::set_var("DOCKER_CERT_PATH", &t.certs);
-            }
-            _ => {
-                std::env::remove_var("DOCKER_TLS_VERIFY");
-                std::env::remove_var("DOCKER_CERT_PATH");
-            }
-        }
-        let checks = Checks::new(
-            &short.path().join("common"),
-            PathBuf::from("sluice"),
-            instance(),
-        );
-        let docker = Limits {
-            docker: true,
-            ..Limits::default()
+    support::in_kit(|kit| {
+        use crate::support::{container, REFUSED};
+        use sluice::profiles::checks::{
+            end_containers, Checks, Endpoint, EngineTls, ENGINE_SOCKETS_VAR, PLACE_LABEL,
         };
-        assert_eq!(checks.unmet(&docker).unwrap(), None, "{at}");
-        let at = [at];
+        use sluice_seams::{Limits, Tests as _};
 
-        let e = end_containers(&at, &place).unwrap_err().to_string();
-        assert_eq!(
-            e,
-            format!(
-                "could not remove the containers preview/0123456789ab left: refused: {}",
-                REFUSED.1
-            ),
-            "{}",
-            at[0]
+        let short = support::folder(&kit, "s");
+        let certs = support::folder(&kit, "e2e-engine-certs");
+        let place = sluice_seams::Place {
+            name: "preview/0123456789ab".into(),
+            path: short.join("checkout"),
+            tmp: short.join("scratch"),
+            env: BTreeMap::from([("SLUICE_PLACE".into(), "sluice-0a1b2c3d4e".into())]),
+        };
+        let tcp = |port, tls| Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            tls,
+        };
+        let unix = crate::support::containers_engine(&short);
+        let held_open = short.join("open");
+        std::fs::create_dir_all(&held_open).unwrap();
+        let open = crate::support::containers_engine(&held_open);
+        open.keep_open();
+        let plain = crate::support::tcp_containers_engine();
+        let tls = crate::support::tls_containers_engine(&certs);
+        let client = EngineTls {
+            verify: true,
+            certs: certs.clone(),
+        };
+        for (engine, at) in [
+            (&unix, Endpoint::Unix(unix.socket())),
+            (&open, Endpoint::Unix(open.socket())),
+            (&plain, tcp(plain.port(), None)),
+            (&tls, tcp(tls.port(), Some(client))),
+        ] {
+            let label = [(PLACE_LABEL, "sluice-0a1b2c3d4e")];
+            engine.hold(serde_json::json!([
+                container("ended", &[], &[], &label),
+                container("refused", &[], &[], &label),
+            ]));
+            engine.refuse("refused", 1);
+            // The look a run that may reach the engine is held to, at the
+            // endpoints that the host's environment names alone.
+            std::env::set_var(ENGINE_SOCKETS_VAR, at.to_string());
+            match &at {
+                Endpoint::Tcp { tls: Some(t), .. } => {
+                    std::env::set_var("DOCKER_TLS_VERIFY", "1");
+                    std::env::set_var("DOCKER_CERT_PATH", &t.certs);
+                }
+                _ => {
+                    std::env::remove_var("DOCKER_TLS_VERIFY");
+                    std::env::remove_var("DOCKER_CERT_PATH");
+                }
+            }
+            let checks = Checks::new(
+                &short.join("common"),
+                PathBuf::from("sluice"),
+                instance(),
+                support::programs(&kit),
+            );
+            let docker = Limits {
+                docker: true,
+                ..Limits::default()
+            };
+            assert_eq!(checks.unmet(&docker).unwrap(), None, "{at}");
+            let at = [at];
+
+            let e = end_containers(&at, &place).unwrap_err().to_string();
+            assert_eq!(
+                e,
+                format!(
+                    "could not remove the containers preview/0123456789ab left: refused: {}",
+                    REFUSED.1
+                ),
+                "{}",
+                at[0]
+            );
+            assert_eq!(engine.removed(), ["ended"], "{}", at[0]);
+            end_containers(&at, &place).unwrap();
+            assert_eq!(engine.removed(), ["ended", "refused"], "{}", at[0]);
+            assert_eq!(engine.listings(), 2, "{}", at[0]);
+        }
+    });
+}
+
+/// The kit's end with `sluice host`: each test runs an inner kit, as a
+/// test of sluice runs in one, and reads what runs once that kit has
+/// ended (spec test-children). The hosts and their checks need git, so
+/// these are in the check-tools tier.
+#[cfg(feature = "tools")]
+mod kit_end {
+    use std::sync::{mpsc, Arc, Mutex};
+
+    use crate::resident::{alive, answering, queued_live, Held};
+    use crate::support::{self, OnDisk};
+
+    /// The host of `d`'s state folder, started by a command of the test,
+    /// `sluice submit`, which starts it in a session of its own, once the
+    /// check of `held`'s that the submission's combination runs has
+    /// begun: its pid. The check runs until the kit ends it, and keeps the
+    /// host running until then, where a host with nothing to do ends a
+    /// moment after its last connection.
+    fn started_by_a_command(d: &OnDisk, held: &Held) -> u32 {
+        queued_live(d, &d.session("a"));
+        held.began();
+        answering(d).expect("the host process runs")
+    }
+
+    /// spec test-children, "A test that leaves a run": a test submits
+    /// work, its combination's check starts, and the test ends while the
+    /// check runs. The kit runs the stop command of the test's `sluice
+    /// host`, and neither the host nor the check runs once the test ends.
+    #[test]
+    fn a_kit_that_ends_while_checks_run_leaves_no_process() {
+        let (host, check) = support::in_kit(|kit| {
+            let held = Held::new(&kit, "kit-end-marks");
+            let d = OnDisk::new(&kit, "kit-end", &held.policy());
+            let a = d.session("a");
+            queued_live(&d, &a);
+            held.began();
+            let host = answering(&d).expect("the host process runs");
+            let check = held.check().expect("the check runs");
+            (host, check)
+        });
+        assert!(!alive(host), "the host process {host} runs");
+        assert!(!alive(check), "the check {check} runs");
+    }
+
+    /// spec test-children, "A test that panics": a test starts `sluice
+    /// host`, its check starts, and the test panics. The test fails with
+    /// its own panic, and neither the host nor the check runs after it.
+    #[test]
+    fn a_kit_whose_test_panics_leaves_no_process() {
+        let seen: Arc<Mutex<Option<(u32, u32)>>> = Arc::default();
+        let at = seen.clone();
+        let failed = std::panic::catch_unwind(move || {
+            support::in_kit(move |kit| {
+                let held = Held::new(&kit, "kit-panic-marks");
+                let d = OnDisk::new(&kit, "kit-panic", &held.policy());
+                let a = d.session("a");
+                queued_live(&d, &a);
+                held.began();
+                let host = answering(&d).expect("the host process runs");
+                let check = held.check().expect("the check runs");
+                *at.lock().unwrap() = Some((host, check));
+                panic!("the test's own panic");
+            })
+        })
+        .expect_err("the test fails");
+        let words = failed
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| failed.downcast_ref::<String>().cloned());
+        assert_eq!(words.as_deref(), Some("the test's own panic"));
+        let (host, check) = seen.lock().unwrap().take().expect("the test saw both");
+        assert!(!alive(host), "the host process {host} runs");
+        assert!(!alive(check), "the check {check} runs");
+    }
+
+    /// spec test-children, "A host in a session of its own": a command of
+    /// the test starts `sluice host` in a session of its own, and the test
+    /// ends with the host running. The kit runs the host's stop command,
+    /// and the host has ended.
+    #[test]
+    fn a_host_in_a_session_of_its_own_ends_with_the_kit() {
+        let host = support::in_kit(|kit| {
+            let held = Held::new(&kit, "kit-session-marks");
+            let d = OnDisk::new(&kit, "kit-session", &held.policy());
+            let host = started_by_a_command(&d, &held);
+            let pid = nix::unistd::Pid::from_raw(host as i32);
+            assert_eq!(
+                nix::unistd::getsid(Some(pid)).expect("its session"),
+                pid,
+                "the host leads a session of its own"
+            );
+            host
+        });
+        assert!(!alive(host), "the host process {host} runs");
+    }
+
+    /// spec test-children, "Two tests at one time": two tests run at once,
+    /// each with its own `sluice host`, and the first ends while the
+    /// second's host runs. The first's kit stops its own host and not the
+    /// second's, which runs until the second ends.
+    #[test]
+    fn two_kits_stop_only_their_own_hosts() {
+        let (second_up, second_host) = mpsc::channel::<u32>();
+        let (first_done, first_ended) = mpsc::channel::<()>();
+        let second = std::thread::spawn(move || {
+            support::in_kit(move |kit| {
+                let held = Held::new(&kit, "kit-second-marks");
+                let d = OnDisk::new(&kit, "kit-second", &held.policy());
+                let host = started_by_a_command(&d, &held);
+                second_up.send(host).unwrap();
+                first_ended.recv().expect("the first test ends");
+                assert!(alive(host), "the second's host {host} was stopped");
+                host
+            })
+        });
+        let (first, theirs) = support::in_kit(move |kit| {
+            let held = Held::new(&kit, "kit-first-marks");
+            let d = OnDisk::new(&kit, "kit-first", &held.policy());
+            let host = started_by_a_command(&d, &held);
+            (host, second_host.recv().expect("the second's host runs"))
+        });
+        assert!(!alive(first), "the first's host {first} runs");
+        assert!(
+            alive(theirs),
+            "the first's kit stopped the second's host {theirs}"
         );
-        assert_eq!(engine.removed(), ["ended"], "{}", at[0]);
-        end_containers(&at, &place).unwrap();
-        assert_eq!(engine.removed(), ["ended", "refused"], "{}", at[0]);
-        assert_eq!(engine.listings(), 2, "{}", at[0]);
+        first_done.send(()).unwrap();
+        let theirs = second.join().expect("the second test passes");
+        assert!(!alive(theirs), "the second's host {theirs} runs");
     }
 }

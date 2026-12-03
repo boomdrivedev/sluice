@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::Parser;
@@ -64,19 +64,26 @@ fn main() {
         }
         return;
     }
+    // `sluice host --stop` asks the host process of this state folder to
+    // end, and returns once it has exited (spec host-process, "A command
+    // stops sluice host and waits for its end").
+    if let Some(Command::Host { stop: true }) = &cli.command {
+        match sluice::host_process::client::Client::host().and_then(|c| c.stop()) {
+            Ok(()) => std::process::exit(0),
+            Err(e) => {
+                eprintln!("sluice host --stop: {e:#}");
+                std::process::exit(3);
+            }
+        }
+    }
     // The host process needs no repository: it holds every repository its
     // index names (135; design D1).
-    if let Some(Command::Host | Command::Daemon) = &cli.command {
+    if let Some(Command::Host { .. } | Command::Daemon) = &cli.command {
         // A host process keeps no descriptor that its starter's caller
         // left open (`nothing-detached@f807c7f5fcea`).
         sluice::host_process::close_inherited();
-        // Each git command it runs carries its name, so the hook lets its
-        // transaction go with no ask (the change
-        // `the-git-hook-asks-sluice-host`, design D3). Set before any
-        // thread starts.
-        sluice::protect::name_this_host();
     }
-    if let Some(Command::Host) = &cli.command {
+    if let Some(Command::Host { .. }) = &cli.command {
         match sluice::host_process::run(cli.choices(), carried) {
             Ok(code) => std::process::exit(code),
             Err(e) => {
@@ -183,7 +190,10 @@ fn main() {
     if let Some(code) = session(&cli) {
         std::process::exit(code);
     }
-    let retry = Rc::new(retry(&cli));
+    let retry = Arc::new(retry(&cli));
+    // Each program this command runs, in its own process group with no
+    // record, as on main (the change `sluice-runs-on-the-residents-skeleton`).
+    let programs = sluice::programs::Programs::of_command();
     // The forge check reads the host's config itself, and says what in it
     // is wrong rather than failing on it.
     if let Some(Command::Forge {
@@ -199,6 +209,7 @@ fn main() {
                     *json,
                     &mut std::io::stdout(),
                     retry.clone(),
+                    programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
                 )
             })
             .unwrap_or_else(|e| {
@@ -278,7 +289,8 @@ fn main() {
     }
     let opened = repository_dir().and_then(|dir| {
         let program = std::env::current_exe()?;
-        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone())?;
+        let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone(), programs)?;
         // Design D17: a command asks sluice's host process for results.
         let bound = Bound {
             state: bound.state.map(|records| {

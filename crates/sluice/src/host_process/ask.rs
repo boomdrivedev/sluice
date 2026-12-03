@@ -13,7 +13,7 @@ use super::client::{Client, Connection};
 use super::pass::Report;
 use super::protocol::{Added, Named, Reading, RoomView, SubscriptionAsk, SubscriptionLine};
 use super::room::Why;
-use crate::{exec, PullRequests};
+use crate::{exec, Locked as _, PullRequests};
 
 /// What an ask is made from: the command's binding of its repository, in
 /// which the tests' host runs what it is asked.
@@ -60,7 +60,7 @@ pub trait Holding {
 }
 
 /// The requests of design D2, as a command asks them.
-pub trait HostProcess {
+pub trait HostProcess: Send + Sync {
     /// Whether the host process passes only when asked (D14): a follower
     /// asks a pass at each of its ticks.
     fn asked_only(&self) -> bool;
@@ -135,10 +135,10 @@ pub trait HostProcess {
 /// The host process reached through its socket: the binding's.
 #[derive(Default)]
 pub struct Socketed {
-    client: std::cell::OnceCell<Result<Client, String>>,
+    client: std::sync::OnceLock<Result<Client, String>>,
     /// Whether the process last followed passes only when asked, as its
     /// `hello` said (design D14).
-    mode: std::cell::Cell<Option<bool>>,
+    mode: std::sync::Mutex<Option<bool>>,
 }
 
 impl Socketed {
@@ -163,7 +163,8 @@ impl HostProcess for Socketed {
     /// As the process this command last followed said of itself, else as
     /// the environment of its client says (design D14).
     fn asked_only(&self) -> bool {
-        self.mode.get().unwrap_or_else(|| match self.client() {
+        let mode = *self.mode.locked();
+        mode.unwrap_or_else(|| match self.client() {
             Ok(c) => super::asked_only_in(c.env()),
             Err(_) => super::asked_only(),
         })
@@ -233,7 +234,7 @@ impl HostProcess for Socketed {
         folders: Vec<Added>,
     ) -> Result<Box<dyn Subscription + 'a>> {
         let c = self.client()?.subscribe(folders)?;
-        self.mode.set(Some(c.named.asked_only));
+        *self.mode.locked() = Some(c.named.asked_only);
         Ok(Box::new(Subscribed(c)))
     }
 

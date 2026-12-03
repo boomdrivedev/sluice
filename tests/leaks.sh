@@ -110,7 +110,7 @@ done
 left() {
   {
     pgrep -g "$group" . 2>/dev/null || true
-    find "$scratch" -path '*/sluice/host/workers/*' -type f 2>/dev/null |
+    find "$scratch" -path '*/sluice/host/children/*' -type f 2>/dev/null |
       while read -r file; do
         pid=$(basename "$file")
         if runs "$pid"; then

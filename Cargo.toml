@@ -41,16 +41,13 @@ chrono = { version = "0.4", default-features = false, features = [
   "std",
 ] }
 clap = { version = "4", features = ["derive", "env"] }
-# A command starts sluice's host process in a session of its own, and
-# sluice host starts each worker in a process group of its own that ends
-# when it drops the worker, through process-wrap
-# (`each-worker-starts-through-process-wrap@025fae162990`).
+# A command starts sluice's host process in a session of its own, through
+# process-wrap (`each-worker-starts-through-process-wrap@025fae162990`).
+# Each other process starts through weir-resident's child call (the change
+# `sluice-runs-on-the-residents-skeleton`).
 process-wrap = { version = "11", default-features = false, features = [
   "std",
-  "tokio1",
   "process-session",
-  "process-group",
-  "kill-on-drop",
 ] }
 # A command's standard input, written whole before it starts, in a
 # process with no runtime: no thread writes it beside the read.
@@ -139,27 +136,39 @@ backon = { version = "1.6", default-features = false, features = [
 # a remote runs to the family's limit for a try, ended with everything it
 # started, through weir's crate for it (record 0109 as amended 2026-11-11;
 # boomdrivedev/weir record 0008). Every weir crate is taken at one
-# revision of weir's main, 228ab3df, the landing of
-# `change/weir-attach-signs-the-hosts-socket-upgrade`. At it weir-resident
-# opens a tool's store for a drive with no first client id (the change
-# `sluices-store-syncs-a-landing-live`), and limits the open of the store's
-# sync socket to the family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach
+# revision of weir's main, fb6e9003, the landing of
+# `fix/a-core-call-can-answer-its-panic-as-words`, which comes after
+# `fix/a-stores-end-lets-its-locks-go`. At it weir-resident holds the
+# resident's skeleton that sluice runs on (the change
+# `sluice-runs-on-the-residents-skeleton`): the child call through which
+# sluice host, a run's supervisor and a pool's job start their processes,
+# `Children` on sluice host's edge and `Direct` in a process with no
+# runtime, a direct child's look and end with its grace,
+# and the count of live children (weir's fix
+# `a-direct-child-looks-and-ends-with-its-grace`); the tasks under one
+# tracker and one stop, a core call whose panic comes back to its caller
+# as words, which each core call that answers a client or a hook takes,
+# and the one runtime that `main` builds; the test
+# kit, which the tests take with the feature `kit`; and a store's end that
+# returns only once its locks are free. It opens a tool's store for a
+# drive with no first client id, and limits the open of the store's sync
+# socket to the family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach
 # signs the upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
 # The check that the store's committed Rust is what weir's generator writes
 # from `schema/`, with no weir binary and no Node (design D9 of the change
 # `sluice-keeps-a-store-for-each-drive-its-host-serves`).
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive
 # (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
 # host's attachment that names the drives and signs the store's sync
 # tokens (the change `sluices-store-syncs-a-landing-live`, design
 # decisions 4 and 5).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "228ab3df79ba0c5c16514b85515c281cf113c857" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9" }
 
 # The drive's store, through LiveStore's Rust client: its typed events and
 # tables, its leader that keeps a store in a folder, and the store that

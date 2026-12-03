@@ -1041,14 +1041,13 @@ pub fn managed(path: Option<&Path>) -> bool {
 mod tests {
     use super::*;
 
-    fn with(text: &str, processors: usize) -> Result<Instance> {
-        on(text, processors, processors)
+    fn with(state: &Path, text: &str, processors: usize) -> Result<Instance> {
+        on(state, text, processors, processors)
     }
 
     /// `text` written as the host's settings, at a path of the test's own.
-    fn settings(what: &str, text: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("sluice-settings-{what}-{}", std::process::id()));
+    fn settings(state: &Path, what: &str, text: &str) -> PathBuf {
+        let dir = state.join(what);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(&path, text).unwrap();
@@ -1063,24 +1062,30 @@ mod tests {
     /// and lets the transaction through.
     #[test]
     fn the_hook_reads_past_settings_it_does_not_know_and_no_other_command_does() {
-        let path = settings("later", "[runs]\nlater = 1\n");
-        let e = format!("{:#}", Instance::from_file(Some(&path), 4).unwrap_err());
-        assert!(
-            e.contains(&path.display().to_string()) && e.contains("later"),
-            "{e}"
-        );
-        let path = settings("known", "[runs]\ncores = 12\n\n[later]\nx = 1\n");
-        Instance::guarding_from(Some(&path)).unwrap();
-        let path = settings("unread", "[runs\nnot toml");
-        let e = format!("{:#}", Instance::guarding_from(Some(&path)).unwrap_err());
-        assert!(e.contains(&path.display().to_string()), "{e}");
+        crate::in_kit(|kit, _| {
+            let path = settings(kit.state(), "later", "[runs]\nlater = 1\n");
+            let e = format!("{:#}", Instance::from_file(Some(&path), 4).unwrap_err());
+            assert!(
+                e.contains(&path.display().to_string()) && e.contains("later"),
+                "{e}"
+            );
+            let path = settings(
+                kit.state(),
+                "known",
+                "[runs]\ncores = 12\n\n[later]\nx = 1\n",
+            );
+            Instance::guarding_from(Some(&path)).unwrap();
+            let path = settings(kit.state(), "unread", "[runs\nnot toml");
+            let e = format!("{:#}", Instance::guarding_from(Some(&path)).unwrap_err());
+            assert!(e.contains(&path.display().to_string()), "{e}");
+        })
     }
 
     /// The settings `text` gives on a host of `all` cores that gives sluice
     /// `given` of them.
-    fn on(text: &str, given: usize, all: usize) -> Result<Instance> {
+    fn on(state: &Path, text: &str, given: usize, all: usize) -> Result<Instance> {
         static FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("sluice-instance-{}", std::process::id()));
+        let dir = state.join("instance");
         std::fs::create_dir_all(&dir).unwrap();
         let n = FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("{n}.toml"));
@@ -1096,21 +1101,30 @@ mod tests {
     /// and a change of it is a change of `[daemon]`.
     #[test]
     fn the_daemon_table_says_whether_the_service_manager_keeps_it() {
-        assert!(!with("", 4).unwrap().managed);
-        let managed = with("[daemon]\nmanaged = true\n", 4).unwrap();
-        assert!(managed.managed);
-        assert!(!with("[daemon]\nmanaged = false\n", 4).unwrap().managed);
-        let e = format!(
-            "{:#}",
-            with("[daemon]\nmanaged = \"yes\"\n", 4).unwrap_err()
-        );
-        assert!(e.contains("managed"), "{e}");
-        let e = format!("{:#}", with("[daemon]\nkept = true\n", 4).unwrap_err());
-        assert!(e.contains("kept"), "{e}");
-        assert_eq!(
-            managed.changed_tables(&with("", 4).unwrap()),
-            vec!["[daemon]"]
-        );
+        crate::in_kit(|kit, _| {
+            assert!(!with(kit.state(), "", 4).unwrap().managed);
+            let managed = with(kit.state(), "[daemon]\nmanaged = true\n", 4).unwrap();
+            assert!(managed.managed);
+            assert!(
+                !with(kit.state(), "[daemon]\nmanaged = false\n", 4)
+                    .unwrap()
+                    .managed
+            );
+            let e = format!(
+                "{:#}",
+                with(kit.state(), "[daemon]\nmanaged = \"yes\"\n", 4).unwrap_err()
+            );
+            assert!(e.contains("managed"), "{e}");
+            let e = format!(
+                "{:#}",
+                with(kit.state(), "[daemon]\nkept = true\n", 4).unwrap_err()
+            );
+            assert!(e.contains("kept"), "{e}");
+            assert_eq!(
+                managed.changed_tables(&with(kit.state(), "", 4).unwrap()),
+                vec!["[daemon]"]
+            );
+        })
     }
 
     /// Design D3 of `a-sluice-client-starts-no-host-under-a-service-manager`:
@@ -1119,40 +1133,41 @@ mod tests {
     /// TOML, or whose `managed` is no boolean, gives false.
     #[test]
     fn a_command_reads_daemon_managed_alone() {
-        let dir = std::env::temp_dir().join(format!("sluice-managed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let at = |name: &str, text: &str| {
-            let path = dir.join(name);
-            std::fs::write(&path, text).unwrap();
-            managed(Some(&path))
-        };
-        assert!(at(
-            "others.toml",
-            "[runs]\nmax = 0\n\n[unknown]\nkey = 1\n\n[daemon]\nmanaged = true\nother = 2\n"
-        ));
-        assert!(!at("none.toml", "[runs]\nmax = 2\n"));
-        assert!(!at("broken.toml", "[daemon\nmanaged = true\n"));
-        assert!(!at("word.toml", "[daemon]\nmanaged = \"yes\"\n"));
-        assert!(!managed(Some(&dir.join("absent.toml"))));
-        assert!(!managed(None));
-        let _ = std::fs::remove_dir_all(&dir);
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| std::ffi::OsString::from(v))
-            }
-        };
-        assert_eq!(
-            config_path_in(env(&[("XDG_CONFIG_HOME", "/c"), ("HOME", "/h")])),
-            Some(PathBuf::from("/c/sluice/config.toml"))
-        );
-        assert_eq!(
-            config_path_in(env(&[("XDG_CONFIG_HOME", ""), ("HOME", "/h")])),
-            Some(PathBuf::from("/h/.config/sluice/config.toml"))
-        );
-        assert_eq!(config_path_in(env(&[])), None);
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("managed");
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = |name: &str, text: &str| {
+                let path = dir.join(name);
+                std::fs::write(&path, text).unwrap();
+                managed(Some(&path))
+            };
+            assert!(at(
+                "others.toml",
+                "[runs]\nmax = 0\n\n[unknown]\nkey = 1\n\n[daemon]\nmanaged = true\nother = 2\n"
+            ));
+            assert!(!at("none.toml", "[runs]\nmax = 2\n"));
+            assert!(!at("broken.toml", "[daemon\nmanaged = true\n"));
+            assert!(!at("word.toml", "[daemon]\nmanaged = \"yes\"\n"));
+            assert!(!managed(Some(&dir.join("absent.toml"))));
+            assert!(!managed(None));
+            let env = |pairs: &'static [(&'static str, &'static str)]| {
+                move |k: &str| {
+                    pairs
+                        .iter()
+                        .find(|(n, _)| *n == k)
+                        .map(|(_, v)| std::ffi::OsString::from(v))
+                }
+            };
+            assert_eq!(
+                config_path_in(env(&[("XDG_CONFIG_HOME", "/c"), ("HOME", "/h")])),
+                Some(PathBuf::from("/c/sluice/config.toml"))
+            );
+            assert_eq!(
+                config_path_in(env(&[("XDG_CONFIG_HOME", ""), ("HOME", "/h")])),
+                Some(PathBuf::from("/h/.config/sluice/config.toml"))
+            );
+            assert_eq!(config_path_in(env(&[])), None);
+        })
     }
 
     /// Design decision 5 of `sluices-store-syncs-a-landing-live`: flume's
@@ -1194,87 +1209,94 @@ mod tests {
     /// every setting is (core.54).
     #[test]
     fn an_aws_profile_in_the_settings_is_the_one_used() {
-        use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
-        use aws_sdk_codebuild::config::ProvideCredentials as _;
-        use aws_types::os_shim_internal::Env;
-        let named = with("[aws]\nprofile = \"sluice-start\"\n", 4).unwrap();
-        assert_eq!(named.aws.profile.as_deref(), Some("sluice-start"));
-        let unset = with("", 4).unwrap();
-        assert_eq!(unset.aws, Aws::default());
-        assert_eq!(unset.changed_tables(&named), ["[aws]"]);
-        assert!(
-            format!("{:#}", with("[aws]\nprofile = \"\"\n", 4).unwrap_err())
-                .contains("[aws] profile")
-        );
-        assert!(format!(
-            "{:#}",
-            with("[aws]\nregion = \"us-east-1\"\n", 4).unwrap_err()
-        )
-        .contains("region"));
+        crate::in_kit(|kit, _| {
+            use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
+            use aws_sdk_codebuild::config::ProvideCredentials as _;
+            use aws_types::os_shim_internal::Env;
+            let named = with(kit.state(), "[aws]\nprofile = \"sluice-start\"\n", 4).unwrap();
+            assert_eq!(named.aws.profile.as_deref(), Some("sluice-start"));
+            let unset = with(kit.state(), "", 4).unwrap();
+            assert_eq!(unset.aws, Aws::default());
+            assert_eq!(unset.changed_tables(&named), ["[aws]"]);
+            assert!(format!(
+                "{:#}",
+                with(kit.state(), "[aws]\nprofile = \"\"\n", 4).unwrap_err()
+            )
+            .contains("[aws] profile"));
+            assert!(format!(
+                "{:#}",
+                with(kit.state(), "[aws]\nregion = \"us-east-1\"\n", 4).unwrap_err()
+            )
+            .contains("region"));
 
-        let dir = std::env::temp_dir().join(format!("sluice-aws-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let config = dir.join("config");
-        std::fs::write(
-            &config,
-            "[profile sluice-start]\naws_access_key_id = AKIASTART\naws_secret_access_key = start\n\n\
-             [profile person]\naws_access_key_id = AKIAPERSON\naws_secret_access_key = person\n",
-        )
-        .unwrap();
-        let files = EnvConfigFiles::builder()
-            .with_file(EnvConfigFileKind::Config, &config)
-            .build();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+            let dir = kit.state().join("aws");
+            std::fs::create_dir_all(&dir).unwrap();
+            let config = dir.join("config");
+            std::fs::write(
+                &config,
+                "[profile sluice-start]\naws_access_key_id = AKIASTART\naws_secret_access_key = start\n\n\
+                 [profile person]\naws_access_key_id = AKIAPERSON\naws_secret_access_key = person\n",
+            )
             .unwrap();
-        let made_as = |aws: &Aws, env: &[(&str, &str)]| -> String {
-            let chain = crate::profiles::codebuild::sdk::Chain {
-                aws: aws.clone(),
-                files: files.clone(),
-                ..Default::default()
-            };
-            let loaded =
-                runtime.block_on(chain.loader("us-east-1").env(Env::from_slice(env)).load());
-            let credentials = runtime
-                .block_on(loaded.credentials_provider().unwrap().provide_credentials())
+            let files = EnvConfigFiles::builder()
+                .with_file(EnvConfigFileKind::Config, &config)
+                .build();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
                 .unwrap();
-            credentials.access_key_id().to_string()
-        };
-        let person = [("AWS_PROFILE", "person")];
-        let keys = [
-            ("AWS_PROFILE", "person"),
-            ("AWS_ACCESS_KEY_ID", "AKIAENVIRONMENT"),
-            ("AWS_SECRET_ACCESS_KEY", "environment"),
-        ];
-        assert_eq!(made_as(&named.aws, &person), "AKIASTART");
-        assert_eq!(made_as(&named.aws, &keys), "AKIASTART");
-        assert_eq!(made_as(&unset.aws, &person), "AKIAPERSON");
-        assert_eq!(made_as(&unset.aws, &keys), "AKIAENVIRONMENT");
-        let _ = std::fs::remove_dir_all(&dir);
+            let made_as = |aws: &Aws, env: &[(&str, &str)]| -> String {
+                let chain = crate::profiles::codebuild::sdk::Chain {
+                    aws: aws.clone(),
+                    files: files.clone(),
+                    ..Default::default()
+                };
+                let loaded =
+                    runtime.block_on(chain.loader("us-east-1").env(Env::from_slice(env)).load());
+                let credentials = runtime
+                    .block_on(loaded.credentials_provider().unwrap().provide_credentials())
+                    .unwrap();
+                credentials.access_key_id().to_string()
+            };
+            let person = [("AWS_PROFILE", "person")];
+            let keys = [
+                ("AWS_PROFILE", "person"),
+                ("AWS_ACCESS_KEY_ID", "AKIAENVIRONMENT"),
+                ("AWS_SECRET_ACCESS_KEY", "environment"),
+            ];
+            assert_eq!(made_as(&named.aws, &person), "AKIASTART");
+            assert_eq!(made_as(&named.aws, &keys), "AKIASTART");
+            assert_eq!(made_as(&unset.aws, &person), "AKIAPERSON");
+            assert_eq!(made_as(&unset.aws, &keys), "AKIAENVIRONMENT");
+        })
     }
 
     /// 71: the bound is the host's, a quarter of its cores unless its
     /// configuration says otherwise; each run gets an equal share.
     #[test]
     fn the_bound_and_each_runs_share() {
-        let none = Instance::from_file(None, 16).unwrap();
-        assert_eq!((none.bound, none.jobs()), (4, 4));
-        assert_eq!(Instance::from_file(None, 2).unwrap().bound, 1);
-        let two = with("[runs]\nmax = 2\n", 16).unwrap();
-        assert_eq!((two.bound, two.jobs()), (2, 8));
-        // S60: eighteen cores and a bound of three, six cores each.
-        let s60 = with("[runs]\nmax = 3\n", 18).unwrap();
-        assert_eq!((s60.bound, s60.jobs()), (3, 6));
-        assert_eq!(with("[runs]\nmax = 32\n", 16).unwrap().jobs(), 1);
-        assert!(with("[runs]\nmax = 0\n", 16).is_err());
-        assert!(with("[runs]\nmin = 1\n", 16).is_err());
-        assert_eq!(
-            Instance::from_file(Some(Path::new("/nonexistent/sluice.toml")), 8)
-                .unwrap()
-                .bound,
-            2
-        );
+        crate::in_kit(|kit, _| {
+            let none = Instance::from_file(None, 16).unwrap();
+            assert_eq!((none.bound, none.jobs()), (4, 4));
+            assert_eq!(Instance::from_file(None, 2).unwrap().bound, 1);
+            let two = with(kit.state(), "[runs]\nmax = 2\n", 16).unwrap();
+            assert_eq!((two.bound, two.jobs()), (2, 8));
+            // S60: eighteen cores and a bound of three, six cores each.
+            let s60 = with(kit.state(), "[runs]\nmax = 3\n", 18).unwrap();
+            assert_eq!((s60.bound, s60.jobs()), (3, 6));
+            assert_eq!(
+                with(kit.state(), "[runs]\nmax = 32\n", 16).unwrap().jobs(),
+                1
+            );
+            assert!(with(kit.state(), "[runs]\nmax = 0\n", 16).is_err());
+            assert!(with(kit.state(), "[runs]\nmin = 1\n", 16).is_err());
+            assert_eq!(
+                Instance::from_file(Some(Path::new("/nonexistent/sluice.toml")), 8)
+                    .unwrap()
+                    .bound,
+                2
+            );
+        })
     }
 
     /// 71: what sluice may use is the host's limit where it gives one, the
@@ -1282,39 +1304,44 @@ mod tests {
     /// each run's share and the default bound follow from it.
     #[test]
     fn the_cores_sluice_may_use() {
-        // A Mac keeps six cores for its agents.
-        let mac = on("[runs]\nmax = 3\ncores = 12\n", 18, 18).unwrap();
-        assert_eq!((mac.processors, mac.bound, mac.jobs()), (12, 3, 4));
-        // Stated cores and no bound: a quarter of them.
-        let eight = on("[runs]\ncores = 8\n", 18, 18).unwrap();
-        assert_eq!((eight.bound, eight.jobs()), (2, 4));
-        // A quota of six of sixteen cores, and nothing stated.
-        let quota = on("[runs]\nmax = 2\n", 6, 16).unwrap();
-        assert_eq!((quota.processors, quota.jobs()), (6, 3));
-        assert_eq!(on("", 6, 16).unwrap().bound, 1);
-        // A Mac with nothing stated, as before.
-        let s60 = on("[runs]\nmax = 3\n", 18, 18).unwrap();
-        assert_eq!((s60.processors, s60.jobs()), (18, 6));
+        crate::in_kit(|kit, _| {
+            // A Mac keeps six cores for its agents.
+            let mac = on(kit.state(), "[runs]\nmax = 3\ncores = 12\n", 18, 18).unwrap();
+            assert_eq!((mac.processors, mac.bound, mac.jobs()), (12, 3, 4));
+            // Stated cores and no bound: a quarter of them.
+            let eight = on(kit.state(), "[runs]\ncores = 8\n", 18, 18).unwrap();
+            assert_eq!((eight.bound, eight.jobs()), (2, 4));
+            // A quota of six of sixteen cores, and nothing stated.
+            let quota = on(kit.state(), "[runs]\nmax = 2\n", 6, 16).unwrap();
+            assert_eq!((quota.processors, quota.jobs()), (6, 3));
+            assert_eq!(on(kit.state(), "", 6, 16).unwrap().bound, 1);
+            // A Mac with nothing stated, as before.
+            let s60 = on(kit.state(), "[runs]\nmax = 3\n", 18, 18).unwrap();
+            assert_eq!((s60.processors, s60.jobs()), (18, 6));
+        })
     }
 
     /// 71: a `cores` sluice cannot honour is refused, naming the setting
     /// and the host's cores.
     #[test]
     fn stated_cores_sluice_cannot_honour() {
-        let err = |text: &str, given, all| on(text, given, all).unwrap_err().to_string();
-        assert_eq!(
-            err("[runs]\ncores = 0\n", 18, 18),
-            "[runs] cores must be at least 1, not 0"
-        );
-        assert_eq!(
-            err("[runs]\ncores = 24\n", 18, 18),
-            "[runs] cores = 24 is more than this host's 18 cores"
-        );
-        assert_eq!(
-            err("[runs]\ncores = 4\n", 6, 16),
-            "[runs] cores = 4, but this host already gives sluice 6 of its 16 cores by its \
-             affinity or quota, and that is what sluice may use: leave cores out"
-        );
+        crate::in_kit(|kit, _| {
+            let err =
+                |text: &str, given, all| on(kit.state(), text, given, all).unwrap_err().to_string();
+            assert_eq!(
+                err("[runs]\ncores = 0\n", 18, 18),
+                "[runs] cores must be at least 1, not 0"
+            );
+            assert_eq!(
+                err("[runs]\ncores = 24\n", 18, 18),
+                "[runs] cores = 24 is more than this host's 18 cores"
+            );
+            assert_eq!(
+                err("[runs]\ncores = 4\n", 6, 16),
+                "[runs] cores = 4, but this host already gives sluice 6 of its 16 cores by its \
+                 affinity or quota, and that is what sluice may use: leave cores out"
+            );
+        })
     }
 
     /// The two counts `read` takes: the host never gives sluice more cores
@@ -1332,53 +1359,57 @@ mod tests {
     /// refused with the file and the mode it needs.
     #[test]
     fn the_forge_table_and_its_key() {
-        let dir = std::env::temp_dir().join(format!("sluice-forge-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("app.pem");
-        std::fs::write(&key, "key").unwrap();
-        let set = |mode: u32| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        let table = format!(
-            "[forge]\napp_id = 42\nkey = {:?}\n",
-            key.display().to_string()
-        );
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("forge");
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = dir.join("app.pem");
+            std::fs::write(&key, "key").unwrap();
+            let set = |mode: u32| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let table = format!(
+                "[forge]\napp_id = 42\nkey = {:?}\n",
+                key.display().to_string()
+            );
 
-        assert_eq!(with("[runs]\nmax = 1\n", 4).unwrap().forge, None);
+            assert_eq!(
+                with(kit.state(), "[runs]\nmax = 1\n", 4).unwrap().forge,
+                None
+            );
 
-        set(0o600);
-        assert_eq!(
-            with(&table, 4).unwrap().forge,
-            Some(Forge {
-                app_id: 42,
-                source: Source::Key(key.clone()),
-                discovery: DISCOVERY,
-            })
-        );
+            set(0o600);
+            assert_eq!(
+                with(kit.state(), &table, 4).unwrap().forge,
+                Some(Forge {
+                    app_id: 42,
+                    source: Source::Key(key.clone()),
+                    discovery: DISCOVERY,
+                })
+            );
 
-        set(0o644);
-        let err = format!("{:#}", with(&table, 4).unwrap_err());
-        assert!(err.contains(&key.display().to_string()), "{err}");
-        assert!(err.contains("0600"), "{err}");
+            set(0o644);
+            let err = format!("{:#}", with(kit.state(), &table, 4).unwrap_err());
+            assert!(err.contains(&key.display().to_string()), "{err}");
+            assert!(err.contains("0600"), "{err}");
 
-        set(0o640);
-        assert!(with(&table, 4).is_err());
+            set(0o640);
+            assert!(with(kit.state(), &table, 4).is_err());
 
-        set(0o400);
-        let home = forge(
-            ForgeForm {
-                app_id: 1,
-                key: Some("~/app.pem".into()),
-                credential: None,
-                discovery: None,
-            },
-            Some(&dir),
-        )
-        .unwrap();
-        assert_eq!(home.source, Source::Key(key.clone()));
-        assert!(with("[forge]\napp_id = 1\n", 4).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
+            set(0o400);
+            let home = forge(
+                ForgeForm {
+                    app_id: 1,
+                    key: Some("~/app.pem".into()),
+                    credential: None,
+                    discovery: None,
+                },
+                Some(&dir),
+            )
+            .unwrap();
+            assert_eq!(home.source, Source::Key(key.clone()));
+            assert!(with(kit.state(), "[forge]\napp_id = 1\n", 4).is_err());
+        })
     }
 
     /// forge-reads, "The host sets the interval" (136): `[forge]
@@ -1387,28 +1418,30 @@ mod tests {
     /// refused, naming it and the least it takes.
     #[test]
     fn the_host_sets_the_discovery_interval_ten_seconds_at_least() {
-        let home = std::env::temp_dir().join(format!("sluice-discovery-{}", std::process::id()));
-        let read = |line: &str| {
-            Instance::from_text(
-                &format!("[forge]\napp_id = 42\ncredential = [\"/bin/token\"]\n{line}"),
-                None,
-                4,
-                4,
-                Some(&home),
-            )
-        };
-        let every = |line: &str| read(line).unwrap().forge.unwrap().discovery;
-        assert_eq!(every(""), DISCOVERY);
-        assert_eq!(DISCOVERY, std::time::Duration::from_secs(60));
-        assert_eq!(
-            every("discovery = \"2m\"\n"),
-            std::time::Duration::from_secs(120)
-        );
-        let err = format!("{:#}", read("discovery = \"5s\"\n").unwrap_err());
-        assert!(
-            err.contains("[forge] discovery = \"5s\" is shorter than ten seconds"),
-            "{err}"
-        );
+        crate::in_kit(|kit, _| {
+            let home = kit.state().join("discovery");
+            let read = |line: &str| {
+                Instance::from_text(
+                    &format!("[forge]\napp_id = 42\ncredential = [\"/bin/token\"]\n{line}"),
+                    None,
+                    4,
+                    4,
+                    Some(&home),
+                )
+            };
+            let every = |line: &str| read(line).unwrap().forge.unwrap().discovery;
+            assert_eq!(every(""), DISCOVERY);
+            assert_eq!(DISCOVERY, std::time::Duration::from_secs(60));
+            assert_eq!(
+                every("discovery = \"2m\"\n"),
+                std::time::Duration::from_secs(120)
+            );
+            let err = format!("{:#}", read("discovery = \"5s\"\n").unwrap_err());
+            assert!(
+                err.contains("[forge] discovery = \"5s\" is shorter than ten seconds"),
+                "{err}"
+            );
+        })
     }
 
     /// The forge-identity spec's "A command in place of a key", "Both a key
@@ -1418,88 +1451,91 @@ mod tests {
     /// (record 0108).
     #[test]
     fn the_forge_table_names_a_key_or_a_command() {
-        let home = std::env::temp_dir().join(format!("sluice-credential-{}", std::process::id()));
-        let read = |table: &str| {
-            Instance::from_text(
-                &format!("[forge]\napp_id = 42\n{table}"),
-                None,
-                4,
-                4,
-                Some(&home),
-            )
-        };
-        let forge = read("credential = [\"/opt/forge/bin/token-helper\", \"--app\", \"sluice\"]\n")
-            .unwrap()
-            .forge
-            .unwrap();
-        assert_eq!(
-            forge,
-            Forge {
-                app_id: 42,
-                source: Source::Credential(Command {
-                    program: PathBuf::from("/opt/forge/bin/token-helper"),
-                    args: vec!["--app".into(), "sluice".into()],
-                }),
-                discovery: DISCOVERY,
-            }
-        );
-        let Source::Credential(c) = &forge.source else {
-            panic!("no command");
-        };
-        assert_eq!(c.to_string(), "/opt/forge/bin/token-helper --app sluice");
-        let homed = read("credential = [\"~/bin/token-helper\"]\n")
-            .unwrap()
-            .forge
-            .unwrap();
-        assert_eq!(
-            homed.source,
-            Source::Credential(Command {
-                program: home.join("bin/token-helper"),
-                args: vec![],
-            })
-        );
-        let named = read("credential = [\"token-helper\"]\n")
-            .unwrap()
-            .forge
-            .unwrap();
-        assert_eq!(
-            named.source,
-            Source::Credential(Command {
-                program: PathBuf::from("token-helper"),
-                args: vec![],
-            })
-        );
+        crate::in_kit(|kit, _| {
+            let home = kit.state().join("credential");
+            let read = |table: &str| {
+                Instance::from_text(
+                    &format!("[forge]\napp_id = 42\n{table}"),
+                    None,
+                    4,
+                    4,
+                    Some(&home),
+                )
+            };
+            let forge =
+                read("credential = [\"/opt/forge/bin/token-helper\", \"--app\", \"sluice\"]\n")
+                    .unwrap()
+                    .forge
+                    .unwrap();
+            assert_eq!(
+                forge,
+                Forge {
+                    app_id: 42,
+                    source: Source::Credential(Command {
+                        program: PathBuf::from("/opt/forge/bin/token-helper"),
+                        args: vec!["--app".into(), "sluice".into()],
+                    }),
+                    discovery: DISCOVERY,
+                }
+            );
+            let Source::Credential(c) = &forge.source else {
+                panic!("no command");
+            };
+            assert_eq!(c.to_string(), "/opt/forge/bin/token-helper --app sluice");
+            let homed = read("credential = [\"~/bin/token-helper\"]\n")
+                .unwrap()
+                .forge
+                .unwrap();
+            assert_eq!(
+                homed.source,
+                Source::Credential(Command {
+                    program: home.join("bin/token-helper"),
+                    args: vec![],
+                })
+            );
+            let named = read("credential = [\"token-helper\"]\n")
+                .unwrap()
+                .forge
+                .unwrap();
+            assert_eq!(
+                named.source,
+                Source::Credential(Command {
+                    program: PathBuf::from("token-helper"),
+                    args: vec![],
+                })
+            );
 
-        let refused = |table: &str| format!("{:#}", read(table).unwrap_err());
-        assert_eq!(
-            refused("key = \"~/app.pem\"\ncredential = [\"/opt/forge/bin/token-helper\"]\n"),
-            "[forge] names both key and credential: name one, the app's private key or the \
-             command that gives its token"
-        );
-        assert_eq!(
-            refused(""),
-            "[forge] names neither key, the app's private key, nor credential, a command that \
-             gives its token: name one"
-        );
-        let shell = refused("credential = \"token-helper --app sluice\"\n");
-        assert!(
-            shell.starts_with("[forge] credential is a string: name the command as a list")
-                && shell.contains("no shell"),
-            "{shell}"
-        );
-        assert_eq!(
-            refused("credential = []\n"),
-            "[forge] credential names no program"
-        );
-        assert_eq!(
-            refused("credential = [\"bin/token-helper\"]\n"),
-            "[forge] credential's program bin/token-helper is a relative path: name it \
-             absolutely, under ~/, or by a name the PATH finds"
-        );
-        assert_eq!(
-            refused("credential = [\"/opt/forge/bin/token-helper\", 1]\n"),
-            "[forge] credential is no list of strings"
-        );
+            let refused = |table: &str| format!("{:#}", read(table).unwrap_err());
+            assert_eq!(
+                refused("key = \"~/app.pem\"\ncredential = [\"/opt/forge/bin/token-helper\"]\n"),
+                "[forge] names both key and credential: name one, the app's private key or the \
+                 command that gives its token"
+            );
+            assert_eq!(
+                refused(""),
+                "[forge] names neither key, the app's private key, nor credential, a command that \
+                 gives its token: name one"
+            );
+            let shell = refused("credential = \"token-helper --app sluice\"\n");
+            assert!(
+                shell.starts_with("[forge] credential is a string: name the command as a list")
+                    && shell.contains("no shell"),
+                "{shell}"
+            );
+            assert_eq!(
+                refused("credential = []\n"),
+                "[forge] credential names no program"
+            );
+            assert_eq!(
+                refused("credential = [\"bin/token-helper\"]\n"),
+                "[forge] credential's program bin/token-helper is a relative path: name it \
+                 absolutely, under ~/, or by a name the PATH finds"
+            );
+            assert_eq!(
+                refused("credential = [\"/opt/forge/bin/token-helper\", 1]\n"),
+                "[forge] credential is no list of strings"
+            );
+        })
     }
 
     /// The forge-identity spec's "A command in place of a key", for branch
@@ -1508,29 +1544,30 @@ mod tests {
     /// command as they do (124; records 0059, 0108).
     #[test]
     fn guarding_reads_a_forge_credential() {
-        let dir = std::env::temp_dir().join(format!("sluice-guarding-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
-        std::fs::write(
-            &path,
-            "[forge]\napp_id = 42\ncredential = [\"/opt/forge/bin/token-helper\", \"--app\", \"sluice\"]\n",
-        )
-        .unwrap();
-        let guarding = Instance::guarding_from(Some(&path)).unwrap().forge;
-        let full = Instance::from_host(Some(&path), 4, 4).unwrap().forge;
-        assert!(guarding.is_some());
-        assert_eq!(guarding, full);
-        std::fs::write(
-            &path,
-            "[forge]\napp_id = 42\nkey = \"/nowhere/app.pem\"\ncredential = [\"/opt/forge/bin/token-helper\"]\n",
-        )
-        .unwrap();
-        let by_guarding = format!("{:#}", Instance::guarding_from(Some(&path)).unwrap_err());
-        let by_host = format!("{:#}", Instance::from_host(Some(&path), 4, 4).unwrap_err());
-        let _ = std::fs::remove_dir_all(&dir);
-        for e in [by_guarding, by_host] {
-            assert!(e.contains("names both key and credential"), "{e}");
-        }
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("guarding");
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.toml");
+            std::fs::write(
+                &path,
+                "[forge]\napp_id = 42\ncredential = [\"/opt/forge/bin/token-helper\", \"--app\", \"sluice\"]\n",
+            )
+            .unwrap();
+            let guarding = Instance::guarding_from(Some(&path)).unwrap().forge;
+            let full = Instance::from_host(Some(&path), 4, 4).unwrap().forge;
+            assert!(guarding.is_some());
+            assert_eq!(guarding, full);
+            std::fs::write(
+                &path,
+                "[forge]\napp_id = 42\nkey = \"/nowhere/app.pem\"\ncredential = [\"/opt/forge/bin/token-helper\"]\n",
+            )
+            .unwrap();
+            let by_guarding = format!("{:#}", Instance::guarding_from(Some(&path)).unwrap_err());
+            let by_host = format!("{:#}", Instance::from_host(Some(&path), 4, 4).unwrap_err());
+            for e in [by_guarding, by_host] {
+                assert!(e.contains("names both key and credential"), "{e}");
+            }
+        })
     }
 
     /// 51: an outcome is owed a week where the host sets no `[deliveries]
@@ -1538,14 +1575,16 @@ mod tests {
     /// D9).
     #[test]
     fn deliveries_expire_after_168h_where_unset() {
-        let none = Instance::from_file(None, 4).unwrap();
-        assert_eq!(none.expire_after, Duration::from_secs(168 * 3600));
-        let empty = with("[deliveries]\n", 4).unwrap();
-        assert_eq!(empty.expire_after, Duration::from_secs(168 * 3600));
-        let day = with("[deliveries]\nexpire_after = \"24h\"\n", 4).unwrap();
-        assert_eq!(day.expire_after, Duration::from_secs(24 * 3600));
-        let short = with("[deliveries]\nexpire_after = \"90m\"\n", 4).unwrap();
-        assert_eq!(short.expire_after, Duration::from_secs(90 * 60));
+        crate::in_kit(|kit, _| {
+            let none = Instance::from_file(None, 4).unwrap();
+            assert_eq!(none.expire_after, Duration::from_secs(168 * 3600));
+            let empty = with(kit.state(), "[deliveries]\n", 4).unwrap();
+            assert_eq!(empty.expire_after, Duration::from_secs(168 * 3600));
+            let day = with(kit.state(), "[deliveries]\nexpire_after = \"24h\"\n", 4).unwrap();
+            assert_eq!(day.expire_after, Duration::from_secs(24 * 3600));
+            let short = with(kit.state(), "[deliveries]\nexpire_after = \"90m\"\n", 4).unwrap();
+            assert_eq!(short.expire_after, Duration::from_secs(90 * 60));
+        })
     }
 
     /// 51: a span that does not read, or under a second, is refused naming
@@ -1553,119 +1592,138 @@ mod tests {
     /// not name (design D9).
     #[test]
     fn deliveries_expire_after_that_does_not_read_is_refused() {
-        for text in ["\"a week\"", "\"0s\"", "\"\"", "168"] {
-            let why = format!(
-                "{:#}",
-                with(&format!("[deliveries]\nexpire_after = {text}\n"), 4).unwrap_err()
-            );
-            assert!(why.contains("expire_after"), "{text}: {why}");
-            if text.starts_with('"') {
-                assert!(why.contains("[deliveries] expire_after"), "{text}: {why}");
+        crate::in_kit(|kit, _| {
+            for text in ["\"a week\"", "\"0s\"", "\"\"", "168"] {
+                let why = format!(
+                    "{:#}",
+                    with(
+                        kit.state(),
+                        &format!("[deliveries]\nexpire_after = {text}\n"),
+                        4
+                    )
+                    .unwrap_err()
+                );
+                assert!(why.contains("expire_after"), "{text}: {why}");
+                if text.starts_with('"') {
+                    assert!(why.contains("[deliveries] expire_after"), "{text}: {why}");
+                }
             }
-        }
-        assert!(with("[deliveries]\nexpires = \"24h\"\n", 4).is_err());
+            assert!(with(kit.state(), "[deliveries]\nexpires = \"24h\"\n", 4).is_err());
+        })
     }
 
     /// `[signing]`, `[peers]` and `[runs] systems` (74, 78, 87).
     #[test]
     fn signing_peers_and_systems() {
-        let dir = std::env::temp_dir().join(format!("sluice-signing-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("signing");
-        std::fs::write(&key, "key").unwrap();
-        let set = |mode: u32| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        let table = format!(
-            "[signing]\nsigner = \"box\"\nkey = {:?}\n",
-            key.display().to_string()
-        );
-        set(0o600);
-        let i = with(&table, 4).unwrap();
-        assert_eq!(
-            i.signing,
-            Some(Signing {
-                signer: "box".into(),
-                key: key.clone()
-            })
-        );
-        set(0o644);
-        let err = format!("{:#}", with(&table, 4).unwrap_err());
-        assert!(
-            err.contains("[signing] key") && err.contains("0600"),
-            "{err}"
-        );
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("signing");
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = dir.join("signing");
+            std::fs::write(&key, "key").unwrap();
+            let set = |mode: u32| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let table = format!(
+                "[signing]\nsigner = \"box\"\nkey = {:?}\n",
+                key.display().to_string()
+            );
+            set(0o600);
+            let i = with(kit.state(), &table, 4).unwrap();
+            assert_eq!(
+                i.signing,
+                Some(Signing {
+                    signer: "box".into(),
+                    key: key.clone()
+                })
+            );
+            set(0o644);
+            let err = format!("{:#}", with(kit.state(), &table, 4).unwrap_err());
+            assert!(
+                err.contains("[signing] key") && err.contains("0600"),
+                "{err}"
+            );
 
-        let none = Instance::from_file(None, 4).unwrap();
-        assert_eq!(none.signing, None);
-        assert_eq!(none.peers, Peers::default());
-        assert_eq!(none.peers.lease, Duration::from_secs(300));
-        assert_eq!(none.peers.alive, Duration::from_secs(120));
-        assert_eq!(none.systems, None);
-        let p = with("[peers]\nlease = \"10m\"\nalive = \"30s\"\n", 4).unwrap();
-        assert_eq!(
-            (p.peers.lease, p.peers.alive),
-            (Duration::from_secs(600), Duration::from_secs(30))
-        );
-        assert!(with("[peers]\nlease = \"1m\"\nalive = \"2m\"\n", 4).is_err());
-        assert!(with("[peers]\nlease = \"soon\"\n", 4).is_err());
-        let s = with("[runs]\nsystems = [\"linux-x64\"]\n", 4).unwrap();
-        assert_eq!(s.systems, Some(vec!["linux-x64".to_string()]));
-        assert!(with("[runs]\nsystems = []\n", 4).is_err());
-        let (os, arch) = this_system();
-        assert!(["macos", "linux"].contains(&os), "{os}");
-        assert!(["aarch64", "x86_64"].contains(&arch), "{arch}");
-        let _ = std::fs::remove_dir_all(&dir);
+            let none = Instance::from_file(None, 4).unwrap();
+            assert_eq!(none.signing, None);
+            assert_eq!(none.peers, Peers::default());
+            assert_eq!(none.peers.lease, Duration::from_secs(300));
+            assert_eq!(none.peers.alive, Duration::from_secs(120));
+            assert_eq!(none.systems, None);
+            let p = with(
+                kit.state(),
+                "[peers]\nlease = \"10m\"\nalive = \"30s\"\n",
+                4,
+            )
+            .unwrap();
+            assert_eq!(
+                (p.peers.lease, p.peers.alive),
+                (Duration::from_secs(600), Duration::from_secs(30))
+            );
+            assert!(with(kit.state(), "[peers]\nlease = \"1m\"\nalive = \"2m\"\n", 4).is_err());
+            assert!(with(kit.state(), "[peers]\nlease = \"soon\"\n", 4).is_err());
+            let s = with(kit.state(), "[runs]\nsystems = [\"linux-x64\"]\n", 4).unwrap();
+            assert_eq!(s.systems, Some(vec!["linux-x64".to_string()]));
+            assert!(with(kit.state(), "[runs]\nsystems = []\n", 4).is_err());
+            let (os, arch) = this_system();
+            assert!(["macos", "linux"].contains(&os), "{os}");
+            assert!(["aarch64", "x86_64"].contains(&arch), "{arch}");
+        })
     }
 
     /// 35, 71: the host's `[[caches]]`, `~` expanded in `dir` and `socket`
     /// and each `env` value taken as written; none declared, none given.
     #[test]
     fn the_hosts_caches_are_read_from_its_config() {
-        let home = home().expect("a home directory");
-        let i = with(
-            r#"
-[runs]
-max = 2
+        crate::in_kit(|kit, _| {
+            let home = home().expect("a home directory");
+            let i = with(
+                kit.state(),
+                r#"
+    [runs]
+    max = 2
 
-[[caches]]
-dir = "~/.cache/sccache"
-socket = "~/.cache/sccache/server.sock"
-env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "~/not expanded $HOME" }
+    [[caches]]
+    dir = "~/.cache/sccache"
+    socket = "~/.cache/sccache/server.sock"
+    env = { RUSTC_WRAPPER = "sccache", SCCACHE_DIR = "~/not expanded $HOME" }
 
-[[caches]]
-dir = "/caches/moon"
-"#,
-            4,
-        )
-        .unwrap();
-        assert_eq!(
-            i.caches,
-            vec![
-                HostCache {
-                    dir: home.join(".cache/sccache"),
-                    socket: Some(home.join(".cache/sccache/server.sock")),
-                    env: BTreeMap::from([
-                        ("RUSTC_WRAPPER".to_string(), "sccache".to_string()),
-                        (
-                            "SCCACHE_DIR".to_string(),
-                            "~/not expanded $HOME".to_string()
-                        ),
-                    ]),
-                },
-                HostCache {
-                    dir: PathBuf::from("/caches/moon"),
-                    socket: None,
-                    env: BTreeMap::new(),
-                },
-            ]
-        );
-        assert_eq!(with("[runs]\nmax = 2\n", 4).unwrap().caches, Vec::new());
-        assert_eq!(Instance::from_file(None, 4).unwrap().caches, Vec::new());
-        assert_eq!(ordinal(2), "second");
-        assert_eq!(ordinal(12), "12th");
-        assert_eq!(ordinal(22), "22nd");
+    [[caches]]
+    dir = "/caches/moon"
+    "#,
+                4,
+            )
+            .unwrap();
+            assert_eq!(
+                i.caches,
+                vec![
+                    HostCache {
+                        dir: home.join(".cache/sccache"),
+                        socket: Some(home.join(".cache/sccache/server.sock")),
+                        env: BTreeMap::from([
+                            ("RUSTC_WRAPPER".to_string(), "sccache".to_string()),
+                            (
+                                "SCCACHE_DIR".to_string(),
+                                "~/not expanded $HOME".to_string()
+                            ),
+                        ]),
+                    },
+                    HostCache {
+                        dir: PathBuf::from("/caches/moon"),
+                        socket: None,
+                        env: BTreeMap::new(),
+                    },
+                ]
+            );
+            assert_eq!(
+                with(kit.state(), "[runs]\nmax = 2\n", 4).unwrap().caches,
+                Vec::new()
+            );
+            assert_eq!(Instance::from_file(None, 4).unwrap().caches, Vec::new());
+            assert_eq!(ordinal(2), "second");
+            assert_eq!(ordinal(12), "12th");
+            assert_eq!(ordinal(22), "22nd");
+        })
     }
 
     /// 137, record 0093 as amended 2026-11-08 (design D10 of
@@ -1675,11 +1733,13 @@ dir = "/caches/moon"
     /// key sluice does not know is.
     #[test]
     fn no_host_setting_chooses_how_a_queue_runs() {
-        let err = |text: &str| format!("{:#}", with(text, 4).unwrap_err());
-        let lead = err("[peers]\nname = \"box-1\"\nlead = true\n");
-        assert!(lead.contains("lead"), "{lead}");
-        let queue = err("[queue]\nruns = \"daemon\"\n");
-        assert!(queue.contains("queue"), "{queue}");
+        crate::in_kit(|kit, _| {
+            let err = |text: &str| format!("{:#}", with(kit.state(), text, 4).unwrap_err());
+            let lead = err("[peers]\nname = \"box-1\"\nlead = true\n");
+            assert!(lead.contains("lead"), "{lead}");
+            let queue = err("[queue]\nruns = \"daemon\"\n");
+            assert!(queue.contains("queue"), "{queue}");
+        })
     }
 
     /// 73: a host's sign of life comes within its lease, so a host that
@@ -1687,71 +1747,78 @@ dir = "/caches/moon"
     /// as long as the lease, or longer, is refused saying so (core.26).
     #[test]
     fn an_alive_as_long_as_the_lease_is_refused() {
-        let said = "[peers] alive must be shorter than lease, so a host that runs a branch's \
-                    queue and is alive keeps running it";
-        for text in [
-            "[peers]\nlease = \"2m\"\nalive = \"2m\"\n",
-            "[peers]\nlease = \"2m\"\nalive = \"3m\"\n",
-        ] {
-            assert_eq!(format!("{:#}", with(text, 4).unwrap_err()), said);
-        }
-        assert!(with("[peers]\nlease = \"2m\"\nalive = \"1m\"\n", 4).is_ok());
+        crate::in_kit(|kit, _| {
+            let said = "[peers] alive must be shorter than lease, so a host that runs a branch's \
+                        queue and is alive keeps running it";
+            for text in [
+                "[peers]\nlease = \"2m\"\nalive = \"2m\"\n",
+                "[peers]\nlease = \"2m\"\nalive = \"3m\"\n",
+            ] {
+                assert_eq!(
+                    format!("{:#}", with(kit.state(), text, 4).unwrap_err()),
+                    said
+                );
+            }
+            assert!(with(kit.state(), "[peers]\nlease = \"2m\"\nalive = \"1m\"\n", 4).is_ok());
+        })
     }
 
     /// 35: an entry sluice cannot honour is refused, naming the entry by
     /// its place and the key or the variable.
     #[test]
     fn a_cache_entry_sluice_cannot_honour_is_refused() {
-        let err = |text: &str| format!("{:#}", with(text, 4).unwrap_err());
-        let ok = "[[caches]]\ndir = \"/caches/a\"\n";
-        assert_eq!(
-            err(&format!("{ok}[[caches]]\nsocket = \"/caches/b.sock\"\n")),
-            "the second [[caches]] has no dir: the directory the cache keeps, outside every checkout"
-        );
-        let unknown = err("[[caches]]\ndir = \"/caches/a\"\npath = \"/caches/b\"\n");
-        assert!(
-            unknown.starts_with("the first [[caches]]: unknown field `path`"),
-            "{unknown}"
-        );
-        assert_eq!(
-            err("[[caches]]\ndir = \"cache\"\n"),
-            "the first [[caches]] dir \"cache\" must be an absolute path, or one under ~/"
-        );
-        assert_eq!(
-            err(&format!(
-                "{ok}[[caches]]\ndir = \"/caches/b\"\nsocket = \"b.sock\"\n"
-            )),
-            "the second [[caches]] socket \"b.sock\" must be an absolute path, or one under ~/"
-        );
-        assert_eq!(
-            err("[[caches]]\ndir = \"/caches/a\"\nenv = { SCCACHE_CACHE_SIZE = 10 }\n"),
-            "the first [[caches]] env SCCACHE_CACHE_SIZE must be a string, not integer"
-        );
-        for name in [
-            "TMPDIR",
-            "SLUICE_JOBS",
-            "PATH",
-            "HOME",
-            "LC_ALL",
-            "PROTO_HOME",
-        ] {
+        crate::in_kit(|kit, _| {
+            let err = |text: &str| format!("{:#}", with(kit.state(), text, 4).unwrap_err());
+            let ok = "[[caches]]\ndir = \"/caches/a\"\n";
+            assert_eq!(
+                err(&format!("{ok}[[caches]]\nsocket = \"/caches/b.sock\"\n")),
+                "the second [[caches]] has no dir: the directory the cache keeps, outside every checkout"
+            );
+            let unknown = err("[[caches]]\ndir = \"/caches/a\"\npath = \"/caches/b\"\n");
+            assert!(
+                unknown.starts_with("the first [[caches]]: unknown field `path`"),
+                "{unknown}"
+            );
+            assert_eq!(
+                err("[[caches]]\ndir = \"cache\"\n"),
+                "the first [[caches]] dir \"cache\" must be an absolute path, or one under ~/"
+            );
             assert_eq!(
                 err(&format!(
-                    "[[caches]]\ndir = \"/caches/a\"\nenv = {{ {name} = \"x\" }}\n"
+                    "{ok}[[caches]]\ndir = \"/caches/b\"\nsocket = \"b.sock\"\n"
                 )),
-                format!(
-                    "the first [[caches]] env sets {name}, which sluice sets for every run itself"
-                )
+                "the second [[caches]] socket \"b.sock\" must be an absolute path, or one under ~/"
             );
-        }
-        assert_eq!(
-            err(
-                "[[caches]]\ndir = \"/caches/a\"\nenv = { RUSTC_WRAPPER = \"a\" }\n\
-                 [[caches]]\ndir = \"/caches/b\"\nenv = { RUSTC_WRAPPER = \"b\" }\n"
-            ),
-            "RUSTC_WRAPPER is set by both the first and the second [[caches]]: \
-             a variable has one value for every run"
-        );
+            assert_eq!(
+                err("[[caches]]\ndir = \"/caches/a\"\nenv = { SCCACHE_CACHE_SIZE = 10 }\n"),
+                "the first [[caches]] env SCCACHE_CACHE_SIZE must be a string, not integer"
+            );
+            for name in [
+                "TMPDIR",
+                "SLUICE_JOBS",
+                "PATH",
+                "HOME",
+                "LC_ALL",
+                "PROTO_HOME",
+            ] {
+                assert_eq!(
+                    err(&format!(
+                        "[[caches]]\ndir = \"/caches/a\"\nenv = {{ {name} = \"x\" }}\n"
+                    )),
+                    format!(
+                        "the first [[caches]] env sets {name}, which sluice sets for every run itself"
+                    )
+                );
+            }
+            assert_eq!(
+                err(
+                    "[[caches]]\ndir = \"/caches/a\"\nenv = { RUSTC_WRAPPER = \"a\" }\n\
+                     [[caches]]\ndir = \"/caches/b\"\nenv = { RUSTC_WRAPPER = \"b\" }\n"
+                ),
+                "RUSTC_WRAPPER is set by both the first and the second [[caches]]: \
+                 a variable has one value for every run"
+            );
+        })
     }
 
     /// The settings-take-up spec's "Which tables changed": the tables a
@@ -1759,30 +1826,31 @@ dir = "/caches/moon"
     /// equal readings (135; record 0107; design D5).
     #[test]
     fn the_tables_a_change_moves_are_named() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("sluice-tables-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("app.pem");
-        std::fs::write(&key, "key").unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let forge = |discovery: &str| {
-            format!(
-                "[forge]\napp_id = 42\nkey = {:?}\ndiscovery = {discovery:?}\n",
-                key.display().to_string()
-            )
-        };
-        let read = |text: &str| with(text, 16).unwrap();
-        let before = read(&format!("[runs]\nmax = 2\n\n{}", forge("60s")));
-        let after = read(&format!("[runs]\nmax = 3\n\n{}", forge("90s")));
-        let cached = read(&format!(
-            "[runs]\nmax = 2\n\n{}\n[[caches]]\ndir = \"/caches/a\"\n",
-            forge("60s")
-        ));
-        let again = read(&format!("[runs]\nmax = 2\n\n{}", forge("60s")));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(before.changed_tables(&after), ["[runs]", "[forge]"]);
-        assert_eq!(before.changed_tables(&cached), ["[[caches]]"]);
-        assert_eq!(before.changed_tables(&again), Vec::<&str>::new());
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = kit.state().join("tables");
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = dir.join("app.pem");
+            std::fs::write(&key, "key").unwrap();
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let forge = |discovery: &str| {
+                format!(
+                    "[forge]\napp_id = 42\nkey = {:?}\ndiscovery = {discovery:?}\n",
+                    key.display().to_string()
+                )
+            };
+            let read = |text: &str| with(kit.state(), text, 16).unwrap();
+            let before = read(&format!("[runs]\nmax = 2\n\n{}", forge("60s")));
+            let after = read(&format!("[runs]\nmax = 3\n\n{}", forge("90s")));
+            let cached = read(&format!(
+                "[runs]\nmax = 2\n\n{}\n[[caches]]\ndir = \"/caches/a\"\n",
+                forge("60s")
+            ));
+            let again = read(&format!("[runs]\nmax = 2\n\n{}", forge("60s")));
+            assert_eq!(before.changed_tables(&after), ["[runs]", "[forge]"]);
+            assert_eq!(before.changed_tables(&cached), ["[[caches]]"]);
+            assert_eq!(before.changed_tables(&again), Vec::<&str>::new());
+        })
     }
 
     /// The settings-take-up spec's "A changed telemetry table is named" and
@@ -1791,38 +1859,39 @@ dir = "/caches/moon"
     /// run afresh (135; record 0107; design D1).
     #[test]
     fn a_changed_telemetry_table_is_named_and_taken_up_afresh() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("sluice-afresh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let key = dir.join("app.pem");
-        std::fs::write(&key, "key").unwrap();
-        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let forge = format!(
-            "[forge]\napp_id = 42\nkey = {:?}\n",
-            key.display().to_string()
-        );
-        let read = |text: &str| with(text, 16).unwrap();
-        let telemetry = |collector: &str, logs: &str| {
-            format!("[telemetry]\nsend = true\ncollector = {collector:?}\nlogs = {logs:?}\n")
-        };
-        let before = read(&format!(
-            "{forge}\n{}",
-            telemetry("http://localhost:4318", "summary")
-        ));
-        let moved = read(&format!(
-            "{forge}\n{}\n[[caches]]\ndir = \"/caches/a\"\n",
-            telemetry("http://localhost:4319", "summary")
-        ));
-        let logs = read(&format!(
-            "{forge}\n{}",
-            telemetry("http://localhost:4318", "tail")
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(before.changed_tables(&moved), ["[telemetry]", "[[caches]]"]);
-        assert_eq!(before.changed_tables(&logs), ["[telemetry]"]);
-        assert!(AFRESH.contains(&"[telemetry]"));
-        assert!(!AFRESH.contains(&"[runs]"));
-        assert!(!AFRESH.contains(&"[forge]"));
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = kit.state().join("afresh");
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = dir.join("app.pem");
+            std::fs::write(&key, "key").unwrap();
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let forge = format!(
+                "[forge]\napp_id = 42\nkey = {:?}\n",
+                key.display().to_string()
+            );
+            let read = |text: &str| with(kit.state(), text, 16).unwrap();
+            let telemetry = |collector: &str, logs: &str| {
+                format!("[telemetry]\nsend = true\ncollector = {collector:?}\nlogs = {logs:?}\n")
+            };
+            let before = read(&format!(
+                "{forge}\n{}",
+                telemetry("http://localhost:4318", "summary")
+            ));
+            let moved = read(&format!(
+                "{forge}\n{}\n[[caches]]\ndir = \"/caches/a\"\n",
+                telemetry("http://localhost:4319", "summary")
+            ));
+            let logs = read(&format!(
+                "{forge}\n{}",
+                telemetry("http://localhost:4318", "tail")
+            ));
+            assert_eq!(before.changed_tables(&moved), ["[telemetry]", "[[caches]]"]);
+            assert_eq!(before.changed_tables(&logs), ["[telemetry]"]);
+            assert!(AFRESH.contains(&"[telemetry]"));
+            assert!(!AFRESH.contains(&"[runs]"));
+            assert!(!AFRESH.contains(&"[forge]"));
+        })
     }
 
     /// The host-settings-module spec's "Reading the module's credential
@@ -1859,80 +1928,81 @@ dir = "/caches/moon"
     /// table among them.
     #[test]
     fn the_modules_file_is_read_as_written() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = std::env::temp_dir().join(format!("sluice-module-{}", std::process::id()));
-        let folder = home.join(".config/sluice");
-        std::fs::create_dir_all(&folder).unwrap();
-        for key in ["app.pem", "signing"] {
-            let key = folder.join(key);
-            std::fs::write(&key, "key").unwrap();
-            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let read = Instance::from_text(
-            include_str!("../../../nix/tests/files/every.toml"),
-            None,
-            16,
-            16,
-            Some(&home),
-        );
-        let _ = std::fs::remove_dir_all(&home);
-        let variables = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(name, value)| (name.to_string(), value.to_string()))
-                .collect::<BTreeMap<_, _>>()
-        };
-        assert_eq!(
-            read.unwrap(),
-            Instance {
-                bound: 3,
-                reserved: 1,
-                processors: 12,
-                forge: Some(Forge {
-                    app_id: 123456,
-                    source: Source::Key(folder.join("app.pem")),
-                    discovery: Duration::from_secs(60),
-                }),
-                signing: Some(Signing {
-                    signer: "host-a".into(),
-                    key: folder.join("signing"),
-                }),
-                peers: Peers {
-                    lease: Duration::from_secs(300),
-                    alive: Duration::from_secs(120),
-                    name: Some("host-a".into()),
-                },
-                systems: Some(vec!["aarch64-darwin".into(), "x86_64-linux".into()]),
-                caches: vec![
-                    HostCache {
-                        dir: home.join(".cache/sccache"),
-                        socket: Some(home.join(".cache/sccache/server.sock")),
-                        env: variables(&[
-                            ("RUSTC_WRAPPER", "sccache"),
-                            ("SCCACHE_DIR", "~/.cache/sccache"),
-                        ]),
-                    },
-                    HostCache {
-                        dir: home.join(".moon/cache/shared"),
-                        socket: None,
-                        env: variables(&[("MOON_CACHE_SHARED_WORKTREE_CACHE", "true")]),
-                    },
-                ],
-                expire_after: Duration::from_secs(72 * 3600),
-                telemetry: Some(HostTelemetry {
-                    send: Some(true),
-                    collector: Some("http://localhost:4318".into()),
-                    service: Some("sluice".into()),
-                    traces: Some(false),
-                    metrics: Some(true),
-                    logs: Some(Logs::Tail),
-                    logs_tail_bytes: Some(4096),
-                    attributes: variables(&[("deployment.environment", "prod")]),
-                }),
-                aws: Aws::default(),
-                managed: true,
+        crate::in_kit(|kit, _| {
+            use std::os::unix::fs::PermissionsExt;
+            let home = kit.state().join("module");
+            let folder = home.join(".config/sluice");
+            std::fs::create_dir_all(&folder).unwrap();
+            for key in ["app.pem", "signing"] {
+                let key = folder.join(key);
+                std::fs::write(&key, "key").unwrap();
+                std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
             }
-        );
+            let read = Instance::from_text(
+                include_str!("../../../nix/tests/files/every.toml"),
+                None,
+                16,
+                16,
+                Some(&home),
+            );
+            let variables = |pairs: &[(&str, &str)]| {
+                pairs
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect::<BTreeMap<_, _>>()
+            };
+            assert_eq!(
+                read.unwrap(),
+                Instance {
+                    bound: 3,
+                    reserved: 1,
+                    processors: 12,
+                    forge: Some(Forge {
+                        app_id: 123456,
+                        source: Source::Key(folder.join("app.pem")),
+                        discovery: Duration::from_secs(60),
+                    }),
+                    signing: Some(Signing {
+                        signer: "host-a".into(),
+                        key: folder.join("signing"),
+                    }),
+                    peers: Peers {
+                        lease: Duration::from_secs(300),
+                        alive: Duration::from_secs(120),
+                        name: Some("host-a".into()),
+                    },
+                    systems: Some(vec!["aarch64-darwin".into(), "x86_64-linux".into()]),
+                    caches: vec![
+                        HostCache {
+                            dir: home.join(".cache/sccache"),
+                            socket: Some(home.join(".cache/sccache/server.sock")),
+                            env: variables(&[
+                                ("RUSTC_WRAPPER", "sccache"),
+                                ("SCCACHE_DIR", "~/.cache/sccache"),
+                            ]),
+                        },
+                        HostCache {
+                            dir: home.join(".moon/cache/shared"),
+                            socket: None,
+                            env: variables(&[("MOON_CACHE_SHARED_WORKTREE_CACHE", "true")]),
+                        },
+                    ],
+                    expire_after: Duration::from_secs(72 * 3600),
+                    telemetry: Some(HostTelemetry {
+                        send: Some(true),
+                        collector: Some("http://localhost:4318".into()),
+                        service: Some("sluice".into()),
+                        traces: Some(false),
+                        metrics: Some(true),
+                        logs: Some(Logs::Tail),
+                        logs_tail_bytes: Some(4096),
+                        attributes: variables(&[("deployment.environment", "prod")]),
+                    }),
+                    aws: Aws::default(),
+                    managed: true,
+                }
+            );
+        })
     }
 
     /// 151: `[telemetry]` read as written, the collector's final `/` taken
@@ -1940,136 +2010,144 @@ dir = "/caches/moon"
     /// D1).
     #[test]
     fn the_telemetry_table_is_read_as_written() {
-        let read = with(
-            r#"
-[telemetry]
-send = true
-collector = "http://localhost:4318/"
-service = "sluice-a"
-traces = false
-metrics = true
-logs = "tail"
-logs_tail_bytes = 4096
+        crate::in_kit(|kit, _| {
+            let read = with(
+                kit.state(),
+                r#"
+    [telemetry]
+    send = true
+    collector = "http://localhost:4318/"
+    service = "sluice-a"
+    traces = false
+    metrics = true
+    logs = "tail"
+    logs_tail_bytes = 4096
 
-[telemetry.attributes]
-"deployment.environment" = "prod"
-"#,
-            4,
-        )
-        .unwrap();
-        assert_eq!(
-            read.telemetry,
-            Some(HostTelemetry {
-                send: Some(true),
-                collector: Some("http://localhost:4318".into()),
-                service: Some("sluice-a".into()),
-                traces: Some(false),
-                metrics: Some(true),
-                logs: Some(Logs::Tail),
-                logs_tail_bytes: Some(4096),
-                attributes: BTreeMap::from([(
-                    "deployment.environment".to_string(),
-                    "prod".to_string()
-                )]),
-            })
-        );
-        assert_eq!(
-            with("[telemetry]\n", 4).unwrap().telemetry,
-            Some(HostTelemetry::default())
-        );
-        assert_eq!(with("[runs]\nmax = 1\n", 4).unwrap().telemetry, None);
-        assert_eq!(Instance::from_file(None, 4).unwrap().telemetry, None);
+    [telemetry.attributes]
+    "deployment.environment" = "prod"
+    "#,
+                4,
+            )
+            .unwrap();
+            assert_eq!(
+                read.telemetry,
+                Some(HostTelemetry {
+                    send: Some(true),
+                    collector: Some("http://localhost:4318".into()),
+                    service: Some("sluice-a".into()),
+                    traces: Some(false),
+                    metrics: Some(true),
+                    logs: Some(Logs::Tail),
+                    logs_tail_bytes: Some(4096),
+                    attributes: BTreeMap::from([(
+                        "deployment.environment".to_string(),
+                        "prod".to_string()
+                    )]),
+                })
+            );
+            assert_eq!(
+                with(kit.state(), "[telemetry]\n", 4).unwrap().telemetry,
+                Some(HostTelemetry::default())
+            );
+            assert_eq!(
+                with(kit.state(), "[runs]\nmax = 1\n", 4).unwrap().telemetry,
+                None
+            );
+            assert_eq!(Instance::from_file(None, 4).unwrap().telemetry, None);
+        })
     }
 
     /// 151: a `[telemetry]` key that does not read is refused, naming the
     /// table and the key (record 0106; design D1).
     #[test]
     fn a_telemetry_setting_that_does_not_read_is_refused() {
-        let err = |table: &str| {
-            format!(
-                "{:#}",
-                with(&format!("[telemetry]\n{table}\n"), 4).unwrap_err()
-            )
-        };
-        for (table, key, words) in [
-            (
-                "collector = \"https://otel.example:4318\"",
-                "[telemetry] collector",
-                &["plain HTTP to a receiver on the host", "TLS"][..],
-            ),
-            (
-                "collector = \"localhost:4318\"",
-                "[telemetry] collector",
-                &[],
-            ),
-            (
-                "collector = \"http://:4318\"",
-                "[telemetry] collector",
-                &["no host"],
-            ),
-            (
-                "collector = \"http:///v1\"",
-                "[telemetry] collector",
-                &["no host"],
-            ),
-            (
-                "logs = \"all\"",
-                "[telemetry] logs",
-                &["off", "summary", "tail"],
-            ),
-            (
-                "logs_tail_bytes = 0",
-                "[telemetry] logs_tail_bytes",
-                &["1", "65536"],
-            ),
-            (
-                "logs_tail_bytes = 65537",
-                "[telemetry] logs_tail_bytes",
-                &["1", "65536"],
-            ),
-            ("service = \"\"", "[telemetry] service", &[]),
-            (
-                "attributes = { \"service.name\" = \"x\" }",
-                "[telemetry] attributes",
-                &["service.name", "[telemetry] service"],
-            ),
-            (
-                "attributes = { \"service.version\" = \"1\" }",
-                "[telemetry] attributes",
-                &["service.version", "[telemetry] service"],
-            ),
-            (
-                "attributes = { \"\" = \"x\" }",
-                "[telemetry] attributes",
-                &["no name"],
-            ),
-            (
-                "headers = \"x-api=1\"",
-                "[telemetry] headers",
-                &["unknown field"],
-            ),
-            ("send = \"yes\"", "[telemetry] send", &["boolean"]),
-        ] {
-            let why = err(table);
-            assert!(why.contains(key), "{table}: {why}");
-            for w in words {
-                assert!(why.contains(w), "{table}: no {w} in {why}");
+        crate::in_kit(|kit, _| {
+            let err = |table: &str| {
+                format!(
+                    "{:#}",
+                    with(kit.state(), &format!("[telemetry]\n{table}\n"), 4).unwrap_err()
+                )
+            };
+            for (table, key, words) in [
+                (
+                    "collector = \"https://otel.example:4318\"",
+                    "[telemetry] collector",
+                    &["plain HTTP to a receiver on the host", "TLS"][..],
+                ),
+                (
+                    "collector = \"localhost:4318\"",
+                    "[telemetry] collector",
+                    &[],
+                ),
+                (
+                    "collector = \"http://:4318\"",
+                    "[telemetry] collector",
+                    &["no host"],
+                ),
+                (
+                    "collector = \"http:///v1\"",
+                    "[telemetry] collector",
+                    &["no host"],
+                ),
+                (
+                    "logs = \"all\"",
+                    "[telemetry] logs",
+                    &["off", "summary", "tail"],
+                ),
+                (
+                    "logs_tail_bytes = 0",
+                    "[telemetry] logs_tail_bytes",
+                    &["1", "65536"],
+                ),
+                (
+                    "logs_tail_bytes = 65537",
+                    "[telemetry] logs_tail_bytes",
+                    &["1", "65536"],
+                ),
+                ("service = \"\"", "[telemetry] service", &[]),
+                (
+                    "attributes = { \"service.name\" = \"x\" }",
+                    "[telemetry] attributes",
+                    &["service.name", "[telemetry] service"],
+                ),
+                (
+                    "attributes = { \"service.version\" = \"1\" }",
+                    "[telemetry] attributes",
+                    &["service.version", "[telemetry] service"],
+                ),
+                (
+                    "attributes = { \"\" = \"x\" }",
+                    "[telemetry] attributes",
+                    &["no name"],
+                ),
+                (
+                    "headers = \"x-api=1\"",
+                    "[telemetry] headers",
+                    &["unknown field"],
+                ),
+                ("send = \"yes\"", "[telemetry] send", &["boolean"]),
+            ] {
+                let why = err(table);
+                assert!(why.contains(key), "{table}: {why}");
+                for w in words {
+                    assert!(why.contains(w), "{table}: no {w} in {why}");
+                }
             }
-        }
-        let edge = |table: &str| {
-            with(&format!("[telemetry]\n{table}\n"), 4)
-                .unwrap()
-                .telemetry
-                .unwrap()
-        };
-        assert_eq!(edge("logs_tail_bytes = 1").logs_tail_bytes, Some(1));
-        assert_eq!(edge("logs_tail_bytes = 65536").logs_tail_bytes, Some(65536));
-        assert_eq!(
-            edge("collector = \"http://[::1]:4318/otlp/\"")
-                .collector
-                .as_deref(),
-            Some("http://[::1]:4318/otlp")
-        );
+            let edge = |table: &str| {
+                with(kit.state(), &format!("[telemetry]\n{table}\n"), 4)
+                    .unwrap()
+                    .telemetry
+                    .unwrap()
+            };
+            assert_eq!(edge("logs_tail_bytes = 1").logs_tail_bytes, Some(1));
+            assert_eq!(edge("logs_tail_bytes = 65536").logs_tail_bytes, Some(65536));
+            assert_eq!(
+                edge("collector = \"http://[::1]:4318/otlp/\"")
+                    .collector
+                    .as_deref(),
+                Some("http://[::1]:4318/otlp")
+            );
+        })
     }
 
     /// 151: a `[telemetry]` whose `send` is `true` names its collector, or
@@ -2078,27 +2156,29 @@ logs_tail_bytes = 4096
     /// not send needs none (record 0106 as amended; rule core.53).
     #[test]
     fn a_telemetry_table_that_sends_names_its_collector() {
-        for table in [
-            "send = true",
-            "send = true\nservice = \"sluice-a\"\nlogs = \"tail\"",
-        ] {
-            let why = format!(
-                "{:#}",
-                with(&format!("[telemetry]\n{table}\n"), 4).unwrap_err()
-            );
-            for w in ["[telemetry] collector", "send = true", "http://"] {
-                assert!(why.contains(w), "{table}: no {w} in {why}");
+        crate::in_kit(|kit, _| {
+            for table in [
+                "send = true",
+                "send = true\nservice = \"sluice-a\"\nlogs = \"tail\"",
+            ] {
+                let why = format!(
+                    "{:#}",
+                    with(kit.state(), &format!("[telemetry]\n{table}\n"), 4).unwrap_err()
+                );
+                for w in ["[telemetry] collector", "send = true", "http://"] {
+                    assert!(why.contains(w), "{table}: no {w} in {why}");
+                }
             }
-        }
-        for (table, send) in [
-            ("send = false", Some(false)),
-            ("service = \"sluice-a\"", None),
-        ] {
-            let read = with(&format!("[telemetry]\n{table}\n"), 4)
-                .unwrap()
-                .telemetry
-                .unwrap();
-            assert_eq!((read.send, read.collector), (send, None), "{table}");
-        }
+            for (table, send) in [
+                ("send = false", Some(false)),
+                ("service = \"sluice-a\"", None),
+            ] {
+                let read = with(kit.state(), &format!("[telemetry]\n{table}\n"), 4)
+                    .unwrap()
+                    .telemetry
+                    .unwrap();
+                assert_eq!((read.send, read.collector), (send, None), "{table}");
+            }
+        })
     }
 }

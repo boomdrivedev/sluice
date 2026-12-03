@@ -283,25 +283,14 @@ mod tests {
     use std::cell::Cell;
     use std::io::Write;
 
-    /// A scratch folder, removed when dropped.
+    /// A scratch folder under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "sluice-results-{name}-{}-{:?}",
-                std::process::id(),
-                std::thread::current().id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -332,95 +321,99 @@ mod tests {
     /// answered by key, combination and task.
     #[test]
     fn a_result_appended_is_read_from_the_offset() {
-        let dir = Scratch::new("offset");
-        let log = dir.0.join("results.jsonl");
-        let (a, b, c) = (
-            line("a:test", "h1", "c1"),
-            line("b:test", "h2", "c1"),
-            line("c:test", "h3", "c2"),
-        );
-        append(&log, &format!("{a}{b}"));
-        let index = Index::new(&log);
-        // Shared by the repository's task and the connection threads.
-        fn shared<T: Send + Sync>(_: &T) {}
-        shared(&index);
-        assert_eq!(every(&index), format!("{a}{b}"));
-        let first = index.bytes_read();
-        assert_eq!(first, (a.len() + b.len()) as u64);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "offset");
+            let log = dir.0.join("results.jsonl");
+            let (a, b, c) = (
+                line("a:test", "h1", "c1"),
+                line("b:test", "h2", "c1"),
+                line("c:test", "h3", "c2"),
+            );
+            append(&log, &format!("{a}{b}"));
+            let index = Index::new(&log);
+            // Shared by the repository's task and the connection threads.
+            fn shared<T: Send + Sync>(_: &T) {}
+            shared(&index);
+            assert_eq!(every(&index), format!("{a}{b}"));
+            let first = index.bytes_read();
+            assert_eq!(first, (a.len() + b.len()) as u64);
 
-        let (whole, cut) = c.split_at(20);
-        append(&log, whole);
-        assert_eq!(every(&index), format!("{a}{b}"), "a line not yet whole");
-        append(&log, cut);
-        assert_eq!(every(&index), format!("{a}{b}{c}"));
-        assert_eq!(
-            index.bytes_read(),
-            first + whole.len() as u64 + c.len() as u64,
-            "read from the offset, the cut line read again from its start"
-        );
-        // Asked again with nothing appended: nothing read.
-        let before = index.bytes_read();
-        every(&index);
-        assert_eq!(index.bytes_read(), before);
-        // The lines it read, rewritten in place to the same length, are
-        // answered as it first read them: it reads on from its offset.
-        let read = std::fs::read_to_string(&log).unwrap();
-        let rewritten = read.replace("\"pass\"", "\"fail\"");
-        assert_eq!(rewritten.len(), read.len());
-        std::fs::write(&log, &rewritten).unwrap();
-        assert_eq!(every(&index), format!("{a}{b}{c}"));
-        assert_eq!(index.bytes_read(), before);
+            let (whole, cut) = c.split_at(20);
+            append(&log, whole);
+            assert_eq!(every(&index), format!("{a}{b}"), "a line not yet whole");
+            append(&log, cut);
+            assert_eq!(every(&index), format!("{a}{b}{c}"));
+            assert_eq!(
+                index.bytes_read(),
+                first + whole.len() as u64 + c.len() as u64,
+                "read from the offset, the cut line read again from its start"
+            );
+            // Asked again with nothing appended: nothing read.
+            let before = index.bytes_read();
+            every(&index);
+            assert_eq!(index.bytes_read(), before);
+            // The lines it read, rewritten in place to the same length, are
+            // answered as it first read them: it reads on from its offset.
+            let read = std::fs::read_to_string(&log).unwrap();
+            let rewritten = read.replace("\"pass\"", "\"fail\"");
+            assert_eq!(rewritten.len(), read.len());
+            std::fs::write(&log, &rewritten).unwrap();
+            assert_eq!(every(&index), format!("{a}{b}{c}"));
+            assert_eq!(index.bytes_read(), before);
 
-        let ask = |ask: ResultAsk| String::from_utf8(index.answer(&ask, &[]).unwrap()).unwrap();
-        assert_eq!(ask(ResultAsk::default().key("b:test", "h2")), b);
-        assert_eq!(ask(ResultAsk::default().key("b:test", "h1")), "");
-        assert_eq!(
-            ask(ResultAsk::default().combination(&sluice_seams::Rev("c1".into()))),
-            format!("{a}{b}")
-        );
-        assert_eq!(
-            ask(ResultAsk::default().task("c:test").key("a:test", "h1")),
-            format!("{a}{c}"),
-            "in the log's order, each once"
-        );
-        assert_eq!(ask(ResultAsk::default()), "");
+            let ask = |ask: ResultAsk| String::from_utf8(index.answer(&ask, &[]).unwrap()).unwrap();
+            assert_eq!(ask(ResultAsk::default().key("b:test", "h2")), b);
+            assert_eq!(ask(ResultAsk::default().key("b:test", "h1")), "");
+            assert_eq!(
+                ask(ResultAsk::default().combination(&sluice_seams::Rev("c1".into()))),
+                format!("{a}{b}")
+            );
+            assert_eq!(
+                ask(ResultAsk::default().task("c:test").key("a:test", "h1")),
+                format!("{a}{c}"),
+                "in the log's order, each once"
+            );
+            assert_eq!(ask(ResultAsk::default()), "");
+        })
     }
 
     /// 69 (design D17): a log that shrank, or that another file replaced,
     /// is read whole again, and no line of the one before is answered.
     #[test]
     fn a_log_replaced_is_read_whole_again() {
-        let dir = Scratch::new("replaced");
-        let log = dir.0.join("results.jsonl");
-        let (a, b, c) = (
-            line("a:test", "h1", "c1"),
-            line("b:test", "h2", "c1"),
-            line("c:test", "h3", "c2"),
-        );
-        append(&log, &format!("{a}{b}"));
-        let index = Index::new(&log);
-        assert_eq!(every(&index), format!("{a}{b}"));
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "replaced");
+            let log = dir.0.join("results.jsonl");
+            let (a, b, c) = (
+                line("a:test", "h1", "c1"),
+                line("b:test", "h2", "c1"),
+                line("c:test", "h3", "c2"),
+            );
+            append(&log, &format!("{a}{b}"));
+            let index = Index::new(&log);
+            assert_eq!(every(&index), format!("{a}{b}"));
 
-        // Replaced, longer than it was.
-        let aside = dir.0.join("results.new");
-        std::fs::write(&aside, format!("{c}{a}{b}")).unwrap();
-        std::fs::rename(&aside, &log).unwrap();
-        assert_eq!(every(&index), format!("{c}{a}{b}"));
+            // Replaced, longer than it was.
+            let aside = dir.0.join("results.new");
+            std::fs::write(&aside, format!("{c}{a}{b}")).unwrap();
+            std::fs::rename(&aside, &log).unwrap();
+            assert_eq!(every(&index), format!("{c}{a}{b}"));
 
-        // Shrunk in place.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&log)
-            .unwrap()
-            .set_len(c.len() as u64)
-            .unwrap();
-        assert_eq!(every(&index), c);
+            // Shrunk in place.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&log)
+                .unwrap()
+                .set_len(c.len() as u64)
+                .unwrap();
+            assert_eq!(every(&index), c);
 
-        // Gone, then written again.
-        std::fs::remove_file(&log).unwrap();
-        assert_eq!(every(&index), "");
-        append(&log, &b);
-        assert_eq!(every(&index), b);
+            // Gone, then written again.
+            std::fs::remove_file(&log).unwrap();
+            assert_eq!(every(&index), "");
+            append(&log, &b);
+            assert_eq!(every(&index), b);
+        })
     }
 
     /// A signer's ref of `entries`, each blob a statement of one result,
@@ -465,36 +458,38 @@ mod tests {
     /// left out, and not verified with its key again.
     #[test]
     fn a_blob_is_verified_once_for_each_key() {
-        let dir = Scratch::new("verified");
-        let index = Index::new(&dir.0.join("results.jsonl"));
-        let fake = |digest: &str, entries: &[&str]| Fake {
-            digest: digest.to_string(),
-            entries: entries
-                .iter()
-                .map(|e| (format!("runs/{e}"), e.to_string()))
-                .collect(),
-            verified: Cell::new(0),
-        };
-        let ask = ResultAsk::default().combination(&sluice_seams::Rev("c1".into()));
-        let one = fake("k1", &["x:test", "forged", "y:test"]);
-        let got = String::from_utf8(index.answer(&ask, &[&one]).unwrap()).unwrap();
-        assert!(got.contains("x:test") && got.contains("y:test"), "{got}");
-        assert_eq!(got.lines().count(), 2, "{got}");
-        assert_eq!(one.verified.get(), 3);
-        assert_eq!(index.answer(&ask, &[&one]).unwrap(), got.as_bytes());
-        assert_eq!(one.verified.get(), 3, "nothing verified again");
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "verified");
+            let index = Index::new(&dir.0.join("results.jsonl"));
+            let fake = |digest: &str, entries: &[&str]| Fake {
+                digest: digest.to_string(),
+                entries: entries
+                    .iter()
+                    .map(|e| (format!("runs/{e}"), e.to_string()))
+                    .collect(),
+                verified: Cell::new(0),
+            };
+            let ask = ResultAsk::default().combination(&sluice_seams::Rev("c1".into()));
+            let one = fake("k1", &["x:test", "forged", "y:test"]);
+            let got = String::from_utf8(index.answer(&ask, &[&one]).unwrap()).unwrap();
+            assert!(got.contains("x:test") && got.contains("y:test"), "{got}");
+            assert_eq!(got.lines().count(), 2, "{got}");
+            assert_eq!(one.verified.get(), 3);
+            assert_eq!(index.answer(&ask, &[&one]).unwrap(), got.as_bytes());
+            assert_eq!(one.verified.get(), 3, "nothing verified again");
 
-        // A blob added to the ref is verified, the others not again.
-        let more = fake("k1", &["x:test", "forged", "y:test", "z:test"]);
-        let got = String::from_utf8(index.answer(&ask, &[&more]).unwrap()).unwrap();
-        assert_eq!(got.lines().count(), 3, "{got}");
-        assert_eq!(more.verified.get(), 1);
+            // A blob added to the ref is verified, the others not again.
+            let more = fake("k1", &["x:test", "forged", "y:test", "z:test"]);
+            let got = String::from_utf8(index.answer(&ask, &[&more]).unwrap()).unwrap();
+            assert_eq!(got.lines().count(), 3, "{got}");
+            assert_eq!(more.verified.get(), 1);
 
-        // Another branch's key for the same signer: each blob once more.
-        let other = fake("k2", &["x:test", "forged", "y:test", "z:test"]);
-        index.answer(&ask, &[&other]).unwrap();
-        index.answer(&ask, &[&other]).unwrap();
-        assert_eq!(other.verified.get(), 4);
-        assert_eq!(index.verifications(), 8);
+            // Another branch's key for the same signer: each blob once more.
+            let other = fake("k2", &["x:test", "forged", "y:test", "z:test"]);
+            index.answer(&ask, &[&other]).unwrap();
+            index.answer(&ask, &[&other]).unwrap();
+            assert_eq!(other.verified.get(), 4);
+            assert_eq!(index.verifications(), 8);
+        })
     }
 }

@@ -7,52 +7,27 @@ use std::path::{Path, PathBuf};
 use gix::objs::tree::EntryKind;
 use sluice_seams::Rev;
 
-/// A repository with a worktree, in a folder of the test's own that goes
-/// when the test drops it, unless the test made it at a folder of its
-/// own choosing.
+/// A repository with a worktree, in a folder under the kit's state
+/// folder, which goes at the kit's end.
 pub(crate) struct ScratchRepo {
     root: PathBuf,
     pub repo: gix::Repository,
-    removed: bool,
-}
-
-impl Drop for ScratchRepo {
-    fn drop(&mut self) {
-        if self.removed {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
 }
 
 impl ScratchRepo {
-    /// A repository named `name`, with no commit, in a folder no other
-    /// test shares, whatever name it gives.
-    pub fn new(name: &str) -> ScratchRepo {
-        let root = tempfile::Builder::new()
-            .prefix(&format!("sluice-unit-{name}-"))
-            .tempdir()
-            .unwrap()
-            .keep();
-        let root = std::fs::canonicalize(&root).unwrap();
-        let repo = gix::init(&root).unwrap();
-        ScratchRepo {
-            root,
-            repo,
-            removed: true,
-        }
+    /// A repository named `name`, with no commit, in the folder `name`
+    /// under `state`, the kit's state folder.
+    pub fn new(state: &Path, name: &str) -> ScratchRepo {
+        ScratchRepo::at(&state.join(name))
     }
 
-    /// A repository at `dir`, with no commit, which stays when the test
-    /// drops it: the folder that holds `dir` is the test's to remove.
+    /// A repository at `dir`, with no commit: the folder that holds `dir`
+    /// is the kit's.
     pub fn at(dir: &Path) -> ScratchRepo {
         std::fs::create_dir_all(dir).unwrap();
         let root = std::fs::canonicalize(dir).unwrap();
         let repo = gix::init(&root).unwrap();
-        ScratchRepo {
-            root,
-            repo,
-            removed: false,
-        }
+        ScratchRepo { root, repo }
     }
 
     /// The repository's worktree.

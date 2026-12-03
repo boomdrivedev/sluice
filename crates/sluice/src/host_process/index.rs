@@ -12,7 +12,6 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -133,7 +132,7 @@ impl Index {
 /// branches' as last fetched, has the policy (129). Nothing is fetched and
 /// no remote asked: a remote's branches are listed as last fetched (129 as
 /// amended 2026-11-19).
-pub fn has_sluice(repository: &Path) -> Result<bool> {
+pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Result<bool> {
     if crate::profiles::repository_gone(repository) {
         return Ok(false);
     }
@@ -141,7 +140,8 @@ pub fn has_sluice(repository: &Path) -> Result<bool> {
         repository,
         std::env::current_exe()?,
         crate::instance::Instance::from_file(None, 1)?,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
+        programs,
     )?;
     sluice_seams::State::hold(&bound.state);
     if !sluice_seams::State::branches(&bound.state)?.is_empty() {
@@ -167,6 +167,7 @@ pub fn in_play(
     tokens: &crate::profiles::Tokens,
     stores: &std::sync::Arc<crate::profiles::Stores>,
     asks: bool,
+    programs: &crate::programs::Programs,
 ) -> Result<super::tasks::Looked> {
     if crate::profiles::repository_gone(repository) {
         return Ok(super::tasks::Looked {
@@ -178,9 +179,10 @@ pub fn in_play(
         repository,
         std::env::current_exe()?,
         instance,
-        Rc::new(crate::retry::Policy::round().recording_where_set()),
+        Arc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
         Some(stores),
+        programs,
     )?;
     // A refusal leaves the branches as last fetched, as a pass's ask does,
     // and is the reading's words (D16). A look that asks nothing reads
@@ -232,25 +234,14 @@ pub fn in_play(
 mod tests {
     use super::*;
 
-    /// A scratch folder, removed when dropped.
+    /// A scratch folder under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "sluice-index-{name}-{}-{:?}",
-                std::process::id(),
-                std::thread::current().id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -278,73 +269,85 @@ mod tests {
     /// listed writes nothing.
     #[test]
     fn a_repository_is_listed_once() {
-        let s = Scratch::new("once");
-        let index = s.host();
-        assert!(index.list().unwrap().is_empty());
-        let (a, b) = (PathBuf::from("/x/a.git"), PathBuf::from("/x/b.git"));
-        assert!(index.note(&a).unwrap());
-        // The index's time set to a moment long past: a write moves it.
-        let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        std::fs::File::options()
-            .write(true)
-            .open(index.path())
-            .unwrap()
-            .set_modified(written)
-            .unwrap();
-        assert!(!index.note(&a).unwrap());
-        assert_eq!(
-            std::fs::metadata(index.path()).unwrap().modified().unwrap(),
-            written,
-            "nothing written for one listed"
-        );
-        assert!(index.note(&b).unwrap());
-        assert_eq!(index.list().unwrap(), [a, b]);
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "once");
+            let index = s.host();
+            assert!(index.list().unwrap().is_empty());
+            let (a, b) = (PathBuf::from("/x/a.git"), PathBuf::from("/x/b.git"));
+            assert!(index.note(&a).unwrap());
+            // The index's time set to a moment long past: a write moves it.
+            let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+            std::fs::File::options()
+                .write(true)
+                .open(index.path())
+                .unwrap()
+                .set_modified(written)
+                .unwrap();
+            assert!(!index.note(&a).unwrap());
+            assert_eq!(
+                std::fs::metadata(index.path()).unwrap().modified().unwrap(),
+                written,
+                "nothing written for one listed"
+            );
+            assert!(index.note(&b).unwrap());
+            assert_eq!(index.list().unwrap(), [a, b]);
+        })
     }
 
     /// 135 (design D4): a listed repository whose directory is gone
     /// leaves the index.
     #[test]
     fn a_gone_repository_leaves_the_index() {
-        let s = Scratch::new("gone");
-        let index = s.host();
-        let kept = repository(&s.0.join("kept"), &[(".config/sluice.toml", "")]);
-        let gone = repository(&s.0.join("gone"), &[(".config/sluice.toml", "")]);
-        index.note(&kept).unwrap();
-        index.note(&gone).unwrap();
-        std::fs::remove_dir_all(s.0.join("gone")).unwrap();
-        let out = index.prune(|r| !has_sluice(r).unwrap_or(false)).unwrap();
-        assert_eq!(out, [gone]);
-        assert_eq!(index.list().unwrap(), [kept]);
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "gone");
+            let index = s.host();
+            let kept = repository(&s.0.join("kept"), &[(".config/sluice.toml", "")]);
+            let gone = repository(&s.0.join("gone"), &[(".config/sluice.toml", "")]);
+            index.note(&kept).unwrap();
+            index.note(&gone).unwrap();
+            std::fs::remove_dir_all(s.0.join("gone")).unwrap();
+            let out = index
+                .prune(|r| !has_sluice(r, &programs).unwrap_or(false))
+                .unwrap();
+            assert_eq!(out, [gone]);
+            assert_eq!(index.list().unwrap(), [kept]);
+        })
     }
 
     /// 135, 129 (design D4): a listed repository with no records and no
     /// policy at any revision the host holds leaves the index.
     #[test]
     fn a_repository_with_no_sluice_leaves_the_index() {
-        let s = Scratch::new("none");
-        let index = s.host();
-        let set_up = repository(&s.0.join("set-up"), &[(".config/sluice.toml", "")]);
-        let none = repository(&s.0.join("none"), &[]);
-        assert!(has_sluice(&set_up).unwrap());
-        assert!(!has_sluice(&none).unwrap());
-        index.note(&set_up).unwrap();
-        index.note(&none).unwrap();
-        let out = index.prune(|r| !has_sluice(r).unwrap_or(false)).unwrap();
-        assert_eq!(out, [none]);
-        assert_eq!(index.list().unwrap(), [set_up]);
+        crate::in_kit(|kit, programs| {
+            let s = Scratch::new(kit.state(), "none");
+            let index = s.host();
+            let set_up = repository(&s.0.join("set-up"), &[(".config/sluice.toml", "")]);
+            let none = repository(&s.0.join("none"), &[]);
+            assert!(has_sluice(&set_up, &programs).unwrap());
+            assert!(!has_sluice(&none, &programs).unwrap());
+            index.note(&set_up).unwrap();
+            index.note(&none).unwrap();
+            let out = index
+                .prune(|r| !has_sluice(r, &programs).unwrap_or(false))
+                .unwrap();
+            assert_eq!(out, [none]);
+            assert_eq!(index.list().unwrap(), [set_up]);
+        })
     }
 
     /// 135 (design D6): an index whose folder is gone is written nowhere,
     /// and the folder is not made again.
     #[test]
     fn a_gone_folder_is_not_made_again() {
-        let s = Scratch::new("folder-gone");
-        let index = s.host();
-        index.note(Path::new("/x/a.git")).unwrap();
-        std::fs::remove_dir_all(s.0.join("host")).unwrap();
-        assert!(index.note(Path::new("/x/b.git")).is_err());
-        assert!(index.prune(|_| true).is_ok_and(|gone| gone.is_empty()));
-        assert!(!s.0.join("host").exists());
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "folder-gone");
+            let index = s.host();
+            index.note(Path::new("/x/a.git")).unwrap();
+            std::fs::remove_dir_all(s.0.join("host")).unwrap();
+            assert!(index.note(Path::new("/x/b.git")).is_err());
+            assert!(index.prune(|_| true).is_ok_and(|gone| gone.is_empty()));
+            assert!(!s.0.join("host").exists());
+        })
     }
 
     /// 135 (design D6): the host process's index, of the folder it holds,
@@ -354,16 +357,18 @@ mod tests {
     /// `start.lock` and `repositories` were written into the new folder).
     #[test]
     fn a_held_index_writes_nothing_into_a_folder_made_again() {
-        let s = Scratch::new("held");
-        s.host();
-        let (dir, aside) = (s.0.join("host"), s.0.join("aside"));
-        let index = Index::held(Arc::new(Folder::open(&dir).unwrap()));
-        index.note(Path::new("/x/a.git")).unwrap();
-        std::fs::rename(&dir, &aside).unwrap();
-        std::fs::create_dir(&dir).unwrap();
-        assert!(index.note(Path::new("/x/b.git")).unwrap());
-        assert_eq!(index.prune(|r| r.ends_with("a.git")).unwrap().len(), 1);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        assert_eq!(Index::at(&aside).list().unwrap(), [Path::new("/x/b.git")]);
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "held");
+            s.host();
+            let (dir, aside) = (s.0.join("host"), s.0.join("aside"));
+            let index = Index::held(Arc::new(Folder::open(&dir).unwrap()));
+            index.note(Path::new("/x/a.git")).unwrap();
+            std::fs::rename(&dir, &aside).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            assert!(index.note(Path::new("/x/b.git")).unwrap());
+            assert_eq!(index.prune(|r| r.ends_with("a.git")).unwrap().len(), 1);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+            assert_eq!(Index::at(&aside).list().unwrap(), [Path::new("/x/b.git")]);
+        })
     }
 }

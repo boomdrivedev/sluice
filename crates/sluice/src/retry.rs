@@ -23,10 +23,12 @@
 //! round and a submit that does not wait among them (the user,
 //! 2026-10-28).
 
+use crate::Locked as _;
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use backon::{BlockingRetryable, ExponentialBuilder};
@@ -207,8 +209,8 @@ pub struct Policy {
     until: Option<Instant>,
     /// Whether it waits out a spent allowance: to `until`, or without end.
     waits: bool,
-    sleep: Rc<dyn Fn(Duration) -> bool>,
-    now: Rc<dyn Fn() -> Instant>,
+    sleep: Arc<dyn Fn(Duration) -> bool + Send + Sync>,
+    now: Arc<dyn Fn() -> Instant + Send + Sync>,
     /// An instant of `now` and the time of day then, so the time of day
     /// moves as `now` does, a recorded pause's included.
     origin: (Instant, DateTime<Utc>),
@@ -226,8 +228,8 @@ impl Policy {
             try_for: TRY_FOR,
             until: None,
             waits: true,
-            sleep: Rc::new(interruptible),
-            now: Rc::new(Instant::now),
+            sleep: Arc::new(interruptible),
+            now: Arc::new(Instant::now),
             origin: (Instant::now(), Utc::now()),
             seed: None,
         }
@@ -282,11 +284,11 @@ impl Policy {
     /// tries at once, and reading the time from `now`.
     pub fn pausing(
         mut self,
-        sleep: impl Fn(Duration) -> bool + 'static,
-        now: impl Fn() -> Instant + 'static,
+        sleep: impl Fn(Duration) -> bool + Send + Sync + 'static,
+        now: impl Fn() -> Instant + Send + Sync + 'static,
     ) -> Policy {
-        self.sleep = Rc::new(sleep);
-        self.now = Rc::new(now);
+        self.sleep = Arc::new(sleep);
+        self.now = Arc::new(now);
         self.origin = ((self.now)(), Utc::now());
         self
     }
@@ -305,14 +307,14 @@ impl Policy {
     /// `self`, skipping every pause and reading the time as if it had
     /// paused: for tests that run the binary, whose fakes count the tries.
     pub fn recording(self) -> Policy {
-        let skipped = Rc::new(Cell::new(Duration::ZERO));
+        let skipped = Arc::new(Mutex::new(Duration::ZERO));
         let s = skipped.clone();
         self.pausing(
             move |d| {
-                s.set(s.get() + d);
+                *s.locked() += d;
                 true
             },
-            move || Instant::now() + skipped.get(),
+            move || Instant::now() + *skipped.locked(),
         )
     }
 
@@ -506,23 +508,23 @@ mod tests {
 
     /// A policy whose pauses are recorded and skipped, its clock moved on
     /// by each, its jitter fixed.
-    fn recorded(bound: Duration) -> (Policy, Rc<RefCell<Vec<Duration>>>, Rc<Cell<Instant>>) {
+    fn recorded(bound: Duration) -> (Policy, Arc<Mutex<Vec<Duration>>>, Arc<Mutex<Instant>>) {
         recorded_as(Policy::new(bound))
     }
 
     /// `policy`, its pauses recorded and skipped as [`recorded`]'s are.
-    fn recorded_as(policy: Policy) -> (Policy, Rc<RefCell<Vec<Duration>>>, Rc<Cell<Instant>>) {
-        let pauses = Rc::new(RefCell::new(Vec::new()));
-        let clock = Rc::new(Cell::new(Instant::now()));
+    fn recorded_as(policy: Policy) -> (Policy, Arc<Mutex<Vec<Duration>>>, Arc<Mutex<Instant>>) {
+        let pauses = Arc::new(Mutex::new(Vec::new()));
+        let clock = Arc::new(Mutex::new(Instant::now()));
         let (p, c) = (pauses.clone(), clock.clone());
         let now = clock.clone();
         let policy = policy.seeded(7).pausing(
             move |d| {
-                p.borrow_mut().push(d);
-                c.set(c.get() + d);
+                p.locked().push(d);
+                *c.locked() += d;
                 true
             },
-            move || now.get(),
+            move || *now.locked(),
         );
         (policy, pauses, clock)
     }
@@ -556,7 +558,7 @@ mod tests {
                 let (made, r) = call(&policy, kind, judged, 2);
                 assert!(r.is_ok(), "{kind:?} {judged:?}");
                 assert_eq!(made, 3, "{kind:?} {judged:?}");
-                assert_eq!(pauses.borrow().len(), 2);
+                assert_eq!(pauses.locked().len(), 2);
             }
         }
     }
@@ -576,7 +578,7 @@ mod tests {
                 (1, Judged::Unknown, "try 1")
             );
             assert!(e.spent.is_none(), "the class ended it, not the policy");
-            assert!(pauses.borrow().is_empty());
+            assert!(pauses.locked().is_empty());
         }
     }
 
@@ -588,7 +590,7 @@ mod tests {
             let e = r.expect_err("answered");
             assert_eq!((made, e.judged), (1, Judged::Answered));
             assert!(e.spent.is_none());
-            assert!(pauses.borrow().is_empty());
+            assert!(pauses.locked().is_empty());
         }
     }
 
@@ -620,7 +622,7 @@ mod tests {
             let (policy, pauses, _) = recorded(bound);
             let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
             let e = r.expect_err("never answered");
-            let pauses = pauses.borrow();
+            let pauses = pauses.locked();
             assert_eq!(made as usize, pauses.len() + 1);
             assert!(pauses.len() >= 3, "{bound:?}: {pauses:?}");
             assert!(pauses[0] >= FIRST && pauses[0] < 2 * FIRST, "{pauses:?}");
@@ -644,39 +646,39 @@ mod tests {
     fn no_try_starts_once_the_calls_time_is_spent() {
         let (policy, pauses, clock) = recorded(COMMAND_FOR);
         let r: Result<(), _> = policy.run(Kind::Read, |t| {
-            clock.set(clock.get() + Duration::from_secs(20));
+            *clock.locked() += Duration::from_secs(20);
             Err(Failed::new(Judged::Unknown, t.number))
         });
         let e = r.expect_err("never answered");
         assert_eq!(e.error, 2, "a second try, begun 21s in, and no third");
-        assert_eq!(pauses.borrow().len(), 1);
+        assert_eq!(pauses.locked().len(), 1);
         assert_eq!(e.spent.map(|s| s.tries), Some(2));
     }
 
     #[test]
     fn the_end_instant_stops_the_tries() {
         let (policy, pauses, clock) = recorded(Duration::from_secs(300));
-        let policy = policy.until(Some(clock.get() + Duration::from_secs(10)));
+        let policy = policy.until(Some(*clock.locked() + Duration::from_secs(10)));
         let (made, r) = call(&policy, Kind::Read, Judged::Never, u32::MAX);
         let e = r.expect_err("never answered");
-        let total: Duration = pauses.borrow().iter().sum();
+        let total: Duration = pauses.locked().iter().sum();
         assert_eq!(
             total,
             Duration::from_secs(10),
             "the last pause ends at the instant"
         );
-        assert_eq!(made as usize, pauses.borrow().len() + 1);
+        assert_eq!(made as usize, pauses.locked().len() + 1);
         assert_eq!(e.spent.map(|s| s.lasted), Some(Duration::from_secs(10)));
     }
 
     #[test]
     fn a_sleeper_that_says_stop_stops_at_once() {
         let made = Cell::new(0);
-        let pauses = Rc::new(Cell::new(0));
+        let pauses = Arc::new(Mutex::new(0));
         let p = pauses.clone();
         let policy = Policy::new(COMMAND_FOR).pausing(
             move |_| {
-                p.set(p.get() + 1);
+                *p.locked() += 1;
                 false
             },
             Instant::now,
@@ -686,7 +688,7 @@ mod tests {
             Err(Failed::new(Judged::Never, "unanswered"))
         });
         let e = r.expect_err("stopped");
-        assert_eq!((made.get(), pauses.get()), (1, 1));
+        assert_eq!((made.get(), *pauses.locked()), (1, 1));
         assert_eq!((e.judged, e.error), (Judged::Never, "unanswered"));
         assert_eq!(e.spent.map(|s| s.tries), Some(1));
     }
@@ -702,8 +704,8 @@ mod tests {
         });
         let stopped = r.expect_err("never answered");
         let spent = stopped.spent.expect("ran out");
-        let slept: Duration = pauses.borrow().iter().sum();
-        assert_eq!(spent.tries as usize, pauses.borrow().len() + 1);
+        let slept: Duration = pauses.locked().iter().sum();
+        assert_eq!(spent.tries as usize, pauses.locked().len() + 1);
         assert_eq!(spent.lasted, slept);
         let e = stopped.into_error();
         assert_eq!(lasted(&e), slept);
@@ -755,7 +757,7 @@ mod tests {
         let (made, r) = limited_call(&policy, PAUSE, 1);
         assert!(r.is_ok());
         assert_eq!(made, 2);
-        assert_eq!(*pauses.borrow(), [PAUSE], "no backoff, the pause alone");
+        assert_eq!(*pauses.locked(), [PAUSE], "no backoff, the pause alone");
     }
 
     #[test]
@@ -764,9 +766,9 @@ mod tests {
         let (made, r) = limited_call(&policy, Duration::from_secs(3600), 2);
         assert!(r.is_ok());
         assert_eq!(made, 3);
-        assert_eq!(pauses.borrow().len(), 2);
+        assert_eq!(pauses.locked().len(), 2);
         assert!(pauses
-            .borrow()
+            .locked()
             .iter()
             .all(|p| *p == Duration::from_secs(3600)));
     }
@@ -774,11 +776,11 @@ mod tests {
     #[test]
     fn a_wait_whose_deadline_comes_first_stops_at_it_with_no_try() {
         let (policy, pauses, clock) = recorded_as(Policy::waiting(None));
-        let policy = policy.until(Some(clock.get() + Duration::from_secs(300)));
+        let policy = policy.until(Some(*clock.locked() + Duration::from_secs(300)));
         let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
         let e = r.expect_err("the deadline came first");
         assert_eq!(made, 1);
-        assert_eq!(*pauses.borrow(), [Duration::from_secs(300)]);
+        assert_eq!(*pauses.locked(), [Duration::from_secs(300)]);
         assert!(matches!(e.judged, Judged::Limited { .. }));
         assert_eq!(
             e.spent,
@@ -798,17 +800,17 @@ mod tests {
             assert_eq!((made, e.error.as_str()), (1, "try 1"));
             assert!(matches!(e.judged, Judged::Limited { .. }));
             assert!(e.spent.is_none());
-            assert!(pauses.borrow().is_empty());
+            assert!(pauses.locked().is_empty());
         }
     }
 
     #[test]
     fn ctrl_c_stops_the_wait_for_an_allowance() {
-        let slept = Rc::new(RefCell::new(Vec::new()));
+        let slept = Arc::new(Mutex::new(Vec::new()));
         let s = slept.clone();
         let policy = Policy::waiting(None).pausing(
             move |d| {
-                s.borrow_mut().push(d);
+                s.locked().push(d);
                 false
             },
             Instant::now,
@@ -816,7 +818,7 @@ mod tests {
         let (made, r) = limited_call(&policy, PAUSE, u32::MAX);
         let e = r.expect_err("stopped");
         assert_eq!(made, 1);
-        assert_eq!(slept.borrow().len(), 1);
+        assert_eq!(slept.locked().len(), 1);
         assert!(e.spent.is_some());
     }
 
@@ -824,7 +826,7 @@ mod tests {
     fn the_policys_time_moves_with_its_pauses() {
         let (policy, _, clock) = recorded(COMMAND_FOR);
         let before = policy.wall();
-        clock.set(clock.get() + Duration::from_secs(90));
+        *clock.locked() += Duration::from_secs(90);
         assert_eq!(policy.wall() - before, chrono::TimeDelta::seconds(90));
     }
 

@@ -13,7 +13,7 @@
 
 use std::io::{Read as _, Write};
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::{Clock, Sluice};
@@ -37,11 +37,11 @@ const MOST: u64 = 512 * 1024 * 1024;
 
 /// The calls in `region`, made as `chain` finds credentials: in a build,
 /// the AWS SDK's chain, its role.
-fn reach(chain: &Chain, region: &str) -> Rc<dyn Aws> {
-    Rc::new(Sdk::new(
+fn reach(chain: &Chain, region: &str) -> Arc<dyn Aws> {
+    Arc::new(Sdk::new(
         chain.clone(),
         region,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
     ))
 }
 

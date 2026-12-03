@@ -526,7 +526,7 @@ pub fn codebuild_stack(
     let aws = Sdk::new(
         chain,
         &region,
-        std::rc::Rc::new(crate::retry::Policy::command().recording_where_set()),
+        std::sync::Arc::new(crate::retry::Policy::command().recording_where_set()),
     );
     let alias = template::key_alias(stack);
     let key = aws

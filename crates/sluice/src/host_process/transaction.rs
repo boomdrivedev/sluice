@@ -12,7 +12,6 @@
 //! holds the repository holds no commit.
 
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use sluice_core::{Sluice, SystemClock};
@@ -49,15 +48,23 @@ pub(crate) async fn answer(
     lines: String,
 ) -> Output {
     let held = hosting.clone();
-    answered(folder, git_dir, by, lines, move |dir, by, lines| {
-        judge(&held, dir, by, lines)
-    })
+    answered(
+        &hosting.connected,
+        folder,
+        git_dir,
+        by,
+        lines,
+        move |dir, by, lines| judge(&held, dir, by, lines),
+    )
     .await
 }
 
-/// [`answer`], each transaction that names a branch judged by `judge` on
-/// tokio's pool for blocking work, with no wait for a round or a reading.
+/// [`answer`], each transaction that names a branch judged by `judge` as a
+/// core call of `tasks`, with no wait for a round or a reading. A panic of
+/// the judgment is said to the hook, which lets the transaction go, as a
+/// transaction it cannot read is (124).
 async fn answered(
+    tasks: &weir_resident::tasks::Tasks,
     folder: PathBuf,
     git_dir: Option<PathBuf>,
     by: String,
@@ -71,12 +78,13 @@ async fn answered(
         true => {
             let judging = dir.clone();
             let said = by.clone();
-            tokio::task::spawn_blocking(move || judge(&judging, &said, &lines))
+            tasks
+                .core_caught(move || judge(&judging, &said, &lines))
                 .await
-                .unwrap_or_else(|e| Output {
+                .unwrap_or_else(|panicked| Output {
                     stdout: String::new(),
                     stderr: vec![crate::protect::unread(&anyhow::anyhow!(
-                        "the judgment ended: {e}"
+                        "the judgment ended: {panicked}"
                     ))],
                     code: 0,
                     pass: None,
@@ -95,7 +103,7 @@ async fn answered(
     output
 }
 
-/// The call on the pool for blocking work: bind `dir` for guarding as the
+/// The core call: bind `dir` for guarding as the
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
 /// transaction it cannot read is (124).
@@ -105,9 +113,10 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
         let bound = match crate::profiles::Bound::guarding(
             dir,
             program,
-            Rc::new(crate::retry::Policy::command().recording_where_set()),
+            Arc::new(crate::retry::Policy::command().recording_where_set()),
             &hosting.tokens,
             &hosting.stores,
+            &hosting.programs,
         ) {
             Ok(bound) => bound,
             Err(e) => {
@@ -157,6 +166,46 @@ mod tests {
         assert!(!names_a_branch(&format!("{zero} a refs/tags/v1\n")));
         assert!(!names_a_branch(&format!("{zero} a HEAD\n")));
         assert!(names_a_branch(&format!("{zero} a refs/heads/main\n")));
+    }
+
+    /// A judgment that panics is said to the hook, which lets its
+    /// transaction go, and the host judges the next transaction: the panic
+    /// ends its own judgment alone.
+    #[test]
+    fn a_judgment_that_panics_is_said_and_the_next_is_judged() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let zero = "0".repeat(40);
+            let lines = format!("{zero} {} refs/heads/unit/s\n", "1".repeat(40));
+            let ended = answered(
+                kit.tasks(),
+                PathBuf::from("/host/held"),
+                None,
+                "git commit".to_string(),
+                lines.clone(),
+                |_, _, _| panic!("a record the judgment cannot read"),
+            )
+            .await;
+            assert_eq!(ended.code, 0, "the hook lets the transaction go");
+            assert_eq!(
+                ended.stderr,
+                vec![crate::protect::unread(&anyhow::anyhow!(
+                    "the judgment ended: the core call panicked: a record the judgment cannot read"
+                ))]
+            );
+            let next = answered(
+                kit.tasks(),
+                PathBuf::from("/host/held"),
+                None,
+                "git commit".to_string(),
+                lines,
+                |_, _, _| Output {
+                    code: 1,
+                    ..Output::default()
+                },
+            )
+            .await;
+            assert_eq!(next.code, 1, "the next transaction is judged");
+        });
     }
 
     /// A worker whose pass says it began, then waits until the test lets
@@ -213,7 +262,7 @@ mod tests {
             }) as Box<dyn Worker>)
         });
         let look: InPlay = Arc::new(|_: &Path, _: bool| Looked::default());
-        let tasks = Tasks::new(bind, look).passes_when_asked();
+        let tasks = Tasks::new(bind, look, &weir_resident::tasks::Tasks::new()).passes_when_asked();
         let round = {
             let handle = tasks.handle(&repo);
             tokio::spawn(async move { handle.pass(None).await })
@@ -223,6 +272,7 @@ mod tests {
         let judged = Arc::new(std::sync::Mutex::new(None));
         let seen = judged.clone();
         let output = answered(
+            &weir_resident::tasks::Tasks::new(),
             PathBuf::from("/host/held"),
             Some(PathBuf::from(".git")),
             "git commit".to_string(),

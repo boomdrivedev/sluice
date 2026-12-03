@@ -220,7 +220,7 @@ pub fn check_name(task: &str, system: Option<&str>) -> String {
     }
 }
 
-pub trait Forge {
+pub trait Forge: Send + Sync {
     /// Who GitHub names as the author of a pull request sluice opens: a
     /// request whose author it is, sluice opened. Read with `repo`'s token
     /// where nothing else tells it (record 0108).

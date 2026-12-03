@@ -8,10 +8,10 @@
 //! The records fake stores the real bytes the core writes (53), so a
 //! file store need only put them on disk.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
@@ -28,6 +28,21 @@ use sluice_seams::{
     SessionPlace, Settings, Snapshot, Source, State, Stopped, Submitter, TaskLog, TaskProgress,
     TaskResult, TaskState, Tests, Unanswered, Written,
 };
+
+/// A lock of the fakes' shared state, which a thread's panic does not
+/// poison: the profiles that the fakes stand in for move between threads,
+/// so the world they share is behind a `Mutex`, each lock held within one
+/// call.
+trait Locked<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 /// A tree: path to content.
 pub type Tree = BTreeMap<String, String>;
@@ -74,7 +89,7 @@ pub struct MoveRecord {
     pub to: Rev,
 }
 
-type Predicate = Rc<dyn Fn(&Tree) -> bool>;
+type Predicate = Arc<dyn Fn(&Tree) -> bool + Send + Sync>;
 
 /// 149: what a run made of one task, as a check or as a task a check
 /// depends on.
@@ -457,14 +472,14 @@ struct Inner {
     crash_writes: usize,
     interfere: usize,
     /// What another process does on the host once an id is allocated.
-    after_allocating: Option<Rc<dyn Fn(&World, u64)>>,
+    after_allocating: Option<Arc<dyn Fn(&World, u64) + Send + Sync>>,
     // the clock
     now: DateTime<Utc>,
 }
 
 /// Everything a host holds, shared by the five fakes.
 #[derive(Clone)]
-pub struct World(Rc<RefCell<Inner>>);
+pub struct World(Arc<Mutex<Inner>>);
 
 impl Default for World {
     fn default() -> Self {
@@ -546,7 +561,7 @@ fn hex_id(bytes: &[u8]) -> String {
 
 impl World {
     pub fn new() -> Self {
-        World(Rc::new(RefCell::new(Inner {
+        World(Arc::new(Mutex::new(Inner {
             next_id: 1,
             host: "fake-host".into(),
             platform: ("linux".into(), "x86_64".into()),
@@ -586,7 +601,7 @@ impl World {
 
     /// A branch holding `files`.
     pub fn init(&self, branch: &str, files: &[(&str, &str)]) -> Rev {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let tree: Tree = files
             .iter()
             .map(|(p, c)| (p.to_string(), c.to_string()))
@@ -599,7 +614,7 @@ impl World {
 
     /// The repository's default branch, its HEAD, and its revision.
     pub fn head(&self) -> Option<(String, Option<Rev>)> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         let name = inner.head.clone()?;
         let rev = inner.refs.get(&name).cloned();
         Some((name, rev))
@@ -607,7 +622,7 @@ impl World {
 
     /// Name `branch` the repository's HEAD.
     pub fn set_head(&self, branch: &str) {
-        self.0.borrow_mut().head = Some(branch.into());
+        self.0.locked().head = Some(branch.into());
     }
 
     /// A session's work: a commit on `on` changing `changes` (`None`
@@ -618,7 +633,7 @@ impl World {
 
     /// [`World::work`], its commit's message `message`.
     pub fn work_saying(&self, on: &Rev, changes: &[(&str, Option<&str>)], message: &str) -> Rev {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let mut tree = inner.commits[on].tree.clone();
         for (p, c) in changes {
             match c {
@@ -632,7 +647,7 @@ impl World {
     /// A merge of `other` into `on` keeping `on`'s files, as `git merge
     /// -s ours` makes it, saying `message`. Returns the merge.
     pub fn merge_ours(&self, on: &Rev, other: &Rev, message: &str) -> Rev {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let tree = inner.commits[on].tree.clone();
         Self::put_commit(&mut inner, tree, vec![on.clone(), other.clone()], message)
     }
@@ -641,7 +656,7 @@ impl World {
     /// the two, `head`'s files over the branch's, saying `message`, which
     /// the branch moves to. Returns the merge.
     pub fn merge_onto(&self, branch: &str, head: &Rev, message: &str) -> Rev {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let tip = inner.refs[branch].clone();
         let mut tree = inner.commits[&tip].tree.clone();
         tree.extend(inner.commits[head].tree.clone());
@@ -653,45 +668,45 @@ impl World {
     /// Someone moves the branch by hand with a commit of their own.
     /// The branch is deleted, as by hand.
     pub fn delete_branch(&self, branch: &str) {
-        self.0.borrow_mut().refs.remove(branch);
+        self.0.locked().refs.remove(branch);
     }
 
     pub fn hand_commit(&self, branch: &str, changes: &[(&str, Option<&str>)]) -> Rev {
         let tip = self.tip(branch);
         let rev = self.work(&tip, changes);
-        self.0.borrow_mut().refs.insert(branch.into(), rev.clone());
+        self.0.locked().refs.insert(branch.into(), rev.clone());
         rev
     }
 
     /// The world's time, read without moving it.
     pub fn now(&self) -> DateTime<Utc> {
-        self.0.borrow().now
+        self.0.locked().now
     }
 
     /// The branches the repository holds, by name.
     pub fn branches(&self) -> Vec<String> {
-        self.0.borrow().refs.keys().cloned().collect()
+        self.0.locked().refs.keys().cloned().collect()
     }
 
     pub fn tip(&self, branch: &str) -> Rev {
-        self.0.borrow().refs[branch].clone()
+        self.0.locked().refs[branch].clone()
     }
 
     pub fn tree(&self, rev: &Rev) -> Tree {
-        self.0.borrow().commits[rev].tree.clone()
+        self.0.locked().commits[rev].tree.clone()
     }
 
     pub fn parents(&self, rev: &Rev) -> Vec<Rev> {
-        self.0.borrow().commits[rev].parents.clone()
+        self.0.locked().commits[rev].parents.clone()
     }
 
     pub fn message(&self, rev: &Rev) -> String {
-        self.0.borrow().commits[rev].message.clone()
+        self.0.locked().commits[rev].message.clone()
     }
 
     /// The first-parent history of a branch, newest first.
     pub fn first_parents(&self, branch: &str) -> Vec<Rev> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         let mut out = Vec::new();
         let mut at = inner.refs.get(branch).cloned();
         while let Some(r) = at {
@@ -702,7 +717,7 @@ impl World {
     }
 
     pub fn is_ancestor(&self, ancestor: &Rev, of: &Rev) -> bool {
-        Self::ancestors(&self.0.borrow(), of).contains(ancestor)
+        Self::ancestors(&self.0.locked(), of).contains(ancestor)
     }
 
     fn ancestors(inner: &Inner, rev: &Rev) -> BTreeSet<Rev> {
@@ -725,63 +740,63 @@ impl World {
     }
 
     pub fn moves(&self) -> Vec<MoveRecord> {
-        self.0.borrow().moves.clone()
+        self.0.locked().moves.clone()
     }
 
     /// How many merges have been formed, conflicts included.
     pub fn forms(&self) -> usize {
-        self.0.borrow().forms
+        self.0.locked().forms
     }
 
     /// How many reads fetched a branch kept on a remote (129).
     pub fn fetches(&self) -> usize {
-        self.0.borrow().fetches
+        self.0.locked().fetches
     }
 
     /// How many times a branch's records were read afresh, as a round
     /// reads them, rather than as the host holds them (129; design D16).
     pub fn state_reads(&self) -> usize {
-        self.0.borrow().state_reads.get()
+        self.0.locked().state_reads.get()
     }
 
     /// How many times a branch's revision was read, fetched or as held
     /// (129).
     pub fn revision_reads(&self) -> usize {
-        self.0.borrow().revision_reads
+        self.0.locked().revision_reads
     }
 
     /// How many times a file of a revision was read, a policy among them
     /// (129).
     pub fn file_reads(&self) -> usize {
-        self.0.borrow().file_reads.values().sum()
+        self.0.locked().file_reads.values().sum()
     }
 
     /// How many times the file `path` of a revision was read (129).
     pub fn reads_of(&self, path: &str) -> usize {
-        self.0.borrow().file_reads.get(path).copied().unwrap_or(0)
+        self.0.locked().file_reads.get(path).copied().unwrap_or(0)
     }
 
     /// `branch` at `at`, as a bolt's is kept, with no place of it.
     pub fn set_branch(&self, branch: &str, at: &Rev) {
-        self.0.borrow_mut().refs.insert(branch.into(), at.clone());
+        self.0.locked().refs.insert(branch.into(), at.clone());
     }
 
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
     /// every host's copy of it starts at that revision (124).
     pub fn on_remote(&self, branch: &str) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
         inner.remote.insert(branch.into(), at);
     }
 
     /// Whether `branch` is kept on a remote.
     pub fn is_on_remote(&self, branch: &str) -> bool {
-        self.0.borrow().remote.contains_key(branch)
+        self.0.locked().remote.contains_key(branch)
     }
 
     /// This host's copy of `branch`, set by hand.
     pub fn set_copy(&self, branch: &str, at: Option<&Rev>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         assert!(
             inner.remote.contains_key(branch),
             "{branch} is on no remote"
@@ -792,7 +807,7 @@ impl World {
 
     /// This host's copy of `branch`, `None` when it has none.
     pub fn copy_of(&self, branch: &str) -> Option<Rev> {
-        World::copy_here(&self.0.borrow(), branch).flatten()
+        World::copy_here(&self.0.locked(), branch).flatten()
     }
 
     /// This host's copy of `branch`: `None` for a branch on no remote.
@@ -804,18 +819,18 @@ impl World {
 
     /// The next `n` levellings of any copy fail with `why`, as on git's lock.
     pub fn fail_levels(&self, n: usize, why: &str) {
-        self.0.borrow_mut().level_fails = Some((n, why.into()));
+        self.0.locked().level_fails = Some((n, why.into()));
     }
 
     /// How many levellings set a copy.
     pub fn levels(&self) -> usize {
-        self.0.borrow().levels
+        self.0.locked().levels
     }
 
     /// 152, record 0124 (design D10): from now the forge refuses each move
     /// of `branch` with `words`, or, with `None`, takes them again.
     pub fn forge_refuses(&self, branch: &str, words: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match words {
             Some(w) => inner.forge_refuses.insert(branch.into(), w.into()),
             None => inner.forge_refuses.remove(branch),
@@ -824,18 +839,18 @@ impl World {
 
     /// Each move the forge refused, by branch, in order.
     pub fn refused_moves(&self) -> Vec<String> {
-        self.0.borrow().refusals_of_moves.clone()
+        self.0.locked().refusals_of_moves.clone()
     }
 
     pub fn crash(&self, crash: Crash) {
-        self.0.borrow_mut().crash = Some(crash);
+        self.0.locked().crash = Some(crash);
     }
 
     // -- the check ---------------------------------------------------------
 
     /// A check reading the paths under `prefix`, tagged `gate`.
     pub fn task(&self, name: &str, prefix: &str) {
-        self.0.borrow_mut().tasks.push(TaskDef {
+        self.0.locked().tasks.push(TaskDef {
             name: name.into(),
             prefix: prefix.into(),
             tags: BTreeSet::from(["gate".to_string()]),
@@ -843,11 +858,11 @@ impl World {
     }
 
     /// `task` fails on any revision whose tree satisfies `when`.
-    pub fn fails_when(&self, task: &str, when: impl Fn(&Tree) -> bool + 'static) {
+    pub fn fails_when(&self, task: &str, when: impl Fn(&Tree) -> bool + Send + Sync + 'static) {
         self.0
-            .borrow_mut()
+            .locked()
             .fail_rules
-            .push((task.into(), Rc::new(when)));
+            .push((task.into(), Arc::new(when)));
     }
 
     /// `task` fails on any revision holding `path` with `content`.
@@ -860,108 +875,108 @@ impl World {
     /// the tree, and are never replayed.
     pub fn flaky(&self, task: &str, outcomes: &[Outcome]) {
         self.0
-            .borrow_mut()
+            .locked()
             .flaky
             .insert(task.into(), outcomes.iter().copied().collect());
     }
 
     /// Keeping a session run's result on its place fails from now.
     pub fn keeping_fails(&self, fails: bool) {
-        self.0.borrow_mut().keeping_fails = fails;
+        self.0.locked().keeping_fails = fails;
     }
 
     /// `task` runs past any time limit, which cuts it off: it has no
     /// result and is named missing (time-limit-1 66).
     pub fn hangs(&self, task: &str) {
-        self.0.borrow_mut().hang.insert(task.into());
+        self.0.locked().hang.insert(task.into());
     }
 
     /// `task` ends in time again, as on a host that keeps up once more.
     pub fn ends_in_time(&self, task: &str) {
-        self.0.borrow_mut().hang.remove(task);
+        self.0.locked().hang.remove(task);
     }
 
     /// Runs leave `task` without a result, as a runner that skips it.
     pub fn skips(&self, task: &str) {
-        self.0.borrow_mut().skip.insert(task.into());
+        self.0.locked().skip.insert(task.into());
     }
 
     /// Runs give `task` a result again, as a runner that no longer skips
     /// it.
     pub fn stops_skipping(&self, task: &str) {
-        self.0.borrow_mut().skip.remove(task);
+        self.0.locked().skip.remove(task);
     }
 
     /// The runner keeps `task` out of its CI mode: never run, missing, and
     /// named kept out (ADR 0044); and a submission whose gate requires it
     /// is refused (ADR 0050).
     pub fn keeps_out(&self, task: &str) {
-        self.0.borrow_mut().kept_out.insert(task.into());
+        self.0.locked().kept_out.insert(task.into());
     }
 
     /// The runner lets `task` run in its CI mode again, as a submission
     /// that changes its setting does.
     pub fn lets_run(&self, task: &str) {
-        self.0.borrow_mut().kept_out.remove(task);
+        self.0.locked().kept_out.remove(task);
     }
 
     /// Asking the runner which required checks it keeps out of CI fails
     /// from now, for `why`; `None` lets it answer again (ADR 0050).
     pub fn kept_out_fails(&self, why: Option<&str>) {
-        self.0.borrow_mut().kept_out_fails = why.map(String::from);
+        self.0.locked().kept_out_fails = why.map(String::from);
     }
 
     /// Every worktree the runner was asked in which required checks it
     /// keeps out of CI, in order.
     pub fn asked_kept_out(&self) -> Vec<PathBuf> {
-        self.0.borrow().asked_kept_out.clone()
+        self.0.locked().asked_kept_out.clone()
     }
 
     /// 140: the runner reads every check as affected from now, as the
     /// command runner does; `false` lets it narrow again.
     pub fn reads_every(&self, every: bool) {
-        self.0.borrow_mut().reads_every = every;
+        self.0.locked().reads_every = every;
     }
 
     /// 140: asking the runner's affected reading fails from now, for
     /// `why`; `None` lets it answer again.
     pub fn reads_fail(&self, why: Option<&str>) {
-        self.0.borrow_mut().reads_fail = why.map(String::from);
+        self.0.locked().reads_fail = why.map(String::from);
     }
 
     /// 140: every change the runner's affected reading was asked of, in
     /// order.
     pub fn read_pairs(&self) -> Vec<(Rev, Rev)> {
-        self.0.borrow().read_pairs.clone()
+        self.0.locked().read_pairs.clone()
     }
 
     /// Every head published for its submission, in order (82).
     pub fn published(&self) -> Vec<Rev> {
-        self.0.borrow().published.clone()
+        self.0.locked().published.clone()
     }
 
     /// Every fetch of one candidate by its own ref, by the host that
     /// fetched it, its branch and its id, in order (record 0118).
     pub fn candidate_fetches(&self) -> Vec<(String, String, String)> {
-        self.0.borrow().candidate_fetches.clone()
+        self.0.locked().candidate_fetches.clone()
     }
 
     /// The runner says `task` took `ms` in `attempts` tries, and the run
     /// took the sum against an estimate of twice it (119).
     pub fn takes(&self, task: &str, ms: u64, attempts: u32) {
-        self.0.borrow_mut().took.insert(task.into(), (ms, attempts));
+        self.0.locked().took.insert(task.into(), (ms, attempts));
     }
 
     /// The runner answers `task` from an earlier run, a pass, whatever the
     /// request asks of replays, as a runner's own cache may (38).
     pub fn replays(&self, task: &str) {
-        self.0.borrow_mut().replays.insert(task.into());
+        self.0.locked().replays.insert(task.into());
     }
 
     /// Runs leave `task` not run, for `reason` (could-not-run-1 114);
     /// `None` lets it run again.
     pub fn cannot_run(&self, task: &str, reason: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match reason {
             Some(r) => inner.cannot_run.insert(task.into(), r.into()),
             None => inner.cannot_run.remove(task),
@@ -972,7 +987,7 @@ impl World {
     /// a container engine that answers, as its look says; with `None`, it
     /// meets it again (84; record 0074).
     pub fn engine_unmet(&self, why: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match why {
             Some(w) => inner.unmet.insert(host, w.into()),
@@ -984,7 +999,7 @@ impl World {
     /// limit, for `why`, as its look says of a policy that states one; with
     /// `None`, it holds one again (84, 87; design D2).
     pub fn memory_unmet(&self, why: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match why {
             Some(w) => inner.memory_unmet.insert(host, w.into()),
@@ -995,7 +1010,7 @@ impl World {
     /// This world's host's executor holds a run's memory limit from now,
     /// as an executor the fake does not stand for would.
     pub fn holds_memory(&self) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         inner.holds_memory.insert(host);
     }
@@ -1003,7 +1018,7 @@ impl World {
     /// Each look at the container engine, by the host that looked, in
     /// order.
     pub fn engine_looks(&self) -> Vec<String> {
-        self.0.borrow().looks.clone()
+        self.0.locked().looks.clone()
     }
 
     /// From now, this world's host runs the system Nix names `system`, a
@@ -1011,7 +1026,7 @@ impl World {
     /// host is until this is asked (84; record 0097, design D8). A run
     /// notes its host's system as it starts.
     pub fn nix_system(&self, system: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match system {
             Some(s) => inner.nix_systems.insert(host, s.into()),
@@ -1023,7 +1038,7 @@ impl World {
     /// run it reports; with `None`, none, as every host does until this is
     /// asked (138; design D9).
     pub fn grant(&self, grant: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match grant {
             Some(g) => inner.grants.insert(host, g.into()),
@@ -1034,7 +1049,7 @@ impl World {
     /// From now, this world's host's executor reports refusing every run
     /// it is asked of `words`; with `None`, nothing (139; design D9).
     pub fn refuses(&self, words: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match words {
             Some(w) => inner.refuses.insert(host, w.into()),
@@ -1047,7 +1062,7 @@ impl World {
     /// (139; design D8, D9). A report it cannot read outweighs what it
     /// would report.
     pub fn refusals_unread(&self, words: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         match words {
             Some(w) => inner.refusals_unread.insert(host, w.into()),
@@ -1058,60 +1073,60 @@ impl World {
     /// Each ask of what a host's executor refused a run, by the host that
     /// asked, in order.
     pub fn refusal_looks(&self) -> Vec<String> {
-        self.0.borrow().refusal_looks.clone()
+        self.0.locked().refusal_looks.clone()
     }
 
     /// Each ask whether the host's system was switched during a run, by
     /// the host that asked, in order.
     pub fn system_looks(&self) -> Vec<String> {
-        self.0.borrow().system_looks.clone()
+        self.0.locked().system_looks.clone()
     }
 
     /// Each start's place, with the places live as it started, in order of
     /// starting.
     pub fn live_at_each_start(&self) -> Vec<(String, Vec<String>)> {
-        self.0.borrow().live_at_start.clone()
+        self.0.locked().live_at_start.clone()
     }
 
     /// The next start finds its place made and stops before starting.
     pub fn crash_next_start(&self) {
-        self.0.borrow_mut().crash_start = true;
+        self.0.locked().crash_start = true;
     }
 
     /// Starts from now fail with `words` once the host's count admits
     /// them, before any check runs, as a `[tests] toolchain` that fails to
     /// enter does (114); `None` lets them start again.
     pub fn start_fails(&self, words: Option<&str>) {
-        self.0.borrow_mut().start_fails = words.map(str::to_string);
+        self.0.locked().start_fails = words.map(str::to_string);
     }
 
     /// Checkouts of combinations from now cannot be made, failing with
     /// `words`; `None` lets them be made again.
     pub fn checkout_fails(&self, words: Option<&str>) {
-        self.0.borrow_mut().checkout_fails = words.map(str::to_string);
+        self.0.locked().checkout_fails = words.map(str::to_string);
     }
 
     /// The next `n` starts fail as a forge's 5xx answer, as a pool's
     /// would whose forge could not answer, before anything starts.
     pub fn unanswer_starts(&self, n: usize) {
-        self.0.borrow_mut().unanswered_starts = n;
+        self.0.locked().unanswered_starts = n;
     }
 
     /// How many of those are still to fail.
     pub fn unanswered_starts_left(&self) -> usize {
-        self.0.borrow().unanswered_starts
+        self.0.locked().unanswered_starts
     }
 
     /// The next start is refused at the host's bound, as when another
     /// repository's run took the last one after the round counted (71).
     pub fn refuse_next_start(&self) {
-        self.0.borrow_mut().refuse_start = true;
+        self.0.locked().refuse_start = true;
     }
 
     /// The next hold of a part finds the host at its bound, as when
     /// another repository's run took the last one (71).
     pub fn refuse_next_hold(&self) {
-        self.0.borrow_mut().refuse_hold = true;
+        self.0.locked().refuse_hold = true;
     }
 
     /// From now, each release of a place and each outcome pushed asks for
@@ -1119,13 +1134,13 @@ impl World {
     /// gives it back at once: what a round holds between its decision and
     /// its starts (rule core.49).
     pub fn probe_holds(&self, probe: bool) {
-        self.0.borrow_mut().probe_holds = probe;
+        self.0.locked().probe_holds = probe;
     }
 
     /// What each ask [`World::probe_holds`] made was answered: whether a
     /// session's room was there.
     pub fn probed(&self) -> Vec<bool> {
-        self.0.borrow().probed.clone()
+        self.0.locked().probed.clone()
     }
 
     /// An agent's ask for a session's room meanwhile, where asked for.
@@ -1139,13 +1154,13 @@ impl World {
     /// Every part of the host's bound held so far, by kind, in order
     /// (record 0087).
     pub fn holds(&self) -> Vec<RunKind> {
-        self.0.borrow().holds.clone()
+        self.0.locked().holds.clone()
     }
 
     /// The parts of this world's host's bound held and not yet started
     /// (record 0087).
     pub fn parts_held(&self) -> usize {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         inner
             .parts
             .iter()
@@ -1156,12 +1171,12 @@ impl World {
 
     /// Runs started from now stay running until completed.
     pub fn hold_runs(&self, hold: bool) {
-        self.0.borrow_mut().hold = hold;
+        self.0.locked().hold = hold;
     }
 
     /// Complete the held run on `revision`.
     pub fn complete(&self, revision: &Rev) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let mut any = false;
         for r in inner.runs.iter_mut() {
             if r.request.revision == *revision && r.live() {
@@ -1176,14 +1191,14 @@ impl World {
     /// 3339, as the check seam's times of a finished run say (153).
     pub fn times(&self, task: &str, started: &str, ended: &str) {
         self.0
-            .borrow_mut()
+            .locked()
             .times
             .insert(task.to_string(), (started.to_string(), ended.to_string()));
     }
 
     /// The live run on `revision` says this of its tasks until it ends.
     pub fn says_tasks(&self, revision: &Rev, tasks: &[TaskProgress]) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let n = inner
             .runs
             .iter()
@@ -1194,18 +1209,18 @@ impl World {
 
     /// Asking after a run's tasks fails from now.
     pub fn tasks_fail(&self, fail: bool) {
-        self.0.borrow_mut().tasks_fail = fail;
+        self.0.locked().tasks_fail = fail;
     }
 
     pub fn complete_all(&self) {
-        for r in self.0.borrow_mut().runs.iter_mut() {
+        for r in self.0.locked().runs.iter_mut() {
             r.complete = true;
         }
     }
 
     /// The executor running on `revision` stops before reporting.
     pub fn lose(&self, revision: &Rev) {
-        for r in self.0.borrow_mut().runs.iter_mut() {
+        for r in self.0.locked().runs.iter_mut() {
             if r.request.revision == *revision {
                 r.lost = true;
             }
@@ -1213,14 +1228,14 @@ impl World {
     }
 
     pub fn host_limit(&self, limit: usize) {
-        self.0.borrow_mut().host_limit = Some(limit);
+        self.0.locked().host_limit = Some(limit);
     }
 
     /// From now, this world's host has no room for a run: its bound is 0,
     /// whatever another host's is, as a lead that leaves its branch's runs
     /// to other hosts has.
     pub fn no_room(&self) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         inner.full.insert(host);
     }
@@ -1228,7 +1243,7 @@ impl World {
     /// From now, this world's host has room again, as one whose other runs
     /// have ended.
     pub fn has_room(&self) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         inner.full.remove(&host);
     }
@@ -1236,7 +1251,7 @@ impl World {
     /// From now, `n` runs of other repositories go on this world's host,
     /// counted with its own against its bound (71).
     pub fn other_runs(&self, n: usize) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         inner.other_runs.insert(host, n);
     }
@@ -1244,7 +1259,7 @@ impl World {
     /// From now, the host's results are recorded signed by `signer`, as
     /// on a branch whose records are on its remote (78).
     pub fn signs_as(&self, signer: &str) {
-        self.0.borrow_mut().signer = Some(signer.into());
+        self.0.locked().signer = Some(signer.into());
     }
 
     /// From now, this world's host signs with a key no branch's policy
@@ -1252,7 +1267,7 @@ impl World {
     /// results it records are never read back, and its records answer that
     /// its runs count for no branch (78, 87).
     pub fn key_unlisted(&self, unlisted: bool) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let host = inner.host.clone();
         if unlisted {
             inner.unlisted.insert(host);
@@ -1264,13 +1279,13 @@ impl World {
     /// From now, this world's host is `host`: what it observes is its own
     /// (73).
     pub fn be_host(&self, host: &str) {
-        self.0.borrow_mut().host = host.into();
+        self.0.locked().host = host.into();
     }
 
     /// From now, the host lacks `rev`'s objects, or, with `false`, holds
     /// them again (64, 124).
     pub fn lack(&self, rev: &Rev, lacking: bool) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match lacking {
             true => inner.lacking.insert(rev.clone()),
             false => inner.lacking.remove(rev),
@@ -1280,7 +1295,7 @@ impl World {
     /// From now, `origin` refuses this host's reads of `branch` with
     /// `said`; with `None`, it answers them again (133).
     pub fn refuse_reads(&self, branch: &str, said: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
         match said {
             Some(said) => inner.refused_branch.insert(key, said.into()),
@@ -1292,7 +1307,7 @@ impl World {
     /// with `said`: a read answers the records as last read, stale, and a
     /// write fails; with `None`, it answers them again (80, 133).
     pub fn refuse_state_reads(&self, branch: &str, said: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
         match said {
             Some(said) => inner.refused_state.insert(key, said.into()),
@@ -1304,7 +1319,7 @@ impl World {
     /// nothing answered from what was last read; with `None`, they are
     /// read again (129).
     pub fn fail_state_reads(&self, branch: &str, said: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match said {
             Some(said) => inner.failed_state.insert(branch.into(), said.into()),
             None => inner.failed_state.remove(branch),
@@ -1314,24 +1329,24 @@ impl World {
     /// From now, every list of the repository's records fails with `said`;
     /// with `None`, they are listed again (26, 129).
     pub fn fail_state_list(&self, said: Option<&str>) {
-        self.0.borrow_mut().failed_list = said.map(Into::into);
+        self.0.locked().failed_list = said.map(Into::into);
     }
 
     /// From now, the repository's git directory is gone from the host, or
     /// with `false` is there again (129).
     pub fn repository_gone(&self, gone: bool) {
-        self.0.borrow_mut().repository_gone = gone;
+        self.0.locked().repository_gone = gone;
     }
 
     /// Whether the repository's git directory is gone from the host.
     pub fn is_repository_gone(&self) -> bool {
-        self.0.borrow().repository_gone
+        self.0.locked().repository_gone
     }
 
     /// `name`, a remote's tracking branch such as `origin/main`, as last
     /// fetched to the host: at `at`, or with `None` held no more (129).
     pub fn set_tracking(&self, name: &str, at: Option<&Rev>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match at {
             Some(at) => inner.tracking.insert(name.into(), at.clone()),
             None => inner.tracking.remove(name),
@@ -1341,14 +1356,14 @@ impl World {
     /// From now, every list of the repository's refs fails with `said`;
     /// with `None`, they are listed again (129).
     pub fn fail_ref_list(&self, said: Option<&str>) {
-        self.0.borrow_mut().failed_refs = said.map(Into::into);
+        self.0.locked().failed_refs = said.map(Into::into);
     }
 
     /// Every revision a ref the host holds names, a branch, its copy of a
     /// branch kept on a remote, or a remote's tracking branch, each once,
     /// with nothing fetched (129).
     pub fn tips(&self) -> Result<Vec<Rev>> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         if let Some(said) = &inner.failed_refs {
             bail!("{said}");
         }
@@ -1376,7 +1391,7 @@ impl World {
     /// on a remote, or a remote's tracking branch, has `path` in its tree,
     /// with nothing fetched (129).
     pub fn holds_path(&self, path: &str) -> Result<bool> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         if let Some(said) = &inner.failed_refs {
             bail!("{said}");
         }
@@ -1396,7 +1411,7 @@ impl World {
 
     /// This host's refusal document of `branch`, as kept (133).
     pub fn refusal(&self, branch: &str) -> Option<String> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
         let doc = inner.refusals.get(&key)?;
         Some(String::from_utf8(doc.clone()).expect("a refusal is JSON"))
@@ -1421,7 +1436,7 @@ impl World {
 
     /// Every run started on a pool.
     pub fn launches(&self) -> Vec<sluice_seams::Launch> {
-        self.0.borrow().launches.clone()
+        self.0.locked().launches.clone()
     }
 
     /// The next start on a pool fails: `unanswered`, as a dispatch whose
@@ -1429,28 +1444,28 @@ impl World {
     /// kept among the launches (134); otherwise as one the forge refused,
     /// which starts nothing.
     pub fn fail_next_launch(&self, unanswered: bool) {
-        self.0.borrow_mut().launch_fails = Some(unanswered);
+        self.0.locked().launch_fails = Some(unanswered);
     }
 
     /// The pool's job under `claim` has ended: lost, cancelled, or done.
     /// Record 0122 (design D12): the pool's job of `claim` stands as `job`.
     pub fn move_job(&self, claim: &str, job: sluice_seams::Job) {
-        self.0.borrow_mut().jobs.insert(claim.into(), job);
+        self.0.locked().jobs.insert(claim.into(), job);
     }
 
     pub fn end_job(&self, claim: &str) {
-        self.0.borrow_mut().jobs_ended.insert(claim.into());
+        self.0.locked().jobs_ended.insert(claim.into());
     }
 
     /// Every read of a pool's job fails with `words` from now, or, with
     /// `None`, is answered again (77, 133).
     pub fn refuse_jobs(&self, words: Option<&str>) {
-        self.0.borrow_mut().jobs_refused = words.map(String::from);
+        self.0.locked().jobs_refused = words.map(String::from);
     }
 
     /// Every branch a pool was woken for.
     pub fn wakes(&self) -> Vec<String> {
-        self.0.borrow().wakes.clone()
+        self.0.locked().wakes.clone()
     }
 
     /// From now, `task`'s reported key is one the candidate's tree does
@@ -1459,7 +1474,7 @@ impl World {
     /// key does not hash to it`, naming no file (C.6, 20; design D6 of
     /// `a-signed-run-without-a-sandbox-proves-its-passes`).
     pub fn forges(&self, task: &str) {
-        self.0.borrow_mut().forged.insert(task.into());
+        self.0.locked().forged.insert(task.into());
     }
 
     /// From now, `task`'s key names `file` among its inputs, as a task
@@ -1469,7 +1484,7 @@ impl World {
     /// `None`, its key names no such file again (the decision
     /// `a-key-the-tree-does-not-bear-out-holds-the-branch`).
     pub fn lacks(&self, task: &str, file: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match file {
             Some(f) => inner.lacks.insert(task.into(), f.into()),
             None => inner.lacks.remove(task),
@@ -1511,19 +1526,19 @@ impl World {
     /// store a run could not write holds neither. `None` keeps proof
     /// again.
     pub fn keeps_no_proof(&self, store: Option<&str>) {
-        self.0.borrow_mut().no_proof = store.map(str::to_string);
+        self.0.locked().no_proof = store.map(str::to_string);
     }
 
     /// The system the host's executor is, as `(os, arch)`: `linux` on
     /// `x86_64` unless set.
     pub fn platform(&self, os: &str, arch: &str) {
-        self.0.borrow_mut().platform = (os.into(), arch.into());
+        self.0.locked().platform = (os.into(), arch.into());
     }
 
     /// Every run request, in order of starting.
     pub fn requests(&self) -> Vec<RunRequest> {
         self.0
-            .borrow()
+            .locked()
             .runs
             .iter()
             .map(|r| r.request.clone())
@@ -1535,7 +1550,7 @@ impl World {
     /// in the order they started.
     pub fn run_starts(&self) -> Vec<String> {
         self.0
-            .borrow()
+            .locked()
             .runs
             .iter()
             .map(|r| r.started.clone())
@@ -1548,12 +1563,12 @@ impl World {
 
     /// Runs neither finished nor ended: a process group still running.
     pub fn live_runs(&self) -> usize {
-        self.0.borrow().runs.iter().filter(|r| r.live()).count()
+        self.0.locked().runs.iter().filter(|r| r.live()).count()
     }
 
     /// Every check an executor observed, in order: `(task, hash, outcome)`.
     pub fn observed(&self) -> Vec<(String, String, Outcome)> {
-        self.0.borrow().observed.clone()
+        self.0.locked().observed.clone()
     }
 
     fn task_hash(task: &TaskDef, tree: &Tree) -> String {
@@ -1913,57 +1928,57 @@ impl World {
     // -- the place ---------------------------------------------------------
 
     pub fn live_places(&self) -> Vec<String> {
-        self.0.borrow().places.keys().cloned().collect()
+        self.0.locked().places.keys().cloned().collect()
     }
 
     pub fn made_places(&self) -> Vec<String> {
-        self.0.borrow().made.clone()
+        self.0.locked().made.clone()
     }
 
     /// Each session place released, with the `[tests] release` text of the
     /// policy it was released under, or `None` for its last run's.
     pub fn session_releases(&self) -> Vec<(String, Option<String>)> {
-        self.0.borrow().session_releases.clone()
+        self.0.locked().session_releases.clone()
     }
 
     /// Session places adopted and not yet released.
     pub fn adopted_places(&self) -> Vec<String> {
-        self.0.borrow().adopted.clone()
+        self.0.locked().adopted.clone()
     }
 
     pub fn released_places(&self) -> Vec<String> {
-        self.0.borrow().released.clone()
+        self.0.locked().released.clone()
     }
 
     /// The next release of a candidate's place fails and keeps the place,
     /// as a release command that fails does.
     pub fn fail_next_release(&self) {
-        self.0.borrow_mut().fail_release = true;
+        self.0.locked().fail_release = true;
     }
 
     /// A kept log's text, by where the records seam said it is (20).
     pub fn kept_log(&self, at: &str) -> Option<String> {
-        self.0.borrow().logs.get(at).cloned()
+        self.0.locked().logs.get(at).cloned()
     }
 
     /// Previews made and not yet released, as the place seam lists them.
     pub fn live_previews(&self) -> Vec<PreviewPlace> {
-        self.0.borrow().previews.values().cloned().collect()
+        self.0.locked().previews.values().cloned().collect()
     }
 
     /// Each preview released, and whether it was kept as failed.
     pub fn preview_releases(&self) -> Vec<(String, bool)> {
-        self.0.borrow().preview_releases.clone()
+        self.0.locked().preview_releases.clone()
     }
 
     /// Preview commands started from now exit non-zero, or zero again.
     pub fn preview_fails(&self, fails: bool) {
-        self.0.borrow_mut().preview_fails = fails;
+        self.0.locked().preview_fails = fails;
     }
 
     /// A preview's checkout is removed by hand, with nothing released.
     pub fn remove_preview_checkout(&self, name: &str) {
-        if let Some(p) = self.0.borrow_mut().previews.get_mut(name) {
+        if let Some(p) = self.0.locked().previews.get_mut(name) {
             p.gone = true;
         }
     }
@@ -1971,25 +1986,25 @@ impl World {
     /// Every release from now fails, saying `message`; `None` lets them
     /// succeed again.
     pub fn release_fails(&self, message: Option<&str>) {
-        self.0.borrow_mut().release_fails = message.map(str::to_string);
+        self.0.locked().release_fails = message.map(str::to_string);
     }
 
     /// Every removal of scratch no record names fails from now, saying
     /// `message`; `None` lets it succeed again.
     pub fn unnamed_scratch_fails(&self, message: Option<&str>) {
-        self.0.borrow_mut().unnamed_scratch_fails = message.map(str::to_string);
+        self.0.locked().unnamed_scratch_fails = message.map(str::to_string);
     }
 
     /// Each removal of scratch no record names asked, with how many places
     /// were held then.
     pub fn unnamed_scratch_asks(&self) -> Vec<usize> {
-        self.0.borrow().unnamed_scratch_asks.clone()
+        self.0.locked().unnamed_scratch_asks.clone()
     }
 
     /// The release of the place `name` fails from now, saying `message`;
     /// `None` lets it succeed again.
     pub fn place_release_fails(&self, name: &str, message: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match message {
             Some(m) => inner.place_release_fails.insert(name.into(), m.into()),
             None => inner.place_release_fails.remove(name),
@@ -1999,35 +2014,35 @@ impl World {
     /// A candidate's place's checkout is deleted by hand, with nothing
     /// released: its record stays.
     pub fn delete_checkout(&self, name: &str) {
-        self.0.borrow_mut().deleted.insert(name.into());
+        self.0.locked().deleted.insert(name.into());
     }
 
     /// Every release asked of the place seam, by place, in order.
     pub fn release_attempts(&self) -> Vec<String> {
-        self.0.borrow().release_attempts.clone()
+        self.0.locked().release_attempts.clone()
     }
 
     /// The places freed with nothing run, in order.
     pub fn freed_places(&self) -> Vec<String> {
-        self.0.borrow().freed.clone()
+        self.0.locked().freed.clone()
     }
 
     /// Each place whose working copy was gone and whose stored release
     /// ran, in order: a release command run from what sluice held (123).
     pub fn gone_releases(&self) -> Vec<String> {
-        self.0.borrow().gone_releases.clone()
+        self.0.locked().gone_releases.clone()
     }
 
     /// The runs of the place `name` stored no release command.
     pub fn stores_no_release(&self, name: &str) {
-        self.0.borrow_mut().stored_none.insert(name.into());
+        self.0.locked().stored_none.insert(name.into());
     }
 
     // -- the driver --------------------------------------------------------
 
     /// A session's place holding `head`.
     pub fn session(&self, worktree: &str, agent: &str, head: &Rev) {
-        self.0.borrow_mut().worktrees.insert(
+        self.0.locked().worktrees.insert(
             worktree.into(),
             Session {
                 head: head.clone(),
@@ -2048,7 +2063,7 @@ impl World {
     /// 3: `worktree`'s session is on no branch, as a detached worktree's
     /// is: it names no session's work.
     pub fn detach(&self, worktree: &str) {
-        if let Some(s) = self.0.borrow_mut().worktrees.get_mut(worktree) {
+        if let Some(s) = self.0.locked().worktrees.get_mut(worktree) {
             s.detached = true;
         }
     }
@@ -2056,13 +2071,13 @@ impl World {
     /// 124: from now, a submit by name runs in a session whose harness
     /// names `agent`, as `SLUICE_AGENT` does; `None` names the branch.
     pub fn harness_names(&self, agent: Option<&str>) {
-        self.0.borrow_mut().harness_agent = agent.map(str::to_string);
+        self.0.locked().harness_agent = agent.map(str::to_string);
     }
 
     /// A worktree has `branch` checked out, at the branch's tip; `None`
     /// detaches it.
     pub fn check_out(&self, worktree: &str, branch: Option<&str>) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match branch {
             Some(b) => {
                 let head = inner.refs.get(b).cloned().expect("a branch");
@@ -2077,24 +2092,24 @@ impl World {
     /// How long the results log was when the session place `name`'s last
     /// result was kept.
     pub fn results_when_ran(&self, name: &str) -> Option<usize> {
-        self.0.borrow().results_when_ran.get(name).copied()
+        self.0.locked().results_when_ran.get(name).copied()
     }
 
     /// The clock moves on by `by`.
     pub fn advance(&self, by: Span) {
-        self.0.borrow_mut().now += by;
+        self.0.locked().now += by;
     }
 
     /// The session's worktree is removed, as its driver or a person
     /// removes it, with nothing released first.
     pub fn remove_worktree(&self, worktree: &str) {
-        self.0.borrow_mut().worktrees.remove(worktree);
+        self.0.locked().worktrees.remove(worktree);
     }
 
     /// The session's place holds `paths` beyond its commits.
     pub fn dirty(&self, worktree: &str, paths: &[&str]) {
         self.0
-            .borrow_mut()
+            .locked()
             .worktrees
             .get_mut(worktree)
             .expect("a session's place")
@@ -2104,7 +2119,7 @@ impl World {
     /// The session's place is at `path`, the path its submissions name.
     pub fn at_path(&self, worktree: &str, path: &str) {
         self.0
-            .borrow_mut()
+            .locked()
             .worktrees
             .get_mut(worktree)
             .expect("a session's place")
@@ -2116,7 +2131,7 @@ impl World {
     /// `head`, as the pull-request driver records it: no path of its own.
     pub fn opened_from(&self, worktree: &str, head: &str) {
         self.0
-            .borrow_mut()
+            .locked()
             .worktrees
             .get_mut(worktree)
             .expect("a session's place")
@@ -2128,7 +2143,7 @@ impl World {
     /// the session that submits from it (51).
     pub fn in_session(&self, worktree: &str, session: &str) {
         self.0
-            .borrow_mut()
+            .locked()
             .worktrees
             .get_mut(worktree)
             .expect("a session's place")
@@ -2139,23 +2154,23 @@ impl World {
     /// 51: `agent`'s sessions take no outcome from now: each notify is
     /// answered undelivered, and kept with [`World::undelivered`].
     pub fn not_delivering(&self, agent: &str) {
-        self.0.borrow_mut().undelivering.insert(agent.into());
+        self.0.locked().undelivering.insert(agent.into());
     }
 
     /// Every notification not delivered, in order.
     pub fn undelivered(&self) -> Vec<Notification> {
-        self.0.borrow().undelivered.clone()
+        self.0.locked().undelivered.clone()
     }
 
     /// The next notification is delivered and the process stops before
     /// it is confirmed.
     pub fn crash_after_next_notify(&self) {
-        self.0.borrow_mut().crash_notify = true;
+        self.0.locked().crash_notify = true;
     }
 
     /// Every notification delivered, in order.
     pub fn delivered(&self) -> Vec<Notification> {
-        self.0.borrow().delivered.clone()
+        self.0.locked().delivered.clone()
     }
 
     /// The notifications delivered to `agent`.
@@ -2170,19 +2185,19 @@ impl World {
 
     /// The next records write fails as if the process stopped.
     pub fn crash_next_write(&self) {
-        self.0.borrow_mut().crash_writes += 1;
+        self.0.locked().crash_writes += 1;
     }
 
     /// Another writer writes the records just before the next write.
     pub fn interfere_next_write(&self) {
-        self.0.borrow_mut().interfere += 1;
+        self.0.locked().interfere += 1;
     }
 
     /// Another process does `then` with the world each time an id is
     /// allocated, before the allocating call goes on: a round run between
     /// a submit's numbering and its write.
-    pub fn after_allocating(&self, then: impl Fn(&World, u64) + 'static) {
-        self.0.borrow_mut().after_allocating = Some(Rc::new(then));
+    pub fn after_allocating(&self, then: impl Fn(&World, u64) + Send + Sync + 'static) {
+        self.0.locked().after_allocating = Some(Arc::new(then));
     }
 
     /// The next number the records give is `n`: a branch whose records are
@@ -2190,7 +2205,7 @@ impl World {
     /// own files from the host's, so two branches may hold one number (26;
     /// record 0114).
     pub fn numbers_from(&self, n: u64) {
-        self.0.borrow_mut().next_id = n;
+        self.0.locked().next_id = n;
     }
 
     /// A branch's record file as written, in the home this host's reads
@@ -2204,7 +2219,7 @@ impl World {
     /// Every file of a branch's records, as written, in the home this
     /// host's reads of it are routed to.
     pub fn files(&self, branch: &str) -> BTreeMap<String, Vec<u8>> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         let Ok(home) = World::route(&inner, branch) else {
             return BTreeMap::new();
         };
@@ -2216,7 +2231,7 @@ impl World {
     }
 
     pub fn version(&self, branch: &str) -> u64 {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         World::route(&inner, branch)
             .ok()
             .and_then(|home| inner.lines.get(&(home, branch.to_string())))
@@ -2226,7 +2241,7 @@ impl World {
     /// Record 0122 (design D1): a branch's record file as written in the
     /// home `home`, `here` for this host's own files or a remote's name.
     pub fn file_in(&self, home: &str, branch: &str, path: &str) -> Option<String> {
-        let inner = self.0.borrow();
+        let inner = self.0.locked();
         let key = (World::home_key(&inner, home), branch.to_string());
         inner
             .lines
@@ -2245,7 +2260,7 @@ impl World {
     /// Record 0122 (design D1): put `doc` as `branch`'s home document in
     /// `home`, as a host that wrote it would have, moving no version.
     pub fn put_home(&self, home: &str, branch: &str, doc: &HomeDoc) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let key = (World::home_key(&inner, home), branch.to_string());
         let line = inner.lines.entry(key).or_default();
         line.files
@@ -2254,20 +2269,20 @@ impl World {
 
     /// Record 0122 (design D3): how many carries wrote anything.
     pub fn carries(&self) -> usize {
-        self.0.borrow().carries
+        self.0.locked().carries
     }
 
     /// Record 0122 (59): the next carry stops after its target's write,
     /// before it closes the home it carried from, as a process stopped
     /// there would.
     pub fn stop_next_carry(&self) {
-        self.0.borrow_mut().stop_carry = true;
+        self.0.locked().stop_carry = true;
     }
 
     /// 51, record 0122 (design D4): the session in `worktree` submits as
     /// made on `host`, as a session's driver names the host it ran on.
     pub fn from_host(&self, worktree: &str, host: &str) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         let session = inner
             .worktrees
             .get_mut(worktree)
@@ -2384,11 +2399,11 @@ impl World {
     /// Record 0119 (design D11): each record a pool's sign job added, by
     /// its signer and path.
     pub fn signed_adds(&self) -> Vec<(String, String, Vec<u8>)> {
-        self.0.borrow().signed_adds.clone()
+        self.0.locked().signed_adds.clone()
     }
 
     pub fn results_log(&self) -> String {
-        String::from_utf8(self.0.borrow().results.clone()).expect("records are text")
+        String::from_utf8(self.0.locked().results.clone()).expect("records are text")
     }
 
     /// A session run on `worktree`, running or ended with its record
@@ -2402,7 +2417,7 @@ impl World {
             tasks: Vec::new(),
         };
         self.0
-            .borrow_mut()
+            .locked()
             .sessions
             .insert(worktree.into(), (running, run));
     }
@@ -2410,27 +2425,27 @@ impl World {
     /// A session run started on the host, as `sluice exec` records it.
     pub fn begin_host_run(&self, run: HostRun) {
         self.0
-            .borrow_mut()
+            .locked()
             .sessions
             .insert(run.worktree.clone(), (true, run));
     }
 
     /// `worktree`'s session run's tasks, as its `sluice exec` keeps them.
     pub fn session_tasks(&self, worktree: &str, tasks: &[TaskProgress]) {
-        if let Some((_, r)) = self.0.borrow_mut().sessions.get_mut(worktree) {
+        if let Some((_, r)) = self.0.locked().sessions.get_mut(worktree) {
             r.tasks = tasks.to_vec();
         }
     }
 
     /// `worktree`'s session run has ended; its record is left behind.
     pub fn kill_session(&self, worktree: &str) {
-        if let Some((r, _)) = self.0.borrow_mut().sessions.get_mut(worktree) {
+        if let Some((r, _)) = self.0.locked().sessions.get_mut(worktree) {
             *r = false;
         }
     }
 
     pub fn hold_lock(&self, branch: &str, held: bool) {
-        let mut inner = self.0.borrow_mut();
+        let mut inner = self.0.locked();
         match held {
             true => inner.locks.insert(branch.into()),
             false => inner.locks.remove(branch),
@@ -2453,7 +2468,7 @@ impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
     /// from then (129).
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let key = (inner.host.clone(), branch.to_string());
         let on_remote = inner.remote.contains_key(branch);
@@ -2473,7 +2488,7 @@ impl Branch for FakeBranch {
     /// 129: a branch kept on a remote as this host last fetched it, with
     /// no fetch; any other as [`FakeBranch::read`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
         let Some(start) = inner.remote.get(branch) else {
             return Ok(inner.refs.get(branch).cloned());
@@ -2484,19 +2499,19 @@ impl Branch for FakeBranch {
 
     /// A revision of the world the host was not made to lack.
     fn holds(&self, rev: &Rev) -> Result<bool> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner.commits.contains_key(rev) && !inner.lacking.contains(rev))
     }
 
     fn copy(&self, branch: &str) -> Result<HostCopy> {
-        Ok(match World::copy_here(&self.0 .0.borrow(), branch) {
+        Ok(match World::copy_here(&self.0 .0.locked(), branch) {
             Some(at) => HostCopy::At(at),
             None => HostCopy::Itself,
         })
     }
 
     fn level(&self, branch: &str, expected: Option<&Rev>, to: &Rev) -> Result<Moved> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let Some(found) = World::copy_here(&inner, branch) else {
             bail!("{branch} is kept in this host's own refs, which have no copy of it to level");
         };
@@ -2521,11 +2536,11 @@ impl Branch for FakeBranch {
         *self
             .0
              .0
-            .borrow_mut()
+            .locked()
             .file_reads
             .entry(path.to_string())
             .or_default() += 1;
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let c = inner
             .commits
             .get(rev)
@@ -2535,7 +2550,7 @@ impl Branch for FakeBranch {
 
     /// A three-way merge per path, on the merge base of the two.
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.forms += 1;
         let base = World::merge_base(&inner, onto, head);
         let b = base
@@ -2573,7 +2588,7 @@ impl Branch for FakeBranch {
     }
 
     fn commit(&self, _: &str, c: &LandingCommit) -> Result<Rev> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let tree = inner.commits[&c.tree_of].tree.clone();
         Ok(World::put_commit(
             &mut inner,
@@ -2584,16 +2599,16 @@ impl Branch for FakeBranch {
     }
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
-        Ok(World::ancestors(&self.0 .0.borrow(), tip).contains(rev))
+        Ok(World::ancestors(&self.0 .0.locked(), tip).contains(rev))
     }
 
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>> {
-        Ok(World::merge_base(&self.0 .0.borrow(), a, b))
+        Ok(World::merge_base(&self.0 .0.locked(), a, b))
     }
 
     /// 122: down `tip`'s first parents to the oldest that holds `rev`.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if !World::ancestors(&inner, tip).contains(rev) {
             return Ok(None);
         }
@@ -2608,7 +2623,7 @@ impl Branch for FakeBranch {
     }
 
     fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::BeforeMove) {
             inner.crash = None;
             bail!("crashed before moving {branch}");
@@ -2637,7 +2652,7 @@ impl Branch for FakeBranch {
     }
 
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(found) = inner.refs.get(branch) {
             return Ok(Moved::Elsewhere(Some(found.clone())));
         }
@@ -2646,7 +2661,7 @@ impl Branch for FakeBranch {
     }
 
     fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let found = inner.refs.get(branch).cloned();
         if found.as_ref() != Some(expected) {
             return Ok(Moved::Elsewhere(found));
@@ -2666,7 +2681,7 @@ impl FakeTests {
     /// the dependency's words. Its log is its own, as any task's is. A
     /// check reads the paths of the tasks it depends on as its own.
     pub fn depends_on(&self, task: &str, dependency: &str) {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let deps = inner.depends.entry(task.into()).or_default();
         if !deps.iter().any(|d| d == dependency) {
             deps.push(dependency.into());
@@ -2675,13 +2690,13 @@ impl FakeTests {
 
     /// 147: every equip the check seam was asked, in order.
     pub fn equips(&self) -> Vec<Equip> {
-        self.0 .0.borrow().equips.clone()
+        self.0 .0.locked().equips.clone()
     }
 
     /// 147: each equip from now answers `steps`, as they ran; none by
     /// default.
     pub fn equip_answers(&self, steps: &[EquipStep]) {
-        self.0 .0.borrow_mut().equip_steps = steps.to_vec();
+        self.0 .0.locked().equip_steps = steps.to_vec();
     }
 
     /// The host's count: the submissions' runs it started that still go,
@@ -2712,7 +2727,7 @@ impl FakeTests {
 /// is held, and given back when it is dropped unstarted. A start that
 /// takes it moves its room to the run it starts.
 struct FakePart {
-    world: std::rc::Weak<RefCell<Inner>>,
+    world: std::sync::Weak<Mutex<Inner>>,
     host: String,
     kind: RunKind,
     /// Taken by a start, which counted it out itself.
@@ -2733,7 +2748,7 @@ impl Drop for FakePart {
             return;
         }
         if let Some(world) = self.world.upgrade() {
-            if let Ok(mut inner) = world.try_borrow_mut() {
+            if let Ok(mut inner) = world.try_lock() {
                 FakePart::give_back(&mut inner, &self.host, self.kind);
             }
         }
@@ -2745,7 +2760,7 @@ impl Tests for FakeTests {
         // The part's room moves to the run, or back to the host where the
         // start fails: either way it is held no longer.
         let mut part = part.take::<FakePart>().ok();
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(p) = part.as_mut() {
             FakePart::give_back(&mut inner, &p.host, p.kind);
             p.spent = true;
@@ -2826,7 +2841,7 @@ impl Tests for FakeTests {
     /// Record 0122 (design D3): the last run this host started in the
     /// checkout, as the supervisor's files would say, and its own start.
     fn found(&self, place: &str) -> Result<Option<sluice_seams::Found>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .runs
             .iter()
@@ -2840,7 +2855,7 @@ impl Tests for FakeTests {
     }
 
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let n: usize = run
             .0
             .strip_prefix("run-")
@@ -2868,7 +2883,7 @@ impl Tests for FakeTests {
     }
 
     fn unmet(&self, limits: &sluice_seams::Limits) -> Result<Option<String>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
         // Design D2: a limit the executor cannot hold, before any engine.
         if limits.memory.is_some() {
@@ -2887,7 +2902,7 @@ impl Tests for FakeTests {
     /// the link Nix keeps, the system the run noted as it started against
     /// the one its host runs now, in the profile's words.
     fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
         inner.system_looks.push(host.clone());
         let began = run
@@ -2909,7 +2924,7 @@ impl Tests for FakeTests {
     /// 139 (design D9): what the host's executor reports refusing the run,
     /// as the world says, each ask counted.
     fn refused(&self, _: &RunHandle) -> Result<sluice_seams::Refusals> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
         inner.refusal_looks.push(host.clone());
         Ok(
@@ -2922,7 +2937,7 @@ impl Tests for FakeTests {
     }
 
     fn bound(&self) -> Result<usize> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if inner.full.contains(&inner.host) {
             return Ok(0);
         }
@@ -2933,7 +2948,7 @@ impl Tests for FakeTests {
     /// on the host, other repositories' and sessions' among them, are
     /// under its bound.
     fn hold(&self, kind: RunKind, _branch: &str) -> Result<Option<Part>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if std::mem::take(&mut inner.refuse_hold) {
             return Ok(None);
         }
@@ -2951,7 +2966,7 @@ impl Tests for FakeTests {
         Ok(Some(Part::new(
             kind,
             FakePart {
-                world: Rc::downgrade(&self.0 .0),
+                world: Arc::downgrade(&self.0 .0),
                 host,
                 kind,
                 spent: false,
@@ -2960,7 +2975,7 @@ impl Tests for FakeTests {
     }
 
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let path = format!("dispatching {} for {}", launch.pool, launch.claim);
         if inner.crash == Some(Crash::BeforeDispatch) {
             inner.crash = None;
@@ -2994,7 +3009,7 @@ impl Tests for FakeTests {
         claim: &str,
         _remote: Option<&str>,
     ) -> Result<sluice_seams::Job> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if let Some(words) = &inner.jobs_refused {
             bail!("{words}");
         }
@@ -3019,12 +3034,12 @@ impl Tests for FakeTests {
         branch: &str,
         _remote: Option<&str>,
     ) -> Result<()> {
-        self.0 .0.borrow_mut().wakes.push(branch.into());
+        self.0 .0.locked().wakes.push(branch.into());
         Ok(())
     }
 
     fn platform(&self) -> Result<sluice_seams::Platform> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(sluice_seams::Platform {
             os: inner.platform.0.clone(),
             arch: inner.platform.1.clone(),
@@ -3032,14 +3047,14 @@ impl Tests for FakeTests {
     }
 
     fn running(&self) -> Result<Running> {
-        Ok(FakeTests::count(&self.0 .0.borrow()))
+        Ok(FakeTests::count(&self.0 .0.locked()))
     }
 
     fn session_runs(&self) -> Result<Vec<HostRun>> {
         Ok(self
             .0
              .0
-            .borrow()
+            .locked()
             .sessions
             .values()
             .filter(|(r, _)| *r)
@@ -3048,7 +3063,7 @@ impl Tests for FakeTests {
     }
 
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let revision = run
             .0
             .strip_prefix("run-")
@@ -3102,7 +3117,7 @@ impl Tests for FakeTests {
         report: &RunReport,
         dir: &std::path::Path,
     ) -> Result<()> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let kept = |t: &&TaskResult| {
             inner.no_proof.is_none()
                 || !(matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass)
@@ -3129,7 +3144,7 @@ impl Tests for FakeTests {
         _tests: &sluice_seams::Settings,
         report: &RunReport,
     ) -> Result<Proof> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let keys = std::fs::read_to_string(dir.join("keys")).unwrap_or_default();
         let kept = |t: &TaskResult| keys.lines().any(|l| l == format!("{} {}", t.task, t.hash));
         let mut proof = Proof::default();
@@ -3160,7 +3175,7 @@ impl Tests for FakeTests {
     }
 
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if inner.tasks_fail {
             bail!("reading {}'s tasks failed", run.0);
         }
@@ -3176,7 +3191,7 @@ impl Tests for FakeTests {
     /// anything; else, once it has ended, each check of its report, timed
     /// as the world's runner times it ([`World::times`]).
     fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let n: usize = run
             .0
             .strip_prefix("run-")
@@ -3214,7 +3229,7 @@ impl Tests for FakeTests {
         _tests: &Settings,
         required: &[String],
     ) -> Result<Vec<KeptOutTask>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.asked_kept_out.push(worktree.to_path_buf());
         if let Some(why) = &inner.kept_out_fails {
             bail!("{why}");
@@ -3241,7 +3256,7 @@ impl Tests for FakeTests {
     /// 147: the steps [`FakeTests::equip_answers`] set, the equip kept
     /// for [`FakeTests::equips`]; it takes no place and counts nothing.
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.equips.push(equip.clone());
         Ok(Equipped {
             steps: inner.equip_steps.clone(),
@@ -3251,7 +3266,7 @@ impl Tests for FakeTests {
     /// 140: each pair's required checks whose prefix holds a path the
     /// change alters, as a run's narrowing reads them.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.read_pairs.extend(reading.pairs.iter().cloned());
         if let Some(why) = &inner.reads_fail {
             bail!("{why}");
@@ -3316,7 +3331,7 @@ impl FakeCheckout {
     /// A place's removal, released or, when `freed`, freed with nothing
     /// run.
     fn drop_place_as(&self, name: &str, freed: bool) {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.adopted.retain(|a| a != name);
         inner.adopted_for.remove(name);
         inner.adopted_at.remove(name);
@@ -3341,7 +3356,7 @@ impl FakeCheckout {
     /// A release asked of the place `name`: counted, and refused with
     /// what the world says its release fails with.
     fn attempt(&self, name: &str) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.release_attempts.push(name.into());
         match inner
             .place_release_fails
@@ -3355,7 +3370,7 @@ impl FakeCheckout {
 
     /// When the world's clock says it is.
     fn now(&self) -> String {
-        self.0 .0.borrow().now.to_rfc3339()
+        self.0 .0.locked().now.to_rfc3339()
     }
 }
 
@@ -3407,7 +3422,7 @@ fn fake_fill(
 
 impl Checkout for FakeCheckout {
     fn materialize(&self, name: &str, rev: &Rev, _: &Settings) -> Result<Place> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(words) = &inner.checkout_fails {
             bail!("{words}");
         }
@@ -3449,7 +3464,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn adopt(&self, worktree: &str, branch: &str, _: &Settings, at: &str) -> Result<Place> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let head = inner
             .worktrees
             .get(worktree)
@@ -3476,7 +3491,7 @@ impl Checkout for FakeCheckout {
 
     fn adopted(&self, worktree: &str) -> Result<Option<Adopted>> {
         let name = format!("session/{worktree}");
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner.adopted.contains(&name).then(|| Adopted {
             branch: inner.adopted_for.get(&name).cloned().unwrap_or_default(),
             name,
@@ -3488,20 +3503,20 @@ impl Checkout for FakeCheckout {
             Some(sluice_seams::Setting::Text(t)) => Some(t.clone()),
             _ => None,
         });
-        if !self.0 .0.borrow().adopted.iter().any(|a| a == name) {
+        if !self.0 .0.locked().adopted.iter().any(|a| a == name) {
             // Record 0120: a worktree of the world's it holds nothing for
             // is released by the policy's release command all the same,
             // and nothing is kept for it, passed or failed.
             let worktree = name.strip_prefix("session/").unwrap_or(name);
             let Some(release) =
-                release.filter(|_| self.0 .0.borrow().worktrees.contains_key(worktree))
+                release.filter(|_| self.0 .0.locked().worktrees.contains_key(worktree))
             else {
                 return Ok(Released::Nothing);
             };
             self.attempt(name)?;
             self.0
                  .0
-                .borrow_mut()
+                .locked()
                 .session_releases
                 .push((name.into(), Some(release)));
             return Ok(Released::Policy);
@@ -3509,7 +3524,7 @@ impl Checkout for FakeCheckout {
         if let Err(e) = self.attempt(name) {
             // 123: kept, held: no round releases a session's place.
             let at = self.now();
-            let mut inner = self.0 .0.borrow_mut();
+            let mut inner = self.0 .0.locked();
             let failure = failed_again(inner.session_release_failed.get(name), &e, at, |_| true);
             inner.session_release_failed.insert(name.into(), failure);
             return Err(e);
@@ -3517,7 +3532,7 @@ impl Checkout for FakeCheckout {
         self.drop_place(name);
         self.0
              .0
-            .borrow_mut()
+            .locked()
             .session_releases
             .push((name.into(), release));
         Ok(if policy.is_some() {
@@ -3528,7 +3543,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn session_places(&self) -> Result<Vec<SessionPlace>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .adopted
             .iter()
@@ -3549,7 +3564,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn ran(&self, name: &str, last: &LastResult) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if inner.keeping_fails {
             bail!("the place's record could not be written");
         }
@@ -3567,7 +3582,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn checked_out(&self) -> Result<Vec<CheckedOut>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .checked_out
             .iter()
@@ -3580,7 +3595,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn made(&self) -> Result<Vec<String>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .places
             .keys()
@@ -3593,18 +3608,18 @@ impl Checkout for FakeCheckout {
         // Rule core.16: the core releases only places it made, never a
         // session's; a session's place goes only through `release_session`.
         assert!(
-            !self.0 .0.borrow().worktrees.contains_key(name) && !name.starts_with("session/"),
+            !self.0 .0.locked().worktrees.contains_key(name) && !name.starts_with("session/"),
             "sluice released a session's place {name}"
         );
-        World::probe(&mut self.0 .0.borrow_mut());
-        if self.0 .0.borrow().places.contains_key(name) {
+        World::probe(&mut self.0 .0.locked());
+        if self.0 .0.locked().places.contains_key(name) {
             self.attempt(name)?;
         }
-        if std::mem::take(&mut self.0 .0.borrow_mut().fail_release) {
+        if std::mem::take(&mut self.0 .0.locked().fail_release) {
             bail!("the release command of {name} failed");
         }
         self.drop_place(name);
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if inner.crash == Some(Crash::AfterRelease) {
             inner.crash = None;
             return Err(Stopped(format!("crashed after releasing {name}")).into());
@@ -3613,7 +3628,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn path(&self, name: &str) -> Result<Option<std::path::PathBuf>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .places
             .contains_key(name)
@@ -3621,7 +3636,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn gone(&self, name: &str) -> Result<bool> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if let Some(p) = inner.previews.get(name) {
             return Ok(p.gone);
         }
@@ -3636,7 +3651,7 @@ impl Checkout for FakeCheckout {
     fn free(&self, name: &str) -> Result<()> {
         // Rule core.16: the worktree of a session's place is left as it is.
         self.drop_place_as(name, true);
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.previews.remove(name);
         inner.stored_none.remove(name);
         Ok(())
@@ -3645,7 +3660,7 @@ impl Checkout for FakeCheckout {
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
         let mut gone = GoneRelease::default();
         {
-            let mut inner = self.0 .0.borrow_mut();
+            let mut inner = self.0 .0.locked();
             let held = inner.places.contains_key(name)
                 || inner.adopted.iter().any(|a| a == name)
                 || inner.previews.contains_key(name);
@@ -3668,7 +3683,7 @@ impl Checkout for FakeCheckout {
     /// The fake keeps no scratch directories: there is none to remove,
     /// unless the world says the removal fails.
     fn remove_unnamed_scratch(&self) -> Result<Vec<PathBuf>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let held = inner.places.len();
         inner.unnamed_scratch_asks.push(held);
         match &inner.unnamed_scratch_fails {
@@ -3686,7 +3701,7 @@ impl Checkout for FakeCheckout {
         addresses: &BTreeMap<String, String>,
         at: &str,
     ) -> Result<(Place, PreviewPlace)> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let place = |p: &PreviewPlace| Place {
             name: p.name.clone(),
             path: p.path.clone(),
@@ -3740,7 +3755,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let p = inner
             .previews
             .get_mut(name)
@@ -3750,23 +3765,23 @@ impl Checkout for FakeCheckout {
     }
 
     fn previews(&self) -> Result<Vec<PreviewPlace>> {
-        Ok(self.0 .0.borrow().previews.values().cloned().collect())
+        Ok(self.0 .0.locked().previews.values().cloned().collect())
     }
 
     fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool> {
-        let Some(p) = self.0 .0.borrow().previews.get(name).cloned() else {
+        let Some(p) = self.0 .0.locked().previews.get(name).cloned() else {
             return Ok(false);
         };
         if let Err(e) = self.attempt(name) {
             // 123: kept with what failed, held once its tries are spent.
             let failure = failed_again(p.release_failed.as_ref(), &e, self.now(), |t| t > retries);
-            if let Some(q) = self.0 .0.borrow_mut().previews.get_mut(name) {
+            if let Some(q) = self.0 .0.locked().previews.get_mut(name) {
                 q.release_failed = Some(failure);
             }
             return Err(e);
         }
         self.drop_place(name);
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.preview_releases.push((name.into(), failed.is_some()));
         match failed {
             Some(output) if p.failed.is_none() => {
@@ -3794,7 +3809,7 @@ impl Driver for FakeDriver {
     fn session(&self, worktree: &str) -> Result<Session> {
         self.0
              .0
-            .borrow()
+            .locked()
             .worktrees
             .get(worktree)
             .cloned()
@@ -3805,7 +3820,7 @@ impl Driver for FakeDriver {
     /// its work and its head; this world's host; no path and no session,
     /// whatever places the world holds (record 0090).
     fn named(&self, branch: &str) -> Result<Submitter> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(Submitter {
             agent: inner
                 .harness_agent
@@ -3823,7 +3838,7 @@ impl Driver for FakeDriver {
     /// agent where it recorded none, unless the agent's sessions take
     /// nothing.
     fn notify(&self, notification: &Notification) -> Result<Delivery> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         World::probe(&mut inner);
         let to = &notification.to;
         if inner.undelivering.contains(&to.agent) {
@@ -3874,7 +3889,7 @@ impl HomeStore for FakeHome<'_> {
     }
 
     fn read(&self) -> Result<Snapshot> {
-        let inner = self.world.0.borrow();
+        let inner = self.world.0.locked();
         Ok(
             match inner.lines.get(&(self.key.clone(), self.branch.clone())) {
                 Some(l) => Snapshot {
@@ -3892,7 +3907,7 @@ impl HomeStore for FakeHome<'_> {
     }
 
     fn read_finished(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        let inner = self.world.0.borrow();
+        let inner = self.world.0.locked();
         Ok(inner
             .lines
             .get(&(self.key.clone(), self.branch.clone()))
@@ -3904,7 +3919,7 @@ impl HomeStore for FakeHome<'_> {
     }
 
     fn write(&self, read_at: u64, changes: Changes) -> Result<Written> {
-        let mut inner = self.world.0.borrow_mut();
+        let mut inner = self.world.0.locked();
         let line = inner
             .lines
             .entry((self.key.clone(), self.branch.clone()))
@@ -3930,13 +3945,13 @@ impl HomeStore for FakeHome<'_> {
 
     /// The fakes number every home from one count.
     fn raise_past(&self, number: u64) -> Result<()> {
-        let mut inner = self.world.0.borrow_mut();
+        let mut inner = self.world.0.locked();
         inner.next_id = inner.next_id.max(number + 1);
         Ok(())
     }
 
     fn next_number(&self) -> Result<u64> {
-        let mut inner = self.world.0.borrow_mut();
+        let mut inner = self.world.0.locked();
         let id = inner.next_id;
         inner.next_id += 1;
         Ok(id)
@@ -3950,7 +3965,7 @@ fn finished_name(path: &str) -> Option<&str> {
 
 impl State for FakeState {
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let n = inner.beats.get(host).map_or(0, |(n, _)| n + 1);
         inner.beats.insert(host.into(), (n, beat.to_vec()));
         Ok(())
@@ -3960,7 +3975,7 @@ impl State for FakeState {
         Ok(self
             .0
              .0
-            .borrow()
+            .locked()
             .beats
             .iter()
             .map(|(h, (n, b))| (h.clone(), (n.to_string(), b.clone())))
@@ -3968,7 +3983,7 @@ impl State for FakeState {
     }
 
     fn observed_beat(&self, host: &str) -> Result<Option<(String, String)>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .seen_beats
             .get(&(inner.host.clone(), host.to_string()))
@@ -3976,14 +3991,14 @@ impl State for FakeState {
     }
 
     fn observe_beat(&self, host: &str, marker: &str, at: &str) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), host.to_string());
         inner.seen_beats.insert(key, (marker.into(), at.into()));
         Ok(())
     }
 
     fn observed(&self, branch: &str) -> Result<Option<(u64, String)>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(inner
             .seen
             .get(&(inner.host.clone(), branch.to_string()))
@@ -3991,14 +4006,14 @@ impl State for FakeState {
     }
 
     fn observe(&self, branch: &str, version: u64, at: &str) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         inner.seen.insert(key, (version, at.to_string()));
         Ok(())
     }
 
     fn lock<'a>(&'a self, branch: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         World::route(&inner, branch)?;
         if !inner.locks.insert(branch.into()) {
             return Ok(None);
@@ -4023,7 +4038,7 @@ impl State for FakeState {
     /// As the host holds them: no read afresh is counted (design D16).
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         let read = self.read(branch);
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         inner
             .state_reads
             .set(inner.state_reads.get().saturating_sub(1));
@@ -4031,7 +4046,7 @@ impl State for FakeState {
     }
 
     fn read(&self, branch: &str) -> Result<Snapshot> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         inner.state_reads.set(inner.state_reads.get() + 1);
         if let Some(said) = inner.failed_state.get(branch) {
             bail!("{said}");
@@ -4062,7 +4077,7 @@ impl State for FakeState {
     }
 
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if let Some(said) = inner.failed_state.get(branch) {
             bail!("{said}");
         }
@@ -4080,7 +4095,7 @@ impl State for FakeState {
     }
 
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(said) = World::state_refused(&inner, branch) {
             bail!("pushing refs/sluice/state/{branch} to origin failed: {said}");
         }
@@ -4128,7 +4143,7 @@ impl State for FakeState {
     }
 
     fn branches(&self) -> Result<Vec<String>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if let Some(said) = &inner.failed_list {
             bail!("{said}");
         }
@@ -4145,12 +4160,12 @@ impl State for FakeState {
     }
 
     fn publish_head(&self, _branch: &str, head: &Rev) -> Result<()> {
-        self.0 .0.borrow_mut().published.push(head.clone());
+        self.0 .0.locked().published.push(head.clone());
         Ok(())
     }
 
     fn fetch_heads(&self, branch: &str) -> Result<()> {
-        match World::state_refused(&self.0 .0.borrow(), branch) {
+        match World::state_refused(&self.0 .0.locked(), branch) {
             Some(said) => Err(World::refused("refs/sluice/heads/*".into(), &said)),
             None => Ok(()),
         }
@@ -4158,7 +4173,7 @@ impl State for FakeState {
 
     /// Every candidate the remote holds of the branch comes to the host.
     fn fetch_candidates(&self, branch: &str) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/*"),
@@ -4180,7 +4195,7 @@ impl State for FakeState {
     fn publish_candidate(&self, branch: &str, id: &str, rev: &Rev) -> Result<()> {
         self.0
              .0
-            .borrow_mut()
+            .locked()
             .candidates
             .insert((branch.into(), id.into()), rev.clone());
         Ok(())
@@ -4189,7 +4204,7 @@ impl State for FakeState {
     fn unpublish_candidate(&self, branch: &str, id: &str) -> Result<()> {
         self.0
              .0
-            .borrow_mut()
+            .locked()
             .candidates
             .remove(&(branch.to_string(), id.to_string()));
         Ok(())
@@ -4197,7 +4212,7 @@ impl State for FakeState {
 
     /// The candidate comes to the host where the remote holds it.
     fn fetch_candidate(&self, branch: &str, id: &str) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if let Some(said) = World::state_refused(&inner, branch) {
             return Err(World::refused(
                 format!("refs/sluice/combinations/{branch}/{id}"),
@@ -4216,7 +4231,7 @@ impl State for FakeState {
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let said = World::state_refused(&inner, branch)?;
         Some(ReadRefused {
             remote: "origin".into(),
@@ -4227,13 +4242,13 @@ impl State for FakeState {
     }
 
     fn refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         Ok(inner.refusals.get(&key).cloned())
     }
 
     fn keep_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         match doc {
             Some(doc) => inner.refusals.insert(key, doc.to_vec()),
@@ -4243,13 +4258,13 @@ impl State for FakeState {
     }
 
     fn intake_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         Ok(inner.intake_refusals.get(&key).cloned())
     }
 
     fn keep_intake_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         match doc {
             Some(doc) => inner.intake_refusals.insert(key, doc.to_vec()),
@@ -4259,13 +4274,13 @@ impl State for FakeState {
     }
 
     fn pool_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         Ok(inner.pool_refusals.get(&key).cloned())
     }
 
     fn keep_pool_refusal(&self, branch: &str, doc: Option<&[u8]>) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let key = (inner.host.clone(), branch.to_string());
         match doc {
             Some(doc) => inner.pool_refusals.insert(key, doc.to_vec()),
@@ -4277,7 +4292,7 @@ impl State for FakeState {
     /// Record 0122 (design D3, D4): as the records binding carries, by the
     /// core's one carry, between this host's own home and the remote's.
     fn carry(&self, branch: &str) -> Result<Carried> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         if !inner.locks.contains(branch) {
             bail!("carrying {branch}'s records without holding its lock");
         }
@@ -4329,7 +4344,7 @@ impl State for FakeState {
             branch: branch.into(),
         };
         let stop = || -> Result<()> {
-            let mut inner = self.0 .0.borrow_mut();
+            let mut inner = self.0 .0.locked();
             inner.carries += 1;
             if std::mem::take(&mut inner.stop_carry) {
                 bail!("stopped after carrying {branch}'s queue, before closing its home");
@@ -4340,7 +4355,7 @@ impl State for FakeState {
     }
 
     fn closed_homes(&self, branch: &str) -> Result<Vec<String>> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         let own = own_home(&inner.host);
         Ok(inner
             .lines
@@ -4357,7 +4372,7 @@ impl State for FakeState {
     }
 
     fn read_in(&self, branch: &str, home: &str) -> Result<Snapshot> {
-        let key = World::home_key(&self.0 .0.borrow(), home);
+        let key = World::home_key(&self.0 .0.locked(), home);
         FakeHome {
             world: &self.0,
             key,
@@ -4367,7 +4382,7 @@ impl State for FakeState {
     }
 
     fn read_finished_in(&self, branch: &str, home: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        let key = World::home_key(&self.0 .0.borrow(), home);
+        let key = World::home_key(&self.0 .0.locked(), home);
         FakeHome {
             world: &self.0,
             key,
@@ -4377,7 +4392,7 @@ impl State for FakeState {
     }
 
     fn allocate_id(&self, _branch: &str) -> Result<u64> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let id = inner.next_id;
         inner.next_id += 1;
         let then = inner.after_allocating.clone();
@@ -4390,16 +4405,16 @@ impl State for FakeState {
 
     /// From their own log, the lines `ask` names (design D17).
     fn results_for(&self, _: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
-        Ok(ask.answer(&self.0 .0.borrow().results))
+        Ok(ask.answer(&self.0 .0.locked().results))
     }
 
     fn verifies_own(&self, _: &str, _: &Rev) -> Result<bool> {
-        let inner = self.0 .0.borrow();
+        let inner = self.0 .0.locked();
         Ok(!inner.unlisted.contains(&inner.host))
     }
 
     fn add_signed(&self, branch: &str, signer: &str, path: &str, record: &[u8]) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         if World::route(&inner, branch)?.starts_with("here@") {
             bail!("{branch}'s records hold no signer's runs, since its policy names no signer");
         }
@@ -4410,7 +4425,7 @@ impl State for FakeState {
     }
 
     fn record_results(&self, lines: &[u8]) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         let Some(signer) = inner.signer.clone() else {
             inner.results.extend(lines);
             if inner.crash == Some(Crash::AfterResults) {
@@ -4437,7 +4452,7 @@ impl State for FakeState {
     }
 
     fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         Ok(logs
             .iter()
             .map(|l| {
@@ -4455,7 +4470,7 @@ impl State for FakeState {
         Ok(self
             .0
              .0
-            .borrow()
+            .locked()
             .progress
             .get(branch)
             .cloned()
@@ -4468,7 +4483,7 @@ impl State for FakeState {
         candidate: &str,
         tasks: Option<&[TaskProgress]>,
     ) -> Result<()> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         // As a round's: kept under the branch's lock (rule core.14).
         if !inner.locks.contains(branch) {
             bail!("keeping {branch}'s tasks without holding its lock");
@@ -4488,7 +4503,7 @@ impl State for FakeState {
 
 impl Clock for FakeClock {
     fn now(&self) -> DateTime<Utc> {
-        let mut inner = self.0 .0.borrow_mut();
+        let mut inner = self.0 .0.locked();
         inner.now += Span::seconds(1);
         inner.now
     }
@@ -4672,7 +4687,7 @@ mod tests {
         f.world
             .put_home("origin", "bolt/x", &HomeDoc::open("origin", None));
         {
-            let mut inner = f.world.0.borrow_mut();
+            let mut inner = f.world.0.locked();
             let line = inner
                 .lines
                 .entry(("origin".into(), "bolt/x".into()))

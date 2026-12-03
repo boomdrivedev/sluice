@@ -23,10 +23,9 @@
 //! the records seam that routes the branch here, and a run's tasks are
 //! kept only while that lock is held (rule core.14).
 
-use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use sluice_core::records::{
@@ -43,6 +42,7 @@ use super::pushed_refs::{Call, Pushed, PushedRefs};
 use crate::signing::dsse::Envelope;
 use crate::signing::ssh;
 use crate::signing::statement::{Claims, Held, Run, RunResult, Statement};
+use crate::Locked as _;
 
 /// Every head submitted to the remote, by its revision (82).
 const HEADS: &str = "refs/sluice/heads/*";
@@ -152,31 +152,31 @@ struct Read {
 }
 
 pub struct RemoteRefs {
-    pushed: Rc<PushedRefs>,
+    pushed: Arc<PushedRefs>,
     /// The repository as gix writes the records' objects to it, with no
     /// process (129), opened at the first write.
-    objects: OnceCell<gix::Repository>,
+    objects: std::sync::OnceLock<gix::ThreadSafeRepository>,
     own: LocalFiles,
     /// The host's locks of the branches on its remotes, one each whatever
     /// remote holds it (rule core.14).
-    locks: Rc<LocalFiles>,
+    locks: Arc<LocalFiles>,
     signing: Option<Signing>,
-    read: RefCell<BTreeMap<String, Read>>,
+    read: Mutex<BTreeMap<String, Read>>,
     /// The branches whose last read could not reach the remote, and why
     /// (80, 133).
-    stale: RefCell<BTreeMap<String, ReadRefused>>,
+    stale: Mutex<BTreeMap<String, ReadRefused>>,
     /// Statements already verified, by their blob, the signer they were
     /// read for and the digest of the key they were verified with, so a
     /// round verifies only what it has not seen and a statement verified
     /// with one branch's key is never read as verified with another's
     /// (78; rule core.22).
-    verified: RefCell<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
+    verified: Mutex<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
     /// 129: a tick's ask fetched the hosts' signs of life since
     /// [`State::beats`] last answered: the next answers from it.
-    asked: std::cell::Cell<bool>,
+    asked: std::sync::atomic::AtomicBool,
     /// 129 (design D16): every answer reads what the host process's last
     /// ask fetched, and none fetches ([`RemoteRefs::hold`]).
-    held: std::cell::Cell<bool>,
+    held: std::sync::atomic::AtomicBool,
     /// The branches whose lock this binding holds, each with whether its
     /// state was fetched, or written, since the lock was taken: a round
     /// fetches a branch's state once and reads what it fetched or wrote
@@ -188,7 +188,7 @@ pub struct RemoteRefs {
 
 /// The branches whose lock a binding holds, each with the remotes whose
 /// copy of its state was fetched or written since ([`RemoteRefs::rounds`]).
-pub(crate) type Rounds = Rc<RefCell<BTreeMap<String, BTreeSet<String>>>>;
+pub(crate) type Rounds = Arc<Mutex<BTreeMap<String, BTreeSet<String>>>>;
 
 /// `lock`, a branch's lock taken for a round: `rounds` knows the branch
 /// is locked, its state not yet fetched, while the lock lives, and
@@ -198,9 +198,7 @@ pub(crate) fn round<'a>(
     branch: &str,
     lock: Box<dyn Guard + 'a>,
 ) -> Box<dyn Guard + 'a> {
-    rounds
-        .borrow_mut()
-        .insert(branch.to_string(), BTreeSet::new());
+    rounds.locked().insert(branch.to_string(), BTreeSet::new());
     Box::new(RoundGuard {
         _lock: lock,
         rounds: rounds.clone(),
@@ -220,7 +218,7 @@ impl Guard for RoundGuard<'_> {}
 
 impl Drop for RoundGuard<'_> {
     fn drop(&mut self) {
-        self.rounds.borrow_mut().remove(&self.branch);
+        self.rounds.locked().remove(&self.branch);
     }
 }
 
@@ -228,21 +226,21 @@ impl RemoteRefs {
     /// The remote `pushed` names. It keeps no signer's key: a branch's
     /// runs are verified with the list its own policy names, handed to
     /// [`RemoteRefs::results_with`] (78; rule core.22).
-    pub fn new(common: &Path, pushed: Rc<PushedRefs>, signing: Option<Signing>) -> Self {
+    pub fn new(common: &Path, pushed: Arc<PushedRefs>, signing: Option<Signing>) -> Self {
         let own = LocalFiles::at(common.join("sluice-remote").join(pushed.remote()));
-        let locks = Rc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
+        let locks = Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
         RemoteRefs {
             pushed,
-            objects: OnceCell::new(),
+            objects: std::sync::OnceLock::new(),
             own,
             locks,
             signing,
-            read: RefCell::default(),
-            stale: RefCell::default(),
-            verified: RefCell::default(),
-            asked: std::cell::Cell::new(false),
-            held: std::cell::Cell::new(false),
-            rounds: Rc::default(),
+            read: Mutex::default(),
+            stale: Mutex::default(),
+            verified: Mutex::default(),
+            asked: std::sync::atomic::AtomicBool::new(false),
+            held: std::sync::atomic::AtomicBool::new(false),
+            rounds: Arc::default(),
         }
     }
 
@@ -255,7 +253,7 @@ impl RemoteRefs {
     /// Whether `branch`'s state on this remote is fetched in the round
     /// that holds its lock, or `known` sets it so.
     fn fresh(&self, branch: &str, known: Option<bool>) -> bool {
-        let mut rounds = self.rounds.borrow_mut();
+        let mut rounds = self.rounds.locked();
         let remote = self.remote();
         match (rounds.get_mut(branch), known) {
             (Some(fresh), Some(true)) => fresh.insert(remote.to_string()) || true,
@@ -272,13 +270,13 @@ impl RemoteRefs {
     /// the host process's last ask fetched them, with no fetch: a one-shot
     /// read's.
     pub fn hold(&self) {
-        self.held.set(true);
+        self.held.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same profile, its branches locked through `locks`, the lock the
     /// records seam takes for every branch it routes to a remote: a round
     /// keeps its tasks under the lock it took (rule core.14).
-    pub fn sharing_locks(self, locks: Rc<LocalFiles>) -> Self {
+    pub fn sharing_locks(self, locks: Arc<LocalFiles>) -> Self {
         RemoteRefs { locks, ..self }
     }
 
@@ -287,9 +285,10 @@ impl RemoteRefs {
     /// with the refusal as its stale read, or as fetched now with none,
     /// and the next [`State::beats`] answers from what was fetched.
     pub fn asked(&self, refused: Option<&ReadRefused>) -> Result<()> {
-        self.asked.set(true);
-        let mut stale = self.stale.borrow_mut();
-        for (branch, _) in fetched_branches(&self.pushed)? {
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        let fetched = fetched_branches(&self.pushed)?;
+        let mut stale = self.stale.locked();
+        for (branch, _) in fetched {
             match refused {
                 Some(r) => stale.insert(branch, r.clone()),
                 None => stale.remove(&branch),
@@ -305,7 +304,7 @@ impl RemoteRefs {
     /// Each branch it reads as last fetched, with the refusal (the change
     /// `sluice-host-answers-every-read`, design D3).
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
-        self.stale.borrow().clone()
+        self.stale.locked().clone()
     }
 
     /// Record 0122 (design D5; record 0114): raise the remote's count past
@@ -411,7 +410,7 @@ impl RemoteRefs {
 
     /// `branch`'s state at `commit`, as kept when it was last read there.
     fn state_at(&self, branch: &str, name: &str, commit: Option<String>) -> Result<Read> {
-        let kept = self.read.borrow().get(branch).cloned();
+        let kept = self.read.locked().get(branch).cloned();
         let read = match (commit, kept) {
             (None, _) => Read::default(),
             (Some(commit), Some(r)) if r.commit.as_deref() == Some(commit.as_str()) => r,
@@ -431,25 +430,30 @@ impl RemoteRefs {
                 }
             }
         };
-        self.read.borrow_mut().insert(branch.into(), read.clone());
+        self.read.locked().insert(branch.into(), read.clone());
         Ok(read)
     }
 
-    /// The repository, as gix writes objects to it.
-    fn objects(&self) -> Result<&gix::Repository> {
+    /// The repository, as gix writes objects to it: opened once, and
+    /// taken into this thread at each call, as the bound core moves between
+    /// threads.
+    fn objects(&self) -> Result<gix::Repository> {
         if let Some(repo) = self.objects.get() {
-            return Ok(repo);
+            return Ok(repo.to_thread_local());
         }
         let dir = self.pushed.git_dir();
         let repo = gix::open(dir)
             .map_err(|e| anyhow!("opening the repository at {}: {e}", dir.display()))?;
-        Ok(self.objects.get_or_init(|| repo))
+        Ok(self
+            .objects
+            .get_or_init(|| repo.into_sync())
+            .to_thread_local())
     }
 
     /// A blob of `bytes` in the repository, written with no process (129).
     fn blob(&self, bytes: &[u8]) -> Result<String> {
-        let id = self
-            .objects()?
+        let repo = self.objects()?;
+        let id = repo
             .write_blob(bytes)
             .map_err(|e| anyhow!("writing a blob: {e}"))?;
         Ok(id.to_string())
@@ -624,7 +628,7 @@ impl RemoteRefs {
         // last fetched, readable, and the read says so.
         let fetched = match self.fetch(&name) {
             Ok(f) => {
-                self.stale.borrow_mut().remove(branch);
+                self.stale.locked().remove(branch);
                 self.fresh(branch, Some(true));
                 f
             }
@@ -642,7 +646,7 @@ impl RemoteRefs {
                     said: format!("{e:#}"),
                     note: None,
                 });
-                self.stale.borrow_mut().insert(branch.into(), refused);
+                self.stale.locked().insert(branch.into(), refused);
                 Some(last.0)
             }
         };
@@ -667,7 +671,7 @@ impl RemoteRefs {
         let mut out = Vec::new();
         for (path, (oid, bytes)) in self.tree(&commit)? {
             let seen = (oid, signer.to_string(), key.digest().to_string());
-            if let Some(known) = self.verified.borrow().get(&seen) {
+            if let Some(known) = self.verified.locked().get(&seen) {
                 out.extend(known.clone().unwrap_or_default());
                 continue;
             }
@@ -683,7 +687,7 @@ impl RemoteRefs {
                 }
             };
             out.extend(lines.clone().unwrap_or_default());
-            self.verified.borrow_mut().insert(seen, lines);
+            self.verified.locked().insert(seen, lines);
         }
         Ok(out)
     }
@@ -1161,7 +1165,9 @@ impl State for RemoteRefs {
     /// 129: once a tick's ask fetched them, the next answer reads what it
     /// fetched, with no fetch of its own.
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
-        if !self.asked.replace(false) && !self.held.get() {
+        if !self.asked.swap(false, std::sync::atomic::Ordering::SeqCst)
+            && !self.held.load(std::sync::atomic::Ordering::SeqCst)
+        {
             let spec = format!(
                 "+refs/sluice/hosts/*:refs/sluice-fetched/{}/hosts/*",
                 self.remote()
@@ -1278,7 +1284,7 @@ impl State for RemoteRefs {
     }
 
     fn stale(&self, branch: &str) -> Option<ReadRefused> {
-        self.stale.borrow().get(branch).cloned()
+        self.stale.locked().get(branch).cloned()
     }
 
     fn intake_refusal(&self, branch: &str) -> Result<Option<Vec<u8>>> {
@@ -1361,7 +1367,7 @@ impl State for RemoteRefs {
     }
 
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written> {
-        let held = self.read.borrow().get(branch).cloned();
+        let held = self.read.locked().get(branch).cloned();
         let read = match held {
             Some(r) if r.version == read_at => r,
             _ => {
@@ -1400,11 +1406,11 @@ impl State for RemoteRefs {
         let commit = self.commit(&files, None, &format!("{branch} at {version}"))?;
         let name = state_ref(branch)?;
         if !self.push_leased(&commit, &name, read.commit.as_deref())? {
-            self.read.borrow_mut().remove(branch);
+            self.read.locked().remove(branch);
             self.fresh(branch, Some(false));
             return Ok(Written::Refused);
         }
-        self.read.borrow_mut().remove(branch);
+        self.read.locked().remove(branch);
         // Record 0122 (design D2): the state this write left is the state
         // this host holds of the remote, so what it reads with no fetch,
         // the home among it, is what it wrote.
@@ -1903,8 +1909,8 @@ mod tests {
     use sluice_seams::read_refused;
 
     /// A world whose `origin` holds `main`, and two hosts' clones of it.
-    fn two_hosts(name: &str) -> (World, ScratchRepo, ScratchRepo) {
-        let world = World::new(name, &[("README", "scratch\n")]);
+    fn two_hosts(kit: &weir_resident::kit::Kit, name: &str) -> (World, ScratchRepo, ScratchRepo) {
+        let world = World::new(kit, name, &[("README", "scratch\n")]);
         let (a, b) = (world.clone("a"), world.clone("b"));
         (world, a, b)
     }
@@ -1918,7 +1924,7 @@ mod tests {
     ) -> RemoteRefs {
         RemoteRefs::new(
             &repo.git_dir(),
-            Rc::new(world.pushed(repo)),
+            Arc::new(world.pushed(repo)),
             signing.map(|(signer, key)| Signing {
                 signer: signer.into(),
                 key,
@@ -2003,34 +2009,36 @@ mod tests {
     /// core.43).
     #[test]
     fn a_records_commit_names_whoever_pushes_it() {
-        let (world, a, b) = two_hosts("rr-author");
-        let named = RemoteRefs::new(
-            &a.git_dir(),
-            Rc::new(world.pushed_as(&a, Some(Rc::new(Named)))),
-            None,
-        );
-        assert_eq!(
-            named
-                .write("main", 0, put(&[("branch.json", "{}\n")]))
-                .unwrap(),
-            Written::Written(1)
-        );
-        let fake = "a fake <fake@identity.invalid>".to_string();
-        assert_eq!(
-            written_by(&world, "refs/sluice/state/main"),
-            (fake.clone(), fake)
-        );
-        let own = host(&world, &b, None);
-        assert_eq!(
-            own.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
-                .unwrap(),
-            Written::Written(2)
-        );
-        let sluice = "sluice <sluice@localhost>".to_string();
-        assert_eq!(
-            written_by(&world, "refs/sluice/state/main"),
-            (sluice.clone(), sluice)
-        );
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-author");
+            let named = RemoteRefs::new(
+                &a.git_dir(),
+                Arc::new(world.pushed_as(&a, Some(Arc::new(Named)))),
+                None,
+            );
+            assert_eq!(
+                named
+                    .write("main", 0, put(&[("branch.json", "{}\n")]))
+                    .unwrap(),
+                Written::Written(1)
+            );
+            let fake = "a fake <fake@identity.invalid>".to_string();
+            assert_eq!(
+                written_by(&world, "refs/sluice/state/main"),
+                (fake.clone(), fake)
+            );
+            let own = host(&world, &b, None);
+            assert_eq!(
+                own.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
+                    .unwrap(),
+                Written::Written(2)
+            );
+            let sluice = "sluice <sluice@localhost>".to_string();
+            assert_eq!(
+                written_by(&world, "refs/sluice/state/main"),
+                (sluice.clone(), sluice)
+            );
+        })
     }
 
     /// 62, 63, 80: the state is one ref on the remote, read from any host,
@@ -2038,36 +2046,38 @@ mod tests {
     /// exactly one is written, and the branch is listed.
     #[test]
     fn two_hosts_write_one_version_and_one_is_refused() {
-        let (world, a, b) = two_hosts("rr-write");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        let empty = ha.read("main").unwrap();
-        assert_eq!((empty.version, empty.files.len()), (0, 0));
-        {
-            let _g = ha.lock("main").unwrap().unwrap();
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-write");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            let empty = ha.read("main").unwrap();
+            assert_eq!((empty.version, empty.files.len()), (0, 0));
+            {
+                let _g = ha.lock("main").unwrap().unwrap();
+                assert_eq!(
+                    ha.write("main", 0, put(&[("branch.json", "{}\n")]))
+                        .unwrap(),
+                    Written::Written(1)
+                );
+            }
+            let seen = hb.read("main").unwrap();
+            assert_eq!(seen.version, 1);
+            assert_eq!(seen.files["branch.json"], b"{}\n");
+            assert!(!seen.files.contains_key("version"));
+            let at_a = ha.read("main").unwrap().version;
+            let at_b = hb.read("main").unwrap().version;
+            let wa = ha
+                .write("main", at_a, put(&[("branch.json", "{\"a\":1}\n")]))
+                .unwrap();
+            let wb = hb
+                .write("main", at_b, put(&[("branch.json", "{\"b\":1}\n")]))
+                .unwrap();
+            assert_eq!((wa, wb), (Written::Written(2), Written::Refused));
             assert_eq!(
-                ha.write("main", 0, put(&[("branch.json", "{}\n")]))
-                    .unwrap(),
-                Written::Written(1)
+                hb.read("main").unwrap().files["branch.json"],
+                b"{\"a\":1}\n"
             );
-        }
-        let seen = hb.read("main").unwrap();
-        assert_eq!(seen.version, 1);
-        assert_eq!(seen.files["branch.json"], b"{}\n");
-        assert!(!seen.files.contains_key("version"));
-        let at_a = ha.read("main").unwrap().version;
-        let at_b = hb.read("main").unwrap().version;
-        let wa = ha
-            .write("main", at_a, put(&[("branch.json", "{\"a\":1}\n")]))
-            .unwrap();
-        let wb = hb
-            .write("main", at_b, put(&[("branch.json", "{\"b\":1}\n")]))
-            .unwrap();
-        assert_eq!((wa, wb), (Written::Written(2), Written::Refused));
-        assert_eq!(
-            hb.read("main").unwrap().files["branch.json"],
-            b"{\"a\":1}\n"
-        );
-        assert_eq!(ha.branches().unwrap(), ["main"]);
+            assert_eq!(ha.branches().unwrap(), ["main"]);
+        })
     }
 
     /// The change `the-gate-runs-in-five-minutes`, design D6: a round,
@@ -2078,71 +2088,75 @@ mod tests {
     /// read does (rule core.5).
     #[test]
     fn a_round_fetches_the_state_once() {
-        let (world, a, b) = two_hosts("rr-round");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        assert_eq!(
-            hb.write("main", 0, put(&[("branch.json", "{}\n")]))
-                .unwrap(),
-            Written::Written(1)
-        );
-        let round = ha.lock("main").unwrap().unwrap();
-        assert_eq!(ha.read("main").unwrap().version, 1);
-        assert_eq!(
-            hb.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
-                .unwrap(),
-            Written::Written(2)
-        );
-        let fetches = world.remotes.made("fetch");
-        assert_eq!(ha.read("main").unwrap().version, 1, "read as fetched");
-        assert_eq!(world.remotes.made("fetch"), fetches, "no fetch");
-        assert_eq!(
-            ha.write("main", 1, put(&[("branch.json", "{\"a\":1}\n")]))
-                .unwrap(),
-            Written::Refused
-        );
-        let again = ha.read("main").unwrap();
-        assert_eq!(again.version, 2, "fetched again after the refusal");
-        assert_eq!(
-            ha.write("main", 2, put(&[("branch.json", "{\"a\":2}\n")]))
-                .unwrap(),
-            Written::Written(3)
-        );
-        let own = ha.read("main").unwrap();
-        assert_eq!(own.version, 3);
-        assert_eq!(own.files["branch.json"], b"{\"a\":2}\n");
-        drop(round);
-        assert_eq!(
-            hb.write("main", 3, put(&[("branch.json", "{\"b\":2}\n")]))
-                .unwrap(),
-            Written::Written(4)
-        );
-        let _next = ha.lock("main").unwrap().unwrap();
-        assert_eq!(
-            ha.read("main").unwrap().version,
-            4,
-            "the next round fetches"
-        );
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-round");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            assert_eq!(
+                hb.write("main", 0, put(&[("branch.json", "{}\n")]))
+                    .unwrap(),
+                Written::Written(1)
+            );
+            let round = ha.lock("main").unwrap().unwrap();
+            assert_eq!(ha.read("main").unwrap().version, 1);
+            assert_eq!(
+                hb.write("main", 1, put(&[("branch.json", "{\"b\":1}\n")]))
+                    .unwrap(),
+                Written::Written(2)
+            );
+            let fetches = world.remotes.made("fetch");
+            assert_eq!(ha.read("main").unwrap().version, 1, "read as fetched");
+            assert_eq!(world.remotes.made("fetch"), fetches, "no fetch");
+            assert_eq!(
+                ha.write("main", 1, put(&[("branch.json", "{\"a\":1}\n")]))
+                    .unwrap(),
+                Written::Refused
+            );
+            let again = ha.read("main").unwrap();
+            assert_eq!(again.version, 2, "fetched again after the refusal");
+            assert_eq!(
+                ha.write("main", 2, put(&[("branch.json", "{\"a\":2}\n")]))
+                    .unwrap(),
+                Written::Written(3)
+            );
+            let own = ha.read("main").unwrap();
+            assert_eq!(own.version, 3);
+            assert_eq!(own.files["branch.json"], b"{\"a\":2}\n");
+            drop(round);
+            assert_eq!(
+                hb.write("main", 3, put(&[("branch.json", "{\"b\":2}\n")]))
+                    .unwrap(),
+                Written::Written(4)
+            );
+            let _next = ha.lock("main").unwrap().unwrap();
+            assert_eq!(
+                ha.read("main").unwrap().version,
+                4,
+                "the next round fetches"
+            );
+        })
     }
 
     /// A log is appended to, and a finished record is kept beside the live
     /// ones, never read with them (130).
     #[test]
     fn appends_and_finished_records_keep_their_places() {
-        let (world, a, _b) = two_hosts("rr-append");
-        let h = host(&world, &a, None);
-        let mut c = put(&[(".finished/7.json", "{\"id\":7}\n")]);
-        c.append.insert("log.jsonl".into(), b"one\n".to_vec());
-        assert_eq!(h.write("bolt/x", 0, c).unwrap(), Written::Written(1));
-        let mut c = Changes::default();
-        c.append.insert("log.jsonl".into(), b"two\n".to_vec());
-        assert_eq!(h.write("bolt/x", 1, c).unwrap(), Written::Written(2));
-        let snap = h.read("bolt/x").unwrap();
-        assert_eq!(snap.files["log.jsonl"], b"one\ntwo\n");
-        assert!(!snap.files.keys().any(|k| k.starts_with('.')));
-        assert_eq!(
-            h.read_finished("bolt/x", "7.json").unwrap().unwrap(),
-            b"{\"id\":7}\n"
-        );
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-append");
+            let h = host(&world, &a, None);
+            let mut c = put(&[(".finished/7.json", "{\"id\":7}\n")]);
+            c.append.insert("log.jsonl".into(), b"one\n".to_vec());
+            assert_eq!(h.write("bolt/x", 0, c).unwrap(), Written::Written(1));
+            let mut c = Changes::default();
+            c.append.insert("log.jsonl".into(), b"two\n".to_vec());
+            assert_eq!(h.write("bolt/x", 1, c).unwrap(), Written::Written(2));
+            let snap = h.read("bolt/x").unwrap();
+            assert_eq!(snap.files["log.jsonl"], b"one\ntwo\n");
+            assert!(!snap.files.keys().any(|k| k.starts_with('.')));
+            assert_eq!(
+                h.read_finished("bolt/x", "7.json").unwrap().unwrap(),
+                b"{\"id\":7}\n"
+            );
+        })
     }
 
     /// 51, 130: a write putting a finished record that is there replaces
@@ -2150,30 +2164,32 @@ mod tests {
     /// too, and the live index is left as it was.
     #[test]
     fn a_finished_record_put_again_replaces_it_and_leaves_the_index() {
-        let (world, a, b) = two_hosts("rr-finished-again");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        let index = "{\"id\":5,\"state\":\"landed\",\"worktree\":\"unit/a\"}\n";
-        let mut c = put(&[(".finished/5.json", "{\"id\":5}\n")]);
-        c.append
-            .insert("finished.jsonl".into(), index.as_bytes().to_vec());
-        assert_eq!(ha.write("bolt/x", 0, c).unwrap(), Written::Written(1));
-        let delivered = "{\"id\":5,\"delivered\":\"2026-10-28T09:00:00Z\"}\n";
-        let mut c = put(&[(".finished/5.json", delivered)]);
-        c.append.insert("log.jsonl".into(), b"delivered\n".to_vec());
-        assert_eq!(ha.write("bolt/x", 1, c).unwrap(), Written::Written(2));
-        for h in [&ha, &hb] {
-            assert_eq!(
-                h.read_finished("bolt/x", "5.json").unwrap().unwrap(),
-                delivered.as_bytes()
-            );
-            let all = h.read_all_finished("bolt/x").unwrap();
-            assert_eq!(all.keys().collect::<Vec<_>>(), ["5.json"]);
-            assert_eq!(all["5.json"], delivered.as_bytes());
-            assert_eq!(
-                h.read("bolt/x").unwrap().files["finished.jsonl"],
-                index.as_bytes()
-            );
-        }
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-finished-again");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            let index = "{\"id\":5,\"state\":\"landed\",\"worktree\":\"unit/a\"}\n";
+            let mut c = put(&[(".finished/5.json", "{\"id\":5}\n")]);
+            c.append
+                .insert("finished.jsonl".into(), index.as_bytes().to_vec());
+            assert_eq!(ha.write("bolt/x", 0, c).unwrap(), Written::Written(1));
+            let delivered = "{\"id\":5,\"delivered\":\"2026-10-28T09:00:00Z\"}\n";
+            let mut c = put(&[(".finished/5.json", delivered)]);
+            c.append.insert("log.jsonl".into(), b"delivered\n".to_vec());
+            assert_eq!(ha.write("bolt/x", 1, c).unwrap(), Written::Written(2));
+            for h in [&ha, &hb] {
+                assert_eq!(
+                    h.read_finished("bolt/x", "5.json").unwrap().unwrap(),
+                    delivered.as_bytes()
+                );
+                let all = h.read_all_finished("bolt/x").unwrap();
+                assert_eq!(all.keys().collect::<Vec<_>>(), ["5.json"]);
+                assert_eq!(all["5.json"], delivered.as_bytes());
+                assert_eq!(
+                    h.read("bolt/x").unwrap().files["finished.jsonl"],
+                    index.as_bytes()
+                );
+            }
+        })
     }
 
     /// 80, 133: a state fetch the remote refuses reads the state last
@@ -2182,38 +2198,40 @@ mod tests {
     /// next read that reaches the remote is current again.
     #[test]
     fn a_refused_state_fetch_is_stale_with_why() {
-        let (world, a, _b) = two_hosts("rr-refused");
-        let h = host(&world, &a, None);
-        {
-            let _g = h.lock("main").unwrap().unwrap();
-            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
-        }
-        assert_eq!(h.read("main").unwrap().version, 1);
-        assert_eq!(h.stale("main"), None);
-        let aside = world.origin.path().with_extension("aside");
-        std::fs::rename(world.origin.path(), &aside).unwrap();
-        let last = h.read("main").map(|s| s.version);
-        let stale = h.stale("main");
-        let others = [h.fetch_heads("main"), h.fetch_candidates("main")];
-        std::fs::rename(&aside, world.origin.path()).unwrap();
-        assert_eq!(last.unwrap(), 1, "the state last fetched");
-        let stale = stale.expect("a stale read");
-        assert_eq!(stale.remote, "origin");
-        assert_eq!(stale.asked, "refs/sluice/state/main");
-        assert!(
-            stale
-                .said
-                .contains("does not appear to be a git repository"),
-            "{stale:?}"
-        );
-        for e in others {
-            let e = e.unwrap_err();
-            let refused = read_refused(&e).expect("a refused read");
-            assert_eq!(refused.remote, "origin");
-            assert!(refused.asked.starts_with("refs/sluice/"), "{refused:?}");
-        }
-        assert_eq!(h.read("main").unwrap().version, 1);
-        assert_eq!(h.stale("main"), None);
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-refused");
+            let h = host(&world, &a, None);
+            {
+                let _g = h.lock("main").unwrap().unwrap();
+                h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+            }
+            assert_eq!(h.read("main").unwrap().version, 1);
+            assert_eq!(h.stale("main"), None);
+            let aside = world.origin.path().with_extension("aside");
+            std::fs::rename(world.origin.path(), &aside).unwrap();
+            let last = h.read("main").map(|s| s.version);
+            let stale = h.stale("main");
+            let others = [h.fetch_heads("main"), h.fetch_candidates("main")];
+            std::fs::rename(&aside, world.origin.path()).unwrap();
+            assert_eq!(last.unwrap(), 1, "the state last fetched");
+            let stale = stale.expect("a stale read");
+            assert_eq!(stale.remote, "origin");
+            assert_eq!(stale.asked, "refs/sluice/state/main");
+            assert!(
+                stale
+                    .said
+                    .contains("does not appear to be a git repository"),
+                "{stale:?}"
+            );
+            for e in others {
+                let e = e.unwrap_err();
+                let refused = read_refused(&e).expect("a refused read");
+                assert_eq!(refused.remote, "origin");
+                assert!(refused.asked.starts_with("refs/sluice/"), "{refused:?}");
+            }
+            assert_eq!(h.read("main").unwrap().version, 1);
+            assert_eq!(h.stale("main"), None);
+        })
     }
 
     /// 133: this host's refusal of a branch's remote is kept beside what
@@ -2221,52 +2239,56 @@ mod tests {
     /// never a branch's records.
     #[test]
     fn each_profile_keeps_a_refusal_beside_the_records() {
-        let (world, a, _b) = two_hosts("rr-kept");
-        let h = host(&world, &a, None);
-        let local = LocalFiles::new(&a.git_dir());
-        {
-            let _g = local.lock("bolt/x").unwrap().unwrap();
-            local
-                .write("bolt/x", 0, put(&[("branch.json", "{}\n")]))
-                .unwrap();
-        }
-        let at = [
-            a.git_dir().join("sluice-remote/origin/refused/bolt/x.json"),
-            a.git_dir().join("sluice/.refused/bolt/x.json"),
-        ];
-        for (s, at) in [(&h as &dyn State, &at[0]), (&local, &at[1])] {
-            assert_eq!(s.refusal("bolt/x").unwrap(), None);
-            s.keep_refusal("bolt/x", Some(b"{\"rounds\":1}\n")).unwrap();
-            assert_eq!(std::fs::read(at).unwrap(), b"{\"rounds\":1}\n");
-            s.keep_refusal("bolt/x", Some(b"{\"rounds\":2}\n")).unwrap();
-            assert_eq!(
-                s.refusal("bolt/x").unwrap().as_deref(),
-                Some(&b"{\"rounds\":2}\n"[..])
-            );
-            s.keep_refusal("main", Some(b"{}\n")).unwrap();
-            s.keep_refusal("bolt/x", None).unwrap();
-            assert_eq!(s.refusal("bolt/x").unwrap(), None);
-            assert!(!at.exists());
-            s.keep_refusal("bolt/x", None).unwrap();
-        }
-        assert_eq!(local.branches().unwrap(), ["bolt/x"]);
-        assert!(!local
-            .read("bolt/x")
-            .unwrap()
-            .files
-            .keys()
-            .any(|k| k.contains("refused")));
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-kept");
+            let h = host(&world, &a, None);
+            let local = LocalFiles::new(&a.git_dir());
+            {
+                let _g = local.lock("bolt/x").unwrap().unwrap();
+                local
+                    .write("bolt/x", 0, put(&[("branch.json", "{}\n")]))
+                    .unwrap();
+            }
+            let at = [
+                a.git_dir().join("sluice-remote/origin/refused/bolt/x.json"),
+                a.git_dir().join("sluice/.refused/bolt/x.json"),
+            ];
+            for (s, at) in [(&h as &dyn State, &at[0]), (&local, &at[1])] {
+                assert_eq!(s.refusal("bolt/x").unwrap(), None);
+                s.keep_refusal("bolt/x", Some(b"{\"rounds\":1}\n")).unwrap();
+                assert_eq!(std::fs::read(at).unwrap(), b"{\"rounds\":1}\n");
+                s.keep_refusal("bolt/x", Some(b"{\"rounds\":2}\n")).unwrap();
+                assert_eq!(
+                    s.refusal("bolt/x").unwrap().as_deref(),
+                    Some(&b"{\"rounds\":2}\n"[..])
+                );
+                s.keep_refusal("main", Some(b"{}\n")).unwrap();
+                s.keep_refusal("bolt/x", None).unwrap();
+                assert_eq!(s.refusal("bolt/x").unwrap(), None);
+                assert!(!at.exists());
+                s.keep_refusal("bolt/x", None).unwrap();
+            }
+            assert_eq!(local.branches().unwrap(), ["bolt/x"]);
+            assert!(!local
+                .read("bolt/x")
+                .unwrap()
+                .files
+                .keys()
+                .any(|k| k.contains("refused")));
+        })
     }
 
     /// Record 0114: submission ids are numbered once across every host,
     /// whichever branch takes one.
     #[test]
     fn ids_are_numbered_once_across_hosts() {
-        let (world, a, b) = two_hosts("rr-ids");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        assert_eq!(ha.allocate_id("main").unwrap(), 1);
-        assert_eq!(hb.allocate_id("bolt/x").unwrap(), 2);
-        assert_eq!(ha.allocate_id("main").unwrap(), 3);
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-ids");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            assert_eq!(ha.allocate_id("main").unwrap(), 1);
+            assert_eq!(hb.allocate_id("bolt/x").unwrap(), 2);
+            assert_eq!(ha.allocate_id("main").unwrap(), 3);
+        })
     }
 
     /// 78, rule core.22: a statement verified with one branch's key for a
@@ -2275,27 +2297,29 @@ mod tests {
     /// is.
     #[test]
     fn a_statement_verified_with_one_key_is_unverified_with_another() {
-        let (world, a, b) = two_hosts("rr-two-keys");
-        let (key_a, key_b) = (ssh_key(), ssh_key());
-        host(&world, &a, Some(("box", key_a.clone())))
-            .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
-            .unwrap();
-        let h = host(&world, &b, None);
-        let read = |signers: &BTreeMap<String, SignerKey>| -> Vec<String> {
-            parse_lines::<ResultLine>(&h.results_with(signers).unwrap())
-                .unwrap()
-                .into_iter()
-                .map(|l| l.task)
-                .collect()
-        };
-        let with_a = BTreeMap::from([("box".into(), listed("box", &key_a))]);
-        let with_b = BTreeMap::from([("box".into(), listed("box", &key_b))]);
-        assert_eq!(read(&with_a), ["a:test"]);
-        assert!(
-            read(&with_b).is_empty(),
-            "verified with key A, asked with B"
-        );
-        assert_eq!(read(&with_a), ["a:test"]);
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-two-keys");
+            let (key_a, key_b) = (ssh_key(), ssh_key());
+            host(&world, &a, Some(("box", key_a.clone())))
+                .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
+                .unwrap();
+            let h = host(&world, &b, None);
+            let read = |signers: &BTreeMap<String, SignerKey>| -> Vec<String> {
+                parse_lines::<ResultLine>(&h.results_with(signers).unwrap())
+                    .unwrap()
+                    .into_iter()
+                    .map(|l| l.task)
+                    .collect()
+            };
+            let with_a = BTreeMap::from([("box".into(), listed("box", &key_a))]);
+            let with_b = BTreeMap::from([("box".into(), listed("box", &key_b))]);
+            assert_eq!(read(&with_a), ["a:test"]);
+            assert!(
+                read(&with_b).is_empty(),
+                "verified with key A, asked with B"
+            );
+            assert_eq!(read(&with_a), ["a:test"]);
+        })
     }
 
     /// 109, design D2: two hosts of one signer each add their runs, the
@@ -2303,94 +2327,102 @@ mod tests {
     /// other's.
     #[test]
     fn two_hosts_of_one_signer_keep_both_adds() {
-        let (world, a, b) = two_hosts("rr-adds");
-        let (ka, kb) = (ssh_key(), ssh_key());
-        host(&world, &a, Some(("sessions", ka.clone())))
-            .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-adds");
+            let (ka, kb) = (ssh_key(), ssh_key());
+            host(&world, &a, Some(("sessions", ka.clone())))
+                .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
+                .unwrap();
+            host(&world, &b, Some(("sessions", kb.clone())))
+                .record_results(&lines(&[ran("b:test", Outcome::Pass)]))
+                .unwrap();
+            let both = SignerKey::ssh(&format!(
+                "a {}\nb {}\n",
+                ka.public_key().to_openssh().unwrap(),
+                kb.public_key().to_openssh().unwrap()
+            ))
             .unwrap();
-        host(&world, &b, Some(("sessions", kb.clone())))
-            .record_results(&lines(&[ran("b:test", Outcome::Pass)]))
-            .unwrap();
-        let both = SignerKey::ssh(&format!(
-            "a {}\nb {}\n",
-            ka.public_key().to_openssh().unwrap(),
-            kb.public_key().to_openssh().unwrap()
-        ))
-        .unwrap();
-        let reader = host(&world, &a, None);
-        let signers = BTreeMap::from([("sessions".into(), both)]);
-        let mut tasks: Vec<String> =
-            parse_lines::<ResultLine>(&reader.results_with(&signers).unwrap())
-                .unwrap()
-                .into_iter()
-                .map(|l| l.task)
-                .collect();
-        tasks.sort();
-        assert_eq!(tasks, ["a:test", "b:test"]);
+            let reader = host(&world, &a, None);
+            let signers = BTreeMap::from([("sessions".into(), both)]);
+            let mut tasks: Vec<String> =
+                parse_lines::<ResultLine>(&reader.results_with(&signers).unwrap())
+                    .unwrap()
+                    .into_iter()
+                    .map(|l| l.task)
+                    .collect();
+            tasks.sort();
+            assert_eq!(tasks, ["a:test", "b:test"]);
+        })
     }
 
     /// 78: a host with no signing key records no run on the remote, and
     /// says why.
     #[test]
     fn a_host_with_no_signing_key_records_nothing_and_says_so() {
-        let (world, a, _b) = two_hosts("rr-unsigned");
-        let err = host(&world, &a, None)
-            .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
-            .unwrap_err();
-        assert!(format!("{err:#}").contains("[signing]"), "{err:#}");
-        assert_eq!(world.remotes.made("push"), 0);
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-unsigned");
+            let err = host(&world, &a, None)
+                .record_results(&lines(&[ran("a:test", Outcome::Pass)]))
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("[signing]"), "{err:#}");
+            assert_eq!(world.remotes.made("push"), 0);
+        })
     }
 
     /// 20: a failed candidate's outputs are kept on the remote too, for
     /// the last `KEPT_LOGS` candidates of the branch.
     #[test]
     fn logs_are_kept_on_the_remote_for_the_last_candidates() {
-        let (world, a, _b) = two_hosts("rr-logs");
-        let h = host(&world, &a, None);
-        for n in 1..=(KEPT_LOGS + 2) {
-            let kept = h
-                .keep_logs(
-                    "main",
-                    &format!("c{n}"),
-                    &[TaskLog {
-                        task: "a:test".into(),
-                        text: format!("run {n}\n"),
-                    }],
-                )
-                .unwrap();
-            assert!(std::fs::read_to_string(&kept[0].text)
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-logs");
+            let h = host(&world, &a, None);
+            for n in 1..=(KEPT_LOGS + 2) {
+                let kept = h
+                    .keep_logs(
+                        "main",
+                        &format!("c{n}"),
+                        &[TaskLog {
+                            task: "a:test".into(),
+                            text: format!("run {n}\n"),
+                        }],
+                    )
+                    .unwrap();
+                assert!(std::fs::read_to_string(&kept[0].text)
+                    .unwrap()
+                    .contains(&format!("run {n}")));
+            }
+            let kept: Vec<String> = LocalRefs::open(world.origin.path())
                 .unwrap()
-                .contains(&format!("run {n}")));
-        }
-        let kept: Vec<String> = LocalRefs::open(world.origin.path())
-            .unwrap()
-            .refs_under("refs/sluice/logs/main/")
-            .unwrap()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(kept.len(), KEPT_LOGS);
-        assert!(!kept.contains(&"c1".to_string()));
-        assert!(kept.contains(&format!("c{}", KEPT_LOGS + 2)));
+                .refs_under("refs/sluice/logs/main/")
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            assert_eq!(kept.len(), KEPT_LOGS);
+            assert!(!kept.contains(&"c1".to_string()));
+            assert!(kept.contains(&format!("c{}", KEPT_LOGS + 2)));
+        })
     }
 
     /// 134, 62: the state's leased push refused at its lease, another
     /// host having written first, is one push, and the write is refused.
     #[test]
     fn a_state_write_refused_at_the_lease_is_one_push() {
-        let (world, a, b) = two_hosts("rr-lease-once");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        let at_a = ha.read("main").unwrap().version;
-        let at_b = hb.read("main").unwrap().version;
-        let wa = ha
-            .write("main", at_a, put(&[("branch.json", "{\"a\":1}\n")]))
-            .unwrap();
-        let pushes = world.remotes.made("push");
-        let wb = hb
-            .write("main", at_b, put(&[("branch.json", "{\"b\":1}\n")]))
-            .unwrap();
-        assert_eq!((wa, wb), (Written::Written(1), Written::Refused));
-        assert_eq!(world.remotes.made("push"), pushes + 1, "one push");
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-lease-once");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            let at_a = ha.read("main").unwrap().version;
+            let at_b = hb.read("main").unwrap().version;
+            let wa = ha
+                .write("main", at_a, put(&[("branch.json", "{\"a\":1}\n")]))
+                .unwrap();
+            let pushes = world.remotes.made("push");
+            let wb = hb
+                .write("main", at_b, put(&[("branch.json", "{\"b\":1}\n")]))
+                .unwrap();
+            assert_eq!((wa, wb), (Written::Written(1), Written::Refused));
+            assert_eq!(world.remotes.made("push"), pushes + 1, "one push");
+        })
     }
 
     /// 64, 129: a tick's ask of the remote brings, in its one fetch, the
@@ -2398,35 +2430,37 @@ mod tests {
     /// submitted and the combinations formed on the branch.
     #[test]
     fn a_ticks_ask_brings_the_branch_and_the_work_in_one_fetch() {
-        let (world, a, b) = two_hosts("rr-with-branch");
-        let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
-        {
-            let _g = hb.lock("main").unwrap().unwrap();
-            hb.write("main", 0, put(&[("branch.json", "{}\n")]))
-                .unwrap();
-        }
-        let base = ref_at(&b, "refs/heads/main").unwrap();
-        let moved = world.moved("main", &[("moved", "on the remote\n")]);
-        let head = b.commit(&[&base], &[("work", "b's\n")]);
-        hb.publish_head("main", &head).unwrap();
-        let combination = b.commit(&[&base], &[("both", "1 and 2\n")]);
-        hb.publish_candidate("main", "c1", &combination).unwrap();
-        let holds = |rev: &Rev| {
-            a.repo
-                .has_object(gix::ObjectId::from_hex(rev.as_str().as_bytes()).unwrap())
-        };
-        assert!(!holds(&head) && !holds(&combination));
+        crate::in_kit(|kit, _| {
+            let (world, a, b) = two_hosts(&kit, "rr-with-branch");
+            let (ha, hb) = (host(&world, &a, None), host(&world, &b, None));
+            {
+                let _g = hb.lock("main").unwrap().unwrap();
+                hb.write("main", 0, put(&[("branch.json", "{}\n")]))
+                    .unwrap();
+            }
+            let base = ref_at(&b, "refs/heads/main").unwrap();
+            let moved = world.moved("main", &[("moved", "on the remote\n")]);
+            let head = b.commit(&[&base], &[("work", "b's\n")]);
+            hb.publish_head("main", &head).unwrap();
+            let combination = b.commit(&[&base], &[("both", "1 and 2\n")]);
+            hb.publish_candidate("main", "c1", &combination).unwrap();
+            let holds = |rev: &Rev| {
+                a.repo
+                    .has_object(gix::ObjectId::from_hex(rev.as_str().as_bytes()).unwrap())
+            };
+            assert!(!holds(&head) && !holds(&combination));
 
-        let fetches = world.remotes.made("fetch");
-        ha.refresh().unwrap();
-        assert_eq!(world.remotes.made("fetch"), fetches + 1, "one fetch");
-        let read = ha.read_held("main").unwrap();
-        assert_eq!(read.version, 1);
-        assert_eq!(read.files["branch.json"], b"{}\n");
-        assert_eq!(ha.stale("main"), None);
-        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), Some(moved));
-        assert!(holds(&head), "the head submitted from b");
-        assert!(holds(&combination), "the combination b formed");
+            let fetches = world.remotes.made("fetch");
+            ha.refresh().unwrap();
+            assert_eq!(world.remotes.made("fetch"), fetches + 1, "one fetch");
+            let read = ha.read_held("main").unwrap();
+            assert_eq!(read.version, 1);
+            assert_eq!(read.files["branch.json"], b"{}\n");
+            assert_eq!(ha.stale("main"), None);
+            assert_eq!(ref_at(&a, "refs/remotes/origin/main"), Some(moved));
+            assert!(holds(&head), "the head submitted from b");
+            assert!(holds(&combination), "the combination b formed");
+        })
     }
 
     /// 64, 124, 129: where the remote no longer holds the branch, the
@@ -2434,23 +2468,25 @@ mod tests {
     /// of the branch to name as the remote's.
     #[test]
     fn a_branch_the_remote_lacks_still_gives_the_records() {
-        let (world, a, _b) = two_hosts("rr-no-branch");
-        let h = host(&world, &a, None);
-        {
-            let _g = h.lock("main").unwrap().unwrap();
-            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
-        }
-        assert!(ref_at(&a, "refs/remotes/origin/main").is_some());
-        LocalRefs::open(world.origin.path())
-            .unwrap()
-            .delete_ref("refs/heads/main")
-            .unwrap();
-        h.refresh().unwrap();
-        let read = h.read_held("main").unwrap();
-        assert_eq!(read.version, 1);
-        assert_eq!(read.files["branch.json"], b"{}\n");
-        assert_eq!(h.stale("main"), None);
-        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), None);
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-no-branch");
+            let h = host(&world, &a, None);
+            {
+                let _g = h.lock("main").unwrap().unwrap();
+                h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+            }
+            assert!(ref_at(&a, "refs/remotes/origin/main").is_some());
+            LocalRefs::open(world.origin.path())
+                .unwrap()
+                .delete_ref("refs/heads/main")
+                .unwrap();
+            h.refresh().unwrap();
+            let read = h.read_held("main").unwrap();
+            assert_eq!(read.version, 1);
+            assert_eq!(read.files["branch.json"], b"{}\n");
+            assert_eq!(h.stale("main"), None);
+            assert_eq!(ref_at(&a, "refs/remotes/origin/main"), None);
+        })
     }
 
     /// 64, 80, 129: a remote out of reach at a tick's ask leaves the
@@ -2458,31 +2494,33 @@ mod tests {
     /// remote's words; the branch's tracking ref stays as it was.
     #[test]
     fn a_remote_out_of_reach_gives_the_records_last_fetched() {
-        let (world, a, _b) = two_hosts("rr-with-branch-stale");
-        let h = host(&world, &a, None);
-        {
-            let _g = h.lock("main").unwrap().unwrap();
-            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
-        }
-        h.refresh().unwrap();
-        assert_eq!(h.read_held("main").unwrap().version, 1);
-        let tracked = ref_at(&a, "refs/remotes/origin/main");
-        let aside = world.origin.path().with_extension("aside");
-        std::fs::rename(world.origin.path(), &aside).unwrap();
-        let refreshed = h.refresh();
-        let read = h.read_held("main").unwrap();
-        std::fs::rename(&aside, world.origin.path()).unwrap();
-        refreshed.unwrap();
-        assert_eq!(read.version, 1, "the records last fetched");
-        let stale = h.stale("main").expect("a stale read");
-        assert_eq!(stale.remote, "origin");
-        assert!(
-            stale
-                .said
-                .contains("does not appear to be a git repository"),
-            "{stale:?}"
-        );
-        assert_eq!(ref_at(&a, "refs/remotes/origin/main"), tracked);
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-with-branch-stale");
+            let h = host(&world, &a, None);
+            {
+                let _g = h.lock("main").unwrap().unwrap();
+                h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+            }
+            h.refresh().unwrap();
+            assert_eq!(h.read_held("main").unwrap().version, 1);
+            let tracked = ref_at(&a, "refs/remotes/origin/main");
+            let aside = world.origin.path().with_extension("aside");
+            std::fs::rename(world.origin.path(), &aside).unwrap();
+            let refreshed = h.refresh();
+            let read = h.read_held("main").unwrap();
+            std::fs::rename(&aside, world.origin.path()).unwrap();
+            refreshed.unwrap();
+            assert_eq!(read.version, 1, "the records last fetched");
+            let stale = h.stale("main").expect("a stale read");
+            assert_eq!(stale.remote, "origin");
+            assert!(
+                stale
+                    .said
+                    .contains("does not appear to be a git repository"),
+                "{stale:?}"
+            );
+            assert_eq!(ref_at(&a, "refs/remotes/origin/main"), tracked);
+        })
     }
 
     /// The remote-branch spec's "State on the remote stays under
@@ -2491,51 +2529,53 @@ mod tests {
     /// `refs/sluice/`, and nothing else.
     #[test]
     fn sluice_pushes_only_the_branch_and_refs_under_refs_sluice() {
-        let (world, a, _b) = two_hosts("rr-only-sluice");
-        let k = ssh_key();
-        let h = host(&world, &a, Some(("box", k)));
-        let base = ref_at(&a, "refs/heads/main").unwrap();
-        let head = a.commit(&[&base], &[("work", "a's\n")]);
-        {
-            let _g = h.lock("main").unwrap().unwrap();
-            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
-        }
-        h.allocate_id("main").unwrap();
-        h.raise_ids_past(7).unwrap();
-        h.publish_head("main", &head).unwrap();
-        h.fetch_heads("main").unwrap();
-        h.unpublish_head("main", &head).unwrap();
-        h.publish_candidate("main", "c1", &head).unwrap();
-        h.unpublish_candidate("main", "c1").unwrap();
-        h.beat("box", b"{}\n").unwrap();
-        h.record_results(&lines(&[ran("a:test", Outcome::Pass)]))
-            .unwrap();
-        h.add_signed("main", "box", "c0ffee/any/1.json", b"{}\n")
-            .unwrap();
-        let log = TaskLog {
-            task: "a:test".into(),
-            text: "ran\n".into(),
-        };
-        h.keep_logs("main", "c1", &[log]).unwrap();
-        let landing = world.pushed(&a);
-        assert_eq!(
-            sluice_seams::Branch::move_to(&landing, "main", &base, &head).unwrap(),
-            sluice_seams::Moved::Moved
-        );
-        let pushed: Vec<String> = world
-            .remotes
-            .calls()
-            .into_iter()
-            .filter(|l| l[0] == "push")
-            .map(|l| l.last().unwrap().rsplit(':').next().unwrap().to_string())
-            .collect();
-        assert!(pushed.len() > 10, "{pushed:?}");
-        for name in &pushed {
-            assert!(
-                name == "refs/heads/main" || name.starts_with("refs/sluice/"),
-                "sluice pushed {name}"
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-only-sluice");
+            let k = ssh_key();
+            let h = host(&world, &a, Some(("box", k)));
+            let base = ref_at(&a, "refs/heads/main").unwrap();
+            let head = a.commit(&[&base], &[("work", "a's\n")]);
+            {
+                let _g = h.lock("main").unwrap().unwrap();
+                h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+            }
+            h.allocate_id("main").unwrap();
+            h.raise_ids_past(7).unwrap();
+            h.publish_head("main", &head).unwrap();
+            h.fetch_heads("main").unwrap();
+            h.unpublish_head("main", &head).unwrap();
+            h.publish_candidate("main", "c1", &head).unwrap();
+            h.unpublish_candidate("main", "c1").unwrap();
+            h.beat("box", b"{}\n").unwrap();
+            h.record_results(&lines(&[ran("a:test", Outcome::Pass)]))
+                .unwrap();
+            h.add_signed("main", "box", "c0ffee/any/1.json", b"{}\n")
+                .unwrap();
+            let log = TaskLog {
+                task: "a:test".into(),
+                text: "ran\n".into(),
+            };
+            h.keep_logs("main", "c1", &[log]).unwrap();
+            let landing = world.pushed(&a);
+            assert_eq!(
+                sluice_seams::Branch::move_to(&landing, "main", &base, &head).unwrap(),
+                sluice_seams::Moved::Moved
             );
-        }
+            let pushed: Vec<String> = world
+                .remotes
+                .calls()
+                .into_iter()
+                .filter(|l| l[0] == "push")
+                .map(|l| l.last().unwrap().rsplit(':').next().unwrap().to_string())
+                .collect();
+            assert!(pushed.len() > 10, "{pushed:?}");
+            for name in &pushed {
+                assert!(
+                    name == "refs/heads/main" || name.starts_with("refs/sluice/"),
+                    "sluice pushed {name}"
+                );
+            }
+        })
     }
 
     /// Design D23: a mark an older sluice left on the remote under
@@ -2543,31 +2583,33 @@ mod tests {
     /// pushed nor pruned: the remote keeps it as it was.
     #[test]
     fn an_older_intake_mark_is_fetched_and_moved_by_nothing() {
-        let (world, a, _b) = two_hosts("rr-intake-mark");
-        let h = host(&world, &a, None);
-        {
-            let _g = h.lock("main").unwrap().unwrap();
-            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
-        }
-        let main = world.on_origin("refs/heads/main").unwrap();
-        world.origin.set_ref("refs/sluice/intake/main", &main);
-        let pushes = world.remotes.made("push");
-        h.refresh().unwrap();
-        h.read("main").unwrap();
-        sluice_seams::Branch::read(&world.pushed(&a), "main").unwrap();
-        let fetched = LocalRefs::open(a.path())
-            .unwrap()
-            .refs_under("refs/sluice-fetched/origin/intake/")
-            .unwrap();
-        assert!(fetched.is_empty(), "{fetched:?}");
-        assert!(world
-            .remotes
-            .calls()
-            .iter()
-            .flatten()
-            .all(|word| !word.contains("intake")));
-        assert_eq!(world.remotes.made("push"), pushes, "nothing pushed");
-        assert_eq!(world.on_origin("refs/sluice/intake/main"), Some(main));
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-intake-mark");
+            let h = host(&world, &a, None);
+            {
+                let _g = h.lock("main").unwrap().unwrap();
+                h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+            }
+            let main = world.on_origin("refs/heads/main").unwrap();
+            world.origin.set_ref("refs/sluice/intake/main", &main);
+            let pushes = world.remotes.made("push");
+            h.refresh().unwrap();
+            h.read("main").unwrap();
+            sluice_seams::Branch::read(&world.pushed(&a), "main").unwrap();
+            let fetched = LocalRefs::open(a.path())
+                .unwrap()
+                .refs_under("refs/sluice-fetched/origin/intake/")
+                .unwrap();
+            assert!(fetched.is_empty(), "{fetched:?}");
+            assert!(world
+                .remotes
+                .calls()
+                .iter()
+                .flatten()
+                .all(|word| !word.contains("intake")));
+            assert_eq!(world.remotes.made("push"), pushes, "nothing pushed");
+            assert_eq!(world.on_origin("refs/sluice/intake/main"), Some(main));
+        })
     }
 
     /// Forecast, "A reader whose read lacks the branch" (the change
@@ -2576,26 +2618,28 @@ mod tests {
     /// held here, with no fetch of its own, once the next ask has run.
     #[test]
     fn a_branch_pushed_since_the_last_ask_is_held_after_the_next() {
-        let (world, a, _b) = two_hosts("rr-late-branch");
-        let h = host(&world, &a, None);
-        let reads = world.pushed(&a);
-        h.refresh().unwrap();
-        let main = world.on_origin("refs/heads/main").unwrap();
-        let late = world.origin.commit(&[&main], &[("late.txt", "late\n")]);
-        world.origin.set_ref("refs/heads/bolt/late", &late);
-        assert_eq!(
-            sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
-            None
-        );
-        h.refresh().unwrap();
-        let fetches = world.remotes.made("fetch");
-        assert_eq!(
-            sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
-            Some(late.clone())
-        );
-        assert_eq!(world.remotes.made("fetch"), fetches, "held with no fetch");
-        let holds = gix::ObjectId::from_hex(late.as_str().as_bytes()).unwrap();
-        assert!(a.repo.has_object(holds), "its commit is here");
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-late-branch");
+            let h = host(&world, &a, None);
+            let reads = world.pushed(&a);
+            h.refresh().unwrap();
+            let main = world.on_origin("refs/heads/main").unwrap();
+            let late = world.origin.commit(&[&main], &[("late.txt", "late\n")]);
+            world.origin.set_ref("refs/heads/bolt/late", &late);
+            assert_eq!(
+                sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
+                None
+            );
+            h.refresh().unwrap();
+            let fetches = world.remotes.made("fetch");
+            assert_eq!(
+                sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
+                Some(late.clone())
+            );
+            assert_eq!(world.remotes.made("fetch"), fetches, "held with no fetch");
+            let holds = gix::ObjectId::from_hex(late.as_str().as_bytes()).unwrap();
+            assert!(a.repo.has_object(holds), "its commit is here");
+        })
     }
 
     /// 82: a submission moved to the finished records has left sluice, and
@@ -2604,24 +2648,26 @@ mod tests {
     /// names stays.
     #[test]
     fn a_finished_submissions_head_leaves_the_remote_with_its_write() {
-        let (world, a, _b) = two_hosts("rr-finished-head");
-        let h = host(&world, &a, None);
-        let base = ref_at(&a, "refs/heads/main").unwrap();
-        let one = a.commit(&[&base], &[("one", "1\n")]);
-        let two = a.commit(&[&base], &[("two", "2\n")]);
-        for head in [&one, &two] {
-            h.publish_head("main", head).unwrap();
-        }
-        let doc = format!("{{\"id\":1,\"head\":\"{one}\"}}\n");
-        assert_eq!(
-            h.write("main", 0, put(&[(".finished/1.json", &doc)]))
-                .unwrap(),
-            Written::Written(1)
-        );
-        assert_eq!(world.on_origin(&format!("refs/sluice/heads/{one}")), None);
-        assert_eq!(
-            world.on_origin(&format!("refs/sluice/heads/{two}")),
-            Some(two)
-        );
+        crate::in_kit(|kit, _| {
+            let (world, a, _b) = two_hosts(&kit, "rr-finished-head");
+            let h = host(&world, &a, None);
+            let base = ref_at(&a, "refs/heads/main").unwrap();
+            let one = a.commit(&[&base], &[("one", "1\n")]);
+            let two = a.commit(&[&base], &[("two", "2\n")]);
+            for head in [&one, &two] {
+                h.publish_head("main", head).unwrap();
+            }
+            let doc = format!("{{\"id\":1,\"head\":\"{one}\"}}\n");
+            assert_eq!(
+                h.write("main", 0, put(&[(".finished/1.json", &doc)]))
+                    .unwrap(),
+                Written::Written(1)
+            );
+            assert_eq!(world.on_origin(&format!("refs/sluice/heads/{one}")), None);
+            assert_eq!(
+                world.on_origin(&format!("refs/sluice/heads/{two}")),
+                Some(two)
+            );
+        })
     }
 }

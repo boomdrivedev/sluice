@@ -667,7 +667,7 @@ impl Forge for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use crate::profiles::github::fake::api::testing::{skipping, OnGitHub};
     use crate::profiles::github::fake::api::{self as fake, Trouble};
@@ -984,31 +984,33 @@ mod tests {
     /// second query is made.
     #[test]
     fn a_rate_limited_answer_is_limited() {
-        let reset = Utc::now() + chrono::TimeDelta::minutes(20);
-        let g = OnGitHub::new();
-        g.gh.trouble(
-            "POST",
-            "/graphql",
-            1,
-            Trouble::Limited {
-                status: 200,
-                headers: vec![
-                    ("x-ratelimit-remaining".into(), "0".into()),
-                    ("x-ratelimit-reset".into(), reset.timestamp().to_string()),
-                    ("x-ratelimit-resource".into(), "graphql".into()),
-                ],
-                body: json!({ "data": null, "errors": [{
-                    "type": "RATE_LIMITED",
-                    "message": "API rate limit exceeded for installation ID 7.",
-                }] }),
-            },
-        );
-        let app = g.app(Rc::new(Policy::round()));
-        let e = app.requests(&o_r(), "main").unwrap_err();
-        let l = crate::retry::limited(&e).unwrap_or_else(|| panic!("not limited: {e:#}"));
-        assert_eq!(l.until.timestamp(), reset.timestamp());
-        assert!(l.words.contains("API rate limit exceeded"), "{}", l.words);
-        assert_eq!(g.gh.queries(), 1);
+        crate::in_kit(|kit, _| {
+            let reset = Utc::now() + chrono::TimeDelta::minutes(20);
+            let g = OnGitHub::new(&kit);
+            g.gh.trouble(
+                "POST",
+                "/graphql",
+                1,
+                Trouble::Limited {
+                    status: 200,
+                    headers: vec![
+                        ("x-ratelimit-remaining".into(), "0".into()),
+                        ("x-ratelimit-reset".into(), reset.timestamp().to_string()),
+                        ("x-ratelimit-resource".into(), "graphql".into()),
+                    ],
+                    body: json!({ "data": null, "errors": [{
+                        "type": "RATE_LIMITED",
+                        "message": "API rate limit exceeded for installation ID 7.",
+                    }] }),
+                },
+            );
+            let app = g.app(Arc::new(Policy::round()));
+            let e = app.requests(&o_r(), "main").unwrap_err();
+            let l = crate::retry::limited(&e).unwrap_or_else(|| panic!("not limited: {e:#}"));
+            assert_eq!(l.until.timestamp(), reset.timestamp());
+            assert!(l.words.contains("API rate limit exceeded"), "{}", l.words);
+            assert_eq!(g.gh.queries(), 1);
+        })
     }
 
     #[test]
@@ -1045,101 +1047,103 @@ mod tests {
     /// or a draft, and its body and title edited.
     #[test]
     fn the_apps_pull_request_calls_read_and_write_github() {
-        use crate::profiles::github::forge::approvals;
-        let g = OnGitHub::new();
-        let app = g.app(skipping());
-        let (f, r, a) = (&g.gh.forge, o_r(), g.n);
-        let d = f
-            .open_by("dan", "main", "unit/d", "ddd", true, Some("dan/r"))
-            .unwrap();
-        f.open_by("cat", "bolt/x", "unit/c", "ccc", false, None)
-            .unwrap();
-        let pulls = app.pulls(&r, "main").unwrap();
-        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [a, d]);
-        assert_eq!(pulls[0].author, "ann");
-        assert_eq!(pulls[0].head, "aaa");
-        assert!(pulls[0].from_repo(&r) && !pulls[1].from_repo(&r) && pulls[1].draft);
-        assert_eq!(app.pull(&r, 99).unwrap(), None);
+        crate::in_kit(|kit, _| {
+            use crate::profiles::github::forge::approvals;
+            let g = OnGitHub::new(&kit);
+            let app = g.app(skipping());
+            let (f, r, a) = (&g.gh.forge, o_r(), g.n);
+            let d = f
+                .open_by("dan", "main", "unit/d", "ddd", true, Some("dan/r"))
+                .unwrap();
+            f.open_by("cat", "bolt/x", "unit/c", "ccc", false, None)
+                .unwrap();
+            let pulls = app.pulls(&r, "main").unwrap();
+            assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [a, d]);
+            assert_eq!(pulls[0].author, "ann");
+            assert_eq!(pulls[0].head, "aaa");
+            assert!(pulls[0].from_repo(&r) && !pulls[1].from_repo(&r) && pulls[1].draft);
+            assert_eq!(app.pull(&r, 99).unwrap(), None);
 
-        f.review(a, "bob", "APPROVED", "old").unwrap();
-        f.review(a, "cat", "APPROVED", "aaa").unwrap();
-        assert_eq!(approvals(&app.reviews(&r, a).unwrap(), "aaa"), 1);
-        f.check("aaa", "qa/approved", Standing::Passed).unwrap();
-        f.check("aaa", "ci", Standing::Pending).unwrap();
-        let checks = app.checks(&r, "aaa").unwrap();
-        assert!(checks
-            .iter()
-            .any(|c| c.name == "qa/approved" && c.standing == Standing::Passed));
-        assert!(checks
-            .iter()
-            .any(|c| c.name == "ci" && c.standing == Standing::Pending));
-        f.set_draft(d, false).unwrap();
-        assert_eq!(app.readied(&r, d).unwrap().len(), 1);
+            f.review(a, "bob", "APPROVED", "old").unwrap();
+            f.review(a, "cat", "APPROVED", "aaa").unwrap();
+            assert_eq!(approvals(&app.reviews(&r, a).unwrap(), "aaa"), 1);
+            f.check("aaa", "qa/approved", Standing::Passed).unwrap();
+            f.check("aaa", "ci", Standing::Pending).unwrap();
+            let checks = app.checks(&r, "aaa").unwrap();
+            assert!(checks
+                .iter()
+                .any(|c| c.name == "qa/approved" && c.standing == Standing::Passed));
+            assert!(checks
+                .iter()
+                .any(|c| c.name == "ci" && c.standing == Standing::Pending));
+            f.set_draft(d, false).unwrap();
+            assert_eq!(app.readied(&r, d).unwrap().len(), 1);
 
-        assert_eq!(app.posted(&r, "aaa").unwrap(), None);
-        app.post(&r, "aaa", None, &waiting()).unwrap();
-        let first = app.posted(&r, "aaa").unwrap().unwrap();
-        assert_eq!(first.posting, waiting());
-        let landed = Posting {
-            status: Status::Success,
-            title: "landed".into(),
-            summary: String::new(),
-            text: Some("## sluice: landed\n| | Check |".into()),
-        };
-        app.post(&r, "aaa", Some(first.id), &landed).unwrap();
-        assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
-        assert_eq!(f.held().unwrap().posts.len(), 2);
-        assert!(app
-            .checks(&r, "aaa")
-            .unwrap()
-            .iter()
-            .all(|c| c.name != "sluice"));
+            assert_eq!(app.posted(&r, "aaa").unwrap(), None);
+            app.post(&r, "aaa", None, &waiting()).unwrap();
+            let first = app.posted(&r, "aaa").unwrap().unwrap();
+            assert_eq!(first.posting, waiting());
+            let landed = Posting {
+                status: Status::Success,
+                title: "landed".into(),
+                summary: String::new(),
+                text: Some("## sluice: landed\n| | Check |".into()),
+            };
+            app.post(&r, "aaa", Some(first.id), &landed).unwrap();
+            assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
+            assert_eq!(f.held().unwrap().posts.len(), 2);
+            assert!(app
+                .checks(&r, "aaa")
+                .unwrap()
+                .iter()
+                .all(|c| c.name != "sluice"));
 
-        app.comment(&r, a, "blamed").unwrap();
-        assert_eq!(app.comments(&r, a).unwrap(), ["blamed"]);
-        // ADR 0044: a check per check is sluice's and no other system's,
-        // and a comment is edited in place.
-        app.post_named(&r, "aaa", "sluice / a:test (linux-x64)", None, &waiting())
-            .unwrap();
-        let names: Vec<String> = app
-            .posted_all(&r, "aaa")
-            .unwrap()
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        assert!(
-            names.contains(&"sluice / a:test (linux-x64)".to_string()),
-            "{names:?}"
-        );
-        assert!(app
-            .checks(&r, "aaa")
-            .unwrap()
-            .iter()
-            .all(|c| !c.name.starts_with("sluice")));
-        let c = app.comment_list(&r, a).unwrap().remove(0);
-        assert!(
-            c.url.contains(&format!("issuecomment-{}", c.id)),
-            "{}",
-            c.url
-        );
-        app.edit_comment(&r, c.id, "edited").unwrap();
-        assert_eq!(app.comments(&r, a).unwrap(), ["edited"]);
-        let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
-        assert!(opened.open && !opened.draft && opened.title == "E");
-        let drafted = app.open(&r, "main", "unit/f", "F", "", true).unwrap();
-        assert!(drafted.open && drafted.draft);
-        app.edit(&r, opened.number, None, "new body").unwrap();
-        let edited = app.pull(&r, opened.number).unwrap().unwrap();
-        assert_eq!(
-            (edited.title.as_str(), edited.body.as_str()),
-            ("E", "new body")
-        );
-        app.edit(&r, opened.number, Some("E, retitled"), "new body")
-            .unwrap();
-        assert_eq!(
-            app.pull(&r, opened.number).unwrap().unwrap().title,
-            "E, retitled"
-        );
+            app.comment(&r, a, "blamed").unwrap();
+            assert_eq!(app.comments(&r, a).unwrap(), ["blamed"]);
+            // ADR 0044: a check per check is sluice's and no other system's,
+            // and a comment is edited in place.
+            app.post_named(&r, "aaa", "sluice / a:test (linux-x64)", None, &waiting())
+                .unwrap();
+            let names: Vec<String> = app
+                .posted_all(&r, "aaa")
+                .unwrap()
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+            assert!(
+                names.contains(&"sluice / a:test (linux-x64)".to_string()),
+                "{names:?}"
+            );
+            assert!(app
+                .checks(&r, "aaa")
+                .unwrap()
+                .iter()
+                .all(|c| !c.name.starts_with("sluice")));
+            let c = app.comment_list(&r, a).unwrap().remove(0);
+            assert!(
+                c.url.contains(&format!("issuecomment-{}", c.id)),
+                "{}",
+                c.url
+            );
+            app.edit_comment(&r, c.id, "edited").unwrap();
+            assert_eq!(app.comments(&r, a).unwrap(), ["edited"]);
+            let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
+            assert!(opened.open && !opened.draft && opened.title == "E");
+            let drafted = app.open(&r, "main", "unit/f", "F", "", true).unwrap();
+            assert!(drafted.open && drafted.draft);
+            app.edit(&r, opened.number, None, "new body").unwrap();
+            let edited = app.pull(&r, opened.number).unwrap().unwrap();
+            assert_eq!(
+                (edited.title.as_str(), edited.body.as_str()),
+                ("E", "new body")
+            );
+            app.edit(&r, opened.number, Some("E, retitled"), "new body")
+                .unwrap();
+            assert_eq!(
+                app.pull(&r, opened.number).unwrap().unwrap().title,
+                "E, retitled"
+            );
+        })
     }
 
     /// The remote-retry spec's "A draft mark answered 502" and "A check
@@ -1147,30 +1151,32 @@ mod tests {
     /// made again.
     #[test]
     fn a_write_that_sets_a_state_is_made_again() {
-        let g = OnGitHub::new();
-        let (app, r, n) = (g.app(skipping()), o_r(), g.n);
-        g.gh.trouble("POST", "/graphql", 1, Trouble::Status(502));
-        app.set_draft(&r, n, true).unwrap();
-        assert_eq!(g.gh.calls("POST", "/graphql"), 2);
-        assert!(app.pull(&r, n).unwrap().unwrap().draft);
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let (app, r, n) = (g.app(skipping()), o_r(), g.n);
+            g.gh.trouble("POST", "/graphql", 1, Trouble::Status(502));
+            app.set_draft(&r, n, true).unwrap();
+            assert_eq!(g.gh.calls("POST", "/graphql"), 2);
+            assert!(app.pull(&r, n).unwrap().unwrap().draft);
 
-        app.post(&r, "aaa", None, &waiting()).unwrap();
-        let id = app.posted(&r, "aaa").unwrap().unwrap().id;
-        let landed = Posting {
-            status: Status::Success,
-            title: "landed".into(),
-            summary: String::new(),
-            text: None,
-        };
-        g.gh.trouble(
-            "PATCH",
-            "/repos/o/r/check-runs/",
-            1,
-            Trouble::Cut { taken: false },
-        );
-        app.post(&r, "aaa", Some(id), &landed).unwrap();
-        assert_eq!(g.gh.calls("PATCH", "/repos/o/r/check-runs/"), 2);
-        assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
+            app.post(&r, "aaa", None, &waiting()).unwrap();
+            let id = app.posted(&r, "aaa").unwrap().unwrap().id;
+            let landed = Posting {
+                status: Status::Success,
+                title: "landed".into(),
+                summary: String::new(),
+                text: None,
+            };
+            g.gh.trouble(
+                "PATCH",
+                "/repos/o/r/check-runs/",
+                1,
+                Trouble::Cut { taken: false },
+            );
+            app.post(&r, "aaa", Some(id), &landed).unwrap();
+            assert_eq!(g.gh.calls("PATCH", "/repos/o/r/check-runs/"), 2);
+            assert_eq!(app.posted(&r, "aaa").unwrap().unwrap().posting, landed);
+        })
     }
 
     /// The remote-retry spec's "A comment posted, its answer lost", "A
@@ -1180,44 +1186,46 @@ mod tests {
     /// does not.
     #[test]
     fn a_write_that_makes_something_is_read_back_before_it_is_made_again() {
-        let g = OnGitHub::new();
-        let (app, r, n) = (g.app(skipping()), o_r(), g.n);
-        let comments = format!("/repos/o/r/issues/{n}/comments");
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let (app, r, n) = (g.app(skipping()), o_r(), g.n);
+            let comments = format!("/repos/o/r/issues/{n}/comments");
 
-        g.gh.trouble("POST", &comments, 1, Trouble::Taken(502));
-        app.comment(&r, n, "taken").unwrap();
-        assert_eq!(g.gh.calls("POST", &comments), 1);
-        assert_eq!(app.comments(&r, n).unwrap(), ["taken"]);
+            g.gh.trouble("POST", &comments, 1, Trouble::Taken(502));
+            app.comment(&r, n, "taken").unwrap();
+            assert_eq!(g.gh.calls("POST", &comments), 1);
+            assert_eq!(app.comments(&r, n).unwrap(), ["taken"]);
 
-        g.gh.trouble("POST", &comments, 1, Trouble::Status(502));
-        app.comment(&r, n, "not taken").unwrap();
-        assert_eq!(g.gh.calls("POST", &comments), 3);
-        assert_eq!(app.comments(&r, n).unwrap(), ["taken", "not taken"]);
+            g.gh.trouble("POST", &comments, 1, Trouble::Status(502));
+            app.comment(&r, n, "not taken").unwrap();
+            assert_eq!(g.gh.calls("POST", &comments), 3);
+            assert_eq!(app.comments(&r, n).unwrap(), ["taken", "not taken"]);
 
-        g.gh.trouble(
-            "POST",
-            "/repos/o/r/check-runs",
-            1,
-            Trouble::Cut { taken: true },
-        );
-        app.post(&r, "aaa", None, &waiting()).unwrap();
-        assert_eq!(g.gh.calls("POST", "/repos/o/r/check-runs"), 1);
-        let names: Vec<String> = app
-            .posted_all(&r, "aaa")
-            .unwrap()
-            .into_iter()
-            .map(|p| p.name)
-            .collect();
-        assert_eq!(names, ["sluice"]);
+            g.gh.trouble(
+                "POST",
+                "/repos/o/r/check-runs",
+                1,
+                Trouble::Cut { taken: true },
+            );
+            app.post(&r, "aaa", None, &waiting()).unwrap();
+            assert_eq!(g.gh.calls("POST", "/repos/o/r/check-runs"), 1);
+            let names: Vec<String> = app
+                .posted_all(&r, "aaa")
+                .unwrap()
+                .into_iter()
+                .map(|p| p.name)
+                .collect();
+            assert_eq!(names, ["sluice"]);
 
-        g.gh.trouble("POST", "/repos/o/r/pulls", 1, Trouble::Taken(502));
-        let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
-        assert_eq!(
-            (opened.head_ref.as_str(), opened.title.as_str()),
-            ("unit/e", "E")
-        );
-        assert_eq!(g.gh.calls("POST", "/repos/o/r/pulls"), 1);
-        assert_eq!(app.pulls(&r, "main").unwrap().len(), 2);
+            g.gh.trouble("POST", "/repos/o/r/pulls", 1, Trouble::Taken(502));
+            let opened = app.open(&r, "main", "unit/e", "E", "body", false).unwrap();
+            assert_eq!(
+                (opened.head_ref.as_str(), opened.title.as_str()),
+                ("unit/e", "E")
+            );
+            assert_eq!(g.gh.calls("POST", "/repos/o/r/pulls"), 1);
+            assert_eq!(app.pulls(&r, "main").unwrap().len(), 2);
+        })
     }
 
     /// The remote-retry spec's "A connection never made": a comment whose
@@ -1225,55 +1233,63 @@ mod tests {
     /// whether GitHub holds it, and posted once (core.29).
     #[test]
     fn a_comment_whose_first_try_cannot_connect_is_posted_once() {
-        let g = OnGitHub::new();
-        let (app, r, n) = (g.app(skipping()), o_r(), g.n);
-        let comments = format!("/repos/o/r/issues/{n}/comments");
-        g.gh.trouble("POST", &comments, 1, Trouble::Unconnected);
-        app.comment(&r, n, "posted").unwrap();
-        assert_eq!(g.gh.methods(&comments), ["POST", "POST"]);
-        assert_eq!(g.gh.forge.held().unwrap().comments[&n].len(), 1);
-        assert_eq!(app.comments(&r, n).unwrap(), ["posted"]);
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let (app, r, n) = (g.app(skipping()), o_r(), g.n);
+            let comments = format!("/repos/o/r/issues/{n}/comments");
+            g.gh.trouble("POST", &comments, 1, Trouble::Unconnected);
+            app.comment(&r, n, "posted").unwrap();
+            assert_eq!(g.gh.methods(&comments), ["POST", "POST"]);
+            assert_eq!(g.gh.forge.held().unwrap().comments[&n].len(), 1);
+            assert_eq!(app.comments(&r, n).unwrap(), ["posted"]);
+        })
     }
 
     /// 136; rule core.32: more open pull requests than a page holds are
     /// read fifty at a time, each page after the last one's cursor.
     #[test]
     fn the_query_reads_fifty_to_a_page() {
-        let g = OnGitHub::new();
-        let app = g.app(skipping());
-        for i in 0..50 {
-            g.gh.forge
-                .open_by("ann", "main", &format!("unit/p{i}"), "ppp", false, None)
-                .unwrap();
-        }
-        let whole = app.requests(&o_r(), "main").unwrap();
-        assert_eq!(whole.len(), 51);
-        assert_eq!(g.gh.queries(), 2);
-        let afters: Vec<Value> = g
-            .gh
-            .requests()
-            .iter()
-            .filter(|q| q.path == "/graphql")
-            .map(|q| serde_json::from_str::<Value>(&q.body).unwrap()["variables"]["after"].clone())
-            .collect();
-        assert_eq!(afters, [Value::Null, json!("50")]);
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let app = g.app(skipping());
+            for i in 0..50 {
+                g.gh.forge
+                    .open_by("ann", "main", &format!("unit/p{i}"), "ppp", false, None)
+                    .unwrap();
+            }
+            let whole = app.requests(&o_r(), "main").unwrap();
+            assert_eq!(whole.len(), 51);
+            assert_eq!(g.gh.queries(), 2);
+            let afters: Vec<Value> = g
+                .gh
+                .requests()
+                .iter()
+                .filter(|q| q.path == "/graphql")
+                .map(|q| {
+                    serde_json::from_str::<Value>(&q.body).unwrap()["variables"]["after"].clone()
+                })
+                .collect();
+            assert_eq!(afters, [Value::Null, json!("50")]);
+        })
     }
 
     /// 136: the list says whether it changed since the host last read it:
     /// not on GitHub's 304 for what the host keeps, and so on a 200.
     #[test]
     fn the_list_says_whether_it_changed() {
-        let g = OnGitHub::new();
-        let app = g.kept(skipping());
-        assert!(app.listed(&o_r()).unwrap().changed);
-        let again = app.listed(&o_r()).unwrap();
-        assert!(!again.changed);
-        assert_eq!(again.pulls.len(), 1);
-        g.gh.forge
-            .open_by("bob", "main", "unit/b", "bbb", false, None)
-            .unwrap();
-        let moved = app.listed(&o_r()).unwrap();
-        assert!(moved.changed);
-        assert_eq!(moved.pulls.len(), 2);
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new(&kit);
+            let app = g.kept(skipping());
+            assert!(app.listed(&o_r()).unwrap().changed);
+            let again = app.listed(&o_r()).unwrap();
+            assert!(!again.changed);
+            assert_eq!(again.pulls.len(), 1);
+            g.gh.forge
+                .open_by("bob", "main", "unit/b", "bbb", false, None)
+                .unwrap();
+            let moved = app.listed(&o_r()).unwrap();
+            assert!(moved.changed);
+            assert_eq!(moved.pulls.len(), 2);
+        })
     }
 }

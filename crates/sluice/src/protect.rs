@@ -39,7 +39,6 @@
 //! moves never reach the hook. Everything that runs git does. This guards
 //! against sessions running git; it is no security boundary.
 
-use crate::workers::Run as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -70,8 +69,9 @@ fn writing() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = crate::workers::command("git", "git")
+fn git(dir: &Path, args: &[&str], programs: &crate::programs::Programs) -> Result<String> {
+    let mut command = programs.git();
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -79,9 +79,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null())
-        .worker_output()
-        .context("running git")?;
+        .stdin(Stdio::null());
+    let out = programs.output("git", command).context("running git")?;
     if !out.status.success() {
         bail!(
             "git {}: {}",
@@ -95,8 +94,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 /// The repository's hook directory, as git finds it from `dir`: it
 /// follows `core.hooksPath`. A hook directory inside a worktree is a
 /// tracked one, which sluice will not write.
-fn hookdir(dir: &Path) -> Result<PathBuf> {
-    match located(dir)? {
+fn hookdir(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
+    match located(dir, programs)? {
         (hooks, None) => Ok(hooks),
         (hooks, Some(worktree)) => Err(tracked(&hooks, &worktree, &std::env::current_exe()?)),
     }
@@ -117,19 +116,21 @@ fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
 
 /// The repository's hook directory, as git finds it from `dir`, and the
 /// worktree it is inside, where it is a tracked one.
-fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+fn located(dir: &Path, programs: &crate::programs::Programs) -> Result<(PathBuf, Option<PathBuf>)> {
     let hooks = PathBuf::from(git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        programs,
     )?);
     let common = PathBuf::from(git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        programs,
     )?);
     if hooks.starts_with(&common) {
         return Ok((hooks, None));
     }
-    let list = git(dir, &["worktree", "list", "--porcelain"])?;
+    let list = git(dir, &["worktree", "list", "--porcelain"], programs)?;
     let worktree = inside(&hooks, &list);
     Ok((hooks, worktree))
 }
@@ -171,17 +172,17 @@ fn shim(program: &Path) -> String {
 
 /// The hooks folder of the repository holding `dir`, as git finds it:
 /// an error where it is a tracked one, which sluice will not write, or
-/// where `dir` is in no repository.
-pub fn hooks_of(dir: &Path) -> Result<PathBuf> {
-    hookdir(dir)
+/// where `dir` is in no repository. Its git runs through `programs`.
+pub fn hooks_of(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
+    hookdir(dir, programs)
 }
 
 /// Install sluice's hook in the repository holding `dir`, for `program`,
 /// keeping any hook already there by running it after sluice's. Writes
 /// nothing when sluice's hook for `program` is already in place, and says
-/// so with `false`.
-pub fn install(dir: &Path, program: &Path) -> Result<bool> {
-    install_at(&hookdir(dir)?, program)
+/// so with `false`. Its git runs through `programs`.
+pub fn install(dir: &Path, program: &Path, programs: &crate::programs::Programs) -> Result<bool> {
+    install_at(&hookdir(dir, programs)?, program)
 }
 
 /// [`install`], in the hooks folder `hooks`.
@@ -243,9 +244,9 @@ fn write(hooks: &Path, shim: &str) -> Result<()> {
 }
 
 /// Take sluice's hook out, putting back the hook it chained; `false` when
-/// it was not in.
-pub fn remove(dir: &Path) -> Result<bool> {
-    remove_at(&hookdir(dir)?)
+/// it was not in. Its git runs through `programs`.
+pub fn remove(dir: &Path, programs: &crate::programs::Programs) -> Result<bool> {
+    remove_at(&hookdir(dir, programs)?)
 }
 
 /// [`remove`], in the hooks folder `hooks`.
@@ -320,8 +321,8 @@ pub fn unread(why: &anyhow::Error) -> String {
 /// running `ps`, which a sandbox refuses to start (it is setuid on macOS).
 pub fn caller() -> String {
     let shim = nix::unistd::getppid().as_raw();
-    crate::workers::parent(shim)
-        .and_then(crate::workers::arguments)
+    parent(shim)
+        .and_then(arguments)
         .filter(|args| !args.is_empty())
         .map_or_else(|| "unknown".into(), |args| args.join(" "))
 }
@@ -371,18 +372,6 @@ pub fn host_name(pid: u32, start: u64) -> String {
     format!("{pid} {start}")
 }
 
-/// Name this process, `sluice host`, in [`HOST_VAR`] in its own
-/// environment, so each git command it starts carries it, whatever starts
-/// it (design D3); where its start time cannot be read, it names none.
-/// Called before any thread starts.
-pub fn name_this_host() {
-    let pid = std::process::id();
-    match crate::workers::started(pid as i32) {
-        Some(start) => std::env::set_var(HOST_VAR, host_name(pid, start)),
-        None => std::env::remove_var(HOST_VAR),
-    }
-}
-
 /// Whether `value`, as [`HOST_VAR`] holds it, names a `sluice host` that
 /// runs: its pid runs and started at the time it names (design D3). A
 /// value an ended `sluice host` gave names none, whatever runs at its pid
@@ -395,7 +384,55 @@ pub fn names_a_live_host(value: &str) -> bool {
     let (Ok(pid), Ok(start)) = (pid.parse::<i32>(), start.parse::<u64>()) else {
         return false;
     };
-    pid > 0 && crate::workers::started(pid) == Some(start)
+    pid > 0 && started(pid) == Some(start)
+}
+
+/// The start time of the process `pid`, in seconds since the epoch, where
+/// it runs. No process started at the epoch.
+pub fn started(pid: i32) -> Option<u64> {
+    process(
+        pid,
+        sysinfo::ProcessRefreshKind::nothing(),
+        sysinfo::Process::start_time,
+    )
+    .filter(|s| *s > 0)
+}
+
+/// The parent of the process `pid`, where it runs.
+pub fn parent(pid: i32) -> Option<i32> {
+    process(pid, sysinfo::ProcessRefreshKind::nothing(), |p| p.parent())
+        .flatten()
+        .and_then(|p| i32::try_from(p.as_u32()).ok())
+}
+
+/// The arguments of the process `pid`, where it runs and this process may
+/// read them.
+pub fn arguments(pid: i32) -> Option<Vec<String>> {
+    let cmd = sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always);
+    process(pid, cmd, |p| {
+        p.cmd()
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+/// What `read` takes from the process `pid`, as sysinfo reads it from the
+/// system, where it runs: a zombie runs no more. Each read asks afresh,
+/// so no answer is kept from an earlier read of a pid that the system gave
+/// to another process.
+fn process<T>(
+    pid: i32,
+    kind: sysinfo::ProcessRefreshKind,
+    read: impl FnOnce(&sysinfo::Process) -> T,
+) -> Option<T> {
+    let pid = sysinfo::Pid::from_u32(u32::try_from(pid).ok()?);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, kind);
+    system
+        .process(pid)
+        .filter(|p| p.status() != sysinfo::ProcessStatus::Zombie)
+        .map(read)
 }
 
 /// What the hook says where `sluice host` did not judge the transaction
@@ -654,45 +691,42 @@ mod tests {
     /// and the hook that was there before is kept, chained.
     #[test]
     fn installs_at_once_each_end_and_keep_the_hook_there() {
-        let base = std::env::temp_dir().join(format!(
-            "sluice-hooks-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-        ));
-        let program = Path::new("/bin/sluice");
-        for round in 0..20 {
-            let hooks = base.join(round.to_string());
-            std::fs::create_dir_all(&hooks).unwrap();
-            std::fs::write(hooks.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
-            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
-            let installs: Vec<_> = (0..8)
-                .map(|_| {
-                    let (hooks, start) = (hooks.clone(), start.clone());
-                    std::thread::spawn(move || {
-                        start.wait();
-                        install_at(&hooks, program).map_err(|e| format!("{e:#}"))
+        crate::in_kit(|kit, _| {
+            let base = kit.state().join("hooks");
+            let program = Path::new("/bin/sluice");
+            for round in 0..20 {
+                let hooks = base.join(round.to_string());
+                std::fs::create_dir_all(&hooks).unwrap();
+                std::fs::write(hooks.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
+                let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+                let installs: Vec<_> = (0..8)
+                    .map(|_| {
+                        let (hooks, start) = (hooks.clone(), start.clone());
+                        std::thread::spawn(move || {
+                            start.wait();
+                            install_at(&hooks, program).map_err(|e| format!("{e:#}"))
+                        })
                     })
-                })
-                .collect();
-            for install in installs {
-                install.join().unwrap().unwrap();
+                    .collect();
+                for install in installs {
+                    install.join().unwrap().unwrap();
+                }
+                assert_eq!(
+                    std::fs::read_to_string(hooks.join(HOOK)).unwrap(),
+                    shim(program)
+                );
+                assert_eq!(
+                    std::fs::read_to_string(hooks.join(CHAINED)).unwrap(),
+                    "#!/bin/sh\n# the person's\n"
+                );
             }
-            assert_eq!(
-                std::fs::read_to_string(hooks.join(HOOK)).unwrap(),
-                shim(program)
-            );
-            assert_eq!(
-                std::fs::read_to_string(hooks.join(CHAINED)).unwrap(),
-                "#!/bin/sh\n# the person's\n"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&base);
+        })
     }
 
-    /// A hooks folder of the test's own.
-    fn hooks(what: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sluice-hooks-{what}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    /// A hooks folder of the test's own, `what` under the kit's state
+    /// folder.
+    fn hooks(state: &Path, what: &str) -> PathBuf {
+        let dir = state.join(what);
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -702,17 +736,18 @@ mod tests {
     /// sluice, the hook follows the binary.
     #[test]
     fn installing_is_idempotent_and_follows_the_binary() {
-        let dir = hooks("idempotent");
-        let (one, two) = (Path::new("/opt/one/sluice"), Path::new("/opt/two/sluice"));
-        assert!(install_at(&dir, one).unwrap());
-        assert!(!install_at(&dir, one).unwrap(), "nothing to write");
-        assert!(install_at(&dir, two).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), shim(two));
-        assert!(
-            !dir.join(CHAINED).exists(),
-            "sluice's own hook is no other's"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = hooks(kit.state(), "idempotent");
+            let (one, two) = (Path::new("/opt/one/sluice"), Path::new("/opt/two/sluice"));
+            assert!(install_at(&dir, one).unwrap());
+            assert!(!install_at(&dir, one).unwrap(), "nothing to write");
+            assert!(install_at(&dir, two).unwrap());
+            assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), shim(two));
+            assert!(
+                !dir.join(CHAINED).exists(),
+                "sluice's own hook is no other's"
+            );
+        })
     }
 
     /// 124 (ADR 0059): the next request of a newer sluice puts its hook in
@@ -721,33 +756,34 @@ mod tests {
     /// where it is already this sluice's.
     #[test]
     fn a_newer_sluice_puts_back_its_hook_and_no_other() {
-        let dir = hooks("reinstall");
-        let (older, newer) = (
-            Path::new("/opt/older/sluice"),
-            Path::new("/opt/newer/sluice"),
-        );
-        assert!(
-            !reinstall_at(&dir, newer).unwrap(),
-            "no hook, none put back"
-        );
-        assert!(!dir.join(HOOK).exists());
-        std::fs::write(dir.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
-        assert!(!reinstall_at(&dir, newer).unwrap(), "someone else's");
-        install_at(&dir, older).unwrap();
-        assert!(reinstall_at(&dir, newer).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(HOOK)).unwrap(),
-            shim(newer)
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join(CHAINED)).unwrap(),
-            "#!/bin/sh\n# the person's\n"
-        );
-        assert!(
-            !reinstall_at(&dir, newer).unwrap(),
-            "already the newer one's"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = hooks(kit.state(), "reinstall");
+            let (older, newer) = (
+                Path::new("/opt/older/sluice"),
+                Path::new("/opt/newer/sluice"),
+            );
+            assert!(
+                !reinstall_at(&dir, newer).unwrap(),
+                "no hook, none put back"
+            );
+            assert!(!dir.join(HOOK).exists());
+            std::fs::write(dir.join(HOOK), "#!/bin/sh\n# the person's\n").unwrap();
+            assert!(!reinstall_at(&dir, newer).unwrap(), "someone else's");
+            install_at(&dir, older).unwrap();
+            assert!(reinstall_at(&dir, newer).unwrap());
+            assert_eq!(
+                std::fs::read_to_string(dir.join(HOOK)).unwrap(),
+                shim(newer)
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(CHAINED)).unwrap(),
+                "#!/bin/sh\n# the person's\n"
+            );
+            assert!(
+                !reinstall_at(&dir, newer).unwrap(),
+                "already the newer one's"
+            );
+        })
     }
 
     /// The protect spec's "A sluice on the caller's path": the hook runs
@@ -770,7 +806,7 @@ mod tests {
     #[test]
     fn a_host_is_named_only_while_it_runs() {
         let me = std::process::id();
-        let start = crate::workers::started(me as i32).unwrap();
+        let start = started(me as i32).unwrap();
         assert!(names_a_live_host(&host_name(me, start)));
         assert!(
             !names_a_live_host(&host_name(me, start + 1)),
@@ -818,21 +854,14 @@ mod tests {
     }
 
     /// A directory standing for the repository's common directory, with
-    /// no `packed-refs`, removed once dropped.
+    /// no `packed-refs`, `name` under the kit's state folder.
     struct Common(PathBuf);
 
     impl Common {
-        fn new(name: &str) -> Common {
-            let dir = std::env::temp_dir().join(format!("sluice-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Common {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Common(dir)
-        }
-    }
-
-    impl Drop for Common {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -842,43 +871,45 @@ mod tests {
     /// host's own refs is told no line of a copy.
     #[test]
     fn a_move_of_a_protected_branch_is_refused_saying_the_command() {
-        let (f, tip, head) = protected();
-        let common = Common::new("protect-move");
-        let refused = judging(
-            &f,
-            &common.0,
-            &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
-        );
-        assert_eq!(refused.len(), 1);
-        let r = &refused[0];
-        assert_eq!(
-            (r.branch.as_str(), &r.from, r.to.as_ref()),
-            ("bolt/x", &tip, Some(&head))
-        );
-        assert!(!r.copy && r.needing.is_empty());
-        let by = format!("git update-ref refs/heads/bolt/x {head}");
-        let said = refusal(r, &by);
-        assert!(
-            said.starts_with(
-                "error: bolt/x is protected by sluice; submit the change to sluice instead\n"
-            ),
-            "{said}"
-        );
-        assert!(
-            said.contains(&format!(
-                "`{by}` would move it from {} to {}",
-                tip.short(),
-                head.short()
-            )),
-            "{said}"
-        );
-        assert!(
-            said.ends_with(
-                "the worktree may hold the attempted change: git merge --abort or git reset --hard"
-            ),
-            "{said}"
-        );
-        assert!(!said.contains("levels this host's"), "{said}");
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-move");
+            let refused = judging(
+                &f,
+                &common.0,
+                &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
+            );
+            assert_eq!(refused.len(), 1);
+            let r = &refused[0];
+            assert_eq!(
+                (r.branch.as_str(), &r.from, r.to.as_ref()),
+                ("bolt/x", &tip, Some(&head))
+            );
+            assert!(!r.copy && r.needing.is_empty());
+            let by = format!("git update-ref refs/heads/bolt/x {head}");
+            let said = refusal(r, &by);
+            assert!(
+                said.starts_with(
+                    "error: bolt/x is protected by sluice; submit the change to sluice instead\n"
+                ),
+                "{said}"
+            );
+            assert!(
+                said.contains(&format!(
+                    "`{by}` would move it from {} to {}",
+                    tip.short(),
+                    head.short()
+                )),
+                "{said}"
+            );
+            assert!(
+                said.ends_with(
+                    "the worktree may hold the attempted change: git merge --abort or git reset --hard"
+                ),
+                "{said}"
+            );
+            assert!(!said.contains("levels this host's"), "{said}");
+        })
     }
 
     /// What moves no protected branch passes: a write that leaves it where
@@ -886,29 +917,33 @@ mod tests {
     /// ref that is no branch.
     #[test]
     fn what_moves_no_protected_branch_passes() {
-        let (f, tip, head) = protected();
-        f.world.set_branch("unit/a", &head);
-        let common = Common::new("protect-pass");
-        let text = [
-            update(tip.as_str(), tip.as_str(), "refs/heads/bolt/x"),
-            update(ZERO, head.as_str(), "refs/heads/bolt/new"),
-            update(head.as_str(), tip.as_str(), "refs/heads/unit/a"),
-            update(ZERO, head.as_str(), "refs/tags/v1"),
-        ]
-        .concat();
-        assert!(judging(&f, &common.0, &text).is_empty());
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.set_branch("unit/a", &head);
+            let common = Common::new(kit.state(), "protect-pass");
+            let text = [
+                update(tip.as_str(), tip.as_str(), "refs/heads/bolt/x"),
+                update(ZERO, head.as_str(), "refs/heads/bolt/new"),
+                update(head.as_str(), tip.as_str(), "refs/heads/unit/a"),
+                update(ZERO, head.as_str(), "refs/tags/v1"),
+            ]
+            .concat();
+            assert!(judging(&f, &common.0, &text).is_empty());
+        })
     }
 
     /// 56: a branch whose own revision's policy does not name it is not
     /// protected, whatever another branch's policy says.
     #[test]
     fn the_branchs_own_revision_decides() {
-        let (f, tip, _) = protected();
-        let bare = f.world.work(&tip, &[(".config/sluice.toml", None)]);
-        f.world.set_branch("bolt/z", &bare);
-        let common = Common::new("protect-own");
-        let text = update(bare.as_str(), tip.as_str(), "refs/heads/bolt/z");
-        assert!(judging(&f, &common.0, &text).is_empty());
+        crate::in_kit(|kit, _| {
+            let (f, tip, _) = protected();
+            let bare = f.world.work(&tip, &[(".config/sluice.toml", None)]);
+            f.world.set_branch("bolt/z", &bare);
+            let common = Common::new(kit.state(), "protect-own");
+            let text = update(bare.as_str(), tip.as_str(), "refs/heads/bolt/z");
+            assert!(judging(&f, &common.0, &text).is_empty());
+        })
     }
 
     /// A deletion is refused while a submission still needs the branch,
@@ -919,53 +954,55 @@ mod tests {
     /// 0110).
     #[test]
     fn a_branch_still_needed_is_not_deleted_but_git_may_pack_it() {
-        use sluice_core::{Requester, SubmitHead, SubmitRequest};
-        let (f, tip, _) = protected();
-        let s = f.sluice();
-        let id = s
-            .submit(&SubmitRequest {
-                head: SubmitHead::Worktree("unit/a".into()),
-                branch: "bolt/x".into(),
-                after: Vec::new(),
-                priority: 0,
-                subject: None,
-                trace: None,
-                drive: None,
-            })
-            .unwrap()
-            .expect("accepted")
-            .id;
-        let common = Common::new("protect-delete");
-        let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
-        let refused = judging(&f, &common.0, &delete);
-        assert_eq!(refused.len(), 1);
-        assert_eq!(
-            (refused[0].to.as_ref(), &refused[0].needing[..]),
-            (None, &[id][..])
-        );
-        let said = refusal(&refused[0], "git branch -D bolt/x");
-        assert!(
-            said.contains(&format!(
-                "`git branch -D bolt/x` would delete it at {}; it still holds #{id}: \
-                 withdraw or land them first",
-                tip.short()
-            )),
-            "{said}"
-        );
+        crate::in_kit(|kit, _| {
+            use sluice_core::{Requester, SubmitHead, SubmitRequest};
+            let (f, tip, _) = protected();
+            let s = f.sluice();
+            let id = s
+                .submit(&SubmitRequest {
+                    head: SubmitHead::Worktree("unit/a".into()),
+                    branch: "bolt/x".into(),
+                    after: Vec::new(),
+                    priority: 0,
+                    subject: None,
+                    trace: None,
+                    drive: None,
+                })
+                .unwrap()
+                .expect("accepted")
+                .id;
+            let common = Common::new(kit.state(), "protect-delete");
+            let delete = update(tip.as_str(), ZERO, "refs/heads/bolt/x");
+            let refused = judging(&f, &common.0, &delete);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(
+                (refused[0].to.as_ref(), &refused[0].needing[..]),
+                (None, &[id][..])
+            );
+            let said = refusal(&refused[0], "git branch -D bolt/x");
+            assert!(
+                said.contains(&format!(
+                    "`git branch -D bolt/x` would delete it at {}; it still holds #{id}: \
+                     withdraw or land them first",
+                    tip.short()
+                )),
+                "{said}"
+            );
 
-        std::fs::write(
-            common.0.join("packed-refs"),
-            format!("# pack-refs with: peeled fully-peeled sorted\n{tip} refs/heads/bolt/x\n"),
-        )
-        .unwrap();
-        assert!(judging(&f, &common.0, &delete).is_empty(), "git's packing");
-        std::fs::write(common.0.join("packed-refs.lock"), "").unwrap();
-        assert_eq!(judging(&f, &common.0, &delete).len(), 1);
-        std::fs::remove_file(common.0.join("packed-refs.lock")).unwrap();
-        std::fs::remove_file(common.0.join("packed-refs")).unwrap();
+            std::fs::write(
+                common.0.join("packed-refs"),
+                format!("# pack-refs with: peeled fully-peeled sorted\n{tip} refs/heads/bolt/x\n"),
+            )
+            .unwrap();
+            assert!(judging(&f, &common.0, &delete).is_empty(), "git's packing");
+            std::fs::write(common.0.join("packed-refs.lock"), "").unwrap();
+            assert_eq!(judging(&f, &common.0, &delete).len(), 1);
+            std::fs::remove_file(common.0.join("packed-refs.lock")).unwrap();
+            std::fs::remove_file(common.0.join("packed-refs")).unwrap();
 
-        s.withdraw(id, &Requester::Operator).unwrap().unwrap();
-        assert!(judging(&f, &common.0, &delete).is_empty());
+            s.withdraw(id, &Requester::Operator).unwrap().unwrap();
+            assert!(judging(&f, &common.0, &delete).is_empty());
+        })
     }
 
     /// 124: on a branch kept on a remote, a write is judged by this host's
@@ -973,56 +1010,60 @@ mod tests {
     /// moves it is refused, told that sluice levels the copy itself.
     #[test]
     fn a_copy_is_judged_by_its_own_value() {
-        let (f, tip, head) = protected();
-        f.world.on_remote("bolt/x");
-        let moved = f.world.work(&tip, &[("b.txt", Some("b"))]);
-        f.world.set_branch("bolt/x", &moved);
-        f.world.set_copy("bolt/x", Some(&tip));
-        let common = Common::new("protect-copy");
-        let stays = update(tip.as_str(), tip.as_str(), "refs/heads/bolt/x");
-        assert!(judging(&f, &common.0, &stays).is_empty());
-        let refused = judging(
-            &f,
-            &common.0,
-            &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
-        );
-        assert_eq!(refused.len(), 1);
-        assert!(refused[0].copy);
-        assert_eq!(refused[0].from, tip);
-        let by = format!("git reset -q --hard {head}");
-        assert_eq!(
-            refusal(&refused[0], &by),
-            format!(
-                "error: bolt/x is protected by sluice; submit the change to sluice instead\n\
-                 \x20 `{by}` would move it from {} to {}\n\
-                 \x20 sluice levels this host's bolt/x to each landing itself\n\
-                 \x20 the worktree may hold the attempted change: git merge --abort or git reset --hard",
-                tip.short(),
-                head.short()
-            )
-        );
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            f.world.on_remote("bolt/x");
+            let moved = f.world.work(&tip, &[("b.txt", Some("b"))]);
+            f.world.set_branch("bolt/x", &moved);
+            f.world.set_copy("bolt/x", Some(&tip));
+            let common = Common::new(kit.state(), "protect-copy");
+            let stays = update(tip.as_str(), tip.as_str(), "refs/heads/bolt/x");
+            assert!(judging(&f, &common.0, &stays).is_empty());
+            let refused = judging(
+                &f,
+                &common.0,
+                &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
+            );
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].copy);
+            assert_eq!(refused[0].from, tip);
+            let by = format!("git reset -q --hard {head}");
+            assert_eq!(
+                refusal(&refused[0], &by),
+                format!(
+                    "error: bolt/x is protected by sluice; submit the change to sluice instead\n\
+                     \x20 `{by}` would move it from {} to {}\n\
+                     \x20 sluice levels this host's bolt/x to each landing itself\n\
+                     \x20 the worktree may hold the attempted change: git merge --abort or git reset --hard",
+                    tip.short(),
+                    head.short()
+                )
+            );
+        })
     }
 
     /// 124: a policy field and table the protection does not know change
     /// nothing it guards: the move is refused.
     #[test]
     fn a_policy_field_the_protection_does_not_know_changes_nothing_it_guards() {
-        let f = sluice_fakes::Fakes::new();
-        let tip = f.world.init(
-            "bolt/x",
-            &[(
-                ".config/sluice.toml",
-                "[branches.\"bolt/*\"]\nlater = true\nrequired = [\"#gate\"]\n\n[later]\nx = 1\n",
-            )],
-        );
-        let head = f.world.work(&tip, &[("a.txt", Some("a"))]);
-        let common = Common::new("protect-later");
-        let refused = judging(
-            &f,
-            &common.0,
-            &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
-        );
-        assert_eq!(refused.len(), 1);
+        crate::in_kit(|kit, _| {
+            let f = sluice_fakes::Fakes::new();
+            let tip = f.world.init(
+                "bolt/x",
+                &[(
+                    ".config/sluice.toml",
+                    "[branches.\"bolt/*\"]\nlater = true\nrequired = [\"#gate\"]\n\n[later]\nx = 1\n",
+                )],
+            );
+            let head = f.world.work(&tip, &[("a.txt", Some("a"))]);
+            let common = Common::new(kit.state(), "protect-later");
+            let refused = judging(
+                &f,
+                &common.0,
+                &update(tip.as_str(), head.as_str(), "refs/heads/bolt/x"),
+            );
+            assert_eq!(refused.len(), 1);
+        })
     }
 
     /// 124: a transaction the protection cannot read for a reason of its
@@ -1030,34 +1071,36 @@ mod tests {
     /// the hook lets through with one warning saying why.
     #[test]
     fn a_transaction_the_protection_cannot_read_is_let_through_said_once() {
-        let (f, tip, head) = protected();
-        let broken = f.world.work(
-            &tip,
-            &[(
-                ".config/sluice.toml",
-                Some("[branches.\"bolt/*\"\nnot toml"),
-            )],
-        );
-        f.world.set_branch("bolt/p", &broken);
-        f.world.set_branch("bolt/q", &broken);
-        let common = Common::new("protect-unread")
-            .0
-            .to_string_lossy()
-            .into_owned();
-        let text = [
-            update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
-            update(broken.as_str(), head.as_str(), "refs/heads/bolt/q"),
-        ]
-        .concat();
-        let e = judge(&f.sluice().guarding(), &|| Ok(common.clone()), &text)
-            .err()
-            .expect("unread");
-        let said = unread(&e);
-        assert!(
-            said.starts_with("warning: sluice's branch protection let this through unread: "),
-            "{said}"
-        );
-        assert!(!said.contains("protected by sluice"), "{said}");
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let broken = f.world.work(
+                &tip,
+                &[(
+                    ".config/sluice.toml",
+                    Some("[branches.\"bolt/*\"\nnot toml"),
+                )],
+            );
+            f.world.set_branch("bolt/p", &broken);
+            f.world.set_branch("bolt/q", &broken);
+            let common = Common::new(kit.state(), "protect-unread")
+                .0
+                .to_string_lossy()
+                .into_owned();
+            let text = [
+                update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
+                update(broken.as_str(), head.as_str(), "refs/heads/bolt/q"),
+            ]
+            .concat();
+            let e = judge(&f.sluice().guarding(), &|| Ok(common.clone()), &text)
+                .err()
+                .expect("unread");
+            let said = unread(&e);
+            assert!(
+                said.starts_with("warning: sluice's branch protection let this through unread: "),
+                "{said}"
+            );
+            assert!(!said.contains("protected by sluice"), "{said}");
+        })
     }
 
     /// 1, S1, 148: `sluice host`'s judgment of a transaction says each
@@ -1067,85 +1110,86 @@ mod tests {
     /// nothing said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
-        let (f, tip, head) = protected();
-        let common = Common::new("protect-judged");
-        let repository = common.0.to_string_lossy().into_owned();
-        let s = f
-            .sluice()
-            .as_peer(sluice_core::Peer {
-                name: "deneb".into(),
-                ..sluice_core::Peer::default()
-            })
-            .guarding();
-        let judged = |text: &str, by: &str| {
-            crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
-        };
-        let protected_lines = || {
-            let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
-            sluice_core::line::Line::read_log(&snap)
-                .unwrap()
-                .into_iter()
-                .filter_map(|l| match l.event {
-                    sluice_core::records::Event::Protected {
-                        reference,
-                        from,
-                        to,
-                        by,
-                        host,
-                    } => Some((reference, from, to, by, host)),
-                    _ => None,
+        crate::in_kit(|kit, _| {
+            let (f, tip, head) = protected();
+            let common = Common::new(kit.state(), "protect-judged");
+            let repository = common.0.to_string_lossy().into_owned();
+            let s = f
+                .sluice()
+                .as_peer(sluice_core::Peer {
+                    name: "deneb".into(),
+                    ..sluice_core::Peer::default()
                 })
-                .collect::<Vec<_>>()
-        };
+                .guarding();
+            let judged = |text: &str, by: &str| {
+                crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
+            };
+            let protected_lines = || {
+                let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
+                sluice_core::line::Line::read_log(&snap)
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|l| match l.event {
+                        sluice_core::records::Event::Protected {
+                            reference,
+                            from,
+                            to,
+                            by,
+                            host,
+                        } => Some((reference, from, to, by, host)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
 
-        let by = format!("git update-ref refs/heads/bolt/x {head}");
-        let move_it = update(tip.as_str(), head.as_str(), "refs/heads/bolt/x");
-        let (code, said) = judged(&move_it, &by);
-        assert_eq!(code, 1);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].contains(&format!(
-                "`{by}` would move it from {} to {}",
-                tip.short(),
-                head.short()
-            )),
-            "{said:?}"
-        );
-        assert_eq!(
-            protected_lines(),
-            [(
-                "refs/heads/bolt/x".into(),
-                tip.clone(),
-                Some(head.clone()),
-                by,
-                Some("deneb".to_string())
-            )]
-        );
+            let by = format!("git update-ref refs/heads/bolt/x {head}");
+            let move_it = update(tip.as_str(), head.as_str(), "refs/heads/bolt/x");
+            let (code, said) = judged(&move_it, &by);
+            assert_eq!(code, 1);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(
+                said[0].contains(&format!(
+                    "`{by}` would move it from {} to {}",
+                    tip.short(),
+                    head.short()
+                )),
+                "{said:?}"
+            );
+            assert_eq!(
+                protected_lines(),
+                [(
+                    "refs/heads/bolt/x".into(),
+                    tip.clone(),
+                    Some(head.clone()),
+                    by,
+                    Some("deneb".to_string())
+                )]
+            );
 
-        let (code, said) = judged(
-            &update(ZERO, head.as_str(), "refs/heads/unit/s"),
-            "git commit",
-        );
-        assert_eq!((code, said.len()), (0, 0), "{said:?}");
-        assert_eq!(protected_lines().len(), 1);
+            let (code, said) = judged(
+                &update(ZERO, head.as_str(), "refs/heads/unit/s"),
+                "git commit",
+            );
+            assert_eq!((code, said.len()), (0, 0), "{said:?}");
+            assert_eq!(protected_lines().len(), 1);
 
-        let broken = f.world.work(
-            &tip,
-            &[(
-                ".config/sluice.toml",
-                Some("[branches.\"bolt/*\"\nnot toml"),
-            )],
-        );
-        f.world.set_branch("bolt/p", &broken);
-        let (code, said) = judged(
-            &update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
-            "git branch -f bolt/p",
-        );
-        assert_eq!(code, 0);
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(
-            said[0].starts_with("warning: sluice's branch protection let this through unread: ")
-        );
+            let broken = f.world.work(
+                &tip,
+                &[(
+                    ".config/sluice.toml",
+                    Some("[branches.\"bolt/*\"\nnot toml"),
+                )],
+            );
+            f.world.set_branch("bolt/p", &broken);
+            let (code, said) = judged(
+                &update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
+                "git branch -f bolt/p",
+            );
+            assert_eq!(code, 0);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0]
+                .starts_with("warning: sluice's branch protection let this through unread: "));
+        })
     }
 
     /// 3: removing sluice's hook puts back the hook it chained; with no
@@ -1153,17 +1197,18 @@ mod tests {
     /// saying so.
     #[test]
     fn removing_sluices_hook_puts_back_the_one_it_chained() {
-        let dir = hooks("remove");
-        assert!(!remove_at(&dir).unwrap(), "no hook");
-        let theirs = "#!/bin/sh\n# the person's\n";
-        std::fs::write(dir.join(HOOK), theirs).unwrap();
-        let e = format!("{:#}", remove_at(&dir).unwrap_err());
-        assert!(e.ends_with("is not sluice's hook"), "{e}");
-        install_at(&dir, Path::new("/opt/sluice")).unwrap();
-        assert!(remove_at(&dir).unwrap());
-        assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), theirs);
-        assert!(!dir.join(CHAINED).exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = hooks(kit.state(), "remove");
+            assert!(!remove_at(&dir).unwrap(), "no hook");
+            let theirs = "#!/bin/sh\n# the person's\n";
+            std::fs::write(dir.join(HOOK), theirs).unwrap();
+            let e = format!("{:#}", remove_at(&dir).unwrap_err());
+            assert!(e.ends_with("is not sluice's hook"), "{e}");
+            install_at(&dir, Path::new("/opt/sluice")).unwrap();
+            assert!(remove_at(&dir).unwrap());
+            assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), theirs);
+            assert!(!dir.join(CHAINED).exists());
+        })
     }
 
     /// A hooks folder inside a worktree, as `core.hooksPath` names it, is

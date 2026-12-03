@@ -371,6 +371,25 @@ children_of() {
   fi
 }
 
+# Each process under pid $1, a line each, its pid and its command line,
+# indented $2 and two spaces more for each level below.
+tree_of() {
+  children_of "$1" | while read -r to_pid to_args; do
+    printf '%s%s %s\n' "$2" "$to_pid" "$to_args"
+    tree_of "$to_pid" "$2  "
+  done
+}
+
+# What the watcher at pid $1 is doing, for a failure's words: each process
+# under it, at any depth, and the last lines of its log, where the shell
+# writes what it could not do.
+doing() {
+  printf '\n  the processes under watcher %s:\n' "$1"
+  tree_of "$1" '    '
+  printf '  the end of its log:\n'
+  tail -n 20 "$S/watch.log" 2>/dev/null | sed 's/^/    /'
+}
+
 pass() {
   [ "$failures" = "$failed_before" ] && printf 'ok   %s\n' "$name"
   return 0
@@ -1307,9 +1326,10 @@ if needs_children; then
     SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ensure &
     ensured $!
   done
-  within 15 '[ "$(grep -c " add " "$FAKE/stdin-lines")" = 2 ]' || fail "not two folders: $(cat "$FAKE/stdin-lines")"
   w=$(holder_of "$S/watch.lease")
-  settled || fail "the watcher did not settle"
+  within 15 '[ "$(grep -c " add " "$FAKE/stdin-lines")" = 2 ]' ||
+    fail "not two folders: $(cat "$FAKE/stdin-lines")$(doing "$w")"
+  settled || fail "the watcher did not settle$(doing "$w")"
   # The watcher's processes, a tick on: itself and its children, and the
   # reader's children; what a source's command starts is its own.
   got=
@@ -1328,7 +1348,7 @@ if needs_children; then
     [ "$got" = 'command reader sleep ' ] && break
     sleep 1
   done
-  [ "$got" = 'command reader sleep ' ] || fail "the watcher's processes beside it: $got"
+  [ "$got" = 'command reader sleep ' ] || fail "the watcher's processes beside it: $got$(doing "$w")"
   kill -0 "$w" 2>/dev/null || fail "the watcher is not running"
   rm -f "$FAKE/hold"
   pass
@@ -1347,9 +1367,9 @@ if needs_children; then
   touch "$FAKE/hold"
   SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ensure &
   ensured $!
-  within 20 '[ "$(docs_kept)" = 10 ]' || fail "not ten documents: $(ls "$S/docs")"
   w=$(holder_of "$S/watch.lease")
-  settled || fail "the watcher did not settle"
+  within 20 '[ "$(docs_kept)" = 10 ]' || fail "not ten documents: $(ls "$S/docs")$(doing "$w")"
+  settled || fail "the watcher did not settle$(doing "$w")"
   got=
   for i in 1 2 3 4 5 6 7 8 9 10; do
     got=$(children_of "$w" | while read -r c_pid c_args; do
@@ -1363,7 +1383,7 @@ if needs_children; then
     [ "$got" = 'command reader sleep ' ] && break
     sleep 1
   done
-  [ "$got" = 'command reader sleep ' ] || fail "the watcher's processes beside it: $got"
+  [ "$got" = 'command reader sleep ' ] || fail "the watcher's processes beside it: $got$(doing "$w")"
   [ "$(grep -c ' add ' "$FAKE/stdin-lines")" = 10 ] || fail "not ten folders: $(cat "$FAKE/stdin-lines")"
   rm -f "$FAKE/hold"
   pass

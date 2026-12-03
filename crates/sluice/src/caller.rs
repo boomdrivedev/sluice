@@ -174,16 +174,18 @@ mod tests {
     /// said again; outside a wait's step it is always said.
     #[test]
     fn a_wait_says_a_pause_once_over_its_steps() {
-        let until = chrono::Utc::now();
-        let ((first, again), told) = telling(None, || (untold(until), untold(until)));
-        assert!(first && !again);
-        assert_eq!(told, Some(until));
-        let (next_step, told) = telling(told, || untold(until));
-        assert!(!next_step, "a later step says it no more");
-        let later = until + chrono::TimeDelta::minutes(5);
-        let (new_end, told) = telling(told, || untold(later));
-        assert!(new_end);
-        assert_eq!(told, Some(later));
-        assert!(untold(until) && untold(until), "outside a step, always");
+        crate::in_kit(|kit, _| {
+            let until = crate::kit_now(&kit);
+            let ((first, again), told) = telling(None, || (untold(until), untold(until)));
+            assert!(first && !again);
+            assert_eq!(told, Some(until));
+            let (next_step, told) = telling(told, || untold(until));
+            assert!(!next_step, "a later step says it no more");
+            let later = until + chrono::TimeDelta::minutes(5);
+            let (new_end, told) = telling(told, || untold(later));
+            assert!(new_end);
+            assert_eq!(told, Some(later));
+            assert!(untold(until) && untold(until), "outside a step, always");
+        })
     }
 }

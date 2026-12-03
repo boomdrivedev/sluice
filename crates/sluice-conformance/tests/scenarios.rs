@@ -1,7 +1,6 @@
 //! The statement's scenarios (section 11), for a bolt's branch on one host.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use sluice_conformance::{policy, shared, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
@@ -156,16 +155,17 @@ fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
         h.work(w, &format!("agent-{w}"), &[(p, Some("x"))]);
     }
     // Another process runs a round each time the act takes a number.
-    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let saw = seen.clone();
     h.w().after_allocating(move |world, _| {
         let other = Fakes::of(world.clone());
         assert_eq!(other.sluice().step(BRANCH).unwrap(), Step::Stepped);
-        saw.borrow_mut()
+        saw.lock()
+            .unwrap()
             .push(other.sluice().status(BRANCH).unwrap().submissions.len());
     });
     let ids = h.submit_group(&["unit/1", "unit/2", "unit/3"]);
-    assert_eq!(*seen.borrow(), vec![0, 0, 0], "none of the act");
+    assert_eq!(*seen.lock().unwrap(), vec![0, 0, 0], "none of the act");
     assert!(h.tested().is_empty(), "nothing formed on any of it");
     let queued: Vec<u64> = h
         .sluice()

@@ -48,17 +48,31 @@ pub enum Answer {
 /// Type `line` into `pane` of the herdr server at `socket`, as a prompt to
 /// its agent. None of this process's own herdr variables reach herdr, so
 /// a round run from another pane reaches the recorded server; one that
-/// does not answer within `bound` is ended.
-pub fn prompt(pane: &str, socket: &str, line: &str, bound: Duration) -> Result<Answer> {
-    let mut c = prompt_command(pane, socket, line, std::env::vars_os().map(|(k, _)| k));
-    let out = match crate::workers::output_within(&mut c, bound, weir_bounded::GRACE) {
-        Ok(out) => out,
+/// does not answer within `bound` is ended. herdr runs through
+/// `programs`.
+pub fn prompt(
+    pane: &str,
+    socket: &str,
+    line: &str,
+    bound: Duration,
+    programs: &crate::programs::Programs,
+) -> Result<Answer> {
+    let c = prompt_command(
+        programs,
+        pane,
+        socket,
+        line,
+        std::env::vars_os().map(|(k, _)| k),
+    );
+    let call = weir_resident::children::Call::new("notify", c).with_limit(bound);
+    let ended = match programs.ended(call) {
+        Ok(ended) => ended,
         Err(e) => return Ok(Answer::Refused(format!("running herdr: {e}"))),
     };
-    Ok(match out {
-        Some(o) if o.status.success() => Answer::Took,
-        Some(o) => Answer::Refused(refusal(&o.stderr)),
-        None => Answer::Refused(format!("herdr did not answer within {}s", bound.as_secs())),
+    Ok(match (ended.status, ended.stopped) {
+        (Some(status), None) if status.success() => Answer::Took,
+        (Some(_), None) => Answer::Refused(refusal(&ended.stderr)),
+        _ => Answer::Refused(format!("herdr did not answer within {}s", bound.as_secs())),
     })
 }
 
@@ -67,12 +81,13 @@ pub fn prompt(pane: &str, socket: &str, line: &str, bound: Duration) -> Result<A
 /// reaches it, so a round run from another pane reaches the recorded
 /// server.
 fn prompt_command(
+    programs: &crate::programs::Programs,
     pane: &str,
     socket: &str,
     line: &str,
     held: impl Iterator<Item = std::ffi::OsString>,
 ) -> std::process::Command {
-    let mut c = crate::workers::command("herdr", "notify");
+    let mut c = programs.command("herdr");
     for k in held {
         if k.to_str().is_some_and(|k| k.starts_with("HERDR_")) {
             c.env_remove(&k);
@@ -104,33 +119,41 @@ mod tests {
     /// submit recorded (`a_round_in_another_pane_reaches_the_recorded_server`).
     #[test]
     fn a_prompt_carries_none_of_this_panes_variables() {
-        let held = [
-            "HERDR_PANE_ID",
-            "HERDR_SOCKET_PATH",
-            "HERDR_SESSION",
-            "PATH",
-        ]
-        .into_iter()
-        .map(std::ffi::OsString::from);
-        let c = prompt_command("w1:p2", "/run/a.sock", "[sluice] #1 landed", held);
-        let args: Vec<_> = c
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(args, ["agent", "prompt", "w1:p2", "[sluice] #1 landed"]);
-        let envs: std::collections::BTreeMap<_, _> = c
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|v| v.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(envs.get(SOCKET), Some(&Some("/run/a.sock".to_string())));
-        assert_eq!(envs.get(PANE), Some(&None));
-        assert_eq!(envs.get("HERDR_SESSION"), Some(&None));
-        assert!(!envs.contains_key("PATH"), "{envs:?}");
+        crate::in_kit(|_kit, programs| {
+            let held = [
+                "HERDR_PANE_ID",
+                "HERDR_SOCKET_PATH",
+                "HERDR_SESSION",
+                "PATH",
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from);
+            let c = prompt_command(
+                &programs.clone(),
+                "w1:p2",
+                "/run/a.sock",
+                "[sluice] #1 landed",
+                held,
+            );
+            let args: Vec<_> = c
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args, ["agent", "prompt", "w1:p2", "[sluice] #1 landed"]);
+            let envs: std::collections::BTreeMap<_, _> = c
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect();
+            assert_eq!(envs.get(SOCKET), Some(&Some("/run/a.sock".to_string())));
+            assert_eq!(envs.get(PANE), Some(&None));
+            assert_eq!(envs.get("HERDR_SESSION"), Some(&None));
+            assert!(!envs.contains_key("PATH"), "{envs:?}");
+        })
     }
 
     #[test]

@@ -19,7 +19,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -117,7 +116,8 @@ fn answered(submit: bool, output: Output) -> Answer {
     }
 }
 
-/// Make the change `request` (design D1).
+/// Make the change `request` (design D1). A panic of the change answers
+/// its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
@@ -135,14 +135,21 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let made_in = repository.clone();
     let runtime = tokio::runtime::Handle::current();
     let changing = hosting.tasks.changing(&repository);
-    let made = tokio::task::spawn_blocking(move || {
-        // The repository's pass in flight ends first, and none begins
-        // until the change is made.
-        let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
-        make(&held, &made_in, request, runtime)
-    })
-    .await
-    .unwrap_or_else(|e| answered(submit, failed(&format!("the change ended: {e}"), json)));
+    let made = hosting
+        .connected
+        .core_caught(move || {
+            // The repository's pass in flight ends first, and none begins
+            // until the change is made.
+            let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
+            make(&held, &made_in, request, runtime)
+        })
+        .await
+        .unwrap_or_else(|panicked| {
+            answered(
+                submit,
+                failed(&format!("the change ended: {panicked}"), json),
+            )
+        });
     // In place of `serve`: the repository noted, once the change is made,
     // so the watch that takes it in reads it after the change; no reading
     // begun before the change is current; and the repository is passed at
@@ -200,9 +207,10 @@ fn make(
                 // them as it started; a round takes a change up only
                 // between rounds (rule core.54).
                 crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
-                Rc::new(policy.recording_where_set()),
+                Arc::new(policy.recording_where_set()),
                 &hosting.tokens,
                 Some(&hosting.stores),
+                &hosting.programs,
             )?;
             let bound = crate::profiles::Bound {
                 state: bound.state.map(|records| {

@@ -15,7 +15,7 @@ use aws_sdk_codebuild::config::SharedHttpClient;
 use aws_smithy_http_client::tls::{self, rustls_provider::CryptoMode};
 
 use std::future::Future;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use aws_config::SdkConfig;
@@ -133,13 +133,13 @@ impl Chain {
 pub struct Sdk {
     chain: Chain,
     region: String,
-    policy: Rc<retry::Policy>,
+    policy: Arc<retry::Policy>,
 }
 
 impl Sdk {
     /// The calls in `region`, made as `chain` finds credentials, each under
     /// `policy`.
-    pub fn new(chain: Chain, region: &str, policy: Rc<retry::Policy>) -> Sdk {
+    pub fn new(chain: Chain, region: &str, policy: Arc<retry::Policy>) -> Sdk {
         Sdk {
             chain,
             region: region.into(),
@@ -590,7 +590,7 @@ mod tests {
         Sdk::new(
             chain,
             "us-east-1",
-            Rc::new(retry::Policy::command().recording()),
+            Arc::new(retry::Policy::command().recording()),
         )
     }
 

@@ -98,6 +98,11 @@ tools = []
 sluice-forge-fake = { path = "../sluice-forge-fake" }
 # A test of sluice host's edge pauses tokio's clock and moves it.
 tokio = { workspace = true, features = ["test-util"] }
+# The resident's test kit: each test that makes a folder, opens a store,
+# reads the time or runs a program runs in it, on tokio's paused clock,
+# and the kit ends what the test started
+# (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
+weir-resident = { workspace = true, features = ["kit"] }
 ssh-key.workspace = true
 rand_core.workspace = true
 sluice-fakes = { path = "../sluice-fakes" }

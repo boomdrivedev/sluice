@@ -6,6 +6,12 @@
 //! makes a drive and takes two attach codes through the cloud's own routes,
 //! and each host's key is kept in a store in memory, so the run needs no
 //! credential and touches no keychain.
+//!
+//! It keeps a harness of its own, its runtime and its temporary folders,
+//! and does not take weir's test kit: it needs real time and a store that
+//! syncs with the cloud over real sockets, and the kit's clock is paused and
+//! its store never syncs (the change `sluice-runs-on-the-residents-skeleton`,
+//! design "Each test takes the kit").
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -288,7 +294,11 @@ fn a_landing_reaches_a_second_host() {
     // The first host's stores, attached through its accounts folder, back
     // the records of a life that lands a submission naming the drive.
     let stores = Arc::new(
-        Stores::new(first.state.path(), runtime.handle().clone()).attached(Accounts {
+        {
+            let _entered = runtime.enter();
+            Stores::new(first.state.path(), &weir_resident::tasks::Tasks::new())
+        }
+        .attached(Accounts {
             folder: first.accounts.path().to_path_buf(),
             keys: first.keys.clone(),
             words: host_calls(),
@@ -334,7 +344,10 @@ fn a_landing_reaches_a_second_host() {
     let folders = [stores.folder(&named), reader.folder().to_path_buf()];
     runtime.block_on(async {
         stores.shut().await;
-        reader.shut().await;
+        reader
+            .shut()
+            .await
+            .expect("the reader's store lets its locks go");
     });
     let given = tokens.given.lock().unwrap().clone();
     assert!(!given.is_empty(), "the second host was given no token");
