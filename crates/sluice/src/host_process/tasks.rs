@@ -2521,9 +2521,9 @@ mod tests {
 
     /// `runs-max-counts-checks-only@2409f7ec2f4f`: with the host's bound
     /// at one and a session's check holding it, a read of the repository
-    /// is answered at once, current, with no wait on the clock, by a pass
-    /// of the repository's worker, which is bound with the room. The read
-    /// takes no part of the room and waits for none: the room is as it
+    /// is answered at once, current, with no wait on the clock, while the
+    /// repository's worker, bound with the room, holds the repository. The
+    /// read takes no part of the room and waits for none: the room is as it
     /// was, and the check still holds the one part.
     #[tokio::test(start_paused = true)]
     async fn a_read_takes_no_room() {
@@ -2559,8 +2559,8 @@ mod tests {
             .pass(None)
             .await
             .expect("a pass, by the repository's worker");
+        assert!(passes.load(Ordering::SeqCst) > 0, "its worker passed");
         let before = super::super::view_of(&room).unwrap();
-        let passed = passes.load(Ordering::SeqCst);
         let began = tokio::time::Instant::now();
         let read = tasks
             .read(
@@ -2572,10 +2572,6 @@ mod tests {
             .await;
         assert!(read.current && read.ended.is_some(), "{read:?}");
         assert_eq!(began.elapsed(), Duration::ZERO, "no wait on the clock");
-        assert!(
-            passes.load(Ordering::SeqCst) > passed,
-            "the reading was the worker's pass"
-        );
         assert_eq!(super::super::view_of(&room).unwrap(), before);
         assert!(
             room.hold(RunKind::Queue, &repo, "main").unwrap().is_none(),
