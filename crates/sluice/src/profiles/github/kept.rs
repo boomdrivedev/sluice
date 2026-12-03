@@ -460,143 +460,149 @@ mod tests {
     use super::*;
     use chrono::TimeDelta;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sluice-kept-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    fn scratch(state: &Path, name: &str) -> PathBuf {
+        state.join(name)
     }
 
-    fn answer(url: &str, body: &str) -> Answer {
+    fn answer(at: DateTime<Utc>, url: &str, body: &str) -> Answer {
         Answer {
             url: url.into(),
             etag: Some(format!("\"{body}\"")),
             last_modified: Some("Wed, 28 Oct 2026 12:00:00 GMT".into()),
             body: body.into(),
-            at: Utc::now(),
+            at,
         }
     }
 
     #[test]
     fn an_answer_is_kept_and_read_back_by_its_address() {
-        let dir = scratch("answer");
-        let kept = Kept::new(&dir);
-        let url = "https://api.github.com/repos/o/r/pulls?state=open&base=main&per_page=100&page=1";
-        assert_eq!(kept.answer(url), None);
-        let a = answer(url, "[]");
-        kept.keep(&a).unwrap();
-        assert_eq!(kept.answer(url), Some(a));
-        assert_eq!(kept.answer(&url.replace("page=1", "page=2")), None);
-        kept.forget(url);
-        assert_eq!(kept.answer(url), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "answer");
+            let kept = Kept::new(&dir);
+            let url =
+                "https://api.github.com/repos/o/r/pulls?state=open&base=main&per_page=100&page=1";
+            assert_eq!(kept.answer(url), None);
+            let a = answer(crate::kit_now(&kit), url, "[]");
+            kept.keep(&a).unwrap();
+            assert_eq!(kept.answer(url), Some(a));
+            assert_eq!(kept.answer(&url.replace("page=1", "page=2")), None);
+            kept.forget(url);
+            assert_eq!(kept.answer(url), None);
+        })
     }
 
     #[test]
     fn a_torn_file_reads_as_absent() {
-        let dir = scratch("torn");
-        let kept = Kept::new(&dir);
-        let url = "https://api.github.com/app";
-        kept.keep(&answer(url, "{}")).unwrap();
-        std::fs::write(kept.answer_path(url), b"{\"url\": \"https://api.gi").unwrap();
-        assert_eq!(kept.answer(url), None);
-        let a = Allowance {
-            app: 1,
-            owner: "o".into(),
-            resource: "core".into(),
-        };
-        std::fs::create_dir_all(kept.pause_path(&a).parent().unwrap()).unwrap();
-        std::fs::write(kept.pause_path(&a), b"{\"until\"").unwrap();
-        assert_eq!(kept.pause(&a), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "torn");
+            let kept = Kept::new(&dir);
+            let url = "https://api.github.com/app";
+            kept.keep(&answer(crate::kit_now(&kit), url, "{}")).unwrap();
+            std::fs::write(kept.answer_path(url), b"{\"url\": \"https://api.gi").unwrap();
+            assert_eq!(kept.answer(url), None);
+            let a = Allowance {
+                app: 1,
+                owner: "o".into(),
+                resource: "core".into(),
+            };
+            std::fs::create_dir_all(kept.pause_path(&a).parent().unwrap()).unwrap();
+            std::fs::write(kept.pause_path(&a), b"{\"until\"").unwrap();
+            assert_eq!(kept.pause(&a), None);
+        })
     }
 
     #[test]
     fn an_answer_unused_for_a_day_is_removed_and_a_fresh_one_kept() {
-        let dir = scratch("sweep");
-        let kept = Kept::new(&dir);
-        let (old, fresh) = ("https://api.github.com/old", "https://api.github.com/fresh");
-        kept.keep(&answer(old, "old")).unwrap();
-        kept.keep(&answer(fresh, "fresh")).unwrap();
-        let now = SystemTime::now();
-        let aged = now - UNUSED - Duration::from_secs(60);
-        std::fs::File::options()
-            .write(true)
-            .open(kept.answer_path(old))
-            .unwrap()
-            .set_modified(aged)
-            .unwrap();
-        // Looked over within the hour: nothing is removed.
-        kept.sweep(now).unwrap();
-        assert!(kept.answer(old).is_some());
-        // An hour on, the old one goes and the fresh one stays.
-        kept.sweep(now + SWEEP).unwrap();
-        assert_eq!(kept.answer(old), None);
-        assert!(kept.answer(fresh).is_some());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "sweep");
+            let kept = Kept::new(&dir);
+            let (old, fresh) = ("https://api.github.com/old", "https://api.github.com/fresh");
+            kept.keep(&answer(crate::kit_now(&kit), old, "old"))
+                .unwrap();
+            kept.keep(&answer(crate::kit_now(&kit), fresh, "fresh"))
+                .unwrap();
+            let now = SystemTime::now();
+            let aged = now - UNUSED - Duration::from_secs(60);
+            std::fs::File::options()
+                .write(true)
+                .open(kept.answer_path(old))
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+            // Looked over within the hour: nothing is removed.
+            kept.sweep(now).unwrap();
+            assert!(kept.answer(old).is_some());
+            // An hour on, the old one goes and the fresh one stays.
+            kept.sweep(now + SWEEP).unwrap();
+            assert_eq!(kept.answer(old), None);
+            assert!(kept.answer(fresh).is_some());
+        })
     }
 
     /// 136: a branch's readings are kept under their lock and read back,
     /// each branch apart, and torn ones read as none.
     #[test]
     fn readings_are_kept_under_their_lock_and_read_back() {
-        let dir = scratch("readings");
-        let kept = Kept::new(&dir);
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        assert_eq!(kept.readings(&repo, "main"), Readings::default());
-        let asked = Utc::now();
-        let reading = Reading {
-            head: "abc".into(),
-            draft: true,
-            missing: Some(vec!["a draft".into()]),
-            ..Reading::default()
-        };
-        let back = kept
-            .change_readings(&repo, "bolt/x", |r| {
-                r.asked = Some(asked);
-                r.tip = Some("t1".into());
-                r.version = Some(4);
-                r.requests.insert(7, reading.clone());
-                r.requests.len()
-            })
-            .unwrap();
-        assert_eq!(back, 1);
-        let r = kept.readings(&repo, "bolt/x");
-        assert_eq!(
-            (r.asked, r.tip.as_deref(), r.version),
-            (Some(asked), Some("t1"), Some(4))
-        );
-        assert_eq!(r.requests[&7], reading);
-        assert_eq!(kept.readings(&repo, "bolt"), Readings::default());
-        assert!(dir.join("forge/requests/o/r/bolt%2Fx.lock").exists());
-        // The lock is free once the change is kept: another takes it.
-        kept.change_readings(&repo, "bolt/x", |r| r.requests.clear())
-            .unwrap();
-        assert!(kept.readings(&repo, "bolt/x").requests.is_empty());
-        std::fs::write(dir.join("forge/requests/o/r/bolt%2Fx.json"), b"{\"asked\"").unwrap();
-        assert_eq!(kept.readings(&repo, "bolt/x"), Readings::default());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "readings");
+            let kept = Kept::new(&dir);
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            assert_eq!(kept.readings(&repo, "main"), Readings::default());
+            let asked = crate::kit_now(&kit);
+            let reading = Reading {
+                head: "abc".into(),
+                draft: true,
+                missing: Some(vec!["a draft".into()]),
+                ..Reading::default()
+            };
+            let back = kept
+                .change_readings(&repo, "bolt/x", |r| {
+                    r.asked = Some(asked);
+                    r.tip = Some("t1".into());
+                    r.version = Some(4);
+                    r.requests.insert(7, reading.clone());
+                    r.requests.len()
+                })
+                .unwrap();
+            assert_eq!(back, 1);
+            let r = kept.readings(&repo, "bolt/x");
+            assert_eq!(
+                (r.asked, r.tip.as_deref(), r.version),
+                (Some(asked), Some("t1"), Some(4))
+            );
+            assert_eq!(r.requests[&7], reading);
+            assert_eq!(kept.readings(&repo, "bolt"), Readings::default());
+            assert!(dir.join("forge/requests/o/r/bolt%2Fx.lock").exists());
+            // The lock is free once the change is kept: another takes it.
+            kept.change_readings(&repo, "bolt/x", |r| r.requests.clear())
+                .unwrap();
+            assert!(kept.readings(&repo, "bolt/x").requests.is_empty());
+            std::fs::write(dir.join("forge/requests/o/r/bolt%2Fx.json"), b"{\"asked\"").unwrap();
+            assert_eq!(kept.readings(&repo, "bolt/x"), Readings::default());
+        })
     }
 
     /// 136: a submit's touch newer than the last asking asks at once; one
     /// older does not, and none never does.
     #[test]
     fn a_move_newer_than_the_asking_asks_at_once() {
-        let dir = scratch("moved");
-        let kept = Kept::new(&dir);
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let before = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
-            .unwrap()
-            .to_utc();
-        assert!(!kept.moved_since(&repo, "main", Some(before)));
-        assert!(!kept.moved_since(&repo, "main", None));
-        kept.moved(&repo, "main", before + TimeDelta::seconds(1))
-            .unwrap();
-        assert!(kept.moved_since(&repo, "main", Some(before)));
-        assert!(kept.moved_since(&repo, "main", None));
-        let after = before + TimeDelta::seconds(2);
-        assert!(!kept.moved_since(&repo, "main", Some(after)));
-        assert!(!kept.moved_since(&repo, "bolt/x", Some(before)));
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "moved");
+            let kept = Kept::new(&dir);
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let before = DateTime::parse_from_rfc3339("2026-11-27T12:00:00Z")
+                .unwrap()
+                .to_utc();
+            assert!(!kept.moved_since(&repo, "main", Some(before)));
+            assert!(!kept.moved_since(&repo, "main", None));
+            kept.moved(&repo, "main", before + TimeDelta::seconds(1))
+                .unwrap();
+            assert!(kept.moved_since(&repo, "main", Some(before)));
+            assert!(kept.moved_since(&repo, "main", None));
+            let after = before + TimeDelta::seconds(2);
+            assert!(!kept.moved_since(&repo, "main", Some(after)));
+            assert!(!kept.moved_since(&repo, "bolt/x", Some(before)));
+        })
     }
 
     /// 137: a followed request is kept under its lock with what was read
@@ -604,90 +610,92 @@ mod tests {
     /// torn file reads as none.
     #[test]
     fn a_followed_request_is_kept_and_leaves() {
-        let dir = scratch("follows");
-        let kept = Kept::new(&dir);
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        assert_eq!(kept.follows(&repo, "main"), Follows::default());
-        let check = Posted {
-            id: 9,
-            name: "sluice".into(),
-            posting: super::super::forge::Posting {
-                status: super::super::forge::Status::Queued,
-                title: "queued: next on bolt/x".into(),
-                summary: "Submission 4 on b.".into(),
-                text: None,
-            },
-        };
-        let follow = Follow {
-            read_at: Some(Utc::now()),
-            head: "abc".into(),
-            open: true,
-            merged: false,
-            draft: false,
-            title: "Add the thing".into(),
-            from: "unit/thing".into(),
-            check: Some(check),
-        };
-        let kept_now = kept
-            .change_follows(&repo, "bolt/x", |f| {
-                f.requests.insert(12, follow.clone());
-                f.requests.len()
-            })
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "follows");
+            let kept = Kept::new(&dir);
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            assert_eq!(kept.follows(&repo, "main"), Follows::default());
+            let check = Posted {
+                id: 9,
+                name: "sluice".into(),
+                posting: super::super::forge::Posting {
+                    status: super::super::forge::Status::Queued,
+                    title: "queued: next on bolt/x".into(),
+                    summary: "Submission 4 on b.".into(),
+                    text: None,
+                },
+            };
+            let follow = Follow {
+                read_at: Some(crate::kit_now(&kit)),
+                head: "abc".into(),
+                open: true,
+                merged: false,
+                draft: false,
+                title: "Add the thing".into(),
+                from: "unit/thing".into(),
+                check: Some(check),
+            };
+            let kept_now = kept
+                .change_follows(&repo, "bolt/x", |f| {
+                    f.requests.insert(12, follow.clone());
+                    f.requests.len()
+                })
+                .unwrap();
+            assert_eq!(kept_now, 1);
+            assert_eq!(kept.follows(&repo, "bolt/x").requests[&12], follow);
+            assert_eq!(kept.follows(&repo, "bolt"), Follows::default());
+            assert!(dir.join("forge/follows/o/r/bolt%2Fx.json").exists());
+            assert!(dir.join("forge/follows/o/r/bolt%2Fx.lock").exists());
+            // The lock is free once the change is kept: another takes it.
+            kept.change_follows(&repo, "bolt/x", |f| f.requests.remove(&12))
+                .unwrap();
+            assert!(kept.follows(&repo, "bolt/x").requests.is_empty());
+            std::fs::write(
+                dir.join("forge/follows/o/r/bolt%2Fx.json"),
+                b"{\"requests\"",
+            )
             .unwrap();
-        assert_eq!(kept_now, 1);
-        assert_eq!(kept.follows(&repo, "bolt/x").requests[&12], follow);
-        assert_eq!(kept.follows(&repo, "bolt"), Follows::default());
-        assert!(dir.join("forge/follows/o/r/bolt%2Fx.json").exists());
-        assert!(dir.join("forge/follows/o/r/bolt%2Fx.lock").exists());
-        // The lock is free once the change is kept: another takes it.
-        kept.change_follows(&repo, "bolt/x", |f| f.requests.remove(&12))
-            .unwrap();
-        assert!(kept.follows(&repo, "bolt/x").requests.is_empty());
-        std::fs::write(
-            dir.join("forge/follows/o/r/bolt%2Fx.json"),
-            b"{\"requests\"",
-        )
-        .unwrap();
-        assert_eq!(kept.follows(&repo, "bolt/x"), Follows::default());
-        let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(kept.follows(&repo, "bolt/x"), Follows::default());
+        })
     }
 
     #[test]
     fn a_pause_keeps_the_later_end() {
-        let dir = scratch("pause");
-        let kept = Kept::new(&dir);
-        let a = Allowance {
-            app: 4242,
-            owner: "o".into(),
-            resource: "core".into(),
-        };
-        let now = Utc::now();
-        let later = Pause {
-            until: now + TimeDelta::minutes(20),
-            words: "API rate limit exceeded".into(),
-            streak: 0,
-        };
-        let sooner = Pause {
-            until: now + TimeDelta::minutes(1),
-            words: "You have exceeded a secondary rate limit".into(),
-            streak: 1,
-        };
-        assert_eq!(kept.put_pause(&a, later.clone()).unwrap(), later);
-        let after = kept.put_pause(&a, sooner.clone()).unwrap();
-        assert_eq!(after.until, later.until);
-        assert_eq!(after.streak, 1);
-        assert_eq!(kept.pause(&a), Some(after));
-        let graphql = Allowance {
-            resource: "graphql".into(),
-            ..a.clone()
-        };
-        assert_eq!(kept.pause(&graphql), None, "each allowance its own");
-        let even_later = Pause {
-            until: now + TimeDelta::minutes(30),
-            ..sooner
-        };
-        assert_eq!(kept.put_pause(&a, even_later.clone()).unwrap(), even_later);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "pause");
+            let kept = Kept::new(&dir);
+            let a = Allowance {
+                app: 4242,
+                owner: "o".into(),
+                resource: "core".into(),
+            };
+            let now = crate::kit_now(&kit);
+            let later = Pause {
+                until: now + TimeDelta::minutes(20),
+                words: "API rate limit exceeded".into(),
+                streak: 0,
+            };
+            let sooner = Pause {
+                until: now + TimeDelta::minutes(1),
+                words: "You have exceeded a secondary rate limit".into(),
+                streak: 1,
+            };
+            assert_eq!(kept.put_pause(&a, later.clone()).unwrap(), later);
+            let after = kept.put_pause(&a, sooner.clone()).unwrap();
+            assert_eq!(after.until, later.until);
+            assert_eq!(after.streak, 1);
+            assert_eq!(kept.pause(&a), Some(after));
+            let graphql = Allowance {
+                resource: "graphql".into(),
+                ..a.clone()
+            };
+            assert_eq!(kept.pause(&graphql), None, "each allowance its own");
+            let even_later = Pause {
+                until: now + TimeDelta::minutes(30),
+                ..sooner
+            };
+            assert_eq!(kept.put_pause(&a, even_later.clone()).unwrap(), even_later);
+        })
     }
 
     /// The forge-allowance spec's "A command's token honours the pause": a
@@ -695,31 +703,32 @@ mod tests {
     /// allowance, whichever way the token came (134; record 0108).
     #[test]
     fn a_pause_is_kept_under_the_owner() {
-        let dir = scratch("owner");
-        let kept = Kept::new(&dir);
-        let a = Allowance {
-            app: 4242,
-            owner: "o".into(),
-            resource: "core".into(),
-        };
-        let pause = Pause {
-            until: Utc::now() + TimeDelta::minutes(20),
-            words: "API rate limit exceeded".into(),
-            streak: 0,
-        };
-        kept.put_pause(&a, pause.clone()).unwrap();
-        assert!(dir.join("forge/pauses/4242-o-core.json").is_file());
-        assert_eq!(kept.pause(&a), Some(pause));
-        let other = Allowance {
-            owner: "p".into(),
-            ..a.clone()
-        };
-        assert_eq!(kept.pause(&other), None);
-        let graphql = Allowance {
-            resource: "graphql".into(),
-            ..a
-        };
-        assert_eq!(kept.pause(&graphql), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let dir = scratch(kit.state(), "owner");
+            let kept = Kept::new(&dir);
+            let a = Allowance {
+                app: 4242,
+                owner: "o".into(),
+                resource: "core".into(),
+            };
+            let pause = Pause {
+                until: crate::kit_now(&kit) + TimeDelta::minutes(20),
+                words: "API rate limit exceeded".into(),
+                streak: 0,
+            };
+            kept.put_pause(&a, pause.clone()).unwrap();
+            assert!(dir.join("forge/pauses/4242-o-core.json").is_file());
+            assert_eq!(kept.pause(&a), Some(pause));
+            let other = Allowance {
+                owner: "p".into(),
+                ..a.clone()
+            };
+            assert_eq!(kept.pause(&other), None);
+            let graphql = Allowance {
+                resource: "graphql".into(),
+                ..a
+            };
+            assert_eq!(kept.pause(&graphql), None);
+        })
     }
 }

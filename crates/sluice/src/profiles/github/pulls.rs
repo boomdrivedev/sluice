@@ -4243,44 +4243,46 @@ mod tests {
     /// answered unchanged changes none.
     #[test]
     fn a_branchs_list_changed_only_where_its_requests_moved() {
-        let main = Readings {
-            requests: [(
-                1,
-                Reading {
-                    head: "a1".into(),
-                    ..Reading::default()
-                },
-            )]
-            .into(),
-            ..Readings::default()
-        };
-        let bolt = Readings {
-            requests: [(
-                2,
-                Reading {
-                    head: "b1".into(),
-                    ..Reading::default()
-                },
-            )]
-            .into(),
-            ..Readings::default()
-        };
-        let listing = Listing {
-            at: Utc::now(),
-            pulls: vec![open_into(1, "main", "a1"), open_into(2, "bolt/x", "b2")],
-            changed: true,
-        };
-        let (mains, changed) = listing.of("main", &main);
-        assert_eq!(mains.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
-        assert!(!changed, "main's own request stands");
-        let (bolts, changed) = listing.of("bolt/x", &bolt);
-        assert_eq!(bolts.iter().map(|p| p.number).collect::<Vec<_>>(), [2]);
-        assert!(changed, "the bolt's request has a new head");
-        let unchanged = Listing {
-            changed: false,
-            ..listing
-        };
-        assert!(!unchanged.of("bolt/x", &bolt).1, "GitHub's 304");
+        crate::in_kit(|kit, _| {
+            let main = Readings {
+                requests: [(
+                    1,
+                    Reading {
+                        head: "a1".into(),
+                        ..Reading::default()
+                    },
+                )]
+                .into(),
+                ..Readings::default()
+            };
+            let bolt = Readings {
+                requests: [(
+                    2,
+                    Reading {
+                        head: "b1".into(),
+                        ..Reading::default()
+                    },
+                )]
+                .into(),
+                ..Readings::default()
+            };
+            let listing = Listing {
+                at: crate::kit_now(&kit),
+                pulls: vec![open_into(1, "main", "a1"), open_into(2, "bolt/x", "b2")],
+                changed: true,
+            };
+            let (mains, changed) = listing.of("main", &main);
+            assert_eq!(mains.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
+            assert!(!changed, "main's own request stands");
+            let (bolts, changed) = listing.of("bolt/x", &bolt);
+            assert_eq!(bolts.iter().map(|p| p.number).collect::<Vec<_>>(), [2]);
+            assert!(changed, "the bolt's request has a new head");
+            let unchanged = Listing {
+                changed: false,
+                ..listing
+            };
+            assert!(!unchanged.of("bolt/x", &bolt).1, "GitHub's 304");
+        })
     }
     use crate::profiles::github::fake::FileForge;
     use crate::PullRequests as _;
@@ -4309,103 +4311,103 @@ mod tests {
     /// key (many-hosts-3's C.5 addition; ADR 0044).
     #[test]
     fn a_check_per_required_check_per_system() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-checks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
-        let pulls = Pulls::new(
-            Arc::new(GitRefs::new(
-                &dir,
-                None,
-                Arc::new(retry::Policy::command()),
-                crate::runs::fake::Host::new().programs(),
-            )),
-            &dir,
-            Some(forge.clone()),
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let mut reading = Reading::default();
-        let view = VerdictView {
-            branch: "main".into(),
-            id: 12,
-            standing: Stands::Testing,
-            combination: Some(Rev::new("c1")),
-            on: Some(Rev::new("m0")),
-            submissions: vec![12],
-            runs: Vec::new(),
-            rows: vec![row("linux-x64", false), row("linux-arm64", true)],
-            tasks: Vec::new(),
-            pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
-        };
-        let names = BTreeMap::from([(12, "#12".to_string())]);
-        let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
-        let mut post = |v: &VerdictView| {
-            pulls
-                .show_report(
-                    &*forge,
-                    &repo,
-                    12,
-                    "head",
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-checks");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
                     None,
-                    &names,
-                    shown.clone(),
-                    Some(v),
-                    &mut reading,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                Some(forge.clone()),
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let mut reading = Reading::default();
+            let view = VerdictView {
+                branch: "main".into(),
+                id: 12,
+                standing: Stands::Testing,
+                combination: Some(Rev::new("c1")),
+                on: Some(Rev::new("m0")),
+                submissions: vec![12],
+                runs: Vec::new(),
+                rows: vec![row("linux-x64", false), row("linux-arm64", true)],
+                tasks: Vec::new(),
+                pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
+            };
+            let names = BTreeMap::from([(12, "#12".to_string())]);
+            let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
+            let mut post = |v: &VerdictView| {
+                pulls
+                    .show_report(
+                        &*forge,
+                        &repo,
+                        12,
+                        "head",
+                        None,
+                        &names,
+                        shown.clone(),
+                        Some(v),
+                        &mut reading,
+                    )
+                    .unwrap()
+            };
+            post(&view);
+            let held = forge.held().unwrap();
+            let by = |name: &str| {
+                held.posted["head"]
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| (p.posting.status, p.posting.title.clone()))
+                    .unwrap()
+            };
+            assert_eq!(
+                by("sluice / cli:build (linux-x64)"),
+                (Status::Success, "passed · on box-1 · signed by box".into())
+            );
+            assert_eq!(
+                by("sluice / cli:build (linux-arm64)"),
+                (
+                    Status::Success,
+                    "replayed · from a pass the gate trusts · signed by earlier".into()
                 )
-                .unwrap()
-        };
-        post(&view);
-        let held = forge.held().unwrap();
-        let by = |name: &str| {
-            held.posted["head"]
+            );
+            assert_eq!(by("sluice / cli:build (macos-arm64)").0, Status::InProgress);
+            // Posted again unchanged: nothing.
+            let posts = held.posts.len();
+            post(&view);
+            assert_eq!(forge.held().unwrap().posts.len(), posts);
+            // Formed again: every check waits, none shows an outcome (20).
+            let formed = VerdictView {
+                standing: Stands::FormedAgain,
+                rows: Vec::new(),
+                pending: Vec::new(),
+                ..view
+            };
+            post(&formed);
+            // Record 0096 (D3): GitHub keeps a completed run completed, so a
+            // check that waits again is read by its title, as any host reads
+            // it now; what sluice sent for each is queued.
+            let held = forge.held().unwrap();
+            let per_check: Vec<&Posted> = held.posted["head"]
                 .iter()
-                .find(|p| p.name == name)
-                .map(|p| (p.posting.status, p.posting.title.clone()))
-                .unwrap()
-        };
-        assert_eq!(
-            by("sluice / cli:build (linux-x64)"),
-            (Status::Success, "passed · on box-1 · signed by box".into())
-        );
-        assert_eq!(
-            by("sluice / cli:build (linux-arm64)"),
-            (
-                Status::Success,
-                "replayed · from a pass the gate trusts · signed by earlier".into()
-            )
-        );
-        assert_eq!(by("sluice / cli:build (macos-arm64)").0, Status::InProgress);
-        // Posted again unchanged: nothing.
-        let posts = held.posts.len();
-        post(&view);
-        assert_eq!(forge.held().unwrap().posts.len(), posts);
-        // Formed again: every check waits, none shows an outcome (20).
-        let formed = VerdictView {
-            standing: Stands::FormedAgain,
-            rows: Vec::new(),
-            pending: Vec::new(),
-            ..view
-        };
-        post(&formed);
-        // Record 0096 (D3): GitHub keeps a completed run completed, so a
-        // check that waits again is read by its title, as any host reads
-        // it now; what sluice sent for each is queued.
-        let held = forge.held().unwrap();
-        let per_check: Vec<&Posted> = held.posted["head"]
-            .iter()
-            .filter(|p| p.name != SLUICE_CHECK)
-            .collect();
-        assert_eq!(per_check.len(), 3);
-        assert!(per_check.iter().all(|p| p.posting.title == "formed again"));
-        assert!(per_check.iter().all(|p| held
-            .posts
-            .iter()
-            .rfind(|(rev, name, _)| rev == "head" && *name == p.name)
-            .is_some_and(|(_, _, sent)| sent.status == Status::Queued)));
-        let _ = std::fs::remove_dir_all(dir);
+                .filter(|p| p.name != SLUICE_CHECK)
+                .collect();
+            assert_eq!(per_check.len(), 3);
+            assert!(per_check.iter().all(|p| p.posting.title == "formed again"));
+            assert!(per_check.iter().all(|p| held
+                .posts
+                .iter()
+                .rfind(|(rev, name, _)| rev == "head" && *name == p.name)
+                .is_some_and(|(_, _, sent)| sent.status == Status::Queued)));
+        })
     }
 
     /// 140, "A request's earlier report is brought up to date": a request
@@ -4416,143 +4418,143 @@ mod tests {
     /// record 0083).
     #[test]
     fn a_landing_beside_edits_the_requests_report() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-beside-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
-        let pulls = Pulls::new(
-            Arc::new(GitRefs::new(
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-beside");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
                 &dir,
-                None,
-                Arc::new(retry::Policy::command()),
-                crate::runs::fake::Host::new().programs(),
-            )),
-            &dir,
-            Some(forge.clone()),
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let mut reading = Reading::default();
-        let names = BTreeMap::from([(12, "#12".to_string())]);
-        let mut failed = row("linux-x64", false);
-        failed.result = RowResult::Failed;
-        let blamed = VerdictView {
-            branch: "main".into(),
-            id: 12,
-            standing: Stands::Blamed { timed_out: false },
-            combination: Some(Rev::new("c1")),
-            on: Some(Rev::new("m0")),
-            submissions: vec![12],
-            runs: Vec::new(),
-            rows: vec![failed],
-            tasks: Vec::new(),
-            pending: Vec::new(),
-        };
-        let sent_back = outcome_shown(
-            "main",
-            &Outcome::Failed {
-                tasks: vec!["cli:build".into()],
-                logs: Vec::new(),
-                combination: Rev::new("c1"),
-                ids: vec![12],
-                timed_out: false,
-            },
-            &names,
-            queue_at("b", None, &status_of(&[])),
-        );
-        pulls
-            .show_report(
-                &*forge,
-                &repo,
-                12,
-                "h1",
-                None,
-                &names,
-                sent_back,
-                Some(&blamed),
-                &mut reading,
-            )
-            .unwrap();
-        let held = forge.held().unwrap();
-        let [first] = held.comments[&12].as_slice() else {
-            panic!("one report comment: {:?}", held.comments);
-        };
-        assert!(
-            first.body.contains("failed on main, #12 is to blame"),
-            "{}",
-            first.body
-        );
-        assert!(held.posted["h1"].iter().any(|p| p.name != SLUICE_CHECK));
-
-        let covered_by = Some(CoveringVerdict {
-            at: Rev::new("e25fea4c0ffee0000000000000000000000000ab"),
-            result: "passed".into(),
-            ran: 141,
-            replayed: 0,
-        });
-        let beside = VerdictView {
-            standing: Stands::Landed {
-                landed_as: Rev::new("0cef58d1234"),
-                beside: true,
-                covered_by: covered_by.clone(),
-            },
-            combination: None,
-            on: None,
-            submissions: Vec::new(),
-            rows: Vec::new(),
-            ..blamed
-        };
-        let landed = outcome_shown(
-            "main",
-            &Outcome::Landed {
-                landed_as: Rev::new("0cef58d1234"),
-                beside: true,
-                covered_by,
-            },
-            &names,
-            queue_at("b", None, &status_of(&[])),
-        );
-        pulls
-            .show_report(
-                &*forge,
-                &repo,
-                12,
-                "h2",
-                None,
-                &names,
-                landed,
-                Some(&beside),
-                &mut reading,
-            )
-            .unwrap();
-        let held = forge.held().unwrap();
-        let [comment] = held.comments[&12].as_slice() else {
-            panic!("still one report comment: {:?}", held.comments);
-        };
-        assert_eq!(comment.id, first.id);
-        assert_eq!(held.edits.len(), 1);
-        assert!(
-            comment.body.contains(
-                "## sluice: landed on main as 0cef58d with no check run: no required check \
-                 reads its changes\n\nCovered by the result at \
-                 [`e25fea4`](https://github.com/o/r/commit/e25fea4c0ffee0000000000000000000000000ab), \
-                 passed (141 run, 0 replayed).\n"
-            ),
-            "{}",
-            comment.body
-        );
-        let [check] = held.posted["h2"].as_slice() else {
-            panic!(
-                "only sluice's check on the new head: {:?}",
-                held.posted["h2"]
+                Some(forge.clone()),
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
             );
-        };
-        assert_eq!(check.name, SLUICE_CHECK);
-        assert_eq!(check.posting.status, Status::Success);
-        assert_eq!(check.posting.text.as_deref(), Some(comment.body.as_str()));
-        let _ = std::fs::remove_dir_all(dir);
+            let mut reading = Reading::default();
+            let names = BTreeMap::from([(12, "#12".to_string())]);
+            let mut failed = row("linux-x64", false);
+            failed.result = RowResult::Failed;
+            let blamed = VerdictView {
+                branch: "main".into(),
+                id: 12,
+                standing: Stands::Blamed { timed_out: false },
+                combination: Some(Rev::new("c1")),
+                on: Some(Rev::new("m0")),
+                submissions: vec![12],
+                runs: Vec::new(),
+                rows: vec![failed],
+                tasks: Vec::new(),
+                pending: Vec::new(),
+            };
+            let sent_back = outcome_shown(
+                "main",
+                &Outcome::Failed {
+                    tasks: vec!["cli:build".into()],
+                    logs: Vec::new(),
+                    combination: Rev::new("c1"),
+                    ids: vec![12],
+                    timed_out: false,
+                },
+                &names,
+                queue_at("b", None, &status_of(&[])),
+            );
+            pulls
+                .show_report(
+                    &*forge,
+                    &repo,
+                    12,
+                    "h1",
+                    None,
+                    &names,
+                    sent_back,
+                    Some(&blamed),
+                    &mut reading,
+                )
+                .unwrap();
+            let held = forge.held().unwrap();
+            let [first] = held.comments[&12].as_slice() else {
+                panic!("one report comment: {:?}", held.comments);
+            };
+            assert!(
+                first.body.contains("failed on main, #12 is to blame"),
+                "{}",
+                first.body
+            );
+            assert!(held.posted["h1"].iter().any(|p| p.name != SLUICE_CHECK));
+
+            let covered_by = Some(CoveringVerdict {
+                at: Rev::new("e25fea4c0ffee0000000000000000000000000ab"),
+                result: "passed".into(),
+                ran: 141,
+                replayed: 0,
+            });
+            let beside = VerdictView {
+                standing: Stands::Landed {
+                    landed_as: Rev::new("0cef58d1234"),
+                    beside: true,
+                    covered_by: covered_by.clone(),
+                },
+                combination: None,
+                on: None,
+                submissions: Vec::new(),
+                rows: Vec::new(),
+                ..blamed
+            };
+            let landed = outcome_shown(
+                "main",
+                &Outcome::Landed {
+                    landed_as: Rev::new("0cef58d1234"),
+                    beside: true,
+                    covered_by,
+                },
+                &names,
+                queue_at("b", None, &status_of(&[])),
+            );
+            pulls
+                .show_report(
+                    &*forge,
+                    &repo,
+                    12,
+                    "h2",
+                    None,
+                    &names,
+                    landed,
+                    Some(&beside),
+                    &mut reading,
+                )
+                .unwrap();
+            let held = forge.held().unwrap();
+            let [comment] = held.comments[&12].as_slice() else {
+                panic!("still one report comment: {:?}", held.comments);
+            };
+            assert_eq!(comment.id, first.id);
+            assert_eq!(held.edits.len(), 1);
+            assert!(
+                comment.body.contains(
+                    "## sluice: landed on main as 0cef58d with no check run: no required check \
+                     reads its changes\n\nCovered by the result at \
+                     [`e25fea4`](https://github.com/o/r/commit/e25fea4c0ffee0000000000000000000000000ab), \
+                     passed (141 run, 0 replayed).\n"
+                ),
+                "{}",
+                comment.body
+            );
+            let [check] = held.posted["h2"].as_slice() else {
+                panic!(
+                    "only sluice's check on the new head: {:?}",
+                    held.posted["h2"]
+                );
+            };
+            assert_eq!(check.name, SLUICE_CHECK);
+            assert_eq!(check.posting.status, Status::Success);
+            assert_eq!(check.posting.text.as_deref(), Some(comment.body.as_str()));
+        })
     }
 
     /// reader-tick, "A refused policy stays refused at its revision", of
@@ -4562,38 +4564,38 @@ mod tests {
     /// no policy file is kept the same way (129).
     #[test]
     fn a_refused_policy_is_kept_with_its_words() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-refused-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        gix::init_bare(&dir).unwrap();
-        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let pulls = Pulls::new(
-            Arc::new(GitRefs::new(
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-refused");
+            gix::init_bare(&dir).unwrap();
+            std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
                 &dir,
                 None,
-                Arc::new(retry::Policy::command()),
-                crate::runs::fake::Host::new().programs(),
-            )),
-            &dir,
-            None,
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let fakes = sluice_fakes::Fakes::new();
-        fakes
-            .world
-            .init("main", &[(POLICY_PATH, "[branches.\"main\"\n")]);
-        let refused = || format!("{:#}", pulls.branches(fakes.seams()).unwrap_err());
-        let words = refused();
-        assert_eq!([refused(), refused()], [words.clone(), words]);
-        assert_eq!(fakes.world.reads_of(POLICY_PATH), 1);
-        // Moved: read again, and its having no policy file kept.
-        fakes.world.hand_commit("main", &[(POLICY_PATH, None)]);
-        for _ in 0..3 {
-            assert!(pulls.branches(fakes.seams()).unwrap().is_empty());
-        }
-        assert_eq!(fakes.world.reads_of(POLICY_PATH), 2);
-        let _ = std::fs::remove_dir_all(dir);
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let fakes = sluice_fakes::Fakes::new();
+            fakes
+                .world
+                .init("main", &[(POLICY_PATH, "[branches.\"main\"\n")]);
+            let refused = || format!("{:#}", pulls.branches(fakes.seams()).unwrap_err());
+            let words = refused();
+            assert_eq!([refused(), refused()], [words.clone(), words]);
+            assert_eq!(fakes.world.reads_of(POLICY_PATH), 1);
+            // Moved: read again, and its having no policy file kept.
+            fakes.world.hand_commit("main", &[(POLICY_PATH, None)]);
+            for _ in 0..3 {
+                assert!(pulls.branches(fakes.seams()).unwrap().is_empty());
+            }
+            assert_eq!(fakes.world.reads_of(POLICY_PATH), 2);
+        })
     }
 
     /// GitHub as `forge` holds it, with `meanwhile` run as each pull
@@ -4680,59 +4682,59 @@ mod tests {
     /// go, so the next status shows no row for it.
     #[test]
     fn a_follow_let_go_while_it_is_read_stays_let_go() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-let-go-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let github = FileForge::new(&dir.join("github.json"), &repo);
-        let opened = github
-            .open(&repo, "main", "unit/x", "x", "", false)
-            .unwrap();
-        github
-            .change(|h| {
-                let p = h.pulls.iter_mut().find(|p| p.number == opened.number);
-                let p = p.expect("the request is held");
-                (p.open, p.merged) = (false, true);
-                Ok(())
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-let-go");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let github = FileForge::new(&dir.join("github.json"), &repo);
+            let opened = github
+                .open(&repo, "main", "unit/x", "x", "", false)
+                .unwrap();
+            github
+                .change(|h| {
+                    let p = h.pulls.iter_mut().find(|p| p.number == opened.number);
+                    let p = p.expect("the request is held");
+                    (p.open, p.merged) = (false, true);
+                    Ok(())
+                })
+                .unwrap();
+            let n = opened.number;
+            let kept = Kept::new(&dir.join("state"));
+            kept.change_follows(&repo, "main", |f| {
+                f.requests
+                    .insert(n, known(&opened.head, false, "x", "unit/x"))
             })
             .unwrap();
-        let n = opened.number;
-        let kept = Kept::new(&dir.join("state"));
-        kept.change_follows(&repo, "main", |f| {
-            f.requests
-                .insert(n, known(&opened.head, false, "x", "unit/x"))
-        })
-        .unwrap();
-        let pulls = Pulls::new(
-            Arc::new(GitRefs::new(
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
                 &dir,
                 None,
-                Arc::new(retry::Policy::command()),
-                crate::runs::fake::Host::new().programs(),
-            )),
-            &dir,
-            None,
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let status = Kept::new(&dir.join("state"));
-        let forge = Meanwhile {
-            forge: &github,
-            meanwhile: Box::new(|| {
-                status
-                    .change_follows(&repo, "main", |f| f.requests.remove(&n))
-                    .unwrap();
-            }),
-        };
-        let read = pulls
-            .read_followed(&forge, &repo, "main", n, Utc::now())
-            .unwrap()
-            .expect("GitHub holds the request");
-        assert!(read.merged, "{read:?}");
-        let follows = kept.follows(&repo, "main").requests;
-        assert!(!follows.contains_key(&n), "{follows:?}");
-        let _ = std::fs::remove_dir_all(dir);
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let status = Kept::new(&dir.join("state"));
+            let forge = Meanwhile {
+                forge: &github,
+                meanwhile: Box::new(|| {
+                    status
+                        .change_follows(&repo, "main", |f| f.requests.remove(&n))
+                        .unwrap();
+                }),
+            };
+            let read = pulls
+                .read_followed(&forge, &repo, "main", n, crate::kit_now(&kit))
+                .unwrap()
+                .expect("GitHub holds the request");
+            assert!(read.merged, "{read:?}");
+            let follows = kept.follows(&repo, "main").requests;
+            assert!(!follows.contains_key(&n), "{follows:?}");
+        })
     }
 
     /// A branch's lock keeps its name when short; a long one is shortened
@@ -5729,45 +5731,45 @@ mod tests {
     /// times.
     #[test]
     fn a_submits_ready_mark_is_read_back() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-ready-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let f = FileForge::new(&dir.join("github.json"), &repo);
-        let n = f
-            .open_by("ann", "main", "unit/a", "aaa", false, None)
-            .unwrap();
-        let now = || Utc::now().trunc_subsecs(0);
-        // Out of draft and nothing to count from: a draft, then ready.
-        mark_ready(&f, &repo, n, false, None).unwrap();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), 1);
-        assert!(!f.pull(&repo, n).unwrap().unwrap().draft);
-        // A draft already: ready, and read back at the second it counts
-        // from.
-        f.set_draft(n, true).unwrap();
-        mark_ready(&f, &repo, n, true, Some(now())).unwrap();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
-        // GitHub a second behind: made again the next second.
-        let next = now() + chrono::TimeDelta::seconds(1);
-        mark_ready(&f, &repo, n, false, Some(next)).unwrap();
-        let marks = f.readied(&repo, n).unwrap();
-        assert!(marks.len() >= 4, "{marks:?}");
-        assert!(marks.last().unwrap().trunc_subsecs(0) >= next, "{marks:?}");
-        // Never at or after it: refused after three tries.
-        let later = now() + chrono::TimeDelta::seconds(60);
-        let before = f.readied(&repo, n).unwrap().len();
-        let e = mark_ready(&f, &repo, n, false, Some(later))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), before + 3);
-        let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        assert!(
-            e.contains(&format!("counts from {}", at(later)))
-                && e.contains("ready mark reads 20")
-                && e.contains("after 3 tries"),
-            "{e}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("pulls-ready");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let f = FileForge::new(&dir.join("github.json"), &repo);
+            let n = f
+                .open_by("ann", "main", "unit/a", "aaa", false, None)
+                .unwrap();
+            let now = || Utc::now().trunc_subsecs(0);
+            // Out of draft and nothing to count from: a draft, then ready.
+            mark_ready(&f, &repo, n, false, None).unwrap();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), 1);
+            assert!(!f.pull(&repo, n).unwrap().unwrap().draft);
+            // A draft already: ready, and read back at the second it counts
+            // from.
+            f.set_draft(n, true).unwrap();
+            mark_ready(&f, &repo, n, true, Some(now())).unwrap();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
+            // GitHub a second behind: made again the next second.
+            let next = now() + chrono::TimeDelta::seconds(1);
+            mark_ready(&f, &repo, n, false, Some(next)).unwrap();
+            let marks = f.readied(&repo, n).unwrap();
+            assert!(marks.len() >= 4, "{marks:?}");
+            assert!(marks.last().unwrap().trunc_subsecs(0) >= next, "{marks:?}");
+            // Never at or after it: refused after three tries.
+            let later = now() + chrono::TimeDelta::seconds(60);
+            let before = f.readied(&repo, n).unwrap().len();
+            let e = mark_ready(&f, &repo, n, false, Some(later))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), before + 3);
+            let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            assert!(
+                e.contains(&format!("counts from {}", at(later)))
+                    && e.contains("ready mark reads 20")
+                    && e.contains("after 3 tries"),
+                "{e}"
+            );
+        })
     }
 
     /// The second a submission left the queue: its withdrawal, blame or
@@ -5930,67 +5932,67 @@ mod tests {
     /// what the submit queued (#285 and #287, 2026-10-29).
     #[test]
     fn a_resubmissions_withdrawal_holds_no_ready_mark_back() {
-        use sluice_core::records::LogLine;
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-resub-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let f = FileForge::new(&dir.join("github.json"), &repo);
-        let body = description(&[], "unit/a", None, "");
-        let n = f
-            .open(&repo, "main", "unit/a", "A", &body, false)
-            .unwrap()
-            .number;
-        let now = Utc::now().trunc_subsecs(0);
-        let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let line = |t: DateTime<Utc>, event: Event| LogLine {
-            schema: sluice_core::records::LOG_SCHEMA.into(),
-            at: at(t),
-            event,
-        };
-        let blamed = now - chrono::TimeDelta::seconds(600);
-        let mut log = vec![line(
-            blamed,
-            Event::Blamed {
-                id: 1,
-                combination: Rev::new("c"),
-            },
-        )];
-        // The submit's ready mark, counted from when the blamed one left.
-        mark_ready(&f, &repo, n, false, Some(blamed)).unwrap();
-        // The core queues the new head seconds later, withdrawing the
-        // blamed one as it does.
-        log.push(line(
-            now + chrono::TimeDelta::seconds(3),
-            Event::Withdrawn {
-                id: 1,
-                by: RESUBMISSION.into(),
-                handed_over_to: None,
-            },
-        ));
-        let p = f.pull(&repo, n).unwrap().unwrap();
-        assert!(!p.draft && submits(&p).is_some(), "{p:?}");
-        let old: Submission = serde_json::from_value(serde_json::json!({
-            "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 1, "branch": "main",
-            "head": p.head, "from": { "agent": "unit/a", "worktree": place(n) },
-            "submitted": at(blamed - chrono::TimeDelta::seconds(600)), "after": [],
-            "priority": 0, "attempt": 1, "state": "withdrawn",
-            "withdrawn": { "by": RESUBMISSION, "at": at(now + chrono::TimeDelta::seconds(3)) },
-        }))
-        .unwrap();
-        assert_eq!(acts_from(&log, &old), blamed);
-        let held = is_held(&p, Some(&old), &log, || f.readied(&repo, n)).unwrap();
-        assert!(!held, "the submit's ready mark is held back");
-        // One that only a resubmission ever withdrew left then.
-        let queued = [line(
-            now,
-            Event::Withdrawn {
-                id: 2,
-                by: RESUBMISSION.into(),
-                handed_over_to: None,
-            },
-        )];
-        assert_eq!(removal(&queued, 2), Some(now));
-        let _ = std::fs::remove_dir_all(dir);
+        crate::in_kit(|kit, _| {
+            use sluice_core::records::LogLine;
+            let dir = kit.state().join("pulls-resub");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let f = FileForge::new(&dir.join("github.json"), &repo);
+            let body = description(&[], "unit/a", None, "");
+            let n = f
+                .open(&repo, "main", "unit/a", "A", &body, false)
+                .unwrap()
+                .number;
+            let now = Utc::now().trunc_subsecs(0);
+            let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let line = |t: DateTime<Utc>, event: Event| LogLine {
+                schema: sluice_core::records::LOG_SCHEMA.into(),
+                at: at(t),
+                event,
+            };
+            let blamed = now - chrono::TimeDelta::seconds(600);
+            let mut log = vec![line(
+                blamed,
+                Event::Blamed {
+                    id: 1,
+                    combination: Rev::new("c"),
+                },
+            )];
+            // The submit's ready mark, counted from when the blamed one left.
+            mark_ready(&f, &repo, n, false, Some(blamed)).unwrap();
+            // The core queues the new head seconds later, withdrawing the
+            // blamed one as it does.
+            log.push(line(
+                now + chrono::TimeDelta::seconds(3),
+                Event::Withdrawn {
+                    id: 1,
+                    by: RESUBMISSION.into(),
+                    handed_over_to: None,
+                },
+            ));
+            let p = f.pull(&repo, n).unwrap().unwrap();
+            assert!(!p.draft && submits(&p).is_some(), "{p:?}");
+            let old: Submission = serde_json::from_value(serde_json::json!({
+                "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 1, "branch": "main",
+                "head": p.head, "from": { "agent": "unit/a", "worktree": place(n) },
+                "submitted": at(blamed - chrono::TimeDelta::seconds(600)), "after": [],
+                "priority": 0, "attempt": 1, "state": "withdrawn",
+                "withdrawn": { "by": RESUBMISSION, "at": at(now + chrono::TimeDelta::seconds(3)) },
+            }))
+            .unwrap();
+            assert_eq!(acts_from(&log, &old), blamed);
+            let held = is_held(&p, Some(&old), &log, || f.readied(&repo, n)).unwrap();
+            assert!(!held, "the submit's ready mark is held back");
+            // One that only a resubmission ever withdrew left then.
+            let queued = [line(
+                now,
+                Event::Withdrawn {
+                    id: 2,
+                    by: RESUBMISSION.into(),
+                    handed_over_to: None,
+                },
+            )];
+            assert_eq!(removal(&queued, 2), Some(now));
+        })
     }
 }
