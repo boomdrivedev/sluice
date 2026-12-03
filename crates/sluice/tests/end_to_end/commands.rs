@@ -1446,3 +1446,93 @@ mod wt_submit {
         });
     }
 }
+
+/// The Claude Code guard's command (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
+/// guard asks sluice host through `sluice guard`").
+#[cfg(feature = "tools")]
+mod guard {
+    use std::path::Path;
+
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    /// `sluice guard` with Claude Code's `PreToolUse` input for the Bash
+    /// call `command` run in `dir`, a recording `gh` first on its path
+    /// beside the setup's counting git.
+    fn guarded(d: &OnDisk, gh: &Path, dir: &Path, command: &str) -> std::process::Output {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": dir,
+        });
+        let mut c = d.command(dir);
+        let path = c
+            .get_envs()
+            .find(|(k, _)| *k == "PATH")
+            .and_then(|(_, v)| v.map(|v| v.to_os_string()))
+            .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default());
+        let path = std::env::join_paths(
+            std::iter::once(gh.to_path_buf()).chain(std::env::split_paths(&path)),
+        )
+        .unwrap();
+        c.arg("guard").env("PATH", path);
+        d.repo
+            .programs()
+            .output_with("sluice", c, input.to_string().into_bytes())
+            .expect("the command ran")
+    }
+
+    /// `sluice guard` asks `sluice host`, which reads the policy and the
+    /// branch with gix: a push to `main`, which the policy protects, gets
+    /// the deny document naming `sluice submit main`; a push of the
+    /// session's own branch, a `gh pr merge` sluice holds no request of in
+    /// a policy that takes none, and an input with no command get nothing,
+    /// and each exits 0. No git and no `gh` start, in the command or in
+    /// `sluice host`.
+    #[test]
+    fn sluice_guard_refuses_a_push_to_main_with_no_git() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-guard",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            let a = d.session("a");
+            let marks = support::folder(&kit, "e2e-guard-marks");
+            let bin = marks.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let gh = bin.join("gh");
+            std::fs::write(
+                &gh,
+                format!(
+                    "#!/bin/sh\necho \"gh $*\" >> '{}'\nexit 1\n",
+                    marks.join("gh.log").display()
+                ),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let out = guarded(&d, &bin, &a, "git push origin HEAD:main");
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+            let hook = &doc["hookSpecificOutput"];
+            assert_eq!(hook["hookEventName"], "PreToolUse", "{doc}");
+            assert_eq!(hook["permissionDecision"], "deny", "{doc}");
+            let why = hook["permissionDecisionReason"].as_str().unwrap();
+            assert!(
+                why.starts_with("sluice protects main: ") && why.contains("`sluice submit main`"),
+                "{why}"
+            );
+            for command in ["git push origin unit/a", "gh pr merge 5", ""] {
+                let out = guarded(&d, &bin, &a, command);
+                assert_eq!(out.status.code(), Some(0), "{command}: {}", text(&out));
+                assert!(out.stdout.is_empty(), "{command}: {}", text(&out));
+            }
+            assert_eq!(d.git.starts(), Vec::<String>::new(), "git started");
+            assert!(!marks.join("gh.log").exists(), "gh started");
+        });
+    }
+}

@@ -728,6 +728,11 @@ pub enum Command {
     /// Run by git's hook: `reference-transaction <state>`, updates on stdin.
     #[command(hide = true)]
     Hook { name: String, state: String },
+    /// Run by the Claude Code plugin's guard: a `PreToolUse` input on
+    /// stdin, judged by `sluice host`; prints the deny document, or
+    /// nothing (the change `sluices-clients-reach-sluice-host-alone`).
+    #[command(hide = true)]
+    Guard,
     // branches-1 104, 105; 121.
     /// Make or remove a branch sluice lands on, on its remote when its
     /// policy names one, or accept the revision a held branch is read at.
@@ -1804,6 +1809,7 @@ impl Cli {
                 Command::HandOver => "hand-over",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
+                Command::Guard => "guard",
                 Command::Branch { command } => match command {
                     BranchCommand::Create { .. } => "branch create",
                     BranchCommand::Delete { .. } => "branch delete",
@@ -2941,6 +2947,9 @@ fn dispatch(
         // The hook binds no repository: it asks `sluice host` (the change
         // `the-git-hook-asks-sluice-host`, design D1).
         Command::Hook { name, .. } => anyhow::bail!("sluice's {name} hook binds no repository"),
+        // The guard binds no repository: it asks `sluice host` (the change
+        // `sluices-clients-reach-sluice-host-alone`).
+        Command::Guard => anyhow::bail!("sluice guard binds no repository"),
     }
 }
 

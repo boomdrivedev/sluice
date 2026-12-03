@@ -361,11 +361,67 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     if let Some(code) = asked_wait(cli, out, err) {
         return Some(code);
     }
+    // The Claude Code guard's judgment is `sluice host`'s (the change
+    // `sluices-clients-reach-sluice-host-alone`).
+    if let Some(Command::Guard) = &cli.command {
+        return Some(guard(&mut std::io::stdin().lock(), out));
+    }
     // A session's command runs in sluice's host process: the command sends
     // its folder and prints what the host process sends as it comes, and
     // binds no repository (the change `sluice-host-runs-a-sessions-checks`,
     // design D1).
     asked_session(cli, out, err)
+}
+
+/// `sluice guard`: the Claude Code `PreToolUse` input on `input`, its
+/// Bash command and the folder it runs in, judged by `sluice host`, which
+/// is started where none answers; the deny document printed on `out`
+/// where it refuses the call, and nothing where it lets it through or
+/// cannot be asked, which lets the call through. Its exit, 0 (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
+/// asks sluice host through `sluice guard`").
+pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write) -> i32 {
+    let mut text = String::new();
+    if input.read_to_string(&mut text).is_err() {
+        return 0;
+    }
+    let Ok(given) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return 0;
+    };
+    let Some(command) = given["tool_input"]["command"]
+        .as_str()
+        .filter(|c| !c.is_empty())
+    else {
+        return 0;
+    };
+    let folder = match given["cwd"].as_str().filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => match std::env::current_dir() {
+            Ok(d) => d,
+            Err(_) => return 0,
+        },
+    };
+    let request = crate::host_process::protocol::Request::Guard {
+        folder,
+        command: command.to_string(),
+    };
+    let Ok(answered) = Client::host().and_then(|c| c.output(&request)) else {
+        return 0;
+    };
+    let reason = answered.stdout.trim();
+    if answered.code != 0 || reason.is_empty() {
+        return 0;
+    }
+    let doc = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    });
+    let _ = writeln!(out, "{doc}");
+    let _ = out.flush();
+    0
 }
 
 /// `e`, sluice failing itself: said on `err`, and told on `out` where the
