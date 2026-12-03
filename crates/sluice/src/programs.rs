@@ -74,12 +74,6 @@ impl Programs {
         &self.run
     }
 
-    /// The name of the `sluice host` these programs run in, where they run
-    /// in one.
-    pub fn host(&self) -> Option<&str> {
-        self.host.as_deref()
-    }
-
     /// A git command. In `sluice host` it names the host to the git hook
     /// through [`crate::protect::HOST_VAR`], so the hook lets its
     /// transaction go with no ask; in any other process it sets none (the

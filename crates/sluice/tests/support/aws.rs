@@ -51,6 +51,12 @@ pub struct FakeAws {
     seen: Arc<Mutex<Vec<Request>>>,
 }
 
+impl Default for FakeAws {
+    fn default() -> FakeAws {
+        FakeAws::new()
+    }
+}
+
 impl FakeAws {
     pub fn new() -> FakeAws {
         FakeAws {

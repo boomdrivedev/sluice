@@ -6,7 +6,7 @@
 //! it, its clock moved past the host's interval first, as a test that
 //! changes GitHub as a person would and then steps.
 
-mod support;
+pub mod support;
 
 use sluice::Locked as _;
 use std::cell::Cell;

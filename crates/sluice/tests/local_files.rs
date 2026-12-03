@@ -2,7 +2,7 @@
 //! tests in `docs/plans/phase-1-integrations.md`. It needs no tool, so it
 //! is in the fast tier.
 
-mod support;
+pub mod support;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

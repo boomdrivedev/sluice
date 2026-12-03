@@ -5,7 +5,7 @@
 //! for one in no pane; one they deliver to, for one in a pane that took the
 //! round's notice.
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 use std::time::Duration;

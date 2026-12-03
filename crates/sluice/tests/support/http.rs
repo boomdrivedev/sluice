@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Debug)]
@@ -64,49 +64,6 @@ impl Fake {
     }
 }
 
-/// A remote that takes every connection, reads its request and never
-/// answers it, as a server stalled mid-call does: each connection is held
-/// open from its side, so a test can tell whether the client let it go.
-pub struct Silent {
-    url: String,
-    seen: Arc<Mutex<Vec<Request>>>,
-    held: Arc<Mutex<Vec<TcpStream>>>,
-}
-
-impl Silent {
-    pub fn start() -> Silent {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (seen, held) = (
-            Arc::new(Mutex::new(Vec::new())),
-            Arc::new(Mutex::new(Vec::new())),
-        );
-        let (s, h) = (seen.clone(), held.clone());
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let (s, h) = (s.clone(), h.clone());
-                std::thread::spawn(move || {
-                    if let Some(req) = read(&mut BufReader::new(&stream)) {
-                        s.lock().unwrap().push(req);
-                    }
-                    h.lock().unwrap().push(stream);
-                });
-            }
-        });
-        Silent { url, seen, held }
-    }
-
-    /// `http://127.0.0.1:<port>`
-    pub fn url(&self) -> &str {
-        &self.url
-    }
-
-    pub fn requests(&self) -> Vec<Request> {
-        self.seen.lock().unwrap().clone()
-    }
-}
-
 /// Read one request from `stream`, keep it in `kept`, and write
 /// `handler`'s answer, or cut the connection.
 fn answer(mut stream: TcpStream, kept: &Mutex<Vec<Request>>, handler: &dyn Fn(&Request) -> Answer) {
@@ -147,7 +104,6 @@ fn answer(mut stream: TcpStream, kept: &Mutex<Vec<Request>>, handler: &dyn Fn(&R
 pub const BYTES: &str = "x-fake-body-base64";
 
 /// An answer of `bytes`, as `content_type`.
-#[allow(dead_code)]
 pub fn bytes(status: u16, content_type: &str, bytes: &[u8]) -> Answer {
     use base64::Engine as _;
     (
@@ -199,22 +155,6 @@ pub fn json(status: u16, body: serde_json::Value) -> Answer {
         vec![("Content-Type".into(), "application/json".into())],
         body.to_string(),
     )
-}
-
-/// How many times a handler took it, from 0: for an answer that changes
-/// after the first few requests.
-#[derive(Clone, Default)]
-pub struct Count(Arc<AtomicUsize>);
-
-impl Count {
-    /// The count before this take.
-    pub fn take(&self) -> usize {
-        self.0.fetch_add(1, Ordering::SeqCst)
-    }
-
-    pub fn get(&self) -> usize {
-        self.0.load(Ordering::SeqCst)
-    }
 }
 
 /// A server unable to answer just then: GitHub's 503.

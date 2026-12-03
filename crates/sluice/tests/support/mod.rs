@@ -9,8 +9,6 @@
 //! it at its end (the change `sluice-runs-on-the-residents-skeleton`,
 //! design "Each test takes the kit"; spec test-children).
 
-#![allow(dead_code)]
-
 pub mod aws;
 pub mod http;
 pub mod roomed;
@@ -94,18 +92,6 @@ pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
     command.args(args).env_clear().envs(env.iter().cloned());
     Call::new("sluice", command)
-}
-
-/// `sluice host` in `env`, served through the kit with `sluice host
-/// --stop` as its stop command, which the kit runs at its end, so the
-/// host and its children end before the kit's end kills what is left.
-pub async fn serve_host(kit: &Kit, env: &[(OsString, OsString)]) -> weir_resident::children::Child {
-    kit.serve(
-        sluice_call(env, &["host"]),
-        sluice_call(env, &["host", "--stop"]),
-    )
-    .await
-    .expect("sluice host started")
 }
 
 /// Gives the kit `sluice host --stop` in `env`: the stop command of each
@@ -868,12 +854,6 @@ thread_local! {
 /// unless [`set_version`] gave it another.
 pub fn version() -> &'static str {
     VERSION.with(Cell::get)
-}
-
-/// Make the fakes' host on this thread a sluice of `version`, as a
-/// process of a newer or older sluice than a reader the test holds.
-pub fn set_version(version: &'static str) {
-    VERSION.with(|v| v.set(version));
 }
 
 /// The host over the fakes: session runs counted by the fake check seam,

@@ -2,7 +2,7 @@
 //! its refusals and exits, both forms of its answer, and what the check
 //! seam was asked.
 
-mod support;
+pub mod support;
 
 use clap::Parser;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED};

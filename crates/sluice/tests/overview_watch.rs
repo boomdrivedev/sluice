@@ -3,7 +3,7 @@
 //! branch moves. The watch of the folders on its input, through the real
 //! `sluice host`, is `tests/end_to_end/commands.rs`'s.
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 

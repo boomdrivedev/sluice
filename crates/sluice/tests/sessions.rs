@@ -3,7 +3,7 @@
 //! supervisor holds their run directory, begun under the host's lock. It
 //! needs no tool, so it is in the fast tier.
 
-mod support;
+pub mod support;
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};

@@ -19,7 +19,7 @@
 //! `speed` task alone.
 
 #[path = "../support/mod.rs"]
-mod support;
+pub mod support;
 
 /// The resident's life against the real `sluice host`, and the main paths
 /// of the commands that drive it.

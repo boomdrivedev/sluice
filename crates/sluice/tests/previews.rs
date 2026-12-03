@@ -1,7 +1,7 @@
 //! `sluice preview`, `sluice previews` and `sluice release <preview>` over
 //! the fakes (previews-1 clauses 98 to 103).
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 

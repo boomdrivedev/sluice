@@ -4,7 +4,7 @@
 //! `src/host_process/`.
 
 #[path = "support/mod.rs"]
-mod support;
+pub mod support;
 
 use std::path::Path;
 

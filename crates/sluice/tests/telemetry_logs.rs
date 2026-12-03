@@ -8,7 +8,7 @@
 //! contract test `tests/end_to_end/telemetry.rs`. Each test runs alone in a process of its own, since the
 //! exporters' subscriber is the process's.
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};

@@ -3,7 +3,7 @@
 //! nothing at all unless telemetry is asked for. What it decides is the same with telemetry on or off, which the
 //! CLI's tests show with it off.
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};

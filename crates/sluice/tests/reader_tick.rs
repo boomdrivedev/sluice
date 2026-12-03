@@ -2,7 +2,7 @@
 //! clock (129, 152): the passes of the host process run here as
 //! `host_process::pass` runs them, in the test's own process.
 
-mod support;
+pub mod support;
 
 /// refused-landing, "Refused every round" and design D3 of the change
 /// `sluice-host-makes-each-change`, on the fakes' paused clock: a branch

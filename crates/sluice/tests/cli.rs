@@ -1,6 +1,6 @@
 //! The CLI over the fakes: the walkthrough's output and exits.
 
-mod support;
+pub mod support;
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;

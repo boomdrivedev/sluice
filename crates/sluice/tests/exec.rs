@@ -3,7 +3,7 @@
 //! did not pass, and its run stopped. Its main path through the real
 //! `sluice host` is `tests/end_to_end/commands.rs`'s.
 
-mod support;
+pub mod support;
 
 use std::cell::Cell;
 
