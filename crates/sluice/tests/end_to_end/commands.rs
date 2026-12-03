@@ -611,7 +611,8 @@ mod release {
     /// says so, frees nothing and exits 0, in words or, with `--json`, as
     /// the release's document with `released` false and why. It opens no
     /// repository and starts no git, with a counting git first on its
-    /// path, and no host process.
+    /// path, and no host process, and makes no folder, the user's scratch
+    /// among them.
     #[test]
     fn a_release_with_no_host_frees_nothing() {
         crate::support::in_kit(|kit| {
@@ -623,9 +624,12 @@ mod release {
             );
             let w = d.session("a");
             let state = kept(&d.state);
+            let scratch = support::folder(&kit, "e2e-release-no-host-marks").join("scratch");
             let release = |args: &[&str]| {
                 let mut c = d.command(&w);
-                c.arg("release").args(args);
+                c.arg("release")
+                    .args(args)
+                    .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
                 d.output(c)
             };
             let out = release(&[]);
@@ -649,17 +653,18 @@ mod release {
                 "the release started git"
             );
             assert_eq!(kept(&d.state), state, "a host process was started");
+            assert!(!scratch.exists(), "{:?}", kept(&scratch));
         });
     }
 
     /// `sluice release`'s main path against the real `sluice host`
     /// (session-runs-1 95; rule core.10; record 0120 as amended
-    /// 2026-11-17; resident-workers, "A worktree's release"): where no
-    /// host process answers, it says that none answers and nothing was
-    /// released, exits 0, and makes nothing, neither the user's scratch
-    /// directory nor a record, a lock or a folder under the repository's
-    /// `sluice/`, and starts no host process. Once the policy names a
-    /// release command, a list, and a run
+    /// 2026-11-17; resident-workers, "A worktree's release"): with `sluice
+    /// host` serving, in a worktree sluice holds nothing for, under a
+    /// policy that names no release command, it says `nothing to release`,
+    /// exits 0, and makes nothing, no record, lock or folder under the
+    /// repository's `sluice/`, and starts no other host process. Once the policy names a release
+    /// command, a list, and a run
     /// of the checks holds the worktree's place, the command runs as a
     /// worker of `sluice host`, and the client runs no git but the branch
     /// protection's upkeep. The script's parent is read after the release
@@ -714,21 +719,27 @@ mod release {
                 ours
             };
 
-            let scratch = marks.join("sluice-user");
             let sluice = d.repo.dir().join(".git/sluice");
-            let (before, state) = (kept(&sluice), kept(&d.state));
+            // `sluice host` first: a worktree's release asks only one that
+            // answers.
+            let serving = d
+                .client(&w)
+                .subscribe(Vec::new())
+                .expect("the host process starts");
+            let host = super::workers::host_pid(&d.state);
+            let before = kept(&sluice);
             let mut c = d.command(&w);
-            c.arg("release")
-                .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+            c.arg("release");
             let out = d.output(c);
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout),
-                "no sluice host answers: nothing was released\n"
-            );
-            assert!(!scratch.exists(), "{:?}", kept(&scratch));
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "nothing to release\n");
             assert_eq!(kept(&sluice), before);
-            assert_eq!(kept(&d.state), state, "a host process was started");
+            assert_eq!(
+                super::workers::host_pid(&d.state),
+                host,
+                "another host process started"
+            );
+            drop(serving);
 
             d.repo.write(
                 ".config/sluice.toml",

@@ -37,7 +37,7 @@ from its line numbers. `<base>` below is `main`.
 ## 5. The release
 
 - [x] 5.1 `sluice release` of a worktree asks only a `sluice host` that answers; where none answers, it says `no sluice host answers: nothing was released`, or the release document with `released` false under `--json`, and exits 0. Its own path goes: the binding `main` opens for it, `Unasked`, and its fetch, token and `git rev-parse`. Check: a new test `a_release_with_no_host_frees_nothing` in `end_to_end/commands.rs`, with a recording `git` first on the `PATH`: `sluice exec main -- cargo nextest run -p sluice --features tools --test end_to_end a_release_with_no_host_frees_nothing`.
-- [ ] 5.2 The tests of a release of a worktree that sluice holds nothing for start `sluice host` first, and pass as the specs `place-release` state. Check: `sluice exec main -- cargo nextest run -p sluice --test cli release_runs_the_policys_release_command_once`.
+- [x] 5.2 The tests of a release of a worktree that sluice holds nothing for start `sluice host` first, and pass as the specs `place-release` state. Check: `sluice exec main -- cargo nextest run -p sluice --test cli release_runs_the_policys_release_command_once`.
 - [ ] 5.3 The site's command reference and the using-sluice skill say that a worktree's release with no `sluice host` answering frees nothing. Check: `sluice exec main -- moon run site:build`.
 
 ## 6. The git hook's script
