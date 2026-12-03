@@ -153,19 +153,75 @@ fn ends(d: &OnDisk) {
 }
 
 /// Wait until `path` is there or gone, as `there` says, on its folder's
-/// file events.
+/// file events. A folder not there yet is waited for, never made: sluice
+/// makes the user's short folder closed to everyone else, and refuses one
+/// made otherwise.
 fn until_path(path: &Path, there: bool) {
     use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
     let dir = path.parent().expect("a folder");
-    std::fs::create_dir_all(dir).unwrap();
+    if !dir.exists() {
+        if !there {
+            return;
+        }
+        until_path(dir, true);
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let mut watcher = recommended_watcher(move |e| {
         let _ = tx.send(e);
     })
     .unwrap();
-    watcher.watch(dir, RecursiveMode::NonRecursive).unwrap();
+    // The folder resolved: the system's events name resolved paths, and
+    // the watch passes over any other.
+    let resolved = std::fs::canonicalize(dir).expect("the folder, resolved");
+    watcher
+        .watch(&resolved, RecursiveMode::NonRecursive)
+        .unwrap();
     while path.exists() != there {
         let _event = rx.recv().expect("the folder's events");
+    }
+}
+
+/// A watch on the folder of the file `path`, set before whatever writes
+/// the file starts: the system's events begin a moment after a watch is
+/// set, and a write in that moment is told by none.
+struct Said {
+    path: PathBuf,
+    _watcher: notify_debouncer_full::notify::RecommendedWatcher,
+    events: std::sync::mpsc::Receiver<
+        notify_debouncer_full::notify::Result<notify_debouncer_full::notify::Event>,
+    >,
+}
+
+impl Said {
+    fn watch(path: &Path) -> Said {
+        use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
+        let dir = path.parent().expect("a folder");
+        let (tx, events) = std::sync::mpsc::channel();
+        let mut watcher = recommended_watcher(move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        // The folder resolved: the system's events name resolved paths,
+        // and the watch passes over any other.
+        let resolved = std::fs::canonicalize(dir).expect("the folder, resolved");
+        watcher
+            .watch(&resolved, RecursiveMode::NonRecursive)
+            .unwrap();
+        Said {
+            path: path.to_path_buf(),
+            _watcher: watcher,
+            events,
+        }
+    }
+
+    /// Wait until the file holds `words`.
+    fn until(&self, words: &str) {
+        while !std::fs::read_to_string(&self.path)
+            .unwrap_or_default()
+            .contains(words)
+        {
+            let _event = self.events.recv().expect("the folder's events");
+        }
     }
 }
 
@@ -1157,9 +1213,15 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "host-no-poll", POLICY);
         let paths = d.client(d.repo.dir()).paths().clone();
+        // The daemon names itself in the host's `version`, a file it
+        // writes by a rename, which the folder's events tell, while it
+        // holds the start lock; a command's reach waits on that lock, which
+        // it lets go once its socket answers.
+        let said = Said::watch(&paths.version());
         let _daemon = Resident::start(&d, d.repo.dir(), "daemon");
-        until_path(&paths.socket, true);
+        said.until("\"daemon\":true");
         let client = d.client(d.repo.dir());
+        client.reach().expect("the daemon answers");
         let mut times: Vec<Duration> = (0..31)
             .map(|_| {
                 std::thread::sleep(Duration::from_millis(37));
