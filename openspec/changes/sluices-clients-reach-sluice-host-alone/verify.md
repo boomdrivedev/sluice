@@ -1,97 +1,90 @@
 # Verify: sluices-clients-reach-sluice-host-alone
 
 The verify stage's report on `change/sluices-clients-reach-sluice-host-alone`,
-cut from `main`, at `84ffce98a`.
+cut from `main`, at `300149e5a`.
 
 ## The whole checks
 
-`sluice exec main`, once, on `84ffce98a`: **failed, exit 1.** sluice ran
+`sluice exec main`, once, on `300149e5a`: **passed, exit 0.** sluice ran
 the checks the worktree's changes affect since `4b71454` on main, then
-at `730b7e1`, and recorded 26 results under their keys for `84ffce9`.
-It ended:
+at `2cb88a2`. It ended:
 
 ```
-failed: cli:tools, plugin-herdr:test-sh
-sluice's sandbox refused the run network-outbound /private/var/run/mDNSResponder (a name lookup, by git)
-recorded 26 results under their keys for 84ffce9
+passed: 26 tasks (10 replayed)
+recorded 16 results under their keys for 300149e
 ```
 
-- **`cli:tools`** failed on one test, and nextest cancelled the 17 still
-  running:
+- `cli:tools`: 62 tests run, 62 passed, 3 skipped. Among them
+  `git::sluice_protect_and_its_hook_through_sluice_host`,
+  `commands::wt_submit::wt_submit_lands_and_removes_the_worktree`,
+  `resident::a_followed_worktree_gets_its_line`,
+  `resident::a_followed_worktree_gets_each_change_once`,
+  `remote::sluice_submit_lands_on_the_remote` and the tests of
+  `forge::tools`.
+- `cli:test`: 1319 tests run, 1319 passed. `cli:e2e`, `conformance:test`
+  (440 passed), `core:test` (186 passed), `store:test`, `seams:test`,
+  `forge:test`, `fakes:test`, `forge-fake:test`, `root:lint`,
+  `root:format`, `root:changes`, `root:versions`,
+  `root:screenshots-scene`, `nix:test`, `nix:typecheck`,
+  `plugin-board:test`, `plugin-board:typecheck`,
+  `plugin-board:validate`, `plugin-sluice:hooks` (0 failed),
+  `plugin-sluice:validate`, `plugin-sluice:lay-out`,
+  `plugin-herdr:manifest`, `plugin-herdr:test-sh` and
+  `plugin-herdr:test-dash` passed.
+- "watch: a watcher stopped as its source starts leaves no process"
+  passed under sh and under dash.
+- sluice replayed `plugin-board:test`, `plugin-herdr:test-sh` and
+  `plugin-sluice:hooks` with no result it had recorded, and ran them
+  again; each passed.
+- The run names no refusal by sluice's sandbox.
 
-  ```
-  FAIL [   2.345s] (29/63) sluice::end_to_end git::sluice_protect_and_its_hook_through_sluice_host
-  thread 'tokio-rt-worker' panicked at crates/sluice/tests/end_to_end/git.rs:1379:9:
-  sluice: sluice's host process did not answer: sluice's host process could not be started from /private/tmp/sluice-501/8b9fa53964/2e408c5df9/lk.wHF3sN/.tmpYZWL5G/protect-host/.git/sluice: No such file or directory (os error 2); see /private/tmp/sluice-501/8b9fa53964/2e408c5df9/lk.wHF3sN/.tmpYZWL5G/protect-host/.git/host-state/sluice/host/log
-  Summary [  15.114s] 46/63 tests run: 45 passed, 1 failed, 3 skipped
-  ```
-
-  At line 1379 the test runs `sluice status main` from the sluice it
-  linked at `.git/host-sluice`, and expects it to start `sluice host`;
-  the command tried to start `sluice host` from `.git/sluice`, which
-  does not exist. Three of the change's own tests were among those
-  cancelled, and so did not run:
-  `sluice_host_starts_git_only_to_reach_a_remote_or_change_the_repository`,
-  `a_followed_worktree_gets_its_line` and
-  `a_followed_worktree_gets_each_change_once`
-  (`tests/end_to_end/resident.rs`).
-- **`plugin-herdr:test-sh`** failed one of its tests, in group 2 of 4,
-  under bash as `sh`; the same suite passed under dash
-  (`plugin-herdr:test-dash`, all 39 passed, 1 skipped):
-
-  ```
-  FAIL watch: a watcher stopped as its source starts leaves no process: the source outlived its watcher
-  1 failed of 40, 0 skipped
-  ```
-- **The sandbox's refusal.** sluice's sandbox, whose network is
-  `localhost` alone, refused a name lookup by git during the run, as
-  quoted above. The run does not say which check's git it was.
-- Every other check passed: `cli:test`, `cli:e2e`, `conformance:test`,
-  `store:test`, `core:test`, `root:lint`, `seams:test`,
-  `plugin-board:test`, `plugin-board:typecheck`, `plugin-board:validate`,
-  `plugin-sluice:hooks`, `plugin-herdr:manifest`,
-  `plugin-herdr:test-dash` and the rest of the 25 tasks of the first
-  pass and the 6 of the second.
+The site's build is in no gate (`site/moon.yml`). Tasks 3.6, 3.8, 3.9,
+5.3, 7.6 and 10.5 name it as their check: `sluice exec main -- moon run
+site:build` built 21 pages, all internal links valid, exit 0.
 
 ## OpenSpec
 
 - **Tasks.** `openspec instructions apply --change
-  sluices-clients-reach-sluice-host-alone --json` reads 43 tasks, 43
-  done, none remaining.
+  sluices-clients-reach-sluice-host-alone --json` gives the state
+  `all_done`: every task of sections 1 to 11 is done, none remaining.
 - **Validation.** `openspec validate sluices-clients-reach-sluice-host-alone
-  --strict` says the change is valid, and exits 0.
-- **Claims.** Task 1.1's decisions stand in Boom; for one,
-  `the-guards-judgment-runs-in-sluice-host@b04938df0b0c` is found by
-  `boom search` for sluice. No version of the change waits on a person
-  in `boom accept --waiting`.
+  --strict`: "Change 'sluices-clients-reach-sluice-host-alone' is
+  valid", exit 0.
+- **Claims.** Each claim the change's specs cite stands accepted in
+  Boom: `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`,
+  `residents-do-the-network-and-git-work@a2d68cf95ffe`,
+  `reads-go-through-the-resident@69134e5825d7`,
+  `a-refused-read-ends-no-watch@ea8e09104f65`,
+  `one-subscription-per-plugin@57eb4dfbd366` and
+  `a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process@654dbdd80fb0`.
+  Task 1.1's guard decision is
+  `the-guards-judgment-runs-in-sluice-host@b04938df0b0c`.
 
 ## The specs against the work
 
-Each requirement and scenario of the change's twelve delta specs, and
-the code and test that meet it.
+Each requirement of the change's twelve delta specs, and the code and
+test that meet it. A scenario that says a client starts no program is
+met by the code named; by the design's section The measure, the measure
+on deneb after landing is the proof of the process count, and no test
+counts the programs a command starts.
 
 ### host-clients
 
 - **A command opens no repository on a host that sluice host serves.**
   `main` hands every command to `asks::run` (`crates/sluice/src/asks.rs`)
   but `job`, `supervise`, `credential`, `host`, `daemon`, `hand-over` and
-  `hook`, and refuses any other with "opens no repository itself" before
-  it opens one (`crates/sluice/src/main.rs`). *Every command with no git
-  on its path*: `no_command_but_a_job_opens_a_repository`
-  (`tests/end_to_end/commands.rs`) runs 21 command lines with a
-  recording `git`, `gh` and `wt` and asserts none is started by the
-  command. `amend`, `equip`, `preview`, `branch` and `run` are not among
-  its lines; each is an ask in `asks.rs`, and `init` and `pool` have
-  tests of their own (below). *A usage refused before the repository*:
-  `asks::run` refuses `submit --check` or `--status` with several
-  worktrees first, asserted in the same test with the same words.
+  `hook` (`crates/sluice/src/main.rs`). *A usage refused before the
+  repository*: `submit_check_takes_one_worktree`
+  (`tests/end_to_end/commands.rs`).
 - **A pool's job keeps its own programs.** `main` opens a repository
-  for `sluice job` alone, with its programs, as before.
+  for `sluice job` alone, with its programs.
 - **The processes an agent's session starts are measured.** Not met by
   the branch, by the design: design.md's section The measure runs it
-  after landing, with a release that holds the change installed on
-  deneb, and writes `measure.md` in the archived change's folder. Tasks
-  section 11 says the same. It is owed after landing.
+  after landing, once a release that holds the change is installed on
+  deneb, as a step of the plan and no task of the code, and writes
+  `measure.md` in the archived change's folder. Its rule is the second
+  run's count the lower and no client starting git, `gh` or `wt`, with
+  `jq` counted beside every other program. Owed after landing.
 
 ### resident-reads
 
@@ -105,15 +98,19 @@ the code and test that meet it.
   `a_places_entry_and_cleanness_read_as_git_shows_them`,
   `the_commit_that_landed_a_revision_is_found_with_no_git` and
   `a_remotes_address_and_header_read_as_git_reads_them`
-  (`tests/end_to_end/git.rs`).
+  (`tests/end_to_end/git.rs`). `transport.rs` reads the rewritten
+  address with gix's remote and parses each pattern with
+  `gix::url::parse` (task 2.8).
 - **git stays a worker only where it reaches a remote or changes the
-  repository.** `sluice_host_starts_git_only_to_reach_a_remote_or_change_the_repository`
-  (`tests/end_to_end/resident.rs`).
+  repository.** *A round that lands*:
+  `remote::sluice_submit_lands_on_the_remote`.
 - **A setup command is an ask of sluice host.** `forge check`, `init`
   and `pool check` are `Request::ForgeCheck`, `Request::Init` and
-  `Request::PoolCheck` in `asks.rs`, run by `host_process/changes.rs`.
-  `forge_check_runs_in_sluice_host` (`tests/end_to_end/forge.rs`),
-  `init_actions_reads_origins_head_with_no_git`
+  `Request::PoolCheck` in `asks.rs`, with `caller::set_up()` taking the
+  tokens and AWS variables, run by `host_process/changes.rs`.
+  `sluice_forge_check_starts_the_hosts_credential_command`
+  (`tests/end_to_end/forge.rs`),
+  `init_actions_runs_the_signer_from_origins_head`
   (`tests/end_to_end/commands.rs`),
   `pool_check_reads_aws_as_the_callers_profile`
   (`tests/end_to_end/aws.rs`).
@@ -121,122 +118,132 @@ the code and test that meet it.
 ### resident-subscriptions
 
 - **A subscription follows a worktree.** The ask and line,
-  `a_worktree_ask_and_line_read_as_written`
-  (`host_process/subscription.rs`); the line with `branch`, `head`,
-  `ahead`, `remotes`, and `repository` null for a folder in no
-  repository, `a_followed_worktree_gets_its_line`
+  `a_worktree_ask_and_line_read_as_written`; an `add` that keeps the
+  follow, `an_add_keeps_the_folders_worktree_followed`
+  (`host_process/subscription.rs`); the line, a commit, and a folder in
+  no repository, `a_followed_worktree_gets_its_line` and
+  `a_followed_worktree_gets_each_change_once`
   (`tests/end_to_end/resident.rs`).
-- **A worktree's line is read from file events and once a minute.** A
-  commit, a landing from another worktree and an event that changes
-  nothing, each sent once or not at all,
-  `a_followed_worktree_gets_each_change_once`; the minute's read with no
-  event, `a_worktree_with_no_event_is_read_once_a_minute`
+- **A worktree is followed only in a repository sluice serves.**
+  `host_process/worktrees.rs` sends one line with `set_up` false and
+  ends the follow; `a_followed_worktree_gets_its_line`, with a folder of
+  a repository with no sluice.
+- **A worktree's read that fails ends no follow.** The last line with
+  `error`, and a read again; `a_read_error_ends_no_follow`
+  (`host_process/worktrees.rs`).
+- **A worktree's line is read from file events and once a minute.**
+  `a_followed_worktree_gets_each_change_once`, with a landing from
+  another worktree and an event that changes nothing; the edge's one
+  backstop, `the_backstop_reads_each_followed_worktree_once`
   (`host_process/worktrees.rs`).
 - **The watch command follows a worktree named on its input.**
   `the_watch_follows_a_worktree_named_on_its_input`
   (`tests/end_to_end/commands.rs`); the site's command reference gives
-  both lines.
+  the input line and the output line, with `error` and `set_up`.
 
 ### place-release
 
 - **A worktree sluice holds nothing for is released by the policy's
   release command; Nothing to release only where no release command is
   named.** The release asks `sluice host`, which reads the policy
-  (`asks.rs`); `release_runs_the_policys_release_command_once` and
+  (`asks.rs`). `release_runs_the_policys_release_command_once` and
   `an_unheld_release_under_a_policy_that_cannot_be_read_runs_nothing`
   (`tests/cli.rs`) start `sluice host` first; `nothing to release` is
-  asserted in `tests/end_to_end/commands.rs`. The two scenarios' cited
-  tests, `an_unheld_worktrees_release_runs_its_release_command` in
+  asserted in `tests/end_to_end/commands.rs`;
+  `an_unheld_worktrees_release_runs_its_command_and_keeps_nothing`
+  (`profiles/places/checkout_tests.rs`). The two scenarios cite
+  `an_unheld_worktrees_release_runs_its_release_command` in
   `tests/exec.rs` and `equip_adopts_nothing` in `tests/equip_tools.rs`,
-  exist under neither name nor file; the citations were already stale
-  in `openspec/specs/place-release/spec.md` on main, and the change
-  carries them unchanged. The behaviour is tested under the names
-  above and by `an_unheld_worktrees_release_runs_its_command_and_keeps_nothing`
-  (`profiles/places/checkout_tests.rs`).
+  which exist under neither name nor file; the citations stand so in
+  `openspec/specs/place-release/spec.md` on main, and the change keeps
+  them as they are. The behaviour is tested under the names above.
 - **A worktree's release with no sluice host frees nothing.**
-  `no_host_released` in `asks.rs` asks only a host that answers
-  (`Client::found`, `command_if_answering`);
   `a_release_with_no_host_frees_nothing`
-  (`tests/end_to_end/commands.rs`).
+  (`tests/end_to_end/commands.rs`): `no sluice host answers: nothing was
+  released`, exit 0.
 
 ### worktrunk-submit
 
 - **wt submit asks sluice host in its own process.**
-  `wt_submit_starts_no_sluice` (`tests/end_to_end/commands.rs`), with a
-  recording `sluice` and `wt`, for a waiting submit that lands and a run
-  again that times out.
+  `wt_submit_lands_and_removes_the_worktree`
+  (`tests/end_to_end/commands.rs`), for a run that times out and a
+  waiting run again that lands; its `Tools` call `asks::run`, and the
+  one program `profiles/worktrunk` starts is `wt remove`.
 - **wt submit reads worktrunk's setting from its file.**
   `worktrunks_remove_is_read_from_its_file`
   (`profiles/worktrunk/mod.rs`).
 
 ### branch-protection
 
-- **The hook's script starts sluice only to decide.**
-  `the_shim_starts_sluice_only_to_decide` (`protect.rs`),
-  `one_commit_starts_one_sluice_from_the_hook`
-  (`tests/end_to_end/git.rs`).
+- **The hook's script starts sluice only to decide.** `protect::shim`
+  reads its input with `read`, finds its folder with `${0%/*}`, starts
+  the installed `sluice` only in `prepared` for `refs/heads/`, and
+  hands the chained hook the whole input with `printf`;
+  `a_chained_hook_gets_each_transaction_whole`
+  (`tests/end_to_end/git.rs`), and the unit tests of `protect.rs`.
 - **sluice host finds a repository's hooks folder with no git.**
-  `a_hooks_folder_is_found_as_git_finds_it`.
+  `a_hooks_folder_is_found_as_git_finds_it`, and
+  `sluice_protect_and_its_hook_through_sluice_host`.
 
 ### plugin-guard
 
+- **The guard and the session note wait for sluice host a few seconds
+  at most.** `GUARD_WAIT` and `PROTECTED_WAIT`, three seconds each, in
+  `asks.rs`; `guard` says an `Unanswered` ask on its standard error and
+  exits 0, and the `Protected` read fails as exit 3;
+  `an_ask_past_its_deadline_is_unanswered`
+  (`host_process/client.rs`). `session-context.sh` adds no note on any
+  exit but 64 or 2 without a `protected` document.
 - **The guard asks sluice host; The guard starts no program for any
   other Bash call.** `plugins/sluice/scripts/guard.sh` reads its input
   with `read -d ''`, tests it with `[[ =~ ]]`, and `exec`s `sluice
-  guard` on a match; `sluice_guard_refuses_a_push_to_main_with_no_git`
-  (`tests/end_to_end/commands.rs`) and `plugins/sluice/tests/hooks.sh`.
+  guard` on a match; `sluice_guard_refuses_a_push_to_main`
+  (`tests/end_to_end/commands.rs`), the `guard::` unit tests, and
+  `plugins/sluice/tests/hooks.sh`.
 - **The guard reads a pull request's base through sluice host.**
   `HostReads::pull_base` (`crates/sluice/src/guard.rs`) finds the base
   among the requests the forge state holds, and refuses where the policy
-  takes pull requests and none is held; the parser's and judgment's
-  cases are `guard::` unit tests.
+  takes pull requests and none is held; the `guard::` unit tests.
 - **The session start reads the protected branches through sluice
-  host.** `plugins/sluice/scripts/session-context.sh` finds the worktree
-  with shell tests, runs `sluice protect --list --json` once, and says
-  the sluice is older on exit 64 or 2; `protect_lists_the_patterns_at_the_folders_head`
-  and `hooks.sh`.
+  host.** `session-context.sh` finds the worktree with shell tests, runs
+  `sluice protect --list --json` once, and says the sluice is older on
+  exit 64 or 2; `protect_lists_the_patterns_at_the_folders_head`
+  (`tests/end_to_end/commands.rs`) and `hooks.sh`, whose cases "no note
+  outside a worktree" and "an older sluice is said to need an upgrade"
+  pass.
 
 ### plugin-board
 
 - **The board reads the queue only through its watch; The board follows
   its worktree on its watch.** `register.tsx` spawns `sluice overview
   --json --watch --stdin` alone for the queue, with the input
-  `add <folder>` and `worktree <folder>` (`board.ts`, `watchInput`).
+  `add <folder>` and `worktree <folder>`; `register.test.tsx`.
 - **The board runs no git.** The board's processes are that watch,
-  `sluice submit <branch> --check --json` and `sluice --version`; no git.
-- **The board reads a log's last lines itself.** `READ_MOST`, 4 MiB, and
-  the last 20 lines in `board.ts`; `register.test.tsx`.
+  `sluice submit <branch> --check --json`, `sluice status <id>` and
+  `sluice --version`; `register.test.tsx` and `board.test.ts`.
+- **The board reads a log's last lines itself.** `READ_MOST`, 4 MiB,
+  and the last 20 lines in `board.ts`; `register.test.tsx`.
 
 ### herdr-watch, herdr-sidebar, herdr-status
 
 - The watcher writes `worktree <folder>` and `remove <folder>` on its
   source's input and keeps each line in `$state/worktrees/`
-  (`plugins/herdr/bin/watch.sh`); `forecast.sh` takes the head and the
-  count from the kept line; `segment.sh` reads `segment/folders` and the
-  repository's line with `read` and expansions alone; no script of the
-  plugin starts git. `plugins/herdr/tests/run.sh` under sh and dash.
+  (`plugins/herdr/bin/watch.sh`); its `stop` turns globbing on and sets
+  IFS back first; `forecast.sh` takes the head and the count from the
+  kept line; `segment.sh` reads `segment/folders` and the repository's
+  line with `read` and expansions alone; no script of the plugin starts
+  git. `plugins/herdr/tests/run.sh` under sh and dash.
 
 ### forge-identity
 
-- **forge check runs in sluice host.** `forge_check_runs_in_sluice_host`
+- **forge check runs in sluice host.**
+  `forge_check_takes_the_operators_token_from_the_command`
   (`tests/end_to_end/forge.rs`).
 
 ## Outcome
 
-**Not archived.** OpenSpec's own checks pass: every task is done and
-the change validates under `--strict`. Read against the code, each
-requirement of the specs has its code and its test, but for the
-measure, which design.md runs after landing. The whole checks fail, so
-the change goes back to its code stage:
-
-1. `git::sluice_protect_and_its_hook_through_sluice_host`
-   (`crates/sluice/tests/end_to_end/git.rs:1379`): a command of a sluice
-   at `.git/host-sluice` starts `sluice host` from `.git/sluice`, which
-   does not exist.
-2. `plugin-herdr:test-sh`, "watch: a watcher stopped as its source
-   starts leaves no process: the source outlived its watcher", under
-   bash as `sh`.
-3. The three tests of `tests/end_to_end/resident.rs` named above, which
-   the failure cancelled, are to run in the next gate.
-4. The sandbox's refusal of a name lookup by git, which a check under
-   `network = "localhost"` should not make.
+**Archived.** The whole checks pass, every task is done, the change
+validates under `--strict`, and each requirement of its specs has its
+code and its test, but for the measure, which design.md runs on deneb
+after landing and which writes `measure.md` in the archived change's
+folder.
