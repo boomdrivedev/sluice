@@ -122,13 +122,12 @@ pub fn failed(words: &str, json: bool) -> Output {
 /// folders (design D2, D5).
 pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf, String> {
     let resolving = folder.to_path_buf();
+    let tasks = hosting.connected.clone();
     hosting
         .reads
         .folders
         .ask(folder.to_path_buf(), None, None, move || async move {
-            tokio::task::spawn_blocking(move || resolve(&resolving))
-                .await
-                .unwrap_or_else(|e| Err(format!("resolving the folder: {e}")))
+            tasks.core(move || resolve(&resolving)).await
         })
         .await
         .unwrap_or_else(|| Err("resolving the folder ended with no answer".to_string()))
@@ -162,11 +161,10 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
                 repository.display()
             ));
             let runtime = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || {
-                render(&held, &repository, &folder, request, reading, runtime)
-            })
-            .await
-            .unwrap_or_else(|e| failed(&format!("the read ended: {e}"), json))
+            let tasks = held.connected.clone();
+            tasks
+                .core(move || render(&held, &repository, &folder, request, reading, runtime))
+                .await
         })
         .await
         .unwrap_or_else(|| failed("the read ended with no answer", json))
@@ -203,11 +201,10 @@ pub(crate) async fn document(
         .of(&repository, &tracker)
         .ask_dated(key, changed, None, move || async move {
             let runtime = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || {
-                render(&held, &repository, &folder, request, reading, runtime)
-            })
-            .await
-            .unwrap_or_else(|e| failed(&format!("the read ended: {e}"), true))
+            let tasks = held.connected.clone();
+            tasks
+                .core(move || render(&held, &repository, &folder, request, reading, runtime))
+                .await
         })
         .await?;
     Some((began, serde_json::from_str(output.stdout.trim()).ok()?))
@@ -475,71 +472,64 @@ pub(crate) async fn wait(
     // Design D14: where passes are taken only when asked, the step is at
     // the wait's own time, as its passes are.
     let at = hosting.named.asked_only.then_some(ask.at);
-    let stepped = tokio::task::spawn_blocking(move || {
-        let (ran, stderr) = crate::telemetry::capturing(|| {
-            let within = Some(folder.clone());
-            crate::caller::in_folder(
-                caller,
-                within,
-                || -> Result<(crate::WaitStepped, Vec<u8>)> {
-                    let policy = crate::retry::Policy::waiting(until);
-                    let bound =
-                        bind_read_with(&held, &repository, &folder, reading, runtime, policy)?;
-                    // 136: the requests the waits on the repository follow,
-                    // as the last step left what GitHub said of them.
-                    bound.pulls.remember(held.followed(&repository));
-                    let real = super::clock::TokioClock::new();
-                    let asked = crate::Skipped::new(std::time::Duration::ZERO);
-                    let clock: &dyn sluice_core::Clock = match at {
-                        Some(at) => {
-                            asked.set(at);
-                            &asked
-                        }
-                        None => &real,
-                    };
-                    let s = sluice_core::Sluice::new(bound.seams(), clock)
-                        .as_peer(crate::exec::Host::peer(&bound))
-                        .holding();
-                    let mut out = Vec::new();
-                    // 134: the spent allowance the wait has said already,
-                    // which this step says no more.
-                    let told = ask
-                        .pull
-                        .as_ref()
-                        .and_then(|p| p.told)
-                        .or(ask.pulls.as_ref().and_then(|p| p.told));
-                    let ask = past_its_time(ask, clock.now());
-                    let (stepped, told) = crate::caller::telling(told, || {
-                        crate::wait_step(&s, &bound, &*bound.pulls, clock, &ask, &mut out)
-                    });
-                    held.keep_followed(&repository, bound.pulls.remembered());
-                    let stepped = match stepped? {
-                        crate::WaitStepped::Pull(mut p) => {
-                            p.told = told;
-                            crate::WaitStepped::Pull(p)
-                        }
-                        crate::WaitStepped::Pulls(mut p) => {
-                            p.told = told;
-                            crate::WaitStepped::Pulls(p)
-                        }
-                        other => other,
-                    };
-                    Ok((stepped, out))
-                },
-            )
-        });
-        (ran, stderr)
-    })
-    .await;
-    let (ran, mut stderr) = match stepped {
-        Ok(r) => r,
-        Err(e) => {
-            return Answer::Waited(WaitStep::Ended(failed(
-                &format!("the wait ended: {e}"),
-                json,
-            )))
-        }
-    };
+    let tasks = held.connected.clone();
+    let (ran, mut stderr) = tasks
+        .core(move || {
+            let (ran, stderr) = crate::telemetry::capturing(|| {
+                let within = Some(folder.clone());
+                crate::caller::in_folder(
+                    caller,
+                    within,
+                    || -> Result<(crate::WaitStepped, Vec<u8>)> {
+                        let policy = crate::retry::Policy::waiting(until);
+                        let bound =
+                            bind_read_with(&held, &repository, &folder, reading, runtime, policy)?;
+                        // 136: the requests the waits on the repository follow,
+                        // as the last step left what GitHub said of them.
+                        bound.pulls.remember(held.followed(&repository));
+                        let real = super::clock::TokioClock::new();
+                        let asked = crate::Skipped::new(std::time::Duration::ZERO);
+                        let clock: &dyn sluice_core::Clock = match at {
+                            Some(at) => {
+                                asked.set(at);
+                                &asked
+                            }
+                            None => &real,
+                        };
+                        let s = sluice_core::Sluice::new(bound.seams(), clock)
+                            .as_peer(crate::exec::Host::peer(&bound))
+                            .holding();
+                        let mut out = Vec::new();
+                        // 134: the spent allowance the wait has said already,
+                        // which this step says no more.
+                        let told = ask
+                            .pull
+                            .as_ref()
+                            .and_then(|p| p.told)
+                            .or(ask.pulls.as_ref().and_then(|p| p.told));
+                        let ask = past_its_time(ask, clock.now());
+                        let (stepped, told) = crate::caller::telling(told, || {
+                            crate::wait_step(&s, &bound, &*bound.pulls, clock, &ask, &mut out)
+                        });
+                        held.keep_followed(&repository, bound.pulls.remembered());
+                        let stepped = match stepped? {
+                            crate::WaitStepped::Pull(mut p) => {
+                                p.told = told;
+                                crate::WaitStepped::Pull(p)
+                            }
+                            crate::WaitStepped::Pulls(mut p) => {
+                                p.told = told;
+                                crate::WaitStepped::Pulls(p)
+                            }
+                            other => other,
+                        };
+                        Ok((stepped, out))
+                    },
+                )
+            });
+            (ran, stderr)
+        })
+        .await;
     match ran {
         // 122, 123: a step that ends the wait may have read the records
         // in the middle of a pass, its landing written and what follows

@@ -110,7 +110,7 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
         let programs = hosting.programs.clone();
         let hooks = hosting
             .hooks
-            .found(&folder, move |folder| {
+            .found(&hosting.connected, &folder, move |folder| {
                 crate::protect::hooks_of(&folder, &programs)
             })
             .await;
@@ -130,12 +130,13 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
             }
         };
         let (writing, naming) = (hooks.clone(), program.clone());
-        let written = tokio::task::spawn_blocking(move || match put {
-            Put::Install => crate::protect::install_at(&writing, &naming),
-            Put::Back => crate::protect::reinstall_at(&writing, &naming),
-        })
-        .await
-        .unwrap_or_else(|e| Err(anyhow::anyhow!("writing the hook: {e}")));
+        let written = hosting
+            .connected
+            .core(move || match put {
+                Put::Install => crate::protect::install_at(&writing, &naming),
+                Put::Back => crate::protect::reinstall_at(&writing, &naming),
+            })
+            .await;
         match written {
             Ok(true) => super::log(&format!(
                 "sluice host: {}: branch protection's hook names {}",
@@ -152,11 +153,16 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
 }
 
 impl Hooks {
-    /// `folder`'s hooks folder: the one kept, or the one `find` finds,
-    /// on tokio's pool for blocking work, kept where it is found. One
-    /// finding of a folder goes at a time, and a request that comes while
-    /// it goes takes what it found.
-    async fn found<F>(&self, folder: &Path, find: F) -> anyhow::Result<PathBuf>
+    /// `folder`'s hooks folder: the one kept, or the one `find` finds as a
+    /// core call of `tasks`, kept where it is found. One finding of a
+    /// folder goes at a time, and a request that comes while it goes takes
+    /// what it found.
+    async fn found<F>(
+        &self,
+        tasks: &weir_resident::tasks::Tasks,
+        folder: &Path,
+        find: F,
+    ) -> anyhow::Result<PathBuf>
     where
         F: FnOnce(PathBuf) -> anyhow::Result<PathBuf> + Send + 'static,
     {
@@ -172,9 +178,7 @@ impl Hooks {
             return Ok(hooks.clone());
         }
         let finding = folder.to_path_buf();
-        let hooks = tokio::task::spawn_blocking(move || find(finding))
-            .await
-            .unwrap_or_else(|e| Err(anyhow::anyhow!("finding the hooks folder: {e}")))?;
+        let hooks = tasks.core(move || find(finding)).await?;
         *kept = Some(hooks.clone());
         Ok(hooks)
     }
@@ -193,6 +197,7 @@ mod tests {
     /// long the finding takes.
     #[tokio::test(start_paused = true)]
     async fn two_requests_for_one_folder_find_its_hooks_once() {
+        let tasks = weir_resident::tasks::Tasks::new();
         let hooks = Hooks::default();
         let finds = Arc::new(AtomicUsize::new(0));
         let find = |finds: Arc<AtomicUsize>| {
@@ -203,14 +208,17 @@ mod tests {
         };
         let folder = Path::new("/w/x");
         let (a, b) = tokio::join!(
-            hooks.found(folder, find(finds.clone())),
-            hooks.found(folder, find(finds.clone())),
+            hooks.found(&tasks, folder, find(finds.clone())),
+            hooks.found(&tasks, folder, find(finds.clone())),
         );
         assert_eq!(a.unwrap(), Path::new("/w/x/.git/hooks"));
         assert_eq!(b.unwrap(), Path::new("/w/x/.git/hooks"));
         assert_eq!(finds.load(Ordering::SeqCst), 1, "found once");
         // A request after both finds nothing.
-        hooks.found(folder, find(finds.clone())).await.unwrap();
+        hooks
+            .found(&tasks, folder, find(finds.clone()))
+            .await
+            .unwrap();
         assert_eq!(finds.load(Ordering::SeqCst), 1, "kept");
     }
 
@@ -219,14 +227,17 @@ mod tests {
     /// untracked one.
     #[tokio::test(start_paused = true)]
     async fn a_finding_that_fails_is_found_again() {
+        let tasks = weir_resident::tasks::Tasks::new();
         let hooks = Hooks::default();
         let folder = Path::new("/w/x");
         let failed = hooks
-            .found(folder, |_| Err(anyhow::anyhow!("not a git repository")))
+            .found(&tasks, folder, |_| {
+                Err(anyhow::anyhow!("not a git repository"))
+            })
             .await;
         assert!(failed.is_err());
         let found = hooks
-            .found(folder, |f| Ok(f.join(".git/hooks")))
+            .found(&tasks, folder, |f| Ok(f.join(".git/hooks")))
             .await
             .unwrap();
         assert_eq!(found, Path::new("/w/x/.git/hooks"));

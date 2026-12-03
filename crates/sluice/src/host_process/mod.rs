@@ -1513,9 +1513,14 @@ impl TakeUp {
                 let tokens = hosting.tokens.clone();
                 let stores = hosting.stores.clone();
                 let programs = hosting.programs.clone();
-                let binding = tokio::task::spawn_blocking(move || {
-                    binds(&checked, &repositories, &tokens, &stores, &programs)
-                        .map_err(|e| format!("{e:#}"))
+                let tasks = hosting.resident.clone();
+                let binding = hosting.resident.spawn(move |_| async move {
+                    tasks
+                        .core(move || {
+                            binds(&checked, &repositories, &tokens, &stores, &programs)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
                 });
                 self.binding = Some((instance, tables, binding));
             }
@@ -1627,13 +1632,11 @@ fn binds(
     Ok(())
 }
 
-/// The start lock, once whatever holds it lets go, waited for on tokio's
-/// pool for blocking work.
-async fn start_lock(folder: &Arc<Folder>) -> Result<File> {
+/// The start lock, once whatever holds it lets go, waited for as a core
+/// call of `tasks`.
+async fn start_lock(tasks: &Resident, folder: &Arc<Folder>) -> Result<File> {
     let folder = folder.clone();
-    tokio::task::spawn_blocking(move || folder.lock(START_LOCK))
-        .await
-        .context("waiting for the start lock")?
+    tasks.core(move || folder.lock(START_LOCK)).await
 }
 
 /// Send what telemetry holds, on this thread, which may block.
@@ -1666,7 +1669,7 @@ async fn start_afresh(
     telemetry: Option<&crate::telemetry::Telemetry>,
     program: &Path,
 ) -> String {
-    let start = match start_lock(&hosting.folder).await {
+    let start = match start_lock(&hosting.resident, &hosting.folder).await {
         Ok(f) => f,
         Err(e) => return format!("{e:#}"),
     };
@@ -2522,11 +2525,10 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             wants,
         } => {
             let held = hosting.clone();
-            let results = tokio::task::spawn_blocking(move || {
-                results_of(&held, &repository, &branch, &wants)
-            })
-            .await
-            .context("reading the results")?;
+            let results = hosting
+                .connected
+                .core(move || results_of(&held, &repository, &branch, &wants))
+                .await;
             let answer = match results {
                 Ok(lines) => Answer::Results(String::from_utf8_lossy(&lines).into_owned()),
                 Err(e) => Answer::Error(format!("{e:#}")),

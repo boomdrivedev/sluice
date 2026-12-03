@@ -214,14 +214,15 @@ pub(crate) async fn answer(
         true => {
             let folder = call.folder.clone();
             let programs = hosting.programs.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::profiles::worktree_top(&folder, &programs)
-                    .ok()
-                    .flatten()
-                    .map_or(folder, PathBuf::from)
-            })
-            .await
-            .unwrap_or_else(|_| call.folder.clone())
+            hosting
+                .connected
+                .core(move || {
+                    crate::profiles::worktree_top(&folder, &programs)
+                        .ok()
+                        .flatten()
+                        .map_or(folder, PathBuf::from)
+                })
+                .await
         }
         false => call.folder.clone(),
     };
@@ -239,10 +240,13 @@ pub(crate) async fn answer(
     let stopped = hosting.connected.token().child_token();
     let (sender, sent) = mpsc::unbounded_channel::<Answer>();
     let running = {
-        let (hosting, stopped) = (hosting.clone(), stopped.clone());
+        let (held, stopped) = (hosting.clone(), stopped.clone());
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            run(&hosting, &repository, &dir, call, sender, stopped, runtime)
+        let tasks = hosting.connected.clone();
+        hosting.connected.spawn(move |_| async move {
+            tasks
+                .core(move || run(&held, &repository, &dir, call, sender, stopped, runtime))
+                .await
         })
     };
     relay(

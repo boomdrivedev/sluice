@@ -48,15 +48,21 @@ pub(crate) async fn answer(
     lines: String,
 ) -> Output {
     let held = hosting.clone();
-    answered(folder, git_dir, by, lines, move |dir, by, lines| {
-        judge(&held, dir, by, lines)
-    })
+    answered(
+        &hosting.connected,
+        folder,
+        git_dir,
+        by,
+        lines,
+        move |dir, by, lines| judge(&held, dir, by, lines),
+    )
     .await
 }
 
-/// [`answer`], each transaction that names a branch judged by `judge` on
-/// tokio's pool for blocking work, with no wait for a round or a reading.
+/// [`answer`], each transaction that names a branch judged by `judge` as a
+/// core call of `tasks`, with no wait for a round or a reading.
 async fn answered(
+    tasks: &weir_resident::tasks::Tasks,
     folder: PathBuf,
     git_dir: Option<PathBuf>,
     by: String,
@@ -70,16 +76,7 @@ async fn answered(
         true => {
             let judging = dir.clone();
             let said = by.clone();
-            tokio::task::spawn_blocking(move || judge(&judging, &said, &lines))
-                .await
-                .unwrap_or_else(|e| Output {
-                    stdout: String::new(),
-                    stderr: vec![crate::protect::unread(&anyhow::anyhow!(
-                        "the judgment ended: {e}"
-                    ))],
-                    code: 0,
-                    pass: None,
-                })
+            tasks.core(move || judge(&judging, &said, &lines)).await
         }
     };
     super::log(&format!(
@@ -223,6 +220,7 @@ mod tests {
         let judged = Arc::new(std::sync::Mutex::new(None));
         let seen = judged.clone();
         let output = answered(
+            &weir_resident::tasks::Tasks::new(),
             PathBuf::from("/host/held"),
             Some(PathBuf::from(".git")),
             "git commit".to_string(),

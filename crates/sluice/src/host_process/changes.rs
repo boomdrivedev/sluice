@@ -134,14 +134,15 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let made_in = repository.clone();
     let runtime = tokio::runtime::Handle::current();
     let changing = hosting.tasks.changing(&repository);
-    let made = tokio::task::spawn_blocking(move || {
-        // The repository's pass in flight ends first, and none begins
-        // until the change is made.
-        let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
-        make(&held, &made_in, request, runtime)
-    })
-    .await
-    .unwrap_or_else(|e| answered(submit, failed(&format!("the change ended: {e}"), json)));
+    let made = hosting
+        .connected
+        .core(move || {
+            // The repository's pass in flight ends first, and none begins
+            // until the change is made.
+            let _whole = changing.write().unwrap_or_else(|e| e.into_inner());
+            make(&held, &made_in, request, runtime)
+        })
+        .await;
     // In place of `serve`: the repository noted, once the change is made,
     // so the watch that takes it in reads it after the change; no reading
     // begun before the change is current; and the repository is passed at
