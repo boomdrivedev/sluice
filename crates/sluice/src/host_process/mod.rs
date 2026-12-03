@@ -788,18 +788,23 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
             // a socket it was handed is no longer the host's.
             drop(start);
             drop(carried.socket.take());
+            // The wait is a core call of the wait's own tasks, whose stop
+            // the first of `SIGTERM` and `SIGINT` is.
             let placed = runtime.block_on(async {
-                let stop = CancellationToken::new();
-                let signalled = stop.clone();
-                tokio::spawn(async move {
-                    signalled_to_stop().await;
-                    signalled.cancel();
+                let waiting = weir_resident::tasks::Tasks::new();
+                waiting.spawn(|stop| async move {
+                    tokio::select! {
+                        () = signalled_to_stop() => stop.cancel(),
+                        () = stop.cancelled() => {}
+                    }
                 });
+                let stop = waiting.token().clone();
                 let (paths, folder, successor) = (paths.clone(), folder.clone(), successor.clone());
-                let waiting = tokio::task::spawn_blocking(move || {
-                    take_place(&paths, &folder, &successor, &stop)
-                });
-                waiting.await.context("waiting for the host's place")?
+                let placed = waiting
+                    .core(move || take_place(&paths, &folder, &successor, &stop))
+                    .await;
+                waiting.stop().await;
+                placed.context("waiting for the host's place")
             })?;
             match placed {
                 Some(placed) => placed,
