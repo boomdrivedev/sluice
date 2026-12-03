@@ -595,3 +595,42 @@ mod by_name {
         assert_eq!(collect(&h, NAMED), [(BRANCH.to_string(), own)]);
     }
 }
+
+/// satisfies: 51, rule core.11; the outcome-deliveries spec's "A branch
+/// whose state is on its remote" (record 0102, design D3): a submission
+/// from the place `unit/x` on host a lands on a branch whose records are
+/// on origin; on host b, the place on `unit/x` collects its landing, owed
+/// to `unit/x` under its key, since its delivery is among the branch's
+/// records on origin, and has it handed over by `inbox` there.
+#[test]
+fn an_outcome_on_the_remote_is_collected_on_another_host() {
+    let p = policy(false, "fail", 4).replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+    let h = Harness::new(&p).as_peer(sluice_core::Peer {
+        signer: Some("box".into()),
+        ..sluice_core::Peer::default()
+    });
+    h.w().signs_as("box");
+    h.w().be_host("a");
+    h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
+    h.w().not_delivering("agent-x");
+    let id = h.submit("unit/x");
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+
+    h.w().be_host("b");
+    let s = h.sluice();
+    let me = s.seams().driver.session("unit/x").unwrap().from;
+    let owed = s.owed(&me, Collect::All).unwrap();
+    let got: Vec<(u64, String, String)> = owed
+        .outcomes
+        .iter()
+        .map(|o| (o.submission.id, o.key.clone(), o.reader.clone()))
+        .collect();
+    assert_eq!(got, [(id, format!("{id}:landed"), "unit/x".to_string())]);
+    owed.hand("inbox", &reached(&me), false).unwrap();
+    let key = format!("{id}:landed");
+    assert_eq!(h.handed(&key).last().map(String::as_str), Some("inbox"));
+}

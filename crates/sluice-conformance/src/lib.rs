@@ -16,7 +16,7 @@ use sluice_core::line::Line;
 use sluice_core::records::{parse_lines, BranchDoc, Event, LogLine, ResultLine, Submission};
 use sluice_core::session::Recorded;
 use sluice_core::{
-    Accepted, GroupRequest, Requester, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
+    Accepted, GroupRequest, Peer, Requester, Sluice, Step, SubmitHead, SubmitRefusal, SubmitRequest,
 };
 use sluice_fakes::Fakes;
 use sluice_seams::{Driver, Notification, Progress, Rev, RunReport, RunRequest};
@@ -406,6 +406,8 @@ pub trait Rig {
 /// The rig over the fakes.
 pub struct Harness {
     pub f: Fakes,
+    /// The peer every sluice it makes is, where it is one (72, 78).
+    peer: Option<Peer>,
 }
 
 impl Harness {
@@ -424,7 +426,16 @@ impl Harness {
         for p in ["a", "b", "c"] {
             f.world.task(&format!("{p}:test"), &format!("{p}/"));
         }
-        Harness { f }
+        Harness { f, peer: None }
+    }
+
+    /// The same rig, each sluice it makes the peer `peer`, as a host
+    /// whose branch's records are on its remote binds it (72, 78).
+    pub fn as_peer(self, peer: Peer) -> Harness {
+        Harness {
+            peer: Some(peer),
+            ..self
+        }
     }
 
     /// Every candidate tested, a flaky key read as failed, a window of
@@ -440,7 +451,10 @@ impl Harness {
 
 impl Rig for Harness {
     fn sluice(&self) -> Sluice<'_> {
-        self.f.sluice()
+        match &self.peer {
+            Some(peer) => self.f.sluice().as_peer(peer.clone()),
+            None => self.f.sluice(),
+        }
     }
 
     fn kept_log(&self, at: &str) -> Option<String> {

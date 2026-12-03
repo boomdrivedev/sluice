@@ -34,7 +34,6 @@
 //! forms one commit wherever it is formed (record 0019 as amended
 //! 2026-11-18; rules core.1, core.2, core.6, core.43).
 
-use crate::workers::Run as _;
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -43,13 +42,19 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, ReadRefused, Rev};
-use weir_bounded::{span, Halt};
+use weir_bounded::span;
 
 use super::local_refs::LocalRefs;
 use crate::identity::{
     withheld, Author, Credentials, Identity, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR,
 };
 use crate::retry::{Failed, Judged, Kind, Policy};
+
+mod transport;
+pub use transport::{Call, Git, Reach, Reached, Speaking, Transport, Tried};
+
+#[cfg(test)]
+pub(crate) mod fake;
 
 pub struct PushedRefs {
     local: LocalRefs,
@@ -58,6 +63,8 @@ pub struct PushedRefs {
     /// gives git its credentials.
     identity: Option<(Rc<dyn Identity>, String)>,
     policy: Rc<Policy>,
+    /// The way to the remote: git, or a unit test's fake.
+    transport: Rc<dyn Transport>,
 }
 
 /// sluice's identity on the remote as one call reaches it: the URL its
@@ -86,6 +93,18 @@ impl PushedRefs {
         identity: Option<(Rc<dyn Identity>, PathBuf)>,
         policy: Rc<Policy>,
     ) -> Result<Self> {
+        PushedRefs::open_through(path, remote, identity, policy, Rc::new(Git))
+    }
+
+    /// As [`PushedRefs::open_as`], reaching the remote through `transport`:
+    /// git, or a unit test's fake.
+    pub(crate) fn open_through(
+        path: &Path,
+        remote: &str,
+        identity: Option<(Rc<dyn Identity>, PathBuf)>,
+        policy: Rc<Policy>,
+        transport: Rc<dyn Transport>,
+    ) -> Result<Self> {
         let local = LocalRefs::open(path)?;
         if !local.remotes()?.iter().any(|n| n == remote) {
             bail!("the policy names the remote {remote:?}, which this repository does not have");
@@ -96,6 +115,7 @@ impl PushedRefs {
             identity: identity
                 .map(|(identity, program)| (identity, format!("!{} credential", quoted(&program)))),
             policy,
+            transport,
         })
     }
 
@@ -143,8 +163,7 @@ impl PushedRefs {
         }))
     }
 
-    /// git for the remote, a read, `git <args> <the remote> <refs>`: a
-    /// fetch or a listing. With an identity, the user's credential helpers
+    /// A read of the remote, `call`: a fetch or a listing. With an identity, the user's credential helpers
     /// are cleared for this call alone and sluice's is named in their
     /// place, given the credentials in this call's environment; nothing is
     /// written to a git config, so no other git finds them.
@@ -155,24 +174,24 @@ impl PushedRefs {
     /// (134, rule core.29). A refusal that stands has what each refused
     /// credential was added to git's words, for whoever reports the
     /// failure.
-    pub(crate) fn remote_git(&self, args: &[&str], refs: &[&str]) -> Result<Output> {
-        let called = self.call(Kind::Read, args, refs)?;
+    pub(crate) fn remote_git(&self, call: Call<'_>) -> Result<Output> {
+        let called = self.call(Kind::Read, call)?;
         Ok(match called.note {
             Some(note) => told(called.out, &note),
             None => called.out,
         })
     }
 
-    /// git for the remote, a call of `kind`, `git <args> <the remote>
-    /// <refs>`, under the retry policy: its last try's output, what each
+    /// `call` to the remote, a call of `kind`, through the profile's way
+    /// to it, under the retry policy: its last try's output, what each
     /// credential the remote refused was, apart from git's words
     /// (sluice's, never the remote's, 133), and how the last try stands
     /// when it failed. A try after a credential the remote refused carries
     /// one made afresh. The remote is reached where its address was when
     /// the call began, and the same arguments go every time, so a push
     /// keeps its target, its refspec and its lease (rule core.5).
-    fn call(&self, kind: Kind, args: &[&str], refs: &[&str]) -> Result<Called> {
-        let fetch = args.first() == Some(&"fetch");
+    fn call(&self, kind: Kind, call: Call<'_>) -> Result<Called> {
+        let fetch = matches!(call, Call::Fetch { .. });
         if fetch && self.under_own_fetch()? {
             tracing::debug!(
                 "a fetch of sluice's own holds this repository's fetch lock above this process, \
@@ -185,10 +204,11 @@ impl PushedRefs {
             });
         }
         let speaker = self.speaker()?;
-        let mut line = args.to_vec();
-        line.push(speaker.as_ref().map_or(&self.remote, |s| &s.url));
-        line.extend(refs);
-        let mut attempt = |line: &[&str], given: Option<&Credentials>| -> Result<Attempt> {
+        let remote = speaker.as_ref().map_or(self.remote.as_str(), |s| &s.url);
+        let words = call.line(remote);
+        let line: Vec<&str> = words.iter().map(String::as_str).collect();
+        let common = self.local.common_dir()?;
+        let mut attempt = |_: &[&str], given: Option<&Credentials>| -> Result<Attempt> {
             // One fetch at a time in this repository, held for the try
             // alone, never over a pause between tries, and named to its
             // git, so a sluice its git runs waits on no lock its ancestor
@@ -202,8 +222,19 @@ impl PushedRefs {
                 },
                 false => None,
             };
-            let held = fetching.as_ref().map(|(_, path)| path.as_path());
-            let tried = self.git_as(speaker.as_ref(), given, line, held);
+            let reach = Reach {
+                git_dir: self.local.git_dir(),
+                common_dir: &common,
+                remote,
+                speaker: speaker.as_ref().zip(given).map(|(s, given)| Speaking {
+                    helper: s.helper,
+                    url: &s.url,
+                    given,
+                }),
+                held: fetching.as_ref().map(|(_, path)| path.as_path()),
+                limit: self.policy.try_for(),
+            };
+            let tried = self.transport.call(&reach, &call);
             drop(fetching);
             tried.map(Attempt::Ran)
         };
@@ -236,23 +267,10 @@ impl PushedRefs {
                 s.helper.trim_start_matches('!')
             );
         }
-        // git's own reading of the address, with nothing sent to the remote.
-        let reached = command(self.local.git_dir(), &["ls-remote", "--get-url", &s.url])
-            .worker_output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| s.url.clone());
-        // A header stored for the address a rewrite reached, which the
-        // header emptied for the speaker's own address does not cover.
-        let header = reached != s.url
-            && command(
-                self.local.git_dir(),
-                &["config", "--get-urlmatch", "http.extraheader", &reached],
-            )
-            .worker_output()
-            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+        let Reached {
+            url: reached,
+            header,
+        } = self.transport.reached(self.local.git_dir(), &s.url);
         format!(
             "{} refused {}, which git sent in place of {who}'s credentials, never asking sluice for them",
             self.remote,
@@ -331,11 +349,12 @@ impl PushedRefs {
         }
     }
 
-    /// Fetch `refspec`, whose source is `asked`, with `flags` before the
-    /// remote. `Ok(false)` when the remote has no such ref; a fetch that
-    /// fails otherwise is a [`ReadRefused`] (133).
-    pub(crate) fn fetch_spec(&self, asked: &str, refspec: &str, flags: &[&str]) -> Result<bool> {
-        self.fetch_specs(asked, &[refspec], flags)
+    /// Fetch `refspec`, whose source is `asked`, pruning what a pattern's
+    /// destination holds that the remote lost where `prune` says so.
+    /// `Ok(false)` when the remote has no such ref; a fetch that fails
+    /// otherwise is a [`ReadRefused`] (133).
+    pub(crate) fn fetch_spec(&self, asked: &str, refspec: &str, prune: bool) -> Result<bool> {
+        self.fetch_specs(asked, &[refspec], prune)
     }
 
     /// [`PushedRefs::fetch_spec`] of every one of `refspecs`, in one fetch
@@ -344,16 +363,9 @@ impl PushedRefs {
     /// fetch the forge would not give sluice's identity a credential for is
     /// a [`ReadRefused`] in the forge's words, as one git was refused is
     /// (133; rule core.28).
-    pub(crate) fn fetch_specs(
-        &self,
-        asked: &str,
-        refspecs: &[&str],
-        flags: &[&str],
-    ) -> Result<bool> {
-        let mut args = vec!["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"];
-        args.extend(flags);
+    pub(crate) fn fetch_specs(&self, asked: &str, refspecs: &[&str], prune: bool) -> Result<bool> {
         let called = self
-            .call(Kind::Read, &args, refspecs)
+            .call(Kind::Read, Call::Fetch { refspecs, prune })
             .map_err(|e| withheld_read(&self.remote, asked, e));
         let Called { out, note, .. } = called?;
         if out.status.success() {
@@ -378,86 +390,23 @@ impl PushedRefs {
         .into())
     }
 
-    /// git for the remote, one try: with the host's own credentials when
-    /// `given` is `None`, and otherwise with `speaker`'s helper alone, given
-    /// them. A fetch holding the repository's fetch lock names it, `held`,
-    /// to its git and so to every process its git runs (record 0110). It
-    /// runs in a process group of its own for as long as a try may take:
-    /// what git printed, and `true` where that limit came first and the
-    /// group was ended, the remote's helper and any hook with it (134;
-    /// record 0109).
-    ///
-    /// As `speaker`, git is given the speaker's credentials alone: the
-    /// host's helpers are emptied, and the headers git's configuration
-    /// holds for the speaker's address with them, as `actions/checkout`
-    /// stores its job's token there, on the call's command line, the most
-    /// specific match for the address and the last read (record 0019 as
-    /// amended 2026-11-18). The try says whether git asked the speaker's
-    /// helper for the credentials: one that did not sent the remote
-    /// whatever git found itself, the helper marking a file the call made
-    /// for it ([`ASKED_VAR`]).
-    fn git_as(
-        &self,
-        speaker: Option<&Speaker>,
-        given: Option<&Credentials>,
-        args: &[&str],
-        held: Option<&Path>,
-    ) -> Result<Tried> {
-        let (helper, headers);
-        let mut asked = None;
-        let mut cmd = match (speaker, given) {
-            (Some(s), Some(c)) => {
-                helper = format!("credential.helper={}", s.helper);
-                headers = format!("http.{}.extraheader=", s.url);
-                let mut all = vec!["-c", "credential.helper=", "-c", &helper, "-c", &headers];
-                all.extend(args);
-                let mut cmd = command(self.local.git_dir(), &all);
-                let mark = Asked::make(&self.local.common_dir()?)?;
-                cmd.env(USERNAME_VAR, &c.username)
-                    .env(PASSWORD_VAR, &c.password)
-                    .env(ASKED_VAR, &mark.path);
-                asked = Some(mark);
-                cmd
-            }
-            _ => command(self.local.git_dir(), args),
-        };
-        if let Some(lock) = held {
-            cmd.env(FETCH_HELD_VAR, lock);
-        }
-        // sluice halts no try: its limit alone stops one, so a try runs its
-        // command and has an exit.
-        let ended = weir_bounded::output(&mut cmd, self.policy.try_for(), &Halt::default())
-            .with_context(|| format!("running git {}", args.join(" ")))?;
-        let status = ended
-            .status
-            .with_context(|| format!("git {} ran no process", args.join(" ")))?;
-        let out = Output {
-            status,
-            stdout: ended.stdout,
-            stderr: ended.stderr,
-        };
-        Ok(Tried {
-            out,
-            stopped: ended.stopped.is_some(),
-            asked: asked.is_some_and(|m| m.marked()),
-        })
-    }
-
-    /// `git push <args> <the remote> <refspec>` under the retry policy,
-    /// setting the remote's ref `name` to `to`, or removing it when `to` is
-    /// `None`. A push the remote never judged is tried again with the same
-    /// arguments, so the same refspec and lease (134; rules core.5,
-    /// core.29). A push whose answer git did not read is never made again:
-    /// `name` is read once, and the push is done when the remote holds
-    /// `to`, or no `name` for a removal (122; ADR 0017).
+    /// A push of `refspec` under the retry policy, setting the remote's ref
+    /// `name` to `to`, or removing it when `to` is `None`, leased on `name`
+    /// holding `lease`, an empty one its absence, where there is a lease. A
+    /// push the remote never judged is tried again with the same refspec
+    /// and lease (134; rules core.5, core.29). A push whose answer git did
+    /// not read is never made again: `name` is read once, and the push is
+    /// done when the remote holds `to`, or no `name` for a removal (122;
+    /// ADR 0017).
     pub(crate) fn push(
         &self,
-        args: &[&str],
+        lease: Option<&str>,
         refspec: &str,
         name: &str,
         to: Option<&str>,
     ) -> Result<Pushed> {
-        let called = self.call(Kind::Push, args, &[refspec])?;
+        let lease = lease.map(|expected| (name, expected));
+        let called = self.call(Kind::Push, Call::Push { refspec, lease })?;
         Ok(settled(&self.remote, called, name, to, || {
             self.on_remote(name)
         }))
@@ -466,7 +415,7 @@ impl PushedRefs {
     /// The revision the remote's ref `name` holds, listed under the retry
     /// policy as a read; `None` when it has no such ref.
     fn on_remote(&self, name: &str) -> Result<Option<String>> {
-        let out = self.remote_git(&["ls-remote", "--refs"], &[name])?;
+        let out = self.remote_git(Call::List { patterns: &[name] })?;
         if !out.status.success() {
             bail!(
                 "listing {name} on {} failed: {}",
@@ -492,7 +441,7 @@ impl PushedRefs {
     fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         let src = format!("refs/heads/{branch}");
         let spec = format!("+{src}:{}", self.tracking(branch));
-        if !self.fetch_specs(&src, &[&spec], &[])? {
+        if !self.fetch_specs(&src, &[&spec], false)? {
             return Ok(None);
         }
         self.local.read_ref(&self.tracking(branch))
@@ -502,7 +451,7 @@ impl PushedRefs {
     /// replaces; `None` when the remote has no such ref, a [`ReadRefused`]
     /// when it cannot be read. Writes no branch.
     pub fn fetch_ref(&self, src: &str, dst: &str) -> Result<Option<Rev>> {
-        if !self.fetch_spec(src, &format!("+{src}:{dst}"), &[])? {
+        if !self.fetch_spec(src, &format!("+{src}:{dst}"), false)? {
             return Ok(None);
         }
         self.local.read_ref(dst)
@@ -524,12 +473,7 @@ impl PushedRefs {
     pub fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
         let name = format!("refs/heads/{branch}");
         let refspec = format!("+{rev}:{name}");
-        let pushed = self.push(
-            &["push", "--porcelain", "--no-verify"],
-            &refspec,
-            &name,
-            Some(rev.as_str()),
-        )?;
+        let pushed = self.push(None, &refspec, &name, Some(rev.as_str()))?;
         if let Some(why) = pushed.why() {
             bail!("pushing {branch} to {} failed: {why}", self.remote);
         }
@@ -744,57 +688,6 @@ struct Called {
     out: Output,
     note: Option<String>,
     judged: Option<Judged>,
-}
-
-/// One try of a git call to the remote ([`PushedRefs::git_as`]): what git
-/// printed, whether its limit came first, and whether git asked sluice's
-/// helper for the speaker's credentials.
-struct Tried {
-    out: Output,
-    stopped: bool,
-    asked: bool,
-}
-
-/// The file a git call as sluice's identity names to its helper in
-/// [`ASKED_VAR`], which the helper marks once it gives git the
-/// credentials: made empty, for this user alone, in the repository's
-/// common git directory, and removed with the try.
-struct Asked {
-    path: PathBuf,
-}
-
-impl Asked {
-    /// A file of its own in `dir`, made afresh.
-    fn make(dir: &Path) -> Result<Asked> {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static MADE: AtomicU64 = AtomicU64::new(0);
-        loop {
-            let n = MADE.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("sluice-asked-{}-{n}", std::process::id()));
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
-                Ok(_) => return Ok(Asked { path }),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).with_context(|| format!("making {}", path.display())),
-            }
-        }
-    }
-
-    /// Whether the helper marked it.
-    fn marked(&self) -> bool {
-        std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0)
-    }
-}
-
-impl Drop for Asked {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 /// How a push of [`PushedRefs::push`] ended.
@@ -1173,14 +1066,8 @@ impl PushedRefs {
     /// landing for the next step to settle.
     fn leased(&self, branch: &str, expected: &str, to: Option<&Rev>) -> Result<Moved> {
         let name = format!("refs/heads/{branch}");
-        let lease = format!("--force-with-lease={name}:{expected}");
         let refspec = format!("{}:{name}", to.map_or("", Rev::as_str));
-        let pushed = self.push(
-            &["push", "--porcelain", "--no-verify", &lease],
-            &refspec,
-            &name,
-            to.map(Rev::as_str),
-        )?;
+        let pushed = self.push(Some(expected), &refspec, &name, to.map(Rev::as_str))?;
         if let Pushed::Refused(out) = &pushed {
             let report = String::from_utf8_lossy(&out.stdout);
             let refused_at_the_ref = report
@@ -2131,5 +2018,374 @@ mod tests {
             answered_refusal(None, "b0", Some(&to), &declined()),
             Moved::Elsewhere(None)
         );
+    }
+
+    /// A world whose `origin` holds `main` at a commit of its own, and a
+    /// host's clone of it: the world, the clone, its pushed refs through
+    /// the world's way, and `main`'s commit.
+    fn cloned(name: &str) -> (super::fake::World, ScratchRepo, super::PushedRefs, Rev) {
+        let world = super::fake::World::new(name, &[("README", "scratch\n")]);
+        let repo = world.clone("host");
+        let p = world.pushed(&repo);
+        let base = world.on_origin("refs/heads/main").unwrap();
+        (world, repo, p, base)
+    }
+
+    /// The revision `repo`'s ref `name` holds.
+    fn at(repo: &ScratchRepo, name: &str) -> Option<Rev> {
+        crate::profiles::local_refs::LocalRefs::open(repo.path())
+            .unwrap()
+            .read_ref(name)
+            .unwrap()
+    }
+
+    /// 42, rule core.4: a read fetches what another host pushed into the
+    /// branch's tracking ref and moves no local branch; a branch the
+    /// remote does not have reads as none.
+    #[test]
+    fn a_read_fetches_what_another_host_pushed_and_moves_no_branch() {
+        let (world, repo, p, base) = cloned("pushed-read");
+        let pushed = world.moved("main", &[("b", "2\n")]);
+        assert_eq!(p.read("main").unwrap(), Some(pushed.clone()));
+        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+        assert_eq!(at(&repo, "refs/remotes/origin/main"), Some(pushed));
+        assert_eq!(p.read("none").unwrap(), None);
+    }
+
+    /// 45, 46, 122, 124: a push the lease allows lands on the remote, and
+    /// leaves the host's copy where it was for a round to level, even
+    /// while git holds the copy's lock.
+    #[test]
+    fn a_landing_lands_on_the_remote_and_leaves_the_copy_under_its_lock() {
+        let (world, repo, p, base) = cloned("pushed-lands");
+        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+        std::fs::write(repo.git_dir().join("refs/heads/main.lock"), "").unwrap();
+        assert_eq!(p.move_to("main", &base, &to).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/main"), Some(to));
+        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+    }
+
+    /// 24, 134, rule core.5: a landing pushed after another host moved the
+    /// branch is refused at its lease, made once, and reads as moved
+    /// elsewhere, to what the remote holds; nothing moves.
+    #[test]
+    fn a_landing_after_the_branch_moved_is_elsewhere_and_made_once() {
+        let (world, repo, p, base) = cloned("pushed-moved");
+        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+        let moved = world.moved("main", &[("b", "2\n")]);
+        assert_eq!(
+            p.move_to("main", &base, &to).unwrap(),
+            Moved::Elsewhere(Some(moved.clone()))
+        );
+        assert_eq!(world.remotes.made("push"), 1, "one push");
+        assert_eq!(world.on_origin("refs/heads/main"), Some(moved));
+        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+    }
+
+    /// 152, rule core.5, record 0124 (design D10): a push the forge's hook
+    /// declines, with the branch where the landing expected it, is refused
+    /// by the forge in its words whole and moves nothing; a session's
+    /// branch it declines fails naming the remote's reason, which git's
+    /// own error leaves out.
+    #[test]
+    fn a_push_the_forge_declines_is_refused_in_its_words() {
+        let (world, repo, p, base) = cloned("pushed-declined");
+        let words = "push declined due to repository rule violations";
+        for name in ["refs/heads/main", "refs/heads/unit/u"] {
+            world.remotes.decline(world.origin.path(), name, words);
+        }
+        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+        let err = format!("{:#}", p.push_branch(&head, "unit/u").unwrap_err());
+        assert!(err.contains("pre-receive hook declined"), "{err}");
+        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+        match p.move_to("main", &base, &to).unwrap() {
+            Moved::Refused(said) => {
+                assert!(said.contains(words), "{said}");
+                assert!(said.contains("pre-receive hook declined"), "{said}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(p.read("main").unwrap(), Some(base));
+    }
+
+    /// 133: a fetch from a remote whose address holds no repository is a
+    /// refused read naming the remote, the ref asked for and git's words
+    /// unchanged, with no note of sluice's.
+    #[test]
+    fn a_fetch_from_a_remote_not_there_is_a_refused_read_in_gits_words() {
+        let (world, _repo, p, _) = cloned("pushed-not-there");
+        let aside = world.origin.path().with_extension("aside");
+        std::fs::rename(world.origin.path(), &aside).unwrap();
+        let err = p.read("main").unwrap_err();
+        std::fs::rename(&aside, world.origin.path()).unwrap();
+        let refused = sluice_seams::read_refused(&err).expect("a refused read");
+        assert_eq!(
+            refused,
+            &ReadRefused {
+                remote: "origin".into(),
+                asked: "refs/heads/main".into(),
+                said: format!(
+                    "fatal: '{}' does not appear to be a git repository\n\
+                     fatal: Could not read from remote repository.\n\n\
+                     Please make sure you have the correct access rights\n\
+                     and the repository exists.",
+                    world.origin.path().display()
+                ),
+                note: None,
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            format!("fetching main from origin failed: {}", refused.said)
+        );
+    }
+
+    /// A landing pushed to a remote out of reach fails, saying so, and
+    /// moves nothing; once the remote is back, the branch reads.
+    #[test]
+    fn a_landing_to_a_remote_out_of_reach_fails_and_moves_nothing() {
+        let (world, repo, p, base) = cloned("pushed-unreachable");
+        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+        let aside = world.origin.path().with_extension("aside");
+        std::fs::rename(world.origin.path(), &aside).unwrap();
+        let push = p.move_to("main", &base, &to).map_err(|e| e.to_string());
+        std::fs::rename(&aside, world.origin.path()).unwrap();
+        let push = push.unwrap_err();
+        assert!(push.contains("pushing main to origin failed"), "{push}");
+        assert_eq!(at(&repo, "refs/heads/main"), Some(base.clone()));
+        assert_eq!(p.read("main").unwrap(), Some(base));
+    }
+
+    /// The lock a try held and the password it was given, for each try
+    /// a way to the remote was asked for.
+    type Tries = RefCell<Vec<(Option<std::path::PathBuf>, Option<String>)>>;
+
+    /// A way to the remote that answers each try as `answer` says, given
+    /// its reach, keeping each try's lock and password.
+    struct Answering<F: Fn(&super::Reach<'_>) -> Tried> {
+        answer: F,
+        tries: Tries,
+    }
+
+    impl<F: Fn(&super::Reach<'_>) -> Tried> super::Transport for Answering<F> {
+        fn call(&self, reach: &super::Reach<'_>, _: &super::Call<'_>) -> anyhow::Result<Tried> {
+            self.tries.borrow_mut().push((
+                reach.held.map(std::path::Path::to_path_buf),
+                reach.speaker.as_ref().map(|s| s.given.password.clone()),
+            ));
+            Ok((self.answer)(reach))
+        }
+
+        fn reached(&self, _: &std::path::Path, url: &str) -> super::Reached {
+            super::Reached {
+                url: url.into(),
+                header: false,
+            }
+        }
+    }
+
+    /// The pushed refs of `repo`'s `origin`, reached as `identity` where
+    /// there is one, under `policy`, each try answered as `answer` says.
+    fn answered_by<F: Fn(&super::Reach<'_>) -> Tried + 'static>(
+        repo: &ScratchRepo,
+        identity: Option<std::rc::Rc<dyn Identity>>,
+        policy: Policy,
+        answer: F,
+    ) -> (super::PushedRefs, std::rc::Rc<Answering<F>>) {
+        let way = std::rc::Rc::new(Answering {
+            answer,
+            tries: RefCell::default(),
+        });
+        let p = super::PushedRefs::open_through(
+            repo.path(),
+            "origin",
+            identity.map(|i| (i, std::path::PathBuf::from("sluice"))),
+            std::rc::Rc::new(policy),
+            way.clone(),
+        )
+        .unwrap();
+        (p, way)
+    }
+
+    /// The try `attempt` is, as a way to the remote answers it.
+    fn tried(attempt: Attempt) -> Tried {
+        match attempt {
+            Attempt::Ran(tried) => tried,
+            Attempt::Held(_) => unreachable!("a way answers a try it ran"),
+        }
+    }
+
+    /// 133, 134: a read the remote refuses on the identity's token and on
+    /// each made afresh, until the policy's time is spent, is a refused
+    /// read in git's words, sluice's note beside them naming each refused
+    /// token in the order tried, and no token in either.
+    #[test]
+    fn a_read_refused_on_every_token_is_refused_naming_each_apart() {
+        let (repo, _, _) = on_origin("pushed-refused-tokens");
+        let fake = std::rc::Rc::new(Fake::default());
+        let (p, way) = answered_by(
+            &repo,
+            Some(fake.clone()),
+            recorded(),
+            |_| tried(not_found()),
+        );
+        let err = p.read("main").unwrap_err();
+        let tries = way.tries.borrow().clone();
+        assert!(tries.len() > 2, "more than two tries: {}", tries.len());
+        let given: Vec<Option<String>> = tries.into_iter().map(|(_, p)| p).collect();
+        let tokens: Vec<Option<String>> = (0..given.len()).map(|n| Some(fake.token(n))).collect();
+        assert_eq!(given, tokens, "a fresh token each try");
+        let refused = sluice_seams::read_refused(&err).expect("a refused read");
+        assert_eq!(refused.asked, "refs/heads/main");
+        assert!(
+            refused.said.contains("Repository not found."),
+            "{refused:?}"
+        );
+        assert!(!refused.said.contains("refused the fake's"), "{refused:?}");
+        let each: Vec<String> = (0..given.len())
+            .map(|n| format!("the fake's token number {n}"))
+            .collect();
+        let note = format!("origin refused {}", each.join(", then "));
+        assert_eq!(refused.note.as_deref(), Some(note.as_str()));
+        let said = format!("{err:#}");
+        assert!(!said.contains("t-1"), "a report carries no token: {said}");
+    }
+
+    /// 134: a read whose request for the remote's refs is answered 503 is
+    /// tried again on the same token, and reads once the remote answers.
+    #[test]
+    fn a_read_answered_503_is_tried_again_on_the_same_token() {
+        let fake = Fake::default();
+        let s = speaker(&fake);
+        let (called, given) = call(
+            &recorded(),
+            Kind::Read,
+            Some(&s),
+            vec![unavailable(), unavailable(), done()],
+        );
+        assert!(called.unwrap().out.status.success());
+        let passwords: Vec<_> = given.iter().map(|(_, p)| p.clone()).collect();
+        assert_eq!(passwords, vec![Some("t".to_string()); 3]);
+        assert_eq!(fake.renewed.get(), 0, "a 503 buys no token");
+    }
+
+    /// `name` in the repository at `git_dir` set to `to`, as a fetch sets
+    /// it.
+    fn fetched_into(git_dir: &std::path::Path, name: &str, to: &Rev) {
+        crate::profiles::local_refs::LocalRefs::open(git_dir)
+            .unwrap()
+            .write_ref(name, to)
+            .unwrap();
+    }
+
+    /// Rules core.28, core.29, record 0110: one fetch at a time in a
+    /// repository. A fetch whose repository's fetch lock another holds
+    /// waits, asking the remote nothing, and reads once the lock is let
+    /// go; its try holds the lock and names it to its git.
+    #[test]
+    fn a_fetch_waits_for_another_fetch_of_its_repository() {
+        let (repo, _, base) = on_origin("pushed-fetch-lock");
+        let lock_path = repo.git_dir().join("sluice-fetch.lock");
+        let held = std::fs::File::create(&lock_path).unwrap();
+        held.lock().unwrap();
+        let other = std::rc::Rc::new(RefCell::new(Some(held)));
+        let let_go = other.clone();
+        let policy = Policy::command()
+            .trying_for(Duration::from_millis(1))
+            .pausing(
+                move |_| {
+                    let_go.borrow_mut().take();
+                    true
+                },
+                std::time::Instant::now,
+            );
+        let named = lock_path.clone();
+        let tip = base.clone();
+        let (p, way) = answered_by(&repo, None, policy, move |reach| {
+            assert_eq!(reach.held, Some(named.as_path()), "the try names its lock");
+            let probe = std::fs::File::open(&named).unwrap();
+            assert!(probe.try_lock().is_err(), "the try holds the lock");
+            fetched_into(reach.git_dir, "refs/remotes/origin/main", &tip);
+            tried(done())
+        });
+        assert_eq!(p.read("main").unwrap(), Some(base));
+        assert!(other.borrow().is_none(), "the other fetch let go first");
+        assert_eq!(way.tries.borrow().len(), 1, "no try beside the other");
+    }
+
+    /// 134, rule core.29, record 0109: a fetch whose every try outlasts
+    /// the limit of one is tried again, and once the policy's time is
+    /// spent is a refused read in sluice's words; the repository's fetch
+    /// lock is free once it fails.
+    #[test]
+    fn a_fetch_whose_tries_all_stop_is_refused_and_lets_its_lock_go() {
+        let (repo, _, _) = on_origin("pushed-fetch-stopped");
+        let policy = Policy::command()
+            .recording()
+            .trying_for(Duration::from_millis(300));
+        let (p, way) = answered_by(&repo, None, policy, |_| tried(stopped()));
+        let err = p.read("main").unwrap_err();
+        assert!(way.tries.borrow().len() > 1, "tried again");
+        let refused = sluice_seams::read_refused(&err).expect("a refused read");
+        assert!(
+            refused.said.ends_with(
+                "git fetch with origin was still going after 300ms, the most a try may take, \
+                 and was stopped"
+            ),
+            "{}",
+            refused.said
+        );
+        let lock = std::fs::File::open(repo.git_dir().join("sluice-fetch.lock")).unwrap();
+        assert!(lock.try_lock().is_ok(), "the fetch lock outlived the fetch");
+    }
+
+    /// 134, record 0019 as amended 2026-11-18: a push the remote refused on
+    /// a credential git sent of its own, never asking sluice's helper for
+    /// the identity's, is the remote's answer: made once, with no token
+    /// bought afresh, since git would send the same, and said as what git
+    /// sent, never as the identity's token refused.
+    #[test]
+    fn a_push_refused_on_a_credential_git_sent_of_its_own_is_made_once() {
+        let fake = Fake::default();
+        let s = speaker(&fake);
+        let mut unasked = tried(not_found());
+        unasked.asked = false;
+        let (called, given) = call(
+            &recorded(),
+            Kind::Push,
+            Some(&s),
+            vec![Attempt::Ran(unasked), done()],
+        );
+        let called = called.unwrap();
+        assert_eq!(given.len(), 1, "one push");
+        assert_eq!(called.judged, Some(Judged::Answered));
+        assert_eq!(called.note.as_deref(), Some("git sent its own"));
+        assert_eq!(fake.renewed.get(), 0, "no token bought afresh");
+    }
+
+    /// branches-1 104, 105: a branch is made on its remote at the revision
+    /// asked for, leased on its absence, so a second making finds it there
+    /// and moves nothing; its removal, leased on the revision it holds,
+    /// takes it from the remote and its copy and tracking ref from here.
+    #[test]
+    fn a_branch_is_made_on_its_remote_and_removed_with_its_copies() {
+        let (world, repo, p, base) = cloned("pushed-make");
+        assert_eq!(p.make("bolt/x", &base).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+        let elsewhere = repo.commit(&[&base], &[("README", "scratch\n"), ("o", "1\n")]);
+        assert_eq!(
+            p.make("bolt/x", &elsewhere).unwrap(),
+            Moved::Elsewhere(Some(base.clone()))
+        );
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+        assert_eq!(p.level("bolt/x", None, &base).unwrap(), Moved::Moved);
+        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(base.clone()));
+        assert_eq!(p.remove("bolt/x", &base).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
+        assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
+        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
     }
 }

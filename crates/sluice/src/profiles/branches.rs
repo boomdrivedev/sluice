@@ -13,7 +13,7 @@ use sluice_core::policy::{Policy, POLICY_PATH};
 use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
 
 use super::local_refs::LocalRefs;
-use super::pushed_refs::PushedRefs;
+use super::pushed_refs::{Git, PushedRefs, Transport};
 use crate::identity::Identity;
 use crate::retry;
 use crate::{Pusher, Pushers};
@@ -24,6 +24,8 @@ pub struct Branches {
     identity: Option<(Rc<dyn Identity>, PathBuf)>,
     /// The retry policy every call to a remote runs under (134).
     retry: Rc<retry::Policy>,
+    /// The way to every remote: git, or a unit test's fake.
+    transport: Rc<dyn Transport>,
     pushed: RefCell<BTreeMap<String, Rc<PushedRefs>>>,
     /// 129: each policy the routing read, by the revision it was read at:
     /// as far as guarding needs, or the words it was refused with; and the
@@ -54,10 +56,17 @@ impl Branches {
             local,
             identity,
             retry,
+            transport: Rc::new(Git),
             pushed: RefCell::default(),
             guarded: RefCell::default(),
             used: RefCell::default(),
         })
+    }
+
+    /// The same binding, reaching every remote through `transport`.
+    #[cfg(test)]
+    pub(crate) fn through(self, transport: Rc<dyn Transport>) -> Self {
+        Branches { transport, ..self }
     }
 
     /// 129: start a pass, a tick or a wait's read: the policies the last
@@ -222,8 +231,14 @@ impl Branches {
             return Ok(p.clone());
         }
         let p = Rc::new(
-            PushedRefs::open_as(&self.dir, remote, self.identity.clone(), self.retry.clone())
-                .with_context(|| format!("{branch}'s remote"))?,
+            PushedRefs::open_through(
+                &self.dir,
+                remote,
+                self.identity.clone(),
+                self.retry.clone(),
+                self.transport.clone(),
+            )
+            .with_context(|| format!("{branch}'s remote"))?,
         );
         self.pushed.borrow_mut().insert(remote.into(), p.clone());
         Ok(p)
@@ -583,6 +598,48 @@ mod tests {
         assert!(
             err.contains("[branches.\"bolt/*\"] remote must be the name of a git remote"),
             "{err}"
+        );
+    }
+
+    /// 124, rule core.27: a bolt another host made is on the remote and,
+    /// here, only as its tracking ref: it is routed by the policy that ref
+    /// holds to its remote, read there, and a landing on it goes to the
+    /// remote.
+    #[test]
+    fn a_bolt_only_fetched_here_lands_on_its_remote() {
+        use crate::profiles::pushed_refs::fake::{commit_over, World};
+        let world = World::new("branches-fetched-bolt", &[(".config/sluice.toml", ORIGIN)]);
+        let main = world.on_origin("refs/heads/main").unwrap();
+        world.origin.set_ref("refs/heads/bolt/y", &main);
+        let repo = world.clone("host");
+        let local = LocalRefs::open(repo.path()).unwrap();
+        assert_eq!(local.read("bolt/y").unwrap(), None, "no copy of its own");
+        let b = Branches::open_as(
+            repo.path(),
+            None,
+            Rc::new(retry::Policy::command().recording()),
+        )
+        .unwrap()
+        .through(world.remotes.clone());
+        assert_eq!(b.remote("bolt/y").unwrap().as_deref(), Some("origin"));
+        assert_eq!(b.read("bolt/y").unwrap(), Some(main.clone()));
+        let head = commit_over(&repo, &main, &[("b.txt", "b\n")]);
+        let landing = LandingCommit {
+            parent: main.clone(),
+            head: head.clone(),
+            tree_of: repo.commit(
+                &[&main, &head],
+                &[(".config/sluice.toml", ORIGIN), ("b.txt", "b\n")],
+            ),
+            message: "land\n".into(),
+        };
+        let to = b.commit("bolt/y", &landing).unwrap();
+        assert_eq!(b.move_to("bolt/y", &main, &to).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/bolt/y"), Some(to));
+        assert_eq!(
+            local.read("bolt/y").unwrap(),
+            None,
+            "still no copy of its own"
         );
     }
 }
