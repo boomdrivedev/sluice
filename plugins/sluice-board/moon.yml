@@ -19,7 +19,7 @@ tasks:
   typecheck:
     command: 'tsc -p .'
     inputs: ['hooks/**/*', 'types/**/*', 'tests/**/*', 'engine-types/**/*', 'tsconfig.json', '/devenv.nix', '/devenv.lock']
-    tags: [check-fast]
+    tags: [check-fast, check-static]
   # The tests, run by the pinned engine.
   test:
     command: '../claude.sh plugin test .'

@@ -1390,9 +1390,9 @@ hold = "5m"
         assert_eq!(main.systems_of("cli:build").len(), 3);
     }
 
-    /// sluice's own policy reads, and gates as section 9 says: its one
-    /// signer deneb's key, signing as `sessions`, never confined; bolt
-    /// branches on the fast tier and `main` on every tier from runs that
+    /// sluice's own policy reads: its one signer deneb's key, signing as
+    /// `sessions`, never confined; bolt branches and `main` on the tasks
+    /// tagged `check-static` alone (the user, 2026-12-03) from runs that
     /// signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
     /// which the host that keeps it takes in (137).
@@ -1412,14 +1412,14 @@ hold = "5m"
         );
         assert!(!sessions.confined && sessions.systems.is_none());
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        assert_eq!(bolt.required, ["#check-fast"]);
+        assert_eq!(bolt.required, ["#check-static"]);
         assert!(bolt.signed && !bolt.confined);
         assert_eq!(bolt.trust, ["sessions"]);
         assert!(bolt.trusts_signed("sessions", false, None));
         assert_eq!(bolt.remote.as_deref(), Some("origin"));
         assert_eq!(bolt.pull_requests, None);
         let main = p.rules_for("main").unwrap().unwrap();
-        assert_eq!(main.required, ["#check-fast", "#check-tools", "#check-e2e"]);
+        assert_eq!(main.required, ["#check-static"]);
         assert!(main.batch && main.signed && !main.confined && !main.unkept);
         assert_eq!(main.trust, ["sessions"]);
         assert!(main.trusts_signed("sessions", false, None));
