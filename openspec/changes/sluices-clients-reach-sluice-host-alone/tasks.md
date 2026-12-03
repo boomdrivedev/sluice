@@ -70,6 +70,7 @@ from its line numbers. `<base>` below is `main`.
 - [x] 9.4 The watcher writes `segment/folders` and each repository's `segment/<key>` line when a document changes and at each tick while the line shows a time under test; `segment.sh` prints the line with the shell's own `read` and expansions and starts no program; `status.sh` finds its repository from `segment/folders`. Check: `tests/run.sh` states the segment's line with every program but `sh` absent from its `PATH`: `sluice exec main -- moon run plugin-herdr:test-sh`.
 - [x] 9.5 The same tests pass under dash. Check: `sluice exec main -- moon run plugin-herdr:test-dash`.
 - [x] 9.6 The plugin's README says what the watcher, the segment and the popup start. Check: `sluice exec main -- moon run root:format`.
+- [x] 9.7 The watcher's `stop` turns globbing on and sets IFS back before it finds its sources' files, so a stop that a signal runs inside a function that turned globbing off still ends every source. Check: "a watcher stopped as its source starts leaves no process" passes under sh and dash: `sluice exec main -- moon run plugin-herdr:test-sh` and `sluice exec main -- moon run plugin-herdr:test-dash`.
 
 ## 10. The setup commands
 

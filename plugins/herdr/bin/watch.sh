@@ -289,7 +289,13 @@ formers_ended() {
   return 0
 }
 
+# End this watcher's sources and give up its lease. A signal's trap runs
+# it between any two commands, as a function that turned globbing off or
+# set IFS may have left them: both are set back first, so the sources'
+# files are found.
 stop() {
+  set +f
+  unset IFS
   [ -n "${timer:-}" ] && kill "$timer" 2>/dev/null
   for f in "$runs"/*.pids; do
     [ -e "$f" ] || continue
