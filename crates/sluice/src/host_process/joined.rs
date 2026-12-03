@@ -291,8 +291,8 @@ mod tests {
     /// change is in flight, make one more call, and no third.
     #[test]
     fn an_ask_after_a_change_makes_one_more_call() {
-        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let joined: Joined<&str, usize> = Joined::new(Tasks::new());
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
             let calls = Arc::new(AtomicUsize::new(0));
             let (gate, _) = watch::channel(false);
             let first = {
@@ -339,8 +339,8 @@ mod tests {
     /// call 2's answer.
     #[test]
     fn a_late_ask_reads_the_newest_answer() {
-        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let joined: Joined<&str, usize> = Joined::new(Tasks::new());
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
             let calls = Arc::new(AtomicUsize::new(0));
             let (gate, _) = watch::channel(false);
             let mut first = Box::pin(joined.ask("main", None, None, counted(&calls, &gate)));
@@ -368,8 +368,8 @@ mod tests {
     /// bound passes gives nothing, and its key leaves once its call ends.
     #[test]
     fn a_key_with_no_ask_leaves_the_map() {
-        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
-            let joined: Joined<&str, usize> = Joined::new(Tasks::new());
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let joined: Joined<&str, usize> = Joined::new(kit.tasks().clone());
             let calls = Arc::new(AtomicUsize::new(0));
             let (gate, _) = watch::channel(false);
             let call = counted(&calls, &gate);
