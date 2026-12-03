@@ -1110,6 +1110,30 @@ mod tests {
     use crate::scratch_repo::ScratchRepo;
     use sluice_seams::{Branch as _, HostCopy, ReadRefused};
 
+    /// design D3 (`workers-end-with-their-owner@292e869158d6`): the git a
+    /// call to the remote starts, a reading's fetch among them, is a worker
+    /// of `sluice host`: once `sluice host` owns this process's workers, it
+    /// is taken as its git worker, which records itself under the host's
+    /// workers as it starts (the workers' contract test shows the record)
+    /// and names `sluice host` to the hook. Needs nextest's one process
+    /// for each test: the owner is the process's.
+    #[test]
+    fn a_remote_calls_git_is_a_worker_of_sluice_host() {
+        let host = tempfile::tempdir().unwrap();
+        let owner = crate::workers::own(host.path(), || {}).unwrap();
+        let fetch = super::command(std::path::Path::new("/r/.git"), &["fetch", "origin"]);
+        let named = fetch
+            .get_envs()
+            .find(|(k, _)| *k == crate::protect::HOST_VAR)
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned());
+        assert_eq!(
+            named,
+            Some(crate::protect::host_name(owner.pid, owner.start))
+        );
+        assert!(host.path().join("workers").is_dir());
+    }
+
     /// A repository whose branches live on `origin`, a remote out of
     /// reach, its `main` at a commit of its own, and the pushed refs
     /// profile over it: the repository, the profile and `main`'s commit.
