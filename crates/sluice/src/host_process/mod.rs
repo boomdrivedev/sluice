@@ -892,7 +892,7 @@ fn host_programs(paths: &Paths) -> Result<crate::programs::Programs> {
         crate::protect::started(pid as i32).map(|start| crate::protect::host_name(pid, start));
     let direct = weir_resident::children::Direct::new(&paths.dir)
         .with_context(|| format!("the child call of {}", paths.dir.display()))?;
-    let supervisors = Arc::new(crate::runs::DirectSupervisors::new(direct.clone().into()));
+    let supervisors = Arc::new(crate::runs::DirectSupervisors::new(paths.dir.clone()));
     Ok(crate::programs::Programs::new(
         Arc::new(direct),
         name,

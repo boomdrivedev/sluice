@@ -1,21 +1,23 @@
-//! How sluice's profiles and commands run a program: the skeleton's child
-//! call that what builds them gives them, and the name of the `sluice host`
-//! they run in, where they run in one
+//! How sluice's profiles and commands run a program: the child call that
+//! what builds them gives them, and the name of the `sluice host` they run
+//! in, where they run in one
 //! (`each-process-a-tool-starts-goes-through-weir-residents-child-call`;
 //! the change `sluice-runs-on-the-residents-skeleton`, design "Each seam to
 //! a real program takes the skeleton's Run").
 //!
 //! `sluice host` gives its `Children`, served from its pool for blocking
-//! work, and its own name. A command, a run's supervisor, a pool's job and
-//! the git hook give one `Direct` each, on sluice's host state folder. A
-//! test gives the kit's scripted child call, or its children.
+//! work, and its own name. A command runs each child as std's `Command`
+//! runs it, in the command's own process group, with no record, as on
+//! main: the change `sluices-clients-reach-sluice-host-alone` takes those
+//! calls out of the commands. A test gives the kit's scripted child call,
+//! or its children.
 
 use std::ffi::OsStr;
 use std::io;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 
-use weir_resident::children::{Call, Direct, Ended, Run};
+use weir_resident::children::{Call, Ended, Run};
 
 /// The child call that a profile or a command runs each program through,
 /// and the name of the `sluice host` it runs in, where it runs in one, as
@@ -57,16 +59,17 @@ impl Programs {
         &self.supervisors
     }
 
-    /// The programs of a process with no runtime, a command, a run's
-    /// supervisor, a pool's job or the git hook: one `Direct` on sluice's
-    /// host state folder, made at the first child they start or run, so a
-    /// command that runs none makes no folder. Where the variable
-    /// `WEIR_RESIDENT_OWNER` names `sluice host`, the records go to its
-    /// folder under its name.
-    pub fn direct() -> anyhow::Result<Programs> {
-        let first = OnFirstChild::default();
-        let supervisors = Arc::new(crate::runs::DirectSupervisors::new(first.clone()));
-        Ok(Programs::new(Arc::new(first), None, supervisors))
+    /// The programs of a command: each child runs as std's `Command` runs
+    /// it, in the command's own process group, with no record in sluice's
+    /// state folder, as on main. A run's supervisor that a pool's job
+    /// starts goes through a `Direct` on sluice's host state folder, made
+    /// at its start (design "The core answers that a run's supervisor
+    /// starts, and the edge starts it").
+    pub fn of_command() -> anyhow::Result<Programs> {
+        let supervisors = Arc::new(crate::runs::DirectSupervisors::new(
+            crate::runs::host_state()?,
+        ));
+        Ok(Programs::new(Arc::new(AsStd), None, supervisors))
     }
 
     /// The child call that each program runs through.
@@ -119,51 +122,58 @@ impl Programs {
     }
 }
 
-/// The child call of a process with no runtime: one `Direct` on sluice's
-/// host state folder, `host/` in `$XDG_STATE_HOME/sluice`, which is made
-/// where it is not. It makes nothing in the user's short directory. A
-/// command makes one, and starts or runs each of its children through it.
-pub fn direct() -> anyhow::Result<Direct> {
-    let state = crate::host_process::Paths::state_from_env(|k| std::env::var_os(k))?;
-    let host = state.join("host");
-    std::fs::create_dir_all(&host)
-        .map_err(|e| anyhow::anyhow!("creating {}: {e}", host.display()))?;
-    Ok(Direct::new(&host)?)
-}
+/// The child call of a command: each child as std's `Command` runs it, in
+/// the command's own process group, with no record, as main ran a child of
+/// a process that `sluice host` did not own. A call with its own limit
+/// runs through weir-bounded, in a process group of its own that its limit
+/// ends, as main ran a release command or a credential command.
+struct AsStd;
 
-/// The child call of a process with no runtime: its one `Direct` on
-/// sluice's host state folder, made at the first child it starts or runs,
-/// or given made. Its clones share the one `Direct`.
-#[derive(Clone, Default)]
-pub struct OnFirstChild(Arc<std::sync::Mutex<Option<Direct>>>);
-
-impl OnFirstChild {
-    /// Its `Direct`, made now where it was not.
-    pub fn direct(&self) -> io::Result<Direct> {
-        let mut made = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(direct) = made.as_ref() {
-            return Ok(direct.clone());
+impl Run for AsStd {
+    fn output(&self, mut call: Call) -> io::Result<Ended> {
+        let input = call.input().map(<[u8]>::to_vec);
+        let (limit, grace, kept) = (call.limit(), call.grace(), call.kept());
+        let command = call.command_mut();
+        if let Some(limit) = limit {
+            return weir_bounded::output_given(
+                command,
+                input.as_deref(),
+                Some(limit),
+                grace,
+                kept,
+                &weir_bounded::Halt::default(),
+                |_| {},
+            );
         }
-        let direct = direct().map_err(|e| io::Error::other(format!("{e:#}")))?;
-        *made = Some(direct.clone());
-        Ok(direct)
+        if let Some(input) = input {
+            // The input is written whole to an unnamed file first, which
+            // the command reads as its standard input: no thread writes it.
+            use std::io::{Seek as _, Write as _};
+            let mut given = tempfile::tempfile()?;
+            given.write_all(&input)?;
+            given.seek(io::SeekFrom::Start(0))?;
+            command.stdin(Stdio::from(given));
+        }
+        let out = command.output()?;
+        let (stdout, stdout_cut) = cut(out.stdout, kept);
+        let (stderr, stderr_cut) = cut(out.stderr, kept);
+        Ok(Ended {
+            status: Some(out.status),
+            stopped: None,
+            stdout,
+            stderr,
+            stdout_cut,
+            stderr_cut,
+        })
     }
 }
 
-impl From<Direct> for OnFirstChild {
-    /// The child call whose `Direct` is `direct`, made already.
-    fn from(direct: Direct) -> OnFirstChild {
-        OnFirstChild(Arc::new(std::sync::Mutex::new(Some(direct))))
-    }
-}
-
-impl Run for OnFirstChild {
-    fn output(&self, call: Call) -> io::Result<Ended> {
-        Run::output(&self.direct()?, call)
-    }
+/// The first `kept` bytes of `bytes`, and whether that is less than all.
+fn cut(mut bytes: Vec<u8>, kept: u64) -> (Vec<u8>, bool) {
+    let kept = usize::try_from(kept).unwrap_or(usize::MAX);
+    let cut = bytes.len() > kept;
+    bytes.truncate(kept);
+    (bytes, cut)
 }
 
 /// The program `command` runs, as its words name it.

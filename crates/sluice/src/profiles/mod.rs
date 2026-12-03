@@ -22,7 +22,7 @@ pub mod worktrunk;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -476,7 +476,7 @@ fn forge_findings(
         branch,
         &instance,
         &open,
-        &|| operator_token(programs),
+        &operator_token,
         retry.clone(),
         programs,
     )
@@ -701,9 +701,8 @@ fn checked_out(dir: &Path, programs: &crate::programs::Programs) -> Result<Strin
 }
 
 /// The operator's own GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or the one
-/// `gh` holds, asked without a prompt through `programs`, the command's
-/// child call.
-fn operator_token(programs: &crate::programs::Programs) -> Option<String> {
+/// `gh` holds, asked without a prompt.
+fn operator_token() -> Option<String> {
     for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Ok(t) = std::env::var(var) {
             if !t.is_empty() {
@@ -711,11 +710,13 @@ fn operator_token(programs: &crate::programs::Programs) -> Option<String> {
             }
         }
     }
-    let mut command = programs.command("gh");
-    command
+    let out = Command::new("gh")
         .args(["auth", "token"])
-        .env("GH_PROMPT_DISABLED", "1");
-    let out = programs.output("gh", command).ok()?;
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !t.is_empty()).then_some(t)
 }

@@ -191,10 +191,9 @@ fn main() {
         std::process::exit(code);
     }
     let retry = Arc::new(retry(&cli));
-    // Each program this command runs, through its one child call on
-    // sluice's host state folder (the change
-    // `sluice-runs-on-the-residents-skeleton`).
-    let programs = sluice::programs::Programs::direct();
+    // Each program this command runs, in its own process group with no
+    // record, as on main (the change `sluice-runs-on-the-residents-skeleton`).
+    let programs = sluice::programs::Programs::of_command();
     // The forge check reads the host's config itself, and says what in it
     // is wrong rather than failing on it.
     if let Some(Command::Forge {

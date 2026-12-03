@@ -262,21 +262,24 @@ fn unstarted(dir: &Path, words: &str) -> Result<()> {
     write_atomic(&dir.join("result.json"), &serde_json::to_vec(&ended)?)
 }
 
-/// The supervisors of a process with no runtime, a command or a pool's
-/// job: each started through its `Direct`, waited on until it holds its
-/// run, and held until the run ends (no start that outlives its call
-/// otherwise; the pool's job hands no supervisor to the system's first
+/// The supervisors of a process with no runtime, a pool's job among them:
+/// each started through a `Direct` on its state folder, waited on until it
+/// holds its run, and held until the run ends (no start that outlives its
+/// call otherwise; the pool's job hands no supervisor to the system's first
 /// process).
 pub struct DirectSupervisors {
-    direct: crate::programs::OnFirstChild,
+    /// The state folder of the `Direct` that starts each supervisor, made
+    /// at the start where it is not, so a process that starts none makes
+    /// nothing there.
+    state: PathBuf,
     held: std::sync::Mutex<BTreeMap<PathBuf, DirectChild>>,
 }
 
 impl DirectSupervisors {
-    /// The supervisors started through `direct`.
-    pub fn new(direct: crate::programs::OnFirstChild) -> DirectSupervisors {
+    /// The supervisors started through a `Direct` on `state`.
+    pub fn new(state: impl Into<PathBuf>) -> DirectSupervisors {
         DirectSupervisors {
-            direct,
+            state: state.into(),
             held: std::sync::Mutex::default(),
         }
     }
@@ -302,7 +305,7 @@ impl Supervisors for DirectSupervisors {
         within: Duration,
         processes: &dyn Processes,
     ) -> Result<()> {
-        let mut child = self.direct.direct()?.start(call.with_grace(STOP_GRACE))?;
+        let mut child = direct_on(&self.state)?.start(call.with_grace(STOP_GRACE))?;
         let until = processes.now() + within;
         loop {
             if supervised(dir)? || read_ended(dir)?.is_some() {
@@ -1304,10 +1307,24 @@ impl Supervising for Direct {
     }
 }
 
+/// sluice's host state folder, `host/` in `$XDG_STATE_HOME/sluice`, as
+/// this process's environment names it, made nothing: where a run's
+/// supervisor and a pool's job record the children that they start. It is
+/// never the user's short directory.
+pub fn host_state() -> Result<PathBuf> {
+    Ok(crate::host_process::Paths::state_from_env(|k| std::env::var_os(k))?.join("host"))
+}
+
+/// One `Direct` on `state`, which is made where it is not.
+fn direct_on(state: &Path) -> Result<Direct> {
+    std::fs::create_dir_all(state).with_context(|| format!("creating {}", state.display()))?;
+    Direct::new(state).with_context(|| format!("the child call of {}", state.display()))
+}
+
 /// `sluice supervise <dir>`: run the request in `dir` to its end, each
 /// process through its one `Direct` on sluice's host state folder.
 pub fn supervise(dir: &Path) -> Result<()> {
-    let mut direct = crate::programs::direct()?;
+    let mut direct = direct_on(&host_state()?)?;
     // A supervisor that runs for `sluice host`, its Direct's owner not
     // itself, records its checks and its watch under the host, and stops
     // with its owner.
@@ -2538,14 +2555,13 @@ mod tests {
             )
             .unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
             let runs = Runs::new(
                 kit.state(),
                 program,
                 crate::programs::Programs::new(
                     programs.run().clone(),
                     None,
-                    Arc::new(super::DirectSupervisors::new(direct.into())),
+                    Arc::new(super::DirectSupervisors::new(kit.state())),
                 ),
             );
             runs.start("p1", &request(&kit.state().join("place"), "true", None))
@@ -2636,7 +2652,6 @@ mod tests {
             let program = kit.state().join("never-holds");
             std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
             let host = Host::new();
             let runs = Runs::new(
                 kit.state(),
@@ -2644,7 +2659,7 @@ mod tests {
                 crate::programs::Programs::new(
                     programs.run().clone(),
                     None,
-                    Arc::new(super::DirectSupervisors::new(direct.into())),
+                    Arc::new(super::DirectSupervisors::new(kit.state())),
                 ),
             )
             .with_processes(host.clone());

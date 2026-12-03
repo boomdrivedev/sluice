@@ -2274,7 +2274,7 @@ fn dispatch(
         Command::Job { .. } => unreachable!("a job is run before the instance"),
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&worktree, force, out, &programs::direct()?),
+        } => init::actions(&worktree, force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2850,7 +2850,7 @@ fn dispatch(
         Command::Protect { remove, json } => {
             let dir = caller::folder()?;
             if remove {
-                let removed = protect::remove(&dir, &programs::Programs::direct()?)?;
+                let removed = protect::remove(&dir, &programs::Programs::of_command()?)?;
                 if json {
                     writeln!(
                         out,
@@ -2866,7 +2866,7 @@ fn dispatch(
                 let installed = protect::install(
                     &dir,
                     &std::fs::canonicalize(std::env::current_exe()?)?,
-                    &programs::Programs::direct()?,
+                    &programs::Programs::of_command()?,
                 )?;
                 // The hook guards the branch; a worktree holding it is
                 // only said, never moved (ADR 0024).
@@ -2934,7 +2934,7 @@ fn dispatch(
             json,
             out,
             std::sync::Arc::new(retry::Policy::command()),
-            &programs::Programs::direct()?,
+            &programs::Programs::of_command()?,
         ),
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;

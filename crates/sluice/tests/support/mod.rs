@@ -134,12 +134,10 @@ pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
 /// record is among the records of the kit's children.
 pub fn programs(kit: &Kit) -> Programs {
     let children = tokio::runtime::Handle::current().block_on(kit.children());
-    let direct = weir_resident::children::Direct::new(kit.state())
-        .expect("a child call on the kit's state folder");
     Programs::new(
         Arc::new(children),
         None,
-        Arc::new(sluice::runs::DirectSupervisors::new(direct.into())),
+        Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
     )
 }
 

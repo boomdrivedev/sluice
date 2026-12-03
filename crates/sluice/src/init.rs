@@ -129,15 +129,13 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
 /// The ref the signer's workflow runs from: the remote's default branch as
 /// the working copy holds it, else `main`'s, never the branch the working
 /// copy has checked out, which may be a feature branch's (design D14).
-/// git runs through `direct`, the command's child call.
-fn signer_ref(dir: &Path, direct: &weir_resident::children::Direct) -> String {
-    let mut command = std::process::Command::new("git");
-    command
+fn signer_ref(dir: &Path) -> String {
+    let out = std::process::Command::new("git")
         .current_dir(dir)
-        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
-    let out = direct.output(weir_resident::children::Call::new("git", command));
+        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+        .output();
     match out {
-        Ok(o) if o.stopped.is_none() && o.status.is_some_and(|s| s.success()) => {
+        Ok(o) if o.status.success() => {
             let name = String::from_utf8_lossy(&o.stdout).trim().to_string();
             match name.strip_prefix("refs/remotes/origin/") {
                 Some(b) => format!("refs/heads/{b}"),
@@ -148,14 +146,8 @@ fn signer_ref(dir: &Path, direct: &weir_resident::children::Direct) -> String {
     }
 }
 
-/// `sluice init actions` in the working copy at `dir`, each program run
-/// through `direct`, the command's child call.
-pub fn actions(
-    dir: &Path,
-    force: bool,
-    out: &mut dyn Write,
-    direct: &weir_resident::children::Direct,
-) -> Result<i32> {
+/// `sluice init actions` in the working copy at `dir`.
+pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     let policy_path = dir.join(POLICY_PATH);
     let policy = std::fs::read_to_string(&policy_path).with_context(|| {
         format!(
@@ -163,7 +155,7 @@ pub fn actions(
             policy_path.display()
         )
     })?;
-    let git_ref = signer_ref(dir, direct);
+    let git_ref = signer_ref(dir);
     let pool = pool_of(&policy, &git_ref)?;
     let runners = match &pool {
         Pool::Named(r) | Pool::Appended { runners: r, .. } => r.clone(),
