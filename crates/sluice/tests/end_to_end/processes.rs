@@ -50,14 +50,10 @@ fn group_gone(pgid: i32) -> bool {
     killpg(Pid::from_raw(pgid), None) == Err(Errno::ESRCH)
 }
 
-/// The runs of `common`, supervised by `sluice supervise`, each program
-/// of their places run through the kit's.
+/// The runs of `common`, supervised by the kit's `sluice supervise`, each
+/// program of their places run through the kit's.
 fn runs(kit: &Kit, common: &Path) -> Runs {
-    Runs::new(
-        common,
-        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
-        support::programs(kit),
-    )
+    Runs::new(common, support::kit_sluice(kit), support::programs(kit))
 }
 
 /// `script` run under `sh` in `place`, with `limit`, given a second's grace.
@@ -248,6 +244,10 @@ fn a_supervisor_that_never_holds_its_run_is_ended() {
             .await
             .unwrap();
         assert_eq!(runs.state("p1").unwrap(), RunState::Starting);
+        // The edge's task has started the supervisor, and set its time to
+        // start, once the kit counts it among its children.
+        let mut count = kit.children().await.count();
+        count.wait_for(|n| *n >= 1).await.unwrap();
         // The kit's clock stands still while the supervisor runs: moved
         // past the run's time to start.
         tokio::time::advance(std::time::Duration::from_secs(61)).await;
@@ -326,8 +326,6 @@ fn a_supervisor_dropped_with_its_task_ends_with_its_group() {
 fn the_run_supervisor_against_real_processes() {
     support::in_kit(|kit| {
         let dir = support::folder(&kit, "e2e-supervisor");
-        let state = support::folder(&kit, "e2e-supervisor-state");
-        std::env::set_var("XDG_STATE_HOME", &state);
         std::env::set_var("SLUICE_TEST_LEAK", "leaked");
         let place = dir.join("place");
         std::fs::create_dir_all(&place).unwrap();
@@ -426,8 +424,6 @@ fn the_command_runner_against_real_processes() {
     support::in_kit(|kit| {
         use crate::support::{moon_checks, run_to_its_end, Repo};
         use sluice_seams::Outcome;
-        let state = support::folder(&kit, "e2e-command-runner-state");
-        std::env::set_var("XDG_STATE_HOME", &state);
         let repo = Repo::new(&kit, "e2e-command-runner");
         repo.write(
             "tools",
@@ -472,8 +468,6 @@ fn the_sandbox_against_real_processes() {
         use crate::support::{moon_checks, run_to_its_end, Repo};
         use sluice::profiles::checks::{Checks, ENGINE_SOCKETS_VAR};
         use sluice_seams::{Limits, Network, Outcome, Refusals, RunReport, Source, Tests as _};
-        let state = support::folder(&kit, "e2e-sandbox-state");
-        std::env::set_var("XDG_STATE_HOME", &state);
         let repo = Repo::new(&kit, "e2e-sandbox");
         let outside = support::folder(&kit, "e2e-sandbox-outside");
         let short = support::folder(&kit, "s");

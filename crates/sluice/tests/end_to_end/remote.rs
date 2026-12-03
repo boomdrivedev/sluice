@@ -22,8 +22,20 @@ use sluice_seams::{Changes, Rev, State, Written};
 use crate::support::http::{is_push, takes, unavailable, Answer, Fake};
 use crate::support::{git_command, OnDisk, Repo};
 
-/// One try of `call` from `repo` to `remote`, by real git, given `limit`.
+/// One try of `call` from `repo` to `remote`, by real git run through the
+/// kit's children, given `limit`.
 fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tried {
+    git_through(repo.programs().clone(), repo, remote, call, limit)
+}
+
+/// [`git_within`], its git run through `programs`.
+fn git_through(
+    programs: sluice::programs::Programs,
+    repo: &Repo,
+    remote: &str,
+    call: Call<'_>,
+    limit: Duration,
+) -> Tried {
     let git_dir = repo.dir().join(".git");
     let reach = Reach {
         git_dir: &git_dir,
@@ -33,7 +45,7 @@ fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tri
         held: None,
         limit,
     };
-    Git(repo.programs().clone()).call(&reach, &call).unwrap()
+    Git(programs).call(&reach, &call).unwrap()
 }
 
 /// One try of `call` from `repo` to its `origin`, by real git.
@@ -338,8 +350,14 @@ fn the_pushed_refs_against_real_git() {
 
         // A try whose remote never answers ends at its limit, stopped, with
         // the helper git ran for it.
+        // Its git runs through a `Direct` on the kit's state folder, which
+        // ends a child at its limit as the kit's children do: the kit fails
+        // a test whose child of its own runs to its limit, and this one's
+        // must.
         let silent = Silent::start();
-        let t = git_within(&a, &silent.url, fetch, Duration::from_millis(300));
+        let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+        let direct = sluice::programs::Programs::new(std::sync::Arc::new(direct), None);
+        let t = git_through(direct, &a, &silent.url, fetch, Duration::from_millis(300));
         assert!(t.stopped, "{:?}", said(&t));
         assert!(silent.let_go() > 0, "git reached the remote");
     });

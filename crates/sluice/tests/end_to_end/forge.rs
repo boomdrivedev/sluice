@@ -516,8 +516,11 @@ mod tools {
                 .stdout(given)
                 .stderr(Stdio::null());
             let watch = support::started(&kit, "sluice", watch);
+            // Held open with the watch: a watch whose reader is gone ends
+            // at its next line, and its host with it.
+            let mut said = std::io::BufReader::new(said);
             let mut first = String::new();
-            std::io::BufRead::read_line(&mut std::io::BufReader::new(said), &mut first).unwrap();
+            std::io::BufRead::read_line(&mut said, &mut first).unwrap();
             assert!(!first.is_empty(), "the watch saw no host process");
 
             let mut submit = g.command(env!("CARGO_BIN_EXE_sluice"), &w);
@@ -559,6 +562,7 @@ mod tools {
             assert_eq!(doc["trace"], traceparent, "{doc}");
             // Dropped, the watch's group is killed whole.
             drop(watch);
+            drop(said);
             let bought = format!("/app/installations/{}/access_tokens", github::INSTALLATION);
             assert_eq!(g.gh.calls("POST", &bought), 1, "{:?}", g.gh.api.requests());
         });

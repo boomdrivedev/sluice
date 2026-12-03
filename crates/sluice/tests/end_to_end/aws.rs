@@ -20,42 +20,44 @@ use crate::support::aws::{FakeAws, ACCOUNT};
 /// address stands for S3, is read as the bytes S3 keeps.
 #[test]
 fn the_aws_calls_over_http() {
-    let aws = FakeAws::new();
-    aws.deploy("sluice", "acme/widgets", 10);
-    let object = "sluice-run-linux-x64/1/sluice-run.zip";
-    let bytes = [0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0x0d, 0x0a];
-    aws.put_object("sluice-hand-over", object, &bytes);
-    let served = aws.serve();
-    let sdk = Sdk::new(
-        crate::support::aws::as_no_one(Some(served.url())),
-        "us-east-1",
-        std::sync::Arc::new(Policy::command()),
-    );
+    crate::support::in_kit(|_kit| {
+        let aws = FakeAws::new();
+        aws.deploy("sluice", "acme/widgets", 10);
+        let object = "sluice-run-linux-x64/1/sluice-run.zip";
+        let bytes = [0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0x80, 0x0d, 0x0a];
+        aws.put_object("sluice-hand-over", object, &bytes);
+        let served = aws.serve();
+        let sdk = Sdk::new(
+            crate::support::aws::as_no_one(Some(served.url())),
+            "us-east-1",
+            std::sync::Arc::new(Policy::command()),
+        );
 
-    assert_eq!(
-        sdk.caller_identity().unwrap(),
-        format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host")
-    );
-    let projects = sdk.batch_get_projects(&["sluice-sign".into()]).unwrap();
-    assert_eq!(projects.len(), 1, "{projects:?}");
-    assert_eq!(projects[0].name, "sluice-sign");
-    assert!(
-        projects[0]
-            .buildspec
-            .as_deref()
-            .is_some_and(|b| b.contains("sluice job sign")),
-        "{:?}",
-        projects[0].buildspec
-    );
-    assert_eq!(sdk.get_object("sluice-hand-over", object).unwrap(), bytes);
+        assert_eq!(
+            sdk.caller_identity().unwrap(),
+            format!("arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host")
+        );
+        let projects = sdk.batch_get_projects(&["sluice-sign".into()]).unwrap();
+        assert_eq!(projects.len(), 1, "{projects:?}");
+        assert_eq!(projects[0].name, "sluice-sign");
+        assert!(
+            projects[0]
+                .buildspec
+                .as_deref()
+                .is_some_and(|b| b.contains("sluice job sign")),
+            "{:?}",
+            projects[0].buildspec
+        );
+        assert_eq!(sdk.get_object("sluice-hand-over", object).unwrap(), bytes);
 
-    let taken = served.requests();
-    assert_eq!(taken.len(), 3, "each call over the connection: {taken:?}");
-    assert!(
-        taken[2]
-            .path
-            .starts_with(&format!("/sluice-hand-over/{object}")),
-        "the bucket in the path: {}",
-        taken[2].path
-    );
+        let taken = served.requests();
+        assert_eq!(taken.len(), 3, "each call over the connection: {taken:?}");
+        assert!(
+            taken[2]
+                .path
+                .starts_with(&format!("/sluice-hand-over/{object}")),
+            "the bucket in the path: {}",
+            taken[2].path
+        );
+    });
 }

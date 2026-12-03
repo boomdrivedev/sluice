@@ -56,6 +56,38 @@ pub fn host_env(kit: &Kit) -> Vec<(OsString, OsString)> {
     env
 }
 
+/// sluice at a path in the kit's state folder: a script that runs the
+/// binary with the state folder and the user's scratch folder of
+/// [`host_env`]. A run's supervisor takes the environment of the process
+/// that starts it, so a test's runs started with this as their sluice
+/// keep their state in the kit, and the test changes nothing of its own
+/// process's environment, which the other tests of the process share.
+pub fn kit_sluice(kit: &Kit) -> PathBuf {
+    let env = host_env(kit);
+    let var = |name: &str| {
+        let (_, value) = env.iter().find(|(k, _)| k == name).expect("set");
+        value.to_string_lossy().into_owned()
+    };
+    let path = kit.state().join("bin/sluice");
+    if !path.exists() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nXDG_STATE_HOME='{}' {}='{}' exec '{}' \"$@\"\n",
+                var("XDG_STATE_HOME"),
+                sluice::profiles::places::USER_SCRATCH_VAR,
+                var(sluice::profiles::places::USER_SCRATCH_VAR),
+                env!("CARGO_BIN_EXE_sluice"),
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
 /// `sluice` with `args`, in `env`, as a call of the kit's children.
 pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
     let mut command = Command::new(env!("CARGO_BIN_EXE_sluice"));
@@ -1690,11 +1722,12 @@ pub fn moon_workspace(kit: &Kit, name: &str) -> Repo {
 /// `common`, on a host of 8 cores whose bound is 2, holding its runs'
 /// parts as the host process holds them
 /// ([`sluice::profiles::checks::Checks::with_running`]), each of its
-/// programs run through the kit's.
+/// programs run through the kit's, its runs supervised by
+/// [`kit_sluice`].
 pub fn moon_checks(kit: &Kit, common: &Path) -> sluice::profiles::checks::Checks {
     sluice::profiles::checks::Checks::new(
         common,
-        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        kit_sluice(kit),
         sluice::instance::Instance {
             bound: 2,
             reserved: 0,

@@ -64,7 +64,9 @@ fn the_local_refs_against_real_git() {
         repo.git(&["add", "-A"]);
         repo.git(&["commit", "-q", "-m", "base files"]);
         repo.git(&["switch", "-q", "--detach", "main"]);
-        let r = LocalRefs::open(repo.dir()).expect("open");
+        let r = LocalRefs::open(repo.dir())
+            .expect("open")
+            .running(repo.programs().clone());
 
         // A clean candidate is git's merge, a commit of the two.
         let onto = repo.branch("bolt/x", "main", &[("a", Some("1"))]);

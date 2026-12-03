@@ -433,7 +433,17 @@ fn the_host_process_starts() {
         assert!(client.paths().socket.exists(), "the socket it left");
 
         let dirs: Vec<_> = (0..10).map(|n| d.session(&format!("s{n}"))).collect();
+        // Closed on exec but for the copy at 9 that each submit takes,
+        // so a child that another test of this process starts meanwhile
+        // holds no end of it.
         let (read, write) = nix::unistd::pipe().unwrap();
+        for end in [&read, &write] {
+            nix::fcntl::fcntl(
+                end,
+                nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+            )
+            .unwrap();
+        }
         let raw = write.as_raw_fd();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(10));
         let started: Vec<_> = dirs
