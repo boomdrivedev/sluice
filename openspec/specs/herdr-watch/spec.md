@@ -154,17 +154,17 @@ beside one herdr call for each toast it raises in each server.
 
 ### Requirement: Nothing is forked while nothing changes
 
-Between a document's change, a herdr event, a popup's asking and a
-worktree's head moving, the watcher SHALL start no process but the sleep
-that times its tick, and, on a server that shows the plugin's tokens,
-once a minute the herdr calls that read the server's panes and set its
-tokens again.
+Between a document's change, a worktree's line, a herdr event and a
+popup's asking, the watcher SHALL start no process but the sleep that
+times its tick, and, on a server that shows the plugin's tokens, once a
+minute the herdr calls that read the server's panes and set its tokens
+again. Its tick SHALL test no worktree's head.
 
 #### Scenario: Idle, no token shown
 
 - **WHEN** the watcher serves a server whose panes show no token of the
-  plugin's, and for five ticks no document, herdr event, popup or
-  worktree's head changes
+  plugin's, and for five ticks no document, worktree's line, herdr event
+  or popup comes
 - **THEN** in those ticks it runs no `herdr`, `sluice`, `git` or `jq`
 
 #### Scenario: A token shown
@@ -231,3 +231,17 @@ The watcher SHALL ask each forecast as a line `forecast <branch> <worktree>` on 
 
 - **WHEN** a pane is in a worktree three commits ahead of `main`, and the source answers its forecast as clean
 - **THEN** the pane's token says `3 ahead · clean`, the source's input got one `forecast main <worktree>` line, and no `sluice` but the source ran
+
+### Requirement: The watcher follows each pane's worktree on its subscription
+
+The watcher SHALL write `worktree <folder>` on its source's input for each folder that a pane of a server it serves is in, and `remove <folder>` once no pane is in it. It SHALL take each folder's repository, worktree top and head from the worktree's line, and SHALL start no git. (`reads-go-through-the-resident@69134e5825d7`, `one-subscription-per-plugin@57eb4dfbd366`)
+
+#### Scenario: A new pane with no git
+
+- **WHEN** a pane is created in a worktree of a repository with sluice's records
+- **THEN** within a second of the worktree's line the pane's token is about that repository, and the source's input got one `worktree <folder>` line
+
+#### Scenario: The last pane in a folder closes
+
+- **WHEN** the only pane in a folder closes
+- **THEN** the source's input gets `remove <folder>` for it
