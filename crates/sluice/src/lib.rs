@@ -252,6 +252,12 @@ pub(crate) fn kit_clock(
     }
 }
 
+/// The kit's clock now, as sluice reads the time.
+#[cfg(test)]
+pub(crate) fn kit_now(kit: &weir_resident::kit::Kit) -> chrono::DateTime<chrono::Utc> {
+    kit_clock(kit)()
+}
+
 /// The instant now on the kit's paused clock, as sluice's waits read one,
 /// for a test that runs in the kit: the instant the kit's clock moves on
 /// from, which moves only as the test moves it.
