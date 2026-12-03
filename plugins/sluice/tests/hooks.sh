@@ -128,8 +128,42 @@ else
   failures=$((failures + 1))
 fi
 
-# The session note.
-out=$(jq -n --arg d "$wt" '{cwd: $d}' | "$note")
+# The session note, on paths of its own: stand-ins for git and the text
+# tools, which note their start; the real jq, noting its start; and a
+# stand-in sluice that answers `protect --list --json` as sluice host does,
+# by the folder it runs in, or as an older sluice refusing `--list`.
+notes=$scratch/notes
+for kind in current older none; do
+  mkdir -p "$notes/$kind"
+  for program in cat grep git gh sed awk sort paste head dirname; do
+    printf '#!/bin/sh\necho %s >> "%s/started"\n' "$program" "$scratch" >"$notes/$kind/$program"
+    chmod +x "$notes/$kind/$program"
+  done
+  printf '#!/bin/sh\necho jq >> "%s/started"\nexec "%s" "$@"\n' "$scratch" "$(command -v jq)" >"$notes/$kind/jq"
+  chmod +x "$notes/$kind/jq"
+done
+cat >"$notes/current/sluice" <<EOF
+#!/bin/sh
+echo "sluice \$*" >> "$scratch/started"
+case \$PWD in
+"$plain"*) echo '{"protected":[],"pull_requests":[]}' ;;
+*) echo '{"protected":["feature/*","main"],"pull_requests":["main"]}' ;;
+esac
+EOF
+cat >"$notes/older/sluice" <<EOF
+#!/bin/sh
+echo "sluice \$*" >> "$scratch/started"
+echo "error: unexpected argument '--list' found" >&2
+exit 64
+EOF
+chmod +x "$notes/current/sluice" "$notes/older/sluice"
+
+run_note() { # kind dir
+  rm -f "$scratch/started"
+  jq -n --arg d "$2" '{cwd: $d}' | PATH=$notes/$1 /bin/bash "$note"
+}
+
+out=$(run_note current "$wt")
 # shellcheck disable=SC2016 # backticks are the text
 if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q '`feature/\*`, `main` only move through it.*Before anything else, run `sluice inbox` once in your worktree.*Act on each, then run `sluice confirm <key>` for it; an outcome you have not confirmed is handed over again by your next `sluice inbox`.*`sluice submit main --no-wait --json`.*start `sluice wait <id> --timeout 9m --json` as a background command.*again the same way for as long as it exits 5.*Under worktrunk, submit and wait in one command instead: start `wt submit main --timeout 9m --json` as a background command, again the same way for as long as it exits 5. It submits once.*removes your worktree once it lands.*never remove a landed worktree by hand.*Wait in the foreground only where your harness runs nothing in the background.*An agent this session starts to work in a worktree submits its own work through sluice from there, told so in the prompt it is given; never ask the user to run `sluice submit`'; then
   echo "ok    the session note names the protected branches, has sluice inbox run first and each outcome confirmed once acted on, has a submission watched from the background, under worktrunk submitted and waited on with wt submit, which removes the landed worktree, and says who submits an agent's work"
@@ -137,11 +171,40 @@ else
   echo "FAIL  session note: ${out:-nothing}"
   failures=$((failures + 1))
 fi
-out=$(jq -n --arg d "$plain" '{cwd: $d}' | "$note")
+started=$(tr '\n' ' ' <"$scratch/started")
+if [ "$started" = "jq sluice protect --list --json jq " ]; then
+  echo "ok    the session note starts jq, sluice protect --list --json once, and jq"
+else
+  echo "FAIL  the session note started: $started"
+  failures=$((failures + 1))
+fi
+out=$(run_note current "$plain")
 if [ -z "$out" ]; then
   echo "ok    no note where nothing is protected"
 else
   echo "FAIL  a note in a repository with no policy: $out"
+  failures=$((failures + 1))
+fi
+mkdir -p "$scratch/nowhere/below"
+out=$(run_note current "$scratch/nowhere/below")
+if [ -z "$out" ] && [ "$(cat "$scratch/started")" = jq ]; then
+  echo "ok    no note, and no sluice asked, outside a worktree"
+else
+  echo "FAIL  outside a worktree: ${out:-nothing}; started $(tr '\n' ' ' <"$scratch/started")"
+  failures=$((failures + 1))
+fi
+out=$(run_note older "$wt")
+if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q 'older than this plugin.*setting-up-sluice skill upgrades it'; then
+  echo "ok    an older sluice is said to need an upgrade"
+else
+  echo "FAIL  an older sluice's note: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note none "$wt")
+if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q 'sluice itself is not installed on this host: the setting-up-sluice skill installs it'; then
+  echo "ok    a missing sluice is said to need installing"
+else
+  echo "FAIL  a missing sluice's note: ${out:-nothing}"
   failures=$((failures + 1))
 fi
 
