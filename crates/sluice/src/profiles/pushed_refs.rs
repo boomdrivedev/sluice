@@ -2409,7 +2409,7 @@ mod tests {
                         let_go.locked().take();
                         true
                     },
-                    std::time::Instant::now,
+                    crate::kit_instant,
                 );
             let named = lock_path.clone();
             let tip = base.clone();

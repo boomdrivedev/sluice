@@ -2743,27 +2743,29 @@ mod tests {
     /// daemon": a start afresh waits while a connection it took in has no
     /// answer, ends its wait once the last one has its answer, and waits
     /// for nothing where none asked.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_start_afresh_waits_for_each_request_it_took_in() {
-        let unanswered = Arc::new(Unanswered::new());
-        let within = |d| tokio::time::timeout(Duration::from_secs(d), unanswered.answered());
-        within(1).await.expect("none asked");
-        let first = unanswered.hold();
-        let second = unanswered.hold();
-        assert!(within(60).await.is_err(), "two have no answer");
-        drop(first);
-        assert!(within(60).await.is_err(), "one has no answer");
-        let waiting = tokio::spawn({
-            let unanswered = unanswered.clone();
-            async move { unanswered.answered().await }
+    #[test]
+    fn a_start_afresh_waits_for_each_request_it_took_in() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let unanswered = Arc::new(Unanswered::new());
+            let within = |d| tokio::time::timeout(Duration::from_secs(d), unanswered.answered());
+            within(1).await.expect("none asked");
+            let first = unanswered.hold();
+            let second = unanswered.hold();
+            assert!(within(60).await.is_err(), "two have no answer");
+            drop(first);
+            assert!(within(60).await.is_err(), "one has no answer");
+            let waiting = tokio::spawn({
+                let unanswered = unanswered.clone();
+                async move { unanswered.answered().await }
+            });
+            tokio::task::yield_now().await;
+            assert!(!waiting.is_finished(), "one has no answer");
+            drop(second);
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .expect("the last answer ends the wait")
+                .unwrap();
         });
-        tokio::task::yield_now().await;
-        assert!(!waiting.is_finished(), "one has no answer");
-        drop(second);
-        tokio::time::timeout(Duration::from_secs(1), waiting)
-            .await
-            .expect("the last answer ends the wait")
-            .unwrap();
     }
 
     /// Design D14: a host process passes only when asked as the
@@ -2783,21 +2785,22 @@ mod tests {
     /// environment says, whatever the environment of the process it runs in.
     #[test]
     fn a_follower_over_a_given_client_reads_its_clients_environment() {
-        use std::ffi::OsString;
-        let dir = std::env::temp_dir().join(format!("sluice-follower-{}", std::process::id()));
-        let client = |sleep: Option<&str>| {
-            let mut env: Vec<(OsString, OsString)> = vec![
-                ("XDG_STATE_HOME".into(), dir.join("state").into()),
-                (USER_SCRATCH_VAR.into(), dir.join("scratch").into()),
-            ];
-            if let Some(v) = sleep {
-                env.push((ROUND_SLEEP_VAR.into(), v.into()));
-            }
-            client::Client::new(Path::new("/nonexistent/sluice"), env).unwrap()
-        };
-        assert!(Socketed::over(client(Some("record"))).asked_only());
-        assert!(!Socketed::over(client(None)).asked_only());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            use std::ffi::OsString;
+            let dir = kit.state().join("follower");
+            let client = |sleep: Option<&str>| {
+                let mut env: Vec<(OsString, OsString)> = vec![
+                    ("XDG_STATE_HOME".into(), dir.join("state").into()),
+                    (USER_SCRATCH_VAR.into(), dir.join("scratch").into()),
+                ];
+                if let Some(v) = sleep {
+                    env.push((ROUND_SLEEP_VAR.into(), v.into()));
+                }
+                client::Client::new(Path::new("/nonexistent/sluice"), env).unwrap()
+            };
+            assert!(Socketed::over(client(Some("record"))).asked_only());
+            assert!(!Socketed::over(client(None)).asked_only());
+        })
     }
 
     /// resident-reads, "An older one-shot read" and "An older watch",
@@ -2931,22 +2934,14 @@ mod tests {
         }
     }
 
-    /// A folder of the test's own, removed as it ends.
+    /// A folder of the test's own under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir =
-                std::env::temp_dir().join(format!("sluice-host-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -2966,16 +2961,18 @@ mod tests {
     /// folder it holds is its own while it stands.
     #[test]
     fn a_folder_gone_or_made_again_is_not_the_host_processs() {
-        let dir = Scratch::new("folder-gone");
-        let host = dir.0.join("host");
-        std::fs::create_dir_all(&host).unwrap();
-        let held = Folder::open(&host).unwrap();
-        assert!(!folder_gone(&host, &held));
-        std::fs::rename(&host, dir.0.join("aside")).unwrap();
-        std::fs::create_dir_all(&host).unwrap();
-        assert!(folder_gone(&host, &held), "a folder made again");
-        std::fs::remove_dir_all(&host).unwrap();
-        assert!(folder_gone(&host, &held), "a folder gone");
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "folder-gone");
+            let host = dir.0.join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let held = Folder::open(&host).unwrap();
+            assert!(!folder_gone(&host, &held));
+            std::fs::rename(&host, dir.0.join("aside")).unwrap();
+            std::fs::create_dir_all(&host).unwrap();
+            assert!(folder_gone(&host, &held), "a folder made again");
+            std::fs::remove_dir_all(&host).unwrap();
+            assert!(folder_gone(&host, &held), "a folder gone");
+        })
     }
 
     /// host-process, "A host process records the newest sluice that has
@@ -2985,20 +2982,22 @@ mod tests {
     /// lowers it.
     #[test]
     fn the_newest_sluice_is_raised_and_never_lowered() {
-        let dir = Scratch::new("newest");
-        let folder = Folder::open(&dir.0).unwrap();
-        let read = || Newest::from_bytes(&folder.read(NEWEST).unwrap()).unwrap();
-        let of = |version: &str| Newest {
-            version: version.into(),
-            program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
-        };
-        folder.write(NEWEST, b"not a record").unwrap();
-        raise_newest(&folder, &of("2.0.0")).unwrap();
-        assert_eq!(read(), of("2.0.0"));
-        raise_newest(&folder, &of("3.0.0")).unwrap();
-        assert_eq!(read(), of("3.0.0"));
-        raise_newest(&folder, &of("1.0.0")).unwrap();
-        assert_eq!(read(), of("3.0.0"), "never lowered");
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "newest");
+            let folder = Folder::open(&dir.0).unwrap();
+            let read = || Newest::from_bytes(&folder.read(NEWEST).unwrap()).unwrap();
+            let of = |version: &str| Newest {
+                version: version.into(),
+                program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
+            };
+            folder.write(NEWEST, b"not a record").unwrap();
+            raise_newest(&folder, &of("2.0.0")).unwrap();
+            assert_eq!(read(), of("2.0.0"));
+            raise_newest(&folder, &of("3.0.0")).unwrap();
+            assert_eq!(read(), of("3.0.0"));
+            raise_newest(&folder, &of("1.0.0")).unwrap();
+            assert_eq!(read(), of("3.0.0"), "never lowered");
+        })
     }
 
     /// host-process, "An older command finds no host process answering"
@@ -3009,25 +3008,27 @@ mod tests {
     /// to remove; the newest, or a newer one, starts one.
     #[test]
     fn a_sluice_older_than_the_newest_starts_no_host_process_and_says_why() {
-        let dir = Scratch::new("refused-start");
-        let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
-        assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
-        std::fs::write(
-            paths.newest(),
-            r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
-        )
-        .unwrap();
-        let said = paths.refused_start("1.0.0").expect("an older sluice");
-        for words in [
-            "sluice 1.0.0 starts no host process".to_string(),
-            "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
-            "Run sluice 9.0.0 or newer".to_string(),
-            format!("remove {}", paths.newest().display()),
-        ] {
-            assert!(said.contains(&words), "{words:?} in {said}");
-        }
-        assert_eq!(paths.refused_start("9.0.0"), None);
-        assert_eq!(paths.refused_start("9.1.0"), None);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "refused-start");
+            let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
+            assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
+            std::fs::write(
+                paths.newest(),
+                r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+            )
+            .unwrap();
+            let said = paths.refused_start("1.0.0").expect("an older sluice");
+            for words in [
+                "sluice 1.0.0 starts no host process".to_string(),
+                "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
+                "Run sluice 9.0.0 or newer".to_string(),
+                format!("remove {}", paths.newest().display()),
+            ] {
+                assert!(said.contains(&words), "{words:?} in {said}");
+            }
+            assert_eq!(paths.refused_start("9.0.0"), None);
+            assert_eq!(paths.refused_start("9.1.0"), None);
+        })
     }
 
     /// host-process, "An older sluice asks a host process to hand over"
@@ -3037,28 +3038,31 @@ mod tests {
     /// versions and the sluice to run; a newer asker is answered.
     #[test]
     fn a_host_process_hands_over_to_no_sluice_older_than_the_newest() {
-        let dir = Scratch::new("refused-hand-over");
-        let folder = Folder::open(&dir.0).unwrap();
-        let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
-        assert!(
-            words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
-                && words.contains("no sluice older than 2.0.0"),
-            "{words}"
-        );
-        assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
-        folder
-            .write(
-                NEWEST,
-                br#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
-            )
-            .unwrap();
-        let words = refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
-        assert!(
-            words.contains("hands over to no sluice older than 9.0.0")
-                && words.contains("Run sluice 9.0.0 or newer"),
-            "{words}"
-        );
-        assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "refused-hand-over");
+            let folder = Folder::open(&dir.0).unwrap();
+            let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
+            assert!(
+                words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
+                    && words.contains("no sluice older than 2.0.0"),
+                "{words}"
+            );
+            assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
+            folder
+                .write(
+                    NEWEST,
+                    br#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+                )
+                .unwrap();
+            let words =
+                refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
+            assert!(
+                words.contains("hands over to no sluice older than 9.0.0")
+                    && words.contains("Run sluice 9.0.0 or newer"),
+                "{words}"
+            );
+            assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+        })
     }
 
     /// host-daemon, "A second daemon", "A host process a wait started" and
@@ -3158,18 +3162,20 @@ mod tests {
     /// idle.
     #[test]
     fn only_a_host_process_that_is_no_daemon_ends_when_idle() {
-        let now = Instant::now();
-        let at = ending(false, true, None, now).expect("it ends");
-        assert_eq!(at, now + IDLE_LINGER);
-        let later = now + Duration::from_secs(1);
-        assert_eq!(
-            ending(false, true, Some(at), later),
-            Some(at),
-            "the moment kept"
-        );
-        assert_eq!(ending(false, false, Some(at), later), None, "kept again");
-        assert_eq!(ending(true, true, None, now), None, "a daemon");
-        assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
+        crate::in_kit(|_kit, _| {
+            let now = Instant::now();
+            let at = ending(false, true, None, now).expect("it ends");
+            assert_eq!(at, now + IDLE_LINGER);
+            let later = now + Duration::from_secs(1);
+            assert_eq!(
+                ending(false, true, Some(at), later),
+                Some(at),
+                "the moment kept"
+            );
+            assert_eq!(ending(false, false, Some(at), later), None, "kept again");
+            assert_eq!(ending(true, true, None, now), None, "a daemon");
+            assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
+        })
     }
 
     /// host-daemon, "Started in no repository" (design D8 of
@@ -3178,12 +3184,14 @@ mod tests {
     /// same.
     #[test]
     fn a_daemon_started_in_no_repository_notes_nothing() {
-        let dir = Scratch::new("note-nowhere");
-        let nowhere = dir.0.join("nowhere");
-        std::fs::create_dir_all(&nowhere).unwrap();
-        // `note_in` notes only the repository this finds, and it finds
-        // none: the daemon's start goes on with nothing noted.
-        assert!(repository_of(&nowhere).is_err());
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "note-nowhere");
+            let nowhere = dir.0.join("nowhere");
+            std::fs::create_dir_all(&nowhere).unwrap();
+            // `note_in` notes only the repository this finds, and it finds
+            // none: the daemon's start goes on with nothing noted.
+            assert!(repository_of(&nowhere).is_err());
+        })
     }
 
     /// A take-up of the settings in `file`, now holding them, whose words
@@ -3217,70 +3225,72 @@ mod tests {
     /// held as the file's, and the take-up is said once, naming the file
     /// and the tables. "A key that holds no private key": settings that do
     /// not bind leave all it holds, said once with the file and why.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
-        let dir = Scratch::new("take-up");
-        let file = dir.0.join("config.toml");
-        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
-        let (mut take_up, said) = taking_up(&file);
-        let room = Shared::new(Room::new(1, 0));
-        let settings = tasks::Settings::new(take_up.settings.held().clone());
-        // A run under test holds the one part of the bound it was started
-        // under; a second waits.
-        use sluice_seams::RunKind;
-        let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
-        let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
-        assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
+    #[test]
+    fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let dir = Scratch::new(kit.state(), "take-up");
+            let file = dir.0.join("config.toml");
+            std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+            let (mut take_up, said) = taking_up(&file);
+            let room = Shared::new(Room::new(1, 0));
+            let settings = tasks::Settings::new(take_up.settings.held().clone());
+            // A run under test holds the one part of the bound it was started
+            // under; a second waits.
+            use sluice_seams::RunKind;
+            let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
+            let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
+            assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
 
-        std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
-        let two = Instance::from_host(Some(&file), 8, 8).unwrap();
-        let tables = take_up.settings.held().changed_tables(&two);
-        assert_eq!(tables, ["[runs]"]);
-        take_up.binding = binding(two, tables, Ok(()));
-        let bound = take_up.bound().await;
-        let taken = take_up.landed(&room, &settings, bound);
-        assert!(matches!(taken, Taken::Done));
-        assert_eq!(room.lock().bound(), 2);
-        // The first run keeps its part, and the next admission is under the
-        // bound taken up: the second starts beside it.
-        let second = room.hold(RunKind::Queue, b, "main").unwrap();
-        assert!(second.is_some(), "the next admission takes the new bound");
-        drop((first, second));
-        let (taken_up, held) = settings.current();
-        assert_eq!(
-            (taken_up, held.bound),
-            (1, 2),
-            "every worker binds it afresh"
-        );
-        assert_eq!(take_up.settings.held().bound, 2);
-        assert_eq!(
-            *said.lock().unwrap(),
-            [format!(
-                "sluice: took up the host's settings in {}: [runs] changed",
-                file.display()
-            )]
-        );
+            std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
+            let two = Instance::from_host(Some(&file), 8, 8).unwrap();
+            let tables = take_up.settings.held().changed_tables(&two);
+            assert_eq!(tables, ["[runs]"]);
+            take_up.binding = binding(two, tables, Ok(()));
+            let bound = take_up.bound().await;
+            let taken = take_up.landed(&room, &settings, bound);
+            assert!(matches!(taken, Taken::Done));
+            assert_eq!(room.lock().bound(), 2);
+            // The first run keeps its part, and the next admission is under the
+            // bound taken up: the second starts beside it.
+            let second = room.hold(RunKind::Queue, b, "main").unwrap();
+            assert!(second.is_some(), "the next admission takes the new bound");
+            drop((first, second));
+            let (taken_up, held) = settings.current();
+            assert_eq!(
+                (taken_up, held.bound),
+                (1, 2),
+                "every worker binds it afresh"
+            );
+            assert_eq!(take_up.settings.held().bound, 2);
+            assert_eq!(
+                *said.lock().unwrap(),
+                [format!(
+                    "sluice: took up the host's settings in {}: [runs] changed",
+                    file.display()
+                )]
+            );
 
-        std::fs::write(&file, "[runs]\nmax = 3\n").unwrap();
-        let three = Instance::from_host(Some(&file), 8, 8).unwrap();
-        take_up.binding = binding(
-            three,
-            vec!["[runs]"],
-            Err("app.pem holds no private key".into()),
-        );
-        let bound = take_up.bound().await;
-        take_up.landed(&room, &settings, bound);
-        assert_eq!(room.lock().bound(), 2, "the bound held");
-        assert_eq!(settings.current().0, 1, "nothing more taken up");
-        let said = said.lock().unwrap().clone();
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(
-            said[1].contains(&format!(
-                "{} is refused, so the host process keeps the settings it holds",
-                file.display()
-            )) && said[1].contains("app.pem holds no private key"),
-            "{said:?}"
-        );
+            std::fs::write(&file, "[runs]\nmax = 3\n").unwrap();
+            let three = Instance::from_host(Some(&file), 8, 8).unwrap();
+            take_up.binding = binding(
+                three,
+                vec!["[runs]"],
+                Err("app.pem holds no private key".into()),
+            );
+            let bound = take_up.bound().await;
+            take_up.landed(&room, &settings, bound);
+            assert_eq!(room.lock().bound(), 2, "the bound held");
+            assert_eq!(settings.current().0, 1, "nothing more taken up");
+            let said = said.lock().unwrap().clone();
+            assert_eq!(said.len(), 2, "{said:?}");
+            assert!(
+                said[1].contains(&format!(
+                    "{} is refused, so the host process keeps the settings it holds",
+                    file.display()
+                )) && said[1].contains("app.pem holds no private key"),
+                "{said:?}"
+            );
+        });
     }
 
     /// settings-take-up, "The host process sends to the collector it is
@@ -3291,61 +3301,63 @@ mod tests {
     /// up nothing of it. One that does not bind, or whose image could not
     /// start, leaves all it holds, said once with the file, the tables and
     /// why.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_change_of_telemetry_is_handed_to_an_image_started_afresh() {
-        let dir = Scratch::new("take-up-afresh");
-        let file = dir.0.join("config.toml");
-        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
-        let (mut take_up, said) = taking_up(&file);
-        let room = Shared::new(Room::new(1, 0));
-        let held = take_up.settings.held().clone();
-        let settings = tasks::Settings::new(held.clone());
+    #[test]
+    fn a_change_of_telemetry_is_handed_to_an_image_started_afresh() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let dir = Scratch::new(kit.state(), "take-up-afresh");
+            let file = dir.0.join("config.toml");
+            std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+            let (mut take_up, said) = taking_up(&file);
+            let room = Shared::new(Room::new(1, 0));
+            let held = take_up.settings.held().clone();
+            let settings = tasks::Settings::new(held.clone());
 
-        take_up.binding = binding(held.clone(), vec!["[telemetry]"], Ok(()));
-        let bound = take_up.bound().await;
-        let Taken::HandOver(tables) = take_up.landed(&room, &settings, bound) else {
-            panic!("a change of [telemetry] taken up in place");
-        };
-        assert_eq!(tables, ["[telemetry]"]);
-        assert_eq!(settings.current().0, 0, "nothing taken up in place");
-        assert_eq!(
-            *said.lock().unwrap(),
-            [format!(
-                "sluice: {} changed [telemetry], which the host process takes up by starting \
-                 afresh in place",
-                file.display()
-            )]
-        );
+            take_up.binding = binding(held.clone(), vec!["[telemetry]"], Ok(()));
+            let bound = take_up.bound().await;
+            let Taken::HandOver(tables) = take_up.landed(&room, &settings, bound) else {
+                panic!("a change of [telemetry] taken up in place");
+            };
+            assert_eq!(tables, ["[telemetry]"]);
+            assert_eq!(settings.current().0, 0, "nothing taken up in place");
+            assert_eq!(
+                *said.lock().unwrap(),
+                [format!(
+                    "sluice: {} changed [telemetry], which the host process takes up by starting \
+                     afresh in place",
+                    file.display()
+                )]
+            );
 
-        take_up.binding = binding(
-            held.clone(),
-            vec!["[runs]", "[forge]", "[telemetry]"],
-            Err("app.pem holds no private key".into()),
-        );
-        let bound = take_up.bound().await;
-        assert!(matches!(
-            take_up.landed(&room, &settings, bound),
-            Taken::Done
-        ));
-        take_up.not_handed(
-            &["[telemetry]"],
-            "it could not start afresh",
-            "no such file",
-        );
-        let said = said.lock().unwrap().clone();
-        assert_eq!(
-            said[1],
-            format!(
-                "sluice: warning: {} changed [runs], [forge], [telemetry], which the host \
-                 process takes up only by handing over, and its settings do not bind, so it \
-                 keeps the settings it holds until the file changes: app.pem holds no private key",
-                file.display()
-            )
-        );
-        assert!(
-            said[2].contains("changed [telemetry], which the host process takes up only by handing over, and it could not start afresh"),
-            "{said:?}"
-        );
-        assert_eq!((room.lock().bound(), settings.current().0), (1, 0));
+            take_up.binding = binding(
+                held.clone(),
+                vec!["[runs]", "[forge]", "[telemetry]"],
+                Err("app.pem holds no private key".into()),
+            );
+            let bound = take_up.bound().await;
+            assert!(matches!(
+                take_up.landed(&room, &settings, bound),
+                Taken::Done
+            ));
+            take_up.not_handed(
+                &["[telemetry]"],
+                "it could not start afresh",
+                "no such file",
+            );
+            let said = said.lock().unwrap().clone();
+            assert_eq!(
+                said[1],
+                format!(
+                    "sluice: warning: {} changed [runs], [forge], [telemetry], which the host \
+                     process takes up only by handing over, and its settings do not bind, so it \
+                     keeps the settings it holds until the file changes: app.pem holds no private key",
+                    file.display()
+                )
+            );
+            assert!(
+                said[2].contains("changed [telemetry], which the host process takes up only by handing over, and it could not start afresh"),
+                "{said:?}"
+            );
+            assert_eq!((room.lock().bound(), settings.current().0), (1, 0));
+        });
     }
 }

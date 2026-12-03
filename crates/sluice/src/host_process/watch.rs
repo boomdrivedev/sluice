@@ -676,22 +676,14 @@ mod tests {
         }
     }
 
-    /// A folder of the test's own, removed as it ends.
+    /// A folder of the test's own under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir =
-                std::env::temp_dir().join(format!("sluice-watch-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -701,45 +693,47 @@ mod tests {
     /// run's folder watched only the runs' stream.
     #[test]
     fn a_streams_start_afresh_is_read_as_missed() {
-        // A stream the system would not start, under load, is started
-        // again until it starts: each try is the system's answer to a
-        // watch made afresh, and no try waits on a clock.
-        let running = |watch: &mut Watch| {
-            while watch.stalled() {
-                watch.revive();
+        crate::in_kit(|kit, _| {
+            // A stream the system would not start, under load, is started
+            // again until it starts: each try is the system's answer to a
+            // watch made afresh, and no try waits on a clock.
+            let running = |watch: &mut Watch| {
+                while watch.stalled() {
+                    watch.revive();
+                }
+            };
+            let scratch = Scratch::new(kit.state(), "missed");
+            let (state, dir) = (scratch.0.join("state"), scratch.0.join("state/host"));
+            let common = scratch.0.join("repo.git");
+            let (registry, run) = (scratch.0.join("runs"), scratch.0.join("runs/1"));
+            for p in [&dir, &common.join("refs"), &run] {
+                std::fs::create_dir_all(p).unwrap();
             }
-        };
-        let scratch = Scratch::new("missed");
-        let (state, dir) = (scratch.0.join("state"), scratch.0.join("state/host"));
-        let common = scratch.0.join("repo.git");
-        let (registry, run) = (scratch.0.join("runs"), scratch.0.join("runs/1"));
-        for p in [&dir, &common.join("refs"), &run] {
-            std::fs::create_dir_all(p).unwrap();
-        }
-        let (mut watch, _bursts) = Watch::new().unwrap();
-        watch.state(&state, &dir);
-        watch.repositories(std::slice::from_ref(&common));
-        running(&mut watch);
-        let missed = watch.missed();
-        assert_eq!(missed.state, RESTARTS);
-        assert!(!missed.runs);
-        assert!(watch.missed().is_empty(), "read as missed once");
+            let (mut watch, _bursts) = Watch::new().unwrap();
+            watch.state(&state, &dir);
+            watch.repositories(std::slice::from_ref(&common));
+            running(&mut watch);
+            let missed = watch.missed();
+            assert_eq!(missed.state, RESTARTS);
+            assert!(!missed.runs);
+            assert!(watch.missed().is_empty(), "read as missed once");
 
-        // A branch's folder made: the repository is watched again, by its
-        // own stream on macOS, which misses nothing of the state folder.
-        std::fs::create_dir_all(common.join("sluice/main")).unwrap();
-        std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
-        assert!(!watch.repository(&common), "watched already");
-        running(&mut watch);
-        let missed = watch.missed();
-        assert_eq!(missed.repositories.contains(&common), RESTARTS);
-        assert!(!missed.state && !missed.settings && !missed.runs);
+            // A branch's folder made: the repository is watched again, by its
+            // own stream on macOS, which misses nothing of the state folder.
+            std::fs::create_dir_all(common.join("sluice/main")).unwrap();
+            std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+            assert!(!watch.repository(&common), "watched already");
+            running(&mut watch);
+            let missed = watch.missed();
+            assert_eq!(missed.repositories.contains(&common), RESTARTS);
+            assert!(!missed.state && !missed.settings && !missed.runs);
 
-        watch.runs(&registry, &BTreeSet::from([run]));
-        running(&mut watch);
-        let missed = watch.missed();
-        assert_eq!(missed.runs, RESTARTS);
-        assert!(!missed.state && !missed.settings && missed.repositories.is_empty());
+            watch.runs(&registry, &BTreeSet::from([run]));
+            running(&mut watch);
+            let missed = watch.missed();
+            assert_eq!(missed.runs, RESTARTS);
+            assert!(!missed.state && !missed.settings && missed.repositories.is_empty());
+        })
     }
 
     /// host-events, "Another process writes the records" (D4): a write to
@@ -747,32 +741,34 @@ mod tests {
     /// telling the host process, comes as a burst of the system's file
     /// events that the watch reads as that repository's change. The wait
     /// is on the burst, on the paused clock, with no bound of its own.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_write_to_a_repositorys_records_is_read_as_its_change() {
-        let scratch = Scratch::new("records-write");
-        let common = scratch.0.join("repo.git");
-        for p in [common.join("refs"), common.join("sluice/main/submissions")] {
-            std::fs::create_dir_all(p).unwrap();
-        }
-        std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
-        let (mut watch, mut bursts) = Watch::new().unwrap();
-        watch.repositories(std::slice::from_ref(&common));
-        while watch.stalled() {
-            watch.revive();
-        }
-        std::fs::write(common.join("sluice/main/submissions/3.json"), "{}").unwrap();
-        loop {
-            let burst = bursts.next().await.expect("the watch lives");
-            let Ok(events) = burst else { continue };
-            let seen = watch.seen(
-                events
-                    .iter()
-                    .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
-            );
-            if seen.repositories.contains(&common) {
-                break;
+    #[test]
+    fn a_write_to_a_repositorys_records_is_read_as_its_change() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let scratch = Scratch::new(kit.state(), "records-write");
+            let common = scratch.0.join("repo.git");
+            for p in [common.join("refs"), common.join("sluice/main/submissions")] {
+                std::fs::create_dir_all(p).unwrap();
             }
-        }
+            std::fs::write(common.join("sluice/main/branch.json"), "{}").unwrap();
+            let (mut watch, mut bursts) = Watch::new().unwrap();
+            watch.repositories(std::slice::from_ref(&common));
+            while watch.stalled() {
+                watch.revive();
+            }
+            std::fs::write(common.join("sluice/main/submissions/3.json"), "{}").unwrap();
+            loop {
+                let burst = bursts.next().await.expect("the watch lives");
+                let Ok(events) = burst else { continue };
+                let seen = watch.seen(
+                    events
+                        .iter()
+                        .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
+                );
+                if seen.repositories.contains(&common) {
+                    break;
+                }
+            }
+        });
     }
 
     /// D4: an event tells of a change to a repository's refs and records,

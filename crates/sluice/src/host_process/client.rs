@@ -1087,22 +1087,14 @@ mod tests {
         Paths::of(&dir.join("state"), &dir.join("user")).unwrap()
     }
 
-    /// A folder of the test's own, removed as it ends.
+    /// A folder of the test's own under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir =
-                std::env::temp_dir().join(format!("sluice-client-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -1113,20 +1105,22 @@ mod tests {
     /// socket, the setting and the log.
     #[test]
     fn a_managed_host_starts_no_host_process() {
-        let dir = Scratch::new("managed");
-        let paths = paths_in(&dir.0);
-        let settings = dir.0.join("config.toml");
-        std::fs::write(&settings, "[daemon]\nmanaged = true\n").unwrap();
-        assert!(crate::instance::managed(Some(&settings)));
-        let words = managed_refusal(&paths, Some(&settings));
-        for said in [
-            paths.socket.display().to_string(),
-            "service manager runs sluice daemon".to_string(),
-            format!("[daemon] managed in {}", settings.display()),
-            paths.log().display().to_string(),
-        ] {
-            assert!(words.contains(&said), "{said:?} not in {words}");
-        }
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "managed");
+            let paths = paths_in(&dir.0);
+            let settings = dir.0.join("config.toml");
+            std::fs::write(&settings, "[daemon]\nmanaged = true\n").unwrap();
+            assert!(crate::instance::managed(Some(&settings)));
+            let words = managed_refusal(&paths, Some(&settings));
+            for said in [
+                paths.socket.display().to_string(),
+                "service manager runs sluice daemon".to_string(),
+                format!("[daemon] managed in {}", settings.display()),
+                paths.log().display().to_string(),
+            ] {
+                assert!(words.contains(&said), "{said:?} not in {words}");
+            }
+        })
     }
 
     /// 135 (design D2): a host process that ends at its start is said at
@@ -1169,29 +1163,31 @@ mod tests {
     /// older process starts afresh as.
     #[test]
     fn a_hand_over_names_the_commands_own_executable() {
-        let dir = Scratch::new("program");
-        let real = dir.0.join("sluice-real");
-        std::fs::write(&real, "").unwrap();
-        let link = dir.0.join("sluice");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let env = vec![
-            (
-                OsString::from("XDG_STATE_HOME"),
-                dir.0.join("state").into_os_string(),
-            ),
-            (
-                OsString::from(crate::profiles::places::USER_SCRATCH_VAR),
-                dir.0.join("user").into_os_string(),
-            ),
-        ];
-        let client = Client::new(&link, env).unwrap();
-        assert_eq!(
-            client.hand_over(),
-            Request::HandOver {
-                program: Some(real),
-                ends: false
-            }
-        );
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "program");
+            let real = dir.0.join("sluice-real");
+            std::fs::write(&real, "").unwrap();
+            let link = dir.0.join("sluice");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let env = vec![
+                (
+                    OsString::from("XDG_STATE_HOME"),
+                    dir.0.join("state").into_os_string(),
+                ),
+                (
+                    OsString::from(crate::profiles::places::USER_SCRATCH_VAR),
+                    dir.0.join("user").into_os_string(),
+                ),
+            ];
+            let client = Client::new(&link, env).unwrap();
+            assert_eq!(
+                client.hand_over(),
+                Request::HandOver {
+                    program: Some(real),
+                    ends: false
+                }
+            );
+        })
     }
 
     /// A connection to a host process of `version` whose side of the
