@@ -1878,8 +1878,45 @@ pub fn release_request(
     }))
 }
 
-/// A scratch directory removed when it is dropped.
+/// A scratch directory of one call of the check seam's own, among its
+/// runs, removed when it is dropped. The call that made it is the only one
+/// that names it, so no other call, in this process or another, writes in
+/// it or removes it: `sluice host` equips, reads and keeps out for many
+/// working copies at once, all with one process id.
 struct Scratch(PathBuf);
+
+impl Scratch {
+    /// A new directory `<what>-<process id>-<n>` among `runs`, with a
+    /// `tmp` in it, `n` this process's next. A name already there was left
+    /// by an earlier process with this id; it is passed over and never
+    /// removed, since this call did not make it.
+    fn make(runs: &Runs, what: &str) -> Result<Scratch> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let pid = std::process::id();
+        let scratch = loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = runs.dir(&format!("{what}-{pid}-{n}"));
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break Scratch(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+            }
+        };
+        let tmp = scratch.tmp();
+        std::fs::create_dir(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        Ok(scratch)
+    }
+
+    /// The `tmp` in it, a run's `SLUICE_TMP` there.
+    fn tmp(&self) -> PathBuf {
+        self.0.join("tmp")
+    }
+}
 
 impl Drop for Scratch {
     fn drop(&mut self) {
@@ -2698,10 +2735,8 @@ impl Tests for Checks {
         if text(tests, "runner")? != Some("moon") {
             return Ok(Vec::new());
         }
-        let scratch = Scratch(self.runs.dir(&format!("kept-out-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&scratch.0);
-        let tmp = scratch.0.join("tmp");
-        std::fs::create_dir_all(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let scratch = Scratch::make(&self.runs, "kept-out")?;
+        let tmp = scratch.tmp();
         let request = RunRequest {
             place: Place {
                 name: "kept-out".into(),
@@ -2739,10 +2774,8 @@ impl Tests for Checks {
         if text(&reading.tests, "runner")? != Some("moon") || reading.pairs.is_empty() {
             return Ok(vec![Reads::Every; reading.pairs.len()]);
         }
-        let scratch = Scratch(self.runs.dir(&format!("reading-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&scratch.0);
-        let tmp = scratch.0.join("tmp");
-        std::fs::create_dir_all(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let scratch = Scratch::make(&self.runs, "reading")?;
+        let tmp = scratch.tmp();
         let at = reading.pairs[0].1.clone();
         let tree = ReadingTree::make(
             &self.common,
@@ -2777,15 +2810,14 @@ impl Tests for Checks {
     }
 
     /// 147: `equip.working_copy` equipped through `equip.through` in a
-    /// scratch directory of the check seam's own, `.runs/equip-<pid>/`,
-    /// removed before it answers, with the environment a run there starts
-    /// from, of a place named `equip` with no ports. It takes no place and
-    /// is admitted against no bound (71): it runs no check.
+    /// scratch directory of this equip's own, `.runs/equip-<pid>-<n>/`,
+    /// which no other equip names, removed before it answers, with the
+    /// environment a run there starts from, of a place named `equip` with
+    /// no ports. It takes no place and is admitted against no bound (71):
+    /// it runs no check.
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
-        let scratch = Scratch(self.runs.dir(&format!("equip-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&scratch.0);
-        let tmp = scratch.0.join("tmp");
-        std::fs::create_dir_all(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let scratch = Scratch::make(&self.runs, "equip")?;
+        let tmp = scratch.tmp();
         let request = RunRequest {
             place: Place {
                 name: "equip".into(),
@@ -4646,6 +4678,104 @@ mod tests {
             let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
             assert!(tmp.starts_with(&runs), "{}", tmp.display());
             assert!(!tmp.exists(), "{} is left", tmp.display());
+            let left: Vec<_> = std::fs::read_dir(&runs)
+                .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{left:?}");
+        })
+    }
+
+    /// 147, 71: two equips at once in one process, as `sluice host` runs
+    /// them, each have a scratch directory of their own: each one's
+    /// toolchain runs while the other's does, in a directory the other
+    /// neither names nor removes, both pass, and neither leaves anything.
+    #[test]
+    fn two_equips_at_once_in_one_process_each_have_their_own_scratch() {
+        use std::sync::{Arc, Condvar, Mutex};
+        use weir_resident::children::{Call, Ended, Run};
+        /// Answers as [`moon_answers`] does, but holds each toolchain until
+        /// both are running, and keeps where each ran. Unlike the fake
+        /// host's, its calls run side by side.
+        struct Meeting {
+            tmps: Mutex<Vec<PathBuf>>,
+            met: Condvar,
+        }
+        impl Run for Meeting {
+            fn output(&self, call: Call) -> std::io::Result<Ended> {
+                let command = call.command();
+                if said(command).starts_with("devenv") {
+                    let tmp = command
+                        .get_envs()
+                        .find(|(k, _)| *k == "SLUICE_TMP")
+                        .and_then(|(_, v)| v.map(PathBuf::from))
+                        .expect("the toolchain's SLUICE_TMP");
+                    let mut tmps = self.tmps.lock().unwrap();
+                    tmps.push(tmp.clone());
+                    self.met.notify_all();
+                    let (tmps, waited) = self
+                        .met
+                        .wait_timeout_while(tmps, std::time::Duration::from_secs(30), |t| {
+                            t.len() < 2
+                        })
+                        .unwrap();
+                    if waited.timed_out() {
+                        return Err(std::io::Error::other("the other equip never ran"));
+                    }
+                    drop(tmps);
+                    if !tmp.exists() {
+                        return Err(std::io::Error::other(format!(
+                            "{} was removed while its toolchain ran",
+                            tmp.display()
+                        )));
+                    }
+                }
+                let out = moon_answers(Default::default(), "")(command, call.input())?;
+                Ok(Ended {
+                    status: Some(out.status),
+                    stopped: None,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    stdout_cut: false,
+                    stderr_cut: false,
+                })
+            }
+        }
+        crate::in_kit(|kit, _| {
+            let host = Host::new(kit.state(), "equip-two-at-once");
+            let fake = crate::runs::fake::Host::new();
+            let meeting = Arc::new(Meeting {
+                tmps: Mutex::default(),
+                met: Condvar::new(),
+            });
+            let checks = Checks::new(
+                &host.dir("repo.git"),
+                "sluice".into(),
+                instance(Vec::new()),
+                crate::programs::Programs::new(meeting.clone(), None, fake.clone()),
+            )
+            .with_running(host.dir("running"))
+            .with_processes(fake);
+            let request = moon_run(&host, "p1");
+            let equip = Equip {
+                working_copy: request.place.path.clone(),
+                tests: request.tests.clone(),
+                through: Through::Running,
+            };
+            let [first, second] = std::thread::scope(|s| {
+                let both = [
+                    s.spawn(|| checks.equip(&equip)),
+                    s.spawn(|| checks.equip(&equip)),
+                ];
+                both.map(|e| e.join().expect("an equip's thread"))
+            });
+            for equipped in [first, second] {
+                let equipped = equipped.unwrap();
+                assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
+            }
+            let tmps = meeting.tmps.lock().unwrap().clone();
+            assert_eq!(tmps.len(), 2, "{tmps:?}");
+            assert_ne!(tmps[0], tmps[1], "the two equips shared one scratch");
+            let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
             let left: Vec<_> = std::fs::read_dir(&runs)
                 .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
                 .unwrap_or_default();
