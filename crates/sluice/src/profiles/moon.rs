@@ -1355,7 +1355,7 @@ fn timestamp(ms: i64) -> String {
 /// record 0105): a manifest a key needs is missing from the store, the
 /// key's own or a dependency's at any depth, so the run kept no proof of
 /// the key. `task` is the task whose manifest is missing, `key` its key.
-/// Every other failure of [`check_key`] is a key the tree does not bear
+/// Every other failure of [`Walk::check`] is a key the tree does not bear
 /// out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoManifest {
@@ -1405,20 +1405,10 @@ impl std::error::Error for NotHeld {}
 pub const DEPENDENCY_MARKS: [&str; 4] =
     ["ignored", "passthrough", "outputs", "outputs-passthrough"];
 
-/// Design D9 (C.6): whether `key` is moon's key for `task` on the
-/// combination's tree, checked without running anything. moon keeps each
-/// task's hash manifest in its blob store under its key, the key the
-/// sha256 of the manifest; the manifest names the task, every input with
-/// the sha256 of its content, and each dependency's key or one of the
-/// four marks moon 2.6.1's `dep_hash_input` writes for a dependency that
-/// gives the task no key ([`DEPENDENCY_MARKS`]), which names no manifest
-/// and is walked no further (design D2 of the change
-/// `a-signed-run-without-a-sandbox-proves-its-passes`). Any other value
-/// that is not a key is refused. `blob` reads the store, `tree` a path of
-/// the combination's tree. A signer signs only keys this passes. Where a
-/// manifest the walk needs is missing, it fails with [`NoManifest`]; where
-/// a manifest names an input the tree does not hold, with [`NotHeld`].
-pub fn check_key(
+/// Whether `key` is moon's key for `task` on the tree `tree` reads, over
+/// the store `blob` reads ([`Walk::check`]): the units' one check.
+#[cfg(test)]
+fn check_key(
     key: &str,
     task: &str,
     blob: &dyn Fn(&str) -> Option<Vec<u8>>,
@@ -1427,10 +1417,10 @@ pub fn check_key(
     Walk::new(blob, tree).check(key, task)
 }
 
-/// [`check_key`] for each key of one run, over one store and one tree:
-/// a manifest walked whole and borne out is not walked again for another
-/// key that depends on it, and each input of the tree is read and hashed
-/// once, however many manifests name it.
+/// The check of each key of one run, over one store and one tree
+/// ([`Walk::check`]): a manifest walked whole and borne out is not walked
+/// again for another key that depends on it, and each input of the tree is
+/// read and hashed once, however many manifests name it.
 pub struct Walk<'a> {
     blob: &'a dyn Fn(&str) -> Option<Vec<u8>>,
     tree: &'a dyn Fn(&str) -> Option<Vec<u8>>,
@@ -1451,7 +1441,20 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// [`check_key`] of `key` for `task`.
+    /// Design D9 (C.6): whether `key` is moon's key for `task` on the
+    /// combination's tree, checked without running anything. moon keeps each
+    /// task's hash manifest in its blob store under its key, the key the
+    /// sha256 of the manifest; the manifest names the task, every input with
+    /// the sha256 of its content, and each dependency's key or one of the
+    /// four marks moon 2.6.1's `dep_hash_input` writes for a dependency that
+    /// gives the task no key ([`DEPENDENCY_MARKS`]), which names no manifest
+    /// and is walked no further (design D2 of the change
+    /// `a-signed-run-without-a-sandbox-proves-its-passes`). Any other value
+    /// that is not a key is refused. The walk's `blob` reads the store, and
+    /// its `tree` a path of the combination's tree. A signer signs only keys
+    /// this passes. Where a
+    /// manifest the walk needs is missing, it fails with [`NoManifest`]; where
+    /// a manifest names an input the tree does not hold, with [`NotHeld`].
     pub fn check(&self, key: &str, task: &str) -> Result<()> {
         self.go(key, task, 0)
     }

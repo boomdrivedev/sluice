@@ -258,11 +258,6 @@ pub struct Checks {
     /// How the look's calls reach the container engine: its sockets, or a
     /// unit test's fake.
     engine: Box<dyn engine::Transport>,
-    /// The link the active system is read from, when not the host's.
-    system_link: Option<PathBuf>,
-    /// The program a sandboxed run's reports are streamed with, when not
-    /// the host's.
-    log: Option<PathBuf>,
 }
 
 impl Checks {
@@ -278,8 +273,6 @@ impl Checks {
             pools: BTreeMap::new(),
             engines: None,
             engine: Box::new(engine::Sockets),
-            system_link: None,
-            log: None,
         }
     }
 
@@ -353,21 +346,6 @@ impl Checks {
         self
     }
 
-    /// The same profile, reading the active system from the link at
-    /// `path` in place of the host's (design D8).
-    pub fn with_system_link(mut self, path: PathBuf) -> Self {
-        self.system_link = Some(path);
-        self
-    }
-
-    /// The same profile, streaming a sandboxed run's reports with the
-    /// program at `path` in place of the host's `log` (design D5): how a
-    /// test stands for a log that cannot be streamed.
-    pub fn with_log(mut self, path: PathBuf) -> Self {
-        self.log = Some(path);
-        self
-    }
-
     /// The same profile, its runs' supervisors, release commands, groups
     /// and waits those of `processes`: a unit test's fake.
     #[cfg(test)]
@@ -379,16 +357,13 @@ impl Checks {
         self
     }
 
-    /// The link the active system is read from: the one this profile was
-    /// given, else the one [`SYSTEM_LINK_VAR`] names, else the host's
-    /// [`SYSTEM_LINK`] (design D1, D8).
+    /// The link the active system is read from: the one
+    /// [`SYSTEM_LINK_VAR`] names, else the host's [`SYSTEM_LINK`] (design
+    /// D1, D8).
     fn system_link(&self) -> PathBuf {
-        match &self.system_link {
-            Some(p) => p.clone(),
-            None => std::env::var_os(SYSTEM_LINK_VAR)
-                .filter(|v| !v.is_empty())
-                .map_or_else(|| PathBuf::from(SYSTEM_LINK), PathBuf::from),
-        }
+        std::env::var_os(SYSTEM_LINK_VAR)
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| PathBuf::from(SYSTEM_LINK), PathBuf::from)
     }
 
     /// Where the container engine is looked for: the endpoints this
@@ -2109,7 +2084,7 @@ impl Tests for Checks {
             Kind::Open => (None, None),
             Kind::Sandbox => {
                 let mark = run_mark(&dir, started_ms);
-                let log = self.log.clone().unwrap_or_else(|| PathBuf::from(LOG));
+                let log = PathBuf::from(LOG);
                 let watch = watch_argv(&log, &mark);
                 (Some(mark), Some(watch))
             }

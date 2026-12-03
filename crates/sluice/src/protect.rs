@@ -211,23 +211,13 @@ pub fn install_at(hooks: &Path, program: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// 124: put sluice's hook for `program` where the hook in place is
-/// sluice's for another, keeping the hook it chains, so a host whose
-/// sluice was upgraded is guarded by the newer one from its next request
-/// in the repository. Writes nothing where there is no hook, where it is
-/// someone else's or already `program`'s, or where the hooks directory is
-/// tracked: a hook is installed only by `sluice protect` and the requests
-/// that run sluice's work (ADR 0059). `true` when it wrote the hook.
-pub fn reinstall(dir: &Path, program: &Path) -> Result<bool> {
-    // No repository to find a hook in is the command's to report, and a
-    // tracked hooks directory holds no hook sluice wrote.
-    let Ok((hooks, None)) = located(dir) else {
-        return Ok(false);
-    };
-    reinstall_at(&hooks, program)
-}
-
-/// [`reinstall`], in the hooks folder `hooks`.
+/// 124: put sluice's hook for `program` in the hooks folder `hooks` where
+/// the hook in place is sluice's for another, keeping the hook it chains,
+/// so a host whose sluice was upgraded is guarded by the newer one from its
+/// next request in the repository. Writes nothing where there is no hook,
+/// or where it is someone else's or already `program`'s: a hook is
+/// installed only by `sluice protect` and the requests that run sluice's
+/// work (ADR 0059). `true` when it wrote the hook.
 pub fn reinstall_at(hooks: &Path, program: &Path) -> Result<bool> {
     let _turn = writing();
     let hook = hooks.join(HOOK);

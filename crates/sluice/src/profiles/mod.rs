@@ -50,6 +50,7 @@ use sluice_store::Recorded;
 /// The variables a multiplexer's pane names its session by, as the
 /// driver profile reads them (51): what nothing started outside a pane
 /// carries, sluice's host process among it (135; design D3).
+#[cfg(test)]
 pub fn session_variables() -> [&'static str; 2] {
     [worktrunk::herdr::PANE, worktrunk::herdr::SOCKET]
 }

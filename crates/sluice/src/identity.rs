@@ -290,7 +290,8 @@ impl CredentialCommand {
         }
     }
 
-    /// `self`, given `limit` to answer instead: a test's.
+    /// `self`, given `limit` to answer instead.
+    #[cfg(test)]
     pub fn limited(mut self, limit: Duration) -> CredentialCommand {
         self.limit = limit;
         self

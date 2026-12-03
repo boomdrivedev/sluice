@@ -213,6 +213,7 @@ impl Index {
     }
 
     /// How many bytes of the log it has read, all told.
+    #[cfg(test)]
     pub fn bytes_read(&self) -> u64 {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).read
     }

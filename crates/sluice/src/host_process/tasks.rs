@@ -434,13 +434,6 @@ impl Tasks {
         self
     }
 
-    /// The same tasks, a repository with nothing in play having its remote
-    /// asked every `every` at most: a test's minute.
-    pub fn asking_idle_every(mut self, every: Duration) -> Tasks {
-        Arc::get_mut(&mut self.0).expect("just made").idle_ask = every;
-        self
-    }
-
     /// How many times the schedulers woke, by what woke them.
     pub fn wakes(&self) -> Arc<Wakes> {
         self.0.wakes.clone()
