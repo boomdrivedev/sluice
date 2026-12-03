@@ -10529,7 +10529,7 @@ fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) ->
 #[test]
 fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
     use sluice_core::records::{CheckOutcome, RunState};
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = Fakes::new();
@@ -10659,7 +10659,7 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
 #[test]
 fn job_record_build_ends_the_run_with_what_the_key_signed() {
     use sluice_core::records::{CheckOutcome, RunState};
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = Fakes::new();
@@ -11621,7 +11621,7 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
 /// changes; a key of another spec refused, with nothing written
 #[test]
 fn init_codebuild_from_a_stack_appends_the_pool() {
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = setup();
@@ -11747,7 +11747,7 @@ fn fleet_policy(public: &str, rules: &str) -> String {
 /// A fake AWS holding the stack `sluice` for `acme/widgets`, its fleet
 /// growing to ten, the tests' host pointed at it.
 fn fleet_deployed() -> (support::aws::FakeAws, p256::ecdsa::SigningKey) {
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.deploy("sluice", "acme/widgets", 10);
     aws.point_here();
