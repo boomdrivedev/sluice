@@ -119,11 +119,22 @@ pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<Worktr
         let Some(repository) = repository else {
             return;
         };
-        // Watched and held as an `add` of the folder holds it, so its
-        // events and its documents come.
+        // Watched and held as a watch's `add` of the folder holds it, so
+        // its events and its documents come; where the host passes only
+        // when asked, its first document is asked now, as an `add` asks
+        // it (D14).
         super::note(&held, &repository);
         let events = held.worktree_events.subscribe(&repository);
         let documents = held.tasks.documents(&repository);
+        let _held = held
+            .tasks
+            .handle(&repository)
+            .following(super::protocol::FollowKind::Watch, false);
+        if held.named.asked_only {
+            held.tasks
+                .read(&repository, super::READ_TICK, super::read_for(), true)
+                .await;
+        }
         following_loop(read, events, documents, lines, token).await;
     });
     Followed {

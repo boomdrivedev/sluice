@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use sluice::host_process::protocol::{Added, FollowKind, Named, SubscriptionLine};
+use sluice::host_process::protocol::{
+    Added, FollowKind, Named, SubscriptionAsk, SubscriptionLine, WorktreeLine,
+};
 use weir_resident::children::Call;
 use weir_resident::kit::Kit;
 
@@ -211,6 +213,90 @@ fn document(sub: &mut sluice::host_process::client::Connection) -> serde_json::V
             Err(e) => panic!("the subscription ended: {e:#}"),
         }
     }
+}
+
+/// The next worktree line a subscription gets that `holds` holds, within
+/// a minute: each line it got before is said where none came.
+fn worktree_line(
+    sub: &mut sluice::host_process::client::Connection,
+    holds: impl Fn(&WorktreeLine) -> bool,
+) -> WorktreeLine {
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut got = Vec::new();
+    while Instant::now() < until {
+        match sub.line(Some(Duration::from_secs(1))) {
+            Ok(Some(SubscriptionLine::Worktree(w))) if holds(&w) => return w,
+            Ok(Some(line)) => got.push(format!("{line:?}")),
+            Ok(None) => {}
+            Err(e) => panic!("the subscription ended: {e:#}; it got {got:#?}"),
+        }
+    }
+    panic!("no such worktree line came; the subscription got {got:#?}")
+}
+
+/// `sluice host` serves a worktree's follow (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+/// follows a worktree"): asked, it reads the worktree's line with gix and
+/// sends it, its repository, top, branch, head and remotes, with the
+/// commits it is ahead of each branch the overview lists once that is
+/// read;
+/// a folder in no repository gets one line with no repository, and the
+/// subscription serves on.
+#[test]
+fn a_followed_worktree_gets_its_line() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "worktree-line", POLICY);
+        let origin = d.repo.bare_origin();
+        // The overview lists `main` once it has records.
+        d.land("b");
+        let dir = d.session("a");
+        let mut sub = d
+            .client(d.repo.dir())
+            .subscribe(Vec::new())
+            .expect("the host process");
+        sub.say(&SubscriptionAsk::Worktree {
+            worktree: dir.clone(),
+        })
+        .unwrap();
+        let line = worktree_line(&mut sub, |w| {
+            w.folder == dir && w.ahead.contains_key("main")
+        });
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(line.repository, Some(real(&d.repo.dir().join(".git"))));
+        assert_eq!(line.top, Some(real(&dir)));
+        assert_eq!(line.branch.as_deref(), Some("unit/a"));
+        assert_eq!(line.head, Some(d.repo.rev("unit/a")));
+        assert_eq!(line.ahead.get("main"), Some(&1), "{line:?}");
+        assert_eq!(
+            line.remotes,
+            [("origin".to_string(), origin.display().to_string())].into()
+        );
+
+        let nowhere = support::folder(&kit, "worktree-line-nowhere");
+        std::fs::create_dir_all(&nowhere).unwrap();
+        sub.say(&SubscriptionAsk::Worktree {
+            worktree: nowhere.clone(),
+        })
+        .unwrap();
+        let line = worktree_line(&mut sub, |w| w.folder == nowhere);
+        assert_eq!(
+            line,
+            WorktreeLine {
+                folder: nowhere,
+                ..Default::default()
+            }
+        );
+        sub.say(&SubscriptionAsk::Worktree {
+            worktree: dir.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            worktree_line(&mut sub, |w| w.folder == dir)
+                .branch
+                .as_deref(),
+            Some("unit/a")
+        );
+    });
 }
 
 /// A worktree of `repo` on `unit/<name>` off `main` under `d`'s sessions,
