@@ -603,6 +603,22 @@ pub fn worktree_top(dir: &Path) -> Result<Option<String>> {
     Ok(Some(top))
 }
 
+/// The commit that `rev` names, read by git in `folder`, or `None` where
+/// it names no commit.
+fn revision_in(folder: &Path, rev: &str) -> Result<Option<String>> {
+    let out = crate::workers::command("git", "git")
+        .current_dir(folder)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{rev}^{{commit}}"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .worker_output()?;
+    let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok((out.status.success() && !full.is_empty()).then_some(full))
+}
+
 /// The branch checked out in `dir`.
 fn checked_out(dir: &Path) -> Result<String> {
     let out = crate::workers::command("git", "git")
@@ -708,17 +724,7 @@ impl crate::exec::Host for Bound {
     fn revision(&self, rev: &str) -> Result<Option<String>> {
         // In the folder its caller runs in: a request's in `sluice host`
         // (the change `sluice-host-makes-each-change`, design D1).
-        let out = crate::workers::command("git", "git")
-            .current_dir(crate::caller::folder()?)
-            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-            .arg(format!("{rev}^{{commit}}"))
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .worker_output()?;
-        let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok((out.status.success() && !full.is_empty()).then_some(full))
+        revision_in(&crate::caller::folder()?, rev)
     }
 
     fn name(&self) -> String {
@@ -773,6 +779,95 @@ mod tests {
         std::fs::create_dir_all(dir.join("sluice/main")).unwrap();
         assert!(repository_gone(&dir), "a folder of records alone");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// git's answer, as `git` exits with `code` printing `stdout`.
+    fn git_says(code: i32, stdout: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// Each command line git is asked, with the folder it is asked in,
+    /// and the one answer it gives to all.
+    fn asking_git(
+        code: i32,
+        stdout: &'static str,
+    ) -> (
+        std::rc::Rc<std::cell::RefCell<Vec<(Vec<String>, Option<PathBuf>)>>>,
+        impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>,
+    ) {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let kept = asked.clone();
+        let answer = move |c: &std::process::Command, _: Option<&[u8]>| {
+            let words = c
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            kept.borrow_mut()
+                .push((words, c.get_current_dir().map(Path::to_path_buf)));
+            Ok(git_says(code, stdout))
+        };
+        (asked, answer)
+    }
+
+    /// A worktree's top is what git prints for it; a folder in no
+    /// worktree, a bare repository's among them, where git refuses or
+    /// prints nothing, has none (equip's and exec's working copy).
+    #[test]
+    fn a_folder_in_no_worktree_has_no_top() {
+        let (asked, answer) = asking_git(0, "/work/tree\n");
+        let top = crate::workers::answers::with(answer, || worktree_top(Path::new("/work/tree/a")));
+        assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(
+                vec!["rev-parse".to_string(), "--show-toplevel".to_string()],
+                Some(PathBuf::from("/work/tree/a"))
+            )]
+        );
+        for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
+            let (_, answer) = asking_git(code, stdout);
+            let top =
+                crate::workers::answers::with(answer, || worktree_top(Path::new("/bare.git")));
+            assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
+        }
+    }
+
+    /// A revision reads as the commit git names for it, asked in the
+    /// caller's folder; one git cannot verify as a commit, a revision no
+    /// branch or commit has among them, reads as none.
+    #[test]
+    fn a_revision_reads_as_the_commit_git_verifies() {
+        let full = "0123456789abcdef0123456789abcdef01234567";
+        let (asked, answer) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
+        let read =
+            crate::workers::answers::with(answer, || revision_in(Path::new("/work/tree"), "-main"));
+        assert_eq!(read.unwrap().as_deref(), Some(full));
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            asked.borrow().as_slice(),
+            [(
+                words(&[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    "-main^{commit}"
+                ]),
+                Some(PathBuf::from("/work/tree"))
+            )],
+            "a revision that starts with a dash is never read as an option"
+        );
+        for (code, stdout) in [(1, ""), (0, "")] {
+            let (_, answer) = asking_git(code, stdout);
+            let read =
+                crate::workers::answers::with(answer, || revision_in(Path::new("/w"), "nowhere"));
+            assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
+        }
     }
 
     // `sluice forge check` over a repository built with gix and the fake
