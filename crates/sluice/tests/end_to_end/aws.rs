@@ -61,3 +61,71 @@ fn the_aws_calls_over_http() {
         );
     });
 }
+
+/// `sluice pool check` is a `pool-check` request (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+/// are asks of sluice host"): `sluice host` builds the AWS configuration
+/// from the profile the command's `AWS_PROFILE` names, given to the SDK's
+/// loader, though its own environment keeps no `AWS_PROFILE`. Only that
+/// profile names the fake's address, so the check reaches the fake, reads
+/// who the host reaches AWS as there, and names it.
+#[cfg(feature = "tools")]
+#[test]
+fn pool_check_reads_aws_as_the_callers_profile() {
+    use crate::support::{self, OnDisk};
+    crate::support::in_kit(|kit| {
+        let aws = FakeAws::new();
+        aws.deploy("sluice", "acme/widgets", 10);
+        let served = aws.serve();
+        let home = support::folder(&kit, "pool-caller-home");
+        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        std::fs::write(
+            home.join(".aws/config"),
+            format!(
+                "[profile caller]\nendpoint_url = {}\nregion = us-east-1\n",
+                served.url()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".aws/credentials"),
+            "[caller]\naws_access_key_id = AKIATEST\naws_secret_access_key = test\n",
+        )
+        .unwrap();
+        let held = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let policy = format!(
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [branches.main]\ntimeout = \"45m\"\ntrust = [\"box\", \"codebuild\"]\nremote = \"origin\"\nsystems = [\"linux-x64\"]\n\
+             \n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\nsystems = []\n\
+             \n[signers.codebuild]\nkms = {{ key = \"{key}\", public = \"{public}\" }}\nsystems = [\"linux-x64\"]\n\
+             \n[pools.codebuild]\ncodebuild = {{ region = \"us-east-1\", sign = \"sluice-sign\" }}\nsigner = \"codebuild\"\n\
+             runners = {{ linux-x64 = \"sluice-run-linux-x64\" }}\n\
+             \n[systems]\nlinux-x64 = {{ os = \"linux\", arch = \"x86_64\" }}\n",
+            key = crate::support::aws::KEY,
+            public = crate::support::aws::public(&held)
+        );
+        let d = OnDisk::new(&kit, "pool-caller", &policy);
+        d.repo.bare_origin();
+        let mut c = d.command(d.repo.dir());
+        c.env("HOME", &home)
+            .env("AWS_PROFILE", "caller")
+            .env("AWS_REGION", "us-east-1")
+            .args(["pool", "check", "main"]);
+        let out = d.output(c);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            said.contains(&format!(
+                "arn:aws:sts::{ACCOUNT}:assumed-role/sluice-start/host"
+            )),
+            "{said}"
+        );
+        assert!(
+            !served.requests().is_empty(),
+            "the fake was not reached: {said}"
+        );
+    });
+}
