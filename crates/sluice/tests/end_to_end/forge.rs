@@ -229,9 +229,10 @@ mod tools {
     /// app 4242's bot's, reaches `o/r`, may push there, and `main`'s
     /// ruleset lets only the app through, which the operator's token
     /// alone is shown.
-    fn reached_by_a_command() -> support::http::Fake {
-        use support::http::{json as answer, Request};
-        support::http::Fake::start(|r: &Request| {
+    fn reached_by_a_command() -> support::fake_http::Fake {
+        use support::fake_http::json as answer;
+        use support::http::Request;
+        support::fake_http::Fake::start(|r: &Request| {
             let path = r.path.as_str();
             if path == "/graphql" {
                 return answer(

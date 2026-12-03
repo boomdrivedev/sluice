@@ -55,8 +55,8 @@ fn telemetry_goes_to_the_tables_collector_as_otlp_over_http() {
             }
         }
         let ok = |_: &support::http::Request| (200, Vec::new(), String::new());
-        let table = support::http::Fake::start(ok);
-        let session = support::http::Fake::start(ok);
+        let table = support::fake_http::Fake::start(ok);
+        let session = support::fake_http::Fake::start(ok);
         std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", session.url());
         std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "x-session=s3cr3t-session");
         std::env::set_var("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc");

@@ -3,8 +3,14 @@
 //! the host process takes a change of them up is proven by the units of
 //! `src/host_process/`.
 
-#[path = "support/mod.rs"]
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod folders;
+    pub mod kit;
+
+    pub use folders::*;
+    pub use kit::*;
+}
 
 use std::path::Path;
 

@@ -6,7 +6,16 @@
 //! it, its clock moved past the host's interval first, as a test that
 //! changes GitHub as a person would and then steps.
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+    pub mod folders;
+    pub mod kit;
+
+    pub use fake_host::*;
+    pub use folders::*;
+    pub use kit::*;
+}
 
 use sluice::Locked as _;
 use std::cell::Cell;

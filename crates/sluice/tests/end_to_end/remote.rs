@@ -19,7 +19,8 @@ use sluice::profiles::remote_refs::RemoteRefs;
 use sluice::retry;
 use sluice_seams::{Changes, Rev, State, Written};
 
-use crate::support::http::{is_push, takes, unavailable, Answer, Fake};
+use crate::support::fake_http::{is_push, takes, unavailable, Fake};
+use crate::support::http::Answer;
 use crate::support::{git_command, OnDisk, Repo};
 
 /// One try of `call` from `repo` to `remote`, by real git run through the

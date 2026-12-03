@@ -1,7 +1,12 @@
 //! `sluice preview`, `sluice previews` and `sluice release <preview>` over
 //! the fakes (previews-1 clauses 98 to 103).
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+
+    pub use fake_host::*;
+}
 
 use std::cell::Cell;
 

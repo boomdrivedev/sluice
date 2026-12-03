@@ -15,7 +15,8 @@ use sluice_forge_fake::FileForge;
 
 pub use sluice_forge_fake::api::{repo, Trouble, APP, INSTALLATION, TOKEN};
 
-use crate::support::http::{Fake, Request};
+use crate::support::fake_http::Fake;
+use crate::support::http::Request;
 use crate::support::Repo;
 use sluice::programs::Programs;
 use weir_resident::kit::Kit;

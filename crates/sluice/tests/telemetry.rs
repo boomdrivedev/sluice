@@ -3,7 +3,12 @@
 //! nothing at all unless telemetry is asked for. What it decides is the same with telemetry on or off, which the
 //! CLI's tests show with it off.
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+
+    pub use fake_host::*;
+}
 
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};

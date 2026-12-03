@@ -1,6 +1,18 @@
 //! The CLI over the fakes: the walkthrough's output and exits.
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod aws;
+    pub mod aws_here;
+    pub mod fake_host;
+    pub mod folders;
+    pub mod http;
+    pub mod kit;
+
+    pub use fake_host::*;
+    pub use folders::*;
+    pub use kit::*;
+}
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -10,6 +22,40 @@ use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED};
 use sluice_core::policy::POLICY_PATH;
 use sluice_fakes::Fakes;
 use sluice_seams::{Changes, Outcome, Rev, State};
+
+/// The fakes' host process on this thread sends `doc` to its subscribers,
+/// whatever the records hold, until the guard is dropped (design D6).
+pub fn host_sends(doc: &serde_json::Value) -> Sends {
+    host_sends_on(doc);
+    Sends
+}
+
+/// The fakes' host process on this thread sends `doc` from now on.
+pub fn host_sends_on(doc: &serde_json::Value) {
+    support::fake_host::SENDS.with(|s| *s.borrow_mut() = Some(doc.clone()));
+}
+
+/// The document the fakes' host process on this thread last sent a
+/// subscriber; `None` before the first.
+pub fn sent() -> Option<serde_json::Value> {
+    support::fake_host::SENT.with(|s| s.borrow().clone())
+}
+
+/// While it lives, the fakes' host process sends the document a test set.
+pub struct Sends;
+
+impl Drop for Sends {
+    fn drop(&mut self) {
+        support::fake_host::SENDS.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+/// The fakes' host process on this thread ends at its next ask, killed:
+/// it lets the reader's place go, answers that ask with nothing, and the
+/// next ask finds one started again, which takes the place afresh (129).
+pub fn end_host_process() {
+    support::fake_host::ENDS.with(|e| e.set(true));
+}
 
 const BRANCH: &str = "bolt/concurrent-units";
 
@@ -812,7 +858,7 @@ fn check_forecasts_a_branch_with_no_worktree() {
 /// host the branch is not at, with `#4` queued on it, `#1`'s work; while
 /// the records hold `#1` queued on the branch's tip. The reader, its
 /// document, `R`, and `#1`'s head.
-fn reader_of_four(f: &Fakes, tick: u64) -> (support::Sends, serde_json::Value, String, Rev) {
+fn reader_of_four(f: &Fakes, tick: u64) -> (Sends, serde_json::Value, String, Rev) {
     let tip = f.world.tip(BRANCH);
     let one = f.world.work(&tip, &[("plugin/lib/plan.py", Some("one"))]);
     f.world.session("unit/touches", "crw-1-unit-1", &one);
@@ -827,7 +873,7 @@ fn reader_of_four(f: &Fakes, tick: u64) -> (support::Sends, serde_json::Value, S
     b["revision"] = r.as_str().into();
     b["submissions"][0]["id"] = 4.into();
     doc["tick"] = tick.into();
-    let lead = support::host_sends(&doc);
+    let lead = host_sends(&doc);
     (lead, doc, r.as_str().to_string(), one)
 }
 
@@ -845,7 +891,7 @@ fn a_forecast_beside_a_reader_with_no_revision_forms_as_the_host_holds_it() {
         .as_object_mut()
         .unwrap()
         .remove("revision");
-    support::host_sends_on(&doc);
+    host_sends_on(&doc);
     work(
         &f,
         "unit/forecast",
@@ -2738,7 +2784,7 @@ fn watch_with_no_reader_writes_each_document() {
     );
     let written = RefCell::new(Vec::new());
     let between = |n: usize| {
-        written.borrow_mut().push(support::sent());
+        written.borrow_mut().push(sent());
         if n == 2 {
             sluice(
                 &f,
@@ -2768,7 +2814,7 @@ fn watch_with_no_reader_writes_each_document() {
 fn watch_follows_the_readers_document() {
     let f = setup();
     let doc = seven_testing();
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let pause = Between {
         n: Cell::new(0),
         rounds: 2,
@@ -2796,10 +2842,10 @@ fn watch_follows_each_change_once() {
     }]);
     let mut later = landed.clone();
     later["at"] = "2026-10-11T09:10:00Z".into();
-    let _reader = support::host_sends(&testing);
+    let _reader = host_sends(&testing);
     let between = |n: usize| match n {
-        1 => support::host_sends_on(&landed),
-        2 => support::host_sends_on(&later),
+        1 => host_sends_on(&landed),
+        2 => host_sends_on(&later),
         _ => {}
     };
     let pause = Between {
@@ -2864,7 +2910,7 @@ fn a_wait_with_no_reader_has_the_host_process_write_the_whole_overview() {
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     let (code, out) = sluice(&f, &["wait", "2"]);
     assert_eq!(code, LANDED, "{out}");
-    let doc = support::sent().expect("the reader's document");
+    let doc = sent().expect("the reader's document");
     assert_eq!(doc["schema"], "sluice/overview@1");
     let mut branches: Vec<&str> = doc["branches"]
         .as_array()
@@ -2884,7 +2930,7 @@ fn wait_follows_the_readers_progress() {
     f.world.hold_runs(true);
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
-    let _reader = support::host_sends(&one_testing(3));
+    let _reader = host_sends(&one_testing(3));
     let pause = Between {
         n: Cell::new(0),
         rounds: 2,
@@ -2926,7 +2972,7 @@ fn wait_out_of_time_prints_the_readers_record() {
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     let doc = as_the_work_of(&f, 1, one_testing(3));
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let (code, out) = sluice(&f, &["wait", "1", "--timeout", "2s", "--json"]);
     assert_eq!(code, sluice::WAITING, "{out}");
     let held = &doc["branches"][0]["submissions"][0];
@@ -2945,7 +2991,7 @@ fn a_wait_out_of_time_takes_no_other_works_record_from_the_reader() {
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     let doc = one_testing(3);
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let (code, out) = sluice(&f, &["wait", "1", "--timeout", "2s", "--json"]);
     assert_eq!(code, sluice::WAITING, "{out}");
     let other = &doc["branches"][0]["submissions"][0];
@@ -2976,7 +3022,7 @@ fn followed_wait_reports_its_landing() {
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     let (_, queued) = sluice(&f, &["overview", "--json"]);
-    let _reader = support::host_sends(&json(&queued));
+    let _reader = host_sends(&json(&queued));
     let between = |n: usize| {
         if n == 3 {
             // The reader's rounds land it, and its document says so.
@@ -2986,7 +3032,7 @@ fn followed_wait_reports_its_landing() {
             let (_, now) = sluice(&f, &["overview", "--json"]);
             let now = json(&now);
             assert_eq!(now["branches"][0]["submissions"], serde_json::json!([]));
-            support::host_sends_on(&now);
+            host_sends_on(&now);
         }
     };
     let pause = Between {
@@ -3014,14 +3060,14 @@ fn followed_wait_reports_its_withdrawal() {
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     let (_, queued) = sluice(&f, &["overview", "--json"]);
-    let _reader = support::host_sends(&json(&queued));
+    let _reader = host_sends(&json(&queued));
     let between = |n: usize| match n {
         1 => {
             sluice(&f, &["withdraw", "1"]);
         }
         2 => {
             let (_, now) = sluice(&f, &["overview", "--json"]);
-            support::host_sends_on(&json(&now));
+            host_sends_on(&json(&now));
         }
         _ => {}
     };
@@ -3074,9 +3120,7 @@ fn a_watchs_read_fails_and_then_succeeds() {
     f.world.hold_runs(true);
     let written = RefCell::new(Vec::new());
     let between = |n: usize| {
-        written
-            .borrow_mut()
-            .push(support::sent().expect("a document"));
+        written.borrow_mut().push(sent().expect("a document"));
         match n {
             1 => f.world.fail_state_list(Some(UNREADABLE)),
             2 => f.world.fail_state_list(None),
@@ -3110,8 +3154,8 @@ fn a_standing_failure_is_written_once() {
     let between = |n: usize| match n {
         1 => f.world.fail_state_list(Some(UNREADABLE)),
         2 => {
-            assert_failure(&support::sent().expect("a document"), UNREADABLE);
-            support::host_sends_on(&put);
+            assert_failure(&sent().expect("a document"), UNREADABLE);
+            host_sends_on(&put);
         }
         _ => {}
     };
@@ -3124,7 +3168,7 @@ fn a_standing_failure_is_written_once() {
     let (code, out) = sluice_with(&f, &pause, &["overview", "--json", "--watch"]);
     assert_eq!(code, sluice::STOPPED, "{out}");
     assert_eq!(pause.n.get(), 6, "{out}");
-    assert_eq!(support::sent(), Some(put.clone()));
+    assert_eq!(sent(), Some(put.clone()));
     let lines: Vec<serde_json::Value> = out.lines().map(json).collect();
     assert_eq!(lines.len(), 3, "{out}");
     assert_failure(&lines[1], UNREADABLE);
@@ -3168,7 +3212,7 @@ fn a_watch_survives_a_failed_write_of_the_readers_document() {
     let f = one_queued();
     // The host process's passes start its combination, which stays.
     f.world.hold_runs(true);
-    support::end_host_process();
+    end_host_process();
     let pause = Between {
         n: Cell::new(0),
         rounds: 3,
@@ -3187,10 +3231,10 @@ fn a_watch_survives_a_failed_write_of_the_readers_document() {
 fn a_follower_prints_the_readers_failure() {
     let f = setup();
     let doc = seven_testing();
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let between = |n: usize| match n {
-        1 => support::host_sends_on(&failure("HTTP 503")),
-        3 => support::host_sends_on(&doc),
+        1 => host_sends_on(&failure("HTTP 503")),
+        3 => host_sends_on(&doc),
         _ => {}
     };
     let pause = Between {
@@ -3246,8 +3290,8 @@ fn a_reader_wait_shows_a_branch_it_could_not_read() {
     let written = RefCell::new(None);
     let between = |n: usize| {
         if n == 1 {
-            *written.borrow_mut() = support::sent();
-            support::host_sends_on(&put);
+            *written.borrow_mut() = sent();
+            host_sends_on(&put);
         }
     };
     let pause = Between {
@@ -3275,7 +3319,7 @@ fn a_reader_wait_shows_a_branch_it_could_not_read() {
     assert_eq!(unread["unread"], UNREADABLE, "{doc}");
     assert_eq!(unread["submissions"], serde_json::json!([]), "{doc}");
     // Written once while the refusal stands.
-    assert_eq!(support::sent(), Some(put));
+    assert_eq!(sent(), Some(put));
     assert!(out.ends_with("still waiting: sluice wait 4\n"), "{out}");
     let (_, status) = sluice(&f, &["status", "4", "--json"]);
     assert_eq!(json(&status)["state"], "testing");
@@ -3300,11 +3344,11 @@ fn a_follower_wait_passes_over_the_readers_failure() {
     f.world.hold_runs(true);
     seven_queued(&f);
     let doc = seven_testing();
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let between = |n: usize| {
         if n == 1 {
             sluice(&f, &["withdraw", "7"]);
-            support::host_sends_on(&failure("HTTP 503"));
+            host_sends_on(&failure("HTTP 503"));
         }
     };
     let pause = Between {
@@ -3331,11 +3375,11 @@ fn a_follower_wait_out_of_time_on_a_failure() {
     f.world.hold_runs(true);
     seven_queued(&f);
     let doc = as_the_work_of(&f, 7, seven_testing());
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let step = Then(Cell::new(0), |n| {
         if n == 1 {
             sluice(&f, &["withdraw", "7"]);
-            support::host_sends_on(&failure("HTTP 503"));
+            host_sends_on(&failure("HTTP 503"));
         }
         true
     });
@@ -3387,7 +3431,7 @@ fn a_watch_ends_where_sluice_was_never_set_up() {
     assert_eq!(lines[0]["branches"], serde_json::json!([]), "{out}");
     assert_eq!(lines[0]["set_up"], false, "{out}");
     assert_eq!(
-        support::sent().map(|d| sluice::overview::untimed(&d)),
+        sent().map(|d| sluice::overview::untimed(&d)),
         Some(sluice::overview::untimed(&lines[0]))
     );
 }
@@ -3463,9 +3507,7 @@ fn a_failed_check_of_the_branches_is_a_read_refused() {
     f.world.fail_ref_list(Some(UNREADABLE));
     let written = RefCell::new(Vec::new());
     let between = |n: usize| {
-        written
-            .borrow_mut()
-            .push(support::sent().expect("a document"));
+        written.borrow_mut().push(sent().expect("a document"));
         if n == 1 {
             f.world.fail_ref_list(None);
         }
@@ -3484,7 +3526,7 @@ fn a_failed_check_of_the_branches_is_a_read_refused() {
     assert_eq!(written.into_inner(), [lines[0].clone()]);
     assert_eq!(lines[1]["set_up"], false, "{out}");
     assert_eq!(
-        support::sent().map(|d| sluice::overview::untimed(&d)),
+        sent().map(|d| sluice::overview::untimed(&d)),
         Some(sluice::overview::untimed(&lines[1]))
     );
 }
@@ -3498,10 +3540,10 @@ fn a_follower_ends_on_a_document_saying_the_repository_has_no_sluice() {
     let ended = no_sluice_doc();
     f.world.fail_state_list(Some(UNREADABLE));
     f.world.fail_ref_list(Some(UNREADABLE));
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let between = |n: usize| {
         if n == 1 {
-            support::host_sends_on(&ended);
+            host_sends_on(&ended);
         }
     };
     let pause = Between {
@@ -3528,7 +3570,7 @@ fn a_watch_goes_on_once_sluice_is_set_up_after_one_ended() {
     };
     let (code, out) = sluice_with(&f, &once, &["overview", "--json", "--watch"]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(support::sent().expect("a document")["set_up"], false);
+    assert_eq!(sent().expect("a document")["set_up"], false);
     f.world.hand_commit("main", &[(POLICY_PATH, Some(POLICY))]);
     let pause = Between {
         n: Cell::new(0),
@@ -3541,7 +3583,7 @@ fn a_watch_goes_on_once_sluice_is_set_up_after_one_ended() {
     assert_eq!(lines.len(), 1, "{out}");
     assert!(lines[0].get("set_up").is_none(), "{out}");
     assert_eq!(
-        support::sent().map(|d| sluice::overview::untimed(&d)),
+        sent().map(|d| sluice::overview::untimed(&d)),
         Some(sluice::overview::untimed(&lines[0]))
     );
 }
@@ -3556,10 +3598,10 @@ fn a_watch_that_starts_during_the_first_reading_waits_for_it() {
     let f = setup();
     let doc = seven_testing();
     // No document yet: the first reading of this holding is under way.
-    support::host_sends_on(&serde_json::Value::Null);
+    host_sends_on(&serde_json::Value::Null);
     let between = |n: usize| {
         if n == 2 {
-            support::host_sends_on(&doc);
+            host_sends_on(&doc);
         }
     };
     let pause = Between {
@@ -10516,7 +10558,7 @@ fn on_codebuild(public: &str) -> String {
 /// The run build of `claim`'s run on `main` the CodeBuild fake holds, its
 /// hand-over the zip of `ran` as CodeBuild recorded it; its ARN.
 fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) -> String {
-    let zip = support::aws::zip_of(ran);
+    let zip = support::aws_here::zip_of(ran);
     aws.put_object(
         "sluice-hand-over",
         "sluice-run-linux-x64/1/sluice-run.zip",
@@ -10532,7 +10574,7 @@ fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) ->
         ],
         Some((
             "arn:aws:s3:::sluice-hand-over/sluice-run-linux-x64/1/sluice-run.zip",
-            &support::aws::sha256(&zip),
+            &support::aws_here::sha256(&zip),
         )),
     )
 }
@@ -10593,7 +10635,7 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
         aws.put_object(
             "sluice-hand-over",
             "sluice-run-linux-x64/1/sluice-run.zip",
-            &support::aws::zip_of(&forged),
+            &support::aws_here::zip_of(&forged),
         );
         let differs = out.as_path().join("differs");
         let (code, said) = sluice(
@@ -12121,7 +12163,7 @@ fn a_one_shot_overview_beside_a_reader_prints_its_document() {
     assert_eq!(json(&out)["branches"], serde_json::json!([]));
     let mut doc = seven_testing();
     doc["tick"] = 3600.into();
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let (code, out) = sluice(&f, &["overview", "--json"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(json(&out)["branches"], serde_json::json!([]), "{out}");
@@ -12139,7 +12181,7 @@ fn the_home_view_beside_a_reader_counts_from_its_document() {
     assert_eq!(home(&f, "nowhere")["branches"], serde_json::json!([]));
     let mut doc = seven_testing();
     doc["tick"] = 3600.into();
-    let _reader = support::host_sends(&doc);
+    let _reader = host_sends(&doc);
     let v = home(&f, "nowhere");
     assert_eq!(v["branches"], serde_json::json!([]), "{v}");
     drop(doc);

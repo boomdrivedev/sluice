@@ -2,7 +2,14 @@
 //! tests in `docs/plans/phase-1-integrations.md`. It needs no tool, so it
 //! is in the fast tier.
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod folders;
+    pub mod kit;
+
+    pub use folders::*;
+    pub use kit::*;
+}
 
 use std::collections::BTreeMap;
 use std::time::Duration;

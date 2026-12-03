@@ -8,7 +8,16 @@
 //! contract test `tests/end_to_end/telemetry.rs`. Each test runs alone in a process of its own, since the
 //! exporters' subscriber is the process's.
 
-pub mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+    pub mod isolation;
+    pub mod kit;
+
+    pub use fake_host::*;
+    pub use isolation::*;
+    pub use kit::*;
+}
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
