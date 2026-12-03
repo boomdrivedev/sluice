@@ -147,17 +147,41 @@ becomes the same with `Call::with_input`. Each reads `Ended`: its exit is
 `status`, and no exit, or `stopped`, is a failure that names the call.
 
 What builds the profiles gives them their `Run`: `Children` in `sluice
-host`, served from the blocking pool, `Direct` in a command, a run's
-supervisor, a pool's job and the git hook, and the kit's `Scripted` or
-`Children` in a test. The two client starts with std's `Command` that
-weir's section names, `gh auth token` in `profiles/mod.rs` and `git
-symbolic-ref` in `init.rs`, take `Direct`. So do the starts of `sluice` and
-`wt` in `profiles/worktrunk/mod.rs` and `wt_submit.rs`, which weir's section
-does not name. `identity.rs`'s credential command and `profiles/checks.rs`'s
+host`, served from the blocking pool, a command's own child call in a
+command, as the next section says, and the kit's `Scripted` or `Children`
+in a test. `identity.rs`'s credential command and `profiles/checks.rs`'s
 equip steps take the `Run` that they are given. A command's start of
 `sluice host` in a session of its own stays in `host_process/client.rs`,
 and the hand-over's start in place stays: the latter replaces the
 process's image and starts no child.
+
+### A command runs its children as on main
+
+This change does not decide how a command runs git, `gh`, `wt` or
+`sluice`: the change `sluices-clients-reach-sluice-host-alone` takes those
+calls out of the commands. A command's children run as on main, in the
+command's own process group, with no record in sluice's state folder and
+no `Direct`.
+
+- `Programs::of_command` gives a command's profiles a child call that runs
+  each call as std's `Command` runs it, its input from an unnamed
+  temporary file. A call with its own limit, a release command or a
+  credential command, runs through weir-bounded, in a process group of its
+  own that its limit ends, as main ran it.
+- The client starts with std's `Command` stay as on main: `gh auth token`
+  in `profiles/mod.rs`, `git symbolic-ref` in `init.rs`, and the starts of
+  `sluice` and `wt` in `profiles/worktrunk/mod.rs` and `wt_submit.rs`. The
+  `sluice release` and `wt remove` that `wt submit` runs stay in its
+  process group, so the terminal's interrupt reaches them.
+- A command that runs a program makes nothing in sluice's state folder. A
+  release with nothing to free leaves the state folder as it was.
+
+Option not taken: a command's children through one `Direct` on sluice's
+host state folder, which weir's section names for `gh auth token` and `git
+symbolic-ref`. It records each child of a command in the state folder,
+starts the children of `wt submit` outside the terminal's process
+group, and decides how a command runs git while the next change removes
+those calls.
 
 ### What stays sluice's moves next to its use
 
@@ -174,11 +198,12 @@ process's image and starts no child.
 - `VAR`, `own_from_env` and `var` go. `Children::owner()` gives the
   supervisor's owner, and `Direct` reads it.
 
-### A process with no runtime starts its children through Direct
+### A run's supervisor and a pool's job start their children through Direct
 
-A command, a run's supervisor, a pool's job and the git hook each make one
-`Direct` with `Direct::new(host)`, `host` sluice's host state folder, which
-sluice makes where it is not. Where `WEIR_RESIDENT_OWNER` names `sluice
+A run's supervisor makes one `Direct` with `Direct::new(host)`, `host`
+sluice's host state folder, which sluice makes where it is not. A pool's
+job makes one there at each start of a run's supervisor, so a command that
+starts none makes nothing there. Where `WEIR_RESIDENT_OWNER` names `sluice
 host`, the records go to its `children/` under its name. Otherwise they go
 to the process's own folder under its own name.
 
@@ -395,8 +420,10 @@ never syncs and its clock is paused. It keeps its own harness.
 - Each repository's bound core is not `Send`, so it could not run through
   `Tasks::core` as it stands. This change makes it `Send`.
 - `tests/cloud.rs` cannot take `Kit::store`, which never syncs.
-- weir's section names two client starts with std's `Command`. The
-  worktrunk driver's four and `wt_submit.rs`'s two take `Direct` too.
+- weir's section gives `gh auth token` and `git symbolic-ref` a
+  command's `Direct`. A command's children run as on main, and the change
+  `sluices-clients-reach-sluice-host-alone` takes those calls out of the
+  commands.
 - The sweep returns nothing of what it ended, so `sluice host`'s log lines
   of the groups that a stopped host left go.
 - weir's section gave no core call whose panic comes back as words, and a
@@ -460,7 +487,10 @@ This design relies on these accepted claims:
 
 It relies on these proposed claims, which wait on the person:
 `each-process-a-tool-starts-goes-through-weir-residents-child-call` and
-`weir-residents-kit-makes-a-unit-test-the-easy-test`.
+`weir-residents-kit-makes-a-unit-test-the-easy-test`. It departs in part
+from the first: a command's children run as on main, not through
+weir-resident's child call, since the change
+`sluices-clients-reach-sluice-host-alone` takes them out of the commands.
 
 It departs in part from `workers-within-their-tools-limit@205585d82c6b`,
 as the decision on the limit says.

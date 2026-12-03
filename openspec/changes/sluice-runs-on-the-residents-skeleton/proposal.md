@@ -22,9 +22,10 @@ the person approved its design. Its section on sluice is this change's plan.
   `a-core-call-can-answer-its-panic-as-words`: `Tasks::core_caught` gives
   a core call's panic back to its caller as words.
 - `workers.rs` goes. `sluice host` starts each worker through `Children`. A
-  command, a run's supervisor, a pool's job and the git hook start each
-  process through `Direct`. Each seam of sluice's to a real program takes the
-  skeleton's `Run`.
+  run's supervisor and a pool's job start each process through `Direct`.
+  Each seam of sluice's to a real program takes the skeleton's `Run`. A
+  command runs each of its children as on main, in its own process group,
+  with no record in sluice's state folder.
 - A worker that `sluice host` drops now ends with its whole group. What is
   left of a worker's group once its leader ends is killed at once. weir's
   child call holds this, and weir's own tests prove it, so no spec of
@@ -63,6 +64,9 @@ the person approved its design. Its section on sluice is this change's plan.
 - The skeleton's socket, its `hello`, the start or reach of a resident, its
   hand-over and its end when idle. A command's start of `sluice host` in a
   session of its own stays as it is until a change of weir's designs them.
+- How a command runs git, `gh`, `wt` or `sluice`. The change
+  `sluices-clients-reach-sluice-host-alone` takes those calls out of the
+  commands.
 - The waits. No wait of sluice's reads its store, so sluice takes no
   `Watch`. Its watches on memory stay tokio's `watch`.
 - Any check of a pattern: no lint list, no crate ban, no count of tests and
