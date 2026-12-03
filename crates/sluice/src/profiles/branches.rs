@@ -13,7 +13,7 @@ use sluice_core::policy::{Policy, POLICY_PATH};
 use sluice_seams::{Branch, Formed, HostCopy, LandingCommit, Moved, Rev};
 
 use super::local_refs::LocalRefs;
-use super::pushed_refs::PushedRefs;
+use super::pushed_refs::{Git, PushedRefs, Transport};
 use crate::identity::Identity;
 use crate::retry;
 use crate::{Pusher, Pushers};
@@ -24,6 +24,8 @@ pub struct Branches {
     identity: Option<(Rc<dyn Identity>, PathBuf)>,
     /// The retry policy every call to a remote runs under (134).
     retry: Rc<retry::Policy>,
+    /// The way to every remote: git, or a unit test's fake.
+    transport: Rc<dyn Transport>,
     pushed: RefCell<BTreeMap<String, Rc<PushedRefs>>>,
     /// 129: each policy the routing read, by the revision it was read at:
     /// as far as guarding needs, or the words it was refused with; and the
@@ -54,10 +56,17 @@ impl Branches {
             local,
             identity,
             retry,
+            transport: Rc::new(Git),
             pushed: RefCell::default(),
             guarded: RefCell::default(),
             used: RefCell::default(),
         })
+    }
+
+    /// The same binding, reaching every remote through `transport`.
+    #[cfg(test)]
+    pub(crate) fn through(self, transport: Rc<dyn Transport>) -> Self {
+        Branches { transport, ..self }
     }
 
     /// 129: start a pass, a tick or a wait's read: the policies the last
@@ -222,8 +231,14 @@ impl Branches {
             return Ok(p.clone());
         }
         let p = Rc::new(
-            PushedRefs::open_as(&self.dir, remote, self.identity.clone(), self.retry.clone())
-                .with_context(|| format!("{branch}'s remote"))?,
+            PushedRefs::open_through(
+                &self.dir,
+                remote,
+                self.identity.clone(),
+                self.retry.clone(),
+                self.transport.clone(),
+            )
+            .with_context(|| format!("{branch}'s remote"))?,
         );
         self.pushed.borrow_mut().insert(remote.into(), p.clone());
         Ok(p)

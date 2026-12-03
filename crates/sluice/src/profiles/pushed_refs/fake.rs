@@ -1,0 +1,515 @@
+//! A unit test's way to a remote ([`Transport`]): the remote is a
+//! repository on the disk at the address the host's configuration names,
+//! built in the test's own process with gix, and each call moves refs
+//! and objects between it and the host's repository with gix, so no git
+//! runs (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
+//! Each call answers as git answers it, its exit, its porcelain lines and
+//! its words, as the end-to-end set's contract test of the way checks
+//! against real git: a fetch of a ref the remote lacks fetches nothing
+//! and says `couldn't find remote ref`; a push whose lease the remote's
+//! ref does not hold is `[rejected] (stale info)`; one the remote's hook
+//! declines is `[remote rejected]`, with the hook's words; a remote whose
+//! address holds no repository `does not appear to be a git repository`.
+//! Every fetch refspec is taken as forced, as each of sluice's is.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::process::ExitStatusExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Output};
+use std::rc::Rc;
+
+use anyhow::{anyhow, Result};
+use gix::ObjectId;
+use sluice_seams::Rev;
+
+use super::{Call, PushedRefs, Reach, Transport, Tried};
+use crate::profiles::local_refs::LocalRefs;
+use crate::scratch_repo::ScratchRepo;
+
+/// The fake way to every remote of a test.
+#[derive(Default)]
+pub(crate) struct Remotes {
+    /// Each call made, its command line after `git` as git would run it.
+    calls: RefCell<Vec<Vec<String>>>,
+    /// The refs a remote's hook declines, by the remote's path, with what
+    /// the hook says.
+    declines: RefCell<BTreeMap<(PathBuf, String), String>>,
+}
+
+impl Remotes {
+    pub fn new() -> std::rc::Rc<Remotes> {
+        std::rc::Rc::default()
+    }
+
+    /// Each call made so far, its command line after `git`.
+    pub fn calls(&self) -> Vec<Vec<String>> {
+        self.calls.borrow().clone()
+    }
+
+    /// How many calls so far began with `verb`: `fetch`, `push` or
+    /// `ls-remote`.
+    pub fn made(&self, verb: &str) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|l| l.first().map(String::as_str) == Some(verb))
+            .count()
+    }
+
+    /// The remote at `remote` declines every push to `name` from now on,
+    /// its hook saying `words`.
+    pub fn decline(&self, remote: &Path, name: &str, words: &str) {
+        self.declines
+            .borrow_mut()
+            .insert((remote.to_path_buf(), name.into()), words.into());
+    }
+}
+
+impl Transport for Remotes {
+    fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
+        self.calls.borrow_mut().push(call.line(reach.remote));
+        let local = LocalRefs::open(reach.git_dir)?;
+        let url = match local.remotes()?.iter().any(|r| r == reach.remote) {
+            true => local.remote_url(reach.remote)?,
+            false => reach.remote.to_string(),
+        };
+        let path = PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
+        let out = match LocalRefs::open(&path) {
+            Err(_) => not_there(&url),
+            Ok(remote) => match call {
+                Call::Fetch { refspecs, prune } => fetch(&local, &remote, refspecs, *prune)?,
+                Call::Push { refspec, lease } => {
+                    let declined = self.declines.borrow().iter().find_map(|((at, name), w)| {
+                        (*at == path && refspec.ends_with(&format!(":{name}"))).then(|| w.clone())
+                    });
+                    push(&local, &remote, &url, refspec, *lease, declined)?
+                }
+                Call::List { patterns } => list(&remote, patterns)?,
+            },
+        };
+        Ok(Tried {
+            out,
+            stopped: false,
+            asked: reach.speaker.is_some(),
+        })
+    }
+}
+
+/// What git prints for a remote whose address holds no repository.
+fn not_there(url: &str) -> Output {
+    exited(
+        128,
+        "",
+        &format!(
+            "fatal: '{url}' does not appear to be a git repository\n\
+             fatal: Could not read from remote repository.\n\n\
+             Please make sure you have the correct access rights\n\
+             and the repository exists.\n"
+        ),
+    )
+}
+
+fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
+    Output {
+        status: ExitStatus::from_raw(code << 8),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+/// Every ref of `repo`, by its whole name.
+fn refs(repo: &LocalRefs) -> Result<BTreeMap<String, Rev>> {
+    Ok(repo
+        .refs_under("refs/")?
+        .into_iter()
+        .map(|(rest, rev)| (format!("refs/{rest}"), rev))
+        .collect())
+}
+
+/// A fetch of `refspecs` from `remote` into `local`, each forced: nothing
+/// at all where an exact source is not on the remote.
+fn fetch(local: &LocalRefs, remote: &LocalRefs, refspecs: &[&str], prune: bool) -> Result<Output> {
+    let theirs = refs(remote)?;
+    let mut set: Vec<(String, Rev)> = Vec::new();
+    let mut gone: Vec<String> = Vec::new();
+    for spec in refspecs {
+        let spec = spec.trim_start_matches('+');
+        let (src, dst) = spec
+            .split_once(':')
+            .ok_or_else(|| anyhow!("the fake fetches only <src>:<dst>, not {spec}"))?;
+        match (src.strip_suffix('*'), dst.strip_suffix('*')) {
+            (Some(from), Some(to)) => {
+                let found: BTreeMap<&str, &Rev> = theirs
+                    .iter()
+                    .filter_map(|(name, rev)| name.strip_prefix(from).map(|rest| (rest, rev)))
+                    .collect();
+                for (rest, rev) in &found {
+                    set.push((format!("{to}{rest}"), (*rev).clone()));
+                }
+                if prune {
+                    for (rest, _) in local.refs_under(to)? {
+                        if !found.contains_key(rest.as_str()) {
+                            gone.push(format!("{to}{rest}"));
+                        }
+                    }
+                }
+            }
+            (None, None) => match theirs.get(src) {
+                Some(rev) => set.push((dst.into(), rev.clone())),
+                None => {
+                    return Ok(exited(
+                        128,
+                        "",
+                        &format!("fatal: couldn't find remote ref {src}\n"),
+                    ))
+                }
+            },
+            _ => anyhow::bail!("the fake fetches a pattern only into a pattern: {spec}"),
+        }
+    }
+    let (from, to) = (open(remote)?, open(local)?);
+    for (name, rev) in &set {
+        copy(&from, &to, id(rev)?)?;
+        local.write_ref(name, rev)?;
+    }
+    for name in gone {
+        local.delete_ref(&name)?;
+    }
+    Ok(exited(0, "", ""))
+}
+
+/// A push of `refspec` from `local` to `remote`, at `url`, leased as
+/// `lease` says, declined by the remote's hook with `declined`'s words.
+fn push(
+    local: &LocalRefs,
+    remote: &LocalRefs,
+    url: &str,
+    refspec: &str,
+    lease: Option<(&str, &str)>,
+    declined: Option<String>,
+) -> Result<Output> {
+    let force = refspec.starts_with('+');
+    let spec = refspec.trim_start_matches('+');
+    let (src, dst) = spec
+        .split_once(':')
+        .ok_or_else(|| anyhow!("the fake pushes only <src>:<dst>, not {refspec}"))?;
+    let line =
+        |flag: &str, summary: &str| format!("To {url}\n{flag}\t{src}:{dst}\t{summary}\nDone\n");
+    let failed = format!("error: failed to push some refs to '{url}'\n");
+    let current = remote.read_ref(dst)?;
+    if let Some((name, expected)) = lease {
+        let held = remote.read_ref(name)?;
+        if held.as_ref().map_or("", Rev::as_str) != expected {
+            return Ok(exited(1, &line("!", "[rejected] (stale info)"), &failed));
+        }
+    }
+    if let Some(words) = declined {
+        return Ok(exited(
+            1,
+            &line("!", "[remote rejected] (pre-receive hook declined)"),
+            &format!("remote: {words}\n{failed}"),
+        ));
+    }
+    if src.is_empty() {
+        let warned = match current {
+            Some(_) => {
+                remote.delete_ref(dst)?;
+                ""
+            }
+            None => "remote: warning: deleting a non-existent ref\n",
+        };
+        return Ok(exited(0, &line("-", "[deleted]"), warned));
+    }
+    let new = Rev::new(src);
+    if current.as_ref() == Some(&new) {
+        return Ok(exited(0, &line("=", "[up to date]"), ""));
+    }
+    let (from, to) = (open(local)?, open(remote)?);
+    if let (Some(old), false, None) = (&current, force, lease) {
+        if !from.has_object(id(old)?) {
+            return Ok(exited(1, &line("!", "[rejected] (fetch first)"), &failed));
+        }
+        if !descends(&from, id(&new)?, id(old)?)? {
+            return Ok(exited(
+                1,
+                &line("!", "[rejected] (non-fast-forward)"),
+                &failed,
+            ));
+        }
+    }
+    copy(&from, &to, id(&new)?)?;
+    remote.write_ref(dst, &new)?;
+    let summary = match &current {
+        None => "[new reference]".to_string(),
+        Some(old) => format!("{}..{}", old.short(), new.short()),
+    };
+    Ok(exited(
+        0,
+        &line(if current.is_none() { "*" } else { " " }, &summary),
+        "",
+    ))
+}
+
+/// `ls-remote --refs` of `patterns` on `remote`: each ref a pattern
+/// matches whole, by name.
+fn list(remote: &LocalRefs, patterns: &[&str]) -> Result<Output> {
+    let mut out = String::new();
+    for (name, rev) in refs(remote)? {
+        if patterns.iter().any(|p| matches(p, &name)) {
+            out.push_str(&format!("{rev}\t{name}\n"));
+        }
+    }
+    Ok(exited(0, &out, ""))
+}
+
+/// Whether `pattern`, where `*` matches any run of characters, `/` among
+/// them, matches all of `name`.
+fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((head, tail)) => {
+            let Some(rest) = name.strip_prefix(head) else {
+                return false;
+            };
+            (0..=rest.len())
+                .filter(|at| rest.is_char_boundary(*at))
+                .any(|at| matches(tail, &rest[at..]))
+        }
+    }
+}
+
+fn open(refs: &LocalRefs) -> Result<gix::Repository> {
+    gix::open(refs.git_dir()).map_err(|e| anyhow!("opening {}: {e}", refs.git_dir().display()))
+}
+
+fn id(rev: &Rev) -> Result<ObjectId> {
+    ObjectId::from_hex(rev.as_str().as_bytes()).map_err(|e| anyhow!("{rev}: {e}"))
+}
+
+/// Every object `tip` reaches that `to` lacks, copied from `from`.
+fn copy(from: &gix::Repository, to: &gix::Repository, tip: ObjectId) -> Result<()> {
+    let mut todo = vec![tip];
+    let mut seen = BTreeSet::new();
+    while let Some(at) = todo.pop() {
+        if !seen.insert(at) || to.has_object(at) {
+            continue;
+        }
+        let object = from
+            .find_object(at)
+            .map_err(|e| anyhow!("reading {at}: {e}"))?;
+        match object.kind {
+            gix::object::Kind::Commit => {
+                let commit = gix::objs::CommitRef::from_bytes(&object.data, gix::hash::Kind::Sha1)
+                    .map_err(|e| anyhow!("reading the commit {at}: {e}"))?;
+                todo.push(commit.tree());
+                todo.extend(commit.parents());
+            }
+            gix::object::Kind::Tree => {
+                let tree = gix::objs::TreeRef::from_bytes(&object.data, gix::hash::Kind::Sha1)
+                    .map_err(|e| anyhow!("reading the tree {at}: {e}"))?;
+                todo.extend(
+                    tree.entries
+                        .iter()
+                        .filter(|e| !e.mode.is_commit())
+                        .map(|e| e.oid.to_owned()),
+                );
+            }
+            gix::object::Kind::Tag => {
+                let tag = gix::objs::TagRef::from_bytes(&object.data, gix::hash::Kind::Sha1)
+                    .map_err(|e| anyhow!("reading the tag {at}: {e}"))?;
+                todo.push(tag.target());
+            }
+            gix::object::Kind::Blob => {}
+        }
+        gix::prelude::Write::write_buf(&to.objects, object.kind, &object.data)
+            .map_err(|e| anyhow!("writing {at}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Whether `tip` is `old` or descends from it, read in `repo`.
+fn descends(repo: &gix::Repository, tip: ObjectId, old: ObjectId) -> Result<bool> {
+    let mut todo = vec![tip];
+    let mut seen = BTreeSet::new();
+    while let Some(at) = todo.pop() {
+        if at == old {
+            return Ok(true);
+        }
+        if !seen.insert(at) {
+            continue;
+        }
+        let object = repo
+            .find_object(at)
+            .map_err(|e| anyhow!("reading {at}: {e}"))?;
+        let commit = gix::objs::CommitRef::from_bytes(&object.data, gix::hash::Kind::Sha1)
+            .map_err(|e| anyhow!("reading the commit {at}: {e}"))?;
+        todo.extend(commit.parents());
+    }
+    Ok(false)
+}
+
+/// A remote, `origin`, and the hosts that clone it, each a repository
+/// built in the test's process with gix, reached through one fake way.
+pub(crate) struct World {
+    pub remotes: Rc<Remotes>,
+    pub origin: ScratchRepo,
+    name: String,
+}
+
+impl World {
+    /// `origin`, its `main` a commit holding `files`; `name`, distinct
+    /// for each test, names the test's folders.
+    pub fn new(name: &str, files: &[(&str, &str)]) -> World {
+        let origin = ScratchRepo::new(&format!("{name}-origin"));
+        let main = origin.commit(&[], files);
+        origin.set_ref("refs/heads/main", &main);
+        World {
+            remotes: Remotes::new(),
+            origin,
+            name: name.into(),
+        }
+    }
+
+    /// A host's clone of `origin`, as `git clone` leaves one: the remote
+    /// `origin`, a tracking ref of each of origin's branches, and its own
+    /// `main` at origin's. The clone's own fetch is not among the calls
+    /// the world's way counts.
+    pub fn clone(&self, host: &str) -> ScratchRepo {
+        let repo = ScratchRepo::new(&format!("{}-{host}", self.name));
+        repo.config(&format!(
+            "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+            self.origin.path().display()
+        ));
+        self.fetch_through(&Remotes::default(), &repo, &[TRACKING]);
+        let main = LocalRefs::open(repo.path())
+            .unwrap()
+            .read_ref("refs/remotes/origin/main")
+            .unwrap();
+        if let Some(main) = main {
+            repo.set_ref("refs/heads/main", &main);
+        }
+        repo
+    }
+
+    /// A fetch of `refspecs` from `origin` into `repo`, as a person's own
+    /// `git fetch` makes it, not counted among the way's calls.
+    pub fn fetch(&self, repo: &ScratchRepo, refspecs: &[&str]) {
+        self.fetch_through(&Remotes::default(), repo, refspecs);
+    }
+
+    fn fetch_through(&self, way: &Remotes, repo: &ScratchRepo, refspecs: &[&str]) {
+        let call = Call::Fetch {
+            refspecs,
+            prune: false,
+        };
+        let tried = way.call(&reach(repo), &call).unwrap();
+        assert!(tried.out.status.success(), "{:?}", tried.out);
+    }
+
+    /// `rev`, an object `repo` holds, pushed to `origin` as `name` whatever
+    /// it held, as another host's `git push` sets it, not counted among the
+    /// way's calls.
+    pub fn push(&self, repo: &ScratchRepo, rev: &Rev, name: &str) {
+        let refspec = format!("+{rev}:{name}");
+        let call = Call::Push {
+            refspec: &refspec,
+            lease: None,
+        };
+        let tried = Remotes::default().call(&reach(repo), &call).unwrap();
+        assert!(tried.out.status.success(), "{:?}", tried.out);
+    }
+
+    /// `origin`'s `branch` moved on by a commit over it that writes
+    /// `files`, as another host's push moves it: the commit.
+    pub fn moved(&self, branch: &str, files: &[(&str, &str)]) -> Rev {
+        let name = format!("refs/heads/{branch}");
+        let at = self.on_origin(&name).expect("origin holds the branch");
+        let moved = commit_over(&self.origin, &at, files);
+        self.origin.set_ref(&name, &moved);
+        moved
+    }
+
+    /// The revision `origin`'s ref `name` holds.
+    pub fn on_origin(&self, name: &str) -> Option<Rev> {
+        LocalRefs::open(self.origin.path())
+            .unwrap()
+            .read_ref(name)
+            .unwrap()
+    }
+
+    /// `repo`'s pushed refs of `origin` through the world's way, its retry
+    /// policy's pauses skipped.
+    pub fn pushed(&self, repo: &ScratchRepo) -> PushedRefs {
+        self.pushed_as(repo, None)
+    }
+
+    /// As [`World::pushed`], reaching `origin` as `identity` where there
+    /// is one.
+    pub fn pushed_as(
+        &self,
+        repo: &ScratchRepo,
+        identity: Option<Rc<dyn crate::identity::Identity>>,
+    ) -> PushedRefs {
+        let identity = identity.map(|i| (i, PathBuf::from("sluice")));
+        let policy = Rc::new(crate::retry::Policy::command().recording());
+        PushedRefs::open_through(
+            repo.path(),
+            "origin",
+            identity,
+            policy,
+            self.remotes.clone(),
+        )
+        .unwrap()
+    }
+}
+
+/// The refspec of a clone's tracking refs.
+pub(crate) const TRACKING: &str = "+refs/heads/*:refs/remotes/origin/*";
+
+/// A commit of `repo`'s over `parent`, its tree `parent`'s with `files`
+/// written over it, as a person's commit of those files makes it.
+pub(crate) fn commit_over(repo: &ScratchRepo, parent: &Rev, files: &[(&str, &str)]) -> Rev {
+    let mut tree: BTreeMap<String, String> = LocalRefs::open(repo.path())
+        .unwrap()
+        .tree_files(parent.as_str())
+        .unwrap()
+        .into_iter()
+        .map(|(path, (_, bytes))| (path, String::from_utf8(bytes).unwrap()))
+        .collect();
+    for (path, text) in files {
+        tree.insert(path.to_string(), text.to_string());
+    }
+    let all: Vec<(&str, &str)> = tree.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    repo.commit(&[parent], &all)
+}
+
+/// A try from `repo` to its `origin`, on the host's own credentials.
+fn reach(repo: &ScratchRepo) -> Reach<'_> {
+    Reach {
+        git_dir: repo.path(),
+        common_dir: repo.path(),
+        remote: "origin",
+        speaker: None,
+        held: None,
+        limit: std::time::Duration::from_secs(600),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::matches;
+
+    /// The fake lists refs as `git ls-remote` matches its patterns: whole
+    /// names, `*` across `/`.
+    #[test]
+    fn a_pattern_matches_whole_names_across_slashes() {
+        assert!(matches("refs/sluice/state/*", "refs/sluice/state/bolt/x"));
+        assert!(matches("refs/heads/main", "refs/heads/main"));
+        assert!(!matches("refs/heads/main", "refs/heads/main2"));
+        assert!(!matches(
+            "refs/sluice/logs/main/*",
+            "refs/sluice/logs/mainly/c1"
+        ));
+    }
+}

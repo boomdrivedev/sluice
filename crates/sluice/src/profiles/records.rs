@@ -1115,7 +1115,9 @@ impl State for Records {
                     continue;
                 }
                 let p = self.branches.pushed_refs(&remote)?;
-                let out = p.remote_git(&["ls-remote", "--refs"], &["refs/sluice/state/*"])?;
+                let out = p.remote_git(super::pushed_refs::Call::List {
+                    patterns: &["refs/sluice/state/*"],
+                })?;
                 if !out.status.success() {
                     // A remote out of reach lists nothing here; a branch
                     // already routed is read as last fetched (80).
@@ -1250,5 +1252,845 @@ impl State for Records {
             None => self.local.put_progress(branch, candidate, tasks),
             Some(r) => r.put_progress(branch, candidate, tasks),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    use sluice_core::records::{parse_lines, to_line, HomeDoc, ResultKind, ResultLine, HOME_FILE};
+    use sluice_seams::{Changes, Enforced, Outcome, ResultAsk, Rev, State, Written};
+    use ssh_key::{Algorithm, PrivateKey};
+
+    use super::Records;
+    use crate::profiles::branches::Branches;
+    use crate::profiles::local_files::LocalFiles;
+    use crate::profiles::local_refs::LocalRefs;
+    use crate::profiles::pushed_refs::fake::{commit_over, World, TRACKING};
+    use crate::profiles::remote_refs::{RemoteRefs, Signing};
+    use crate::scratch_repo::ScratchRepo;
+
+    fn key() -> PrivateKey {
+        PrivateKey::random(&mut rand_core::OsRng, Algorithm::Ed25519).unwrap()
+    }
+
+    fn put(files: &[(&str, &str)]) -> Changes {
+        Changes {
+            put: files
+                .iter()
+                .map(|(p, b)| (p.to_string(), b.as_bytes().to_vec()))
+                .collect(),
+            ..Changes::default()
+        }
+    }
+
+    /// A policy keeping `main` and `release` on origin, naming each signer
+    /// in `signers` with its keys, every one trusted.
+    fn signers_policy(signers: &[(&str, &[&PrivateKey])]) -> String {
+        let mut out = String::new();
+        for (name, keys) in signers {
+            let lines: Vec<String> = keys
+                .iter()
+                .map(|k| format!("{name} {}", k.public_key().to_openssh().unwrap()))
+                .collect();
+            out += &format!("[signers.{name}]\nssh = \"{}\"\n\n", lines.join("\\n"));
+        }
+        let trust: Vec<String> = signers.iter().map(|(n, _)| format!("\"{n}\"")).collect();
+        for b in ["main", "release"] {
+            out += &format!(
+                "[branches.{b}]\nremote = \"origin\"\ntrust = [{}]\n\n",
+                trust.join(", ")
+            );
+        }
+        out
+    }
+
+    /// A world whose `origin` holds `main` with `policy` as its policy.
+    fn under(name: &str, policy: &str) -> World {
+        World::new(name, &[(".config/sluice.toml", policy)])
+    }
+
+    /// `repo`'s records, as a command binds them, reaching `origin`
+    /// through the world's way and signing as `signing` where it names a
+    /// signer and the file of its key.
+    fn records_signing(
+        world: &World,
+        repo: &ScratchRepo,
+        signing: Option<crate::instance::Signing>,
+    ) -> Records {
+        let policy = Rc::new(crate::retry::Policy::command().recording());
+        let branches = Branches::open_as(repo.path(), None, policy)
+            .unwrap()
+            .through(world.remotes.clone());
+        Records::new(&repo.git_dir(), branches, signing)
+    }
+
+    /// `repo`'s records, as a command binds them, verifying nothing it
+    /// signs.
+    fn records(world: &World, repo: &ScratchRepo) -> Records {
+        records_signing(world, repo, None)
+    }
+
+    /// `repo`'s records of `origin` alone, as another host's profile
+    /// writes them, signing as `signing` where it names a signer.
+    fn remote(
+        world: &World,
+        repo: &ScratchRepo,
+        signing: Option<(&str, &PrivateKey)>,
+    ) -> RemoteRefs {
+        RemoteRefs::new(
+            &repo.git_dir(),
+            Rc::new(world.pushed(repo)),
+            signing.map(|(signer, key)| Signing {
+                signer: signer.into(),
+                key: key.clone(),
+            }),
+        )
+    }
+
+    /// A key file of `k`'s, as a host's `[signing]` names one, in a folder
+    /// the test keeps.
+    fn key_file(k: &PrivateKey) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signing");
+        k.write_openssh_file(&path, ssh_key::LineEnding::LF)
+            .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        (dir, path)
+    }
+
+    /// The revision `repo`'s ref `name` holds.
+    fn at(repo: &ScratchRepo, name: &str) -> Rev {
+        LocalRefs::open(repo.path())
+            .unwrap()
+            .read_ref(name)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name} is in the repository"))
+    }
+
+    /// `branch` of `repo` moved on by a commit over it holding `files`,
+    /// pushed to `origin` with its tracking ref, as `git push` leaves
+    /// them: the commit.
+    fn pushed_change(
+        world: &World,
+        repo: &ScratchRepo,
+        branch: &str,
+        files: &[(&str, &str)],
+    ) -> Rev {
+        let name = format!("refs/heads/{branch}");
+        let from = at(repo, &name);
+        let moved = commit_over(repo, &from, files);
+        repo.set_ref(&name, &moved);
+        world.push(repo, &moved, &name);
+        repo.set_ref(&format!("refs/remotes/origin/{branch}"), &moved);
+        moved
+    }
+
+    /// A branch `name` of `repo` made from `from` by a commit holding
+    /// `files`, pushed to `origin` as a person pushes a branch where
+    /// `push` says so: the commit.
+    fn branch(
+        world: &World,
+        repo: &ScratchRepo,
+        name: &str,
+        from: &str,
+        files: &[(&str, &str)],
+        push: bool,
+    ) -> Rev {
+        let base = at(repo, &format!("refs/heads/{from}"));
+        let made = commit_over(repo, &base, files);
+        repo.set_ref(&format!("refs/heads/{name}"), &made);
+        if push {
+            world.push(repo, &made, &format!("refs/heads/{name}"));
+            repo.set_ref(&format!("refs/remotes/origin/{name}"), &made);
+        }
+        made
+    }
+
+    fn ran(task: &str, outcome: Outcome) -> ResultLine {
+        ResultLine {
+            schema: sluice_core::records::RESULT_SCHEMA.into(),
+            at: "2026-10-19T12:00:00Z".into(),
+            kind: ResultKind::Ran,
+            task: task.into(),
+            hash: format!("{task}-key"),
+            outcome,
+            host: Some("box".into()),
+            executor: Some(Enforced {
+                kind: "container".into(),
+                confined: true,
+                processors: None,
+                memory: None,
+                network: None,
+                docker: false,
+                grant: None,
+            }),
+            branch: "main".into(),
+            combination: Rev::new("c0ffee"),
+            worktree: None,
+            system: Some("linux-x64".into()),
+            signer: None,
+            took_ms: None,
+            attempts: None,
+        }
+    }
+
+    /// A pass of `task` on a combination of `branch`.
+    fn passed_on(task: &str, branch: &str) -> ResultLine {
+        let mut l = ran(task, Outcome::Pass);
+        l.branch = branch.into();
+        l
+    }
+
+    /// `ls` signed as `signer` with `k`, added to its ref on origin from
+    /// `repo`.
+    fn sign(world: &World, repo: &ScratchRepo, signer: &str, k: &PrivateKey, ls: &[ResultLine]) {
+        let bytes: Vec<u8> = ls.iter().flat_map(to_line).collect();
+        remote(world, repo, Some((signer, k)))
+            .record_results(&bytes)
+            .unwrap();
+    }
+
+    /// The tasks of the signed runs `branch`'s gate reads, in order.
+    fn signed(r: &Records, branch: &str) -> Vec<String> {
+        let mut tasks: Vec<String> =
+            parse_lines::<ResultLine>(&r.results_for(branch, &ResultAsk::every()).unwrap())
+                .unwrap()
+                .into_iter()
+                .filter(|l| l.signer.is_some())
+                .map(|l| l.task)
+                .collect();
+        tasks.sort();
+        tasks
+    }
+
+    /// A host whose `main` and `release` keep their records on origin,
+    /// each branch's records written once from another host: the world,
+    /// this host's clone, and the other host's records of origin, with
+    /// its clone.
+    fn asked(name: &str) -> (World, ScratchRepo, (RemoteRefs, ScratchRepo)) {
+        let world = under(name, &signers_policy(&[("box", &[&key()])]));
+        let main = world.on_origin("refs/heads/main").unwrap();
+        world.origin.set_ref("refs/heads/release", &main);
+        let a = world.clone("a");
+        a.set_ref("refs/heads/release", &main);
+        let b = world.clone("b");
+        let other = remote(&world, &b, None);
+        for branch in ["main", "release"] {
+            other
+                .write(branch, 0, put(&[("branch.json", "{}\n")]))
+                .unwrap();
+        }
+        (world, a, (other, b))
+    }
+
+    /// `other`'s next write of `branch`'s records.
+    fn write_elsewhere(other: &RemoteRefs, branch: &str) {
+        let at = other.read(branch).unwrap().version;
+        let mut c = Changes::default();
+        c.append.insert("log.jsonl".into(), b"{}\n".to_vec());
+        assert!(matches!(
+            other.write(branch, at, c).unwrap(),
+            Written::Written(_)
+        ));
+    }
+
+    /// 129: a tick's ask of origin is one fetch for both branches'
+    /// records, each read from what it brought with no fetch of its own;
+    /// a branch whose records are added on origin is listed after the
+    /// next ask.
+    #[test]
+    fn one_ask_brings_every_branchs_records() {
+        let (world, a, (other, _b)) = asked("records-ask");
+        let r = records(&world, &a);
+        r.refresh().unwrap();
+        let before = world.remotes.made("fetch");
+        r.refresh().unwrap();
+        assert_eq!(
+            world.remotes.made("fetch"),
+            before + 1,
+            "one fetch for two branches"
+        );
+        for branch in ["main", "release"] {
+            let held = r.read_held(branch).unwrap();
+            assert_eq!(held.version, 1, "{branch}");
+            assert_eq!(held.files["branch.json"], b"{}\n", "{branch}");
+            assert_eq!(r.stale(branch), None, "{branch}");
+        }
+        assert_eq!(
+            world.remotes.made("fetch"),
+            before + 1,
+            "held, nothing fetched"
+        );
+        assert_eq!(r.branches().unwrap(), ["main", "release"]);
+
+        other
+            .write("bolt/y", 0, put(&[("branch.json", "{}\n")]))
+            .unwrap();
+        assert_eq!(r.branches().unwrap(), ["main", "release"]);
+        r.refresh().unwrap();
+        assert_eq!(r.branches().unwrap(), ["bolt/y", "main", "release"]);
+    }
+
+    /// 129, 80, 133: an ask origin refuses leaves both branches read as
+    /// last fetched, each stale in the remote's words, and fails nothing;
+    /// the next ask, answered, ends it.
+    #[test]
+    fn a_refused_ask_leaves_every_branch_as_last_fetched() {
+        let (world, a, (other, _b)) = asked("records-ask-refused");
+        let r = records(&world, &a);
+        r.refresh().unwrap();
+        write_elsewhere(&other, "main");
+        let away = world.origin.path().with_extension("away");
+        std::fs::rename(world.origin.path(), &away).unwrap();
+        let refreshed = r.refresh();
+        let held: Vec<_> = ["main", "release"]
+            .iter()
+            .map(|b| (r.read_held(b).unwrap().version, r.stale(b)))
+            .collect();
+        std::fs::rename(&away, world.origin.path()).unwrap();
+        refreshed.unwrap();
+        for (version, stale) in held {
+            assert_eq!(version, 1, "as last fetched");
+            let stale = stale.expect("stale");
+            assert_eq!(stale.remote, "origin");
+            assert!(
+                stale
+                    .said
+                    .contains("does not appear to be a git repository"),
+                "{stale:?}"
+            );
+        }
+        r.refresh().unwrap();
+        assert_eq!(r.stale("main"), None);
+        assert_eq!(r.read_held("main").unwrap().version, 2);
+    }
+
+    /// 129: a round's read of a branch still fetches its records, whatever
+    /// the tick's ask brought.
+    #[test]
+    fn a_rounds_read_still_fetches_its_branch() {
+        let (world, a, (other, _b)) = asked("records-ask-round");
+        let r = records(&world, &a);
+        r.refresh().unwrap();
+        write_elsewhere(&other, "main");
+        let before = world.remotes.made("fetch");
+        assert_eq!(r.read_held("main").unwrap().version, 1);
+        assert_eq!(world.remotes.made("fetch"), before);
+        assert_eq!(r.read("main").unwrap().version, 2);
+        assert_eq!(world.remotes.made("fetch"), before + 1);
+        assert_eq!(r.read_held("main").unwrap().version, 2);
+    }
+
+    /// A world whose `main` names `main`'s signers and whose `release`, a
+    /// branch of it on origin too, names `release`'s; and a host's clone
+    /// holding both.
+    fn branches_on_origin(
+        name: &str,
+        main: &[(&str, &[&PrivateKey])],
+        release: &[(&str, &[&PrivateKey])],
+    ) -> (World, ScratchRepo) {
+        let world = under(name, &signers_policy(main));
+        let a = world.clone("a");
+        let policy = signers_policy(release);
+        branch(
+            &world,
+            &a,
+            "release",
+            "main",
+            &[(".config/sluice.toml", &policy)],
+            true,
+        );
+        (world, a)
+    }
+
+    /// 78, 27, rule core.22: `main` lists key A for `box` and `release`
+    /// key B; each branch's runs are verified with its own key, whichever
+    /// branch one binding reads first.
+    #[test]
+    fn each_branch_reads_runs_with_its_own_key_whichever_is_read_first() {
+        let (ka, kb) = (key(), key());
+        let (world, a) =
+            branches_on_origin("records-own-keys", &[("box", &[&ka])], &[("box", &[&kb])]);
+        sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
+        sign(&world, &a, "box", &kb, &[passed_on("b:test", "release")]);
+        for order in [["main", "release"], ["release", "main"]] {
+            let r = records(&world, &a);
+            let read: BTreeMap<&str, Vec<String>> =
+                order.iter().map(|b| (*b, signed(&r, b))).collect();
+            assert_eq!(read["main"], ["a:test"], "read {order:?}");
+            assert_eq!(read["release"], ["b:test"], "read {order:?}");
+        }
+    }
+
+    /// 78, 87, rule core.22: a host signing as `box` with key A has runs
+    /// that count for `main`, whose policy lists A, and none for
+    /// `release`, whose policy lists B for `box`; a host that signs
+    /// nothing has none; each branch's list is read once at a revision.
+    #[test]
+    fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
+        let (ka, kb) = (key(), key());
+        let (world, a) =
+            branches_on_origin("records-own-claims", &[("box", &[&ka])], &[("box", &[&kb])]);
+        let (_keys, path) = key_file(&ka);
+        let r = records_signing(
+            &world,
+            &a,
+            Some(crate::instance::Signing {
+                signer: "box".into(),
+                key: path,
+            }),
+        );
+        let (main, release) = (at(&a, "refs/heads/main"), at(&a, "refs/heads/release"));
+        assert!(r.verifies_own("main", &main).unwrap());
+        assert!(!r.verifies_own("release", &release).unwrap());
+        assert!(!records(&world, &a).verifies_own("main", &main).unwrap());
+        assert_eq!(r.lists_read(), 2, "no read again at a revision read");
+        assert!(r.verifies_own("main", &main).unwrap());
+        assert_eq!(r.lists_read(), 2);
+    }
+
+    /// 78, 56, rule core.31: a signer only the second branch names counts
+    /// for it; a key added to `main` on origin while a binding lives
+    /// counts once the host fetched the revision, its policy read again
+    /// once for the move and not again while the revision stands.
+    #[test]
+    fn a_signer_only_the_second_branch_names_and_a_key_added_later_count() {
+        let (ka, kb, kc) = (key(), key(), key());
+        let (world, a) = branches_on_origin(
+            "records-later-key",
+            &[("box", &[&ka])],
+            &[("box", &[&ka]), ("ci", &[&kc])],
+        );
+        sign(&world, &a, "box", &ka, &[passed_on("a:test", "main")]);
+        sign(&world, &a, "box", &kb, &[passed_on("b:test", "main")]);
+        sign(&world, &a, "ci", &kc, &[passed_on("c:test", "release")]);
+        let r = records(&world, &a);
+        assert_eq!(signed(&r, "main"), ["a:test"]);
+        assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
+        let read = r.lists_read();
+        assert_eq!(signed(&r, "main"), ["a:test"]);
+        assert_eq!(r.lists_read(), read, "nothing moved, nothing read");
+
+        world.moved(
+            "main",
+            &[(
+                ".config/sluice.toml",
+                &signers_policy(&[("box", &[&ka, &kb])]),
+            )],
+        );
+        world.fetch(&a, &[TRACKING]);
+        assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
+        assert_eq!(r.lists_read(), read + 1, "read again for the move");
+        assert_eq!(signed(&r, "main"), ["a:test", "b:test"]);
+        assert_eq!(r.lists_read(), read + 1, "not again at the same revision");
+        assert_eq!(signed(&r, "release"), ["a:test", "c:test"]);
+    }
+
+    /// 124: `release` is routed to origin, which holds no `release`, and
+    /// the host's own `release` names `box`: no signed run counts for it,
+    /// while `main`, which origin holds, reads box's run.
+    #[test]
+    fn a_branch_its_remote_does_not_hold_reads_no_signed_run() {
+        let ka = key();
+        let world = under("records-unheld", &signers_policy(&[("box", &[&ka])]));
+        let a = world.clone("a");
+        branch(
+            &world,
+            &a,
+            "release",
+            "main",
+            &[("notes", "only here\n")],
+            false,
+        );
+        sign(&world, &a, "box", &ka, &[passed_on("a:test", "release")]);
+        let r = records(&world, &a);
+        assert!(r.route("release").unwrap().is_some(), "routed to origin");
+        assert!(signed(&r, "release").is_empty());
+        assert_eq!(signed(&r, "main"), ["a:test"]);
+    }
+
+    /// Rule core.14 (ADR 0028): a round of a branch whose records are on
+    /// its remote keeps its run's tasks under the lock the records seam
+    /// took for it, and keeps none without that lock (swb-1, 2026-11-12:
+    /// every round of a branch on its remote with a run testing refused at
+    /// its tasks, so it wrote nothing).
+    #[test]
+    fn a_branch_on_its_remote_keeps_its_tasks_under_the_lock_its_records_took() {
+        use sluice_seams::{TaskProgress, TaskState};
+        let world = under("records-tasks", &signers_policy(&[("box", &[&key()])]));
+        let a = world.clone("a");
+        let r = records(&world, &a);
+        assert!(r.route("main").unwrap().is_some(), "routed to origin");
+        let tasks = [TaskProgress {
+            target: "a:test".into(),
+            state: TaskState::Running,
+            started: None,
+            ended: None,
+            exit: None,
+        }];
+        assert!(r.put_progress("main", "c1", Some(&tasks)).is_err());
+        {
+            let _g = r.lock("main").unwrap().expect("main's lock is free");
+            r.put_progress("main", "c1", Some(&tasks)).unwrap();
+            assert_eq!(r.progress("main").unwrap()["c1"], tasks);
+        }
+        assert!(r.put_progress("main", "c1", None).is_err());
+        assert_eq!(r.progress("main").unwrap()["c1"], tasks);
+        {
+            let _g = r.wait_lock("main").unwrap();
+            r.put_progress("main", "c1", None).unwrap();
+        }
+        assert!(r.progress("main").unwrap().is_empty());
+    }
+
+    /// 78, rule core.22: `scratch` keeps its records in the host's own
+    /// files and its policy names no signer; `main` on origin names
+    /// `box`. None of box's runs is read for `scratch`.
+    #[test]
+    fn a_branch_in_the_hosts_own_files_reads_with_its_own_list() {
+        let ka = key();
+        let world = under("records-own-files", &signers_policy(&[("box", &[&ka])]));
+        let a = world.clone("a");
+        let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
+        branch(&world, &a, "scratch", "main", &scratch, false);
+        sign(&world, &a, "box", &ka, &[passed_on("a:test", "scratch")]);
+        let r = records(&world, &a);
+        assert_eq!(signed(&r, "main"), ["a:test"]);
+        assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
+        assert!(signed(&r, "scratch").is_empty());
+    }
+
+    /// Record 0114, rule core.41: with origin's records open for `main`,
+    /// `scratch`, whose records are the host's own and which holds #1 to
+    /// #3, takes its next number from the host's count, never origin's,
+    /// and so never one it holds; `main` takes origin's (switchboard-kit's
+    /// main on 2026-11-12, given #52 and #53 again from GitHub's count
+    /// while the host's stood at 267).
+    #[test]
+    fn a_branch_in_the_hosts_own_files_numbers_from_the_hosts_count() {
+        let world = under("records-own-count", &signers_policy(&[("box", &[&key()])]));
+        let a = world.clone("a");
+        let scratch = [(".config/sluice.toml", "[branches.scratch]\n")];
+        branch(&world, &a, "scratch", "main", &scratch, false);
+        let own = LocalFiles::new(&a.git_dir());
+        let held: Vec<(String, String)> = (0..3)
+            .map(|_| own.allocate_id("scratch").unwrap())
+            .map(|id| {
+                (
+                    format!("submissions/{id}.json"),
+                    format!(
+                        "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"scratch\",\"state\":\"queued\"}}\n"
+                    ),
+                )
+            })
+            .collect();
+        {
+            let _g = own.lock("scratch").unwrap().unwrap();
+            let files: Vec<(&str, &str)> = held.iter().map(|(p, d)| (&p[..], &d[..])).collect();
+            own.write("scratch", 0, put(&files)).unwrap();
+        }
+        let r = records(&world, &a);
+        assert!(r.route("main").unwrap().is_some(), "origin's records open");
+        assert!(r.route("scratch").unwrap().is_none(), "in the host's files");
+        let next = r.allocate_id("scratch").unwrap();
+        assert_eq!(next, 4, "the host's count");
+        let holds = r.read("scratch").unwrap();
+        assert!(!holds
+            .files
+            .contains_key(&format!("submissions/{next}.json")));
+        assert_eq!(r.allocate_id("main").unwrap(), 1, "origin's count");
+        assert_eq!(r.allocate_id("scratch").unwrap(), 5);
+    }
+
+    /// A submission's document, `id` on `branch` from `worktree`.
+    fn submission_doc(id: u64, branch: &str, worktree: &str) -> String {
+        format!(
+            "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"{branch}\",\
+             \"head\":\"h{id}\",\"from\":{{\"agent\":\"a\",\"worktree\":\"{worktree}\"}},\
+             \"submitted\":\"t\",\"after\":[],\"priority\":0,\"attempt\":1,\"state\":\"queued\"}}\n"
+        )
+    }
+
+    /// Write submission `id` to `branch` through `r`, as a submit does:
+    /// under the branch's lock, from the version read.
+    fn submit_through(r: &Records, branch: &str, id: u64) -> Written {
+        let _g = r.wait_lock(branch).unwrap();
+        let at = r.read(branch).unwrap().version;
+        let doc = submission_doc(id, branch, &format!("unit/{id}"));
+        r.write(
+            branch,
+            at,
+            put(&[(&format!("submissions/{id}.json"), &doc)]),
+        )
+        .unwrap()
+    }
+
+    /// The home document among `files`, as read.
+    fn home_of(files: &BTreeMap<String, Vec<u8>>) -> Option<HomeDoc> {
+        files
+            .get(HOME_FILE)
+            .map(|b| serde_json::from_slice(b).unwrap())
+    }
+
+    /// The refs `origin` holds under `prefix`.
+    fn on_origin(world: &World, prefix: &str) -> Vec<String> {
+        LocalRefs::open(world.origin.path())
+            .unwrap()
+            .refs_under(prefix)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// satisfies: record 0122, C.6 (design D2); the queue-home spec's "A
+    /// policy that names another home does not move the reading": `main`'s
+    /// queue open in this host's own files stays read and written there
+    /// after a landing brings a policy naming signers and `remote =
+    /// "origin"`, by a binding made afresh as by one already bound, until
+    /// a move closes it; origin is given no state of it.
+    #[test]
+    fn a_branchs_home_is_read_from_its_records_not_its_policy() {
+        use sluice_core::records::{HomeState, HERE};
+        let k = key();
+        let world = under(
+            "records-home-records",
+            "[branches.main]\nremote = \"origin\"\n",
+        );
+        let a = world.clone("a");
+        let r = records(&world, &a);
+        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+        let own = home_of(&r.read("main").unwrap().files).expect("its first write wrote its home");
+        assert_eq!((own.at.as_str(), own.state), (HERE, HomeState::Open));
+
+        let signed = signers_policy(&[("box", &[&k])]);
+        pushed_change(&world, &a, "main", &[(".config/sluice.toml", &signed)]);
+        for r in [r, records(&world, &a)] {
+            r.next_pass();
+            assert!(r.route("main").unwrap().is_none(), "this host's own files");
+            assert!(matches!(submit_through(&r, "main", 2), Written::Written(_)));
+            let read = r.read("main").unwrap();
+            assert!(read.files.contains_key("submissions/1.json"));
+            assert_eq!(home_of(&read.files), Some(own.clone()));
+            // Written again by the next binding: back to one submission.
+            let _g = r.wait_lock("main").unwrap();
+            let at = r.read("main").unwrap().version;
+            let mut c = put(&[]);
+            c.remove.insert("submissions/2.json".into());
+            r.write("main", at, c).unwrap();
+        }
+        assert!(
+            on_origin(&world, "refs/sluice/state/").is_empty(),
+            "origin holds no state of main"
+        );
+    }
+
+    /// satisfies: record 0122, 129 (design D2); the queue-home spec's "A
+    /// host with no records of the branch": host A's queue of `bolt/x` is
+    /// open on origin, and its policy has since dropped its signers; host
+    /// B, holding no records of it, reads its home from origin's state as
+    /// its tick fetched it, not from the policy at its head, and its
+    /// submission is written there under origin's next number, origin's
+    /// home as A wrote it.
+    #[test]
+    fn a_host_with_no_records_of_a_branch_finds_its_home_on_the_remote() {
+        let k = key();
+        let world = under("records-home-found", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let signed_x = signers_policy(&[("box", &[&k])])
+            .replace("[branches.release]", "[branches.\"bolt/x\"]");
+        branch(
+            &world,
+            &a,
+            "bolt/x",
+            "main",
+            &[(".config/sluice.toml", &signed_x)],
+            true,
+        );
+        let ra = records(&world, &a);
+        assert!(
+            ra.route("bolt/x").unwrap().is_some(),
+            "by its policy, origin"
+        );
+        let first = ra.allocate_id("bolt/x").unwrap();
+        assert_eq!(submit_through(&ra, "bolt/x", first), Written::Written(1));
+        let homed = home_of(&ra.read("bolt/x").unwrap().files).expect("written on origin");
+        assert_eq!(homed.at, "origin");
+        // A landing drops bolt/x's signers; its remote stays named.
+        let unsigned = "[branches.\"bolt/x\"]\nremote = \"origin\"\n";
+        pushed_change(&world, &a, "bolt/x", &[(".config/sluice.toml", unsigned)]);
+
+        let b = world.clone("b");
+        b.set_ref("refs/heads/bolt/x", &at(&b, "refs/remotes/origin/bolt/x"));
+        let rb = records(&world, &b);
+        let own = LocalFiles::new(&b.git_dir());
+        assert!(own.read("bolt/x").unwrap().files.is_empty());
+        rb.refresh().unwrap();
+        assert!(
+            rb.route("bolt/x").unwrap().is_some(),
+            "origin, as its records say"
+        );
+        let next = rb.allocate_id("bolt/x").unwrap();
+        assert_eq!(next, first + 1, "origin's next number");
+        assert_eq!(submit_through(&rb, "bolt/x", next), Written::Written(2));
+        let on = rb.read("bolt/x").unwrap();
+        assert!(on.files.contains_key(&format!("submissions/{next}.json")));
+        assert_eq!(home_of(&on.files), Some(homed));
+        assert!(own.read("bolt/x").unwrap().files.is_empty());
+    }
+
+    /// satisfies: record 0122, 26 (design D2); the queue-home spec's "Two
+    /// open homes": this host's own files and origin's state of `bolt/x`
+    /// both hold an open home, origin's come from this host's own files, so
+    /// its queue is in two places: a read, a lock and a write of `bolt/x`
+    /// are refused naming both homes, and `main` is read as before.
+    #[test]
+    fn two_open_homes_refuse_the_branch_naming_both() {
+        use sluice_core::records::{to_document, CameFrom, HERE};
+        let k = key();
+        let world = under("records-two-homes", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let signed_x = signers_policy(&[("box", &[&k])])
+            .replace("[branches.release]", "[branches.\"bolt/x\"]");
+        branch(
+            &world,
+            &a,
+            "bolt/x",
+            "main",
+            &[(".config/sluice.toml", &signed_x)],
+            true,
+        );
+        let mut theirs = HomeDoc::open("origin", None);
+        theirs.came_from = Some(CameFrom {
+            home: HERE.into(),
+            host: Some("host-a".into()),
+            carried: BTreeMap::new(),
+        });
+        remote(&world, &a, None)
+            .write(
+                "bolt/x",
+                0,
+                put(&[(HOME_FILE, &String::from_utf8(to_document(&theirs)).unwrap())]),
+            )
+            .unwrap();
+        let own = LocalFiles::new(&a.git_dir());
+        {
+            let _g = own.lock("bolt/x").unwrap().unwrap();
+            let doc = String::from_utf8(to_document(&HomeDoc::open(HERE, None))).unwrap();
+            own.write("bolt/x", 0, put(&[(HOME_FILE, &doc)])).unwrap();
+        }
+        let r = records(&world, &a).as_host("host-a");
+        r.refresh().unwrap();
+        let said = r.read("bolt/x").unwrap_err().to_string();
+        assert!(
+            said.contains("this host's own files") && said.contains("origin"),
+            "{said}"
+        );
+        assert!(r.lock("bolt/x").is_err());
+        assert!(r.write("bolt/x", 1, put(&[])).is_err());
+        assert!(
+            r.read("main").is_ok(),
+            "every other branch is read as before"
+        );
+    }
+
+    /// satisfies: record 0122, C.6 (design D2); the queue-home spec's "The
+    /// first submission writes the home" and "A branch with no signers",
+    /// and the remote-records spec's "Signers move the state to the
+    /// remote" and "No signers, no change": a branch with no home anywhere
+    /// has one written by its first write, on origin naming origin and the
+    /// revision whose policy chose it where that policy has
+    /// `[signers.box]` and `remote = "origin"` for it, the host's own files
+    /// left unwritten; and in the host's own files naming them where the
+    /// policy names no signers, nothing under `refs/sluice/` pushed.
+    #[test]
+    fn the_first_write_writes_the_home_its_policy_chose() {
+        use sluice_core::records::{HomeState, HERE};
+        let k = key();
+        let world = under("records-first-home", &signers_policy(&[("box", &[&k])]));
+        let a = world.clone("a");
+        let chose = at(&a, "refs/heads/main");
+        let r = records(&world, &a);
+        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+        let on = remote(&world, &a, None).read("main").unwrap();
+        assert!(on.files.contains_key("submissions/1.json"));
+        let home = home_of(&on.files).expect("origin holds main's home");
+        assert_eq!(
+            (home.at.as_str(), home.state, home.chosen_at),
+            ("origin", HomeState::Open, Some(chose))
+        );
+        let own = LocalFiles::new(&a.git_dir());
+        assert!(
+            own.read("main").unwrap().files.is_empty(),
+            "the host's own files are not written"
+        );
+
+        let local = under(
+            "records-first-home-local",
+            "[branches.main]\nremote = \"origin\"\n",
+        );
+        let b = local.clone("b");
+        let chose = at(&b, "refs/heads/main");
+        let r = records(&local, &b);
+        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+        let read = LocalFiles::new(&b.git_dir()).read("main").unwrap();
+        assert!(read.files.contains_key("submissions/1.json"));
+        let home = home_of(&read.files).expect("the host's own files hold main's home");
+        assert_eq!(
+            (home.at.as_str(), home.state, home.chosen_at),
+            (HERE, HomeState::Open, Some(chose))
+        );
+        assert!(
+            on_origin(&local, "refs/sluice/").is_empty(),
+            "nothing pushed"
+        );
+        assert_eq!(local.remotes.made("push"), 0);
+    }
+
+    /// The key in KMS a CodeBuild pool's sign build signs with, by its ARN.
+    const KMS_KEY: &str =
+        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+    /// `key`'s public half as KMS's `GetPublicKey` answers it and the
+    /// policy lists it: the base64 of its DER SubjectPublicKeyInfo.
+    fn kms_public(key: &p256::ecdsa::SigningKey) -> String {
+        use base64::Engine as _;
+        const PREFIX: &[u8] = &[
+            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+            0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+        ];
+        let point = key.verifying_key().to_encoded_point(false);
+        base64::engine::general_purpose::STANDARD.encode([PREFIX, point.as_bytes()].concat())
+    }
+
+    /// 78, 87, rule core.60 (boomdrive-design's ruling of 2026-11-16 on
+    /// the change `a-codebuild-fleet-runs-a-queues-checks`): a kms
+    /// signer's one key is its key in KMS, so a host signing as one, with
+    /// any SSH key, is verified as no signer of the branch's: it is not
+    /// accepted, leads nothing and claims nothing.
+    #[test]
+    fn a_kms_record_is_never_a_hosts() {
+        let kms_key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let policy = format!(
+            "[signers.codebuild]\nkms = {{ key = \"{KMS_KEY}\", public = \"{}\" }}\n\
+             \n[branches.main]\nremote = \"origin\"\ntrust = [\"codebuild\"]\n",
+            kms_public(&kms_key)
+        );
+        let world = under("records-kms-host", &policy);
+        let a = world.clone("a");
+        let (_keys, path) = key_file(&key());
+        let r = records_signing(
+            &world,
+            &a,
+            Some(crate::instance::Signing {
+                signer: "codebuild".into(),
+                key: path,
+            }),
+        );
+        assert!(!r.verifies_own("main", &at(&a, "refs/heads/main")).unwrap());
     }
 }
