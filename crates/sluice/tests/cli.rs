@@ -12110,7 +12110,7 @@ fn bolts(remote: bool) -> Fakes {
 /// stay to answer its status, which says it is gone and where it last
 /// was, and the overview shows it with its landing, in this host's own
 /// files. A bolt made, landed on and removed on its remote is
-/// `tests/remote_branch.rs`'s.
+/// `tests/end_to_end/remote.rs`'s.
 #[test]
 fn a_bolt_is_made_landed_on_and_deleted() {
     {

@@ -878,8 +878,9 @@ fn left_behind(repo: &Repo, place: &Place) {
 /// `.places/`, holding its revision, its directories' names holding no
 /// `%`, which clang and other tools read as a random character in a
 /// temporary file's path; its release ends its run first (34), which the
-/// runs end as `tests/runs.rs`'s `removing_a_run_in_progress_ends_it`
-/// has it, and leaves nothing, and a release of one released or never
+/// runs end as the supervisor's contract test
+/// (`tests/end_to_end/processes.rs`) has a run in progress removed, and
+/// leaves nothing, and a release of one released or never
 /// made is nothing.
 #[test]
 fn a_place_is_its_candidate_and_leaves_nothing() {
