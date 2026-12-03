@@ -1187,6 +1187,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     })
     .context("taking the host's workers")?;
     let ending = runtime.block_on(async {
+        let resident = Resident::new();
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
@@ -1213,6 +1214,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     ..Default::default()
                 })
             }),
+            &resident,
         );
         let tasks = match asked_only {
             true => tasks.passes_when_asked(),
@@ -1222,7 +1224,6 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
-        let resident = Resident::new();
         let connected = resident.scope();
         let hosting = Arc::new(Hosting {
             reads: reads::Reads::new(connected.clone()),

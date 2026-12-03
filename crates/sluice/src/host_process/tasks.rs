@@ -46,7 +46,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use weir_resident::tasks::Tasks as Resident;
 
 use super::ask::Inside;
 use super::clock::TokioClock;
@@ -327,12 +327,6 @@ impl Repo {
     }
 }
 
-/// The token and the tracker of the schedulers that run now.
-struct Running {
-    token: CancellationToken,
-    tracker: TaskTracker,
-}
-
 struct Inner {
     repos: Mutex<BTreeMap<PathBuf, Repo>>,
     /// Repositories whose worker could not start, with the words it
@@ -353,7 +347,11 @@ struct Inner {
     /// play has its remote asked, at most: the minute's backstop.
     idle_ask: Duration,
     next: AtomicU64,
-    running: Mutex<Running>,
+    /// The host process's tasks, of which the schedulers that run now are
+    /// a scope, each repository's scheduler a scope of it in turn
+    /// (`a-resident-tracks-its-tasks-with-tokio-util-and-uses-no-actor-crate@c8571790c0d3`).
+    host: Resident,
+    running: Mutex<Resident>,
     /// Moved each time a scheduler's busy mark changes, so the host
     /// process looks at whether it is idle.
     activity: watch::Sender<u64>,
@@ -380,8 +378,9 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Tasks(Arc<Inner>);
 
 impl Tasks {
-    /// The tasks, their schedulers on the runtime that this is called in.
-    pub fn new(bind: Bind, look: InPlay) -> Tasks {
+    /// The tasks, their schedulers on the runtime that this is called in,
+    /// each a scope of `host`, the host process's tasks.
+    pub fn new(bind: Bind, look: InPlay, host: &Resident) -> Tasks {
         Tasks(Arc::new(Inner {
             repos: Mutex::new(BTreeMap::new()),
             refused: Mutex::new(BTreeMap::new()),
@@ -391,10 +390,8 @@ impl Tasks {
             asked_only: AtomicBool::new(false),
             idle_ask: super::IDLE_ASK,
             next: AtomicU64::new(1),
-            running: Mutex::new(Running {
-                token: CancellationToken::new(),
-                tracker: TaskTracker::new(),
-            }),
+            host: host.clone(),
+            running: Mutex::new(host.scope()),
             activity: watch::Sender::new(0),
             wakes: Arc::default(),
             runtime: tokio::runtime::Handle::current(),
@@ -455,9 +452,14 @@ impl Tasks {
             return Some(r.clone());
         }
         let running = locked(&self.0.running);
-        if running.token.is_cancelled() || running.tracker.is_closed() {
+        if running.token().is_cancelled() {
             return None;
         }
+        // The repository's own scope: its scheduler, its worker, its looks
+        // and its reads of documents are its tasks, and its core calls run
+        // through it, so what one repository's call does holds no round of
+        // another (`each-repositorys-queues-move-apart@10fb57a9adb7`).
+        let scope = running.scope();
         let (tx, rx) = mpsc::unbounded_channel();
         let repo = Repo {
             id: self.0.next.fetch_add(1, Ordering::SeqCst),
@@ -479,7 +481,8 @@ impl Tasks {
             jobs: rx,
             marks: repo.marks.clone(),
             followers: repo.followers.clone(),
-            token: running.token.child_token(),
+            token: scope.token().clone(),
+            scope: scope.clone(),
             worker: None,
             broken: false,
             ended: false,
@@ -493,7 +496,8 @@ impl Tasks {
             last_pass: None,
             stopping: false,
         };
-        running.tracker.spawn_on(scheduler.run(), &self.0.runtime);
+        let _entered = self.0.runtime.enter();
+        scope.spawn(move |_| scheduler.run());
         repos.insert(repository.to_path_buf(), repo.clone());
         Some(repo)
     }
@@ -718,23 +722,15 @@ impl Tasks {
     /// and ends, starting nothing: a newer sluice's hand-over, a signal,
     /// or a state folder gone (D8). It waits [`FINISH_FOR`] at most.
     pub async fn stop_all(&self) {
-        let tracker = {
-            let running = locked(&self.0.running);
-            running.token.cancel();
-            running.tracker.close();
-            running.tracker.clone()
-        };
-        let _ = tokio::time::timeout(FINISH_FOR, tracker.wait()).await;
+        let running = locked(&self.0.running).clone();
+        let _ = tokio::time::timeout(FINISH_FOR, running.stop()).await;
         locked(&self.0.repos).clear();
     }
 
     /// Start schedulers again after [`Tasks::stop_all`]: a hand-over whose
     /// successor did not start (design D20).
     pub fn resume(&self) {
-        *locked(&self.0.running) = Running {
-            token: CancellationToken::new(),
-            tracker: TaskTracker::new(),
-        };
+        *locked(&self.0.running) = self.0.host.scope();
     }
 }
 
@@ -878,11 +874,11 @@ enum WorkerEnd {
     Gone,
 }
 
-/// A scheduler's worker: the way to its thread, and the thread.
+/// A scheduler's worker: the way to its task, and the task.
 struct WorkerLink {
     work: mpsc::UnboundedSender<Work>,
-    /// How its thread ended: its end, or the words it panicked with.
-    join: oneshot::Receiver<Result<WorkerEnd, String>>,
+    /// How its task ended: its end, or the panic of one of its core calls.
+    join: JoinHandle<WorkerEnd>,
 }
 
 /// Work in flight.
@@ -900,8 +896,8 @@ enum Flight {
         rx: oneshot::Receiver<(Result<serde_json::Value, String>, bool)>,
         reply: oneshot::Sender<Result<serde_json::Value, String>>,
     },
-    /// The worker is let go: its thread's end.
-    Unbind(oneshot::Receiver<Result<WorkerEnd, String>>),
+    /// The worker is let go: its task's end.
+    Unbind(JoinHandle<WorkerEnd>),
 }
 
 /// How work in flight ended.
@@ -941,9 +937,14 @@ async fn land(flight: &mut Option<Flight>) -> Landed {
             return Landed::Stepped(stepped, reply);
         }
         Flight::Unbind(join) => {
-            let ended = join
-                .await
-                .unwrap_or_else(|_| Err("its thread ended".to_string()));
+            let ended = join.await.map_err(|error| match error.try_into_panic() {
+                Ok(panic) => panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default(),
+                Err(error) => error.to_string(),
+            });
             flight.take();
             return Landed::Unbound(ended);
         }
@@ -977,6 +978,8 @@ struct Scheduler {
     marks: Arc<watch::Sender<Marks>>,
     followers: Followers,
     token: CancellationToken,
+    /// The repository's scope of the host process's tasks.
+    scope: Resident,
     worker: Option<WorkerLink>,
     /// The worker's thread ended under a pass: it is let go, and bound
     /// again at its next tick.
@@ -1255,23 +1258,18 @@ impl Scheduler {
         let repository = self.repository.clone();
         let every = tick(self.watched());
         let after = Moment::now();
-        let tracker = locked(&self.tasks.0.running).tracker.clone();
         // A stop ends the read: no follower reads its document after it.
-        let token = self.token.clone();
-        tracker.spawn_on(
-            async move {
-                let doc = tokio::select! {
-                    doc = read(repository, after) => doc,
-                    () = token.cancelled() => None,
-                };
-                let Some((began, doc)) = doc else {
-                    return;
-                };
-                let doc = crate::overview::ticked(doc, every);
-                send_document(&documents, &sent, Some(began), doc);
-            },
-            &self.tasks.0.runtime,
-        );
+        self.scope.spawn(move |token| async move {
+            let doc = tokio::select! {
+                doc = read(repository, after) => doc,
+                () = token.cancelled() => None,
+            };
+            let Some((began, doc)) = doc else {
+                return;
+            };
+            let doc = crate::overview::ticked(doc, every);
+            send_document(&documents, &sent, Some(began), doc);
+        });
     }
 
     /// The repository is gone: its followers get the document that says
@@ -1346,40 +1344,21 @@ impl Scheduler {
         }
     }
 
-    /// A worker binds the repository, on a thread of its own, entered
-    /// into the runtime so it reads tokio's clock. The thread is no task of
-    /// tokio's pool for blocking work: it lives as long as work is in play,
-    /// and a paused clock moves on while it waits.
+    /// A worker binds the repository, as a task of the repository's
+    /// scope whose core calls run on the host's pool for blocking work
+    /// through [`Resident::core`]: a panic of a call reaches the worker's
+    /// task, and its scheduler hears it as the task's end.
     fn bind(&mut self) {
         let (work, inbox) = mpsc::unbounded_channel();
         let (tx, rx) = oneshot::channel();
-        let (ended, join) = oneshot::channel();
         let bind = self.tasks.0.bind.clone();
         let repository = self.repository.clone();
         let asked_only = self.asked_only();
-        let runtime = self.tasks.0.runtime.clone();
         let changing = self.tasks.changing(&self.repository);
-        let started = std::thread::Builder::new()
-            .name("sluice-worker".to_string())
-            .spawn(move || {
-                let _entered = runtime.enter();
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    worker(bind, repository, asked_only, inbox, tx, changing)
-                }));
-                let _ = ended.send(ran.map_err(|panic| {
-                    panic
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-                        .unwrap_or_default()
-                }));
-            });
-        if let Err(e) = started {
-            log(&format!(
-                "sluice host: {}: its worker could not start: {e}",
-                self.repository.display()
-            ));
-        }
+        let scope = self.scope.clone();
+        let join = self
+            .scope
+            .spawn(move |_| worker(scope, bind, repository, asked_only, inbox, tx, changing));
         self.flight = Some(Flight::Bind(rx, WorkerLink { work, join }));
     }
 
@@ -1469,12 +1448,16 @@ impl Scheduler {
         }
     }
 
-    /// A look, on tokio's pool for blocking work.
+    /// A look, a core call on the host's pool for blocking work, as a
+    /// task of the repository's scope.
     fn look(&mut self) {
         let asks = self.begin_reading();
         let look = self.tasks.0.look.clone();
         let repository = self.repository.clone();
-        let join = tokio::task::spawn_blocking(move || look(&repository, asks));
+        let scope = self.scope.clone();
+        let join = self
+            .scope
+            .spawn(move |_| async move { scope.core(move || look(&repository, asks)).await });
         self.looking = Some((join, asks));
     }
 
@@ -1673,10 +1656,13 @@ fn send_document(
     });
 }
 
-/// A worker's thread: its binding of `repository`, then each work its
+/// A worker's task: its binding of `repository`, then each work its
 /// scheduler asks, until the scheduler lets it go or the repository is
-/// gone.
-fn worker(
+/// gone. Each is a core call on the host's pool for blocking work, given
+/// the bound repository and giving it back, so the core never runs on the
+/// runtime's own threads, and the binding is let go there too.
+async fn worker(
+    scope: Resident,
     bind: Bind,
     repository: PathBuf,
     asked_only: bool,
@@ -1684,36 +1670,57 @@ fn worker(
     bound: oneshot::Sender<Result<bool, String>>,
     changing: Changing,
 ) -> WorkerEnd {
-    let mut held = match bind(&repository) {
-        Ok(w) => w,
+    let binding = scope
+        .core(move || {
+            let mut held = bind(&repository)?;
+            let in_play = asked_only && held.in_play();
+            Ok::<_, String>((held, in_play))
+        })
+        .await;
+    let mut held = match binding {
+        Ok((held, in_play)) => {
+            let _ = bound.send(Ok(in_play));
+            held
+        }
         Err(words) => {
             let _ = bound.send(Err(words));
             return WorkerEnd::LetGo;
         }
     };
-    let in_play = asked_only && held.in_play();
-    let _ = bound.send(Ok(in_play));
-    while let Some(work) = inbox.blocking_recv() {
-        if held.gone() {
-            return WorkerEnd::Gone;
-        }
-        match work {
-            Work::Pass {
-                asks,
-                at,
-                tick,
-                reply,
-            } => {
+    let end = loop {
+        let Some(work) = inbox.recv().await else {
+            break WorkerEnd::LetGo;
+        };
+        let changing = changing.clone();
+        let (back, gone) = scope
+            .core(move || {
+                if held.gone() {
+                    return (held, true);
+                }
                 let _sharing = changing.read().unwrap_or_else(|e| e.into_inner());
-                let _ = reply.send(held.pass(asks, at, tick));
-            }
-            Work::Step { branch, reply } => {
-                let _sharing = changing.read().unwrap_or_else(|e| e.into_inner());
-                let _ = reply.send(held.step(&branch));
-            }
+                match work {
+                    Work::Pass {
+                        asks,
+                        at,
+                        tick,
+                        reply,
+                    } => {
+                        let _ = reply.send(held.pass(asks, at, tick));
+                    }
+                    Work::Step { branch, reply } => {
+                        let _ = reply.send(held.step(&branch));
+                    }
+                }
+                (held, false)
+            })
+            .await;
+        held = back;
+        if gone {
+            break WorkerEnd::Gone;
         }
-    }
-    WorkerEnd::LetGo
+    };
+    scope.core(move || drop(held)).await;
+    end
 }
 
 /// The host's settings as the host process holds them, and how many
@@ -2304,7 +2311,7 @@ mod tests {
         }
 
         fn tasks(&self) -> Tasks {
-            Tasks::new(self.bind(), self.look(None))
+            Tasks::new(self.bind(), self.look(None), &Resident::new())
         }
     }
 
@@ -2550,7 +2557,7 @@ mod tests {
             in_play: true,
             ..Looked::default()
         });
-        let tasks = Tasks::new(bind, look);
+        let tasks = Tasks::new(bind, look, &Resident::new());
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));
         tasks
@@ -2635,6 +2642,7 @@ mod tests {
         let tasks = Tasks::new(
             fakes.bind(),
             fakes.look(Some("origin: 503 Service Unavailable")),
+            &Resident::new(),
         );
         let (tick, within) = (Duration::from_millis(500), Duration::from_secs(5));
 
@@ -2686,7 +2694,8 @@ mod tests {
 
         // Under passes when asked, a look reads, running no pass, though a
         // worker holds the repository.
-        let asked = Tasks::new(fakes.bind(), fakes.look(None)).passes_when_asked();
+        let asked =
+            Tasks::new(fakes.bind(), fakes.look(None), &Resident::new()).passes_when_asked();
         let _task = asked.handle(&repo).follow(FollowKind::Wait);
         let read = asked.read(&repo, tick, within, false).await;
         assert!(read.current && read.ended.is_some(), "{read:?}");
@@ -2740,7 +2749,7 @@ mod tests {
             wait(&gate);
             look(r, asks)
         });
-        let tasks = Tasks::new(bind, look).passes_when_asked();
+        let tasks = Tasks::new(bind, look, &Resident::new()).passes_when_asked();
         let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
         let _follow = tasks.handle(&repo).follow(FollowKind::Wait);
         let first = tasks.read(&repo, tick, within, false).await;
@@ -2859,7 +2868,7 @@ mod tests {
                 ..looked
             }
         });
-        let tasks = Tasks::new(fakes.bind(), looks);
+        let tasks = Tasks::new(fakes.bind(), looks, &Resident::new());
 
         tasks.look(&idle);
         until(&fakes.seen.moved, &[], || {
@@ -2993,6 +3002,7 @@ mod tests {
                 gone: true,
                 ..Looked::default()
             }),
+            &Resident::new(),
         );
         let mut documents = tasks.documents(&repo).expect("its channel");
         tasks.look(&repo);
@@ -3130,7 +3140,7 @@ mod tests {
             }
             Looked::default()
         });
-        let tasks = Tasks::new(Fakes::default().bind(), look).passes_when_asked();
+        let tasks = Tasks::new(Fakes::default().bind(), look, &Resident::new()).passes_when_asked();
         let tick = super::super::READ_TICK;
         let first = tasks
             .read(&repo, tick, super::super::read_for(), false)
@@ -3174,6 +3184,7 @@ mod tests {
         let tasks = Tasks::new(
             fakes.bind(),
             fakes.look(Some("origin: 503 Service Unavailable")),
+            &Resident::new(),
         );
         let (tick, within) = (Duration::from_millis(50), Duration::from_secs(5));
         let looks = || fakes.seen.looks(&repo);
@@ -3213,7 +3224,8 @@ mod tests {
 
         // Under passes when asked, every reading asks.
         let repo = PathBuf::from("/host/idle-asks-asked.git");
-        let asked_only = Tasks::new(fakes.bind(), fakes.look(None)).passes_when_asked();
+        let asked_only =
+            Tasks::new(fakes.bind(), fakes.look(None), &Resident::new()).passes_when_asked();
         asked_only.look(&repo);
         until(&fakes.seen.moved, &[], || {
             fakes.seen.looks(&repo).len() == 1
@@ -3317,6 +3329,7 @@ mod tests {
                     ..Looked::default()
                 }
             }),
+            &Resident::new(),
         );
         tasks.look(&slow);
         tasks.look(&quick);

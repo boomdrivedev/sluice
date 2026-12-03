@@ -212,7 +212,7 @@ mod tests {
             }) as Box<dyn Worker>)
         });
         let look: InPlay = Arc::new(|_: &Path, _: bool| Looked::default());
-        let tasks = Tasks::new(bind, look).passes_when_asked();
+        let tasks = Tasks::new(bind, look, &weir_resident::tasks::Tasks::new()).passes_when_asked();
         let round = {
             let handle = tasks.handle(&repo);
             tokio::spawn(async move { handle.pass(None).await })
