@@ -22,7 +22,7 @@ file, read the claims that bind it with `boom query --path sluice:<file>`.
 - [x] 2.7 The daemon's wait for its place runs on the host's `Tasks`: its own stop token and its spawn that no tracker holds go, and the wait is a task of a scope that `Tasks::stop` ends. Proved by `sluice exec main -- moon run cli:test`.
 - [x] 2.8 Each core call in `host_process/` that runs on `tokio::task::spawn_blocking` runs through `Tasks::core`, in `commands.rs`, `reads.rs`, `changes.rs`, `mod.rs`, `protection.rs` and `transaction.rs`. Proved by `sluice exec main -- moon run cli:test`.
 - [x] 2.9 One struct of a binding's parts replaces the two `#[allow(clippy::too_many_arguments)]` in `profiles/mod.rs`. Proved by `sluice exec main -- moon run root:lint`.
-- [ ] 2.10 `LocalRefs` holds gix's `ThreadSafeRepository` in place of a `Mutex` around a `gix::Repository`, and reads through a local handle of it. Proved by `sluice exec main -- moon run cli:test`.
+- [x] 2.10 `LocalRefs` holds gix's `ThreadSafeRepository` in place of a `Mutex` around a `gix::Repository`, and reads through a local handle of it. Proved by `sluice exec main -- moon run cli:test`.
 
 ## 3. Each process starts through the skeleton's child call
 
