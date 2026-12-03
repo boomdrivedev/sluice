@@ -27,9 +27,12 @@ fn until_there(path: &Path) {
     use notify_debouncer_full::notify::{self, RecursiveMode, Watcher as _};
     let (told, events) = std::sync::mpsc::channel();
     let mut watcher = notify::recommended_watcher(told).expect("a watcher");
-    let folder = path.parent().expect("a file in a folder");
+    // The folder resolved: the system's events name resolved paths, and
+    // the watch passes over any other.
+    let folder = std::fs::canonicalize(path.parent().expect("a file in a folder"))
+        .expect("the folder, resolved");
     watcher
-        .watch(folder, RecursiveMode::NonRecursive)
+        .watch(&folder, RecursiveMode::NonRecursive)
         .expect("a watch on the folder");
     while !path.exists() {
         let _ = events.recv().expect("the watcher's events");
@@ -734,4 +737,137 @@ fn the_container_engine_over_its_sockets() {
             assert_eq!(engine.listings(), 2, "{}", at[0]);
         }
     });
+}
+
+/// The kit's end with `sluice host`: each test runs an inner kit, as a
+/// test of sluice runs in one, and reads what runs once that kit has
+/// ended (spec test-children). The hosts and their checks need git, so
+/// these are in the check-tools tier.
+#[cfg(feature = "tools")]
+mod kit_end {
+    use std::sync::{mpsc, Arc, Mutex};
+
+    use crate::resident::{alive, answering, queued_live, Held};
+    use crate::support::{self, OnDisk};
+
+    /// A policy whose `main` runs one check of `sh`, which ends at once.
+    const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+                          [branches.main]\ntimeout = \"1m\"\n";
+
+    /// The host of `d`'s state folder, started by a command of the test,
+    /// `sluice overview`, which starts it where none answers: its pid.
+    fn started_by_a_command(d: &OnDisk) -> u32 {
+        let out = d.sluice(&["overview", "--json"]);
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        answering(d).expect("the host process runs")
+    }
+
+    /// spec test-children, "A test that leaves a run": a test submits
+    /// work, its combination's check starts, and the test ends while the
+    /// check runs. The kit runs the stop command of the test's `sluice
+    /// host`, and neither the host nor the check runs once the test ends.
+    #[test]
+    fn a_kit_that_ends_while_checks_run_leaves_no_process() {
+        let (host, check) = support::in_kit(|kit| {
+            let held = Held::new(&kit, "kit-end-marks");
+            let d = OnDisk::new(&kit, "kit-end", &held.policy());
+            let a = d.session("a");
+            queued_live(&d, &a);
+            held.began();
+            let host = answering(&d).expect("the host process runs");
+            let check = held.check().expect("the check runs");
+            (host, check)
+        });
+        assert!(!alive(host), "the host process {host} runs");
+        assert!(!alive(check), "the check {check} runs");
+    }
+
+    /// spec test-children, "A test that panics": a test starts `sluice
+    /// host`, its check starts, and the test panics. The test fails with
+    /// its own panic, and neither the host nor the check runs after it.
+    #[test]
+    fn a_kit_whose_test_panics_leaves_no_process() {
+        let seen: Arc<Mutex<Option<(u32, u32)>>> = Arc::default();
+        let at = seen.clone();
+        let failed = std::panic::catch_unwind(move || {
+            support::in_kit(move |kit| {
+                let held = Held::new(&kit, "kit-panic-marks");
+                let d = OnDisk::new(&kit, "kit-panic", &held.policy());
+                let a = d.session("a");
+                queued_live(&d, &a);
+                held.began();
+                let host = answering(&d).expect("the host process runs");
+                let check = held.check().expect("the check runs");
+                *at.lock().unwrap() = Some((host, check));
+                panic!("the test's own panic");
+            })
+        })
+        .expect_err("the test fails");
+        let words = failed
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| failed.downcast_ref::<String>().cloned());
+        assert_eq!(words.as_deref(), Some("the test's own panic"));
+        let (host, check) = seen.lock().unwrap().take().expect("the test saw both");
+        assert!(!alive(host), "the host process {host} runs");
+        assert!(!alive(check), "the check {check} runs");
+    }
+
+    /// spec test-children, "A host in a session of its own": a command of
+    /// the test starts `sluice host` in a session of its own, and the test
+    /// ends with the host running. The kit runs the host's stop command,
+    /// and the host has ended.
+    #[test]
+    fn a_host_in_a_session_of_its_own_ends_with_the_kit() {
+        let host = support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "kit-session", POLICY);
+            let host = started_by_a_command(&d);
+            let pid = nix::unistd::Pid::from_raw(host as i32);
+            assert_eq!(
+                nix::unistd::getsid(Some(pid)).expect("its session"),
+                pid,
+                "the host leads a session of its own"
+            );
+            host
+        });
+        assert!(!alive(host), "the host process {host} runs");
+    }
+
+    /// spec test-children, "Two tests at one time": two tests run at once,
+    /// each with its own `sluice host`, and the first ends while the
+    /// second's host runs. The first's kit stops its own host and not the
+    /// second's, which runs until the second ends.
+    #[test]
+    fn two_kits_stop_only_their_own_hosts() {
+        let (second_up, second_host) = mpsc::channel::<u32>();
+        let (first_done, first_ended) = mpsc::channel::<()>();
+        let second = std::thread::spawn(move || {
+            support::in_kit(move |kit| {
+                let d = OnDisk::new(&kit, "kit-second", POLICY);
+                let host = started_by_a_command(&d);
+                second_up.send(host).unwrap();
+                first_ended.recv().expect("the first test ends");
+                assert!(alive(host), "the second's host {host} was stopped");
+                host
+            })
+        });
+        let (first, theirs) = support::in_kit(move |kit| {
+            let d = OnDisk::new(&kit, "kit-first", POLICY);
+            let host = started_by_a_command(&d);
+            (host, second_host.recv().expect("the second's host runs"))
+        });
+        assert!(!alive(first), "the first's host {first} runs");
+        assert!(
+            alive(theirs),
+            "the first's kit stopped the second's host {theirs}"
+        );
+        first_done.send(()).unwrap();
+        let theirs = second.join().expect("the second test passes");
+        assert!(!alive(theirs), "the second's host {theirs} runs");
+    }
 }
