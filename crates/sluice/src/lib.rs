@@ -204,6 +204,16 @@ Exit codes:
        there; or sluice itself failed
   64   a command line sluice cannot read";
 
+/// The setup of sluice's unit tests: the kit's, with its pool for
+/// blocking work bounded as `sluice host` bounds its own.
+#[cfg(test)]
+pub(crate) fn kit_setup() -> weir_resident::kit::Setup {
+    weir_resident::kit::Setup {
+        blocking: host_process::BLOCKING_THREADS,
+        ..weir_resident::kit::Setup::default()
+    }
+}
+
 /// A lock of a part of a repository's bound core, which a thread's panic
 /// does not poison: the core moves between the threads of the host's
 /// pool for blocking work, so each part it shares is behind a `Mutex`, and
