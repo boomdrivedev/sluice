@@ -26,44 +26,42 @@
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use anyhow::Result;
 use sluice::profiles::worktrunk::flow::{self, Tools};
 use sluice::profiles::worktrunk::{
-    release, remove, removes_on_landing, standing_in, Standing, Submit,
+    asked, release, remove, removes_on_landing, standing_in, Standing, Submit,
 };
 
 fn main() {
     let submit = Submit::parse(std::env::args_os().skip(1));
-    std::process::exit(flow::run(&submit, &Processes));
+    std::process::exit(flow::run(&submit, &InProcess));
 }
 
-/// [`Tools`] as processes: `sluice` and `wt` on the path, and this
-/// process's own standard output and error.
-struct Processes;
+/// [`Tools`] in this process: `sluice`'s asks of `sluice host` run here,
+/// as `sluice` runs them, and `wt remove` alone started; this process's
+/// own standard output and error (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
+/// `main` moves into the library").
+struct InProcess;
 
-impl Tools for Processes {
+impl Tools for InProcess {
     fn sluice(&self, args: &[OsString]) -> Result<i32> {
-        let status = Command::new("sluice").args(args).status()?;
-        Ok(status.code().unwrap_or(1))
+        Ok(asked(args, &mut std::io::stdout(), &mut std::io::stderr()))
     }
 
     fn sluice_output(&self, args: &[OsString]) -> Result<(i32, Vec<u8>)> {
-        let out = Command::new("sluice")
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()?;
-        Ok((out.status.code().unwrap_or(1), out.stdout))
+        let mut out = Vec::new();
+        let code = asked(args, &mut out, &mut std::io::stderr());
+        Ok((code, out))
     }
 
     fn standing(&self, branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
         standing_in(branch, worktree)
     }
 
-    fn removes_on_landing(&self, worktree: &Path) -> bool {
-        removes_on_landing(worktree)
+    fn removes_on_landing(&self, _: &Path) -> bool {
+        removes_on_landing()
     }
 
     fn release(&self, worktree: &Path) -> Result<()> {

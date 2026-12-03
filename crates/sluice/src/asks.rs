@@ -548,29 +548,56 @@ fn asked_session(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<
         return Some(code);
     }
     // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's
-    // release asks sluice's host process only where one answers; where
-    // none does, the binary frees what it reads of the records itself,
-    // and starts none.
-    let release = matches!(request, Request::ReleaseWorktree { .. });
+    // release asks sluice's host process only where one answers, and starts
+    // none; where none answers, it frees nothing, says so, and exits 0
+    // (the change `sluices-clients-reach-sluice-host-alone`, design "A
+    // worktree's release asks sluice host alone";
+    // `a-worktrees-release-with-no-sluice-host-answering-frees-nothing-and-succeeds`).
+    let released = match &request {
+        Request::ReleaseWorktree { worktree, .. } => Some(worktree.clone()),
+        _ => None,
+    };
     if let Err(e) = crate::stop_on_interrupt() {
         return Some(failed(&e, cli.json(), out, err));
     }
-    let ran = match release {
-        // Where no host process has run, or none answers, the release goes
-        // on in the binary, making nothing to find one.
-        true => match Client::found() {
-            Ok(Some(c)) => match c.command_if_answering(&request, out, err) {
-                Ok(None) => return None,
+    let ran = match released {
+        Some(worktree) => {
+            let answered = match Client::found() {
+                Ok(Some(c)) => c.command_if_answering(&request, out, err),
+                Ok(None) | Err(_) => Ok(None),
+            };
+            match answered {
+                Ok(None) => return Some(no_host_released(&worktree, cli.json(), out)),
                 ran => ran.map(|code| code.unwrap_or(0)),
-            },
-            Ok(None) | Err(_) => return None,
-        },
-        false => Client::host().and_then(|c| c.command_to(&request, out, err)),
+            }
+        }
+        None => Client::host().and_then(|c| c.command_to(&request, out, err)),
     };
     Some(match ran {
         Ok(code) => code,
         Err(e) => failed(&e, cli.json(), out, err),
     })
+}
+
+/// What a worktree's release that no `sluice host` answered says: that it
+/// released nothing, as words or, for a reader of JSON, as the release's
+/// document with `released` false and why; its exit, 0.
+fn no_host_released(worktree: &Path, json: bool, out: &mut dyn Write) -> i32 {
+    const WHY: &str = "no sluice host answers: nothing was released";
+    let said = match json {
+        true => writeln!(
+            out,
+            "{}",
+            crate::json::line(&serde_json::json!({
+                "worktree": worktree,
+                "released": false,
+                "reason": WHY,
+            }))
+        ),
+        false => writeln!(out, "{WHY}"),
+    };
+    let _ = said.and_then(|()| out.flush());
+    0
 }
 
 /// `sluice overview --json --watch`, with `--stdin` or without, as a

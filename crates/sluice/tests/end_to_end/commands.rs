@@ -1278,3 +1278,110 @@ fn host_stop_waits_for_the_host_and_its_checks() {
         );
     });
 }
+
+/// What `wt-submit` starts (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
+/// `main` moves into the library" and "wt-submit reads worktrunk's setting
+/// from its file").
+#[cfg(feature = "tools")]
+mod wt_submit {
+    use std::path::{Path, PathBuf};
+
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    /// A policy whose check takes three seconds, so a wait of one ends
+    /// before it.
+    const SLOW: &str =
+        "[tests]\nrunner = \"command\"\ncommand = \"sleep 3\"\n\n[branches.main]\ntimeout = \"1m\"\n";
+
+    /// A folder of the kit's whose `bin` holds a `sluice` and a `wt` that
+    /// each write their arguments to `log` and then run the real program.
+    fn recording(kit: &weir_resident::kit::Kit, name: &str) -> PathBuf {
+        let dir = support::folder(kit, name);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let real_wt = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|d| d.join("wt"))
+            .find(|p| p.is_file())
+            .expect("wt on the path");
+        for (program, real) in [
+            ("sluice", PathBuf::from(env!("CARGO_BIN_EXE_sluice"))),
+            ("wt", real_wt),
+        ] {
+            let script = bin.join(program);
+            std::fs::write(
+                &script,
+                format!(
+                    "#!/bin/sh\nprintf '%s %s\\n' '{program}' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                    dir.join("log").display(),
+                    real.display()
+                ),
+            )
+            .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        dir
+    }
+
+    /// `wt-submit` with `args` in `dir`, the recording folder `recorded`'s
+    /// programs first on its path.
+    fn wt_submit(d: &OnDisk, recorded: &Path, dir: &Path, args: &[&str]) -> std::process::Output {
+        let mut c = d.command(dir);
+        let path = std::env::join_paths(
+            std::iter::once(recorded.join("bin")).chain(std::env::split_paths(
+                &c.get_envs()
+                    .find(|(k, _)| *k == "PATH")
+                    .and_then(|(_, v)| v.map(|v| v.to_os_string()))
+                    .unwrap_or_else(|| std::env::var_os("PATH").unwrap_or_default()),
+            )),
+        )
+        .unwrap();
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_wt-submit"));
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => run.env(k, v),
+                None => run.env_remove(k),
+            };
+        }
+        run.env("PATH", path).current_dir(dir).args(args);
+        let _ = &mut c;
+        d.output(run)
+    }
+
+    /// `wt-submit` asks `sluice host` in its own process and starts no
+    /// `sluice`, nor `wt` but to remove a landed worktree: a first run
+    /// under a time limit shorter than the check submits and times out
+    /// (exit 5); a waiting run again follows the submission until it
+    /// lands, exits 0, and removes the worktree with `wt remove`.
+    #[test]
+    fn wt_submit_starts_no_sluice() {
+        support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "wt-no-sluice", SLOW);
+            let recorded = recording(&kit, "wt-no-sluice-recorded");
+            let a = d.session("a");
+
+            let out = wt_submit(&d, &recorded, &a, &["main", "--timeout", "1s"]);
+            assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+            let out = wt_submit(&d, &recorded, &a, &["main"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert!(text(&out).contains("landed"), "{}", text(&out));
+            assert!(
+                !a.exists(),
+                "the landed worktree is removed: {}",
+                text(&out)
+            );
+
+            let log = std::fs::read_to_string(recorded.join("log")).unwrap_or_default();
+            let starts: Vec<&str> = log.lines().collect();
+            assert!(
+                starts
+                    .iter()
+                    .all(|s| s.starts_with("wt ") && s.contains(" remove")),
+                "wt-submit started {starts:#?}"
+            );
+            assert_eq!(starts.len(), 1, "one wt remove: {starts:#?}");
+        });
+    }
+}

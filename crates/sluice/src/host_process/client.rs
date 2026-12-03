@@ -106,6 +106,19 @@ fn refused(answer: Result<Answer>) -> Result<()> {
     }
 }
 
+/// The `sluice` of this release, which a client starts as `sluice host`
+/// and names in a hand-over: this executable where it is `sluice`, else
+/// the `sluice` beside it, as `wt-submit` is installed beside it (the
+/// change `sluices-clients-reach-sluice-host-alone`: a client and its
+/// `sluice host` are one release).
+fn own_sluice() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if exe.file_name().is_some_and(|n| n == "sluice") {
+        return Ok(exe);
+    }
+    Ok(exe.with_file_name("sluice"))
+}
+
 impl Client {
     /// `program`'s way to the host process a command whose environment is
     /// `env` reaches: that environment's state folder's.
@@ -129,7 +142,7 @@ impl Client {
             return Ok(None);
         };
         Ok(Some(Client {
-            program: std::env::current_exe()?,
+            program: own_sluice()?,
             paths,
             version: crate::VERSION.to_string(),
             env,
@@ -138,7 +151,7 @@ impl Client {
 
     /// This sluice's way to its user's host process.
     pub fn host() -> Result<Client> {
-        Client::new(&std::env::current_exe()?, std::env::vars_os().collect())
+        Client::new(&own_sluice()?, std::env::vars_os().collect())
     }
 
     pub fn paths(&self) -> &Paths {

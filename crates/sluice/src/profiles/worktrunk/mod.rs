@@ -465,53 +465,86 @@ pub fn standing(
     Err(words())
 }
 
+/// `sluice` with `args`, asked of `sluice host` in this process as the
+/// binary asks it (the change `sluices-clients-reach-sluice-host-alone`,
+/// design "The client half of `main` moves into the library"): what it
+/// prints on `out`, what it says on `err`, and its exit. It starts no
+/// `sluice`.
+pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
+    let words = std::iter::once(OsString::from("sluice")).chain(args.iter().cloned());
+    let cli = match <crate::Cli as clap::Parser>::try_parse_from(words) {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = write!(err, "{}", e.render());
+            return if e.exit_code() == 0 { 0 } else { crate::USAGE };
+        }
+    };
+    crate::asks::run(&cli, out, err).unwrap_or_else(|| {
+        let words: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let _ = writeln!(
+            err,
+            "wt submit: `sluice {}` is not asked of sluice host",
+            words.join(" ")
+        );
+        crate::INTERNAL
+    })
+}
+
 /// What stands of `worktree`'s last submission to `branch`, as sluice
 /// records it, at the revision a submit from the worktree would send now;
-/// or why it could not be read.
+/// or why it could not be read. It asks `sluice host` in this process.
 pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
-    let out = Command::new("sluice")
-        .args(["submit", branch, "--status", "--json", "--worktree"])
-        .arg(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("running sluice: {e}"))?;
-    standing(out.status.code(), &out.stdout, &out.stderr)
+    let args: Vec<OsString> = vec![
+        "submit".into(),
+        branch.into(),
+        "--status".into(),
+        "--json".into(),
+        "--worktree".into(),
+        worktree.into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = asked(&args, &mut out, &mut err);
+    standing(Some(code), &out, &err)
 }
 
 /// Whether worktrunk removes a worktree once it lands: the user's
-/// `[merge] remove`, true when unset, as `wt merge` reads it.
-pub fn removes_on_landing(worktree: &Path) -> bool {
-    let out = Command::new("wt")
-        .arg("-C")
-        .arg(worktree)
-        .args(["config", "show", "--format", "json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Some(out) = out.ok().filter(|o| o.status.success()) else {
-        return true;
-    };
-    serde_json::from_slice::<serde_json::Value>(&out.stdout)
-        .ok()
-        .and_then(|v| v["user"]["config"]["merge"]["remove"].as_bool())
+/// `[merge] remove`, true when unset, as `wt merge` reads it, read from
+/// worktrunk's user config file, `$XDG_CONFIG_HOME/worktrunk/config.toml`,
+/// else `~/.config/worktrunk/config.toml`. It starts no `wt` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "wt-submit reads
+/// worktrunk's setting from its file").
+pub fn removes_on_landing() -> bool {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let text = config.and_then(|c| std::fs::read_to_string(c.join("worktrunk/config.toml")).ok());
+    removes_in(text.as_deref())
+}
+
+/// Whether worktrunk's user config `text` removes a worktree once it
+/// lands: its `[merge] remove`, true where the file, the table or the key
+/// is missing, or the file cannot be read.
+fn removes_in(text: Option<&str>) -> bool {
+    text.and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("merge")?.get("remove")?.as_bool())
         .unwrap_or(true)
 }
 
 /// Session-runs-1 clause 95, C.5 worktrunk: `sluice release` in the
 /// landed session's worktree, before worktrunk removes it, so a
-/// `post-remove` hook finds nothing of its runs left. What it says goes to
-/// stderr, so a `--json` submit's stdout stays its one document.
+/// `post-remove` hook finds nothing of its runs left. It asks `sluice
+/// host` in this process; what it says goes to stderr, so a `--json`
+/// submit's stdout stays its one document.
 pub fn release(worktree: &Path) -> Result<()> {
-    let status = Command::new("sluice")
-        .arg("release")
-        .arg("--worktree")
-        .arg(worktree)
-        .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .status()
-        .context("running sluice release")?;
-    if !status.success() {
-        bail!("sluice release exited {status}");
+    let args: Vec<OsString> = vec!["release".into(), "--worktree".into(), worktree.into()];
+    let mut err = std::io::stderr();
+    let code = asked(&args, &mut std::io::stderr(), &mut err);
+    if code != 0 {
+        bail!("sluice release exited {code}");
     }
     Ok(())
 }
@@ -1173,5 +1206,19 @@ mod tests {
                 "git status in /w/a: index file corrupt"
             );
         })
+    }
+
+    /// The change `sluices-clients-reach-sluice-host-alone`, design
+    /// "wt-submit reads worktrunk's setting from its file": worktrunk's
+    /// `[merge] remove` is read from its user config file; a missing file,
+    /// table or key, or a file that cannot be read, removes.
+    #[test]
+    fn worktrunks_remove_is_read_from_its_file() {
+        assert!(!removes_in(Some("[merge]\nremove = false\n")));
+        assert!(removes_in(Some("[merge]\nremove = true\n")));
+        assert!(removes_in(Some("[merge]\nsquash = true\n")));
+        assert!(removes_in(Some("[list]\nfull = true\n")));
+        assert!(removes_in(Some("not toml [")));
+        assert!(removes_in(None));
     }
 }
