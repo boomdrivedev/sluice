@@ -482,7 +482,8 @@ fn the_worktrunk_driver_against_real_git() {
         let repo = Repo::new(&kit, "wt-driver");
         repo.git(&["switch", "-q", "main"]);
         let at = support::folder(&kit, "wt-driver-worktrees");
-        let driver = Worktrunk::new("h", repo.programs().clone());
+        // The driver reads with gix, and starts no program.
+        let driver = Worktrunk::new("h", support::no_programs(&kit));
         let read = |f: &dyn Fn() -> anyhow::Result<()>| {
             sluice::caller::as_caller(Default::default(), f).unwrap();
         };
@@ -579,6 +580,83 @@ fn the_worktrunk_driver_against_real_git() {
             assert_eq!(session.dirty, ["?? untracked.txt"]);
             Ok(())
         });
+    });
+}
+
+/// A worktree's session reads as git shows it, with no git (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "sluice host reads a
+/// worktree, a branch, a head and a remote's address with gix"): a change
+/// in the index, a change in the worktree, both on one path, a rename, a
+/// deletion, untracked files in a new folder, and an ignored file, which
+/// the session leaves out, each as `git status --porcelain=v1 -z
+/// --untracked-files=all` gives it.
+#[test]
+fn a_worktrees_session_reads_as_git_shows_it() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "session-read");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "session-read-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        let in_a = |args: &[&str]| {
+            let mut all = vec!["-C", a.to_str().unwrap()];
+            all.extend(args);
+            repo.git(&all)
+        };
+        let write = |path: &str, text: &str| {
+            let p = a.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write(".gitignore", "*.log\n");
+        for f in ["index.txt", "work.txt", "both.txt", "gone.txt"] {
+            write(f, &format!("{f}\n"));
+        }
+        write(
+            "old.txt",
+            "a file long enough that git takes its move for a rename\n",
+        );
+        in_a(&["add", "-A"]);
+        in_a(&["commit", "-q", "-m", "files"]);
+        write("index.txt", "staged\n");
+        in_a(&["add", "index.txt"]);
+        write("work.txt", "changed\n");
+        write("both.txt", "staged\n");
+        in_a(&["add", "both.txt"]);
+        write("both.txt", "and changed\n");
+        in_a(&["mv", "old.txt", "new.txt"]);
+        std::fs::remove_file(a.join("gone.txt")).unwrap();
+        write("fresh/one.txt", "1\n");
+        write("fresh/two.txt", "2\n");
+        write("run.log", "ignored\n");
+
+        let status = repo.programs().output("git", {
+            let mut git = support::git_command(&kit);
+            git.current_dir(&a)
+                .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+            git
+        });
+        let shown = sluice::profiles::worktrunk::dirty(&status.unwrap().stdout);
+        let driver = Worktrunk::new("h", support::no_programs(&kit));
+        let session =
+            sluice::caller::as_caller(Default::default(), || driver.session(a.to_str().unwrap()))
+                .unwrap();
+        assert_eq!(session.dirty, shown);
+        assert_eq!(
+            session.dirty,
+            [
+                "MM both.txt",
+                " D gone.txt",
+                "M  index.txt",
+                "R  new.txt <- old.txt",
+                " M work.txt",
+                "?? fresh/one.txt",
+                "?? fresh/two.txt",
+            ]
+        );
+        assert_eq!(session.head.0, repo.rev("unit/a"));
+        assert_eq!(session.from.worktree, "unit/a");
+        assert_eq!(session.from.path.as_deref(), a.to_str());
     });
 }
 
