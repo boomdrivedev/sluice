@@ -533,15 +533,21 @@ impl Hosting {
     /// 135 (design D6): whether its folder is gone, or is another made
     /// again at its path since it started.
     fn folder_gone(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        !std::fs::metadata(&self.paths.dir)
-            .is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == self.folder.id())
+        folder_gone(&self.paths.dir, &self.folder)
     }
 
     /// Its index, of the folder it holds (design D4, D6).
     fn index(&self) -> index::Index {
         index::Index::held(self.folder.clone())
     }
+}
+
+/// 135 (design D6): whether the folder at `dir` is gone, or is another
+/// made again at that path since `held` was opened there: not the host
+/// process's own, which then ends.
+fn folder_gone(dir: &Path, held: &Folder) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    !std::fs::metadata(dir).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == held.id())
 }
 
 /// The host process as it started, which its successor starts as
@@ -887,14 +893,10 @@ fn take_place(
             .answering()?
             .map(|c| c.named)
             .or_else(|| paths.named());
-        match holder {
-            Some(named) if named.daemon => {
-                if said != Some(named.pid) {
-                    eprintln!(
-                        "sluice daemon: the daemon {} of sluice {} holds this host; this one waits \
-                         for it to end",
-                        named.pid, named.version
-                    );
+        match placing(holder.as_ref(), said) {
+            Placing::Behind(named, line) => {
+                if let Some(line) = line {
+                    eprintln!("{line}");
                     said = Some(named.pid);
                 }
                 // Until its lock goes, or `host/version` names another.
@@ -918,13 +920,70 @@ fn take_place(
                     }
                 }
             }
-            _ => match handed_over(paths, folder, &client, successor, stop)? {
+            Placing::AskHandOver => match handed_over(paths, folder, &client, successor, stop)? {
                 Handed::Placed(placed) => return Ok(Some(placed)),
                 Handed::Daemon => {}
                 Handed::Stopped => return Ok(None),
             },
         }
     }
+}
+
+/// What a daemon that finds the host held does with its holder (design
+/// D2 of `sluice-runs-as-a-daemon`).
+#[derive(Debug, PartialEq, Eq)]
+enum Placing {
+    /// The holder is a daemon: this one asks it nothing and waits for it
+    /// to end, saying so where it has not said so of it yet.
+    Behind(Named, Option<String>),
+    /// The holder is no daemon, whatever its version, or none names
+    /// itself: this one asks it to hand over and end.
+    AskHandOver,
+}
+
+/// D2 of `sluice-runs-as-a-daemon`: a daemon waits behind a holder that is
+/// a daemon, saying once which, by its pid and version, where `said` names
+/// no other pid; it asks any other holder to hand over.
+fn placing(holder: Option<&Named>, said: Option<u32>) -> Placing {
+    match holder {
+        Some(named) if named.daemon => Placing::Behind(
+            named.clone(),
+            (said != Some(named.pid)).then(|| {
+                format!(
+                    "sluice daemon: the daemon {} of sluice {} holds this host; this one waits \
+                     for it to end",
+                    named.pid, named.version
+                )
+            }),
+        ),
+        _ => Placing::AskHandOver,
+    }
+}
+
+/// D2 of `sluice-runs-as-a-daemon`: what a daemon asks a host process that
+/// is no daemon: to end, its place the daemon's, naming the daemon's own
+/// executable where it knows it.
+fn daemons_hand_over(successor: &Successor) -> Request {
+    Request::HandOver {
+        program: successor.program.as_ref().ok().cloned(),
+        ends: true,
+    }
+}
+
+/// Why a daemon fails where the host process `last` that it asked to hand
+/// over, or the one `host/version` names, has not ended within the
+/// hand-over's wait: naming the log (D2 of `sluice-runs-as-a-daemon`).
+fn not_handed_over(last: Option<&Named>, log: &Path) -> String {
+    let holder = match last {
+        Some(n) => format!("sluice's host process {} (pid {})", n.version, n.pid),
+        None => "sluice's host process".to_string(),
+    };
+    format!(
+        "{holder} holds this host, was asked to hand over and has not ended within {} seconds; \
+         see {}",
+        client::HAND_OVER_WAIT.as_secs(),
+        log.display()
+    )
 }
 
 /// How a host process that is no daemon came to hand over to a daemon.
@@ -967,26 +1026,16 @@ fn handed_over(
                     return Ok(Handed::Daemon);
                 }
                 if asked.insert(c.named.pid) {
-                    let program = successor.program.as_ref().ok().cloned();
-                    let _ = c.ask(&Request::HandOver {
-                        program,
-                        ends: true,
-                    });
+                    let _ = c.ask(&daemons_hand_over(successor));
                 }
                 last = Some(c.named);
             }
         }
         if std::time::Instant::now() >= until {
-            let holder = match last.or_else(|| paths.named()) {
-                Some(n) => format!("sluice's host process {} (pid {})", n.version, n.pid),
-                None => "sluice's host process".to_string(),
-            };
-            anyhow::bail!(
-                "{holder} holds this host, was asked to hand over and has not ended within {} \
-                 seconds; see {}",
-                client::HAND_OVER_WAIT.as_secs(),
-                paths.log().display()
-            );
+            anyhow::bail!(not_handed_over(
+                last.or_else(|| paths.named()).as_ref(),
+                &paths.log()
+            ));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -1354,6 +1403,8 @@ struct TakeUp {
         Vec<&'static str>,
         tokio::task::JoinHandle<Result<(), String>>,
     )>,
+    /// Where it says what it took up or refused: the host process's log.
+    say: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 /// What a look at the host's settings asks of the host process.
@@ -1371,6 +1422,7 @@ impl TakeUp {
             settings,
             again: None,
             binding: None,
+            say: Arc::new(log),
         }
     }
 
@@ -1424,7 +1476,12 @@ impl TakeUp {
     /// next admission, said once in its log; or handed to a successor
     /// where it moves a table no binding takes up in place (design D19,
     /// D20).
-    fn landed(&mut self, hosting: &Hosting, bound: Result<(), String>) -> Taken {
+    fn landed(
+        &mut self,
+        room: &Shared,
+        settings: &tasks::Settings,
+        bound: Result<(), String>,
+    ) -> Taken {
         let Some((instance, tables, _)) = self.binding.take() else {
             return Taken::Done;
         };
@@ -1432,17 +1489,22 @@ impl TakeUp {
         match bound {
             // D20: the successor reads the file itself; this process keeps
             // what it holds until it ends.
-            Ok(()) if afresh => return Taken::HandOver(tables),
+            Ok(()) if afresh => {
+                (self.say)(&format!(
+                    "sluice: {} changed {}, which the host process takes up by starting afresh \
+                     in place",
+                    self.file(),
+                    tables.join(", ")
+                ));
+                return Taken::HandOver(tables);
+            }
             Err(why) if afresh => self.not_handed(&tables, "its settings do not bind", &why),
             Ok(()) => {
-                hosting
-                    .room
-                    .lock()
-                    .bounds(instance.bound, instance.reserved);
-                hosting.room.changed();
-                hosting.settings.take_up(instance.clone());
+                room.lock().bounds(instance.bound, instance.reserved);
+                room.changed();
+                settings.take_up(instance.clone());
                 self.settings.accept(instance);
-                log(&format!(
+                (self.say)(&format!(
                     "sluice: took up the host's settings in {}: {} changed",
                     self.file(),
                     tables.join(", ")
@@ -1456,7 +1518,7 @@ impl TakeUp {
     /// A change it takes up only by handing over that it could not hand
     /// over for, said once with the tables (rule core.54; design D20).
     fn not_handed(&self, tables: &[&str], cause: &str, why: &str) {
-        log(&format!(
+        (self.say)(&format!(
             "sluice: warning: {} changed {}, which the host process takes up only by handing \
              over, and {cause}, so it keeps the settings it holds until the file changes: {why}",
             self.file(),
@@ -1465,7 +1527,7 @@ impl TakeUp {
     }
 
     fn refused(&self, why: &str) {
-        log(&format!(
+        (self.say)(&format!(
             "sluice: warning: {} is refused, so the host process keeps the settings it holds \
              until the file changes: {why}",
             self.file()
@@ -1582,27 +1644,14 @@ async fn start_afresh(
         if let Some(fd) = held {
             inherit(fd, nix::fcntl::FdFlag::empty())?;
         }
-        let mut command = std::process::Command::new(program);
-        command
-            .arg(role)
-            .env_clear()
-            .envs(
-                successor
-                    .env
-                    .iter()
-                    .filter(|(name, _)| {
-                        ![START_LOCK_FD_VAR, SOCKET_FD_VAR, LOCK_FD_VAR]
-                            .iter()
-                            .any(|var| *name == *var)
-                    })
-                    .cloned(),
-            )
-            .env(START_LOCK_FD_VAR, start.as_raw_fd().to_string())
-            .env(SOCKET_FD_VAR, socket.to_string());
-        if let Some(fd) = held {
-            command.env(LOCK_FD_VAR, fd.to_string());
-        }
-        Ok(command)
+        Ok(afresh_command(
+            program,
+            role,
+            &successor.env,
+            start.as_raw_fd(),
+            socket,
+            held,
+        ))
     };
     let why = match handed() {
         Ok(command) => format!("{:#}", crate::hand_over::replace(&command)),
@@ -1628,6 +1677,41 @@ async fn start_afresh(
     scan(hosting);
     drop(start);
     why
+}
+
+/// The image a host process starts afresh as, in place (D3, D6 of
+/// `sluice-runs-as-a-daemon`; D3 of `sluice-host-owns-its-workers`):
+/// `program`, running `role`, `daemon` or `host` as it does, with the
+/// environment `env` it started with, the start lock, the socket and the
+/// host's lock where it holds it each named by its descriptor in place of
+/// any such name `env` carried.
+fn afresh_command(
+    program: &Path,
+    role: &str,
+    env: &[(OsString, OsString)],
+    start: RawFd,
+    socket: RawFd,
+    lock: Option<RawFd>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .arg(role)
+        .env_clear()
+        .envs(
+            env.iter()
+                .filter(|(name, _)| {
+                    ![START_LOCK_FD_VAR, SOCKET_FD_VAR, LOCK_FD_VAR]
+                        .iter()
+                        .any(|var| *name == *var)
+                })
+                .cloned(),
+        )
+        .env(START_LOCK_FD_VAR, start.to_string())
+        .env(SOCKET_FD_VAR, socket.to_string());
+    if let Some(fd) = lock {
+        command.env(LOCK_FD_VAR, fd.to_string());
+    }
+    command
 }
 
 /// The edge's own wakes, by what woke it: the measure of the claim that
@@ -1990,17 +2074,12 @@ async fn taken(
     telemetry: Option<&crate::telemetry::Telemetry>,
     bound: Result<(), String>,
 ) -> Option<Ending> {
-    let Taken::HandOver(tables) = take_up.landed(hosting, bound) else {
+    let Taken::HandOver(tables) = take_up.landed(&hosting.room, &hosting.settings, bound) else {
         return None;
     };
     // D5 of `sluice-runs-as-a-daemon` and D3 of
     // `sluice-host-owns-its-workers`: a host process starts afresh in place
     // as the executable it started as, and keeps its workers.
-    log(&format!(
-        "sluice: {} changed {}, which the host process takes up by starting afresh in place",
-        take_up.file(),
-        tables.join(", ")
-    ));
     let why = match &successor.program {
         Ok(program) => start_afresh(hosting, listener, lock, successor, telemetry, program).await,
         Err(why) => why.clone(),
@@ -2213,7 +2292,7 @@ type Lines = FramedRead<tokio::net::unix::OwnedReadHalf, LinesCodec>;
 
 /// Send `value` on `to` as one line of JSON.
 async fn send(
-    to: &mut tokio::net::unix::OwnedWriteHalf,
+    to: &mut (impl tokio::io::AsyncWrite + Unpin),
     value: &impl serde::Serialize,
 ) -> Result<()> {
     use tokio::io::AsyncWriteExt;
@@ -2782,5 +2861,378 @@ mod tests {
                 assert!(sluice_core::METRIC_KEYS.contains(&key), "{key} in {line}");
             }
         }
+    }
+
+    /// A folder of the test's own, removed as it ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir =
+                std::env::temp_dir().join(format!("sluice-host-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(std::fs::canonicalize(&dir).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn named_as(version: &str, pid: u32, daemon: bool) -> Named {
+        Named {
+            version: version.to_string(),
+            pid,
+            since: "2026-11-18T00:00:00.000Z".to_string(),
+            asked_only: false,
+            daemon,
+            program: None,
+        }
+    }
+
+    /// 135 (design D6): the host process's folder removed, or made again
+    /// at its path by another, is no longer its own, so it ends; the
+    /// folder it holds is its own while it stands.
+    #[test]
+    fn a_folder_gone_or_made_again_is_not_the_host_processs() {
+        let dir = Scratch::new("folder-gone");
+        let host = dir.0.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let held = Folder::open(&host).unwrap();
+        assert!(!folder_gone(&host, &held));
+        std::fs::rename(&host, dir.0.join("aside")).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        assert!(folder_gone(&host, &held), "a folder made again");
+        std::fs::remove_dir_all(&host).unwrap();
+        assert!(folder_gone(&host, &held), "a folder gone");
+    }
+
+    /// host-process, "A host process records the newest sluice that has
+    /// run" (design D1 of `an-older-client-starts-no-older-host`): a host
+    /// process writes its own version and executable in `host/newest`
+    /// where the file cannot be read or names an older sluice, and never
+    /// lowers it.
+    #[test]
+    fn the_newest_sluice_is_raised_and_never_lowered() {
+        let dir = Scratch::new("newest");
+        let folder = Folder::open(&dir.0).unwrap();
+        let read = || Newest::from_bytes(&folder.read(NEWEST).unwrap()).unwrap();
+        let of = |version: &str| Newest {
+            version: version.into(),
+            program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
+        };
+        folder.write(NEWEST, b"not a record").unwrap();
+        raise_newest(&folder, &of("2.0.0")).unwrap();
+        assert_eq!(read(), of("2.0.0"));
+        raise_newest(&folder, &of("3.0.0")).unwrap();
+        assert_eq!(read(), of("3.0.0"));
+        raise_newest(&folder, &of("1.0.0")).unwrap();
+        assert_eq!(read(), of("3.0.0"), "never lowered");
+    }
+
+    /// host-process, "An older command finds no host process answering"
+    /// and "An older `sluice host` or `sluice daemon` starts" (design D2
+    /// of `an-older-client-starts-no-older-host`): a sluice older than the
+    /// newest that has run starts no host process, and says why: the
+    /// newer version and its executable, the sluice to run, and the file
+    /// to remove; the newest, or a newer one, starts one.
+    #[test]
+    fn a_sluice_older_than_the_newest_starts_no_host_process_and_says_why() {
+        let dir = Scratch::new("refused-start");
+        let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
+        assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
+        std::fs::write(
+            paths.newest(),
+            r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+        )
+        .unwrap();
+        let said = paths.refused_start("1.0.0").expect("an older sluice");
+        for words in [
+            "sluice 1.0.0 starts no host process".to_string(),
+            "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
+            "Run sluice 9.0.0 or newer".to_string(),
+            format!("remove {}", paths.newest().display()),
+        ] {
+            assert!(said.contains(&words), "{words:?} in {said}");
+        }
+        assert_eq!(paths.refused_start("9.0.0"), None);
+        assert_eq!(paths.refused_start("9.1.0"), None);
+    }
+
+    /// host-process, "An older sluice asks a host process to hand over"
+    /// (design D3 of `an-older-client-starts-no-older-host`): a host
+    /// process answers a hand-over that a sluice older than the newest
+    /// that has run, or older than itself, asks with words naming both
+    /// versions and the sluice to run; a newer asker is answered.
+    #[test]
+    fn a_host_process_hands_over_to_no_sluice_older_than_the_newest() {
+        let dir = Scratch::new("refused-hand-over");
+        let folder = Folder::open(&dir.0).unwrap();
+        let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
+        assert!(
+            words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
+                && words.contains("no sluice older than 2.0.0"),
+            "{words}"
+        );
+        assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
+        folder
+            .write(
+                NEWEST,
+                br#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+            )
+            .unwrap();
+        let words = refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
+        assert!(
+            words.contains("hands over to no sluice older than 9.0.0")
+                && words.contains("Run sluice 9.0.0 or newer"),
+            "{words}"
+        );
+        assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+    }
+
+    /// host-daemon, "A second daemon", "A host process a wait started" and
+    /// "A host process that does not hand over" (design D2 of
+    /// `sluice-runs-as-a-daemon`): a daemon that finds the host held by a
+    /// daemon asks it nothing and waits for it, saying once which daemon,
+    /// by its pid and version; any other holder, whatever its version, is
+    /// asked to end, its place the daemon's, naming the daemon's own
+    /// executable; one that has not ended within the hand-over's wait
+    /// fails the daemon, naming the holder and the log.
+    #[test]
+    fn a_daemon_waits_behind_a_daemon_and_has_any_other_holder_end() {
+        let first = named_as("0.72.0", 41, true);
+        let Placing::Behind(behind, Some(line)) = placing(Some(&first), None) else {
+            panic!("a daemon is no holder to ask");
+        };
+        assert_eq!(behind, first);
+        assert!(line.contains("the daemon 41 of sluice 0.72.0"), "{line}");
+        assert_eq!(
+            placing(Some(&first), Some(41)),
+            Placing::Behind(first.clone(), None)
+        );
+        let other = named_as("0.73.0", 42, true);
+        assert!(matches!(
+            placing(Some(&other), Some(41)),
+            Placing::Behind(_, Some(_))
+        ));
+        for holder in [
+            Some(named_as("0.71.0", 7, false)),
+            Some(named_as("9.0.0", 7, false)),
+            None,
+        ] {
+            assert_eq!(
+                placing(holder.as_ref(), None),
+                Placing::AskHandOver,
+                "{holder:?}"
+            );
+        }
+        let successor = Successor {
+            env: Vec::new(),
+            program: Ok(PathBuf::from("/opt/sluice")),
+        };
+        assert_eq!(
+            daemons_hand_over(&successor),
+            Request::HandOver {
+                program: Some(PathBuf::from("/opt/sluice")),
+                ends: true
+            }
+        );
+        let said = not_handed_over(
+            Some(&named_as("0.71.0", 7, false)),
+            Path::new("/s/host/log"),
+        );
+        assert!(
+            said.contains("sluice's host process 0.71.0 (pid 7)") && said.contains("/s/host/log"),
+            "{said}"
+        );
+    }
+
+    /// host-daemon, "The daemon is asked to hand over" (D3, D6 of
+    /// `sluice-runs-as-a-daemon`; D3 of `sluice-host-owns-its-workers`): a
+    /// host process starts afresh in place as the executable named,
+    /// running its own role, with the environment it started with, and
+    /// hands the image its start lock, its socket and the host's lock by
+    /// their descriptors, in place of any it was handed itself.
+    #[test]
+    fn a_start_afresh_runs_its_role_with_its_descriptors() {
+        let env = vec![
+            (OsString::from("XDG_STATE_HOME"), OsString::from("/s")),
+            (OsString::from(SOCKET_FD_VAR), OsString::from("99")),
+        ];
+        let command = afresh_command(Path::new("/opt/sluice-new"), "daemon", &env, 3, 4, Some(5));
+        assert_eq!(command.get_program(), "/opt/sluice-new");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["daemon"]);
+        let envs: std::collections::BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(|v| v.to_os_string())))
+            .collect();
+        let set = |k: &str, v: &str| (OsString::from(k), Some(OsString::from(v)));
+        assert_eq!(
+            envs,
+            std::collections::BTreeMap::from([
+                set("XDG_STATE_HOME", "/s"),
+                set(START_LOCK_FD_VAR, "3"),
+                set(SOCKET_FD_VAR, "4"),
+                set(LOCK_FD_VAR, "5"),
+            ])
+        );
+        let host = afresh_command(Path::new("/opt/sluice-new"), "host", &env, 3, 4, None);
+        assert_eq!(host.get_args().collect::<Vec<_>>(), ["host"]);
+        assert!(host.get_envs().all(|(k, _)| k != LOCK_FD_VAR));
+    }
+
+    /// A take-up of the settings in `file`, now holding them, whose words
+    /// go to the returned lines.
+    fn taking_up(file: &Path) -> (TakeUp, Arc<std::sync::Mutex<Vec<String>>>) {
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = said.clone();
+        let mut take_up = TakeUp::new(HostSettings::at(Some(file), 8, 8).unwrap());
+        take_up.say = Arc::new(move |line: &str| kept.lock().unwrap().push(line.to_string()));
+        (take_up, said)
+    }
+
+    /// The binding of `instance`, moving `tables`, answered with `bound`.
+    fn binding(
+        instance: Instance,
+        tables: Vec<&'static str>,
+        bound: Result<(), String>,
+    ) -> Option<(
+        Instance,
+        Vec<&'static str>,
+        tokio::task::JoinHandle<Result<(), String>>,
+    )> {
+        Some((instance, tables, tokio::spawn(async move { bound })))
+    }
+
+    /// settings-take-up, "The bound grows while the host process runs" and
+    /// "The host process says what it took up" (135; record 0107; rule
+    /// core.54; design D19): a change that binds is taken up between
+    /// passes: the room's bound is the new one at its next admission, every
+    /// worker binds the new settings at its next pass, the settings are
+    /// held as the file's, and the take-up is said once, naming the file
+    /// and the tables. "A key that holds no private key": settings that do
+    /// not bind leave all it holds, said once with the file and why.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
+        let dir = Scratch::new("take-up");
+        let file = dir.0.join("config.toml");
+        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+        let (mut take_up, said) = taking_up(&file);
+        let room = Shared::new(Room::new(1, 0));
+        let settings = tasks::Settings::new(take_up.settings.held().clone());
+
+        std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
+        let two = Instance::from_host(Some(&file), 8, 8).unwrap();
+        let tables = take_up.settings.held().changed_tables(&two);
+        assert_eq!(tables, ["[runs]"]);
+        take_up.binding = binding(two, tables, Ok(()));
+        let bound = take_up.bound().await;
+        let taken = take_up.landed(&room, &settings, bound);
+        assert!(matches!(taken, Taken::Done));
+        assert_eq!(room.lock().bound(), 2);
+        let (taken_up, held) = settings.current();
+        assert_eq!(
+            (taken_up, held.bound),
+            (1, 2),
+            "every worker binds it afresh"
+        );
+        assert_eq!(take_up.settings.held().bound, 2);
+        assert_eq!(
+            *said.lock().unwrap(),
+            [format!(
+                "sluice: took up the host's settings in {}: [runs] changed",
+                file.display()
+            )]
+        );
+
+        std::fs::write(&file, "[runs]\nmax = 3\n").unwrap();
+        let three = Instance::from_host(Some(&file), 8, 8).unwrap();
+        take_up.binding = binding(
+            three,
+            vec!["[runs]"],
+            Err("app.pem holds no private key".into()),
+        );
+        let bound = take_up.bound().await;
+        take_up.landed(&room, &settings, bound);
+        assert_eq!(room.lock().bound(), 2, "the bound held");
+        assert_eq!(settings.current().0, 1, "nothing more taken up");
+        let said = said.lock().unwrap().clone();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said[1].contains(&format!(
+                "{} is refused, so the host process keeps the settings it holds",
+                file.display()
+            )) && said[1].contains("app.pem holds no private key"),
+            "{said:?}"
+        );
+    }
+
+    /// settings-take-up, "The host process sends to the collector it is
+    /// changed to" and "Settings it would hand over for that do not bind"
+    /// (135; record 0107 as amended 2026-11-13; rule core.54; design D20):
+    /// a change of `[telemetry]` that binds is handed to an image started
+    /// afresh, which reads the file itself, said once; this process takes
+    /// up nothing of it. One that does not bind, or whose image could not
+    /// start, leaves all it holds, said once with the file, the tables and
+    /// why.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_change_of_telemetry_is_handed_to_an_image_started_afresh() {
+        let dir = Scratch::new("take-up-afresh");
+        let file = dir.0.join("config.toml");
+        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+        let (mut take_up, said) = taking_up(&file);
+        let room = Shared::new(Room::new(1, 0));
+        let held = take_up.settings.held().clone();
+        let settings = tasks::Settings::new(held.clone());
+
+        take_up.binding = binding(held.clone(), vec!["[telemetry]"], Ok(()));
+        let bound = take_up.bound().await;
+        let Taken::HandOver(tables) = take_up.landed(&room, &settings, bound) else {
+            panic!("a change of [telemetry] taken up in place");
+        };
+        assert_eq!(tables, ["[telemetry]"]);
+        assert_eq!(settings.current().0, 0, "nothing taken up in place");
+        assert_eq!(
+            *said.lock().unwrap(),
+            [format!(
+                "sluice: {} changed [telemetry], which the host process takes up by starting \
+                 afresh in place",
+                file.display()
+            )]
+        );
+
+        take_up.binding = binding(
+            held.clone(),
+            vec!["[runs]", "[forge]", "[telemetry]"],
+            Err("app.pem holds no private key".into()),
+        );
+        let bound = take_up.bound().await;
+        assert!(matches!(
+            take_up.landed(&room, &settings, bound),
+            Taken::Done
+        ));
+        take_up.not_handed(
+            &["[telemetry]"],
+            "it could not start afresh",
+            "no such file",
+        );
+        let said = said.lock().unwrap().clone();
+        assert_eq!(
+            said[1],
+            format!(
+                "sluice: warning: {} changed [runs], [forge], [telemetry], which the host \
+                 process takes up only by handing over, and its settings do not bind, so it \
+                 keeps the settings it holds until the file changes: app.pem holds no private key",
+                file.display()
+            )
+        );
+        assert!(
+            said[2].contains("changed [telemetry], which the host process takes up only by handing over, and it could not start afresh"),
+            "{said:?}"
+        );
+        assert_eq!((room.lock().bound(), settings.current().0), (1, 0));
     }
 }

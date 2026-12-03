@@ -361,6 +361,14 @@ mod tests {
         let before = index.bytes_read();
         every(&index);
         assert_eq!(index.bytes_read(), before);
+        // The lines it read, rewritten in place to the same length, are
+        // answered as it first read them: it reads on from its offset.
+        let read = std::fs::read_to_string(&log).unwrap();
+        let rewritten = read.replace("\"pass\"", "\"fail\"");
+        assert_eq!(rewritten.len(), read.len());
+        std::fs::write(&log, &rewritten).unwrap();
+        assert_eq!(every(&index), format!("{a}{b}{c}"));
+        assert_eq!(index.bytes_read(), before);
 
         let ask = |ask: ResultAsk| String::from_utf8(index.answer(&ask, &[]).unwrap()).unwrap();
         assert_eq!(ask(ResultAsk::default().key("b:test", "h2")), b);
