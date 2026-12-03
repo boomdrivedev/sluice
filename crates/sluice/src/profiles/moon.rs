@@ -117,7 +117,7 @@ impl Asks for InPlace<'_, '_> {
     }
 
     fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        changed_files(&self.0.request.place.path, base, head, self.0.processes)
+        changed_files(&self.0.request.place.path, base, head, self.0.programs)
     }
 }
 
@@ -525,14 +525,17 @@ impl Moon {
         input: Option<&[u8]>,
     ) -> std::io::Result<Output> {
         let argv = cx.argv(argv);
-        let mut command = crate::workers::command(&argv[0], "equip");
+        let mut command = cx.programs.command(&argv[0]);
         command
             .args(&argv[1..])
             .current_dir(&cx.request.place.path)
             .env_clear()
             .envs(cx.env)
             .envs(env.iter().copied());
-        cx.processes.output(command, input.map(<[u8]>::to_vec))
+        match input {
+            None => cx.programs.output("equip", command),
+            Some(input) => cx.programs.output_with("equip", command, input.to_vec()),
+        }
     }
 
     /// The moon the toolchain puts first, refused below `FLOOR`. Its
@@ -952,14 +955,14 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The files that differ between two revisions, by git in the place, run
-/// by `processes`.
+/// through `programs`.
 fn changed_files(
     place: &Path,
     base: &str,
     head: &str,
-    processes: &dyn crate::runs::Processes,
+    programs: &crate::programs::Programs,
 ) -> Result<Vec<String>> {
-    let mut command = crate::workers::command("git", "git");
+    let mut command = programs.git();
     command
         .current_dir(place)
         .args(["diff", "--name-only", "-z", "--no-renames", base, head])
@@ -967,8 +970,8 @@ fn changed_files(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null());
-    let out = processes
-        .output(command, None)
+    let out = programs
+        .output("git", command)
         .context("running git diff")?;
     if !out.status.success() {
         bail!(
@@ -3308,14 +3311,14 @@ mod tests {
             Copy { dir, request, env }
         }
 
-        /// Its context, each command run by `processes`.
-        fn cx<'a>(&'a self, processes: &'a dyn crate::runs::Processes) -> Context<'a> {
+        /// Its context, each command run through `programs`.
+        fn cx<'a>(&'a self, programs: &'a crate::programs::Programs) -> Context<'a> {
             Context {
                 request: &self.request,
                 env: &self.env,
                 toolchain: None,
                 jobs: 1,
-                processes,
+                programs,
             }
         }
     }
@@ -3373,8 +3376,9 @@ mod tests {
         let missing = copy.dir.join("no-such-proto");
         let none = crate::runs::fake::Host::new();
         none.running(|_, _| Err(std::io::ErrorKind::NotFound.into()));
+        let programs = none.programs();
         let (step, out) = Moon.step(
-            &copy.cx(&*none),
+            &copy.cx(&programs),
             "proto install",
             &[missing.to_str().unwrap()],
         );
@@ -3612,26 +3616,26 @@ mod tests {
 
         fn plan(asks: &Answers, request: &RunRequest) -> Plan {
             let env = BTreeMap::new();
-            let none = crate::runs::fake::Host::new();
+            let none = crate::runs::fake::Host::new().programs();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
-                processes: &*none,
+                programs: &none,
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
 
         fn reads(asks: &Answers, request: &RunRequest, pairs: &[(&str, &str)]) -> Vec<Reads> {
             let env = BTreeMap::new();
-            let none = crate::runs::fake::Host::new();
+            let none = crate::runs::fake::Host::new().programs();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
-                processes: &*none,
+                programs: &none,
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()
@@ -3863,6 +3867,7 @@ mod tests {
                     &repo.git_dir(),
                     PathBuf::from("sluice"),
                     Instance::from_file(None, 4).unwrap(),
+                    crate::runs::fake::Host::new().programs(),
                 );
                 let kept = repo.path().join(".moon/cache");
                 let alpha = manifest(

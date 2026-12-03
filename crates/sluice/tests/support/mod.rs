@@ -1576,6 +1576,13 @@ pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
             aws: Default::default(),
             managed: false,
         },
+        sluice::programs::Programs::new(
+            std::sync::Arc::new(
+                weir_resident::children::Direct::new(common)
+                    .expect("a child call on the repository"),
+            ),
+            None,
+        ),
     )
     .with_running(common.join("host-running"))
 }

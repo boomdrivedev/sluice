@@ -213,8 +213,9 @@ pub(crate) async fn answer(
     let dir = match call.equip {
         true => {
             let folder = call.folder.clone();
+            let programs = hosting.programs.clone();
             tokio::task::spawn_blocking(move || {
-                crate::profiles::worktree_top(&folder, &crate::runs::System)
+                crate::profiles::worktree_top(&folder, &programs)
                     .ok()
                     .flatten()
                     .map_or(folder, PathBuf::from)
@@ -418,6 +419,7 @@ fn bind(
         Arc::new(crate::retry::Policy::command().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     )?;
     Ok(crate::profiles::Bound {
         tests: bound

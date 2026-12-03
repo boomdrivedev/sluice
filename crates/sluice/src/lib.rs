@@ -25,6 +25,7 @@ pub mod own_steps;
 pub mod pool;
 pub mod preview;
 pub mod profiles;
+pub mod programs;
 pub mod progress;
 pub mod protect;
 pub mod retry;
@@ -212,6 +213,21 @@ pub(crate) fn kit_setup() -> weir_resident::kit::Setup {
         blocking: host_process::BLOCKING_THREADS,
         ..weir_resident::kit::Setup::default()
     }
+}
+
+/// Runs `test`, a unit test's synchronous body, in the kit: on the kit's
+/// pool for blocking work, as sluice host runs its core's calls, given the
+/// kit and the programs of the kit's scripted child call, which starts no
+/// process (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
+#[cfg(test)]
+pub(crate) fn in_kit<T: Send + 'static>(
+    test: impl FnOnce(weir_resident::kit::Kit, programs::Programs) -> T + Send + 'static,
+) -> T {
+    weir_resident::kit::run(kit_setup(), |kit| async move {
+        let programs = programs::Programs::new(std::sync::Arc::new(kit.scripted()), None);
+        let given = kit.clone();
+        kit.tasks().core(move || test(given, programs)).await
+    })
 }
 
 /// A lock of a part of a repository's bound core, which a thread's panic
@@ -2782,7 +2798,7 @@ fn dispatch(
         Command::Protect { remove, json } => {
             let dir = caller::folder()?;
             if remove {
-                let removed = protect::remove(&dir)?;
+                let removed = protect::remove(&dir, &programs::Programs::direct()?)?;
                 if json {
                     writeln!(
                         out,
@@ -2795,8 +2811,11 @@ fn dispatch(
                     writeln!(out, "branch protection removed")?;
                 }
             } else {
-                let installed =
-                    protect::install(&dir, &std::fs::canonicalize(std::env::current_exe()?)?)?;
+                let installed = protect::install(
+                    &dir,
+                    &std::fs::canonicalize(std::env::current_exe()?)?,
+                    &programs::Programs::direct()?,
+                )?;
                 // The hook guards the branch; a worktree holding it is
                 // only said, never moved (ADR 0024).
                 let held = s.held();
@@ -2863,6 +2882,7 @@ fn dispatch(
             json,
             out,
             std::sync::Arc::new(retry::Policy::command()),
+            &programs::Programs::direct()?,
         ),
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
@@ -8203,9 +8223,13 @@ mod tests {
             ..Status::default()
         };
         let said = |identity: Option<(std::sync::Arc<dyn crate::identity::Identity>, PathBuf)>| {
-            let branches =
-                crate::profiles::branches::Branches::open_as(repo.path(), identity, skipping())
-                    .unwrap();
+            let branches = crate::profiles::branches::Branches::open_as(
+                repo.path(),
+                identity,
+                skipping(),
+                crate::runs::fake::Host::new().programs(),
+            )
+            .unwrap();
             let pusher = branches.pusher("main").unwrap();
             let mut out = Vec::new();
             let names = status_names(&status, &[]);

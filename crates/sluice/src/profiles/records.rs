@@ -1328,9 +1328,14 @@ mod tests {
         signing: Option<crate::instance::Signing>,
     ) -> Records {
         let policy = Arc::new(crate::retry::Policy::command().recording());
-        let branches = Branches::open_as(repo.path(), None, policy)
-            .unwrap()
-            .through(world.remotes.clone());
+        let branches = Branches::open_as(
+            repo.path(),
+            None,
+            policy,
+            crate::runs::fake::Host::new().programs(),
+        )
+        .unwrap()
+        .through(world.remotes.clone());
         Records::new(&repo.git_dir(), branches, signing)
     }
 

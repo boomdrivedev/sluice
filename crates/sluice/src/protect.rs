@@ -39,7 +39,6 @@
 //! moves never reach the hook. Everything that runs git does. This guards
 //! against sessions running git; it is no security boundary.
 
-use crate::workers::Run as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -70,8 +69,9 @@ fn writing() -> std::sync::MutexGuard<'static, ()> {
     WRITING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = crate::workers::command("git", "git")
+fn git(dir: &Path, args: &[&str], programs: &crate::programs::Programs) -> Result<String> {
+    let mut command = programs.git();
+    command
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -79,9 +79,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
-        .stdin(Stdio::null())
-        .worker_output()
-        .context("running git")?;
+        .stdin(Stdio::null());
+    let out = programs.output("git", command).context("running git")?;
     if !out.status.success() {
         bail!(
             "git {}: {}",
@@ -95,8 +94,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 /// The repository's hook directory, as git finds it from `dir`: it
 /// follows `core.hooksPath`. A hook directory inside a worktree is a
 /// tracked one, which sluice will not write.
-fn hookdir(dir: &Path) -> Result<PathBuf> {
-    match located(dir)? {
+fn hookdir(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
+    match located(dir, programs)? {
         (hooks, None) => Ok(hooks),
         (hooks, Some(worktree)) => Err(tracked(&hooks, &worktree, &std::env::current_exe()?)),
     }
@@ -117,19 +116,21 @@ fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
 
 /// The repository's hook directory, as git finds it from `dir`, and the
 /// worktree it is inside, where it is a tracked one.
-fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
+fn located(dir: &Path, programs: &crate::programs::Programs) -> Result<(PathBuf, Option<PathBuf>)> {
     let hooks = PathBuf::from(git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-path", "hooks"],
+        programs,
     )?);
     let common = PathBuf::from(git(
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        programs,
     )?);
     if hooks.starts_with(&common) {
         return Ok((hooks, None));
     }
-    let list = git(dir, &["worktree", "list", "--porcelain"])?;
+    let list = git(dir, &["worktree", "list", "--porcelain"], programs)?;
     let worktree = inside(&hooks, &list);
     Ok((hooks, worktree))
 }
@@ -171,17 +172,17 @@ fn shim(program: &Path) -> String {
 
 /// The hooks folder of the repository holding `dir`, as git finds it:
 /// an error where it is a tracked one, which sluice will not write, or
-/// where `dir` is in no repository.
-pub fn hooks_of(dir: &Path) -> Result<PathBuf> {
-    hookdir(dir)
+/// where `dir` is in no repository. Its git runs through `programs`.
+pub fn hooks_of(dir: &Path, programs: &crate::programs::Programs) -> Result<PathBuf> {
+    hookdir(dir, programs)
 }
 
 /// Install sluice's hook in the repository holding `dir`, for `program`,
 /// keeping any hook already there by running it after sluice's. Writes
 /// nothing when sluice's hook for `program` is already in place, and says
-/// so with `false`.
-pub fn install(dir: &Path, program: &Path) -> Result<bool> {
-    install_at(&hookdir(dir)?, program)
+/// so with `false`. Its git runs through `programs`.
+pub fn install(dir: &Path, program: &Path, programs: &crate::programs::Programs) -> Result<bool> {
+    install_at(&hookdir(dir, programs)?, program)
 }
 
 /// [`install`], in the hooks folder `hooks`.
@@ -243,9 +244,9 @@ fn write(hooks: &Path, shim: &str) -> Result<()> {
 }
 
 /// Take sluice's hook out, putting back the hook it chained; `false` when
-/// it was not in.
-pub fn remove(dir: &Path) -> Result<bool> {
-    remove_at(&hookdir(dir)?)
+/// it was not in. Its git runs through `programs`.
+pub fn remove(dir: &Path, programs: &crate::programs::Programs) -> Result<bool> {
+    remove_at(&hookdir(dir, programs)?)
 }
 
 /// [`remove`], in the hooks folder `hooks`.

@@ -107,6 +107,7 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
             Arc::new(crate::retry::Policy::command().recording_where_set()),
             &hosting.tokens,
             &hosting.stores,
+            &hosting.programs,
         ) {
             Ok(bound) => bound,
             Err(e) => {

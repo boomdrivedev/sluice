@@ -228,17 +228,28 @@ fn app(fake: &Fake, clock: &Clock) -> App {
     .answered_by(fake.answerer())
 }
 
-/// A credential command of the test's own (record 0108), answered in this
-/// process as a helper script would answer it, keeping what it counts and
-/// logs in the test's scratch directory, `here`.
-fn credential_script(scratch: &Scratch, answers: Answers) -> CredentialCommand {
-    CredentialCommand::answered_by(
-        scratch.path().join("token-helper"),
-        std::sync::Arc::new(Script {
-            here: scratch.path().to_path_buf(),
-            answers,
-        }),
-    )
+/// A credential command of the test's own (record 0108), and the child
+/// call that answers it in this process as a helper script would answer
+/// it, keeping what it counts and logs in the test's scratch directory,
+/// `here`.
+fn credential_script(scratch: &Scratch, answers: Answers) -> Helper {
+    Helper {
+        command: CredentialCommand::new(scratch.path().join("token-helper"), Vec::new()),
+        programs: crate::programs::Programs::new(
+            std::sync::Arc::new(Script {
+                here: scratch.path().to_path_buf(),
+                answers,
+            }),
+            None,
+        ),
+    }
+}
+
+/// A test's credential command and the child call that answers it.
+#[derive(Clone)]
+struct Helper {
+    command: CredentialCommand,
+    programs: crate::programs::Programs,
 }
 
 /// What a test's credential command answers.
@@ -270,9 +281,21 @@ struct Script {
     answers: Answers,
 }
 
-impl crate::identity::CredentialRun for Script {
-    fn run(&self, operation: &str, input: &str) -> std::io::Result<weir_bounded::Ended> {
+/// The child call that stands in for the helper's program: it answers by
+/// the operation, its call's last argument, and what is asked on its
+/// standard input.
+impl weir_resident::children::Run for Script {
+    fn output(&self, call: weir_resident::children::Call) -> std::io::Result<weir_bounded::Ended> {
         use std::io::Write as _;
+        let operation = call
+            .command()
+            .get_args()
+            .last()
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let operation = operation.as_str();
+        let input = String::from_utf8_lossy(call.input().unwrap_or_default()).into_owned();
+        let input = input.as_str();
         let mut out = String::new();
         let log = |line: String| {
             let mut f = std::fs::OpenOptions::new()
@@ -347,12 +370,16 @@ fn script_log(scratch: &Scratch) -> Vec<String> {
 }
 
 /// The app whose tokens `command` gives, on the fake API, its clock `now`.
-fn commanded(
-    fake: &Fake,
-    command: CredentialCommand,
-    now: crate::profiles::github::app::Now,
-) -> App {
-    App::commanded(APP, command, fake.url(), now, policy()).answered_by(fake.answerer())
+fn commanded(fake: &Fake, command: Helper, now: crate::profiles::github::app::Now) -> App {
+    App::commanded(
+        APP,
+        command.command,
+        command.programs,
+        fake.url(),
+        now,
+        policy(),
+    )
+    .answered_by(fake.answerer())
 }
 
 fn minted(fake: &Fake) -> usize {
@@ -648,7 +675,7 @@ fn a_commands_credentials_say_what_their_token_is() {
     let start = clock.now();
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
     let command = credential_script(&scratch, counting(End::After(3600)));
-    let program = command.program().display().to_string();
+    let program = command.command.program().display().to_string();
     let app = commanded(&fake, command, ticking(&clock));
     let c = app.credentials("https://github.com/o/r.git").unwrap();
     assert_eq!(c.password, "token-1");
@@ -683,7 +710,7 @@ fn a_commands_token_for_another_repository_is_refused() {
     let fake = forge.start();
     let scratch = Scratch::new("command-other");
     let command = credential_script(&scratch, counting(End::None));
-    let program = command.program().display().to_string();
+    let program = command.command.program().display().to_string();
     let app = commanded(&fake, command, ticking(&clock));
     let err = format!("{:#}", app.token(&repo()).unwrap_err());
     assert!(err.contains(&program), "{err}");
@@ -1159,9 +1186,16 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
             let (command, tokens, start) = (command.clone(), tokens.clone(), start.clone());
             let (url, answerer) = (fake.url().to_string(), fake.answerer());
             std::thread::spawn(move || {
-                let app = App::commanded(APP, command, &url, Box::new(Utc::now), policy())
-                    .answered_by(answerer)
-                    .holding(tokens);
+                let app = App::commanded(
+                    APP,
+                    command.command,
+                    command.programs,
+                    &url,
+                    Box::new(Utc::now),
+                    policy(),
+                )
+                .answered_by(answerer)
+                .holding(tokens);
                 start.wait();
                 app.token(&repo()).unwrap()
             })
@@ -1179,7 +1213,8 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
     assert_eq!(reaches(), 1);
     let again = App::commanded(
         APP,
-        command.clone(),
+        command.command.clone(),
+        command.programs.clone(),
         fake.url(),
         Box::new(Utc::now),
         policy(),
@@ -1187,9 +1222,16 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
     .answered_by(fake.answerer())
     .holding(tokens.clone());
     assert_eq!(again.token(&repo()).unwrap(), "token-1");
-    let other = App::commanded(APP + 1, command, fake.url(), Box::new(Utc::now), policy())
-        .answered_by(fake.answerer())
-        .holding(tokens);
+    let other = App::commanded(
+        APP + 1,
+        command.command,
+        command.programs,
+        fake.url(),
+        Box::new(Utc::now),
+        policy(),
+    )
+    .answered_by(fake.answerer())
+    .holding(tokens);
     assert_eq!(other.token(&repo()).unwrap(), "token-2");
     assert_eq!(script_log(&scratch), ["get", "get"]);
 }

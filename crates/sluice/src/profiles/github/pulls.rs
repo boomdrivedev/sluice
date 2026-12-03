@@ -4315,7 +4315,12 @@ mod tests {
         let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
         let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
         let pulls = Pulls::new(
-            Arc::new(GitRefs::new(&dir, None, Arc::new(retry::Policy::command()))),
+            Arc::new(GitRefs::new(
+                &dir,
+                None,
+                Arc::new(retry::Policy::command()),
+                crate::runs::fake::Host::new().programs(),
+            )),
             &dir,
             Some(forge.clone()),
             Kept::new(&dir.join("state")),
@@ -4417,7 +4422,12 @@ mod tests {
         let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
         let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
         let pulls = Pulls::new(
-            Arc::new(GitRefs::new(&dir, None, Arc::new(retry::Policy::command()))),
+            Arc::new(GitRefs::new(
+                &dir,
+                None,
+                Arc::new(retry::Policy::command()),
+                crate::runs::fake::Host::new().programs(),
+            )),
             &dir,
             Some(forge.clone()),
             Kept::new(&dir.join("state")),
@@ -4557,7 +4567,12 @@ mod tests {
         gix::init_bare(&dir).unwrap();
         std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         let pulls = Pulls::new(
-            Arc::new(GitRefs::new(&dir, None, Arc::new(retry::Policy::command()))),
+            Arc::new(GitRefs::new(
+                &dir,
+                None,
+                Arc::new(retry::Policy::command()),
+                crate::runs::fake::Host::new().programs(),
+            )),
             &dir,
             None,
             Kept::new(&dir.join("state")),
@@ -4689,7 +4704,12 @@ mod tests {
         })
         .unwrap();
         let pulls = Pulls::new(
-            Arc::new(GitRefs::new(&dir, None, Arc::new(retry::Policy::command()))),
+            Arc::new(GitRefs::new(
+                &dir,
+                None,
+                Arc::new(retry::Policy::command()),
+                crate::runs::fake::Host::new().programs(),
+            )),
             &dir,
             None,
             Kept::new(&dir.join("state")),

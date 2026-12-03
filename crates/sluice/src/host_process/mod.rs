@@ -435,6 +435,10 @@ pub(crate) struct Hosting {
     /// hands over (the change
     /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D6).
     pub stores: Arc<crate::profiles::Stores>,
+    /// The child call each program of its bindings runs through, and its
+    /// name, which each git command of theirs carries to the git hook
+    /// (the change `sluice-runs-on-the-residents-skeleton`).
+    pub programs: crate::programs::Programs,
     /// The reads joined: a folder's repository, and each read of a
     /// repository (the change `sluice-host-answers-every-read`, design D5).
     pub reads: reads::Reads,
@@ -763,7 +767,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
         if let Some(why) = paths.refused_start(crate::VERSION) {
             anyhow::bail!(why);
         }
-        note_here(&paths);
+        note_here(&paths, &host_programs(&paths)?);
     }
     let folder = Arc::new(
         Folder::open(&paths.dir).with_context(|| format!("opening {}", paths.dir.display()))?,
@@ -814,6 +818,19 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     )
 }
 
+/// The programs of the `sluice host` of `paths`: each run through a child
+/// call on its folder, `host/`, each git command naming this host, by its
+/// pid and its start time, to the git hook (the change
+/// `the-git-hook-asks-sluice-host`, design D3).
+fn host_programs(paths: &Paths) -> Result<crate::programs::Programs> {
+    let pid = std::process::id();
+    let name =
+        crate::protect::started(pid as i32).map(|start| crate::protect::host_name(pid, start));
+    let direct = weir_resident::children::Direct::new(&paths.dir)
+        .with_context(|| format!("the child call of {}", paths.dir.display()))?;
+    Ok(crate::programs::Programs::new(Arc::new(direct), name))
+}
+
 /// The first of `SIGTERM` and `SIGINT`, from now.
 async fn signalled_to_stop() {
     use tokio::signal::unix::{signal, SignalKind};
@@ -833,9 +850,9 @@ async fn signalled_to_stop() {
 /// daemon is started in noted in the host's index where it has sluice, as
 /// every command notes its own (135). A folder in no repository, or one
 /// with no sluice, notes nothing, and the daemon starts all the same.
-fn note_here(paths: &Paths) {
+fn note_here(paths: &Paths, programs: &crate::programs::Programs) {
     if let Ok(dir) = std::env::current_dir() {
-        note_in(&dir, paths);
+        note_in(&dir, paths, programs);
     }
 }
 
@@ -847,10 +864,10 @@ fn repository_of(dir: &Path) -> Result<PathBuf> {
 
 /// [`note_here`], the daemon started in `dir`: only a folder that a
 /// repository holds is noted.
-fn note_in(dir: &Path, paths: &Paths) {
+fn note_in(dir: &Path, paths: &Paths, programs: &crate::programs::Programs) {
     let noted = repository_of(dir).and_then(|repository| {
         let index = paths.index();
-        if !index.list()?.contains(&repository) && index::has_sluice(&repository)? {
+        if !index.list()?.contains(&repository) && index::has_sluice(&repository, programs)? {
             index.note(&repository)?;
         }
         Ok(())
@@ -1159,6 +1176,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // environment names it, names the drive, its tokens signed by the key
     // the host's credential store keeps (design decision 5 of
     // `sluices-store-syncs-a-landing-live`).
+    // Each program its bindings run, through the host's child call, each
+    // git command of theirs naming this host to the git hook.
+    let programs = host_programs(&paths)?;
     // The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
     let stores = {
@@ -1195,6 +1215,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
+        let looked_running = programs.clone();
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1203,6 +1224,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 settings.clone(),
                 tokens.clone(),
                 stores.clone(),
+                programs.clone(),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1211,6 +1233,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     &looked_holding,
                     &looked_storing,
                     asks,
+                    &looked_running,
                 )
                 .unwrap_or(tasks::Looked {
                     in_play: true,
@@ -1247,6 +1270,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             settings,
             tokens,
             stores,
+            programs: programs.clone(),
         });
         // Design D6: each repository's document is the one-shot overview's
         // read, joined with it.
@@ -1307,7 +1331,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         // 135 (design D4): the repositories it holds, found again; a gone
         // one, or one with no sluice, leaves the index.
         let index = hosting.index();
-        match index.prune(|r| !index::has_sluice(r).unwrap_or(true)) {
+        match index.prune(|r| !index::has_sluice(r, &hosting.programs).unwrap_or(true)) {
             Ok(gone) => {
                 for r in gone {
                     log(&format!(
@@ -1468,8 +1492,10 @@ impl TakeUp {
                 let checked = instance.clone();
                 let tokens = hosting.tokens.clone();
                 let stores = hosting.stores.clone();
+                let programs = hosting.programs.clone();
                 let binding = tokio::task::spawn_blocking(move || {
-                    binds(&checked, &repositories, &tokens, &stores).map_err(|e| format!("{e:#}"))
+                    binds(&checked, &repositories, &tokens, &stores, &programs)
+                        .map_err(|e| format!("{e:#}"))
                 });
                 self.binding = Some((instance, tables, binding));
             }
@@ -1558,10 +1584,11 @@ fn binds(
     repositories: &[PathBuf],
     tokens: &crate::profiles::Tokens,
     stores: &Arc<crate::profiles::Stores>,
+    programs: &crate::programs::Programs,
 ) -> Result<()> {
     let retry = std::sync::Arc::new(crate::retry::Policy::round().recording_where_set());
     if let Some(forge) = &instance.forge {
-        crate::profiles::github::App::open(forge, retry.clone())?;
+        crate::profiles::github::App::open(forge, retry.clone(), programs.clone())?;
     }
     for r in repositories {
         let bound = crate::profiles::Bound::open_holding(
@@ -1571,6 +1598,7 @@ fn binds(
             retry.clone(),
             tokens,
             Some(stores),
+            programs,
         )?;
         sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
             .as_peer(bound.peer())
@@ -2246,6 +2274,7 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
         std::sync::Arc::new(crate::retry::Policy::round()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     );
     match bound {
         Ok(b) => Some(b.peer().repository),
@@ -2652,6 +2681,7 @@ fn results_of(
         std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     )?;
     let state = bound
         .state

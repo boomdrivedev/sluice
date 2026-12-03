@@ -2310,8 +2310,15 @@ mod tests {
         std::fs::write(root.join("not-a-dir"), "").unwrap();
         let places = Places::new(
             &root,
-            Arc::new(GitWorktrees::new(&root)),
-            Arc::new(Runs::new(&root, "sluice".into())),
+            Arc::new(GitWorktrees::new(
+                &root,
+                crate::runs::fake::Host::new().programs(),
+            )),
+            Arc::new(Runs::new(
+                &root,
+                "sluice".into(),
+                crate::runs::fake::Host::new().programs(),
+            )),
         )
         .with_ports(root.join("not-a-dir/blocks"));
         let name = "try/main/90";
@@ -2338,8 +2345,15 @@ mod tests {
         let open = || {
             Places::new(
                 &root,
-                Arc::new(GitWorktrees::new(&root)),
-                Arc::new(Runs::new(&root, "sluice".into())),
+                Arc::new(GitWorktrees::new(
+                    &root,
+                    crate::runs::fake::Host::new().programs(),
+                )),
+                Arc::new(Runs::new(
+                    &root,
+                    "sluice".into(),
+                    crate::runs::fake::Host::new().programs(),
+                )),
             )
             .with_ports(root.join("blocks"))
         };
@@ -2454,8 +2468,15 @@ mod tests {
         let root = Path::new("/s");
         let places = Places::new(
             common,
-            Arc::new(GitWorktrees::new(common)),
-            Arc::new(Runs::new(common, "sluice".into())),
+            Arc::new(GitWorktrees::new(
+                common,
+                crate::runs::fake::Host::new().programs(),
+            )),
+            Arc::new(Runs::new(
+                common,
+                "sluice".into(),
+                crate::runs::fake::Host::new().programs(),
+            )),
         )
         .with_scratch_root(root.into());
         for name in [
@@ -2543,8 +2564,15 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let places = Places::new(
             &root,
-            Arc::new(GitWorktrees::new(&root)),
-            Arc::new(Runs::new(&root, "sluice".into())),
+            Arc::new(GitWorktrees::new(
+                &root,
+                crate::runs::fake::Host::new().programs(),
+            )),
+            Arc::new(Runs::new(
+                &root,
+                "sluice".into(),
+                crate::runs::fake::Host::new().programs(),
+            )),
         )
         .with_scratch_root(root.join("user"));
         let users = places.repository_dir().unwrap().join("abcdef0123");

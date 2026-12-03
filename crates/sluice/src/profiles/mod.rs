@@ -20,7 +20,6 @@ pub mod refusals;
 pub mod remote_refs;
 pub mod worktrunk;
 
-use crate::workers::Run as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -115,9 +114,20 @@ impl sluice_seams::Driver for Drivers {
 impl Bound {
     /// Bind the repository holding `dir`, a worktree or a git directory,
     /// for this executable and this instance's settings, every call to a
-    /// remote under the command's `retry` policy (134).
-    pub fn open(dir: &Path, retry: Arc<retry::Policy>) -> Result<Self> {
-        Bound::open_with(dir, std::env::current_exe()?, Instance::read()?, retry)
+    /// remote under the command's `retry` policy (134), each program run
+    /// through `programs`.
+    pub fn open(
+        dir: &Path,
+        retry: Arc<retry::Policy>,
+        programs: &crate::programs::Programs,
+    ) -> Result<Self> {
+        Bound::open_with(
+            dir,
+            std::env::current_exe()?,
+            Instance::read()?,
+            retry,
+            programs,
+        )
     }
 
     /// `program` is the `sluice` executable that supervises check runs.
@@ -126,15 +136,26 @@ impl Bound {
         program: PathBuf,
         instance: Instance,
         retry: Arc<retry::Policy>,
+        programs: &crate::programs::Programs,
     ) -> Result<Self> {
-        Bound::open_holding(dir, program, instance, retry, &Tokens::default(), None)
+        Bound::open_holding(
+            dir,
+            program,
+            instance,
+            retry,
+            &Tokens::default(),
+            None,
+            programs,
+        )
     }
 
     /// As [`Bound::open_with`], its identity holding its tokens in
     /// `tokens`, which other bindings of this process hold theirs in too
     /// (record 0108 as amended 2026-11-19), and each write of its records
     /// committed to its drive's store among `stores`, where it is given
-    /// them, as sluice's host process gives each binding it makes.
+    /// them, as sluice's host process gives each binding it makes. Each
+    /// program of its profiles runs through `programs` (the change
+    /// `sluice-runs-on-the-residents-skeleton`).
     pub fn open_holding(
         dir: &Path,
         program: PathBuf,
@@ -142,8 +163,11 @@ impl Bound {
         retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: Option<&Arc<Stores>>,
+        programs: &crate::programs::Programs,
     ) -> Result<Self> {
-        Bound::bind(dir, program, instance, false, retry, tokens, stores)
+        Bound::bind(
+            dir, program, instance, false, retry, tokens, stores, programs,
+        )
     }
 
     /// 124: bind the repository holding `dir` for branch protection, as
@@ -153,12 +177,14 @@ impl Bound {
     /// its identity holding its tokens in `tokens` (record 0108 as amended
     /// 2026-11-19), and each write of its records committed to its drive's
     /// store among `stores`.
+    #[allow(clippy::too_many_arguments)]
     pub fn guarding(
         dir: &Path,
         program: PathBuf,
         retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: &Arc<Stores>,
+        programs: &crate::programs::Programs,
     ) -> Result<Self> {
         Bound::bind(
             dir,
@@ -168,9 +194,11 @@ impl Bound {
             retry,
             tokens,
             Some(stores),
+            programs,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bind(
         dir: &Path,
         program: PathBuf,
@@ -179,13 +207,14 @@ impl Bound {
         retry: Arc<retry::Policy>,
         tokens: &Tokens,
         stores: Option<&Arc<Stores>>,
+        programs: &crate::programs::Programs,
     ) -> Result<Self> {
         // C.4: the app the host names is sluice's identity on GitHub, and
         // C.5: what reads and posts pull requests there, holding its
         // tokens where `tokens` says (record 0108 as amended 2026-11-19).
         let app = match &instance.forge {
             Some(f) => Some(Arc::new(
-                github::App::open(f, retry.clone())?.holding(tokens.clone()),
+                github::App::open(f, retry.clone(), programs.clone())?.holding(tokens.clone()),
             )),
             None => None,
         };
@@ -194,7 +223,8 @@ impl Bound {
             .clone()
             .map(|a| (a as Arc<dyn Identity>, program.clone()));
         let forge = app.map(|a| a as Arc<dyn github::Forge>);
-        let branch = branches::Branches::open_as(dir, identity.clone(), retry.clone())?;
+        let branch =
+            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?;
         let common = branch.common_dir()?;
         // Rule core.66: the repository each metric names, read once.
         let repository = branch.local().repository_name()?;
@@ -221,6 +251,7 @@ impl Bound {
                 branch.git_dir(),
                 identity.clone(),
                 retry.clone(),
+                programs.clone(),
             )),
             &common,
             forge,
@@ -236,7 +267,7 @@ impl Bound {
         // signers and this host's own files otherwise.
         let state = records::Records::new(
             &common,
-            branches::Branches::open_as(dir, identity.clone(), retry.clone())?,
+            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?,
             instance.signing.clone(),
         )
         .as_host(&host);
@@ -253,24 +284,18 @@ impl Bound {
             // to make, at each engine a run's is looked for at; the binding
             // hands both over (rule core.2; record 0121).
             checkout: {
-                let runs = crate::runs::Runs::new(&common, program.clone());
-                let processes = runs.shared_processes();
+                let runs = crate::runs::Runs::new(&common, program.clone(), programs.clone());
+                let releasing = programs.clone();
                 let places = places::Places::new(
                     &common,
-                    std::sync::Arc::new(places::GitWorktrees::new(&common)),
+                    std::sync::Arc::new(places::GitWorktrees::new(&common, programs.clone())),
                     std::sync::Arc::new(runs),
                 )
                 .with_release(
                     Box::new(checks::names_release),
                     Box::new(move |place, tests, limits, dir| {
                         checks::release_request(
-                            place,
-                            tests,
-                            limits,
-                            jobs,
-                            &caches,
-                            dir,
-                            processes.as_ref(),
+                            place, tests, limits, jobs, &caches, dir, &releasing,
                         )
                     }),
                 )
@@ -286,7 +311,7 @@ impl Bound {
             },
             tests: {
                 let (aws, alive) = (instance.aws.clone(), instance.peers.alive);
-                let checks = checks::Checks::new(&common, program, instance);
+                let checks = checks::Checks::new(&common, program, instance, programs.clone());
                 // 88: with sluice's app, GitHub Actions is a pool this host
                 // can start runs on; the binding hands it over (core.2).
                 let checks = match &app_for_pool {
@@ -332,7 +357,7 @@ impl Bound {
             },
             branch,
             driver: Drivers {
-                worktrunk: worktrunk::Worktrunk::new(host),
+                worktrunk: worktrunk::Worktrunk::new(host, programs.clone()),
                 pulls: pulls.clone(),
             },
             state,
@@ -364,12 +389,13 @@ pub fn forge_check(
     json: bool,
     out: &mut dyn Write,
     retry: Arc<retry::Policy>,
+    programs: &crate::programs::Programs,
 ) -> Result<i32> {
     let branch = match branch {
         Some(b) => b.to_string(),
-        None => checked_out(dir)?,
+        None => checked_out(dir, programs)?,
     };
-    let found = forge_findings(dir, &branch, retry)?;
+    let found = forge_findings(dir, &branch, retry, programs)?;
     told(&branch, &found, json, out)
 }
 
@@ -413,6 +439,7 @@ fn forge_findings(
     dir: &Path,
     branch: &str,
     retry: Arc<retry::Policy>,
+    programs: &crate::programs::Programs,
 ) -> Result<Vec<github::check::Finding>> {
     let instance = match Instance::read() {
         Ok(i) => i,
@@ -423,7 +450,8 @@ fn forge_findings(
             }])
         }
     };
-    let open = |forge: &crate::instance::Forge| github::App::open(forge, retry.clone());
+    let open =
+        |forge: &crate::instance::Forge| github::App::open(forge, retry.clone(), programs.clone());
     findings(
         dir,
         branch,
@@ -431,6 +459,7 @@ fn forge_findings(
         &open,
         &operator_token,
         retry.clone(),
+        programs,
     )
 }
 
@@ -443,6 +472,7 @@ fn findings(
     open: &dyn Fn(&crate::instance::Forge) -> Result<github::App>,
     operator: &dyn Fn() -> Option<String>,
     retry: Arc<retry::Policy>,
+    programs: &crate::programs::Programs,
 ) -> Result<Vec<github::check::Finding>> {
     let mut found = Vec::new();
     let mut said = |ok: bool, what: String| found.push(github::check::Finding { ok, what });
@@ -454,7 +484,7 @@ fn findings(
         );
         return Ok(found);
     };
-    let branches = branches::Branches::open_as(dir, None, retry.clone())?;
+    let branches = branches::Branches::open_as(dir, None, retry.clone(), programs.clone())?;
     let remote = match branches.remote(branch)? {
         Some(r) => Some(r),
         // A bolt not yet made is checked before it is: its rules on the
@@ -595,11 +625,11 @@ pub fn repository_gone(dir: &Path) -> bool {
     !dir.join("HEAD").is_file() || !dir.join("objects").is_dir()
 }
 
-/// The top of the git worktree holding `dir`, as git run by `processes`
-/// prints it; `None` where git finds no worktree, as in a bare
+/// The top of the git worktree holding `dir`, as git run through
+/// `programs` prints it; `None` where git finds no worktree, as in a bare
 /// repository's git directory.
-pub fn worktree_top(dir: &Path, processes: &dyn crate::runs::Processes) -> Result<Option<String>> {
-    let mut command = crate::workers::command("git", "git");
+pub fn worktree_top(dir: &Path, programs: &crate::programs::Programs) -> Result<Option<String>> {
+    let mut command = programs.git();
     command
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(dir)
@@ -607,7 +637,7 @@ pub fn worktree_top(dir: &Path, processes: &dyn crate::runs::Processes) -> Resul
         .env_remove("GIT_WORK_TREE")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    let out = processes.output(command, None)?;
+    let out = programs.output("git", command)?;
     let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || top.is_empty() {
         return Ok(None);
@@ -615,14 +645,14 @@ pub fn worktree_top(dir: &Path, processes: &dyn crate::runs::Processes) -> Resul
     Ok(Some(top))
 }
 
-/// The commit that `rev` names, read by git run by `processes` in
+/// The commit that `rev` names, read by git run through `programs` in
 /// `folder`, or `None` where it names no commit.
 fn revision_in(
     folder: &Path,
     rev: &str,
-    processes: &dyn crate::runs::Processes,
+    programs: &crate::programs::Programs,
 ) -> Result<Option<String>> {
-    let mut command = crate::workers::command("git", "git");
+    let mut command = programs.git();
     command
         .current_dir(folder)
         .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
@@ -631,18 +661,19 @@ fn revision_in(
         .env_remove("GIT_WORK_TREE")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    let out = processes.output(command, None)?;
+    let out = programs.output("git", command)?;
     let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok((out.status.success() && !full.is_empty()).then_some(full))
 }
 
-/// The branch checked out in `dir`.
-fn checked_out(dir: &Path) -> Result<String> {
-    let out = crate::workers::command("git", "git")
+/// The branch checked out in `dir`, as git run through `programs` says.
+fn checked_out(dir: &Path, programs: &crate::programs::Programs) -> Result<String> {
+    let mut command = programs.git();
+    command
         .current_dir(dir)
         .args(["symbolic-ref", "--short", "-q", "HEAD"])
-        .stdin(Stdio::null())
-        .worker_output()?;
+        .stdin(Stdio::null());
+    let out = programs.output("git", command)?;
     let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if !out.status.success() || name.is_empty() {
         anyhow::bail!("no branch is checked out here: name one");
@@ -701,7 +732,7 @@ impl crate::exec::Host for Bound {
     }
 
     fn working_copy(&self, dir: &str) -> Result<Option<String>> {
-        match worktree_top(&crate::caller::path(dir), self.tests.runs().processes())? {
+        match worktree_top(&crate::caller::path(dir), self.tests.runs().programs())? {
             Some(top) => self.worktree(&top).map(Some),
             None => Ok(None),
         }
@@ -741,11 +772,7 @@ impl crate::exec::Host for Bound {
     fn revision(&self, rev: &str) -> Result<Option<String>> {
         // In the folder its caller runs in: a request's in `sluice host`
         // (the change `sluice-host-makes-each-change`, design D1).
-        revision_in(
-            &crate::caller::folder()?,
-            rev,
-            self.tests.runs().processes(),
-        )
+        revision_in(&crate::caller::folder()?, rev, self.tests.runs().programs())
     }
 
     fn name(&self) -> String {
@@ -841,7 +868,7 @@ mod tests {
     #[test]
     fn a_folder_in_no_worktree_has_no_top() {
         let (asked, git) = asking_git(0, "/work/tree\n");
-        let top = worktree_top(Path::new("/work/tree/a"), &*git);
+        let top = worktree_top(Path::new("/work/tree/a"), &git.programs());
         assert_eq!(top.unwrap().as_deref(), Some("/work/tree"));
         assert_eq!(
             asked.lock().unwrap().as_slice(),
@@ -852,7 +879,7 @@ mod tests {
         );
         for (code, stdout) in [(128, ""), (0, ""), (0, "\n")] {
             let (_, git) = asking_git(code, stdout);
-            let top = worktree_top(Path::new("/bare.git"), &*git);
+            let top = worktree_top(Path::new("/bare.git"), &git.programs());
             assert_eq!(top.unwrap(), None, "git exits {code} printing {stdout:?}");
         }
     }
@@ -864,7 +891,7 @@ mod tests {
     fn a_revision_reads_as_the_commit_git_verifies() {
         let full = "0123456789abcdef0123456789abcdef01234567";
         let (asked, git) = asking_git(0, "0123456789abcdef0123456789abcdef01234567\n");
-        let read = revision_in(Path::new("/work/tree"), "-main", &*git);
+        let read = revision_in(Path::new("/work/tree"), "-main", &git.programs());
         assert_eq!(read.unwrap().as_deref(), Some(full));
         let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         assert_eq!(
@@ -883,7 +910,7 @@ mod tests {
         );
         for (code, stdout) in [(1, ""), (0, "")] {
             let (_, git) = asking_git(code, stdout);
-            let read = revision_in(Path::new("/w"), "nowhere", &*git);
+            let read = revision_in(Path::new("/w"), "nowhere", &git.programs());
             assert_eq!(read.unwrap(), None, "git exits {code} printing {stdout:?}");
         }
     }
@@ -1014,6 +1041,7 @@ mod tests {
             &open,
             &|| Some("operator".into()),
             skipping(),
+            &crate::runs::fake::Host::new().programs(),
         )
         .unwrap()
     }

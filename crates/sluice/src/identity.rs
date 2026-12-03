@@ -18,13 +18,12 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
-use nix::fcntl::{fcntl, FcntlArg, OFlag};
-use weir_bounded::{output_kept, span, Ended, Halt};
+use weir_bounded::{span, Ended};
+use weir_resident::children::{Call, Run};
 
 /// What git is given to authenticate one call.
 pub struct Credentials {
@@ -192,23 +191,12 @@ pub struct Given {
 /// credential helper (`gitcredentials(7)`, `git-credential(1)`): run with
 /// its arguments and then the operation, with no shell, in a process group
 /// of its own, what is asked written on its standard input (record 0108).
-/// A command a test's `CredentialCommand::answered_by` makes is answered
-/// by what it is given in place of a program.
+/// Each operation runs through the child call that its caller is given.
 #[derive(Clone)]
 pub struct CredentialCommand {
     program: PathBuf,
     args: Vec<String>,
     limit: Duration,
-    #[cfg(test)]
-    answers: Option<std::sync::Arc<dyn CredentialRun>>,
-}
-
-/// What answers a credential command in place of its program: the
-/// operation and what is asked on its standard input in, how the command
-/// ended and what it printed out.
-#[cfg(test)]
-pub trait CredentialRun: Send + Sync {
-    fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended>;
 }
 
 impl std::fmt::Debug for CredentialCommand {
@@ -217,20 +205,15 @@ impl std::fmt::Debug for CredentialCommand {
         d.field("program", &self.program)
             .field("args", &self.args)
             .field("limit", &self.limit);
-        #[cfg(test)]
-        d.field("answered", &self.answers.is_some());
         d.finish()
     }
 }
 
 /// Two commands are one where they run one program with one set of
-/// arguments to one limit, and are answered by one thing.
+/// arguments to one limit.
 impl PartialEq for CredentialCommand {
     fn eq(&self, other: &Self) -> bool {
-        self.program == other.program
-            && self.args == other.args
-            && self.limit == other.limit
-            && self.answered_alike(other)
+        self.program == other.program && self.args == other.args && self.limit == other.limit
     }
 }
 
@@ -254,39 +237,6 @@ impl CredentialCommand {
             program: program.into(),
             args,
             limit: COMMAND_LIMIT,
-            #[cfg(test)]
-            answers: None,
-        }
-    }
-
-    /// Whether `self` and `other` are answered by one thing: by their
-    /// programs, or by one answer a test gave both.
-    #[cfg(test)]
-    fn answered_alike(&self, other: &CredentialCommand) -> bool {
-        match (&self.answers, &other.answers) {
-            (None, None) => true,
-            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-            _ => false,
-        }
-    }
-
-    /// Whether `self` and `other` are answered by one thing: their
-    /// programs, in a build that holds no test's answers.
-    #[cfg(not(test))]
-    fn answered_alike(&self, _: &CredentialCommand) -> bool {
-        true
-    }
-
-    /// The command named `program`, answered by `answers` in place of a
-    /// program that runs.
-    #[cfg(test)]
-    pub fn answered_by(
-        program: impl Into<PathBuf>,
-        answers: std::sync::Arc<dyn CredentialRun>,
-    ) -> CredentialCommand {
-        CredentialCommand {
-            answers: Some(answers),
-            ..CredentialCommand::new(program, Vec::new())
         }
     }
 
@@ -307,18 +257,24 @@ impl CredentialCommand {
     /// exits non-zero, prints no `password` or gives nothing within its
     /// limit fails, its failure naming the command and giving its standard
     /// error, never its standard output, which may hold a token; at the
-    /// limit its process group is asked to end and then killed
-    /// ([`weir_bounded::output_kept`]), so a child it started ends with
+    /// limit its process group is asked to end and then killed by the
+    /// child call `run` it runs through, so a child it started ends with
     /// it. The standard error is given as the scrub leaves
     /// it, every string shaped as a secret it knows replaced by
     /// `[redacted]` before any failure is made, so the failure, and every
     /// report, log line, kept state and status made from it, holds no token
     /// (record 0108 as amended 2026-11-10).
-    pub fn get(&self, asked: &Asked) -> Result<Given> {
+    pub fn get(&self, run: &dyn Run, asked: &Asked) -> Result<Given> {
         let input = format!(
             "protocol={}\nhost={}\npath={}\n\n",
             asked.protocol, asked.host, asked.path
         );
+        self.given(self.run(run, "get", &input, OUTPUT_LIMIT)?)
+    }
+
+    /// The credential that a `get` that ended as `ended` gives, as
+    /// [`CredentialCommand::get`] reads it.
+    fn given(&self, ended: Ended) -> Result<Given> {
         let Ended {
             status,
             stopped,
@@ -326,7 +282,7 @@ impl CredentialCommand {
             stderr: err,
             stderr_cut,
             ..
-        } = self.run("get", &input, OUTPUT_LIMIT)?;
+        } = ended;
         let text = String::from_utf8_lossy(&err);
         let text = if stderr_cut {
             text.rfind('\n').map_or("", |end| &text[..end])
@@ -398,12 +354,12 @@ impl CredentialCommand {
     /// refused: run with `erase`, as git runs a helper, its exit and output
     /// not read, as git reads none. A command that cannot be started is
     /// logged, and nothing more.
-    pub fn erase(&self, asked: &Asked, username: &str, password: &str) {
+    pub fn erase(&self, run: &dyn Run, asked: &Asked, username: &str, password: &str) {
         let input = format!(
             "protocol={}\nhost={}\npath={}\nusername={username}\npassword={password}\n\n",
             asked.protocol, asked.host, asked.path
         );
-        if let Err(e) = self.run("erase", &input, 0) {
+        if let Err(e) = self.run(run, "erase", &input, 0) {
             tracing::warn!("{e:#}");
         }
     }
@@ -412,43 +368,32 @@ impl CredentialCommand {
     /// starts a credential helper: its program with no shell, its
     /// arguments, then the operation.
     fn command(&self, operation: &str) -> std::process::Command {
-        let mut command = crate::workers::command(&self.program, "credential");
-        command.args(&self.args).arg(operation);
+        let mut command = std::process::Command::new(&self.program);
+        command
+            .args(&self.args)
+            .arg(operation)
+            .env_remove(crate::protect::HOST_VAR);
         command
     }
 
-    /// The command run for `operation` to its limit, in a process group of
-    /// its own, `input` on its standard input and the first `kept` bytes of
-    /// its standard output and error kept (record 0109 as amended
-    /// 2026-11-11). Its input is written whole into a pipe before it
-    /// starts, so a command that reads none of it, or ends first, holds
-    /// nothing up, and a token it carries touches no file. Started again
-    /// for a moment while the system calls the program busy, as it does
-    /// while another process still holds it open for writing.
-    fn run(&self, operation: &str, input: &str, kept: u64) -> Result<Ended> {
+    /// The command run for `operation` through the child call `run`, to
+    /// its limit, in a process group of its own, `input` on its standard
+    /// input and the first `kept` bytes of its standard output and error
+    /// kept (record 0109 as amended 2026-11-11). The child call gives its
+    /// input from an unnamed temporary file, so a command that reads none
+    /// of it, or ends first, holds nothing up. Started again for a moment
+    /// while the system calls the program busy, as it does while another
+    /// process still holds it open for writing.
+    fn run(&self, run: &dyn Run, operation: &str, input: &str, kept: u64) -> Result<Ended> {
         let failed =
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
-        #[cfg(test)]
-        if let Some(answers) = &self.answers {
-            return answers.run(operation, input).map_err(failed);
-        }
         let mut tries = 0;
         loop {
-            let (asked, mut asking) = std::io::pipe().map_err(failed)?;
-            // What is asked is a few short lines, which a pipe holds whole
-            // with no reader. Its write never waits: what the pipe cannot
-            // hold fails here, before anything is started.
-            fcntl(&asking, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))
-                .map_err(std::io::Error::from)
-                .and_then(|_| asking.write_all(input.as_bytes()))
-                .map_err(failed)?;
-            drop(asking);
-            let ran = output_kept(
-                self.command(operation).stdin(Stdio::from(asked)),
-                self.limit,
-                kept,
-                &Halt::default(),
-            );
+            let call = Call::new("credential", self.command(operation))
+                .with_input(input.as_bytes())
+                .with_limit(self.limit)
+                .with_kept(kept);
+            let ran = run.output(call);
             match ran {
                 Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
                     tries += 1;
@@ -465,6 +410,7 @@ impl CredentialCommand {
 mod tests {
 
     use super::*;
+    use weir_resident::kit::{self, Answer as Scripted};
 
     fn asked() -> Asked {
         Asked {
@@ -474,15 +420,14 @@ mod tests {
         }
     }
 
-    /// A command's answer, given in place of a program that runs, and each
-    /// operation it was asked with what was asked.
+    /// How a `get` ended: its exit, whether its limit stopped it, what it
+    /// printed and whether what it said was cut.
     struct Answer {
         status: Option<i32>,
         stopped: bool,
         stdout: &'static str,
         stderr: String,
         stderr_cut: bool,
-        asked: std::sync::Mutex<Vec<(String, String)>>,
     }
 
     impl Answer {
@@ -493,19 +438,12 @@ mod tests {
                 stdout,
                 stderr: stderr.into(),
                 stderr_cut: false,
-                asked: Default::default(),
             }
         }
-    }
 
-    impl CredentialRun for Answer {
-        fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended> {
+        fn ended(self) -> Ended {
             use std::os::unix::process::ExitStatusExt as _;
-            self.asked
-                .lock()
-                .unwrap()
-                .push((operation.into(), input.into()));
-            Ok(Ended {
+            Ended {
                 status: self
                     .status
                     .map(|c| std::process::ExitStatus::from_raw(c << 8)),
@@ -514,14 +452,14 @@ mod tests {
                 stderr: self.stderr.as_bytes().to_vec(),
                 stdout_cut: false,
                 stderr_cut: self.stderr_cut,
-            })
+            }
         }
     }
 
-    /// What the command answering with `answer` fails with for a `get`.
+    /// What a `get` that ended as `answer` fails with.
     fn failure(answer: Answer) -> String {
-        let command = CredentialCommand::answered_by("/opt/helper", std::sync::Arc::new(answer));
-        format!("{:#}", command.get(&asked()).err().unwrap())
+        let command = CredentialCommand::new("/opt/helper", Vec::new());
+        format!("{:#}", command.given(answer.ended()).err().unwrap())
     }
 
     /// The forge-identity spec's "The command refuses", "The command prints
@@ -551,9 +489,9 @@ mod tests {
             stopped: true,
             ..Answer::exits(0, "", "")
         };
-        let command = CredentialCommand::answered_by("/opt/helper", std::sync::Arc::new(hangs))
-            .limited(Duration::from_millis(300));
-        let e = format!("{:#}", command.get(&asked()).err().unwrap());
+        let command =
+            CredentialCommand::new("/opt/helper", Vec::new()).limited(Duration::from_millis(300));
+        let e = format!("{:#}", command.given(hangs.ended()).err().unwrap());
         assert!(e.contains("gave nothing in 300ms and was stopped"), "{e}");
     }
 
@@ -598,23 +536,28 @@ mod tests {
     }
 
     /// `erase` tells the command the refused token as git tells a helper,
-    /// its exit not read (record 0108).
+    /// its exit not read (record 0108), through the child call it is given.
     #[test]
     fn erase_tells_the_command_the_refused_token() {
-        let answer = std::sync::Arc::new(Answer::exits(1, "", ""));
-        CredentialCommand::answered_by("/opt/helper", answer.clone()).erase(
-            &asked(),
-            "x-access-token",
-            "tok-1",
-        );
-        assert_eq!(
-            *answer.asked.lock().unwrap(),
-            [(
-                "erase".to_string(),
-                "protocol=https\nhost=github.com\npath=o/r\nusername=x-access-token\npassword=tok-1\n\n"
-                    .to_string()
-            )]
-        );
+        kit::run(crate::kit_setup(), |kit| async move {
+            let scripted = kit.scripted();
+            scripted.script("/opt/helper", &["erase"], Scripted::code(1));
+            CredentialCommand::new("/opt/helper", Vec::new()).erase(
+                &scripted,
+                &asked(),
+                "x-access-token",
+                "tok-1",
+            );
+            let calls = scripted.calls();
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0].what, "credential");
+            assert_eq!(
+                calls[0].input.as_deref(),
+                Some(
+                    &b"protocol=https\nhost=github.com\npath=o/r\nusername=x-access-token\npassword=tok-1\n\n"[..]
+                )
+            );
+        });
     }
 
     /// The forge-identity spec's "The command asked as a credential helper"
@@ -627,29 +570,29 @@ mod tests {
     /// (`end_to_end::forge::tools::sluice_forge_check_starts_the_hosts_credential_command`).
     #[test]
     fn a_credential_command_is_asked_as_git_asks_a_helper() {
-        let answer = std::sync::Arc::new(Answer::exits(
-            0,
-            "username=x-access-token\npassword=tok-1\npassword_expiry_utc=1790000000\nquit=0\n",
-            "",
-        ));
-        let command = CredentialCommand::answered_by("/opt/helper", answer.clone());
-        let given = command.get(&asked()).unwrap();
-        assert_eq!(given.password, "tok-1");
-        assert_eq!(given.ends, DateTime::from_timestamp(1_790_000_000, 0));
-        assert_eq!(
-            *answer.asked.lock().unwrap(),
-            [(
-                "get".to_string(),
-                "protocol=https\nhost=github.com\npath=o/r\n\n".to_string()
-            )]
-        );
-        let command = CredentialCommand::new("/opt/helper", vec!["--app".into(), "sluice".into()]);
-        assert_eq!(command.to_string(), "/opt/helper --app sluice");
-        let started = command.command("get");
-        assert_eq!(started.get_program(), "/opt/helper");
-        assert_eq!(
-            started.get_args().collect::<Vec<_>>(),
-            ["--app", "sluice", "get"]
-        );
+        kit::run(crate::kit_setup(), |kit| async move {
+            let scripted = kit.scripted();
+            scripted.script(
+                "/opt/helper",
+                &["--app", "sluice", "get"],
+                Scripted::code(0).stdout(
+                    "username=x-access-token\npassword=tok-1\npassword_expiry_utc=1790000000\nquit=0\n",
+                ),
+            );
+            let command =
+                CredentialCommand::new("/opt/helper", vec!["--app".into(), "sluice".into()]);
+            assert_eq!(command.to_string(), "/opt/helper --app sluice");
+            let given = command.get(&scripted, &asked()).unwrap();
+            assert_eq!(given.password, "tok-1");
+            assert_eq!(given.ends, DateTime::from_timestamp(1_790_000_000, 0));
+            let calls = scripted.calls();
+            assert_eq!(calls.len(), 1, "{calls:?}");
+            assert_eq!(calls[0].program, "/opt/helper");
+            assert_eq!(calls[0].arguments, ["--app", "sluice", "get"]);
+            assert_eq!(
+                calls[0].input.as_deref(),
+                Some(&b"protocol=https\nhost=github.com\npath=o/r\n\n"[..])
+            );
+        });
     }
 }

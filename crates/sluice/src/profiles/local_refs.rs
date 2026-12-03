@@ -12,7 +12,6 @@
 //! [`LocalRefs::commit_as`], the one its remote is pushed as (record 0019
 //! as amended 2026-11-18; rules core.6, core.17, core.43, core.58).
 
-use crate::workers::Run as _;
 use crate::Locked as _;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +35,10 @@ pub struct LocalRefs {
     /// configuration once, when it opens a repository, so a remote added
     /// since is seen by opening it again (129).
     config: Mutex<(Option<Stamp>, gix::Repository)>,
+    /// The child call its git runs through, for what gix has no
+    /// equivalent of, where what opened it gave one: a profile's, which
+    /// forms a candidate and reads a landing.
+    programs: Option<crate::programs::Programs>,
 }
 
 /// A file's length and modification time, `None` when it can't be read.
@@ -111,7 +114,17 @@ impl LocalRefs {
             repo: Mutex::new(repo),
             git_dir,
             config,
+            programs: None,
         })
+    }
+
+    /// The same repository, its git run through `programs`, as a profile
+    /// that forms a candidate or reads a landing holds it.
+    pub fn running(self, programs: crate::programs::Programs) -> Self {
+        LocalRefs {
+            programs: Some(programs),
+            ..self
+        }
     }
 
     /// The repository with its configuration as `<common>/config` holds it
@@ -596,7 +609,15 @@ impl LocalRefs {
     /// session points it elsewhere, and it reads nothing from stdin.
     fn git(&self, args: &[&str]) -> Result<Output> {
         let sluice = Author::sluice();
-        crate::workers::command("git", "git")
+        let programs = self.programs.as_ref().ok_or_else(|| {
+            anyhow!(
+                "the repository at {} was opened with no child call to run git {} through",
+                self.git_dir.display(),
+                args.join(" ")
+            )
+        })?;
+        let mut command = programs.git();
+        command
             .arg("--git-dir")
             .arg(&self.git_dir)
             .args(args)
@@ -610,8 +631,9 @@ impl LocalRefs {
             .env("GIT_AUTHOR_EMAIL", &sluice.email)
             .env("GIT_COMMITTER_NAME", &sluice.name)
             .env("GIT_COMMITTER_EMAIL", &sluice.email)
-            .stdin(Stdio::null())
-            .worker_output()
+            .stdin(Stdio::null());
+        programs
+            .output("git", command)
             .with_context(|| format!("running git {}", args.join(" ")))
     }
 }

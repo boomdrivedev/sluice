@@ -168,14 +168,17 @@ pub struct Runs {
     /// What its supervisors, release commands, groups and waits are: the
     /// system's.
     processes: Arc<dyn Processes>,
+    /// The child call that each program its runs' places run goes through,
+    /// as what builds the profiles gives it.
+    programs: crate::programs::Programs,
 }
 
 /// What sluice does to processes and to time: [`Runs`] starts a run's
 /// supervisor, runs a release command, ends a process group, and waits
-/// between two looks at a run's lock; the check seam and the profiles run
-/// a command to its end. The system's own is [`System`]. A unit test
-/// gives a fake, so the decisions that run a process are proven with no
-/// process started.
+/// between two looks at a run's lock. The system's own is [`System`]. A
+/// unit test gives a fake, so the decisions that run a process are proven
+/// with no process started. A command run to its end goes through the
+/// skeleton's child call, [`crate::programs::Programs`].
 pub trait Processes: Send + Sync {
     /// Start `command`, a run's supervisor, as a worker of this process's
     /// owner: ended, its group is asked to end and given
@@ -197,11 +200,6 @@ pub trait Processes: Send + Sync {
     fn now(&self) -> Instant;
     /// Wait `pause` before the next look.
     fn pause(&self, pause: Duration);
-    /// `command` run to its end, its standard output and error kept, with
-    /// `input` its standard input where it is given and none where not,
-    /// as [`crate::workers::output`] and [`crate::workers::output_with`]
-    /// run it.
-    fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output>;
 }
 
 impl std::fmt::Debug for dyn Processes {
@@ -249,13 +247,6 @@ impl Processes for System {
     fn pause(&self, pause: Duration) {
         std::thread::sleep(pause);
     }
-
-    fn output(&self, mut command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
-        match input {
-            None => crate::workers::output(&mut command),
-            Some(input) => crate::workers::output_with(&mut command, input),
-        }
-    }
 }
 
 impl Started for crate::workers::Worker {
@@ -273,7 +264,10 @@ impl Started for crate::workers::Worker {
 }
 
 impl Runs {
-    pub fn new(common: &Path, program: PathBuf) -> Self {
+    /// The runs of the repository whose common directory is `common`,
+    /// supervised by `program`, each program of their places run through
+    /// `programs`.
+    pub fn new(common: &Path, program: PathBuf, programs: crate::programs::Programs) -> Self {
         Runs {
             root: common.join("sluice").join(".runs"),
             program,
@@ -281,19 +275,14 @@ impl Runs {
             // seconds before it runs a line of it.
             start_within: Duration::from_secs(60),
             processes: Arc::new(System),
+            programs,
         }
     }
 
-    /// What its supervisors, release commands, groups and waits are, and
-    /// what runs the check seam's commands to their end.
-    pub(crate) fn processes(&self) -> &dyn Processes {
-        &*self.processes
-    }
-
-    /// [`Runs::processes`], to be shared: what the binding gives the other
-    /// commands of its runs' places, a release's toolchain among them.
-    pub(crate) fn shared_processes(&self) -> Arc<dyn Processes> {
-        self.processes.clone()
+    /// The child call that each program of its runs' places goes through:
+    /// the check seam's commands, and a release's toolchain.
+    pub(crate) fn programs(&self) -> &crate::programs::Programs {
+        &self.programs
     }
 
     /// The same runs, their supervisors, release commands, groups and
@@ -1897,11 +1886,26 @@ pub(crate) mod fake {
         fn pause(&self, pause: Duration) {
             self.state().at += pause;
         }
+    }
 
-        /// The answer [`Host::running`] gave; a command a test gave no
-        /// answer for fails the test, naming it, as a unit starts none.
-        fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
+    impl Host {
+        /// The programs whose child call this host stands in for, each
+        /// answered as [`Host::running`] says.
+        pub(crate) fn programs(self: &Arc<Self>) -> crate::programs::Programs {
+            crate::programs::Programs::new(self.clone(), None)
+        }
+    }
+
+    /// The child call that this host stands in for: each call answered
+    /// as [`Host::running`] says; a command a test gave no answer for fails
+    /// the test, naming it, as a unit starts none.
+    impl weir_resident::children::Run for Host {
+        fn output(
+            &self,
+            call: weir_resident::children::Call,
+        ) -> std::io::Result<weir_bounded::Ended> {
             let mut runs = self.runs.lock().expect("the fake's answer");
+            let command = call.command();
             let Some(answer) = runs.as_mut() else {
                 let argv: Vec<String> = std::iter::once(command.get_program())
                     .chain(command.get_args())
@@ -1909,7 +1913,15 @@ pub(crate) mod fake {
                     .collect();
                 panic!("a unit ran `{}` with no answer given", argv.join(" "));
             };
-            answer(&command, input.as_deref())
+            let out = answer(command, call.input())?;
+            Ok(weir_bounded::Ended {
+                status: Some(out.status),
+                stopped: None,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                stdout_cut: false,
+                stderr_cut: false,
+            })
         }
     }
 }
@@ -1985,7 +1997,7 @@ mod tests {
     /// The runs of `root`, all their processes those of a fake host.
     fn faked(root: &Path) -> (Runs, Arc<Host>) {
         let host = Host::new();
-        let runs = Runs::new(root, "sluice".into()).with_processes(host.clone());
+        let runs = Runs::new(root, "sluice".into(), host.programs()).with_processes(host.clone());
         (runs, host)
     }
 
@@ -2034,48 +2046,50 @@ mod tests {
     /// supervisor let go with no result is lost.
     #[test]
     fn a_runs_state_and_start_are_read_from_its_supervisors_files() {
-        let root = scratch("state");
-        let runs = Runs::new(&root, "sluice".into());
-        assert_eq!(runs.found("p1").unwrap(), None);
-        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("state");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            assert_eq!(runs.found("p1").unwrap(), None);
+            assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
 
-        let ended = r#"{"exit":3,"signal":null,"timed_out":false,"started":"2026-11-13T09:00:00.000Z","ended":"2026-11-13T09:00:01.500Z"}"#;
-        let dir = left(
-            &runs,
-            "p1",
-            &[
-                ("started", "2026-11-13T09:00:00.000Z\n"),
-                ("result.json", ended),
-            ],
-        );
-        let supervisor = std::fs::File::create(dir.join("lock")).unwrap();
-        supervisor.lock().unwrap();
-        assert_eq!(runs.state("p1").unwrap(), RunState::Running);
-        assert_eq!(
-            runs.found("p1").unwrap().as_deref(),
-            Some("2026-11-13T09:00:00.000Z")
-        );
-        drop(supervisor);
-        match runs.state("p1").unwrap() {
-            RunState::Finished(e) => {
-                assert_eq!(e.exit, Some(3), "its own result: {e:?}");
-                assert!(!e.passed());
+            let ended = r#"{"exit":3,"signal":null,"timed_out":false,"started":"2026-11-13T09:00:00.000Z","ended":"2026-11-13T09:00:01.500Z"}"#;
+            let dir = left(
+                &runs,
+                "p1",
+                &[
+                    ("started", "2026-11-13T09:00:00.000Z\n"),
+                    ("result.json", ended),
+                ],
+            );
+            let supervisor = std::fs::File::create(dir.join("lock")).unwrap();
+            supervisor.lock().unwrap();
+            assert_eq!(runs.state("p1").unwrap(), RunState::Running);
+            assert_eq!(
+                runs.found("p1").unwrap().as_deref(),
+                Some("2026-11-13T09:00:00.000Z")
+            );
+            drop(supervisor);
+            match runs.state("p1").unwrap() {
+                RunState::Finished(e) => {
+                    assert_eq!(e.exit, Some(3), "its own result: {e:?}");
+                    assert!(!e.passed());
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(
-            runs.found("p1").unwrap().as_deref(),
-            Some("2026-11-13T09:00:00.000Z")
-        );
+            assert_eq!(
+                runs.found("p1").unwrap().as_deref(),
+                Some("2026-11-13T09:00:00.000Z")
+            );
 
-        let dir = left(&runs, "p2", &[]);
-        std::fs::File::create(dir.join("lock")).unwrap();
-        assert_eq!(runs.state("p2").unwrap(), RunState::Lost);
+            let dir = left(&runs, "p2", &[]);
+            std::fs::File::create(dir.join("lock")).unwrap();
+            assert_eq!(runs.state("p2").unwrap(), RunState::Lost);
 
-        std::fs::remove_dir_all(runs.dir("p1")).unwrap();
-        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
-        assert_eq!(runs.found("p1").unwrap(), None);
-        std::fs::remove_dir_all(&root).unwrap();
+            std::fs::remove_dir_all(runs.dir("p1")).unwrap();
+            assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+            assert_eq!(runs.found("p1").unwrap(), None);
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// A run of the place `name` that has ended, its request carrying a
@@ -2126,76 +2140,82 @@ mod tests {
     /// once more as it ends; a run whose supervisor noted none has none.
     #[test]
     fn a_run_notes_when_its_output_grew() {
-        let root = scratch("times");
-        let runs = Runs::new(&root, "sluice".into());
-        let place = root.join("place");
-        let dir = laid(
-            &runs,
-            "p1",
-            &request(&place, "echo first; sleep 1.5; echo second", None),
-        );
-        let out = dir.join("out.log");
-        let mut supervisor = Supervisor::new([Script::exits(SECOND * 3 / 2, 0)
-            .doing(Duration::ZERO, append(&out, "first\n"))
-            .doing(SECOND * 3 / 2, append(&out, "second\n"))]);
-        hold(&dir, &mut supervisor).unwrap();
-        let times = runs.times("p1").unwrap();
-        let lens: Vec<u64> = times.iter().map(|(len, _)| *len).collect();
-        assert_eq!(lens, [6, 13], "{times:?}");
-        assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
-        assert_eq!(runs.times("none").unwrap(), []);
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("times");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let dir = laid(
+                &runs,
+                "p1",
+                &request(&place, "echo first; sleep 1.5; echo second", None),
+            );
+            let out = dir.join("out.log");
+            let mut supervisor = Supervisor::new([Script::exits(SECOND * 3 / 2, 0)
+                .doing(Duration::ZERO, append(&out, "first\n"))
+                .doing(SECOND * 3 / 2, append(&out, "second\n"))]);
+            hold(&dir, &mut supervisor).unwrap();
+            let times = runs.times("p1").unwrap();
+            let lens: Vec<u64> = times.iter().map(|(len, _)| *len).collect();
+            assert_eq!(lens, [6, 13], "{times:?}");
+            assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
+            assert_eq!(runs.times("none").unwrap(), []);
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// 66: a run over its time limit has its group ended at the limit and
     /// is recorded as timed out, which is no pass.
     #[test]
     fn a_run_over_its_limit_is_ended_and_timed_out() {
-        let root = scratch("limit");
-        let runs = Runs::new(&root, "sluice".into());
-        let dir = laid(
-            &runs,
-            "p1",
-            &request(&root.join("place"), "sleep 300", Some(1)),
-        );
-        let mut supervisor = Supervisor::new([Script::runs()]);
-        hold(&dir, &mut supervisor).unwrap();
-        let e = ended(&dir);
-        assert!(e.timed_out, "{e:?}");
-        assert!(!e.passed());
-        assert_eq!((e.exit, e.signal), (None, Some(libc::SIGTERM)), "{e:?}");
-        assert_eq!(supervisor.log(), ["0ns spawn /bin/sh", "1s end 100"]);
-        assert_eq!(apart(&e.started, &e.ended), 1000, "{e:?}");
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("limit");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let dir = laid(
+                &runs,
+                "p1",
+                &request(&root.join("place"), "sleep 300", Some(1)),
+            );
+            let mut supervisor = Supervisor::new([Script::runs()]);
+            hold(&dir, &mut supervisor).unwrap();
+            let e = ended(&dir);
+            assert!(e.timed_out, "{e:?}");
+            assert!(!e.passed());
+            assert_eq!((e.exit, e.signal), (None, Some(libc::SIGTERM)), "{e:?}");
+            assert_eq!(supervisor.log(), ["0ns spawn /bin/sh", "1s end 100"]);
+            assert_eq!(apart(&e.started, &e.ended), 1000, "{e:?}");
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// A command that cannot start ends the run with the reason, read as
     /// no pass, and its watch is ended.
     #[test]
     fn a_command_that_cannot_start_fails_with_its_reason() {
-        let root = scratch("missing");
-        let runs = Runs::new(&root, "sluice".into());
-        let mut req = watched(&root.join("place"), "", "echo ready; exec sleep 300");
-        req.argv = vec!["/nonexistent/check".into()];
-        let dir = laid(&runs, "p1", &req);
-        let ready = append(&dir.join("watch.out"), "ready\n");
-        let mut supervisor = Supervisor::new([
-            Script::runs().doing(Duration::ZERO, ready),
-            Script::refused(),
-        ]);
-        hold(&dir, &mut supervisor).unwrap();
-        let e = ended(&dir);
-        assert!(!e.passed());
-        assert!(e.error.unwrap().contains("/nonexistent/check"));
-        assert_eq!(
-            supervisor.log(),
-            [
-                "0ns spawn /bin/sh",
-                "0ns spawn /nonexistent/check",
-                "0ns end 100"
-            ]
-        );
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("missing");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let mut req = watched(&root.join("place"), "", "echo ready; exec sleep 300");
+            req.argv = vec!["/nonexistent/check".into()];
+            let dir = laid(&runs, "p1", &req);
+            let ready = append(&dir.join("watch.out"), "ready\n");
+            let mut supervisor = Supervisor::new([
+                Script::runs().doing(Duration::ZERO, ready),
+                Script::refused(),
+            ]);
+            hold(&dir, &mut supervisor).unwrap();
+            let e = ended(&dir);
+            assert!(!e.passed());
+            assert!(e.error.unwrap().contains("/nonexistent/check"));
+            assert_eq!(
+                supervisor.log(),
+                [
+                    "0ns spawn /bin/sh",
+                    "0ns spawn /nonexistent/check",
+                    "0ns end 100"
+                ]
+            );
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// 139, design D5 (the run-outcome spec's "The command starts once the
@@ -2205,51 +2225,53 @@ mod tests {
     /// group.
     #[test]
     fn a_watch_is_ready_before_the_command_starts_and_ends_after_it() {
-        let root = scratch("watch-ready");
-        let runs = Runs::new(&root, "sluice".into());
-        let dir = runs.dir("p1");
-        let out = dir.join("watch.out");
-        let dir = laid(
-            &runs,
-            "p1",
-            &watched(
-                &root.join("place"),
-                &format!("grep -q . '{}'", out.display()),
-                "sleep 1; echo ready; exec sleep 300",
-            ),
-        );
-        let seen = Arc::new(std::sync::Mutex::new(String::new()));
-        let saw = {
-            let (seen, out) = (seen.clone(), out.clone());
-            move || *seen.lock().unwrap() = std::fs::read_to_string(&out).unwrap()
-        };
-        let mut supervisor = Supervisor::new([
-            Script::runs().doing(SECOND, append(&out, "ready\n")),
-            Script::exits(SECOND / 2, 0).doing(Duration::ZERO, saw),
-        ]);
-        hold(&dir, &mut supervisor).unwrap();
-        assert_eq!(
-            *seen.lock().unwrap(),
-            "ready\n",
-            "the command started first"
-        );
-        assert!(ended(&dir).passed());
-        assert!(!dir.join("watch-error").exists());
-        assert_eq!(
-            supervisor.log(),
-            [
-                "0ns spawn /bin/sh",
-                "1s spawn /bin/sh",
-                "1.5s end 101",
-                "2.5s end 100"
-            ]
-        );
-        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
-        assert_eq!(
-            (read("watch.pgid"), read("pgid")),
-            ("100\n".into(), "101\n".into())
-        );
-        std::fs::remove_dir_all(&root).unwrap();
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("watch-ready");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let dir = runs.dir("p1");
+            let out = dir.join("watch.out");
+            let dir = laid(
+                &runs,
+                "p1",
+                &watched(
+                    &root.join("place"),
+                    &format!("grep -q . '{}'", out.display()),
+                    "sleep 1; echo ready; exec sleep 300",
+                ),
+            );
+            let seen = Arc::new(std::sync::Mutex::new(String::new()));
+            let saw = {
+                let (seen, out) = (seen.clone(), out.clone());
+                move || *seen.lock().unwrap() = std::fs::read_to_string(&out).unwrap()
+            };
+            let mut supervisor = Supervisor::new([
+                Script::runs().doing(SECOND, append(&out, "ready\n")),
+                Script::exits(SECOND / 2, 0).doing(Duration::ZERO, saw),
+            ]);
+            hold(&dir, &mut supervisor).unwrap();
+            assert_eq!(
+                *seen.lock().unwrap(),
+                "ready\n",
+                "the command started first"
+            );
+            assert!(ended(&dir).passed());
+            assert!(!dir.join("watch-error").exists());
+            assert_eq!(
+                supervisor.log(),
+                [
+                    "0ns spawn /bin/sh",
+                    "1s spawn /bin/sh",
+                    "1.5s end 101",
+                    "2.5s end 100"
+                ]
+            );
+            let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+            assert_eq!(
+                (read("watch.pgid"), read("pgid")),
+                ("100\n".into(), "101\n".into())
+            );
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// 139, design D5 (the run-outcome spec's "A watch that never
@@ -2259,50 +2281,53 @@ mod tests {
     /// same.
     #[test]
     fn a_watch_that_never_gets_ready_is_said_and_the_run_goes_on() {
-        let root = scratch("watch-never");
-        let runs = Runs::new(&root, "sluice".into());
-        let place = root.join("place");
-        let watch = "echo 'no log here' >&2; exit 1";
-        let dir = laid(&runs, "p1", &watched(&place, "echo ran > ran", watch));
-        let words = append(&dir.join("watch.err"), "no log here\n");
-        let mut supervisor = Supervisor::new([
-            Script::exits(Duration::ZERO, 1).doing(Duration::ZERO, words),
-            Script::exits(Duration::ZERO, 0),
-        ]);
-        hold(&dir, &mut supervisor).unwrap();
-        assert!(ended(&dir).passed());
-        let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
-        assert_eq!(said, "sh: exited 1 before it was ready: no log here");
-        assert_eq!(
-            supervisor.log(),
-            [
-                "0ns spawn /bin/sh",
-                "0ns end 100",
-                "0ns spawn /bin/sh",
-                "0ns end 101"
-            ]
-        );
+        crate::in_kit(|_kit, programs| {
+            let root = scratch("watch-never");
+            let runs = Runs::new(&root, "sluice".into(), programs.clone());
+            let place = root.join("place");
+            let watch = "echo 'no log here' >&2; exit 1";
+            let dir = laid(&runs, "p1", &watched(&place, "echo ran > ran", watch));
+            let words = append(&dir.join("watch.err"), "no log here\n");
+            let mut supervisor = Supervisor::new([
+                Script::exits(Duration::ZERO, 1).doing(Duration::ZERO, words),
+                Script::exits(Duration::ZERO, 0),
+            ]);
+            hold(&dir, &mut supervisor).unwrap();
+            assert!(ended(&dir).passed());
+            let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
+            assert_eq!(said, "sh: exited 1 before it was ready: no log here");
+            assert_eq!(
+                supervisor.log(),
+                [
+                    "0ns spawn /bin/sh",
+                    "0ns end 100",
+                    "0ns spawn /bin/sh",
+                    "0ns end 101"
+                ]
+            );
 
-        let dir = laid(
-            &runs,
-            "p2",
-            &watched(&place, "echo ran > ran", "exec sleep 300"),
-        );
-        let mut supervisor = Supervisor::new([Script::runs(), Script::exits(Duration::ZERO, 0)]);
-        hold(&dir, &mut supervisor).unwrap();
-        assert!(ended(&dir).passed());
-        let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
-        assert_eq!(said, "sh: wrote no line in 10 s");
-        assert_eq!(
-            supervisor.log(),
-            [
-                "0ns spawn /bin/sh",
-                "10s end 100",
-                "10s spawn /bin/sh",
-                "10s end 101"
-            ]
-        );
-        std::fs::remove_dir_all(&root).unwrap();
+            let dir = laid(
+                &runs,
+                "p2",
+                &watched(&place, "echo ran > ran", "exec sleep 300"),
+            );
+            let mut supervisor =
+                Supervisor::new([Script::runs(), Script::exits(Duration::ZERO, 0)]);
+            hold(&dir, &mut supervisor).unwrap();
+            assert!(ended(&dir).passed());
+            let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
+            assert_eq!(said, "sh: wrote no line in 10 s");
+            assert_eq!(
+                supervisor.log(),
+                [
+                    "0ns spawn /bin/sh",
+                    "10s end 100",
+                    "10s spawn /bin/sh",
+                    "10s end 101"
+                ]
+            );
+            std::fs::remove_dir_all(&root).unwrap();
+        })
     }
 
     /// 60: a run whose supervisor stopped with no result is lost, and its

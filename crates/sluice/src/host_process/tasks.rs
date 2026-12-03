@@ -1772,6 +1772,7 @@ pub fn repository_bind(
     settings: Arc<Settings>,
     tokens: Tokens,
     stores: Arc<Stores>,
+    programs: crate::programs::Programs,
 ) -> Bind {
     Arc::new(move |common: &Path| -> Result<Box<dyn Worker>, String> {
         RepositoryWorker::open(
@@ -1782,6 +1783,7 @@ pub fn repository_bind(
             settings.clone(),
             tokens.clone(),
             stores.clone(),
+            programs.clone(),
         )
         .map(|w| Box::new(w) as Box<dyn Worker>)
     })
@@ -1811,6 +1813,9 @@ struct RepositoryWorker {
     named: Named,
     tokens: Tokens,
     stores: Arc<Stores>,
+    /// The host's child call and name, which its bindings run each program
+    /// through.
+    programs: crate::programs::Programs,
     settings: Arc<Settings>,
     /// The changes of the settings taken up when this binding was made.
     taken: u64,
@@ -1835,20 +1840,23 @@ impl RepositoryWorker {
         settings: Arc<Settings>,
         tokens: Tokens,
         stores: Arc<Stores>,
+        programs: crate::programs::Programs,
     ) -> Result<RepositoryWorker, String> {
         let (taken, instance) = settings.current();
-        let bound = bind(common, &room, &named, &tokens, &stores, instance).map_err(|e| {
-            format!(
-                "sluice host: {}: could not be opened: {e:#}",
-                common.display()
-            )
-        })?;
+        let bound =
+            bind(common, &room, &named, &tokens, &stores, instance, &programs).map_err(|e| {
+                format!(
+                    "sluice host: {}: could not be opened: {e:#}",
+                    common.display()
+                )
+            })?;
         let worker = RepositoryWorker {
             common: common.to_path_buf(),
             room,
             named,
             tokens,
             stores,
+            programs,
             settings,
             taken,
             asked_only,
@@ -1892,6 +1900,7 @@ impl RepositoryWorker {
             &self.tokens,
             &self.stores,
             instance,
+            &self.programs,
         )
         .and_then(|b| {
             sluice_of(&b, &sluice_core::Policies::default(), &self.clock).check_host_systems()?;
@@ -1988,6 +1997,7 @@ fn bind(
     tokens: &Tokens,
     stores: &Arc<Stores>,
     instance: Instance,
+    programs: &crate::programs::Programs,
 ) -> anyhow::Result<Bound> {
     let bound = Bound::open_holding(
         &open_dir(common),
@@ -1996,6 +2006,7 @@ fn bind(
         Arc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
         Some(stores),
+        programs,
     )?;
     Ok(Bound {
         tests: bound.tests.with_room(RoomHandle::Here(room.clone())),

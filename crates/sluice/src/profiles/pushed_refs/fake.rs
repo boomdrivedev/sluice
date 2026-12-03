@@ -466,6 +466,7 @@ impl World {
             identity,
             policy,
             self.remotes.clone(),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap()
     }

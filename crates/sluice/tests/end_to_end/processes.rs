@@ -51,7 +51,17 @@ fn group_gone(pgid: i32) -> bool {
 
 /// The runs of `common`, supervised by `sluice supervise`.
 fn runs(common: &Path) -> Runs {
-    Runs::new(common, PathBuf::from(env!("CARGO_BIN_EXE_sluice")))
+    Runs::new(
+        common,
+        PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+        sluice::programs::Programs::new(
+            std::sync::Arc::new(
+                weir_resident::children::Direct::new(common)
+                    .expect("a child call on the repository"),
+            ),
+            None,
+        ),
+    )
 }
 
 /// `script` run under `sh` in `place`, with `limit`, given a second's grace.
@@ -681,6 +691,12 @@ fn the_container_engine_over_its_sockets() {
             &short.path().join("common"),
             PathBuf::from("sluice"),
             instance(),
+            sluice::programs::Programs::new(
+                std::sync::Arc::new(
+                    weir_resident::children::Direct::new(short.path()).expect("a child call"),
+                ),
+                None,
+            ),
         );
         let docker = Limits {
             docker: true,

@@ -25,6 +25,8 @@ pub struct Branches {
     retry: Arc<retry::Policy>,
     /// The way to every remote: git, or a unit test's fake.
     transport: Arc<dyn Transport>,
+    /// The child call each git of its remotes' profiles runs through.
+    programs: crate::programs::Programs,
     pushed: Mutex<BTreeMap<String, Arc<PushedRefs>>>,
     /// 129: each policy the routing read, by the revision it was read at:
     /// as far as guarding needs, or the words it was refused with; and the
@@ -35,27 +37,30 @@ pub struct Branches {
 
 impl Branches {
     /// The repository holding `path`, a worktree or a git directory, its
-    /// remotes reached under a command's retry policy.
-    pub fn open(path: &Path) -> Result<Self> {
-        Branches::open_as(path, None, Arc::new(retry::Policy::command()))
+    /// remotes reached under a command's retry policy, its git run through
+    /// `programs`.
+    pub fn open(path: &Path, programs: crate::programs::Programs) -> Result<Self> {
+        Branches::open_as(path, None, Arc::new(retry::Policy::command()), programs)
     }
 
     /// As [`Branches::open`], each remote reached as `identity` where it
     /// has one on the remote's forge, each call under `retry`; the
     /// `PathBuf` is the `sluice` executable git runs as its credential
-    /// helper.
+    /// helper, and each git runs through `programs`.
     pub fn open_as(
         path: &Path,
         identity: Option<(Arc<dyn Identity>, PathBuf)>,
         retry: Arc<retry::Policy>,
+        programs: crate::programs::Programs,
     ) -> Result<Self> {
-        let local = LocalRefs::open(path)?;
+        let local = LocalRefs::open(path)?.running(programs.clone());
         Ok(Branches {
             dir: local.git_dir().to_path_buf(),
             local,
             identity,
             retry,
-            transport: Arc::new(Git),
+            transport: Arc::new(Git(programs.clone())),
+            programs,
             pushed: Mutex::default(),
             guarded: Mutex::default(),
             used: Mutex::default(),
@@ -232,6 +237,7 @@ impl Branches {
                 self.identity.clone(),
                 self.retry.clone(),
                 self.transport.clone(),
+                self.programs.clone(),
             )
             .with_context(|| format!("{branch}'s remote"))?,
         );
@@ -613,6 +619,7 @@ mod tests {
             repo.path(),
             None,
             Arc::new(retry::Policy::command().recording()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap()
         .through(world.remotes.clone());

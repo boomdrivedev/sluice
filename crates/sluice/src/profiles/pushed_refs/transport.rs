@@ -15,11 +15,9 @@ use std::process::Output;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use weir_bounded::Halt;
 
 use super::{command, FETCH_HELD_VAR};
 use crate::identity::{Credentials, ASKED_VAR, PASSWORD_VAR, USERNAME_VAR};
-use crate::workers::Run as _;
 
 /// One call to a remote, as git makes it after its own flags.
 #[derive(Clone, Copy, Debug)]
@@ -135,8 +133,8 @@ pub trait Transport: Send + Sync {
 
 /// The real way to a remote: git, carrying the host's credential helpers
 /// and SSH setup, or, as sluice's identity, that identity's credentials
-/// alone.
-pub struct Git;
+/// alone, run through the child call that what builds the profile gives.
+pub struct Git(pub crate::programs::Programs);
 
 impl Transport for Git {
     /// git for the remote, one try: with the host's own credentials where
@@ -168,7 +166,7 @@ impl Transport for Git {
                 headers = format!("http.{}.extraheader=", s.url);
                 let mut all = vec!["-c", "credential.helper=", "-c", &helper, "-c", &headers];
                 all.extend(&args);
-                let mut cmd = command(reach.git_dir, &all);
+                let mut cmd = command(&self.0, reach.git_dir, &all);
                 let mark = Asked::make(reach.common_dir)?;
                 cmd.env(USERNAME_VAR, &s.given.username)
                     .env(PASSWORD_VAR, &s.given.password)
@@ -176,14 +174,16 @@ impl Transport for Git {
                 asked = Some(mark);
                 cmd
             }
-            None => command(reach.git_dir, &args),
+            None => command(&self.0, reach.git_dir, &args),
         };
         if let Some(lock) = reach.held {
             cmd.env(FETCH_HELD_VAR, lock);
         }
         // sluice halts no try: its limit alone stops one, so a try runs its
         // command and has an exit.
-        let ended = weir_bounded::output(&mut cmd, reach.limit, &Halt::default())
+        let ended = self
+            .0
+            .ended(weir_resident::children::Call::new("git", cmd).with_limit(reach.limit))
             .with_context(|| format!("running git {}", args.join(" ")))?;
         let status = ended
             .status
@@ -204,20 +204,29 @@ impl Transport for Git {
     /// --get-urlmatch http.extraheader`, which the header a call empties
     /// for its own address does not cover.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached {
-        let reached = command(git_dir, &["ls-remote", "--get-url", url])
-            .worker_output()
+        let reached = self
+            .0
+            .output(
+                "git",
+                command(&self.0, git_dir, &["ls-remote", "--get-url", url]),
+            )
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|u| !u.is_empty())
             .unwrap_or_else(|| url.to_string());
         let header = reached != url
-            && command(
-                git_dir,
-                &["config", "--get-urlmatch", "http.extraheader", &reached],
-            )
-            .worker_output()
-            .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+            && self
+                .0
+                .output(
+                    "git",
+                    command(
+                        &self.0,
+                        git_dir,
+                        &["config", "--get-urlmatch", "http.extraheader", &reached],
+                    ),
+                )
+                .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
         Reached {
             url: reached,
             header,

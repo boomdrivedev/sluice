@@ -676,7 +676,7 @@ fn a_sessions_place_is_released_under_the_policy_read_now() {
                 2,
                 &[],
                 dir,
-                host.as_ref(),
+                &host.programs(),
             )
         }),
     );
@@ -752,7 +752,7 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
                 2,
                 &[],
                 dir,
-                host.as_ref(),
+                &host.programs(),
             )
         }),
     );

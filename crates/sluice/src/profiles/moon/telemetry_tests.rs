@@ -90,13 +90,14 @@ fn moon_runs_with_otel_while_telemetry_is_on() {
     };
     let env = BTreeMap::new();
     // The plan asks moon through `OneTask`, so it runs no command through
-    // the context's processes.
+    // the context's programs, whose fake answers none.
+    let programs = crate::runs::fake::Host::new().programs();
     let cx = Context {
         request: &request,
         env: &env,
         toolchain: None,
         jobs: 2,
-        processes: &crate::runs::System,
+        programs: &programs,
     };
     let argv = Moon.plan_by(&cx, &OneTask).unwrap().argv.expect("a run");
     assert_eq!(argv[..4], ["moon", "--otel", "exec", "a:test"], "{argv:?}");

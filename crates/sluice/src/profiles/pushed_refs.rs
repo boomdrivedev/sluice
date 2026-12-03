@@ -79,33 +79,38 @@ struct Speaker<'a> {
 impl PushedRefs {
     /// The repository holding `path`, whose branches live on `remote`,
     /// reached with the host's own credentials under a command's retry
-    /// policy. Refused when the repository has no remote of that name.
-    pub fn open(path: &Path, remote: &str) -> Result<Self> {
-        PushedRefs::open_as(path, remote, None, Arc::new(Policy::command()))
+    /// policy, its git run through `programs`. Refused when the repository
+    /// has no remote of that name.
+    pub fn open(path: &Path, remote: &str, programs: crate::programs::Programs) -> Result<Self> {
+        PushedRefs::open_as(path, remote, None, Arc::new(Policy::command()), programs)
     }
 
     /// As [`PushedRefs::open`], reaching the remote as `identity` where it
     /// has one on the remote's forge, each call under `policy`; `program`
-    /// is the `sluice` executable git runs as its credential helper.
+    /// is the `sluice` executable git runs as its credential helper, and
+    /// git runs through `programs`.
     pub fn open_as(
         path: &Path,
         remote: &str,
         identity: Option<(Arc<dyn Identity>, PathBuf)>,
         policy: Arc<Policy>,
+        programs: crate::programs::Programs,
     ) -> Result<Self> {
-        PushedRefs::open_through(path, remote, identity, policy, Arc::new(Git))
+        let git = Arc::new(Git(programs.clone()));
+        PushedRefs::open_through(path, remote, identity, policy, git, programs)
     }
 
     /// As [`PushedRefs::open_as`], reaching the remote through `transport`:
-    /// git, or a unit test's fake.
+    /// git, or a unit test's fake; its local git runs through `programs`.
     pub(crate) fn open_through(
         path: &Path,
         remote: &str,
         identity: Option<(Arc<dyn Identity>, PathBuf)>,
         policy: Arc<Policy>,
         transport: Arc<dyn Transport>,
+        programs: crate::programs::Programs,
     ) -> Result<Self> {
-        let local = LocalRefs::open(path)?;
+        let local = LocalRefs::open(path)?.running(programs);
         if !local.remotes()?.iter().any(|n| n == remote) {
             bail!("the policy names the remote {remote:?}, which this repository does not have");
         }
@@ -937,8 +942,12 @@ pub(crate) fn refusal(out: &Output) -> String {
         .join("; ")
 }
 
-pub(crate) fn command(git_dir: &Path, args: &[&str]) -> Command {
-    let mut c = crate::workers::command("git", "git");
+pub(crate) fn command(
+    programs: &crate::programs::Programs,
+    git_dir: &Path,
+    args: &[&str],
+) -> Command {
+    let mut c = programs.git();
     c.arg("--git-dir")
         .arg(git_dir)
         .args(args)
@@ -1111,28 +1120,28 @@ mod tests {
     use crate::scratch_repo::ScratchRepo;
     use sluice_seams::{Branch as _, HostCopy, ReadRefused};
 
-    /// design D3 (`workers-end-with-their-owner@292e869158d6`): the git a
-    /// call to the remote starts, a reading's fetch among them, is a worker
-    /// of `sluice host`: once `sluice host` owns this process's workers, it
-    /// is taken as its git worker, which records itself under the host's
-    /// workers as it starts (the workers' contract test shows the record)
-    /// and names `sluice host` to the hook. Needs nextest's one process
-    /// for each test: the owner is the process's.
+    /// design D3 of `the-git-hook-asks-sluice-host`: the git a call to the
+    /// remote starts, a reading's fetch among them, names `sluice host` to
+    /// the hook where its programs run in `sluice host`, and names none
+    /// in any other process.
     #[test]
-    fn a_remote_calls_git_is_a_worker_of_sluice_host() {
-        let host = tempfile::tempdir().unwrap();
-        let owner = crate::workers::own(host.path(), || {}).unwrap();
-        let fetch = super::command(std::path::Path::new("/r/.git"), &["fetch", "origin"]);
-        let named = fetch
-            .get_envs()
-            .find(|(k, _)| *k == crate::protect::HOST_VAR)
-            .and_then(|(_, v)| v)
-            .map(|v| v.to_string_lossy().into_owned());
-        assert_eq!(
-            named,
-            Some(crate::protect::host_name(owner.pid, owner.start))
-        );
-        assert!(host.path().join("workers").is_dir());
+    fn a_remote_calls_git_names_sluice_host_to_the_hook() {
+        let named = |host: Option<String>| {
+            let programs = crate::programs::Programs::new(crate::runs::fake::Host::new(), host);
+            let fetch = super::command(
+                &programs,
+                std::path::Path::new("/r/.git"),
+                &["fetch", "origin"],
+            );
+            fetch
+                .get_envs()
+                .find(|(k, _)| *k == crate::protect::HOST_VAR)
+                .and_then(|(_, v)| v)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        let host = crate::protect::host_name(4242, 1_790_000_000);
+        assert_eq!(named(Some(host.clone())), Some(host));
+        assert_eq!(named(None), None);
     }
 
     /// A repository whose branches live on `origin`, a remote out of
@@ -1143,7 +1152,12 @@ mod tests {
         repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
         let base = repo.commit(&[], &[("README", "scratch\n")]);
         repo.set_ref("refs/heads/main", &base);
-        let p = super::PushedRefs::open(repo.path(), "origin").unwrap();
+        let p = super::PushedRefs::open(
+            repo.path(),
+            "origin",
+            crate::runs::fake::Host::new().programs(),
+        )
+        .unwrap();
         (repo, p, base)
     }
 
@@ -1298,6 +1312,7 @@ mod tests {
             "origin",
             as_named(&identity),
             std::sync::Arc::new(Policy::command()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         let landed = p.commit("main", &landing(&repo, &onto, &head)).unwrap();
@@ -1322,6 +1337,7 @@ mod tests {
             "origin",
             as_named(&identity),
             std::sync::Arc::new(Policy::command()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         let e = p.commit("main", &landing(&repo, &onto, &head)).unwrap_err();
@@ -1345,6 +1361,7 @@ mod tests {
             "origin",
             as_named(&identity),
             std::sync::Arc::new(Policy::command()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         p.author().unwrap();
@@ -1382,6 +1399,7 @@ mod tests {
             repo.path(),
             identity,
             std::sync::Arc::new(Policy::command()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         (repo, b, base)
@@ -1423,6 +1441,7 @@ mod tests {
             repo.path(),
             None,
             std::sync::Arc::new(Policy::command()),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         assert_eq!(b.remote("main").unwrap(), None);
@@ -2243,6 +2262,7 @@ mod tests {
             identity.map(|i| (i, std::path::PathBuf::from("sluice"))),
             std::sync::Arc::new(policy),
             way.clone(),
+            crate::runs::fake::Host::new().programs(),
         )
         .unwrap();
         (p, way)

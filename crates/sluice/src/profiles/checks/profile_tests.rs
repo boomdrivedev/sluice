@@ -64,6 +64,7 @@ fn caching_at(common: &Path, caches: Vec<HostCache>) -> Checks {
             aws: Default::default(),
             managed: false,
         },
+        crate::runs::fake::Host::new().programs(),
     )
     .with_running(common.join("host-running"))
 }
@@ -258,6 +259,7 @@ fn the_check_seam_counts_the_hosts_running_checks() {
             aws: Default::default(),
             managed: false,
         },
+        crate::runs::fake::Host::new().programs(),
     )
     .with_sessions(dir.path().join("sessions"))
     .with_running(dir.path().join("running"));

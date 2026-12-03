@@ -16,7 +16,6 @@
 //! waiting and then follows (C.5 worktrunk; record 0065): `sluice wait`
 //! itself removes nothing.
 
-use crate::workers::Run as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,18 +30,24 @@ pub mod herdr;
 /// The worktrunk driver, on the host its peers name `host`.
 pub struct Worktrunk {
     host: String,
+    /// The child call its git and its notifications run through.
+    programs: crate::programs::Programs,
 }
 
 impl Worktrunk {
     /// The driver on `host`, as its peers name it: the instance's
     /// `[peers] name`, else the hostname, which the binding reads (rule
-    /// core.2).
-    pub fn new(host: impl Into<String>) -> Worktrunk {
-        Worktrunk { host: host.into() }
+    /// core.2), each program it runs run through `programs`.
+    pub fn new(host: impl Into<String>, programs: crate::programs::Programs) -> Worktrunk {
+        Worktrunk {
+            host: host.into(),
+            programs,
+        }
     }
 
     fn git(&self, worktree: &Path, args: &[&str]) -> Result<std::process::Output> {
-        crate::workers::command("git", "git")
+        let mut command = self.programs.git();
+        command
             .arg("-C")
             // A request's call reads a relative path from its caller's
             // folder (the change `sluice-host-makes-each-change`, design D1).
@@ -52,9 +57,8 @@ impl Worktrunk {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
             .env_remove("GIT_COMMON_DIR")
-            .stdin(Stdio::null())
-            .worker_output()
-            .context("running git")
+            .stdin(Stdio::null());
+        self.programs.output("git", command).context("running git")
     }
 
     /// The session of the worktree `worktree`, as `git` there answers
@@ -251,14 +255,16 @@ impl Driver for Worktrunk {
             sluice_core::notice(n.submission, &n.branch, &n.decided),
             n.id
         );
-        Ok(match herdr::prompt(pane, socket, &notice, herdr::BOUND)? {
-            herdr::Answer::Took => Delivery::Handed {
-                way: "notice".into(),
-                to: session.clone(),
-                confirms: false,
+        Ok(
+            match herdr::prompt(pane, socket, &notice, herdr::BOUND, &self.programs)? {
+                herdr::Answer::Took => Delivery::Handed {
+                    way: "notice".into(),
+                    to: session.clone(),
+                    confirms: false,
+                },
+                herdr::Answer::Refused(why) => Delivery::Undelivered { why },
             },
-            herdr::Answer::Refused(why) => Delivery::Undelivered { why },
-        })
+        )
     }
 }
 
@@ -1002,7 +1008,7 @@ mod tests {
     /// pane, nothing of the folder read (`named_records_no_worktree`).
     #[test]
     fn a_branch_by_name_records_no_worktree() {
-        let w = Worktrunk::new("box-1");
+        let w = Worktrunk::new("box-1", crate::runs::fake::Host::new().programs());
         let from = crate::caller::as_caller(vars(&PANE), || w.named("bolt/x")).unwrap();
         assert_eq!(
             from,
@@ -1056,7 +1062,7 @@ mod tests {
     /// `a_submission_from_another_host_is_not_pushed`).
     #[test]
     fn an_outcome_reaches_only_a_pane_on_this_host() {
-        let w = Worktrunk::new("box-2");
+        let w = Worktrunk::new("box-2", crate::runs::fake::Host::new().programs());
         let why = |to: Submitter| match w.notify(&landing(to)).unwrap() {
             Delivery::Undelivered { why } => why,
             other => panic!("{other:?}"),
@@ -1125,7 +1131,7 @@ mod tests {
         answers: &'static [Answer],
         vars: std::collections::BTreeMap<String, String>,
     ) -> (Result<Session>, Result<Option<Submitter>>) {
-        let w = Worktrunk::new("h");
+        let w = Worktrunk::new("h", crate::runs::fake::Host::new().programs());
         let git = Answers(answers);
         crate::caller::as_caller(vars, || {
             (
@@ -1202,7 +1208,8 @@ mod tests {
         const UNBORN: Answer = ("symbolic-ref -q --short HEAD", 0, b"nothing\n", "");
         let git = Answers(&[UNBORN, NO_FILES]);
         let me = crate::caller::as_caller(vars(&[]), || {
-            Worktrunk::new("h").recipient_by("/w/a", &|a| git.git(a))
+            Worktrunk::new("h", crate::runs::fake::Host::new().programs())
+                .recipient_by("/w/a", &|a| git.git(a))
         });
         assert_eq!(me.unwrap().map(|m| m.worktree), Some("nothing".into()));
     }

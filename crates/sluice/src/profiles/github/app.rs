@@ -158,7 +158,9 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// given by the host's credential command (record 0108).
 enum Mint {
     Key(EncodingKey),
-    Command(CredentialCommand),
+    /// The host's credential command, run through the child call that
+    /// what builds the app gives.
+    Command(CredentialCommand, crate::programs::Programs),
 }
 
 /// Record 0119 (design D4): a token that reads one repository's contents
@@ -288,17 +290,18 @@ impl App {
         Ok(App::made(id, Mint::Key(key), api, now, policy))
     }
 
-    /// The app `id`, its tokens given by `command` (record 0108), calling
-    /// the API at `api`, each call under `policy`. Nothing is asked of the
-    /// command before a token is needed.
+    /// The app `id`, its tokens given by `command` (record 0108), run
+    /// through `programs`, calling the API at `api`, each call under
+    /// `policy`. Nothing is asked of the command before a token is needed.
     pub fn commanded(
         id: u64,
         command: CredentialCommand,
+        programs: crate::programs::Programs,
         api: &str,
         now: Now,
         policy: Arc<Policy>,
     ) -> App {
-        App::made(id, Mint::Command(command), api, now, policy)
+        App::made(id, Mint::Command(command, programs), api, now, policy)
     }
 
     fn made(id: u64, mint: Mint, api: &str, now: Now, policy: Arc<Policy>) -> App {
@@ -323,7 +326,7 @@ impl App {
     /// place of its key.
     pub fn command(&self) -> Option<&CredentialCommand> {
         match &self.mint {
-            Mint::Command(c) => Some(c),
+            Mint::Command(c, _) => Some(c),
             Mint::Key(_) => None,
         }
     }
@@ -331,8 +334,12 @@ impl App {
     /// The host's `[forge]` app, each call under the command's `policy`,
     /// keeping its answers and pauses in the host's state: its tokens
     /// minted with its key, or given by its credential command, which is
-    /// run only once a token is needed (record 0108).
-    pub fn open(forge: &Forge, policy: Arc<Policy>) -> Result<App> {
+    /// run through `programs` only once a token is needed (record 0108).
+    pub fn open(
+        forge: &Forge,
+        policy: Arc<Policy>,
+        programs: crate::programs::Programs,
+    ) -> Result<App> {
         let faked = std::env::var(API_VAR).ok();
         let api = faked.clone().unwrap_or_else(|| API.into());
         let app = match &forge.source {
@@ -345,6 +352,7 @@ impl App {
             Source::Credential(c) => App::commanded(
                 forge.app_id,
                 CredentialCommand::new(&c.program, c.args.clone()),
+                programs,
                 &api,
                 Box::new(Utc::now),
                 policy,
@@ -437,7 +445,7 @@ impl App {
         }
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
-            Mint::Command(_) => self.viewer(repo)?,
+            Mint::Command(..) => self.viewer(repo)?,
         };
         *self.login.locked() = Some(login.clone());
         Ok(login)
@@ -497,7 +505,7 @@ impl App {
     fn read_bot(&self, repo: &Repo) -> Result<Bot> {
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
-            Mint::Command(_) => self.viewer(repo)?,
+            Mint::Command(..) => self.viewer(repo)?,
         };
         if !login.ends_with("[bot]") {
             bail!("GitHub names {repo}'s token {login}, who is no app's bot");
@@ -697,8 +705,8 @@ impl App {
     fn get_token(&self, repo: &Repo) -> Result<Token> {
         Ok(match &self.mint {
             Mint::Key(_) => self.buy(repo)?,
-            Mint::Command(command) => {
-                let given = command.get(&asked(repo))?;
+            Mint::Command(command, programs) => {
+                let given = command.get(programs.run().as_ref(), &asked(repo))?;
                 self.described(command, repo, given.password, given.ends)?
             }
         })
@@ -719,10 +727,11 @@ impl App {
         *held = None;
         let t = match &self.mint {
             Mint::Key(_) => self.buy(repo)?,
-            Mint::Command(command) => {
+            Mint::Command(command, programs) => {
                 let asked = asked(repo);
-                command.erase(&asked, super::TOKEN_USER, refused);
-                let given = command.get(&asked)?;
+                let run = programs.run().as_ref();
+                command.erase(run, &asked, super::TOKEN_USER, refused);
+                let given = command.get(run, &asked)?;
                 if given.password == refused {
                     bail!(
                         "[forge] credential {command} gave again the token GitHub refused for {repo}"
@@ -883,7 +892,7 @@ impl App {
     /// a host whose `[forge]` names a credential command in place of the
     /// app's key buys none, since it cannot narrow what it is given.
     pub fn reading(&self, repo: &Repo) -> Result<Reading> {
-        if let Mint::Command(command) = &self.mint {
+        if let Mint::Command(command, _) = &self.mint {
             bail!(
                 "a run build reads {repo} with a token of contents: read on it alone, which \
                  sluice buys with the app's key; [forge] credential {command} gives tokens \
@@ -1042,7 +1051,7 @@ impl App {
                             .map_err(|e| {
                                 let how = match self.mint {
                                     Mint::Key(_) => "bought",
-                                    Mint::Command(_) => "got",
+                                    Mint::Command(..) => "got",
                                 };
                                 anyhow!("{said}; and no token could be {how} afresh: {e:#}")
                             })
@@ -1596,18 +1605,25 @@ mod tests {
             vec!["--app".into(), "sluice".into()],
         );
         let policy = Arc::new(Policy::command());
-        let app = App::commanded(4242, command, API, Box::new(Utc::now), policy);
-        let repo = Repo {
-            owner: "acme".into(),
-            name: "widgets".into(),
-        };
-        assert_eq!(
-            format!("{:#}", app.reading(&repo).unwrap_err()),
-            "a run build reads acme/widgets with a token of contents: read on it alone, which \
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let programs = crate::programs::Programs::new(Arc::new(kit.scripted()), None);
+            let app = App::commanded(4242, command, programs, API, Box::new(Utc::now), policy);
+            let repo = Repo {
+                owner: "acme".into(),
+                name: "widgets".into(),
+            };
+            assert_eq!(
+                format!("{:#}", app.reading(&repo).unwrap_err()),
+                "a run build reads acme/widgets with a token of contents: read on it alone, which \
              sluice buys with the app's key; [forge] credential /opt/forge/bin/token-helper \
              --app sluice gives tokens sluice cannot narrow, so name the app's key as [forge] \
              key on a host that runs the queue of a branch on a CodeBuild pool"
-        );
+            );
+            assert!(
+                kit.scripted().calls().is_empty(),
+                "nothing asked of the command"
+            );
+        });
     }
 
     /// A 5xx is GitHub unable to answer just then, told apart from any
@@ -1845,47 +1861,41 @@ mod tests {
     /// owner (134; record 0108).
     #[test]
     fn a_commands_token_honours_the_pause() {
-        struct Fixed;
-        impl crate::identity::CredentialRun for Fixed {
-            fn run(&self, _: &str, _: &str) -> std::io::Result<weir_bounded::Ended> {
-                use std::os::unix::process::ExitStatusExt as _;
-                Ok(weir_bounded::Ended {
-                    status: Some(std::process::ExitStatus::from_raw(0)),
-                    stopped: None,
-                    stdout: format!("password={}\n", fake::TOKEN).into_bytes(),
-                    stderr: Vec::new(),
-                    stdout_cut: false,
-                    stderr_cut: false,
-                })
-            }
-        }
-        let g = OnGitHub::new();
-        let reset = Utc::now() + TimeDelta::minutes(20);
-        g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
-        let run = g.kept(Arc::new(Policy::round().recording()));
-        let e = run.pulls(&o_r(), "main").unwrap_err();
-        assert!(crate::retry::limited(&e).is_some(), "{e:#}");
-        let command = CredentialCommand::answered_by("/opt/token-helper", Arc::new(Fixed));
-        let submit = App::commanded(
-            fake::APP,
-            command,
-            g.gh.url(),
-            Box::new(Utc::now),
-            Arc::new(Policy::round().recording()),
-        )
-        .answered_by(g.gh.answerer())
-        .keeping(Kept::new(g.state.path()));
-        let e = submit.pulls(&o_r(), "main").unwrap_err();
-        let limited = crate::retry::limited(&e).expect("a spent allowance");
-        assert_eq!(limited.until.timestamp(), reset.timestamp());
-        assert_eq!(
-            g.gh.calls("GET", "/repos/o/r/pulls"),
-            1,
-            "one call, refused"
-        );
-        assert_eq!(g.gh.calls("GET", "/installation/repositories"), 0);
-        let file = format!("forge/pauses/{}-o-core.json", fake::APP);
-        assert!(g.state.path().join(file).is_file());
+        crate::in_kit(|kit, _| {
+            let g = OnGitHub::new();
+            let reset = Utc::now() + TimeDelta::minutes(20);
+            g.gh.trouble("GET", "/repos/o/r/pulls", 1, primary_spent(reset));
+            let run = g.kept(Arc::new(Policy::round().recording()));
+            let e = run.pulls(&o_r(), "main").unwrap_err();
+            assert!(crate::retry::limited(&e).is_some(), "{e:#}");
+            let scripted = kit.scripted();
+            scripted.script(
+                "/opt/token-helper",
+                &["get"],
+                weir_resident::kit::Answer::code(0).stdout(format!("password={}\n", fake::TOKEN)),
+            );
+            let submit = App::commanded(
+                fake::APP,
+                CredentialCommand::new("/opt/token-helper", Vec::new()),
+                crate::programs::Programs::new(Arc::new(scripted), None),
+                g.gh.url(),
+                Box::new(Utc::now),
+                Arc::new(Policy::round().recording()),
+            )
+            .answered_by(g.gh.answerer())
+            .keeping(Kept::new(g.state.path()));
+            let e = submit.pulls(&o_r(), "main").unwrap_err();
+            let limited = crate::retry::limited(&e).expect("a spent allowance");
+            assert_eq!(limited.until.timestamp(), reset.timestamp());
+            assert_eq!(
+                g.gh.calls("GET", "/repos/o/r/pulls"),
+                1,
+                "one call, refused"
+            );
+            assert_eq!(g.gh.calls("GET", "/installation/repositories"), 0);
+            let file = format!("forge/pauses/{}-o-core.json", fake::APP);
+            assert!(g.state.path().join(file).is_file());
+        });
     }
 
     /// The forge-allowance spec's "The pause outlives the process": a

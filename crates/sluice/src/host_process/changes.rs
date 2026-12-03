@@ -202,6 +202,7 @@ fn make(
                 Arc::new(policy.recording_where_set()),
                 &hosting.tokens,
                 Some(&hosting.stores),
+                &hosting.programs,
             )?;
             let bound = crate::profiles::Bound {
                 state: bound.state.map(|records| {

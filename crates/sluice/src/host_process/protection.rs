@@ -107,9 +107,12 @@ pub(crate) async fn put(hosting: &Hosting, request: &Request) {
         return;
     };
     for (folder, put) in asked {
+        let programs = hosting.programs.clone();
         let hooks = hosting
             .hooks
-            .found(&folder, |folder| crate::protect::hooks_of(&folder))
+            .found(&folder, move |folder| {
+                crate::protect::hooks_of(&folder, &programs)
+            })
             .await;
         let hooks = match hooks {
             Ok(hooks) => hooks,

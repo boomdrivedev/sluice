@@ -184,6 +184,10 @@ fn main() {
         std::process::exit(code);
     }
     let retry = Arc::new(retry(&cli));
+    // Each program this command runs, through its one child call on
+    // sluice's host state folder (the change
+    // `sluice-runs-on-the-residents-skeleton`).
+    let programs = sluice::programs::Programs::direct();
     // The forge check reads the host's config itself, and says what in it
     // is wrong rather than failing on it.
     if let Some(Command::Forge {
@@ -199,6 +203,7 @@ fn main() {
                     *json,
                     &mut std::io::stdout(),
                     retry.clone(),
+                    programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
                 )
             })
             .unwrap_or_else(|e| {
@@ -278,7 +283,8 @@ fn main() {
     }
     let opened = repository_dir().and_then(|dir| {
         let program = std::env::current_exe()?;
-        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone())?;
+        let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone(), programs)?;
         // Design D17: a command asks sluice's host process for results.
         let bound = Bound {
             state: bound.state.map(|records| {

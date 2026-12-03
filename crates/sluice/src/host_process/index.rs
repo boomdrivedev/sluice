@@ -132,7 +132,7 @@ impl Index {
 /// branches' as last fetched, has the policy (129). Nothing is fetched and
 /// no remote asked: a remote's branches are listed as last fetched (129 as
 /// amended 2026-11-19).
-pub fn has_sluice(repository: &Path) -> Result<bool> {
+pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Result<bool> {
     if crate::profiles::repository_gone(repository) {
         return Ok(false);
     }
@@ -141,6 +141,7 @@ pub fn has_sluice(repository: &Path) -> Result<bool> {
         std::env::current_exe()?,
         crate::instance::Instance::from_file(None, 1)?,
         Arc::new(crate::retry::Policy::command().recording_where_set()),
+        programs,
     )?;
     sluice_seams::State::hold(&bound.state);
     if !sluice_seams::State::branches(&bound.state)?.is_empty() {
@@ -166,6 +167,7 @@ pub fn in_play(
     tokens: &crate::profiles::Tokens,
     stores: &std::sync::Arc<crate::profiles::Stores>,
     asks: bool,
+    programs: &crate::programs::Programs,
 ) -> Result<super::tasks::Looked> {
     if crate::profiles::repository_gone(repository) {
         return Ok(super::tasks::Looked {
@@ -180,6 +182,7 @@ pub fn in_play(
         Arc::new(crate::retry::Policy::round().recording_where_set()),
         tokens,
         Some(stores),
+        programs,
     )?;
     // A refusal leaves the branches as last fetched, as a pass's ask does,
     // and is the reading's words (D16). A look that asks nothing reads
@@ -311,7 +314,9 @@ mod tests {
         index.note(&kept).unwrap();
         index.note(&gone).unwrap();
         std::fs::remove_dir_all(s.0.join("gone")).unwrap();
-        let out = index.prune(|r| !has_sluice(r).unwrap_or(false)).unwrap();
+        let out = index
+            .prune(|r| !has_sluice(r, &crate::runs::fake::Host::new().programs()).unwrap_or(false))
+            .unwrap();
         assert_eq!(out, [gone]);
         assert_eq!(index.list().unwrap(), [kept]);
     }
@@ -324,11 +329,13 @@ mod tests {
         let index = s.host();
         let set_up = repository(&s.0.join("set-up"), &[(".config/sluice.toml", "")]);
         let none = repository(&s.0.join("none"), &[]);
-        assert!(has_sluice(&set_up).unwrap());
-        assert!(!has_sluice(&none).unwrap());
+        assert!(has_sluice(&set_up, &crate::runs::fake::Host::new().programs()).unwrap());
+        assert!(!has_sluice(&none, &crate::runs::fake::Host::new().programs()).unwrap());
         index.note(&set_up).unwrap();
         index.note(&none).unwrap();
-        let out = index.prune(|r| !has_sluice(r).unwrap_or(false)).unwrap();
+        let out = index
+            .prune(|r| !has_sluice(r, &crate::runs::fake::Host::new().programs()).unwrap_or(false))
+            .unwrap();
         assert_eq!(out, [none]);
         assert_eq!(index.list().unwrap(), [set_up]);
     }

@@ -13,7 +13,6 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{CheckedOut, Rev};
 
 use super::{parse_worktree_entries, Listed};
-use crate::workers::Run as _;
 
 /// A repository's worktrees as the places profile makes and removes them.
 pub trait Worktrees: Send + Sync {
@@ -51,13 +50,18 @@ pub struct GitWorktrees {
     /// with no process (129). It is taken into the thread of each read, as
     /// the bound core moves between threads.
     repo: std::sync::OnceLock<gix::ThreadSafeRepository>,
+    /// The child call its git runs through.
+    programs: crate::programs::Programs,
 }
 
 impl GitWorktrees {
-    pub fn new(common: &Path) -> GitWorktrees {
+    /// The worktrees of the repository whose common directory is
+    /// `common`, each git run through `programs`.
+    pub fn new(common: &Path, programs: crate::programs::Programs) -> GitWorktrees {
         GitWorktrees {
             common: common.to_path_buf(),
             repo: std::sync::OnceLock::new(),
+            programs,
         }
     }
 
@@ -75,7 +79,8 @@ impl GitWorktrees {
     /// `git` in the common dir, with nothing of a caller's repository or
     /// hooks: a hook's `GIT_DIR` would point it elsewhere.
     fn git(&self, args: &[&str]) -> Result<Output> {
-        crate::workers::command("git", "git")
+        let mut command = self.programs.git();
+        command
             .arg("-C")
             .arg(&self.common)
             .args(args)
@@ -83,9 +88,8 @@ impl GitWorktrees {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
             .env_remove("GIT_COMMON_DIR")
-            .stdin(Stdio::null())
-            .worker_output()
-            .context("running git")
+            .stdin(Stdio::null());
+        self.programs.output("git", command).context("running git")
     }
 
     /// git in the common dir, `what` naming the call in its failure.
@@ -392,7 +396,9 @@ mod tests {
             "ref: refs/heads/unit/unborn",
         );
 
-        let mut read = GitWorktrees::new(&common).checked_out().unwrap();
+        let mut read = GitWorktrees::new(&common, crate::runs::fake::Host::new().programs())
+            .checked_out()
+            .unwrap();
         read.sort_by(|a, b| a.branch.cmp(&b.branch));
         let on = |worktree: PathBuf, branch: &str, head: &Rev| CheckedOut {
             worktree,
@@ -426,7 +432,7 @@ mod tests {
         std::fs::remove_dir_all(at("gone")).unwrap();
         std::os::unix::fs::symlink(repo.path(), at("link")).unwrap();
         std::fs::create_dir_all(at("other")).unwrap();
-        let w = GitWorktrees::new(&common);
+        let w = GitWorktrees::new(&common, crate::runs::fake::Host::new().programs());
 
         assert!(w.listed(repo.path()).unwrap());
         assert!(w.listed(&at("linked")).unwrap());
