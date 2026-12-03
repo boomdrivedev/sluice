@@ -14,7 +14,10 @@
 # and marks its source ended at its input's end (D4, D7). A line of a
 # source that names its folders carries `folder`: the reader marks the
 # folder's repository as having records or none, by the folder the watcher
-# added for it, and keeps no document of one with none (D4).
+# added for it, and keeps no document of one with none (D4). A line of a
+# worktree the watcher follows on the source's input is kept as that
+# folder's, and the watcher woken to read it (the change
+# `sluices-clients-reach-sluice-host-alone`).
 set -u
 . "$(dirname "$0")/../lib/common.sh"
 . "$lib/panes.sh"
@@ -37,10 +40,12 @@ rouse() {
 }
 
 # Replace file $1 with the line $2 in one step: the shell's redirection
-# to a file beside it, and one mv.
+# to a file beside it, under a hidden name that no glob of the state's
+# folders takes for a file kept there, and one mv.
 write() {
-  if printf '%s\n' "$2" 2>/dev/null >"$1.tmp.$$" && mv -f "$1.tmp.$$" "$1" 2>/dev/null; then return 0; fi
-  [ -e "$1.tmp.$$" ] && rm -f "$1.tmp.$$"
+  wr_t=${1%/*}/.${1##*/}.tmp.$$
+  if printf '%s\n' "$2" 2>/dev/null >"$wr_t" && mv -f "$wr_t" "$1" 2>/dev/null; then return 0; fi
+  [ -e "$wr_t" ] && rm -f "$wr_t"
   return 1
 }
 
@@ -151,10 +156,38 @@ forecast_kept() {
   rouse
 }
 
+# Whether the watcher follows the folder $1 on this source's input, by the
+# folders it keeps beside the source's run file, a line each.
+following() {
+  [ -f "$run.follows" ] || return 1
+  while IFS= read -r fl_f || [ -n "$fl_f" ]; do
+    [ "$fl_f" = "$1" ] && return 0
+  done <"$run.follows"
+  return 1
+}
+
+# Keep the line of a worktree in $out as its folder's, in the state's
+# worktrees/ by the checksum of the folder, where the watcher follows that
+# folder on this source's input still: a reader run by hand keeps every
+# line. The watcher, woken, reads it into the panes, and forecasts and sets
+# the tokens of its repository again.
+worktree_kept() {
+  fields "$out"
+  [ -z "$run" ] || following "$f2" || return 0
+  write "$state/worktrees/$(sum "$f2")" "$f4" || return 0
+  { : >"$state/worktrees.new"; } 2>/dev/null
+  [ -z "$f3" ] || { printf '%s\n' "$f3" >>"$state/dirty"; } 2>/dev/null
+  rouse
+}
+
 # Keep one line a source printed.
 keep() {
   read_line "$1"
   case $out in
+  worktree"$tab"*)
+    worktree_kept
+    return 0
+    ;;
   forecast"$tab"*)
     forecast_kept
     return 0
@@ -274,8 +307,7 @@ keep() {
       }
     done
     [ "$near" = true ] || continue
-    if [ "$d" = - ]; then f=$server; else f=$d; fi
-    front=$(on "$d" panes_json --front "$f")
+    front=$(on "$d" panes_json --front)
     told_here=$(jq -n -r --argjson p "$front" --arg l "$landings" '
       $l | splits("\n") | select(length > 0) | split("\t") | . as [$id, $b, $path, $to]
       | select([$p[] | select(.top == $path)] | length > 0 and (any(.front) | not))

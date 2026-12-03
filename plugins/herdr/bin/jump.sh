@@ -30,7 +30,7 @@ id=$(printf '%s' "$newest" | jq -r .id)
 path=$(printf '%s' "$newest" | jq -r '.path // empty')
 [ -n "$path" ] || path=$(jq -r --arg i "$id" '.[$i].path // empty' "$state/docs/$k.paths" 2>/dev/null)
 pane=
-[ -n "$path" ] && pane=$(panes_json "$server" | jq -r --arg p "$path" '[.[] | select(.top == $p)] | first // empty | [.pane_id, .tab_id, .workspace_id] | @tsv')
+[ -n "$path" ] && pane=$(panes_json | jq -r --arg p "$path" '[.[] | select(.top == $p)] | first // empty | [.pane_id, .tab_id, .workspace_id] | @tsv')
 if [ -z "$pane" ]; then
   hd notification show "sluice: no pane for #$id" \
     --body "No open pane is in the worktree #$id came from${path:+ ($path)}." >/dev/null 2>&1

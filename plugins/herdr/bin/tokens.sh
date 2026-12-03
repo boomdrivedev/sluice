@@ -45,8 +45,6 @@ done
 
 checks='{}'
 for c in "$state"/checks/*; do
-  # A head's stamp beside its forecast is the watcher's (D10).
-  case $c in *.stamp) continue ;; esac
   [ -e "$c" ] || continue
   checks=$(printf '%s' "$checks" | jq -c --slurpfile v "$c" '. + {($v[0].path): $v[0]}')
 done

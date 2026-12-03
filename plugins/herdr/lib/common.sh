@@ -9,8 +9,8 @@ root=$HERDR_PLUGIN_ROOT
 # The host's state, one for every herdr server of the user's: the lease,
 # each repository's documents and learned worktrees, the events told,
 # forecasts, the marks of which repositories have records, the popup's
-# asks, the problem with sluice, and the tab-bar copy, at a path that
-# lasts (D3).
+# asks, the line of each worktree followed, the problem with sluice, and
+# the tab-bar copy with its folders and lines, at a path that lasts (D3).
 state=$HERDR_PLUGIN_STATE_DIR
 # The folder of the herdr server in the environment, told apart by its
 # socket: what is that server's alone, the tokens last set in it and their
@@ -21,7 +21,7 @@ server=$state/servers/$(printf '%s' "${HERDR_SOCKET_PATH:-none}" | cksum | cut -
 # shellcheck disable=SC2034 # read by the scripts that source this
 config=$HERDR_PLUGIN_CONFIG_DIR
 lib=$root/lib
-mkdir -p "$state/docs" "$state/told" "$state/checks" "$state/marks" "$state/want" "$state/run"
+mkdir -p "$state/docs" "$state/told" "$state/checks" "$state/marks" "$state/want" "$state/run" "$state/worktrees"
 
 # The one source of the time, so the tests can fix it.
 now() {
@@ -65,19 +65,6 @@ sum() {
   printf '%s' "$1" | cksum | cut -d' ' -f1
 }
 
-# The repository holding a directory (its git common dir, absolute and
-# without links), or nothing outside git.
-repo_of() {
-  d=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
-  (cd "$d" 2>/dev/null && pwd -P)
-}
-
-# The top of the worktree holding a directory.
-top_of() {
-  t=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || return 1
-  (cd "$t" 2>/dev/null && pwd -P)
-}
-
 # The state key of a document: its host, its repository's name and a
 # checksum of the repository's path.
 key_of() {
@@ -91,8 +78,10 @@ name_of() {
 }
 
 # Replace a file in one step, from stdin; nothing in, nothing replaced.
+# Written first beside it under a hidden name, which no glob of the
+# state's folders takes for a file kept there.
 put() {
-  tmp="$1.tmp.$$"
+  tmp="${1%/*}/.${1##*/}.tmp.$$"
   if cat >"$tmp" && [ -s "$tmp" ]; then mv -f "$tmp" "$1"; else
     rm -f "$tmp"
     return 1
