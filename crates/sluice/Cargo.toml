@@ -96,10 +96,6 @@ name = "moon_telemetry"
 path = "tests/profiles/moon_telemetry.rs"
 
 [[test]]
-name = "worktrunk"
-path = "tests/profiles/worktrunk.rs"
-
-[[test]]
 name = "forge"
 path = "tests/profiles/forge.rs"
 

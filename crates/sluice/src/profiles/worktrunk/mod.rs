@@ -57,12 +57,100 @@ impl Worktrunk {
             .context("running git")
     }
 
-    /// 2: whether `dir` has files checked out: false for a bare repository
-    /// or a git directory, where git status refuses to run.
-    fn checked_out(&self, dir: &Path) -> Result<bool> {
-        let inside = self.git(dir, &["rev-parse", "--is-inside-work-tree"])?;
-        Ok(String::from_utf8_lossy(&inside.stdout).trim() == "true")
+    /// The session of the worktree `worktree`, as `git` there answers
+    /// ([`Driver::session`]).
+    fn session_by(&self, worktree: &str, git: Git<'_>) -> Result<Session> {
+        let head = git(&["rev-parse", "--verify", "HEAD"])?;
+        if !head.status.success() {
+            bail!(
+                "{worktree} is no git worktree with a commit: {}",
+                String::from_utf8_lossy(&head.stderr).trim()
+            );
+        }
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        let branch = git(&["symbolic-ref", "-q", "--short", "HEAD"])?;
+        let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+        // 2: a repository with no files checked out, a bare one or a git
+        // directory, holds no uncommitted work, and git status refuses to
+        // run there; nor has it a top level to find a session by (record
+        // 0085).
+        let (path, dirty) = if !checked_out(git)? {
+            (None, Vec::new())
+        } else {
+            // Where it was submitted from, for a reader to find the session
+            // by its worktree.
+            let path = top_level(git)?;
+            let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
+            if !status.status.success() {
+                bail!(
+                    "git status in {worktree}: {}",
+                    String::from_utf8_lossy(&status.stderr).trim()
+                );
+            }
+            (path, dirty(&status.stdout))
+        };
+        Ok(Session {
+            head: Rev::new(head),
+            from: self.submitter(&branch, path),
+            dirty,
+            detached: branch.is_empty(),
+        })
     }
+
+    /// Who collects outcomes in `folder`, as `git` there answers
+    /// ([`Driver::recipient`]).
+    fn recipient_by(&self, folder: &str, git: Git<'_>) -> Result<Option<Submitter>> {
+        let read = git(&["symbolic-ref", "-q", "--short", "HEAD"])?;
+        // `-q` answers 1, saying nothing, for a `HEAD` on no branch; any
+        // other failure is a folder git cannot read as a repository.
+        if !read.status.success() && read.status.code() != Some(1) {
+            bail!(
+                "{folder} is no git repository: {}",
+                String::from_utf8_lossy(&read.stderr).trim()
+            );
+        }
+        let branch = String::from_utf8_lossy(&read.stdout).trim().to_string();
+        if branch.is_empty() {
+            return Ok(None);
+        }
+        let path = match checked_out(git)? {
+            true => top_level(git)?,
+            false => None,
+        };
+        Ok(Some(self.submitter(&branch, path)))
+    }
+
+    /// 3, 51: who submits from `branch`, empty for none, at `path`: the
+    /// agent the session's harness names, else the branch; the branch as
+    /// its work; this host; the herdr pane it runs in.
+    fn submitter(&self, branch: &str, path: Option<String>) -> Submitter {
+        Submitter {
+            agent: agent_or(branch),
+            worktree: branch.to_string(),
+            path,
+            head: None,
+            host: Some(self.host.clone()),
+            session: herdr::session_here(),
+        }
+    }
+}
+
+/// `git` in the folder the driver reads, with these arguments.
+type Git<'a> = &'a dyn Fn(&[&str]) -> Result<std::process::Output>;
+
+/// 2: whether the folder `git` runs in has files checked out: false for a
+/// bare repository or a git directory, where git status refuses to run.
+fn checked_out(git: Git<'_>) -> Result<bool> {
+    let inside = git(&["rev-parse", "--is-inside-work-tree"])?;
+    Ok(String::from_utf8_lossy(&inside.stdout).trim() == "true")
+}
+
+/// The top level of the worktree `git` runs in, `None` where git names
+/// none.
+fn top_level(git: Git<'_>) -> Result<Option<String>> {
+    let top = git(&["rev-parse", "--show-toplevel"])?;
+    let path = String::from_utf8_lossy(&top.stdout).trim().to_string();
+    Ok((top.status.success() && !path.is_empty()).then_some(path))
 }
 
 /// `git status --porcelain=v1 -z --untracked-files=all`, one entry per
@@ -95,57 +183,16 @@ fn agent_or(branch: &str) -> String {
 }
 
 impl Driver for Worktrunk {
+    /// 2, 3, 51: a worktree's session: its head, the branch as its work,
+    /// its agent the harness names else the branch, its top level as its
+    /// path, this host, where the outcome is pushed once it is decided,
+    /// its herdr pane, and every path held beyond its commits as git
+    /// status gives it; on no branch, detached. A folder with no files
+    /// checked out has no path and holds nothing beyond its commits, git
+    /// status never run.
     fn session(&self, worktree: &str) -> Result<Session> {
         let dir = Path::new(worktree);
-        let head = self.git(dir, &["rev-parse", "--verify", "HEAD"])?;
-        if !head.status.success() {
-            bail!(
-                "{worktree} is no git worktree with a commit: {}",
-                String::from_utf8_lossy(&head.stderr).trim()
-            );
-        }
-        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-        let branch = self.git(dir, &["symbolic-ref", "-q", "--short", "HEAD"])?;
-        let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
-        // 2: a repository with no files checked out, a bare one or a git
-        // directory, holds no uncommitted work, and git status refuses to
-        // run there; nor has it a top level to find a session by (record
-        // 0085).
-        let (path, dirty) = if !self.checked_out(dir)? {
-            (None, Vec::new())
-        } else {
-            // Where it was submitted from, for a reader to find the session
-            // by its worktree.
-            let top = self.git(dir, &["rev-parse", "--show-toplevel"])?;
-            let path = String::from_utf8_lossy(&top.stdout).trim().to_string();
-            let status = self.git(
-                dir,
-                &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
-            )?;
-            if !status.status.success() {
-                bail!(
-                    "git status in {worktree}: {}",
-                    String::from_utf8_lossy(&status.stderr).trim()
-                );
-            }
-            let path = (top.status.success() && !path.is_empty()).then_some(path);
-            (path, dirty(&status.stdout))
-        };
-        let agent = agent_or(&branch);
-        Ok(Session {
-            head: Rev::new(head),
-            from: Submitter {
-                agent,
-                worktree: branch.clone(),
-                path,
-                head: None,
-                // 51: where the outcome is pushed once it is decided.
-                host: Some(self.host.clone()),
-                session: herdr::session_here(),
-            },
-            dirty,
-            detached: branch.is_empty(),
-        })
+        self.session_by(worktree, &|args| self.git(dir, args))
     }
 
     /// 51: who collects outcomes in `folder`: the branch its `HEAD` names,
@@ -158,34 +205,7 @@ impl Driver for Worktrunk {
     /// where `HEAD` names no branch.
     fn recipient(&self, folder: &str) -> Result<Option<Submitter>> {
         let dir = Path::new(folder);
-        let read = self.git(dir, &["symbolic-ref", "-q", "--short", "HEAD"])?;
-        // `-q` answers 1, saying nothing, for a `HEAD` on no branch; any
-        // other failure is a folder git cannot read as a repository.
-        if !read.status.success() && read.status.code() != Some(1) {
-            bail!(
-                "{folder} is no git repository: {}",
-                String::from_utf8_lossy(&read.stderr).trim()
-            );
-        }
-        let branch = String::from_utf8_lossy(&read.stdout).trim().to_string();
-        if branch.is_empty() {
-            return Ok(None);
-        }
-        let path = if self.checked_out(dir)? {
-            let top = self.git(dir, &["rev-parse", "--show-toplevel"])?;
-            let path = String::from_utf8_lossy(&top.stdout).trim().to_string();
-            (top.status.success() && !path.is_empty()).then_some(path)
-        } else {
-            None
-        };
-        Ok(Some(Submitter {
-            agent: agent_or(&branch),
-            worktree: branch,
-            path,
-            head: None,
-            host: Some(self.host.clone()),
-            session: herdr::session_here(),
-        }))
+        self.recipient_by(folder, &|args| self.git(dir, args))
     }
 
     /// 124: a branch submitted by name, from anywhere in the repository:
@@ -1052,6 +1072,177 @@ mod tests {
         assert_eq!(
             why(submitter(Some("box-2"), Some("tmux:%1"))),
             "tmux:%1 is no herdr pane"
+        );
+    }
+
+    /// One call of git and its answer: its arguments, its exit, its output
+    /// and its errors.
+    type Answer = (&'static str, i32, &'static [u8], &'static str);
+
+    const HEAD: Answer = (
+        "rev-parse --verify HEAD",
+        0,
+        b"1111111111111111111111111111111111111111\n",
+        "",
+    );
+    const ON_A: Answer = ("symbolic-ref -q --short HEAD", 0, b"unit/a\n", "");
+    const ON_MAIN: Answer = ("symbolic-ref -q --short HEAD", 0, b"main\n", "");
+    const ON_NONE: Answer = ("symbolic-ref -q --short HEAD", 1, b"", "");
+    const FILES: Answer = ("rev-parse --is-inside-work-tree", 0, b"true\n", "");
+    const NO_FILES: Answer = ("rev-parse --is-inside-work-tree", 0, b"false\n", "");
+    const TOP: Answer = ("rev-parse --show-toplevel", 0, b"/w/a\n", "");
+    const STATUS: Answer = (
+        "status --porcelain=v1 -z --untracked-files=all",
+        0,
+        b" M a.txt\0?? new.txt\0",
+        "",
+    );
+
+    /// git in a folder, answering each call as `answers` says; a call it
+    /// was given no answer for fails the test.
+    struct Answers(&'static [Answer]);
+
+    impl Answers {
+        fn git(&self, args: &[&str]) -> Result<std::process::Output> {
+            use std::os::unix::process::ExitStatusExt as _;
+            let line = args.join(" ");
+            let (_, code, stdout, stderr) = self
+                .0
+                .iter()
+                .find(|(asked, ..)| *asked == line)
+                .unwrap_or_else(|| panic!("git {line} was run"));
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            })
+        }
+    }
+
+    /// What the driver reads of a folder whose git answers `answers`, with
+    /// `vars` as its caller's environment: its session and its recipient.
+    fn read(
+        answers: &'static [Answer],
+        vars: std::collections::BTreeMap<String, String>,
+    ) -> (Result<Session>, Result<Option<Submitter>>) {
+        let w = Worktrunk::new("h");
+        let git = Answers(answers);
+        crate::caller::as_caller(vars, || {
+            (
+                w.session_by("/w/a", &|a| git.git(a)),
+                w.recipient_by("/w/a", &|a| git.git(a)),
+            )
+        })
+    }
+
+    /// 2, 3, 51; record 0099; rule core.48: a worktree on a branch is its
+    /// session: its head, the branch as its work, the branch as its agent
+    /// unless the harness names one, its top level as its path, this host,
+    /// its herdr pane, and every path git status holds beyond its commits.
+    /// Its recipient is the same submitter.
+    #[test]
+    fn a_worktree_on_a_branch_is_its_session() {
+        let answers = &[HEAD, ON_A, FILES, TOP, STATUS];
+        let (session, me) = read(answers, vars(&PANE));
+        let session = session.unwrap();
+        let from = Submitter {
+            agent: "unit/a".into(),
+            worktree: "unit/a".into(),
+            path: Some("/w/a".into()),
+            head: None,
+            host: Some("h".into()),
+            session: Some("herdr:w1:p2@/run/herdr.sock".into()),
+        };
+        assert_eq!(
+            session,
+            Session {
+                head: Rev::new("1".repeat(40)),
+                from: from.clone(),
+                dirty: vec![" M a.txt".into(), "?? new.txt".into()],
+                detached: false,
+            }
+        );
+        assert_eq!(me.unwrap(), Some(from));
+        let (named, _) = read(answers, vars(&[("SLUICE_AGENT", "crw-1-unit-1")]));
+        let named = named.unwrap();
+        assert_eq!(named.from.agent, "crw-1-unit-1");
+        assert_eq!(named.from.session, None);
+    }
+
+    /// 51: a worktree on no branch is detached, and no one collects
+    /// outcomes there.
+    #[test]
+    fn a_detached_worktree_is_no_ones() {
+        let (session, me) = read(&[HEAD, ON_NONE, FILES, TOP, STATUS], vars(&[]));
+        let session = session.unwrap();
+        assert!(session.detached);
+        assert_eq!(session.from.worktree, "");
+        assert_eq!(me.unwrap(), None);
+    }
+
+    /// 2, record 0085, rule core.48: a folder with no files checked out, a
+    /// bare repository or a git directory, is the worktree on its branch
+    /// with no path, holding nothing beyond its commits, with no top level
+    /// and no git status asked; a branch with no commit yet is read all the
+    /// same by the one who collects outcomes there.
+    #[test]
+    fn a_folder_with_no_files_checked_out_has_no_path() {
+        let (session, me) = read(&[HEAD, ON_MAIN, NO_FILES], vars(&[]));
+        let session = session.unwrap();
+        assert_eq!(
+            (session.from.worktree.as_str(), session.from.path.as_deref()),
+            ("main", None)
+        );
+        assert!(session.dirty.is_empty() && !session.detached);
+        let me = me.unwrap().expect("main's");
+        assert_eq!(
+            (me.worktree.as_str(), me.agent.as_str(), me.path.as_deref()),
+            ("main", "main", None)
+        );
+        const UNBORN: Answer = ("symbolic-ref -q --short HEAD", 0, b"nothing\n", "");
+        let git = Answers(&[UNBORN, NO_FILES]);
+        let me = crate::caller::as_caller(vars(&[]), || {
+            Worktrunk::new("h").recipient_by("/w/a", &|a| git.git(a))
+        });
+        assert_eq!(me.unwrap().map(|m| m.worktree), Some("nothing".into()));
+    }
+
+    /// A folder git cannot read is an error, in git's words: no commit for
+    /// a session, no repository for a recipient, and a git status that
+    /// fails.
+    #[test]
+    fn a_folder_git_cannot_read_is_an_error() {
+        const NO_HEAD: Answer = (
+            "rev-parse --verify HEAD",
+            128,
+            b"",
+            "fatal: not a git repository",
+        );
+        const NO_REPOSITORY: Answer = (
+            "symbolic-ref -q --short HEAD",
+            128,
+            b"",
+            "fatal: not a git repository",
+        );
+        const CORRUPT: Answer = (
+            "status --porcelain=v1 -z --untracked-files=all",
+            128,
+            b"",
+            "fatal: index file corrupt",
+        );
+        let (session, me) = read(&[NO_HEAD, NO_REPOSITORY], vars(&[]));
+        assert_eq!(
+            format!("{:#}", session.unwrap_err()),
+            "/w/a is no git worktree with a commit: fatal: not a git repository"
+        );
+        assert_eq!(
+            format!("{:#}", me.unwrap_err()),
+            "/w/a is no git repository: fatal: not a git repository"
+        );
+        let (session, _) = read(&[HEAD, ON_A, FILES, TOP, CORRUPT], vars(&[]));
+        assert_eq!(
+            format!("{:#}", session.unwrap_err()),
+            "git status in /w/a: fatal: index file corrupt"
         );
     }
 }

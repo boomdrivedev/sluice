@@ -6,12 +6,23 @@
 #![cfg(feature = "tools")]
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use sluice::profiles::local_refs::LocalRefs;
 use sluice::profiles::places::{parse_worktree_list, GitWorktrees, Listed, Worktrees};
-use sluice_seams::{Branch, CoveringVerdict, Formed, LandingCommit, Rev};
+use sluice::profiles::worktrunk::Worktrunk;
+use sluice_seams::{Branch, CoveringVerdict, Driver as _, Formed, LandingCommit, Rev};
 
-use crate::support::{Repo, Scratch};
+use crate::support::{child, Repo, Scratch};
+
+/// What a command printed, its output then its errors.
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
 
 fn rev(s: &str) -> Rev {
     Rev::new(s)
@@ -340,4 +351,228 @@ fn the_git_worktree_places_against_real_git() {
     assert!(!folders.contains(&gone), "{folders:?}");
     assert!(folders.contains(&held), "{folders:?}");
     assert_eq!(others(), before);
+}
+
+/// A repository whose `bolt/x` is gated on one command, with the
+/// settings, the state and a herdr of a folder of the test's own: the
+/// host process its commands start is stopped as it ends, which ends its
+/// runs (`a-leaked-child-fails-its-test@9a82a5147ba6`).
+struct Gated {
+    repo: Repo,
+    home: Scratch,
+}
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        crate::support::guard::stop_host_processes(&self.home.path().join("state"));
+    }
+}
+
+impl Gated {
+    fn new(name: &str) -> Gated {
+        let repo = Repo::new(name);
+        repo.write(
+            ".config/sluice.toml",
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+             [branches.\"bolt/*\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n",
+        );
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "sluice's policy"]);
+        repo.git(&["branch", "bolt/x", "main"]);
+        let home = Scratch::short();
+        std::fs::create_dir_all(home.path().join("config/sluice")).unwrap();
+        std::fs::write(
+            home.path().join("config/sluice/config.toml"),
+            "[runs]\nmax = 2\n",
+        )
+        .unwrap();
+        // First on the path of every command, so no round reaches the
+        // host's own herdr.
+        let herdr = home.path().join("bin/herdr");
+        std::fs::create_dir_all(herdr.parent().unwrap()).unwrap();
+        std::fs::write(&herdr, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&herdr, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        Gated { repo, home }
+    }
+
+    /// A session's worktree on `unit/<name>` off `bolt/x`, with one commit
+    /// of `changes`.
+    fn session(&self, name: &str, changes: &[(&str, &str)]) -> PathBuf {
+        let dir = self.home.path().join(format!("s-{name}"));
+        self.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &format!("unit/{name}"),
+            dir.to_str().unwrap(),
+            "bolt/x",
+        ]);
+        for (p, c) in changes {
+            std::fs::write(dir.join(p), c).unwrap();
+        }
+        let at = dir.to_str().unwrap();
+        self.repo.git(&["-C", at, "add", "-A"]);
+        self.repo.git(&["-C", at, "commit", "-q", "-m", name]);
+        dir
+    }
+
+    /// `program` in `dir`, as a session runs it: isolated, with the
+    /// test's settings, state and herdr, and sluice's binaries on its path,
+    /// its host process passing only when asked (135; design D14).
+    fn command(&self, program: &str, dir: &Path) -> Command {
+        let bin = Path::new(env!("CARGO_BIN_EXE_sluice")).parent().unwrap();
+        let path = format!(
+            "{}:{}:{}",
+            self.home.path().join("bin").display(),
+            bin.display(),
+            std::env::var("PATH").unwrap()
+        );
+        let mut c = Command::new(program);
+        crate::support::isolated(&mut c)
+            .current_dir(dir)
+            .env("PATH", path)
+            .env("XDG_CONFIG_HOME", self.home.path().join("config"))
+            .env("XDG_STATE_HOME", self.home.path().join("state"))
+            .env("SLUICE_ROUND_SLEEP", "record")
+            .env_remove("SLUICE_AGENT")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .stdin(Stdio::null());
+        c
+    }
+}
+
+/// `wt-submit`'s main path (1, 47, 50, S1; C.4, C.5 worktrunk): `wt
+/// submit` runs `wt-submit`, which runs `sluice submit` from the session's
+/// worktree; the head lands on the branch, the submit exits 0 saying so,
+/// and the landed session's worktree is removed, as `wt merge` removes
+/// it, with no place sluice made left behind.
+#[test]
+fn wt_submit_lands_a_session() {
+    let g = Gated::new("wt-submit");
+    let a = g.session("a", &[("a.txt", "a\n")]);
+    let mut wt = g.command("wt", &a);
+    wt.args(["submit", "bolt/x"]);
+    let out = child::output(wt).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("landed"), "{}", text(&out));
+    assert_eq!(g.repo.git(&["show", "bolt/x:a.txt"]), "a");
+    assert!(!a.exists(), "{}", text(&out));
+    assert!(!g.repo.git(&["worktree", "list"]).contains("sluice/.places"));
+}
+
+/// The worktrunk driver's contract with real git (2, 3, 51; record 0099;
+/// rule core.48): what git answers the driver in each kind of folder. A
+/// worktree on a branch is its session at its head, its top level as its
+/// path, every path git status holds beyond its commits; its own git
+/// directory is the worktree with no path; a detached worktree is on no
+/// branch and no one's; a bare clone and a git directory are the
+/// worktree on the branch their `HEAD` names, with no path and nothing
+/// held, a branch with no commit yet among them, and no one's while
+/// `HEAD` is on no branch; the checkout on main holds what git status
+/// gives.
+#[test]
+fn the_worktrunk_driver_against_real_git() {
+    let repo = Repo::new("wt-driver");
+    repo.git(&["switch", "-q", "main"]);
+    let at = Scratch::new("wt-driver-worktrees");
+    let driver = Worktrunk::new("h");
+    let read = |f: &dyn Fn() -> anyhow::Result<()>| {
+        sluice::caller::as_caller(Default::default(), f).unwrap();
+    };
+
+    // A session's worktree, holding work beyond its commits.
+    let a = at.path().join("a");
+    add_worktree(&repo, "unit/a", &a);
+    let in_a = |args: &[&str]| {
+        let mut all = vec!["-C", a.to_str().unwrap()];
+        all.extend(args);
+        repo.git(&all)
+    };
+    std::fs::write(a.join("a.txt"), "a\n").unwrap();
+    std::fs::write(a.join("b.txt"), "b\n").unwrap();
+    in_a(&["add", "-A"]);
+    in_a(&["commit", "-q", "-m", "a"]);
+    std::fs::write(a.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(a.join("new.txt"), "n\n").unwrap();
+    read(&|| {
+        let session = driver.session(a.to_str().unwrap())?;
+        assert_eq!(session.head.0, repo.rev("unit/a"));
+        assert!(!session.detached);
+        assert_eq!(session.dirty, [" M a.txt", "?? new.txt"]);
+        assert_eq!(session.from.worktree, "unit/a");
+        assert_eq!(session.from.path.as_deref(), a.to_str());
+        let own = in_a(&["rev-parse", "--absolute-git-dir"]);
+        let me = driver.recipient(&own)?.expect("a's own");
+        assert_eq!((me.worktree.as_str(), me.path.as_deref()), ("unit/a", None));
+        Ok(())
+    });
+
+    // Detached: on no branch, and no one's.
+    let d = at.path().join("d");
+    add_worktree(&repo, "unit/d", &d);
+    repo.git(&["-C", d.to_str().unwrap(), "switch", "-q", "--detach"]);
+    read(&|| {
+        assert!(driver.session(d.to_str().unwrap())?.detached);
+        assert_eq!(driver.recipient(d.to_str().unwrap())?, None);
+        Ok(())
+    });
+
+    // A bare clone and the repository's git directory.
+    let bare = at.path().join("bare.git");
+    repo.git(&[
+        "clone",
+        "-q",
+        "--bare",
+        repo.dir().to_str().unwrap(),
+        bare.to_str().unwrap(),
+    ]);
+    repo.write("untracked.txt", "u\n");
+    for dir in [bare.clone(), repo.dir().join(".git")] {
+        read(&|| {
+            let me = driver
+                .recipient(dir.to_str().unwrap())?
+                .unwrap_or_else(|| panic!("{} read as no one's", dir.display()));
+            assert_eq!(
+                (me.worktree.as_str(), me.path.as_deref()),
+                ("main", None),
+                "{}",
+                dir.display()
+            );
+            let session = driver.session(dir.to_str().unwrap())?;
+            assert!(session.dirty.is_empty(), "{:?}", session.dirty);
+            assert_eq!(session.from.path, None);
+            Ok(())
+        });
+    }
+    let b = bare.to_str().unwrap();
+    repo.git(&["--git-dir", b, "symbolic-ref", "HEAD", "refs/heads/nothing"]);
+    read(&|| {
+        let me = driver.recipient(b)?.expect("a branch with no commit");
+        assert_eq!(
+            (me.worktree.as_str(), me.path.as_deref()),
+            ("nothing", None)
+        );
+        Ok(())
+    });
+    let tip = repo.rev("main");
+    repo.git(&["--git-dir", b, "update-ref", "--no-deref", "HEAD", &tip]);
+    read(&|| {
+        assert_eq!(driver.recipient(b)?, None);
+        Ok(())
+    });
+
+    // The checkout on main: its path, and what it holds beyond.
+    read(&|| {
+        let me = driver
+            .recipient(repo.dir().to_str().unwrap())?
+            .expect("the checkout's");
+        assert_eq!(me.worktree, "main");
+        assert_eq!(me.path.as_deref(), repo.dir().to_str());
+        let session = driver.session(repo.dir().to_str().unwrap())?;
+        assert_eq!(session.dirty, ["?? untracked.txt"]);
+        Ok(())
+    });
 }
