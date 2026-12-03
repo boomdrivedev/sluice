@@ -202,49 +202,32 @@ impl Transport for Git {
 
     /// The address as git reaches it, read with gix from the repository's
     /// configuration with no git (the change
-    /// `sluices-clients-reach-sluice-host-alone`): `url` rewritten by its
-    /// longest matching `url.<base>.insteadOf`, as `git ls-remote
+    /// `sluices-clients-reach-sluice-host-alone`): `url` as gix's own
+    /// remote rewrites it by `url.<base>.insteadOf`, as `git ls-remote
     /// --get-url` gives it, and whether a header is stored for the address
     /// a rewrite reached, as `git config --get-urlmatch http.extraheader`
     /// reads it, which the header a call empties for its own address does
-    /// not cover.
+    /// not cover. `url` itself, with no header, where gix cannot read it.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached {
-        let Ok(repo) = gix::open(git_dir) else {
-            return Reached {
-                url: url.to_string(),
-                header: false,
-            };
+        let as_given = || Reached {
+            url: url.to_string(),
+            header: false,
         };
-        let config = repo.config_snapshot();
-        let reached = rewritten(config.plumbing(), url);
-        let header = reached != url && stored_header(config.plumbing(), &reached);
+        let Ok(repo) = gix::open(git_dir) else {
+            return as_given();
+        };
+        let Some(reached) = repo.remote_at(url).ok().and_then(|remote| {
+            remote
+                .url(gix::remote::Direction::Fetch)
+                .map(|u| u.to_bstring().to_string())
+        }) else {
+            return as_given();
+        };
+        let header = reached != url && stored_header(repo.config_snapshot().plumbing(), &reached);
         Reached {
             url: reached,
             header,
         }
-    }
-}
-
-/// `url` as git rewrites it before it reaches the remote: the base of the
-/// longest `url.<base>.insteadOf` prefix that starts it, the first of
-/// equal ones, put in that prefix's place; `url` itself where none does.
-fn rewritten(config: &gix::config::File, url: &str) -> String {
-    let mut best: Option<(usize, String)> = None;
-    for section in config.sections_by_name("url").into_iter().flatten() {
-        let Some(base) = section.header().subsection_name() else {
-            continue;
-        };
-        for prefix in section.values("insteadOf") {
-            let prefix = prefix.to_str_lossy();
-            let longer = best.as_ref().is_none_or(|(len, _)| prefix.len() > *len);
-            if !prefix.is_empty() && url.starts_with(prefix.as_ref()) && longer {
-                best = Some((prefix.len(), base.to_str_lossy().into_owned()));
-            }
-        }
-    }
-    match best {
-        Some((len, base)) => format!("{base}{}", &url[len..]),
-        None => url.to_string(),
     }
 }
 
@@ -279,9 +262,9 @@ fn stored_header(config: &gix::config::File, url: &str) -> bool {
     best.is_some_and(|(_, stored)| stored)
 }
 
-/// An address as git's URL match reads it: its scheme and host in lower
-/// case, the user it names, its port where it is not the scheme's own,
-/// and its path.
+/// An address as git's URL match reads it, parsed by `gix::url`: its
+/// scheme and host in lower case, the user it names, its port or the
+/// scheme's own, and its path.
 #[derive(Debug, PartialEq, Eq)]
 struct Address {
     scheme: String,
@@ -292,35 +275,19 @@ struct Address {
 }
 
 impl Address {
-    /// `text`, `<scheme>://[<user>[:<password>]@]<host>[:<port>][<path>]`;
-    /// `None` for any other form.
+    /// `text` as `gix::url` parses an address with a scheme and a host;
+    /// `None` for any other form, as git's URL match takes no other.
     fn parse(text: &str) -> Option<Address> {
-        let (scheme, rest) = text.split_once("://")?;
-        let scheme = scheme.to_ascii_lowercase();
-        let (authority, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, ""),
-        };
-        let (user, at) = match authority.rsplit_once('@') {
-            Some((user, at)) => (user.split(':').next().map(str::to_string), at),
-            None => (None, authority),
-        };
-        let (host, port) = match at.rsplit_once(':') {
-            Some((host, "")) => (host, None),
-            Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
-            None => (at, None),
-        };
-        let own = match scheme.as_str() {
-            "http" => Some(80),
-            "https" => Some(443),
-            _ => None,
-        };
+        let url = gix::url::parse(text.as_bytes().as_bstr()).ok()?;
+        if url.serialize_alternative_form {
+            return None;
+        }
         Some(Address {
-            scheme,
-            user,
-            host: host.to_ascii_lowercase(),
-            port: port.filter(|p| Some(*p) != own),
-            path: path.to_string(),
+            scheme: url.scheme.as_str().to_ascii_lowercase(),
+            user: url.user().map(str::to_string),
+            host: url.host()?.to_ascii_lowercase(),
+            port: url.port_or_default(),
+            path: url.path.to_string(),
         })
     }
 

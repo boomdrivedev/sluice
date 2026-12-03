@@ -101,7 +101,7 @@ read through gix, in its own process:
 | A place's entry: its revision and its lock | `worktree list --porcelain -z` | the worktree proxies: `base`, `id`, the `HEAD` each holds, `lock_reason` |
 | Whether a place is clean | `status --porcelain --untracked-files=all --ignored` | `status` with untracked and ignored files emitted |
 | The commit that landed a revision | `rev-list --first-parent --ancestry-path`, `rev-parse <commit>^1` | a first-parent walk from the tip that stops at the revision |
-| A remote's address as git reaches it, and a stored header for it | `ls-remote --get-url`, `config --get-urlmatch http.extraheader` | the remote's URL with `insteadOf` rewrites applied; the `http.<url>.extraHeader` sections matched as git matches a URL |
+| A remote's address as git reaches it, and a stored header for it | `ls-remote --get-url`, `config --get-urlmatch http.extraheader` | the remote's URL as gix's own remote rewrites it by `insteadOf` (`Repository::remote_at`); each address parsed by `gix::url::parse`, and the `http.<url>.extraHeader` sections ranked as git ranks a URL's matches, which gix does not give |
 
 The workspace takes gix's feature `status`, which brings its directory
 walk and its ignore rules. A status read gives the same entries, in the
