@@ -2597,4 +2597,31 @@ mod tests {
         let holds = gix::ObjectId::from_hex(late.as_str().as_bytes()).unwrap();
         assert!(a.repo.has_object(holds), "its commit is here");
     }
+
+    /// 82: a submission moved to the finished records has left sluice, and
+    /// its head with it: the write that puts its finished record takes the
+    /// head it published off the remote, and a head no finished record
+    /// names stays.
+    #[test]
+    fn a_finished_submissions_head_leaves_the_remote_with_its_write() {
+        let (world, a, _b) = two_hosts("rr-finished-head");
+        let h = host(&world, &a, None);
+        let base = ref_at(&a, "refs/heads/main").unwrap();
+        let one = a.commit(&[&base], &[("one", "1\n")]);
+        let two = a.commit(&[&base], &[("two", "2\n")]);
+        for head in [&one, &two] {
+            h.publish_head("main", head).unwrap();
+        }
+        let doc = format!("{{\"id\":1,\"head\":\"{one}\"}}\n");
+        assert_eq!(
+            h.write("main", 0, put(&[(".finished/1.json", &doc)]))
+                .unwrap(),
+            Written::Written(1)
+        );
+        assert_eq!(world.on_origin(&format!("refs/sluice/heads/{one}")), None);
+        assert_eq!(
+            world.on_origin(&format!("refs/sluice/heads/{two}")),
+            Some(two)
+        );
+    }
 }

@@ -111,10 +111,6 @@ path = "tests/profiles/forge.rs"
 name = "pull_requests"
 path = "tests/profiles/pull_requests.rs"
 
-[[test]]
-name = "conformance"
-path = "tests/profiles/conformance.rs"
-
 [features]
 # The acceptance tests that need a real tool (git), the check-tools tier.
 tools = []

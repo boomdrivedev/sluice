@@ -12296,3 +12296,80 @@ fn push_and_set_aside_are_no_commands() {
         );
     }
 }
+
+/// satisfies: record 0122, 26, rule core.48 (design D5, D6); the
+/// submission-wait spec's "The queue moves while a wait follows" and
+/// "Carried under another number": host b's own queue holds #1 while the
+/// branch's policy names no signers; a landing brings signers and
+/// `remote = "origin"`, and host a, with no records of its own, has #1 on
+/// origin. `sluice wait 1 --json` on b follows b's #1 as b's host process
+/// moves the queue, which carries it to origin under the next number: the
+/// wait follows it there, never origin's own #1, until it lands, exits as
+/// a landing, and its document is the record it has now, naming `was` 1
+/// and `carried_from` this host's own files.
+#[test]
+fn a_wait_follows_its_submission_to_its_queues_new_home() {
+    let f = setup();
+    f.world.be_host("b");
+    work(&f, "unit/y", "agent-y", &[("plugin/y", Some("y"))]);
+    f.world.from_host("unit/y", "b");
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/y", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(state_of(&f, 1), "queued");
+    let signed = POLICY.replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+    f.world
+        .hand_commit(BRANCH, &[(POLICY_PATH, Some(signed.as_str()))]);
+    f.world.numbers_from(1);
+    f.world.be_host("a");
+    work(&f, "unit/x", "agent-x", &[("tests/x", Some("x"))]);
+    f.world.from_host("unit/x", "a");
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            "unit/x",
+            "--no-wait",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["id"], 1, "origin's own #1: {out}");
+
+    f.world.be_host("b");
+    f.world.signs_as("box");
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            signer: Some("box".into()),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
+    let cli =
+        Cli::try_parse_from(["sluice", "wait", "1", "--json", "--worktree", "unit/y"]).unwrap();
+    let mut out = Vec::new();
+    let code = run(
+        cli,
+        f.seams(),
+        &host,
+        &(),
+        &(),
+        &f.clock,
+        &Rounds(Cell::new(0)),
+        &mut out,
+    )
+    .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, LANDED, "{out}");
+    let last = out.rfind("\n{").map_or(0, |at| at + 1);
+    let doc = json(&out[last..]);
+    assert_eq!(doc["state"], "landed", "{doc}");
+    assert_eq!(doc["was"], 1, "{doc}");
+    assert_eq!(doc["carried_from"], "here", "{doc}");
+    assert_ne!(doc["id"], 1, "never origin's own #1: {doc}");
+    assert_eq!(doc["from"]["worktree"], "unit/y", "{doc}");
+}
