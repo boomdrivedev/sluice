@@ -1005,3 +1005,109 @@ mod equip {
         ran_only_the_upkeep(&d.git, pid);
     }
 }
+
+#[cfg(feature = "tools")]
+mod overview {
+    use std::collections::BTreeSet;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::path::Path;
+    use std::process::Stdio;
+
+    use crate::support::{child, OnDisk, Scratch};
+
+    const MAIN: &str =
+        "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
+
+    /// `sluice overview`'s main path against the real `sluice host`, the
+    /// watch a pane keeps (resident-subscriptions, "Two folders from the
+    /// input", "A forecast asked on the subscription" and "The watch
+    /// command serves the folders named on its input"; the change
+    /// `sluice-host-answers-every-read`, design D7): `sluice overview
+    /// --json --watch --stdin` reads `add` for worktrees of two
+    /// repositories and prints a line for each with its `folder`; a line
+    /// `forecast main <worktree>` prints the worktree's forecast with its
+    /// `folder` and `branch`; once both folders are removed and its input
+    /// ends, it ends, 0. It holds one connection to `sluice host`
+    /// throughout. Each line is read as it comes, with no bound on when.
+    #[test]
+    fn the_watch_serves_the_folders_on_its_input() {
+        let d = OnDisk::new("e2e-watch", MAIN);
+        let b = d.another("e2e-watch-b", MAIN);
+        let head = d
+            .repo
+            .branch("work", "main", &[("work.txt", Some("work\n"))]);
+        let work = Scratch::new("e2e-watch-work");
+        let at = work.path().join("w");
+        d.repo
+            .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
+        let errors = work.path().join("stderr");
+        let mut c = d.command(d.repo.dir());
+        c.args(["overview", "--json", "--watch", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(&errors).unwrap());
+        let mut watch = child::spawn(c).unwrap();
+        let mut input = watch.stdin().take().unwrap();
+        let mut out = BufReader::new(watch.stdout().take().unwrap());
+        let mut next = || -> serde_json::Value {
+            let mut line = String::new();
+            if out.read_line(&mut line).unwrap() == 0 {
+                panic!(
+                    "the watch ended: {}",
+                    std::fs::read_to_string(&errors).unwrap()
+                );
+            }
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))
+        };
+        let say = |input: &mut std::process::ChildStdin, line: String| {
+            writeln!(input, "{line}").unwrap();
+            input.flush().unwrap();
+        };
+        let shown = |p: &Path| p.display().to_string();
+
+        say(&mut input, format!("add {}", shown(d.repo.dir())));
+        say(&mut input, format!("add {}", shown(b.dir())));
+        let mut folders = BTreeSet::new();
+        while folders.len() < 2 {
+            let line = next();
+            assert_eq!(line["schema"], "sluice/overview@1", "{line}");
+            folders.insert(line["folder"].as_str().unwrap().to_string());
+        }
+        assert_eq!(
+            folders,
+            BTreeSet::from([shown(d.repo.dir()), shown(b.dir())])
+        );
+
+        say(&mut input, format!("forecast main {}", shown(&at)));
+        let line = loop {
+            let line = next();
+            if line.get("forecast").is_some() {
+                break line;
+            }
+        };
+        assert_eq!(line["folder"], shown(&at), "{line}");
+        assert_eq!(line["branch"], "main", "{line}");
+        assert_eq!(
+            line["forecast"]["conflict"],
+            serde_json::Value::Null,
+            "{line}"
+        );
+        assert_eq!(line["forecast"]["head"], head, "{line}");
+
+        say(&mut input, format!("remove {}", shown(d.repo.dir())));
+        say(&mut input, format!("remove {}", shown(b.dir())));
+        drop(input);
+        drop(next);
+        let mut rest = String::new();
+        out.read_to_string(&mut rest).unwrap();
+        let status = watch.wait().unwrap();
+        let errors = std::fs::read_to_string(&errors).unwrap();
+        assert!(status.success(), "{status}: {errors}");
+        // One connection: the host process accepted one for the watch,
+        // which subscribed once.
+        let log =
+            std::fs::read_to_string(d.state.path().join("sluice/host/log")).unwrap_or_default();
+        assert!(!log.contains("a connection:"), "{log}");
+    }
+}
