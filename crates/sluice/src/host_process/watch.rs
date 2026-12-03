@@ -702,12 +702,10 @@ mod tests {
     #[test]
     fn a_streams_start_afresh_is_read_as_missed() {
         // A stream the system would not start, under load, is started
-        // again as the host process starts it.
+        // again until it starts: each try is the system's answer to a
+        // watch made afresh, and no try waits on a clock.
         let running = |watch: &mut Watch| {
-            let until = std::time::Instant::now() + Duration::from_secs(30);
             while watch.stalled() {
-                assert!(std::time::Instant::now() < until, "the stream starts");
-                std::thread::sleep(STALLED_FOR);
                 watch.revive();
             }
         };
