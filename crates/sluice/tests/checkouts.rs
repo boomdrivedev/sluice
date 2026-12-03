@@ -235,13 +235,15 @@ impl PlaceRuns for FakeRuns {
 }
 
 /// A repository's places over the fakes: its common directory, the
-/// directory standing for the user's scratch, and the host's ports.
+/// directory standing for the user's scratch, the host's held ports, and
+/// the ports something else on the host listens on.
 struct Repo {
     common: PathBuf,
     worktrees: Rc<FakeWorktrees>,
     runs: Rc<FakeRuns>,
     user: Scratch,
     ports: Scratch,
+    listened: Rc<RefCell<std::collections::BTreeSet<u16>>>,
     _dir: Scratch,
 }
 
@@ -260,8 +262,14 @@ impl Repo {
             runs,
             user: Scratch::short(),
             ports: Scratch::new(&format!("{name}-ports")),
+            listened: Rc::default(),
             _dir: dir,
         }
+    }
+
+    /// Something else on the host listens on `port` from now.
+    fn listen(&self, port: u16) {
+        self.listened.borrow_mut().insert(port);
     }
 
     /// The directory standing for the user's scratch directory: a path
@@ -272,9 +280,11 @@ impl Repo {
     }
 
     fn places(&self) -> Places {
+        let listened = self.listened.clone();
         Places::new(&self.common, self.worktrees.clone(), self.runs.clone())
             .with_scratch_root(self.user_dir())
             .with_ports(self.ports.path().to_path_buf())
+            .probing_ports(move |port| !listened.borrow().contains(&port))
     }
 
     /// The ports the host holds, `held/<port>`, each naming the record of
@@ -348,34 +358,14 @@ fn given(place: &Place) -> Vec<u16> {
     ports
 }
 
-/// Whether nothing on the host holds `port`, asked as the place seam asks.
-fn free(port: u16) -> bool {
-    let local = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
-        && std::net::TcpStream::connect_timeout(&local, std::time::Duration::from_millis(100))
-            .is_err()
-}
-
 /// The first of `n` ports in a row for the test that asks: the next that
-/// no test of this process was given and that the host holds none of,
-/// from where the process's forty begin. Its id places them, so two runs
-/// of these tests on one host ask for different ports. All are from 25000
-/// to 32767: above the ports the host's own places take from 20000, and
-/// below 32768, where Linux starts the ports it gives a host's own
-/// connections for a moment, which would make a port look busy.
+/// no test of this process was given. The host's listeners are the
+/// repository's table ([`Repo::listen`]) and its held ports a folder of
+/// the test's own, so no port of the host is bound or asked.
 fn ports(n: u16) -> u16 {
     static NEXT: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
     let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
-    let mut from = next.unwrap_or(25000 + (std::process::id() % 194) as u16 * 40);
-    loop {
-        if from + n > 32768 {
-            from = 25000;
-        }
-        match (from..from + n).find(|p| !free(*p)) {
-            Some(held) => from = held + 1,
-            None => break,
-        }
-    }
+    let from = next.unwrap_or(25000);
     *next = Some(from + n);
     from
 }
@@ -383,10 +373,7 @@ fn ports(n: u16) -> u16 {
 /// 31, 32, record 0016 as amended 2026-11-13: two places alive at once
 /// hold their own ports, each its names' ports in a row, in the order
 /// written, no port shared, and a short name each; a place's ports are
-/// free again once it is released. A port something else on the host
-/// takes is passed over, so which ports are given is the host's to say:
-/// the test reads the ports each place was given, and the ports held,
-/// rather than expecting numbers.
+/// free again once it is released.
 #[test]
 fn places_alive_at_once_hold_their_own_ports() {
     let repo = Repo::new("checkouts-ports");
@@ -433,15 +420,14 @@ fn a_block_with_a_port_in_use_is_passed_over() {
     let repo = Repo::new("checkouts-busy");
     let p = repo.places();
     let from = ports(4);
-    let _held = std::net::TcpListener::bind(("127.0.0.1", from + 1)).unwrap();
+    repo.listen(from + 1);
     let a = p
         .materialize(NAME, &rev(), &ported(&["web", "api"], &from.to_string()))
         .unwrap();
-    // The run from `from` holds the busy port, so a later run is given:
-    // which one depends on what else the host holds at that moment.
-    let web = port(&a, "SLUICE_PORT_WEB");
-    assert!(web > from + 1, "a run with the busy port was given: {web}");
-    assert_eq!(port(&a, "SLUICE_PORT_API"), web + 1);
+    // The run from `from` holds the busy port, so the run after it is
+    // given.
+    assert_eq!(port(&a, "SLUICE_PORT_WEB"), from + 2);
+    assert_eq!(port(&a, "SLUICE_PORT_API"), from + 3);
     p.release(NAME).unwrap();
 }
 

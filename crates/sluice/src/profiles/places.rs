@@ -686,7 +686,12 @@ fn held_by_another(held: &Path, port: u32, record: &Path) -> Result<bool> {
 /// record is `record`, the lowest run of as many ports as `ports` names,
 /// from its `ports_from`, in which no port is held by a live place and
 /// each port is free; each name's `SLUICE_PORT_<NAME>` and its port.
-fn hold_ports(dir: &Path, ports: &Ports, record: &Path) -> Result<BTreeMap<String, String>> {
+fn hold_ports(
+    dir: &Path,
+    ports: &Ports,
+    record: &Path,
+    free: &dyn Fn(u16) -> bool,
+) -> Result<BTreeMap<String, String>> {
     let _lock = lock_ports(dir)?;
     let held = dir.join("held");
     std::fs::create_dir_all(&held).with_context(|| format!("creating {}", held.display()))?;
@@ -695,7 +700,7 @@ fn hold_ports(dir: &Path, ports: &Ports, record: &Path) -> Result<BTreeMap<Strin
     while first + n <= 65536 {
         let mut taken = None;
         for port in first..first + n {
-            if held_by_another(&held, port, record)? || !port_free(port as u16) {
+            if held_by_another(&held, port, record)? || !free(port as u16) {
                 taken = Some(port);
                 break;
             }
@@ -757,6 +762,10 @@ pub struct Places {
     containers: Option<ContainerEnd>,
     /// The repository's worktrees, as git keeps them.
     worktrees: Rc<dyn Worktrees>,
+    /// Whether a port of the host is free, as [`port_free`] reads the
+    /// host's own: the one reading of the host's listeners a place's ports
+    /// are held against.
+    free: Rc<dyn Fn(u16) -> bool>,
     /// The repository's key, [`repository_key`], once made.
     key: std::cell::OnceCell<String>,
 }
@@ -773,8 +782,16 @@ impl Places {
             scratch_root: None,
             release: None,
             containers: None,
+            free: Rc::new(port_free),
             key: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Read whether a port of the host is free with `free`, in place of
+    /// the host's own listeners: a unit's table of the ports in use.
+    pub fn probing_ports(mut self, free: impl Fn(u16) -> bool + 'static) -> Self {
+        self.free = Rc::new(free);
+        self
     }
 
     /// Read whether a policy names a session's place's release command
@@ -1747,7 +1764,7 @@ impl Checkout for Places {
             format!("sluice-{}", &blob_hash(&record.to_string_lossy())?[..10]),
         )]);
         if let Some(ports) = &ports {
-            made.ports = hold_ports(&self.ports()?, ports, &record)?;
+            made.ports = hold_ports(&self.ports()?, ports, &record, &*self.free)?;
             self.write_record(name, &made)?;
             env.extend(made.ports.clone());
         }
@@ -2027,7 +2044,7 @@ impl Checkout for Places {
                 // release reads.
                 self.write_record(&name, &made)?;
                 if let Some(ports) = Ports::read(checkout)? {
-                    made.ports = hold_ports(&self.ports()?, &ports, &record)?;
+                    made.ports = hold_ports(&self.ports()?, &ports, &record, &*self.free)?;
                     self.write_record(&name, &made)?;
                 }
                 (made, None)
@@ -2106,7 +2123,7 @@ impl Checkout for Places {
         self.write_record(name, &made)?;
         if let Some(ports) = &ports {
             made.names = self.preview_names(ports, rev, branch)?;
-            made.ports = hold_ports(&self.ports()?, ports, &record)?;
+            made.ports = hold_ports(&self.ports()?, ports, &record, &*self.free)?;
             self.write_record(name, &made)?;
         }
         for (label, template) in addresses {
@@ -2203,8 +2220,8 @@ impl Checkout for Places {
 mod tests {
     use super::{
         fill, free_ports, hold_ports, label, own_dir, parse_worktree_entries, parse_worktree_list,
-        port_free, repository, repository_key, scratch_name, slug, user_scratch, GitWorktrees,
-        Kind, Listed, Made, PlaceRuns, Places, Ports, Worktrees,
+        repository, repository_key, scratch_name, slug, user_scratch, GitWorktrees, Kind, Listed,
+        Made, PlaceRuns, Places, Ports, Worktrees,
     };
     use crate::runs::{dir_name, ReleaseWith, Runs};
     use sluice_seams::{
@@ -2227,17 +2244,22 @@ mod tests {
     }
 
     /// A directory of the test's own for held ports and the records that
-    /// hold them, and the first of `n` free ports from `from`, so tests
-    /// beside each other and the host's own listeners keep apart.
-    fn ports_scratch(test: &str, from: u32, n: u32) -> (std::path::PathBuf, u32) {
-        let root = std::env::temp_dir().join(format!("sluice-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let from = from + std::process::id() % 500;
-        let base = (from..60000)
-            .find(|b| (*b..*b + n).all(|p| port_free(p as u16)))
-            .expect("a free run of ports");
-        (root, base)
+    /// hold them, and the first port of its runs: the host's listeners are
+    /// a table of the test's (`in_use`), so no port of the host is bound.
+    fn ports_scratch(test: &str, from: u32, _n: u32) -> (std::path::PathBuf, u32) {
+        let root = tempfile::Builder::new()
+            .prefix(&format!("sluice-{test}-"))
+            .tempdir()
+            .unwrap()
+            .keep();
+        (root, from)
+    }
+
+    /// The host's listeners as a test sets them: each port of `in_use` is
+    /// listened on, and every other is free.
+    fn in_use(ports: &[u32]) -> impl Fn(u16) -> bool {
+        let taken: std::collections::BTreeSet<u16> = ports.iter().map(|p| *p as u16).collect();
+        move |port| !taken.contains(&port)
     }
 
     fn ports(n: usize, from: u32) -> Ports {
@@ -2264,9 +2286,9 @@ mod tests {
     fn policies_of_different_lengths_hold_no_port_twice() {
         let (root, base) = ports_scratch("ports-lengths", 30000, 60);
         let dir = root.join("ports");
-        let a = hold_ports(&dir, &ports(21, base), &record(&root, "a")).unwrap();
+        let a = hold_ports(&dir, &ports(21, base), &record(&root, "a"), &in_use(&[])).unwrap();
         assert_eq!(held(&a), (base..base + 21).collect());
-        let b = hold_ports(&dir, &ports(19, base), &record(&root, "b")).unwrap();
+        let b = hold_ports(&dir, &ports(19, base), &record(&root, "b"), &in_use(&[])).unwrap();
         assert_eq!(b.len(), 19);
         assert!(held(&a).is_disjoint(&held(&b)), "{a:?} {b:?}");
         assert_eq!(held(&b), (base + 21..base + 40).collect());
@@ -2280,20 +2302,26 @@ mod tests {
         let (root, base) = ports_scratch("ports-gone", 33000, 10);
         let dir = root.join("ports");
         let first = record(&root, "first");
-        let a = hold_ports(&dir, &ports(3, base), &first).unwrap();
+        let a = hold_ports(&dir, &ports(3, base), &first, &in_use(&[])).unwrap();
         assert_eq!(held(&a), (base..base + 3).collect());
         std::fs::remove_file(&first).unwrap();
         let second = record(&root, "second");
-        let b = hold_ports(&dir, &ports(3, base), &second).unwrap();
+        let b = hold_ports(&dir, &ports(3, base), &second, &in_use(&[])).unwrap();
         assert_eq!(held(&b), (base..base + 3).collect());
         // Freed by its release, they go to the next place.
         free_ports(&dir, &b, &second).unwrap();
-        let c = hold_ports(&dir, &ports(3, base), &record(&root, "third")).unwrap();
+        let c = hold_ports(&dir, &ports(3, base), &record(&root, "third"), &in_use(&[])).unwrap();
         assert_eq!(held(&c), (base..base + 3).collect());
         // A release of a place whose ports went to another frees none of
         // them.
         free_ports(&dir, &a, &first).unwrap();
-        let d = hold_ports(&dir, &ports(3, base), &record(&root, "fourth")).unwrap();
+        let d = hold_ports(
+            &dir,
+            &ports(3, base),
+            &record(&root, "fourth"),
+            &in_use(&[]),
+        )
+        .unwrap();
         assert!(held(&c).is_disjoint(&held(&d)), "{c:?} {d:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -2304,10 +2332,13 @@ mod tests {
     fn a_port_in_use_is_passed_by() {
         let (root, base) = ports_scratch("ports-in-use", 36000, 10);
         let dir = root.join("ports");
-        let _listening =
-            std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, (base + 1) as u16))
-                .unwrap();
-        let a = hold_ports(&dir, &ports(2, base), &record(&root, "a")).unwrap();
+        let a = hold_ports(
+            &dir,
+            &ports(2, base),
+            &record(&root, "a"),
+            &in_use(&[base + 1]),
+        )
+        .unwrap();
         assert_eq!(held(&a), [base + 2, base + 3].into());
         std::fs::remove_dir_all(&root).unwrap();
     }
