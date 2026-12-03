@@ -117,7 +117,7 @@ impl Asks for InPlace<'_, '_> {
     }
 
     fn changed(&self, base: &str, head: &str) -> Result<Vec<String>> {
-        changed_files(&self.0.request.place.path, base, head, self.0.processes)
+        changed_files(&self.0.request.place.path, base, head, self.0.programs)
     }
 }
 
@@ -525,14 +525,17 @@ impl Moon {
         input: Option<&[u8]>,
     ) -> std::io::Result<Output> {
         let argv = cx.argv(argv);
-        let mut command = crate::workers::command(&argv[0], "equip");
+        let mut command = cx.programs.command(&argv[0]);
         command
             .args(&argv[1..])
             .current_dir(&cx.request.place.path)
             .env_clear()
             .envs(cx.env)
             .envs(env.iter().copied());
-        cx.processes.output(command, input.map(<[u8]>::to_vec))
+        match input {
+            None => cx.programs.output("equip", command),
+            Some(input) => cx.programs.output_with("equip", command, input.to_vec()),
+        }
     }
 
     /// The moon the toolchain puts first, refused below `FLOOR`. Its
@@ -952,14 +955,14 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The files that differ between two revisions, by git in the place, run
-/// by `processes`.
+/// through `programs`.
 fn changed_files(
     place: &Path,
     base: &str,
     head: &str,
-    processes: &dyn crate::runs::Processes,
+    programs: &crate::programs::Programs,
 ) -> Result<Vec<String>> {
-    let mut command = crate::workers::command("git", "git");
+    let mut command = programs.git();
     command
         .current_dir(place)
         .args(["diff", "--name-only", "-z", "--no-renames", base, head])
@@ -967,8 +970,8 @@ fn changed_files(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .stdin(Stdio::null());
-    let out = processes
-        .output(command, None)
+    let out = programs
+        .output("git", command)
         .context("running git diff")?;
     if !out.status.success() {
         bail!(
@@ -2132,8 +2135,8 @@ mod tests {
         /// another folder, and links out of the tree, to nothing, to a
         /// folder and in a loop, each written as git writes a tracked
         /// link: a blob of its target under mode `120000`. The commit's id.
-        fn links(name: &str) -> (ScratchRepo, String) {
-            let r = ScratchRepo::new(name);
+        fn links(state: &Path, name: &str) -> (ScratchRepo, String) {
+            let r = ScratchRepo::new(state, name);
             let mut tree = r
                 .repo
                 .edit_tree(gix::ObjectId::empty_tree(gix::hash::Kind::Sha1))
@@ -2194,56 +2197,58 @@ mod tests {
         /// read by gix, with no process started.
         #[test]
         fn a_tracked_link_is_read_as_the_file_it_names() {
-            let (r, at) = links("moon-links");
-            let read = |p: &str| file_at(r.path(), &at, p);
-            assert_eq!(
-                read("docs/arch/core.md").as_deref(),
-                Some(&b"the rules\n"[..])
-            );
-            assert_eq!(
-                read(".claude/rules/core.md").as_deref(),
-                Some(&b"the rules\n"[..])
-            );
-            assert_eq!(
-                read("folder/arch/core.md").as_deref(),
-                Some(&b"the rules\n"[..])
-            );
-            for p in [
-                "out",
-                ".claude/rules/leaves.md",
-                "dangling",
-                "folder",
-                "loop-a",
-                "missing",
-                "docs",
-                "docs/arch/core.md/more",
-            ] {
-                assert_eq!(read(p), None, "{p}");
-            }
-
-            let key_of = |input: &str, content: &[u8]| {
-                let inputs: BTreeMap<&str, String> = [(input, sha256_hex(content))].into();
-                let bytes = serde_json::to_vec(&serde_json::json!([{
-                    "deps": {}, "inputs": inputs, "target": "root:format"
-                }]))
-                .unwrap();
-                (sha256_hex(&bytes), bytes)
-            };
-            let (key, bytes) = key_of(".claude/rules/core.md", b"the rules\n");
-            check_key(&key, "root:format", &|_| Some(bytes.clone()), &read).unwrap();
-            for (link, on_disk) in [
-                ("out", std::fs::read("/etc/hosts").unwrap_or_default()),
-                (".claude/rules/leaves.md", b"outside\n".to_vec()),
-                ("dangling", b"nothing\n".to_vec()),
-            ] {
-                let (key, bytes) = key_of(link, &on_disk);
-                let e =
-                    check_key(&key, "root:format", &|_| Some(bytes.clone()), &read).unwrap_err();
+            crate::in_kit(|kit, _| {
+                let (r, at) = links(kit.state(), "moon-links");
+                let read = |p: &str| file_at(r.path(), &at, p);
                 assert_eq!(
-                    e.to_string(),
-                    format!("root:format: {link} is not in the tree")
+                    read("docs/arch/core.md").as_deref(),
+                    Some(&b"the rules\n"[..])
                 );
-            }
+                assert_eq!(
+                    read(".claude/rules/core.md").as_deref(),
+                    Some(&b"the rules\n"[..])
+                );
+                assert_eq!(
+                    read("folder/arch/core.md").as_deref(),
+                    Some(&b"the rules\n"[..])
+                );
+                for p in [
+                    "out",
+                    ".claude/rules/leaves.md",
+                    "dangling",
+                    "folder",
+                    "loop-a",
+                    "missing",
+                    "docs",
+                    "docs/arch/core.md/more",
+                ] {
+                    assert_eq!(read(p), None, "{p}");
+                }
+
+                let key_of = |input: &str, content: &[u8]| {
+                    let inputs: BTreeMap<&str, String> = [(input, sha256_hex(content))].into();
+                    let bytes = serde_json::to_vec(&serde_json::json!([{
+                        "deps": {}, "inputs": inputs, "target": "root:format"
+                    }]))
+                    .unwrap();
+                    (sha256_hex(&bytes), bytes)
+                };
+                let (key, bytes) = key_of(".claude/rules/core.md", b"the rules\n");
+                check_key(&key, "root:format", &|_| Some(bytes.clone()), &read).unwrap();
+                for (link, on_disk) in [
+                    ("out", std::fs::read("/etc/hosts").unwrap_or_default()),
+                    (".claude/rules/leaves.md", b"outside\n".to_vec()),
+                    ("dangling", b"nothing\n".to_vec()),
+                ] {
+                    let (key, bytes) = key_of(link, &on_disk);
+                    let e = check_key(&key, "root:format", &|_| Some(bytes.clone()), &read)
+                        .unwrap_err();
+                    assert_eq!(
+                        e.to_string(),
+                        format!("root:format: {link} is not in the tree")
+                    );
+                }
+            })
         }
     }
 
@@ -2253,23 +2258,15 @@ mod tests {
         use super::super::*;
         use crate::instance::HostCache;
 
-        /// A directory, resolved as moon's working directory is, removed
-        /// when the test ends.
+        /// A directory under the kit's state folder, resolved as moon's
+        /// working directory is.
         struct Scratch(PathBuf);
 
         impl Scratch {
-            fn new(name: &str) -> Scratch {
-                let dir = std::env::temp_dir()
-                    .join(format!("sluice-moon-store-{}-{name}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&dir);
+            fn new(state: &Path, name: &str) -> Scratch {
+                let dir = state.join(name);
                 std::fs::create_dir_all(&dir).unwrap();
                 Scratch(dir.canonicalize().unwrap())
-            }
-        }
-
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
 
@@ -2306,192 +2303,198 @@ mod tests {
         /// nothing, so as root the two unwritable cases are skipped.
         #[test]
         fn the_store_says_why_a_manifest_is_missing() {
-            use std::os::unix::fs::PermissionsExt;
-            let s = Scratch::new("facts");
-            let key = format!("ab{}", "0".repeat(62));
-            let mode = |p: &Path, m: u32| {
-                std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
-            };
-            let me = user();
+            crate::in_kit(|kit, _| {
+                use std::os::unix::fs::PermissionsExt;
+                let s = Scratch::new(kit.state(), "facts");
+                let key = format!("ab{}", "0".repeat(62));
+                let mode = |p: &Path, m: u32| {
+                    std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+                };
+                let me = user();
 
-            let absent = s.0.join("absent");
-            assert_eq!(store_fact(&absent, &key, 3), StoreFact::Absent);
-            assert_eq!(
-                store_fact(&absent, &key, 3).to_string(),
-                "which does not exist"
-            );
-            let file = s.0.join("a-file");
-            std::fs::write(&file, "").unwrap();
-            assert_eq!(store_fact(&file, &key, 3), StoreFact::Absent);
-
-            let none = s.0.join("none");
-            std::fs::create_dir_all(none.join("blobs")).unwrap();
-            assert_eq!(store_fact(&none, &key, 0), StoreFact::NoneKept);
-            assert_eq!(
-                store_fact(&none, &key, 0).to_string(),
-                "where moon kept none of the run's manifests"
-            );
-
-            let others = s.0.join("others");
-            std::fs::create_dir_all(others.join("blobs/cd")).unwrap();
-            assert_eq!(store_fact(&others, &key, 2), StoreFact::OthersKept);
-            assert_eq!(
-                store_fact(&others, &key, 2).to_string(),
-                "where moon kept others of the run's manifests"
-            );
-
-            if nix::unistd::getuid().is_root() {
-                eprintln!(
-                    "skipped: as root, access(2) refuses no write, so a store \
-                     its user cannot write is not made here"
+                let absent = s.0.join("absent");
+                assert_eq!(store_fact(&absent, &key, 3), StoreFact::Absent);
+                assert_eq!(
+                    store_fact(&absent, &key, 3).to_string(),
+                    "which does not exist"
                 );
-                return;
-            }
+                let file = s.0.join("a-file");
+                std::fs::write(&file, "").unwrap();
+                assert_eq!(store_fact(&file, &key, 3), StoreFact::Absent);
 
-            // `blobs` its user cannot write.
-            let locked = s.0.join("locked");
-            std::fs::create_dir_all(locked.join("blobs")).unwrap();
-            mode(&locked.join("blobs"), 0o555);
-            let fact = store_fact(&locked, &key, 2);
-            mode(&locked.join("blobs"), 0o755);
-            assert_eq!(fact, StoreFact::Unwritable { user: me.clone() });
-            assert_eq!(fact.to_string(), format!("which {me} cannot write"));
+                let none = s.0.join("none");
+                std::fs::create_dir_all(none.join("blobs")).unwrap();
+                assert_eq!(store_fact(&none, &key, 0), StoreFact::NoneKept);
+                assert_eq!(
+                    store_fact(&none, &key, 0).to_string(),
+                    "where moon kept none of the run's manifests"
+                );
 
-            // No `blobs`, and the store its user cannot write.
-            let bare = s.0.join("bare");
-            std::fs::create_dir_all(&bare).unwrap();
-            mode(&bare, 0o555);
-            let fact = store_fact(&bare, &key, 0);
-            mode(&bare, 0o755);
-            assert_eq!(fact, StoreFact::Unwritable { user: me.clone() });
+                let others = s.0.join("others");
+                std::fs::create_dir_all(others.join("blobs/cd")).unwrap();
+                assert_eq!(store_fact(&others, &key, 2), StoreFact::OthersKept);
+                assert_eq!(
+                    store_fact(&others, &key, 2).to_string(),
+                    "where moon kept others of the run's manifests"
+                );
 
-            // The key's directory its user cannot write.
-            let shard = s.0.join("shard");
-            std::fs::create_dir_all(shard.join("blobs/ab")).unwrap();
-            mode(&shard.join("blobs/ab"), 0o555);
-            let fact = store_fact(&shard, &key, 2);
-            let other = store_fact(&shard, &format!("cd{}", "0".repeat(62)), 2);
-            mode(&shard.join("blobs/ab"), 0o755);
-            assert_eq!(fact, StoreFact::ShardUnwritable { user: me.clone() });
-            assert_eq!(
-                fact.to_string(),
-                format!("a directory of which {me} cannot write")
-            );
-            assert_eq!(other, StoreFact::OthersKept);
+                if nix::unistd::getuid().is_root() {
+                    eprintln!(
+                        "skipped: as root, access(2) refuses no write, so a store \
+                         its user cannot write is not made here"
+                    );
+                    return;
+                }
+
+                // `blobs` its user cannot write.
+                let locked = s.0.join("locked");
+                std::fs::create_dir_all(locked.join("blobs")).unwrap();
+                mode(&locked.join("blobs"), 0o555);
+                let fact = store_fact(&locked, &key, 2);
+                mode(&locked.join("blobs"), 0o755);
+                assert_eq!(fact, StoreFact::Unwritable { user: me.clone() });
+                assert_eq!(fact.to_string(), format!("which {me} cannot write"));
+
+                // No `blobs`, and the store its user cannot write.
+                let bare = s.0.join("bare");
+                std::fs::create_dir_all(&bare).unwrap();
+                mode(&bare, 0o555);
+                let fact = store_fact(&bare, &key, 0);
+                mode(&bare, 0o755);
+                assert_eq!(fact, StoreFact::Unwritable { user: me.clone() });
+
+                // The key's directory its user cannot write.
+                let shard = s.0.join("shard");
+                std::fs::create_dir_all(shard.join("blobs/ab")).unwrap();
+                mode(&shard.join("blobs/ab"), 0o555);
+                let fact = store_fact(&shard, &key, 2);
+                let other = store_fact(&shard, &format!("cd{}", "0".repeat(62)), 2);
+                mode(&shard.join("blobs/ab"), 0o755);
+                assert_eq!(fact, StoreFact::ShardUnwritable { user: me.clone() });
+                assert_eq!(
+                    fact.to_string(),
+                    format!("a directory of which {me} cannot write")
+                );
+                assert_eq!(other, StoreFact::OthersKept);
+            })
         }
 
         #[test]
         fn a_key_is_read_where_moon_keeps_it() {
-            let s = Scratch::new("keeps");
-            let home = s.0.join("home");
+            crate::in_kit(|kit, _| {
+                let s = Scratch::new(kit.state(), "keeps");
+                let home = s.0.join("home");
 
-            // A repository whose base checkout holds `.moon`, a worktree
-            // beside it.
-            let base = s.0.join("base");
-            gix::init(&base).unwrap();
-            std::fs::create_dir_all(base.join(".moon")).unwrap();
-            let linked = s.0.join("linked");
-            worktree(&base.join(".git"), &linked);
-            std::fs::create_dir_all(linked.join(".moon")).unwrap();
-            let shared = base.join(".moon/cache");
+                // A repository whose base checkout holds `.moon`, a worktree
+                // beside it.
+                let base = s.0.join("base");
+                gix::init(&base).unwrap();
+                std::fs::create_dir_all(base.join(".moon")).unwrap();
+                let linked = s.0.join("linked");
+                worktree(&base.join(".git"), &linked);
+                std::fs::create_dir_all(linked.join(".moon")).unwrap();
+                let shared = base.join(".moon/cache");
 
-            // The setting off: the checkout's own.
-            let none = env(&[("HOME", home.to_str().unwrap())]);
-            assert_eq!(store(&linked, &none), linked.join(".moon/cache"));
-            // On, in a linked worktree: the base's, where moon wrote the
-            // manifest.
-            let on = env(&[ON, ("HOME", home.to_str().unwrap())]);
-            assert_eq!(store(&linked, &on), shared);
-            let key = "ab".to_string() + &"c".repeat(62);
-            let blobs = shared.join("blobs/ab");
-            std::fs::create_dir_all(&blobs).unwrap();
-            std::fs::write(blobs.join("c".repeat(62)), b"manifest").unwrap();
-            assert_eq!(
-                blob_in(&store(&linked, &on), &key).as_deref(),
-                Some(&b"manifest"[..])
-            );
-            assert_eq!(blob_in(&store(&linked, &none), &key), None);
-            // On, in the base checkout itself: its own.
-            assert_eq!(store(&base, &on), shared);
-            assert_eq!(store(&base, &none), shared);
+                // The setting off: the checkout's own.
+                let none = env(&[("HOME", home.to_str().unwrap())]);
+                assert_eq!(store(&linked, &none), linked.join(".moon/cache"));
+                // On, in a linked worktree: the base's, where moon wrote the
+                // manifest.
+                let on = env(&[ON, ("HOME", home.to_str().unwrap())]);
+                assert_eq!(store(&linked, &on), shared);
+                let key = "ab".to_string() + &"c".repeat(62);
+                let blobs = shared.join("blobs/ab");
+                std::fs::create_dir_all(&blobs).unwrap();
+                std::fs::write(blobs.join("c".repeat(62)), b"manifest").unwrap();
+                assert_eq!(
+                    blob_in(&store(&linked, &on), &key).as_deref(),
+                    Some(&b"manifest"[..])
+                );
+                assert_eq!(blob_in(&store(&linked, &none), &key), None);
+                // On, in the base checkout itself: its own.
+                assert_eq!(store(&base, &on), shared);
+                assert_eq!(store(&base, &none), shared);
 
-            // A worktree of a bare repository: moon's home, from the
-            // run's environment.
-            let bare = s.0.join("repo.git");
-            gix::init_bare(&bare).unwrap();
-            let main = s.0.join("main");
-            worktree(&bare, &main);
-            let moon_home = s.0.join("moon-home");
-            let with_home = env(&[
-                ON,
-                ("HOME", home.to_str().unwrap()),
-                ("MOON_HOME", moon_home.to_str().unwrap()),
-            ]);
-            assert_eq!(store(&main, &with_home), moon_home.join("cache/shared"));
-            assert_eq!(store(&main, &on), home.join(".moon/cache/shared"));
-            let xdg = env(&[
-                ON,
-                ("HOME", home.to_str().unwrap()),
-                ("XDG_DATA_HOME", s.0.join("data").to_str().unwrap()),
-            ]);
-            assert_eq!(store(&main, &xdg), s.0.join("data/moon/cache/shared"));
-            assert_eq!(store(&main, &none), main.join(".moon/cache"));
+                // A worktree of a bare repository: moon's home, from the
+                // run's environment.
+                let bare = s.0.join("repo.git");
+                gix::init_bare(&bare).unwrap();
+                let main = s.0.join("main");
+                worktree(&bare, &main);
+                let moon_home = s.0.join("moon-home");
+                let with_home = env(&[
+                    ON,
+                    ("HOME", home.to_str().unwrap()),
+                    ("MOON_HOME", moon_home.to_str().unwrap()),
+                ]);
+                assert_eq!(store(&main, &with_home), moon_home.join("cache/shared"));
+                assert_eq!(store(&main, &on), home.join(".moon/cache/shared"));
+                let xdg = env(&[
+                    ON,
+                    ("HOME", home.to_str().unwrap()),
+                    ("XDG_DATA_HOME", s.0.join("data").to_str().unwrap()),
+                ]);
+                assert_eq!(store(&main, &xdg), s.0.join("data/moon/cache/shared"));
+                assert_eq!(store(&main, &none), main.join(".moon/cache"));
 
-            // A host cache whose `dir` is elsewhere moves nothing.
-            let elsewhere = HostCache {
-                dir: s.0.join("caches/moon"),
-                socket: None,
-                env: env(&[ON]),
-            };
-            let mut declared = env(&[("HOME", home.to_str().unwrap())]);
-            declared.extend(elsewhere.env.clone());
-            assert_eq!(store(&linked, &declared), shared);
-            assert_eq!(store(&main, &declared), home.join(".moon/cache/shared"));
+                // A host cache whose `dir` is elsewhere moves nothing.
+                let elsewhere = HostCache {
+                    dir: s.0.join("caches/moon"),
+                    socket: None,
+                    env: env(&[ON]),
+                };
+                let mut declared = env(&[("HOME", home.to_str().unwrap())]);
+                declared.extend(elsewhere.env.clone());
+                assert_eq!(store(&linked, &declared), shared);
+                assert_eq!(store(&main, &declared), home.join(".moon/cache/shared"));
+            })
         }
 
         /// The variable, when set, decides over the workspace's file, as
         /// moon applies the environment last; unset, the file decides.
         #[test]
         fn the_variable_decides_over_the_workspace() {
-            let s = Scratch::new("decides");
-            let base = s.0.join("base");
-            gix::init(&base).unwrap();
-            std::fs::create_dir_all(base.join(".moon")).unwrap();
-            let linked = s.0.join("linked");
-            worktree(&base.join(".git"), &linked);
-            std::fs::create_dir_all(linked.join(".moon")).unwrap();
-            let own = linked.join(".moon/cache");
-            let shared = base.join(".moon/cache");
-            let var = |v: &str| env(&[("MOON_CACHE_SHARED_WORKTREE_CACHE", v)]);
+            crate::in_kit(|kit, _| {
+                let s = Scratch::new(kit.state(), "decides");
+                let base = s.0.join("base");
+                gix::init(&base).unwrap();
+                std::fs::create_dir_all(base.join(".moon")).unwrap();
+                let linked = s.0.join("linked");
+                worktree(&base.join(".git"), &linked);
+                std::fs::create_dir_all(linked.join(".moon")).unwrap();
+                let own = linked.join(".moon/cache");
+                let shared = base.join(".moon/cache");
+                let var = |v: &str| env(&[("MOON_CACHE_SHARED_WORKTREE_CACHE", v)]);
 
-            for on in ["1", "true", "TRUE", "yes", "On", "enabled", "enable"] {
-                assert_eq!(store(&linked, &var(on)), shared, "{on}");
-            }
-            for off in ["0", "false", "", "no", "y"] {
-                assert_eq!(store(&linked, &var(off)), own, "{off:?}");
-            }
+                for on in ["1", "true", "TRUE", "yes", "On", "enabled", "enable"] {
+                    assert_eq!(store(&linked, &var(on)), shared, "{on}");
+                }
+                for off in ["0", "false", "", "no", "y"] {
+                    assert_eq!(store(&linked, &var(off)), own, "{off:?}");
+                }
 
-            let workspace = linked.join(".moon/workspace.yml");
-            std::fs::write(
-                &workspace,
-                "projects: {}\ncache:\n  # shared among worktrees\n  cas:\n    verifyIntegrity: true\n  unstable_sharedWorktreeCache: true\nvcs:\n  client: git\n",
-            )
-            .unwrap();
-            assert_eq!(store(&linked, &BTreeMap::new()), shared);
-            assert_eq!(store(&linked, &var("false")), own);
-            std::fs::write(
-                &workspace,
-                "cache: { unstable_sharedWorktreeCache: True }\n",
-            )
-            .unwrap();
-            assert_eq!(store(&linked, &BTreeMap::new()), shared);
-            std::fs::write(
-                &workspace,
-                "cache:\n  unstable_sharedWorktreeCache: false\nunstable_sharedWorktreeCache: true\n",
-            )
-            .unwrap();
-            assert_eq!(store(&linked, &BTreeMap::new()), own);
-            assert_eq!(store(&linked, &var("yes")), shared);
+                let workspace = linked.join(".moon/workspace.yml");
+                std::fs::write(
+                    &workspace,
+                    "projects: {}\ncache:\n  # shared among worktrees\n  cas:\n    verifyIntegrity: true\n  unstable_sharedWorktreeCache: true\nvcs:\n  client: git\n",
+                )
+                .unwrap();
+                assert_eq!(store(&linked, &BTreeMap::new()), shared);
+                assert_eq!(store(&linked, &var("false")), own);
+                std::fs::write(
+                    &workspace,
+                    "cache: { unstable_sharedWorktreeCache: True }\n",
+                )
+                .unwrap();
+                assert_eq!(store(&linked, &BTreeMap::new()), shared);
+                std::fs::write(
+                    &workspace,
+                    "cache:\n  unstable_sharedWorktreeCache: false\nunstable_sharedWorktreeCache: true\n",
+                )
+                .unwrap();
+                assert_eq!(store(&linked, &BTreeMap::new()), own);
+                assert_eq!(store(&linked, &var("yes")), shared);
+            })
         }
     }
 
@@ -3069,82 +3072,82 @@ mod tests {
     /// goes (ADR 0028; the change's design, D3).
     #[test]
     fn a_runs_tasks_from_its_checkpoints_and_run_records() {
-        let place =
-            std::env::temp_dir().join(format!("sluice-moon-progress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&place);
-        let record = |target: &str, exit: i32, at: i64| {
-            let dir = state_dir(&place, target).unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("lastRun.json"),
-                format!(r#"{{"exitCode":{exit},"hash":"","lastRunTime":{at},"outputGlobsHash":"","target":"{target}"}}"#),
-            )
-            .unwrap();
-        };
-        let start = 1_792_341_193_000;
-        record("a:test", 0, start + 1_601);
-        record("b:test", 0, start + 5_000);
-        record("c:test", 3, start + 2_651);
-        // From a run before this one: no end of this run's.
-        record("d:test", 1, start - 60_000);
-        record("e:test", 0, start + 900);
-        let output = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (f8bf095b)\n\
-            \u{25AE}\u{25AE}\u{25AE}\u{25AE} c:test (3cf5763d)\n\
-            \u{1b}[2m\u{25AE}\u{25AE}\u{25AE}\u{25AE}\u{1b}[0m \u{1b}[1mf:test\u{1b}[0m (0a1b2c3d)\n\
-            a:test | \u{25AE}\u{25AE}\u{25AE}\u{25AE} g:test (1s, 99999999)\n\
-            \u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (1s 65ms, f8bf095b)\n\
-            \u{25AE}\u{25AE}\u{25AE}\u{25AE} e:test (cached, b7d5ce19)\n\
-            \u{25AE}\u{25AE}\u{25AE}\u{25AE} c:test (2s 108ms, 3cf5763d)\n";
-        let targets: Vec<String> = ["a:test", "c:test", "d:test", "e:test", "f:test", "g:test"]
-            .map(String::from)
-            .to_vec();
-        let got = Moon.progress(&place, output.as_bytes(), &[], &targets, start);
-        let short: Vec<(&str, TaskState, Option<&str>, Option<&str>, Option<i32>)> = got
-            .iter()
-            .map(|t| {
-                (
-                    t.target.as_str(),
-                    t.state,
-                    t.started.as_deref(),
-                    t.ended.as_deref(),
-                    t.exit,
+        crate::in_kit(|kit, _| {
+            let place = kit.state().join("moon-progress");
+            let record = |target: &str, exit: i32, at: i64| {
+                let dir = state_dir(&place, target).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("lastRun.json"),
+                    format!(r#"{{"exitCode":{exit},"hash":"","lastRunTime":{at},"outputGlobsHash":"","target":"{target}"}}"#),
                 )
-            })
-            .collect();
-        assert_eq!(
-            short,
-            vec![
-                (
-                    "a:test",
-                    TaskState::Passed,
-                    Some("2026-10-18T16:33:13Z"),
-                    Some("2026-10-18T16:33:14Z"),
-                    Some(0)
-                ),
-                (
-                    "c:test",
-                    TaskState::Failed,
-                    Some("2026-10-18T16:33:13Z"),
-                    Some("2026-10-18T16:33:15Z"),
-                    Some(3)
-                ),
-                ("d:test", TaskState::Waiting, None, None, None),
-                (
-                    "e:test",
-                    TaskState::Replayed,
-                    None,
-                    Some("2026-10-18T16:33:13Z"),
-                    None
-                ),
-                ("f:test", TaskState::Running, None, None, None),
-                ("g:test", TaskState::Waiting, None, None, None),
-            ]
-        );
-        assert_eq!(duration_ms("2m 3s"), Some(123_000));
-        assert_eq!(duration_ms("1s 65ms"), Some(1_065));
-        assert_eq!(duration_ms("f8bf095b"), None);
-        assert_eq!(duration_ms("cached"), None);
-        std::fs::remove_dir_all(&place).unwrap();
+                .unwrap();
+            };
+            let start = 1_792_341_193_000;
+            record("a:test", 0, start + 1_601);
+            record("b:test", 0, start + 5_000);
+            record("c:test", 3, start + 2_651);
+            // From a run before this one: no end of this run's.
+            record("d:test", 1, start - 60_000);
+            record("e:test", 0, start + 900);
+            let output = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (f8bf095b)\n\
+                \u{25AE}\u{25AE}\u{25AE}\u{25AE} c:test (3cf5763d)\n\
+                \u{1b}[2m\u{25AE}\u{25AE}\u{25AE}\u{25AE}\u{1b}[0m \u{1b}[1mf:test\u{1b}[0m (0a1b2c3d)\n\
+                a:test | \u{25AE}\u{25AE}\u{25AE}\u{25AE} g:test (1s, 99999999)\n\
+                \u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (1s 65ms, f8bf095b)\n\
+                \u{25AE}\u{25AE}\u{25AE}\u{25AE} e:test (cached, b7d5ce19)\n\
+                \u{25AE}\u{25AE}\u{25AE}\u{25AE} c:test (2s 108ms, 3cf5763d)\n";
+            let targets: Vec<String> = ["a:test", "c:test", "d:test", "e:test", "f:test", "g:test"]
+                .map(String::from)
+                .to_vec();
+            let got = Moon.progress(&place, output.as_bytes(), &[], &targets, start);
+            let short: Vec<(&str, TaskState, Option<&str>, Option<&str>, Option<i32>)> = got
+                .iter()
+                .map(|t| {
+                    (
+                        t.target.as_str(),
+                        t.state,
+                        t.started.as_deref(),
+                        t.ended.as_deref(),
+                        t.exit,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                short,
+                vec![
+                    (
+                        "a:test",
+                        TaskState::Passed,
+                        Some("2026-10-18T16:33:13Z"),
+                        Some("2026-10-18T16:33:14Z"),
+                        Some(0)
+                    ),
+                    (
+                        "c:test",
+                        TaskState::Failed,
+                        Some("2026-10-18T16:33:13Z"),
+                        Some("2026-10-18T16:33:15Z"),
+                        Some(3)
+                    ),
+                    ("d:test", TaskState::Waiting, None, None, None),
+                    (
+                        "e:test",
+                        TaskState::Replayed,
+                        None,
+                        Some("2026-10-18T16:33:13Z"),
+                        None
+                    ),
+                    ("f:test", TaskState::Running, None, None, None),
+                    ("g:test", TaskState::Waiting, None, None, None),
+                ]
+            );
+            assert_eq!(duration_ms("2m 3s"), Some(123_000));
+            assert_eq!(duration_ms("1s 65ms"), Some(1_065));
+            assert_eq!(duration_ms("f8bf095b"), None);
+            assert_eq!(duration_ms("cached"), None);
+            std::fs::remove_dir_all(&place).unwrap();
+        })
     }
 
     /// ADR 0042: a running task started when its start line was printed,
@@ -3152,40 +3155,41 @@ mod tests {
     /// run with no notes gives it no start.
     #[test]
     fn a_running_task_started_when_its_start_line_was_printed() {
-        let place =
-            std::env::temp_dir().join(format!("sluice-moon-started-{}", std::process::id()));
-        let a = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (f8bf095b)\n";
-        let b = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} b:test (3cf5763d)\n";
-        let output = format!("{a}{b}");
-        let times = [
-            // Part of a's line, before the rest of it arrived.
-            (a.len() as u64 - 3, "2026-10-21T12:00:00.250Z".to_string()),
-            (a.len() as u64, "2026-10-21T12:00:01.500Z".to_string()),
-            (output.len() as u64, "2026-10-21T12:04:00.000Z".to_string()),
-        ];
-        let targets = ["a:test", "b:test", "c:test"].map(String::from).to_vec();
-        let started = |times: &[(u64, String)]| -> Vec<(TaskState, Option<String>)> {
-            Moon.progress(&place, output.as_bytes(), times, &targets, 0)
-                .into_iter()
-                .map(|t| (t.state, t.started))
-                .collect()
-        };
-        assert_eq!(
-            started(&times),
-            [
-                (TaskState::Running, Some("2026-10-21T12:00:01Z".to_string())),
-                (TaskState::Running, Some("2026-10-21T12:04:00Z".to_string())),
-                (TaskState::Waiting, None),
-            ]
-        );
-        assert_eq!(
-            started(&[]),
-            [
-                (TaskState::Running, None),
-                (TaskState::Running, None),
-                (TaskState::Waiting, None),
-            ]
-        );
+        crate::in_kit(|kit, _| {
+            let place = kit.state().join("moon-started");
+            let a = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} a:test (f8bf095b)\n";
+            let b = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} b:test (3cf5763d)\n";
+            let output = format!("{a}{b}");
+            let times = [
+                // Part of a's line, before the rest of it arrived.
+                (a.len() as u64 - 3, "2026-10-21T12:00:00.250Z".to_string()),
+                (a.len() as u64, "2026-10-21T12:00:01.500Z".to_string()),
+                (output.len() as u64, "2026-10-21T12:04:00.000Z".to_string()),
+            ];
+            let targets = ["a:test", "b:test", "c:test"].map(String::from).to_vec();
+            let started = |times: &[(u64, String)]| -> Vec<(TaskState, Option<String>)> {
+                Moon.progress(&place, output.as_bytes(), times, &targets, 0)
+                    .into_iter()
+                    .map(|t| (t.state, t.started))
+                    .collect()
+            };
+            assert_eq!(
+                started(&times),
+                [
+                    (TaskState::Running, Some("2026-10-21T12:00:01Z".to_string())),
+                    (TaskState::Running, Some("2026-10-21T12:04:00Z".to_string())),
+                    (TaskState::Waiting, None),
+                ]
+            );
+            assert_eq!(
+                started(&[]),
+                [
+                    (TaskState::Running, None),
+                    (TaskState::Running, None),
+                    (TaskState::Waiting, None),
+                ]
+            );
+        })
     }
 
     /// Time-limit-1 66: a task the limit cut off is named however moon
@@ -3195,55 +3199,55 @@ mod tests {
     /// started is not named.
     #[test]
     fn a_task_the_limit_cut_off_is_named_however_moon_read_it() {
-        let place =
-            std::env::temp_dir().join(format!("sluice-moon-cut-off-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&place);
-        let record = |target: &str, exit: i32, at: i64| {
-            let dir = state_dir(&place, target).unwrap();
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(
-                dir.join("lastRun.json"),
-                format!(r#"{{"exitCode":{exit},"hash":"","lastRunTime":{at},"outputGlobsHash":"","target":"{target}"}}"#),
+        crate::in_kit(|kit, _| {
+            let place = kit.state().join("moon-cut-off");
+            let record = |target: &str, exit: i32, at: i64| {
+                let dir = state_dir(&place, target).unwrap();
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("lastRun.json"),
+                    format!(r#"{{"exitCode":{exit},"hash":"","lastRunTime":{at},"outputGlobsHash":"","target":"{target}"}}"#),
+                )
+                .unwrap();
+            };
+            let start = 1_792_341_193_000;
+            let limit = start + 3_600_000;
+            record("a:test", 0, start + 1_000);
+            record("b:test", 3, start + 2_000);
+            record("c:test", 143, limit + 40);
+            record("d:test", -1, limit + 60);
+            let report: Value = serde_json::from_str(
+                r#"{"status":"interrupted","actions":[
+                  {"label":"RunTask(a:test)","status":"passed","node":{"params":{"target":"a:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h1"}},
+                                 {"status":"passed","meta":{"type":"task-execution","exitCode":0}}]},
+                  {"label":"RunTask(b:test)","status":"failed","node":{"params":{"target":"b:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h2"}},
+                                 {"status":"failed","meta":{"type":"task-execution","exitCode":3}}]},
+                  {"label":"RunTask(c:test)","status":"failed","node":{"params":{"target":"c:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h3"}},
+                                 {"status":"failed","meta":{"type":"task-execution","exitCode":143}}]},
+                  {"label":"RunTask(d:test)","status":"skipped","node":{"params":{"target":"d:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h4"}},
+                                 {"status":"failed","meta":{"type":"task-execution"}}]},
+                  {"label":"RunTask(e:test)","status":"cached","node":{"params":{"target":"e:test"}},
+                   "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h5"}},
+                                 {"status":"cached","meta":{"type":"output-hydration"}}]},
+                  {"label":"RunTask(g:test)","status":"skipped","node":{"params":{"target":"g:test"}},"operations":[]}
+                ]}"#,
             )
             .unwrap();
-        };
-        let start = 1_792_341_193_000;
-        let limit = start + 3_600_000;
-        record("a:test", 0, start + 1_000);
-        record("b:test", 3, start + 2_000);
-        record("c:test", 143, limit + 40);
-        record("d:test", -1, limit + 60);
-        let report: Value = serde_json::from_str(
-            r#"{"status":"interrupted","actions":[
-              {"label":"RunTask(a:test)","status":"passed","node":{"params":{"target":"a:test"}},
-               "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h1"}},
-                             {"status":"passed","meta":{"type":"task-execution","exitCode":0}}]},
-              {"label":"RunTask(b:test)","status":"failed","node":{"params":{"target":"b:test"}},
-               "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h2"}},
-                             {"status":"failed","meta":{"type":"task-execution","exitCode":3}}]},
-              {"label":"RunTask(c:test)","status":"failed","node":{"params":{"target":"c:test"}},
-               "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h3"}},
-                             {"status":"failed","meta":{"type":"task-execution","exitCode":143}}]},
-              {"label":"RunTask(d:test)","status":"skipped","node":{"params":{"target":"d:test"}},
-               "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h4"}},
-                             {"status":"failed","meta":{"type":"task-execution"}}]},
-              {"label":"RunTask(e:test)","status":"cached","node":{"params":{"target":"e:test"}},
-               "operations":[{"status":"passed","meta":{"type":"hash-generation","hash":"h5"}},
-                             {"status":"cached","meta":{"type":"output-hydration"}}]},
-              {"label":"RunTask(g:test)","status":"skipped","node":{"params":{"target":"g:test"}},"operations":[]}
-            ]}"#,
-        )
-        .unwrap();
-        let targets: Vec<String> = [
-            "a:test", "b:test", "c:test", "d:test", "e:test", "f:test", "g:test",
-        ]
-        .map(String::from)
-        .to_vec();
-        let results = read_report(&report, &targets, &BTreeMap::new(), &[], "h").tasks;
-        let output = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} g:test (0a1b2c3d)\n";
-        let cut = Moon.cut_off(&place, output.as_bytes(), &targets, &results, start, limit);
-        assert_eq!(cut, ["c:test", "d:test", "g:test"]);
-        std::fs::remove_dir_all(&place).unwrap();
+            let targets: Vec<String> = [
+                "a:test", "b:test", "c:test", "d:test", "e:test", "f:test", "g:test",
+            ]
+            .map(String::from)
+            .to_vec();
+            let results = read_report(&report, &targets, &BTreeMap::new(), &[], "h").tasks;
+            let output = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} g:test (0a1b2c3d)\n";
+            let cut = Moon.cut_off(&place, output.as_bytes(), &targets, &results, start, limit);
+            assert_eq!(cut, ["c:test", "d:test", "g:test"]);
+            std::fs::remove_dir_all(&place).unwrap();
+        })
     }
 
     /// moon 2.6.1's own names, as `encode_component` makes them.
@@ -3281,10 +3285,8 @@ mod tests {
     }
 
     impl Copy {
-        fn new(name: &str) -> Copy {
-            let dir = std::env::temp_dir()
-                .join(format!("sluice-moon-step-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Copy {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             let request = sluice_seams::RunRequest {
                 place: sluice_seams::Place {
@@ -3308,14 +3310,14 @@ mod tests {
             Copy { dir, request, env }
         }
 
-        /// Its context, each command run by `processes`.
-        fn cx<'a>(&'a self, processes: &'a dyn crate::runs::Processes) -> Context<'a> {
+        /// Its context, each command run through `programs`.
+        fn cx<'a>(&'a self, programs: &'a crate::programs::Programs) -> Context<'a> {
             Context {
                 request: &self.request,
                 env: &self.env,
                 toolchain: None,
                 jobs: 1,
-                processes,
+                programs,
             }
         }
     }
@@ -3369,22 +3371,22 @@ mod tests {
     /// 147: a step whose program could not be started says why.
     #[test]
     fn a_step_whose_program_could_not_be_run_says_why() {
-        let copy = Copy::new("unrun");
-        let missing = copy.dir.join("no-such-proto");
-        let none = crate::runs::fake::Host::new();
-        none.running(|_, _| Err(std::io::ErrorKind::NotFound.into()));
-        let (step, out) = Moon.step(
-            &copy.cx(&*none),
-            "proto install",
-            &[missing.to_str().unwrap()],
-        );
-        assert!(out.is_none());
-        assert!(!step.passed);
-        assert!(
-            step.words.starts_with("could not be run: "),
-            "{}",
-            step.words
-        );
+        crate::in_kit(|kit, programs| {
+            let copy = Copy::new(kit.state(), "unrun");
+            let missing = copy.dir.join("no-such-proto");
+            let (step, out) = Moon.step(
+                &copy.cx(&programs),
+                "proto install",
+                &[missing.to_str().unwrap()],
+            );
+            assert!(out.is_none());
+            assert!(!step.passed);
+            assert!(
+                step.words.starts_with("could not be run: "),
+                "{}",
+                step.words
+            );
+        })
     }
 
     /// 147, C.2: the version check refuses a moon below 2.6 in words that
@@ -3568,22 +3570,15 @@ mod tests {
             }
         }
 
-        /// A place in a folder of the test's own, removed when it drops.
+        /// A place in a folder of the test's own under the kit's state
+        /// folder.
         struct Scratch(PathBuf);
 
         impl Scratch {
-            fn new(name: &str) -> Scratch {
-                let dir = std::env::temp_dir()
-                    .join(format!("sluice-moon-plan-{name}-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&dir);
+            fn new(state: &Path, name: &str) -> Scratch {
+                let dir = state.join(name);
                 std::fs::create_dir_all(&dir).unwrap();
                 Scratch(dir)
-            }
-        }
-
-        impl Drop for Scratch {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
             }
         }
 
@@ -3610,28 +3605,35 @@ mod tests {
             }
         }
 
-        fn plan(asks: &Answers, request: &RunRequest) -> Plan {
+        fn plan(
+            programs: &crate::programs::Programs,
+            asks: &Answers,
+            request: &RunRequest,
+        ) -> Plan {
             let env = BTreeMap::new();
-            let none = crate::runs::fake::Host::new();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
-                processes: &*none,
+                programs,
             };
             Moon.plan_by(&cx, asks).unwrap()
         }
 
-        fn reads(asks: &Answers, request: &RunRequest, pairs: &[(&str, &str)]) -> Vec<Reads> {
+        fn reads(
+            programs: &crate::programs::Programs,
+            asks: &Answers,
+            request: &RunRequest,
+            pairs: &[(&str, &str)],
+        ) -> Vec<Reads> {
             let env = BTreeMap::new();
-            let none = crate::runs::fake::Host::new();
             let cx = Context {
                 request,
                 env: &env,
                 toolchain: None,
                 jobs: 4,
-                processes: &*none,
+                programs,
             };
             let pairs: Vec<(Rev, Rev)> = pairs
                 .iter()
@@ -3649,19 +3651,29 @@ mod tests {
         /// query projects` by the folder the file is in.
         #[test]
         fn a_projects_moon_yml_runs_its_project_and_its_dependents() {
-            let place = Scratch::new("own-moon-yml");
-            let asks = Answers::new(&[
-                ("base", &[]),
-                ("alpha", &["alpha/moon.yml"]),
-                ("gamma", &["gamma/moon.yml"]),
-            ])
-            .affects("alpha/moon.yml", NONE)
-            .affects("gamma/moon.yml", NONE);
-            let p = plan(&asks, &request(&place.0, &EVERY, "alpha", Some("base")));
-            assert_eq!(p.targets, ["alpha:test", "beta:test"]);
-            assert!(asks.asked().contains(&"query projects".to_string()));
-            let p = plan(&asks, &request(&place.0, &EVERY, "gamma", Some("alpha")));
-            assert_eq!(p.targets, ["gamma:test"]);
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "own-moon-yml");
+                let asks = Answers::new(&[
+                    ("base", &[]),
+                    ("alpha", &["alpha/moon.yml"]),
+                    ("gamma", &["gamma/moon.yml"]),
+                ])
+                .affects("alpha/moon.yml", NONE)
+                .affects("gamma/moon.yml", NONE);
+                let p = plan(
+                    &programs,
+                    &asks,
+                    &request(&place.0, &EVERY, "alpha", Some("base")),
+                );
+                assert_eq!(p.targets, ["alpha:test", "beta:test"]);
+                assert!(asks.asked().contains(&"query projects".to_string()));
+                let p = plan(
+                    &programs,
+                    &asks,
+                    &request(&place.0, &EVERY, "gamma", Some("alpha")),
+                );
+                assert_eq!(p.targets, ["gamma:test"]);
+            })
         }
 
         /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "The
@@ -3670,17 +3682,23 @@ mod tests {
         /// moon is asked nothing of what it affects.
         #[test]
         fn the_workspaces_settings_and_the_policy_run_every_check() {
-            let place = Scratch::new("own-settings");
-            let asks = Answers::new(&[
-                ("base", &[]),
-                ("workspace", &[".moon/workspace.yml"]),
-                ("policy", &[sluice_core::policy::POLICY_PATH]),
-            ]);
-            for (at, since) in [("workspace", "base"), ("policy", "workspace")] {
-                let p = plan(&asks, &request(&place.0, &EVERY, at, Some(since)));
-                assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"], "{at}");
-                assert_eq!(asks.asked(), ["query tasks"], "{at}");
-            }
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "own-settings");
+                let asks = Answers::new(&[
+                    ("base", &[]),
+                    ("workspace", &[".moon/workspace.yml"]),
+                    ("policy", &[sluice_core::policy::POLICY_PATH]),
+                ]);
+                for (at, since) in [("workspace", "base"), ("policy", "workspace")] {
+                    let p = plan(
+                        &programs,
+                        &asks,
+                        &request(&place.0, &EVERY, at, Some(since)),
+                    );
+                    assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"], "{at}");
+                    assert_eq!(asks.asked(), ["query tasks"], "{at}");
+                }
+            })
         }
 
         /// 36; design D2, D3: the paths a worktree holds beyond its
@@ -3688,17 +3706,19 @@ mod tests {
         /// stdin, so an edit not yet committed affects what reads it.
         #[test]
         fn a_plan_reads_the_paths_a_worktree_holds_beyond_its_revision() {
-            let place = Scratch::new("beyond");
-            let asks = Answers::new(&[("head", &[])]).affects("beta/value.txt", BETA);
-            let mut req = request(&place.0, &["#check-fast"], "head", Some("head"));
-            req.beyond = vec!["beta/value.txt".into()];
-            let p = plan(&asks, &req);
-            assert_eq!(p.targets, ["beta:test"]);
-            assert_eq!(p.deps["beta:test"], ["alpha:test"]);
-            assert!(asks.asked().contains(
-                &r#"query tasks --affected --downstream deep < {"files":["beta/value.txt"]}"#
-                    .to_string()
-            ),);
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "beyond");
+                let asks = Answers::new(&[("head", &[])]).affects("beta/value.txt", BETA);
+                let mut req = request(&place.0, &["#check-fast"], "head", Some("head"));
+                req.beyond = vec!["beta/value.txt".into()];
+                let p = plan(&programs, &asks, &req);
+                assert_eq!(p.targets, ["beta:test"]);
+                assert_eq!(p.deps["beta:test"], ["alpha:test"]);
+                assert!(asks.asked().contains(
+                    &r#"query tasks --affected --downstream deep < {"files":["beta/value.txt"]}"#
+                        .to_string()
+                ),);
+            })
         }
 
         /// 15, 37: a candidate that affects no required task plans no
@@ -3707,21 +3727,26 @@ mod tests {
         /// holding none, reads no result.
         #[test]
         fn an_unaffected_candidate_runs_nothing() {
-            let place = Scratch::new("unaffected");
-            let report = place.0.join(REPORT);
-            std::fs::create_dir_all(report.parent().unwrap()).unwrap();
-            std::fs::write(&report, "{\"actions\":[]}").unwrap();
-            let asks =
-                Answers::new(&[("base", &[]), ("readme", &["README"])]).affects("README", NONE);
-            let p = plan(
-                &asks,
-                &request(&place.0, &["#check-fast"], "readme", Some("base")),
-            );
-            assert_eq!(p.argv, None);
-            assert!(p.targets.is_empty() && p.kept_out.is_empty() && !p.cold);
-            assert!(!report.exists(), "an earlier run's report stays");
-            let read = Moon.read(&place.0, &p.targets, &p.deps, &[], "h").unwrap();
-            assert!(read.tasks.is_empty() && read.not_run.is_empty() && read.failed_by.is_empty());
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "unaffected");
+                let report = place.0.join(REPORT);
+                std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+                std::fs::write(&report, "{\"actions\":[]}").unwrap();
+                let asks =
+                    Answers::new(&[("base", &[]), ("readme", &["README"])]).affects("README", NONE);
+                let p = plan(
+                    &programs,
+                    &asks,
+                    &request(&place.0, &["#check-fast"], "readme", Some("base")),
+                );
+                assert_eq!(p.argv, None);
+                assert!(p.targets.is_empty() && p.kept_out.is_empty() && !p.cold);
+                assert!(!report.exists(), "an earlier run's report stays");
+                let read = Moon.read(&place.0, &p.targets, &p.deps, &[], "h").unwrap();
+                assert!(
+                    read.tasks.is_empty() && read.not_run.is_empty() && read.failed_by.is_empty()
+                );
+            })
         }
 
         /// 70: with no revision to read changes since, every required task
@@ -3731,26 +3756,36 @@ mod tests {
         /// cores.
         #[test]
         fn every_required_task_of_every_tag() {
-            let place = Scratch::new("every-tag");
-            let asks = Answers::new(&[("head", &[])]);
-            let required = ["#check-fast", "#check-tools", "#check-none"];
-            let p = plan(&asks, &request(&place.0, &required, "head", None));
-            assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"]);
-            assert_eq!(asks.asked(), ["query tasks"]);
-            let p = plan(&asks, &request(&place.0, &["gamma:test"], "head", None));
-            assert_eq!(p.targets, ["gamma:test"]);
-            let argv = p.argv.expect("a run");
-            assert_eq!(
-                argv[argv.len() - 6..],
-                [
-                    "gamma:test",
-                    "--ci",
-                    "--on-failure",
-                    "continue",
-                    "--concurrency",
-                    "4"
-                ]
-            );
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "every-tag");
+                let asks = Answers::new(&[("head", &[])]);
+                let required = ["#check-fast", "#check-tools", "#check-none"];
+                let p = plan(
+                    &programs,
+                    &asks,
+                    &request(&place.0, &required, "head", None),
+                );
+                assert_eq!(p.targets, ["alpha:test", "beta:test", "gamma:test"]);
+                assert_eq!(asks.asked(), ["query tasks"]);
+                let p = plan(
+                    &programs,
+                    &asks,
+                    &request(&place.0, &["gamma:test"], "head", None),
+                );
+                assert_eq!(p.targets, ["gamma:test"]);
+                let argv = p.argv.expect("a run");
+                assert_eq!(
+                    argv[argv.len() - 6..],
+                    [
+                        "gamma:test",
+                        "--ci",
+                        "--on-failure",
+                        "continue",
+                        "--concurrency",
+                        "4"
+                    ]
+                );
+            })
         }
 
         /// 140: the affected reading, asked outside any run, by the range
@@ -3761,37 +3796,40 @@ mod tests {
         /// graph the place holds is not that change's.
         #[test]
         fn the_reading_names_the_checks_a_change_reads() {
-            let place = Scratch::new("reading");
-            let asks = Answers::new(&[
-                ("base", &[]),
-                ("docs", &["README.md"]),
-                ("input", &["alpha/notes.md"]),
-                ("config", &[".moon/workspace.yml"]),
-            ])
-            .affects("README.md", NONE)
-            .affects("alpha/notes.md", ALPHA);
-            let at_docs = request(&place.0, &["#check-fast"], "docs", None);
-            assert_eq!(
-                reads(
-                    &asks,
-                    &at_docs,
-                    &[("base", "docs"), ("docs", "input"), ("input", "config")]
-                ),
-                [
-                    Reads::Checks(Vec::new()),
-                    Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
-                    Reads::Every,
-                ]
-            );
-            assert!(asks.asked().contains(
-                &"query tasks --affected --downstream deep MOON_BASE=docs MOON_HEAD=input"
-                    .to_string()
-            ));
-            let at_config = request(&place.0, &["#check-fast"], "config", None);
-            assert_eq!(
-                reads(&asks, &at_config, &[("base", "docs")]),
-                [Reads::Every]
-            );
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "reading");
+                let asks = Answers::new(&[
+                    ("base", &[]),
+                    ("docs", &["README.md"]),
+                    ("input", &["alpha/notes.md"]),
+                    ("config", &[".moon/workspace.yml"]),
+                ])
+                .affects("README.md", NONE)
+                .affects("alpha/notes.md", ALPHA);
+                let at_docs = request(&place.0, &["#check-fast"], "docs", None);
+                assert_eq!(
+                    reads(
+                        &programs,
+                        &asks,
+                        &at_docs,
+                        &[("base", "docs"), ("docs", "input"), ("input", "config")]
+                    ),
+                    [
+                        Reads::Checks(Vec::new()),
+                        Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
+                        Reads::Every,
+                    ]
+                );
+                assert!(asks.asked().contains(
+                    &"query tasks --affected --downstream deep MOON_BASE=docs MOON_HEAD=input"
+                        .to_string()
+                ));
+                let at_config = request(&place.0, &["#check-fast"], "config", None);
+                assert_eq!(
+                    reads(&programs, &asks, &at_config, &[("base", "docs")]),
+                    [Reads::Every]
+                );
+            })
         }
 
         /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "Work
@@ -3800,22 +3838,29 @@ mod tests {
         /// project no required check names or depends on reads none.
         #[test]
         fn a_moon_yml_no_check_reads_lands_beside() {
-            let place = Scratch::new("beside");
-            let asks = Answers::new(&[
-                ("base", &[]),
-                ("docs", &["docs/moon.yml"]),
-                ("alpha", &["alpha/moon.yml"]),
-            ])
-            .affects("docs/moon.yml", NONE)
-            .affects("alpha/moon.yml", NONE);
-            let req = request(&place.0, &["#check-fast"], "docs", None);
-            assert_eq!(
-                reads(&asks, &req, &[("base", "docs"), ("docs", "alpha")]),
-                [
-                    Reads::Checks(Vec::new()),
-                    Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
-                ]
-            );
+            crate::in_kit(|kit, programs| {
+                let place = Scratch::new(kit.state(), "beside");
+                let asks = Answers::new(&[
+                    ("base", &[]),
+                    ("docs", &["docs/moon.yml"]),
+                    ("alpha", &["alpha/moon.yml"]),
+                ])
+                .affects("docs/moon.yml", NONE)
+                .affects("alpha/moon.yml", NONE);
+                let req = request(&place.0, &["#check-fast"], "docs", None);
+                assert_eq!(
+                    reads(
+                        &programs,
+                        &asks,
+                        &req,
+                        &[("base", "docs"), ("docs", "alpha")]
+                    ),
+                    [
+                        Reads::Checks(Vec::new()),
+                        Reads::Checks(vec!["alpha:test".into(), "beta:test".into()]),
+                    ]
+                );
+            })
         }
     }
 
@@ -3856,13 +3901,14 @@ mod tests {
             /// The run, recorded with no store of its own, so moon keeps its
             /// manifests in the place's `.moon/cache`, where moon's
             /// manifests of both tasks are.
-            fn new(name: &str) -> Run {
-                let repo = ScratchRepo::new(name);
+            fn new(kit: &weir_resident::kit::Kit, name: &str) -> Run {
+                let repo = ScratchRepo::new(kit.state(), name);
                 let revision = repo.commit(&[], &FILES);
                 let checks = Checks::new(
                     &repo.git_dir(),
                     PathBuf::from("sluice"),
                     Instance::from_file(None, 4).unwrap(),
+                    crate::kit_programs(kit),
                 );
                 let kept = repo.path().join(".moon/cache");
                 let alpha = manifest(
@@ -4037,32 +4083,34 @@ mod tests {
         /// hash to its key names no file the tree lacks.
         #[test]
         fn proven_drops_a_key_the_tree_does_not_bear_out() {
-            let r = Run::new("moon-proven");
-            let report = r.report();
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-proven");
+                let report = r.report();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
 
-            forge(&r.own(), &r.alpha);
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            assert_eq!(proof.proven, ["beta:test"]);
-            assert_eq!(proof.unkept, []);
-            let words = check_key(&r.alpha, "alpha:test", &|k| blob_in(&r.own(), k), &|p| {
-                file_at(r.place(), r.revision.as_str(), p)
+                forge(&r.own(), &r.alpha);
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!(proof.unkept, []);
+                let words = check_key(&r.alpha, "alpha:test", &|k| blob_in(&r.own(), k), &|p| {
+                    file_at(r.place(), r.revision.as_str(), p)
+                })
+                .unwrap_err();
+                assert_eq!(
+                    proof.refused,
+                    [Refused {
+                        task: "alpha:test".into(),
+                        key: r.alpha.clone(),
+                        why: format!("{words:#}"),
+                        file: None,
+                    }]
+                );
+                assert!(
+                    proof.refused[0].why.starts_with("alpha:test: "),
+                    "{proof:?}"
+                );
             })
-            .unwrap_err();
-            assert_eq!(
-                proof.refused,
-                [Refused {
-                    task: "alpha:test".into(),
-                    key: r.alpha.clone(),
-                    why: format!("{words:#}"),
-                    file: None,
-                }]
-            );
-            assert!(
-                proof.refused[0].why.starts_with("alpha:test: "),
-                "{proof:?}"
-            );
         }
 
         /// Record 0119 (design D11; 78, 109): what a pool's run job keeps of
@@ -4073,40 +4121,42 @@ mod tests {
         /// unkept a pass whose manifest the job did not keep.
         #[test]
         fn a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one() {
-            let r = Run::new("moon-kept-proof");
-            let report = r.report();
-            let kept = r.place().join(".git/sluice/.tmp/kept");
-            r.checks.keep_proof(&r.handle(), &report, &kept).unwrap();
-            let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
-            let proof = r
-                .checks
-                .proven_from(&kept, &r.revision, &moon, &report)
-                .unwrap();
-            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-kept-proof");
+                let report = r.report();
+                let kept = r.place().join(".git/sluice/.tmp/kept");
+                r.checks.keep_proof(&r.handle(), &report, &kept).unwrap();
+                let moon = Settings::from([("runner".into(), Setting::Text("moon".into()))]);
+                let proof = r
+                    .checks
+                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .unwrap();
+                assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
 
-            forge(&kept, &r.alpha);
-            let proof = r
-                .checks
-                .proven_from(&kept, &r.revision, &moon, &report)
-                .unwrap();
-            assert_eq!(proof.proven, ["beta:test"]);
-            assert_eq!(proof.refused.len(), 1, "{proof:?}");
-            assert_eq!(proof.refused[0].task, "alpha:test");
-            assert!(
-                proof.refused[0].why.starts_with("alpha:test: "),
-                "{proof:?}"
-            );
+                forge(&kept, &r.alpha);
+                let proof = r
+                    .checks
+                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!(proof.refused.len(), 1, "{proof:?}");
+                assert_eq!(proof.refused[0].task, "alpha:test");
+                assert!(
+                    proof.refused[0].why.starts_with("alpha:test: "),
+                    "{proof:?}"
+                );
 
-            std::fs::remove_file(blob(&kept, &r.alpha)).unwrap();
-            let proof = r
-                .checks
-                .proven_from(&kept, &r.revision, &moon, &report)
-                .unwrap();
-            assert!(!proof.proven.iter().any(|t| t == "alpha:test"), "{proof:?}");
-            assert!(
-                proof.unkept.iter().any(|u| u.task == "alpha:test"),
-                "{proof:?}"
-            );
+                std::fs::remove_file(blob(&kept, &r.alpha)).unwrap();
+                let proof = r
+                    .checks
+                    .proven_from(&kept, &r.revision, &moon, &report)
+                    .unwrap();
+                assert!(!proof.proven.iter().any(|t| t == "alpha:test"), "{proof:?}");
+                assert!(
+                    proof.unkept.iter().any(|u| u.task == "alpha:test"),
+                    "{proof:?}"
+                );
+            })
         }
 
         /// Record 0105, design D2 to D4 of the change
@@ -4121,24 +4171,26 @@ mod tests {
         /// kept `beta:test`'s.
         #[test]
         fn a_pass_whose_manifest_is_gone_is_unkept_naming_the_store() {
-            let r = Run::new("moon-unkept");
-            let report = r.report();
-            std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            assert_eq!(proof.proven, ["beta:test"]);
-            assert_eq!(
-                proof.unkept,
-                [NotRun {
-                    task: "alpha:test".into(),
-                    reason: format!(
-                        "it passed, but nothing the run kept proves it ran: \
-                         moon's manifest of it is not in {}, \
-                         where moon kept others of the run's manifests",
-                        r.own().display()
-                    ),
-                    key: Some(r.alpha.clone()),
-                }]
-            );
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-unkept");
+                let report = r.report();
+                std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!(
+                    proof.unkept,
+                    [NotRun {
+                        task: "alpha:test".into(),
+                        reason: format!(
+                            "it passed, but nothing the run kept proves it ran: \
+                             moon's manifest of it is not in {}, \
+                             where moon kept others of the run's manifests",
+                            r.own().display()
+                        ),
+                        key: Some(r.alpha.clone()),
+                    }]
+                );
+            })
         }
 
         /// Design D3 of the change `a-pass-nothing-proves-blames-no-one`
@@ -4147,17 +4199,19 @@ mod tests {
         /// unkept, read as before.
         #[test]
         fn a_failed_task_whose_manifest_is_gone_is_not_unkept() {
-            let r = Run::new("moon-failed-unkept");
-            let gone = format!("{:064x}", 7);
-            let mut report = r.report();
-            report.tasks.push(ran("gamma:test", &gone, Outcome::Fail));
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            assert!(!proof.proven.iter().any(|t| t == "gamma:test"), "{proof:?}");
-            assert!(
-                !proof.unkept.iter().any(|n| n.task == "gamma:test"),
-                "{proof:?}"
-            );
-            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+            crate::in_kit(|kit, _| {
+                let r = Run::new(&kit, "moon-failed-unkept");
+                let gone = format!("{:064x}", 7);
+                let mut report = r.report();
+                report.tasks.push(ran("gamma:test", &gone, Outcome::Fail));
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert!(!proof.proven.iter().any(|t| t == "gamma:test"), "{proof:?}");
+                assert!(
+                    !proof.unkept.iter().any(|n| n.task == "gamma:test"),
+                    "{proof:?}"
+                );
+                assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+            })
         }
 
         /// Design D1 of the change `a-signed-run-without-a-sandbox-proves-
@@ -4169,30 +4223,29 @@ mod tests {
         /// shared store.
         #[test]
         fn a_manifest_moon_kept_in_the_checkout_proves_its_key() {
-            let shared = std::env::temp_dir()
-                .join(format!("sluice-unit-moon-shared-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&shared);
-            std::fs::create_dir_all(shared.join("blobs")).unwrap();
-            let r = Run::new("moon-checkout-store");
-            r.record(Some(&shared));
-            let report = r.report();
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
-            assert_eq!(proof.unkept, []);
+            crate::in_kit(|kit, _| {
+                let shared = kit.state().join("unit-moon-shared");
+                std::fs::create_dir_all(shared.join("blobs")).unwrap();
+                let r = Run::new(&kit, "moon-checkout-store");
+                r.record(Some(&shared));
+                let report = r.report();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
+                assert_eq!(proof.unkept, []);
 
-            std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
-            let proof = r.checks.proven(&r.handle(), &report).unwrap();
-            let _ = std::fs::remove_dir_all(&shared);
-            assert_eq!(proof.proven, ["beta:test"]);
-            assert_eq!(proof.unkept.len(), 1, "{proof:?}");
-            assert_eq!(proof.unkept[0].task, "alpha:test");
-            assert!(
-                proof.unkept[0].reason.contains(&format!(
-                    "moon's manifest of it is not in {}",
-                    shared.display()
-                )),
-                "{proof:?}"
-            );
+                std::fs::remove_file(blob(&r.own(), &r.alpha)).unwrap();
+                let proof = r.checks.proven(&r.handle(), &report).unwrap();
+                assert_eq!(proof.proven, ["beta:test"]);
+                assert_eq!(proof.unkept.len(), 1, "{proof:?}");
+                assert_eq!(proof.unkept[0].task, "alpha:test");
+                assert!(
+                    proof.unkept[0].reason.contains(&format!(
+                        "moon's manifest of it is not in {}",
+                        shared.display()
+                    )),
+                    "{proof:?}"
+                );
+            })
         }
     }
 }

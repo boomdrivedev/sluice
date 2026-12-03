@@ -21,7 +21,7 @@ pub mod template;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -44,11 +44,11 @@ pub const READ_TOKEN: &str = "SLUICE_READ_TOKEN";
 pub const RUN_BUILD: &str = "SLUICE_RUN_BUILD";
 
 /// How the profile reaches AWS in a region.
-pub type Reach = Box<dyn Fn(&str) -> Rc<dyn Aws>>;
+pub type Reach = Box<dyn Fn(&str) -> Arc<dyn Aws> + Send + Sync>;
 
 /// How the profile buys the token a run build reads its repository with,
 /// for the remote a branch is on (design D4).
-pub type Reader = Box<dyn Fn(Option<&str>) -> Result<String>>;
+pub type Reader = Box<dyn Fn(Option<&str>) -> Result<String> + Send + Sync>;
 
 /// A `codebuild = { region, sign }` table: where the projects are, and
 /// the sign project.
@@ -87,7 +87,7 @@ pub struct CodeBuild {
     kept: PathBuf,
     /// `[peers] alive`: how long a run build may wait for its sign build.
     alive: Duration,
-    now: Box<dyn Fn() -> DateTime<Utc>>,
+    now: Box<dyn Fn() -> DateTime<Utc> + Send + Sync>,
 }
 
 impl CodeBuild {
@@ -113,7 +113,7 @@ impl CodeBuild {
 
     /// The same pool, reading the time from `now`.
     #[cfg(test)]
-    pub fn at(mut self, now: impl Fn() -> DateTime<Utc> + 'static) -> CodeBuild {
+    pub fn at(mut self, now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static) -> CodeBuild {
         self.now = Box::new(now);
         self
     }
@@ -366,35 +366,31 @@ mod tests {
         BTreeMap::from([("linux-x64".to_string(), RUN.to_string())])
     }
 
-    /// A scratch directory of the test's own, removed when it ends.
-    struct Scratch(PathBuf);
+    /// A scratch directory of the test's own, `name` under the kit's
+    /// state folder, and the kit's clock.
+    struct Scratch(PathBuf, Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir()
-                .join(format!("sluice-codebuild-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(kit: &weir_resident::kit::Kit, name: &str) -> Scratch {
+            let dir = kit.state().join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir)
+            Scratch(dir, Arc::new(crate::kit_clock(kit)))
         }
     }
 
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    /// The pool over `aws`, its state in `scratch`, buying `ghs_reads`.
-    fn pool(aws: &Rc<Fake>, scratch: &Scratch) -> CodeBuild {
+    /// The pool over `aws`, its state in `scratch`, buying `ghs_reads`,
+    /// its clock the kit's.
+    fn pool(aws: &Arc<Fake>, scratch: &Scratch) -> CodeBuild {
         let aws = aws.clone();
+        let now = scratch.1.clone();
         CodeBuild::new(
-            Box::new(move |_| aws.clone() as Rc<dyn Aws>),
+            Box::new(move |_| aws.clone() as Arc<dyn Aws>),
             Some(Box::new(|_| Ok("ghs_reads".into()))),
             &scratch.0.join("repo.git"),
             &scratch.0.join("state"),
             Duration::from_secs(120),
         )
+        .at(move || now())
     }
 
     fn launch(claim: &str) -> Launch {
@@ -418,44 +414,46 @@ mod tests {
     /// nothing, naming `[forge]`.
     #[test]
     fn a_run_build_is_started_with_its_claim_and_nothing_else() {
-        let scratch = Scratch::new("start");
-        let aws = Rc::new(Fake::new());
-        pool(&aws, &scratch)
-            .launch(&launch("pool/codebuild/4"))
-            .unwrap();
-        assert_eq!(aws.calls(), [format!("StartBuild {RUN}")]);
-        let s = aws.state();
-        assert_eq!(s.builds.len(), 1);
-        let b = &s.builds[0];
-        assert_eq!(b.project, RUN);
-        assert_eq!(
-            b.variables,
-            BTreeMap::from([
-                (CLAIM.to_string(), "pool/codebuild/4".to_string()),
-                (BRANCH.to_string(), "main".to_string()),
-                (COMBINATION.to_string(), "c0ffee".to_string()),
-                (SYSTEM.to_string(), "linux-x64".to_string()),
-                (READ_TOKEN.to_string(), "ghs_reads".to_string()),
-            ])
-        );
-        assert_eq!(s.tokens["pool/codebuild/4"], b.id);
-        drop(s);
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "start");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            pool(&aws, &scratch)
+                .launch(&launch("pool/codebuild/4"))
+                .unwrap();
+            assert_eq!(aws.calls(), [format!("StartBuild {RUN}")]);
+            let s = aws.state();
+            assert_eq!(s.builds.len(), 1);
+            let b = &s.builds[0];
+            assert_eq!(b.project, RUN);
+            assert_eq!(
+                b.variables,
+                BTreeMap::from([
+                    (CLAIM.to_string(), "pool/codebuild/4".to_string()),
+                    (BRANCH.to_string(), "main".to_string()),
+                    (COMBINATION.to_string(), "c0ffee".to_string()),
+                    (SYSTEM.to_string(), "linux-x64".to_string()),
+                    (READ_TOKEN.to_string(), "ghs_reads".to_string()),
+                ])
+            );
+            assert_eq!(s.tokens["pool/codebuild/4"], b.id);
+            drop(s);
 
-        let aws = Rc::new(Fake::new());
-        let reach = aws.clone();
-        let no_app = CodeBuild::new(
-            Box::new(move |_| reach.clone() as Rc<dyn Aws>),
-            None,
-            &scratch.0.join("repo.git"),
-            &scratch.0.join("state"),
-            Duration::from_secs(120),
-        );
-        let e = format!(
-            "{:#}",
-            no_app.launch(&launch("pool/codebuild/5")).unwrap_err()
-        );
-        assert!(e.contains("[forge]"), "{e}");
-        assert!(aws.calls().is_empty());
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            let reach = aws.clone();
+            let no_app = CodeBuild::new(
+                Box::new(move |_| reach.clone() as Arc<dyn Aws>),
+                None,
+                &scratch.0.join("repo.git"),
+                &scratch.0.join("state"),
+                Duration::from_secs(120),
+            );
+            let e = format!(
+                "{:#}",
+                no_app.launch(&launch("pool/codebuild/5")).unwrap_err()
+            );
+            assert!(e.contains("[forge]"), "{e}");
+            assert!(aws.calls().is_empty());
+        })
     }
 
     /// Record 0119 (core.26): a launch on a host whose `[forge]` names no
@@ -463,28 +461,30 @@ mod tests {
     /// the branch's queue, which names the app in `[forge]`.
     #[test]
     fn a_launch_on_a_host_with_no_app_names_the_host_that_runs_the_queue() {
-        let scratch = Scratch::new("no-app");
-        let aws = Rc::new(Fake::new());
-        let reach = aws.clone();
-        let no_app = CodeBuild::new(
-            Box::new(move |_| reach.clone() as Rc<dyn Aws>),
-            None,
-            &scratch.0.join("repo.git"),
-            &scratch.0.join("state"),
-            Duration::from_secs(120),
-        );
-        let e = format!(
-            "{:#}",
-            no_app.launch(&launch("pool/codebuild/5")).unwrap_err()
-        );
-        assert_eq!(
-            e,
-            "[forge] names no app on this host: a run build on the pool codebuild reads main's \
-             repository with a token of sluice's app that the host that runs the branch's queue \
-             buys, so a host that runs the queue of a branch on a CodeBuild pool names the app \
-             in [forge]"
-        );
-        assert!(aws.calls().is_empty());
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "no-app");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            let reach = aws.clone();
+            let no_app = CodeBuild::new(
+                Box::new(move |_| reach.clone() as Arc<dyn Aws>),
+                None,
+                &scratch.0.join("repo.git"),
+                &scratch.0.join("state"),
+                Duration::from_secs(120),
+            );
+            let e = format!(
+                "{:#}",
+                no_app.launch(&launch("pool/codebuild/5")).unwrap_err()
+            );
+            assert_eq!(
+                e,
+                "[forge] names no app on this host: a run build on the pool codebuild reads main's \
+                 repository with a token of sluice's app that the host that runs the branch's queue \
+                 buys, so a host that runs the queue of a branch on a CodeBuild pool names the app \
+                 in [forge]"
+            );
+            assert!(aws.calls().is_empty());
+        })
     }
 
     /// Record 0122 (design D3; rule core.29): a start whose answer was lost
@@ -493,37 +493,39 @@ mod tests {
     /// a start sent again under the claim starts no second build.
     #[test]
     fn a_run_build_found_is_not_started_again() {
-        let scratch = Scratch::new("found");
-        let aws = Rc::new(Fake::new());
-        aws.put_build(RUN, &[(CLAIM, "pool/codebuild/3"), (BRANCH, "main")]);
-        let started = aws.put_build(RUN, &[(CLAIM, "pool/codebuild/4"), (BRANCH, "main")]);
-        aws.put_build(RUN, &[(CLAIM, "pool/codebuild/5"), (BRANCH, "main")]);
-        let p = pool(&aws, &scratch);
-        assert_eq!(
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "found");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            aws.put_build(RUN, &[(CLAIM, "pool/codebuild/3"), (BRANCH, "main")]);
+            let started = aws.put_build(RUN, &[(CLAIM, "pool/codebuild/4"), (BRANCH, "main")]);
+            aws.put_build(RUN, &[(CLAIM, "pool/codebuild/5"), (BRANCH, "main")]);
+            let p = pool(&aws, &scratch);
+            assert_eq!(
+                p.job(&kind(), &runners(), "pool/codebuild/4", None)
+                    .unwrap(),
+                Job::Queued
+            );
+            assert!(aws.calls().contains(&format!("ListBuildsForProject {RUN}")));
+            assert!(!aws.calls().iter().any(|c| c.starts_with("StartBuild")));
+            // Kept once found: read by its id alone after.
+            let before = aws.calls().len();
             p.job(&kind(), &runners(), "pool/codebuild/4", None)
-                .unwrap(),
-            Job::Queued
-        );
-        assert!(aws.calls().contains(&format!("ListBuildsForProject {RUN}")));
-        assert!(!aws.calls().iter().any(|c| c.starts_with("StartBuild")));
-        // Kept once found: read by its id alone after.
-        let before = aws.calls().len();
-        p.job(&kind(), &runners(), "pool/codebuild/4", None)
-            .unwrap();
-        assert_eq!(
-            aws.calls()[before..],
-            [format!("BatchGetBuilds {}", started.id)]
-        );
-        assert_eq!(
-            p.job(&kind(), &runners(), "pool/codebuild/9", None)
-                .unwrap(),
-            Job::None
-        );
+                .unwrap();
+            assert_eq!(
+                aws.calls()[before..],
+                [format!("BatchGetBuilds {}", started.id)]
+            );
+            assert_eq!(
+                p.job(&kind(), &runners(), "pool/codebuild/9", None)
+                    .unwrap(),
+                Job::None
+            );
 
-        // A start sent again within CodeBuild's window starts nothing new.
-        p.launch(&launch("pool/codebuild/7")).unwrap();
-        p.launch(&launch("pool/codebuild/7")).unwrap();
-        assert_eq!(aws.state().builds.len(), 4);
+            // A start sent again within CodeBuild's window starts nothing new.
+            p.launch(&launch("pool/codebuild/7")).unwrap();
+            p.launch(&launch("pool/codebuild/7")).unwrap();
+            assert_eq!(aws.state().builds.len(), 4);
+        })
     }
     /// The time `secs` seconds into the day the tests are set on.
     fn at(secs: i64) -> DateTime<Utc> {
@@ -531,7 +533,7 @@ mod tests {
     }
 
     /// A pool whose clock reads `now`.
-    fn pool_at(aws: &Rc<Fake>, scratch: &Scratch, now: i64) -> CodeBuild {
+    fn pool_at(aws: &Arc<Fake>, scratch: &Scratch, now: i64) -> CodeBuild {
         pool(aws, scratch).at(move || at(now))
     }
 
@@ -542,57 +544,59 @@ mod tests {
     /// no record, saying so.
     #[test]
     fn a_claims_builds_read_as_its_job() {
-        let scratch = Scratch::new("life");
-        let aws = Rc::new(Fake::new());
-        let p = pool_at(&aws, &scratch, 600);
-        p.launch(&launch("pool/codebuild/4")).unwrap();
-        let job = || {
-            p.job(&kind(), &runners(), "pool/codebuild/4", None)
-                .unwrap()
-        };
-        let run = aws.state().builds[0].clone();
-        assert_eq!(job(), Job::Queued);
-        aws.change(&run.id, |b| b.phase = "QUEUED".into());
-        assert_eq!(job(), Job::Queued);
-        aws.change(&run.id, |b| {
-            b.phase = "BUILD".into();
-            b.queued_end = Some(at(60));
-        });
-        let since = Job::Running {
-            since: "2026-11-06T21:21:00Z".into(),
-        };
-        assert_eq!(stamp(at(60)), "2026-11-06T21:21:00Z");
-        assert_eq!(job(), since);
-        aws.change(&run.id, |b| {
-            b.phase = "COMPLETED".into();
-            b.status = "FAILED".into();
-            b.complete = true;
-            b.end = Some(at(500));
-        });
-        assert_eq!(job(), since, "its sign build not yet started");
-        let sign = aws.put_build("sluice-sign", &[(RUN_BUILD, &run.arn)]);
-        assert_eq!(job(), since, "its sign build runs");
-        aws.change(&sign.id, |b| {
-            b.complete = true;
-            b.status = "SUCCEEDED".into();
-            b.phase = "COMPLETED".into();
-        });
-        assert_eq!(
-            job(),
-            Job::Ended {
-                recorded: true,
-                why: None
-            }
-        );
-        aws.change(&sign.id, |b| b.status = "FAILED".into());
-        let Job::Ended {
-            recorded: false,
-            why: Some(why),
-        } = job()
-        else {
-            panic!("{:?}", job())
-        };
-        assert!(why.contains(&sign.id) && why.contains("FAILED"), "{why}");
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "life");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            let p = pool_at(&aws, &scratch, 600);
+            p.launch(&launch("pool/codebuild/4")).unwrap();
+            let job = || {
+                p.job(&kind(), &runners(), "pool/codebuild/4", None)
+                    .unwrap()
+            };
+            let run = aws.state().builds[0].clone();
+            assert_eq!(job(), Job::Queued);
+            aws.change(&run.id, |b| b.phase = "QUEUED".into());
+            assert_eq!(job(), Job::Queued);
+            aws.change(&run.id, |b| {
+                b.phase = "BUILD".into();
+                b.queued_end = Some(at(60));
+            });
+            let since = Job::Running {
+                since: "2026-11-06T21:21:00Z".into(),
+            };
+            assert_eq!(stamp(at(60)), "2026-11-06T21:21:00Z");
+            assert_eq!(job(), since);
+            aws.change(&run.id, |b| {
+                b.phase = "COMPLETED".into();
+                b.status = "FAILED".into();
+                b.complete = true;
+                b.end = Some(at(500));
+            });
+            assert_eq!(job(), since, "its sign build not yet started");
+            let sign = aws.put_build("sluice-sign", &[(RUN_BUILD, &run.arn)]);
+            assert_eq!(job(), since, "its sign build runs");
+            aws.change(&sign.id, |b| {
+                b.complete = true;
+                b.status = "SUCCEEDED".into();
+                b.phase = "COMPLETED".into();
+            });
+            assert_eq!(
+                job(),
+                Job::Ended {
+                    recorded: true,
+                    why: None
+                }
+            );
+            aws.change(&sign.id, |b| b.status = "FAILED".into());
+            let Job::Ended {
+                recorded: false,
+                why: Some(why),
+            } = job()
+            else {
+                panic!("{:?}", job())
+            };
+            assert!(why.contains(&sign.id) && why.contains("FAILED"), "{why}");
+        })
     }
 
     /// 77, 88, record 0122 (design D5): a run build someone stopped is a
@@ -600,32 +604,34 @@ mod tests {
     /// sign build there is not.
     #[test]
     fn a_stopped_run_build_is_a_job_ended_with_no_record() {
-        let scratch = Scratch::new("stopped");
-        let aws = Rc::new(Fake::new());
-        let p = pool_at(&aws, &scratch, 600);
-        p.launch(&launch("pool/codebuild/4")).unwrap();
-        let run = aws.state().builds[0].clone();
-        aws.change(&run.id, |b| {
-            b.phase = "COMPLETED".into();
-            b.status = "STOPPED".into();
-            b.complete = true;
-            b.queued_end = Some(at(60));
-            b.end = Some(at(590));
-        });
-        let Job::Ended {
-            recorded: false,
-            why: Some(why),
-        } = p
-            .job(&kind(), &runners(), "pool/codebuild/4", None)
-            .unwrap()
-        else {
-            panic!("not ended with why")
-        };
-        assert!(
-            why.contains(&run.id) && why.contains("was stopped"),
-            "{why}"
-        );
-        assert!(!aws.calls().iter().any(|c| c.contains("sluice-sign")));
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "stopped");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            let p = pool_at(&aws, &scratch, 600);
+            p.launch(&launch("pool/codebuild/4")).unwrap();
+            let run = aws.state().builds[0].clone();
+            aws.change(&run.id, |b| {
+                b.phase = "COMPLETED".into();
+                b.status = "STOPPED".into();
+                b.complete = true;
+                b.queued_end = Some(at(60));
+                b.end = Some(at(590));
+            });
+            let Job::Ended {
+                recorded: false,
+                why: Some(why),
+            } = p
+                .job(&kind(), &runners(), "pool/codebuild/4", None)
+                .unwrap()
+            else {
+                panic!("not ended with why")
+            };
+            assert!(
+                why.contains(&run.id) && why.contains("was stopped"),
+                "{why}"
+            );
+            assert!(!aws.calls().iter().any(|c| c.contains("sluice-sign")));
+        })
     }
 
     /// 77, 88, record 0122 (design D5): a run build that ended and that no
@@ -634,45 +640,47 @@ mod tests {
     /// within it, the job still runs.
     #[test]
     fn a_run_build_no_sign_build_took_is_a_job_ended_with_no_record() {
-        let scratch = Scratch::new("untaken");
-        let aws = Rc::new(Fake::new());
-        pool_at(&aws, &scratch, 0)
-            .launch(&launch("pool/codebuild/4"))
-            .unwrap();
-        let run = aws.state().builds[0].clone();
-        aws.change(&run.id, |b| {
-            b.phase = "COMPLETED".into();
-            b.status = "SUCCEEDED".into();
-            b.complete = true;
-            b.queued_end = Some(at(60));
-            b.end = Some(at(500));
-        });
-        // Another run build's sign build bears another run.
-        aws.put_build(
-            "sluice-sign",
-            &[(
-                RUN_BUILD,
-                "arn:aws:codebuild:us-east-1:111122223333:build/other:1",
-            )],
-        );
-        let job = |now| {
-            pool_at(&aws, &scratch, now)
-                .job(&kind(), &runners(), "pool/codebuild/4", None)
-                .unwrap()
-        };
-        assert!(matches!(job(560), Job::Running { .. }));
-        let Job::Ended {
-            recorded: false,
-            why: Some(why),
-        } = job(620)
-        else {
-            panic!("not ended with why")
-        };
-        assert!(
-            why.contains(&run.id)
-                && why.contains("[peers] alive")
-                && why.contains("EventBridge rule that starts sluice-sign"),
-            "{why}"
-        );
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(&kit, "untaken");
+            let aws = Arc::new(Fake::new().at(crate::kit_clock(&kit)));
+            pool_at(&aws, &scratch, 0)
+                .launch(&launch("pool/codebuild/4"))
+                .unwrap();
+            let run = aws.state().builds[0].clone();
+            aws.change(&run.id, |b| {
+                b.phase = "COMPLETED".into();
+                b.status = "SUCCEEDED".into();
+                b.complete = true;
+                b.queued_end = Some(at(60));
+                b.end = Some(at(500));
+            });
+            // Another run build's sign build bears another run.
+            aws.put_build(
+                "sluice-sign",
+                &[(
+                    RUN_BUILD,
+                    "arn:aws:codebuild:us-east-1:111122223333:build/other:1",
+                )],
+            );
+            let job = |now| {
+                pool_at(&aws, &scratch, now)
+                    .job(&kind(), &runners(), "pool/codebuild/4", None)
+                    .unwrap()
+            };
+            assert!(matches!(job(560), Job::Running { .. }));
+            let Job::Ended {
+                recorded: false,
+                why: Some(why),
+            } = job(620)
+            else {
+                panic!("not ended with why")
+            };
+            assert!(
+                why.contains(&run.id)
+                    && why.contains("[peers] alive")
+                    && why.contains("EventBridge rule that starts sluice-sign"),
+                "{why}"
+            );
+        })
     }
 }

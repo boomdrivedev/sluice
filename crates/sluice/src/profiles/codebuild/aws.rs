@@ -113,7 +113,7 @@ pub struct PublicKey {
 /// in AWS's words; a start whose answer was not read fails
 /// [`sluice_seams::Unanswered`], never sent again, for its caller to
 /// settle by reading.
-pub trait Aws {
+pub trait Aws: Send + Sync {
     /// `StartBuild` of `project` with `variables` overridden, and nothing
     /// else, under `token`, CodeBuild's idempotency token.
     fn start_build(

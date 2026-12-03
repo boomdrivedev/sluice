@@ -37,7 +37,7 @@
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -61,10 +61,10 @@ pub struct PushedRefs {
     remote: String,
     /// sluice's identity, where it has one, and the helper command that
     /// gives git its credentials.
-    identity: Option<(Rc<dyn Identity>, String)>,
-    policy: Rc<Policy>,
+    identity: Option<(Arc<dyn Identity>, String)>,
+    policy: Arc<Policy>,
     /// The way to the remote: git, or a unit test's fake.
-    transport: Rc<dyn Transport>,
+    transport: Arc<dyn Transport>,
 }
 
 /// sluice's identity on the remote as one call reaches it: the URL its
@@ -79,33 +79,38 @@ struct Speaker<'a> {
 impl PushedRefs {
     /// The repository holding `path`, whose branches live on `remote`,
     /// reached with the host's own credentials under a command's retry
-    /// policy. Refused when the repository has no remote of that name.
-    pub fn open(path: &Path, remote: &str) -> Result<Self> {
-        PushedRefs::open_as(path, remote, None, Rc::new(Policy::command()))
+    /// policy, its git run through `programs`. Refused when the repository
+    /// has no remote of that name.
+    pub fn open(path: &Path, remote: &str, programs: crate::programs::Programs) -> Result<Self> {
+        PushedRefs::open_as(path, remote, None, Arc::new(Policy::command()), programs)
     }
 
     /// As [`PushedRefs::open`], reaching the remote as `identity` where it
     /// has one on the remote's forge, each call under `policy`; `program`
-    /// is the `sluice` executable git runs as its credential helper.
+    /// is the `sluice` executable git runs as its credential helper, and
+    /// git runs through `programs`.
     pub fn open_as(
         path: &Path,
         remote: &str,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        policy: Rc<Policy>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        policy: Arc<Policy>,
+        programs: crate::programs::Programs,
     ) -> Result<Self> {
-        PushedRefs::open_through(path, remote, identity, policy, Rc::new(Git))
+        let git = Arc::new(Git(programs.clone()));
+        PushedRefs::open_through(path, remote, identity, policy, git, programs)
     }
 
     /// As [`PushedRefs::open_as`], reaching the remote through `transport`:
-    /// git, or a unit test's fake.
+    /// git, or a unit test's fake; its local git runs through `programs`.
     pub(crate) fn open_through(
         path: &Path,
         remote: &str,
-        identity: Option<(Rc<dyn Identity>, PathBuf)>,
-        policy: Rc<Policy>,
-        transport: Rc<dyn Transport>,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        policy: Arc<Policy>,
+        transport: Arc<dyn Transport>,
+        programs: crate::programs::Programs,
     ) -> Result<Self> {
-        let local = LocalRefs::open(path)?;
+        let local = LocalRefs::open(path)?.running(programs);
         if !local.remotes()?.iter().any(|n| n == remote) {
             bail!("the policy names the remote {remote:?}, which this repository does not have");
         }
@@ -937,8 +942,12 @@ pub(crate) fn refusal(out: &Output) -> String {
         .join("; ")
 }
 
-pub(crate) fn command(git_dir: &Path, args: &[&str]) -> Command {
-    let mut c = crate::workers::command("git", "git");
+pub(crate) fn command(
+    programs: &crate::programs::Programs,
+    git_dir: &Path,
+    args: &[&str],
+) -> Command {
+    let mut c = programs.git();
     c.arg("--git-dir")
         .arg(git_dir)
         .args(args)
@@ -1096,9 +1105,10 @@ impl PushedRefs {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use crate::Locked as _;
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt as _;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     use super::{
@@ -1110,39 +1120,48 @@ mod tests {
     use crate::scratch_repo::ScratchRepo;
     use sluice_seams::{Branch as _, HostCopy, ReadRefused};
 
-    /// design D3 (`workers-end-with-their-owner@292e869158d6`): the git a
-    /// call to the remote starts, a reading's fetch among them, is a worker
-    /// of `sluice host`: once `sluice host` owns this process's workers, it
-    /// is taken as its git worker, which records itself under the host's
-    /// workers as it starts (the workers' contract test shows the record)
-    /// and names `sluice host` to the hook. Needs nextest's one process
-    /// for each test: the owner is the process's.
+    /// design D3 of `the-git-hook-asks-sluice-host`: the git a call to the
+    /// remote starts, a reading's fetch among them, names `sluice host` to
+    /// the hook where its programs run in `sluice host`, and names none
+    /// in any other process.
     #[test]
-    fn a_remote_calls_git_is_a_worker_of_sluice_host() {
-        let host = tempfile::tempdir().unwrap();
-        let owner = crate::workers::own(host.path(), || {}).unwrap();
-        let fetch = super::command(std::path::Path::new("/r/.git"), &["fetch", "origin"]);
-        let named = fetch
-            .get_envs()
-            .find(|(k, _)| *k == crate::protect::HOST_VAR)
-            .and_then(|(_, v)| v)
-            .map(|v| v.to_string_lossy().into_owned());
-        assert_eq!(
-            named,
-            Some(crate::protect::host_name(owner.pid, owner.start))
-        );
-        assert!(host.path().join("workers").is_dir());
+    fn a_remote_calls_git_names_sluice_host_to_the_hook() {
+        crate::in_kit(|kit, _| {
+            let named = |host: Option<String>| {
+                let programs = crate::programs::Programs::new(
+                    std::sync::Arc::new(kit.scripted()),
+                    host,
+                    crate::runs::fake::Unscripted::given(),
+                );
+                let fetch = super::command(
+                    &programs,
+                    std::path::Path::new("/r/.git"),
+                    &["fetch", "origin"],
+                );
+                fetch
+                    .get_envs()
+                    .find(|(k, _)| *k == crate::protect::HOST_VAR)
+                    .and_then(|(_, v)| v)
+                    .map(|v| v.to_string_lossy().into_owned())
+            };
+            let host = crate::protect::host_name(4242, 1_790_000_000);
+            assert_eq!(named(Some(host.clone())), Some(host));
+            assert_eq!(named(None), None);
+        })
     }
 
     /// A repository whose branches live on `origin`, a remote out of
     /// reach, its `main` at a commit of its own, and the pushed refs
     /// profile over it: the repository, the profile and `main`'s commit.
-    fn on_origin(name: &str) -> (ScratchRepo, super::PushedRefs, Rev) {
-        let repo = ScratchRepo::new(name);
+    fn on_origin(
+        kit: &weir_resident::kit::Kit,
+        name: &str,
+    ) -> (ScratchRepo, super::PushedRefs, Rev) {
+        let repo = ScratchRepo::new(kit.state(), name);
         repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
         let base = repo.commit(&[], &[("README", "scratch\n")]);
         repo.set_ref("refs/heads/main", &base);
-        let p = super::PushedRefs::open(repo.path(), "origin").unwrap();
+        let p = super::PushedRefs::open(repo.path(), "origin", crate::kit_programs(kit)).unwrap();
         (repo, p, base)
     }
 
@@ -1150,9 +1169,11 @@ mod tests {
     /// fetch, so with the remote out of reach.
     #[test]
     fn the_copy_is_read_with_no_fetch() {
-        let (_repo, p, base) = on_origin("copy-read");
-        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base)));
-        assert_eq!(p.copy("none").unwrap(), HostCopy::At(None));
+        crate::in_kit(|kit, _| {
+            let (_repo, p, base) = on_origin(&kit, "copy-read");
+            assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base)));
+            assert_eq!(p.copy("none").unwrap(), HostCopy::At(None));
+        })
     }
 
     /// 124, rule core.5: a levelling from the value the copy holds sets it,
@@ -1161,60 +1182,64 @@ mod tests {
     /// nothing; a copy that does not exist is made.
     #[test]
     fn a_copy_is_levelled_only_from_the_value_it_holds() {
-        let (repo, p, base) = on_origin("copy-level");
-        let stale = repo.commit(&[&base], &[("a", "1\n")]);
-        let pushed = repo.commit(&[&base], &[("b", "2\n")]);
-        assert_eq!(
-            p.level("main", Some(&stale), &pushed).unwrap(),
-            Moved::Elsewhere(Some(base.clone()))
-        );
-        assert_eq!(
-            p.level("main", None, &pushed).unwrap(),
-            Moved::Elsewhere(Some(base.clone()))
-        );
-        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
-        assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
-        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(pushed.clone())));
-        let log = std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/main")).unwrap();
-        assert!(
-            log.trim_end()
-                .ends_with("sluice: level main to its landing"),
-            "{log}"
-        );
-        assert_eq!(p.level("bolt/y", None, &pushed).unwrap(), Moved::Moved);
-        assert_eq!(p.copy("bolt/y").unwrap(), HostCopy::At(Some(pushed)));
+        crate::in_kit(|kit, _| {
+            let (repo, p, base) = on_origin(&kit, "copy-level");
+            let stale = repo.commit(&[&base], &[("a", "1\n")]);
+            let pushed = repo.commit(&[&base], &[("b", "2\n")]);
+            assert_eq!(
+                p.level("main", Some(&stale), &pushed).unwrap(),
+                Moved::Elsewhere(Some(base.clone()))
+            );
+            assert_eq!(
+                p.level("main", None, &pushed).unwrap(),
+                Moved::Elsewhere(Some(base.clone()))
+            );
+            assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+            assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
+            assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(pushed.clone())));
+            let log = std::fs::read_to_string(repo.git_dir().join("logs/refs/heads/main")).unwrap();
+            assert!(
+                log.trim_end()
+                    .ends_with("sluice: level main to its landing"),
+                "{log}"
+            );
+            assert_eq!(p.level("bolt/y", None, &pushed).unwrap(), Moved::Moved);
+            assert_eq!(p.copy("bolt/y").unwrap(), HostCopy::At(Some(pushed)));
+        })
     }
 
     /// 124: a levelling while git holds the copy's lock fails, saying so,
     /// and moves nothing; once git lets go, it levels.
     #[test]
     fn a_levelling_fails_on_the_copys_lock() {
-        let (repo, p, base) = on_origin("copy-lock");
-        let pushed = repo.commit(&[&base], &[("b", "2\n")]);
-        let lock = repo.git_dir().join("refs/heads/main.lock");
-        std::fs::write(&lock, "").unwrap();
-        let err = format!("{:#}", p.level("main", Some(&base), &pushed).unwrap_err());
-        assert!(
-            err.contains("git holds the lock on refs/heads/main"),
-            "{err}"
-        );
-        assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
-        std::fs::remove_file(&lock).unwrap();
-        assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
+        crate::in_kit(|kit, _| {
+            let (repo, p, base) = on_origin(&kit, "copy-lock");
+            let pushed = repo.commit(&[&base], &[("b", "2\n")]);
+            let lock = repo.git_dir().join("refs/heads/main.lock");
+            std::fs::write(&lock, "").unwrap();
+            let err = format!("{:#}", p.level("main", Some(&base), &pushed).unwrap_err());
+            assert!(
+                err.contains("git holds the lock on refs/heads/main"),
+                "{err}"
+            );
+            assert_eq!(p.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+            std::fs::remove_file(&lock).unwrap();
+            assert_eq!(p.level("main", Some(&base), &pushed).unwrap(), Moved::Moved);
+        })
     }
 
     /// An identity on a forge that names itself, or that cannot, saying
     /// why, and that keeps each address its author is asked for.
     struct Named {
         author: Result<Author, String>,
-        asked: RefCell<Vec<String>>,
+        asked: Mutex<Vec<String>>,
     }
 
     impl Named {
-        fn new(author: Result<Author, String>) -> std::rc::Rc<Named> {
-            std::rc::Rc::new(Named {
+        fn new(author: Result<Author, String>) -> std::sync::Arc<Named> {
+            std::sync::Arc::new(Named {
                 author,
-                asked: RefCell::default(),
+                asked: Mutex::default(),
             })
         }
     }
@@ -1237,7 +1262,7 @@ mod tests {
         }
 
         fn author(&self, url: &str) -> anyhow::Result<Author> {
-            self.asked.borrow_mut().push(url.into());
+            self.asked.locked().push(url.into());
             self.author.clone().map_err(|why| anyhow::anyhow!("{why}"))
         }
     }
@@ -1252,10 +1277,10 @@ mod tests {
 
     /// `identity`, with the `sluice` that git would run as its helper.
     fn as_named(
-        identity: &std::rc::Rc<Named>,
-    ) -> Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)> {
+        identity: &std::sync::Arc<Named>,
+    ) -> Option<(std::sync::Arc<dyn Identity>, std::path::PathBuf)> {
         Some((
-            identity.clone() as std::rc::Rc<dyn Identity>,
+            identity.clone() as std::sync::Arc<dyn Identity>,
             std::path::PathBuf::from("sluice"),
         ))
     }
@@ -1289,22 +1314,25 @@ mod tests {
     /// 0019 as amended 2026-11-18; rule core.43).
     #[test]
     fn a_landing_names_whoever_pushes_it() {
-        let (repo, plain, onto) = on_origin("landing-author");
-        let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
-        let identity = Named::new(Ok(fake_author()));
-        let p = super::PushedRefs::open_as(
-            repo.path(),
-            "origin",
-            as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
-        )
-        .unwrap();
-        let landed = p.commit("main", &landing(&repo, &onto, &head)).unwrap();
-        let fake = "fake <fake@forge.invalid>".to_string();
-        assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
-        let landed = plain.commit("main", &landing(&repo, &onto, &head)).unwrap();
-        let sluice = "sluice <sluice@localhost>".to_string();
-        assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+        crate::in_kit(|kit, programs| {
+            let (repo, plain, onto) = on_origin(&kit, "landing-author");
+            let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
+            let identity = Named::new(Ok(fake_author()));
+            let p = super::PushedRefs::open_as(
+                repo.path(),
+                "origin",
+                as_named(&identity),
+                std::sync::Arc::new(Policy::command()),
+                programs.clone(),
+            )
+            .unwrap();
+            let landed = p.commit("main", &landing(&repo, &onto, &head)).unwrap();
+            let fake = "fake <fake@forge.invalid>".to_string();
+            assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
+            let landed = plain.commit("main", &landing(&repo, &onto, &head)).unwrap();
+            let sluice = "sluice <sluice@localhost>".to_string();
+            assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+        })
     }
 
     /// The forge-identity spec's "A landing whose author cannot be read":
@@ -1313,21 +1341,24 @@ mod tests {
     /// identity's words (record 0019 as amended 2026-11-18; rule core.43).
     #[test]
     fn a_landing_whose_author_cannot_be_read_is_not_written() {
-        let (repo, _, onto) = on_origin("landing-unnamed");
-        let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
-        let identity = Named::new(Err("the fake cannot say who it is".into()));
-        let p = super::PushedRefs::open_as(
-            repo.path(),
-            "origin",
-            as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
-        )
-        .unwrap();
-        let e = p.commit("main", &landing(&repo, &onto, &head)).unwrap_err();
-        assert!(
-            format!("{e:#}").contains("the fake cannot say who it is"),
-            "{e:#}"
-        );
+        crate::in_kit(|kit, programs| {
+            let (repo, _, onto) = on_origin(&kit, "landing-unnamed");
+            let head = repo.commit(&[&onto], &[("README", "scratch\n"), ("u", "1\n")]);
+            let identity = Named::new(Err("the fake cannot say who it is".into()));
+            let p = super::PushedRefs::open_as(
+                repo.path(),
+                "origin",
+                as_named(&identity),
+                std::sync::Arc::new(Policy::command()),
+                programs.clone(),
+            )
+            .unwrap();
+            let e = p.commit("main", &landing(&repo, &onto, &head)).unwrap_err();
+            assert!(
+                format!("{e:#}").contains("the fake cannot say who it is"),
+                "{e:#}"
+            );
+        })
     }
 
     /// deneb, 2026-11-05: a profile kept open while the remote is pointed
@@ -1336,42 +1367,46 @@ mod tests {
     /// again.
     #[test]
     fn a_remote_pointed_elsewhere_is_asked_for_there_at_the_next_call() {
-        let repo = ScratchRepo::new("repointed");
-        repo.config("[remote \"origin\"]\n\turl = https://forge.invalid/o/old.git\n");
-        let identity = Named::new(Ok(fake_author()));
-        let p = super::PushedRefs::open_as(
-            repo.path(),
-            "origin",
-            as_named(&identity),
-            std::rc::Rc::new(Policy::command()),
-        )
-        .unwrap();
-        p.author().unwrap();
-        let config = std::fs::read_to_string(repo.git_dir().join("config")).unwrap();
-        std::fs::write(
-            repo.git_dir().join("config"),
-            config.replace("/o/old.git", "/o/new.git"),
-        )
-        .unwrap();
-        p.author().unwrap();
-        assert_eq!(
-            *identity.asked.borrow(),
-            [
-                "https://forge.invalid/o/old.git",
-                "https://forge.invalid/o/new.git"
-            ]
-        );
+        crate::in_kit(|kit, programs| {
+            let repo = ScratchRepo::new(kit.state(), "repointed");
+            repo.config("[remote \"origin\"]\n\turl = https://forge.invalid/o/old.git\n");
+            let identity = Named::new(Ok(fake_author()));
+            let p = super::PushedRefs::open_as(
+                repo.path(),
+                "origin",
+                as_named(&identity),
+                std::sync::Arc::new(Policy::command()),
+                programs.clone(),
+            )
+            .unwrap();
+            p.author().unwrap();
+            let config = std::fs::read_to_string(repo.git_dir().join("config")).unwrap();
+            std::fs::write(
+                repo.git_dir().join("config"),
+                config.replace("/o/old.git", "/o/new.git"),
+            )
+            .unwrap();
+            p.author().unwrap();
+            assert_eq!(
+                *identity.asked.locked(),
+                [
+                    "https://forge.invalid/o/old.git",
+                    "https://forge.invalid/o/new.git"
+                ]
+            );
+        })
     }
 
     /// A repository whose `main`, `bolt/x` and their copies on `origin`
     /// hold `policy`, `origin` out of reach, routed by the branches'
     /// profile as `identity`: the repository, the router and the commit.
     fn routed(
+        kit: &weir_resident::kit::Kit,
         name: &str,
         policy: &str,
-        identity: Option<(std::rc::Rc<dyn Identity>, std::path::PathBuf)>,
+        identity: Option<(std::sync::Arc<dyn Identity>, std::path::PathBuf)>,
     ) -> (ScratchRepo, crate::profiles::branches::Branches, Rev) {
-        let repo = ScratchRepo::new(name);
+        let repo = ScratchRepo::new(kit.state(), name);
         repo.config("[remote \"origin\"]\n\turl = /nowhere/origin.git\n");
         let base = repo.commit(&[], &[(".config/sluice.toml", policy)]);
         for r in ["heads/main", "heads/bolt/x", "remotes/origin/main"] {
@@ -1380,7 +1415,8 @@ mod tests {
         let b = crate::profiles::branches::Branches::open_as(
             repo.path(),
             identity,
-            std::rc::Rc::new(Policy::command()),
+            std::sync::Arc::new(Policy::command()),
+            crate::kit_programs(kit),
         )
         .unwrap();
         (repo, b, base)
@@ -1393,10 +1429,12 @@ mod tests {
     /// the host's own refs is its own copy, which no levelling moves.
     #[test]
     fn the_router_sends_the_copy_to_the_branchs_profile() {
-        let (_repo, b, base) = routed("router-copy", ON_ORIGIN, None);
-        assert_eq!(b.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
-        assert_eq!(b.copy("bolt/x").unwrap(), HostCopy::Itself);
-        assert!(b.level("bolt/x", Some(&base), &base).is_err());
+        crate::in_kit(|kit, _| {
+            let (_repo, b, base) = routed(&kit, "router-copy", ON_ORIGIN, None);
+            assert_eq!(b.copy("main").unwrap(), HostCopy::At(Some(base.clone())));
+            assert_eq!(b.copy("bolt/x").unwrap(), HostCopy::Itself);
+            assert!(b.level("bolt/x", Some(&base), &base).is_err());
+        })
     }
 
     /// C.7: a branch whose `remote` names a remote is routed to it; one
@@ -1404,12 +1442,14 @@ mod tests {
     /// read of any remote.
     #[test]
     fn the_router_sends_a_branch_to_its_remote() {
-        let policy =
-            "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"nowhere\"\n";
-        let (_repo, b, _) = routed("router-remote", policy, None);
-        assert_eq!(b.remote("main").unwrap().as_deref(), Some("origin"));
-        let err = format!("{:#}", b.read("bolt/x").unwrap_err());
-        assert!(err.contains("\"nowhere\""), "{err}");
+        crate::in_kit(|kit, _| {
+            let policy =
+                "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"nowhere\"\n";
+            let (_repo, b, _) = routed(&kit, "router-remote", policy, None);
+            assert_eq!(b.remote("main").unwrap().as_deref(), Some("origin"));
+            let err = format!("{:#}", b.read("bolt/x").unwrap_err());
+            assert!(err.contains("\"nowhere\""), "{err}");
+        })
     }
 
     /// 129, rule core.27: a remote added after the profile opened is
@@ -1417,22 +1457,25 @@ mod tests {
     /// the next call.
     #[test]
     fn a_remote_added_after_the_profile_opened_routes_at_its_next_call() {
-        let repo = ScratchRepo::new("added");
-        let b = crate::profiles::branches::Branches::open_as(
-            repo.path(),
-            None,
-            std::rc::Rc::new(Policy::command()),
-        )
-        .unwrap();
-        assert_eq!(b.remote("main").unwrap(), None);
-        repo.config("[remote \"up\"]\n\turl = /nowhere/up.git\n");
-        let up = repo.commit(
-            &[],
-            &[(".config/sluice.toml", "[branches.main]\nremote = \"up\"\n")],
-        );
-        repo.set_ref("refs/remotes/up/main", &up);
-        assert_eq!(b.remotes().unwrap(), ["up"]);
-        assert_eq!(b.remote("main").unwrap().as_deref(), Some("up"));
+        crate::in_kit(|kit, programs| {
+            let repo = ScratchRepo::new(kit.state(), "added");
+            let b = crate::profiles::branches::Branches::open_as(
+                repo.path(),
+                None,
+                std::sync::Arc::new(Policy::command()),
+                programs.clone(),
+            )
+            .unwrap();
+            assert_eq!(b.remote("main").unwrap(), None);
+            repo.config("[remote \"up\"]\n\turl = /nowhere/up.git\n");
+            let up = repo.commit(
+                &[],
+                &[(".config/sluice.toml", "[branches.main]\nremote = \"up\"\n")],
+            );
+            repo.set_ref("refs/remotes/up/main", &up);
+            assert_eq!(b.remotes().unwrap(), ["up"]);
+            assert_eq!(b.remote("main").unwrap().as_deref(), Some("up"));
+        })
     }
 
     /// C.7; record 0019 as amended 2026-11-18, rule core.43: the router
@@ -1442,15 +1485,17 @@ mod tests {
     /// names sluice.
     #[test]
     fn the_router_writes_a_landing_as_its_branchs_profile() {
-        let identity = Named::new(Ok(fake_author()));
-        let (repo, b, onto) = routed("router-author", ON_ORIGIN, as_named(&identity));
-        let head = repo.commit(&[&onto], &[("u", "1\n")]);
-        let landed = b.commit("main", &landing(&repo, &onto, &head)).unwrap();
-        let fake = "fake <fake@forge.invalid>".to_string();
-        assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
-        let landed = b.commit("bolt/x", &landing(&repo, &onto, &head)).unwrap();
-        let sluice = "sluice <sluice@localhost>".to_string();
-        assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+        crate::in_kit(|kit, _| {
+            let identity = Named::new(Ok(fake_author()));
+            let (repo, b, onto) = routed(&kit, "router-author", ON_ORIGIN, as_named(&identity));
+            let head = repo.commit(&[&onto], &[("u", "1\n")]);
+            let landed = b.commit("main", &landing(&repo, &onto, &head)).unwrap();
+            let fake = "fake <fake@forge.invalid>".to_string();
+            assert_eq!(signed_by(&repo, &landed), (fake.clone(), fake));
+            let landed = b.commit("bolt/x", &landing(&repo, &onto, &head)).unwrap();
+            let sluice = "sluice <sluice@localhost>".to_string();
+            assert_eq!(signed_by(&repo, &landed), (sluice.clone(), sluice));
+        })
     }
 
     /// 129: a branch held as last fetched is read from its tracking ref,
@@ -1458,10 +1503,12 @@ mod tests {
     /// fetched is held at nothing.
     #[test]
     fn a_branch_held_is_its_tracking_ref() {
-        let (repo, p, base) = on_origin("held");
-        repo.set_ref("refs/remotes/origin/main", &base);
-        assert_eq!(p.held("main").unwrap(), Some(base));
-        assert_eq!(p.held("none").unwrap(), None);
+        crate::in_kit(|kit, _| {
+            let (repo, p, base) = on_origin(&kit, "held");
+            repo.set_ref("refs/remotes/origin/main", &base);
+            assert_eq!(p.held("main").unwrap(), Some(base));
+            assert_eq!(p.held("none").unwrap(), None);
+        })
     }
 
     /// An identity on the forge with a token of its own: `t`, then `t-1`,
@@ -1469,10 +1516,10 @@ mod tests {
     /// saying `refuses`, or gives none at all, as `withholds` says.
     #[derive(Default)]
     struct Fake {
-        renewed: Cell<usize>,
+        renewed: std::sync::atomic::AtomicUsize,
         refuses: Option<String>,
         withholds: Option<Withheld>,
-        asked: Cell<usize>,
+        asked: std::sync::atomic::AtomicUsize,
     }
 
     impl Fake {
@@ -1494,11 +1541,11 @@ mod tests {
         }
 
         fn credentials(&self, _: &str) -> anyhow::Result<Credentials> {
-            self.asked.set(self.asked.get() + 1);
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if let Some(w) = &self.withholds {
                 return Err(w.clone().into());
             }
-            let n = self.renewed.get();
+            let n = self.renewed.load(std::sync::atomic::Ordering::SeqCst);
             Ok(Credentials {
                 username: "x-fake".into(),
                 password: self.token(n),
@@ -1509,11 +1556,15 @@ mod tests {
         /// Renewed in place of the token it gave last, which is the one
         /// the remote refused.
         fn renew(&self, url: &str, refused: &str) -> anyhow::Result<Credentials> {
-            assert_eq!(refused, self.token(self.renewed.get()));
+            assert_eq!(
+                refused,
+                self.token(self.renewed.load(std::sync::atomic::Ordering::SeqCst))
+            );
             if let Some(why) = &self.refuses {
                 anyhow::bail!("{why}");
             }
-            self.renewed.set(self.renewed.get() + 1);
+            self.renewed
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.credentials(url)
         }
 
@@ -1636,7 +1687,7 @@ mod tests {
     }
 
     /// What the tries of a call were given: its line and the password.
-    type Given = RefCell<Vec<(Vec<String>, Option<String>)>>;
+    type Given = Mutex<Vec<(Vec<String>, Option<String>)>>;
 
     /// The tries of `line`, as `kind` under `policy`, as `speaker`, each
     /// answered in turn by `answers`; what each try was given.
@@ -1649,8 +1700,8 @@ mod tests {
         anyhow::Result<super::Called>,
         Vec<(Vec<String>, Option<String>)>,
     ) {
-        let answers = RefCell::new(VecDeque::from(answers));
-        let given: Given = RefCell::default();
+        let answers = std::cell::RefCell::new(VecDeque::from(answers));
+        let given: Given = Mutex::default();
         let line = [
             "push",
             "--porcelain",
@@ -1665,7 +1716,7 @@ mod tests {
             speaker,
             &line,
             &mut |line, c| {
-                given.borrow_mut().push((
+                given.locked().push((
                     line.iter().map(|a| a.to_string()).collect(),
                     c.map(|c| c.password.clone()),
                 ));
@@ -1676,7 +1727,12 @@ mod tests {
             },
             &|_, _| "git sent its own".into(),
         );
-        (called, given.into_inner())
+        (
+            called,
+            given
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     fn recorded() -> Policy {
@@ -1721,7 +1777,7 @@ mod tests {
             given.iter().all(|(line, _)| *line == given[0].0),
             "{given:?}"
         );
-        assert_eq!(fake.renewed.get(), 2);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// 134: a push refused on every token until the retry policy's time is
@@ -1787,7 +1843,7 @@ mod tests {
             "origin refused the fake's token number 0, and none could be made afresh: \
              the forge made no token"
         );
-        assert_eq!(fake.renewed.get(), 0);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// 134 (forge-identity): a push whose request for the remote's refs is
@@ -1806,7 +1862,7 @@ mod tests {
         assert!(called.unwrap().out.status.success());
         let passwords: Vec<_> = given.iter().map(|(_, p)| p.clone()).collect();
         assert_eq!(passwords, [Some("t".into()), Some("t".into())]);
-        assert_eq!(fake.renewed.get(), 0);
+        assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     /// 134: on the host's own credentials, which sluice cannot make
@@ -1912,7 +1968,11 @@ mod tests {
         let s = speaker(&fake);
         let (called, given) = call(&recorded(), Kind::Read, Some(&s), vec![done()]);
         assert!(given.is_empty(), "no git ran");
-        assert_eq!(fake.asked.get(), 1, "asked once");
+        assert_eq!(
+            fake.asked.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "asked once"
+        );
         let read = withheld_read("origin", "refs/heads/main", called.err().unwrap());
         assert_eq!(
             sluice_seams::read_refused(&read),
@@ -1933,41 +1993,42 @@ mod tests {
     /// secret.
     #[test]
     fn a_credential_git_sends_of_its_own_is_named_by_where_it_is() {
-        assert_eq!(
-            own_credential("https://job:secret@github.com/o/r.git", true, None),
-            "the user name \"job\" and the password in the address git reached it by"
-        );
-        let home = std::env::temp_dir().join(format!("sluice-netrc-{}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        let named = own_credential("https://github.com:443/o/r.git", false, Some(&home));
-        std::fs::write(
-            home.join(".netrc"),
-            "machine gitlab.com login a password b\nmachine github.com\n  login x-access-token\n  password secret\n",
-        )
-        .unwrap();
-        let netrc = own_credential("https://github.com/o/r.git", false, Some(&home));
-        let _ = std::fs::remove_dir_all(&home);
-        assert_eq!(
-            named,
-            "a credential of git's own for github.com that sluice cannot name"
-        );
-        assert_eq!(
-            netrc,
-            format!(
-                "the credential {} holds for github.com",
-                home.join(".netrc").display()
+        crate::in_kit(|kit, _| {
+            assert_eq!(
+                own_credential("https://job:secret@github.com/o/r.git", true, None),
+                "the user name \"job\" and the password in the address git reached it by"
+            );
+            let home = kit.state().join("netrc");
+            std::fs::create_dir_all(&home).unwrap();
+            let named = own_credential("https://github.com:443/o/r.git", false, Some(&home));
+            std::fs::write(
+                home.join(".netrc"),
+                "machine gitlab.com login a password b\nmachine github.com\n  login x-access-token\n  password secret\n",
             )
-        );
-        assert!(!netrc.contains("secret"));
-        assert_eq!(
-            own_credential("https://mirror.example/o/r.git", true, Some(&home)),
-            "the header git's configuration stores for https://mirror.example/o/r.git"
-        );
-        assert!(netrc_names("default login a password b", "github.com"));
-        assert!(!netrc_names(
-            "machine gitlab.com login github.com",
-            "github.com"
-        ));
+            .unwrap();
+            let netrc = own_credential("https://github.com/o/r.git", false, Some(&home));
+            assert_eq!(
+                named,
+                "a credential of git's own for github.com that sluice cannot name"
+            );
+            assert_eq!(
+                netrc,
+                format!(
+                    "the credential {} holds for github.com",
+                    home.join(".netrc").display()
+                )
+            );
+            assert!(!netrc.contains("secret"));
+            assert_eq!(
+                own_credential("https://mirror.example/o/r.git", true, Some(&home)),
+                "the header git's configuration stores for https://mirror.example/o/r.git"
+            );
+            assert!(netrc_names("default login a password b", "github.com"));
+            assert!(!netrc_names(
+                "machine gitlab.com login github.com",
+                "github.com"
+            ));
+        })
     }
 
     /// Rules core.28, core.29: a fetch that lost a race for a ref of this
@@ -2047,8 +2108,11 @@ mod tests {
     /// A world whose `origin` holds `main` at a commit of its own, and a
     /// host's clone of it: the world, the clone, its pushed refs through
     /// the world's way, and `main`'s commit.
-    fn cloned(name: &str) -> (super::fake::World, ScratchRepo, super::PushedRefs, Rev) {
-        let world = super::fake::World::new(name, &[("README", "scratch\n")]);
+    fn cloned(
+        kit: &weir_resident::kit::Kit,
+        name: &str,
+    ) -> (super::fake::World, ScratchRepo, super::PushedRefs, Rev) {
+        let world = super::fake::World::new(kit, name, &[("README", "scratch\n")]);
         let repo = world.clone("host");
         let p = world.pushed(&repo);
         let base = world.on_origin("refs/heads/main").unwrap();
@@ -2068,12 +2132,14 @@ mod tests {
     /// remote does not have reads as none.
     #[test]
     fn a_read_fetches_what_another_host_pushed_and_moves_no_branch() {
-        let (world, repo, p, base) = cloned("pushed-read");
-        let pushed = world.moved("main", &[("b", "2\n")]);
-        assert_eq!(p.read("main").unwrap(), Some(pushed.clone()));
-        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
-        assert_eq!(at(&repo, "refs/remotes/origin/main"), Some(pushed));
-        assert_eq!(p.read("none").unwrap(), None);
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-read");
+            let pushed = world.moved("main", &[("b", "2\n")]);
+            assert_eq!(p.read("main").unwrap(), Some(pushed.clone()));
+            assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+            assert_eq!(at(&repo, "refs/remotes/origin/main"), Some(pushed));
+            assert_eq!(p.read("none").unwrap(), None);
+        })
     }
 
     /// 45, 46, 122, 124: a push the lease allows lands on the remote, and
@@ -2081,13 +2147,15 @@ mod tests {
     /// while git holds the copy's lock.
     #[test]
     fn a_landing_lands_on_the_remote_and_leaves_the_copy_under_its_lock() {
-        let (world, repo, p, base) = cloned("pushed-lands");
-        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
-        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
-        std::fs::write(repo.git_dir().join("refs/heads/main.lock"), "").unwrap();
-        assert_eq!(p.move_to("main", &base, &to).unwrap(), Moved::Moved);
-        assert_eq!(world.on_origin("refs/heads/main"), Some(to));
-        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-lands");
+            let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+            let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            std::fs::write(repo.git_dir().join("refs/heads/main.lock"), "").unwrap();
+            assert_eq!(p.move_to("main", &base, &to).unwrap(), Moved::Moved);
+            assert_eq!(world.on_origin("refs/heads/main"), Some(to));
+            assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+        })
     }
 
     /// 24, 134, rule core.5: a landing pushed after another host moved the
@@ -2095,17 +2163,19 @@ mod tests {
     /// elsewhere, to what the remote holds; nothing moves.
     #[test]
     fn a_landing_after_the_branch_moved_is_elsewhere_and_made_once() {
-        let (world, repo, p, base) = cloned("pushed-moved");
-        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
-        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
-        let moved = world.moved("main", &[("b", "2\n")]);
-        assert_eq!(
-            p.move_to("main", &base, &to).unwrap(),
-            Moved::Elsewhere(Some(moved.clone()))
-        );
-        assert_eq!(world.remotes.made("push"), 1, "one push");
-        assert_eq!(world.on_origin("refs/heads/main"), Some(moved));
-        assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-moved");
+            let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+            let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            let moved = world.moved("main", &[("b", "2\n")]);
+            assert_eq!(
+                p.move_to("main", &base, &to).unwrap(),
+                Moved::Elsewhere(Some(moved.clone()))
+            );
+            assert_eq!(world.remotes.made("push"), 1, "one push");
+            assert_eq!(world.on_origin("refs/heads/main"), Some(moved));
+            assert_eq!(at(&repo, "refs/heads/main"), Some(base));
+        })
     }
 
     /// 152, rule core.5, record 0124 (design D10): a push the forge's hook
@@ -2115,23 +2185,25 @@ mod tests {
     /// own error leaves out.
     #[test]
     fn a_push_the_forge_declines_is_refused_in_its_words() {
-        let (world, repo, p, base) = cloned("pushed-declined");
-        let words = "push declined due to repository rule violations";
-        for name in ["refs/heads/main", "refs/heads/unit/u"] {
-            world.remotes.decline(world.origin.path(), name, words);
-        }
-        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
-        let err = format!("{:#}", p.push_branch(&head, "unit/u").unwrap_err());
-        assert!(err.contains("pre-receive hook declined"), "{err}");
-        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
-        match p.move_to("main", &base, &to).unwrap() {
-            Moved::Refused(said) => {
-                assert!(said.contains(words), "{said}");
-                assert!(said.contains("pre-receive hook declined"), "{said}");
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-declined");
+            let words = "push declined due to repository rule violations";
+            for name in ["refs/heads/main", "refs/heads/unit/u"] {
+                world.remotes.decline(world.origin.path(), name, words);
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(p.read("main").unwrap(), Some(base));
+            let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+            let err = format!("{:#}", p.push_branch(&head, "unit/u").unwrap_err());
+            assert!(err.contains("pre-receive hook declined"), "{err}");
+            let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            match p.move_to("main", &base, &to).unwrap() {
+                Moved::Refused(said) => {
+                    assert!(said.contains(words), "{said}");
+                    assert!(said.contains("pre-receive hook declined"), "{said}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(p.read("main").unwrap(), Some(base));
+        })
     }
 
     /// 133: a fetch from a remote whose address holds no repository is a
@@ -2139,64 +2211,68 @@ mod tests {
     /// unchanged, with no note of sluice's.
     #[test]
     fn a_fetch_from_a_remote_not_there_is_a_refused_read_in_gits_words() {
-        let (world, _repo, p, _) = cloned("pushed-not-there");
-        let aside = world.origin.path().with_extension("aside");
-        std::fs::rename(world.origin.path(), &aside).unwrap();
-        let err = p.read("main").unwrap_err();
-        std::fs::rename(&aside, world.origin.path()).unwrap();
-        let refused = sluice_seams::read_refused(&err).expect("a refused read");
-        assert_eq!(
-            refused,
-            &ReadRefused {
-                remote: "origin".into(),
-                asked: "refs/heads/main".into(),
-                said: format!(
-                    "fatal: '{}' does not appear to be a git repository\n\
-                     fatal: Could not read from remote repository.\n\n\
-                     Please make sure you have the correct access rights\n\
-                     and the repository exists.",
-                    world.origin.path().display()
-                ),
-                note: None,
-            }
-        );
-        assert_eq!(
-            err.to_string(),
-            format!("fetching main from origin failed: {}", refused.said)
-        );
+        crate::in_kit(|kit, _| {
+            let (world, _repo, p, _) = cloned(&kit, "pushed-not-there");
+            let aside = world.origin.path().with_extension("aside");
+            std::fs::rename(world.origin.path(), &aside).unwrap();
+            let err = p.read("main").unwrap_err();
+            std::fs::rename(&aside, world.origin.path()).unwrap();
+            let refused = sluice_seams::read_refused(&err).expect("a refused read");
+            assert_eq!(
+                refused,
+                &ReadRefused {
+                    remote: "origin".into(),
+                    asked: "refs/heads/main".into(),
+                    said: format!(
+                        "fatal: '{}' does not appear to be a git repository\n\
+                         fatal: Could not read from remote repository.\n\n\
+                         Please make sure you have the correct access rights\n\
+                         and the repository exists.",
+                        world.origin.path().display()
+                    ),
+                    note: None,
+                }
+            );
+            assert_eq!(
+                err.to_string(),
+                format!("fetching main from origin failed: {}", refused.said)
+            );
+        })
     }
 
     /// A landing pushed to a remote out of reach fails, saying so, and
     /// moves nothing; once the remote is back, the branch reads.
     #[test]
     fn a_landing_to_a_remote_out_of_reach_fails_and_moves_nothing() {
-        let (world, repo, p, base) = cloned("pushed-unreachable");
-        let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
-        let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
-        let aside = world.origin.path().with_extension("aside");
-        std::fs::rename(world.origin.path(), &aside).unwrap();
-        let push = p.move_to("main", &base, &to).map_err(|e| e.to_string());
-        std::fs::rename(&aside, world.origin.path()).unwrap();
-        let push = push.unwrap_err();
-        assert!(push.contains("pushing main to origin failed"), "{push}");
-        assert_eq!(at(&repo, "refs/heads/main"), Some(base.clone()));
-        assert_eq!(p.read("main").unwrap(), Some(base));
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-unreachable");
+            let head = repo.commit(&[&base], &[("README", "scratch\n"), ("u", "1\n")]);
+            let to = p.commit("main", &landing(&repo, &base, &head)).unwrap();
+            let aside = world.origin.path().with_extension("aside");
+            std::fs::rename(world.origin.path(), &aside).unwrap();
+            let push = p.move_to("main", &base, &to).map_err(|e| e.to_string());
+            std::fs::rename(&aside, world.origin.path()).unwrap();
+            let push = push.unwrap_err();
+            assert!(push.contains("pushing main to origin failed"), "{push}");
+            assert_eq!(at(&repo, "refs/heads/main"), Some(base.clone()));
+            assert_eq!(p.read("main").unwrap(), Some(base));
+        })
     }
 
     /// The lock a try held and the password it was given, for each try
     /// a way to the remote was asked for.
-    type Tries = RefCell<Vec<(Option<std::path::PathBuf>, Option<String>)>>;
+    type Tries = Mutex<Vec<(Option<std::path::PathBuf>, Option<String>)>>;
 
     /// A way to the remote that answers each try as `answer` says, given
     /// its reach, keeping each try's lock and password.
-    struct Answering<F: Fn(&super::Reach<'_>) -> Tried> {
+    struct Answering<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync> {
         answer: F,
         tries: Tries,
     }
 
-    impl<F: Fn(&super::Reach<'_>) -> Tried> super::Transport for Answering<F> {
+    impl<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync> super::Transport for Answering<F> {
         fn call(&self, reach: &super::Reach<'_>, _: &super::Call<'_>) -> anyhow::Result<Tried> {
-            self.tries.borrow_mut().push((
+            self.tries.locked().push((
                 reach.held.map(std::path::Path::to_path_buf),
                 reach.speaker.as_ref().map(|s| s.given.password.clone()),
             ));
@@ -2212,23 +2288,26 @@ mod tests {
     }
 
     /// The pushed refs of `repo`'s `origin`, reached as `identity` where
-    /// there is one, under `policy`, each try answered as `answer` says.
-    fn answered_by<F: Fn(&super::Reach<'_>) -> Tried + 'static>(
+    /// there is one, under `policy`, each try answered as `answer` says,
+    /// each program run through `programs`.
+    fn answered_by<F: Fn(&super::Reach<'_>) -> Tried + Send + Sync + 'static>(
+        programs: crate::programs::Programs,
         repo: &ScratchRepo,
-        identity: Option<std::rc::Rc<dyn Identity>>,
+        identity: Option<std::sync::Arc<dyn Identity>>,
         policy: Policy,
         answer: F,
-    ) -> (super::PushedRefs, std::rc::Rc<Answering<F>>) {
-        let way = std::rc::Rc::new(Answering {
+    ) -> (super::PushedRefs, std::sync::Arc<Answering<F>>) {
+        let way = std::sync::Arc::new(Answering {
             answer,
-            tries: RefCell::default(),
+            tries: Mutex::default(),
         });
         let p = super::PushedRefs::open_through(
             repo.path(),
             "origin",
             identity.map(|i| (i, std::path::PathBuf::from("sluice"))),
-            std::rc::Rc::new(policy),
+            std::sync::Arc::new(policy),
             way.clone(),
+            programs,
         )
         .unwrap();
         (p, way)
@@ -2248,34 +2327,38 @@ mod tests {
     /// token in the order tried, and no token in either.
     #[test]
     fn a_read_refused_on_every_token_is_refused_naming_each_apart() {
-        let (repo, _, _) = on_origin("pushed-refused-tokens");
-        let fake = std::rc::Rc::new(Fake::default());
-        let (p, way) = answered_by(
-            &repo,
-            Some(fake.clone()),
-            recorded(),
-            |_| tried(not_found()),
-        );
-        let err = p.read("main").unwrap_err();
-        let tries = way.tries.borrow().clone();
-        assert!(tries.len() > 2, "more than two tries: {}", tries.len());
-        let given: Vec<Option<String>> = tries.into_iter().map(|(_, p)| p).collect();
-        let tokens: Vec<Option<String>> = (0..given.len()).map(|n| Some(fake.token(n))).collect();
-        assert_eq!(given, tokens, "a fresh token each try");
-        let refused = sluice_seams::read_refused(&err).expect("a refused read");
-        assert_eq!(refused.asked, "refs/heads/main");
-        assert!(
-            refused.said.contains("Repository not found."),
-            "{refused:?}"
-        );
-        assert!(!refused.said.contains("refused the fake's"), "{refused:?}");
-        let each: Vec<String> = (0..given.len())
-            .map(|n| format!("the fake's token number {n}"))
-            .collect();
-        let note = format!("origin refused {}", each.join(", then "));
-        assert_eq!(refused.note.as_deref(), Some(note.as_str()));
-        let said = format!("{err:#}");
-        assert!(!said.contains("t-1"), "a report carries no token: {said}");
+        crate::in_kit(|kit, programs| {
+            let (repo, _, _) = on_origin(&kit, "pushed-refused-tokens");
+            let fake = std::sync::Arc::new(Fake::default());
+            let (p, way) = answered_by(
+                programs.clone(),
+                &repo,
+                Some(fake.clone()),
+                recorded(),
+                |_| tried(not_found()),
+            );
+            let err = p.read("main").unwrap_err();
+            let tries = way.tries.locked().clone();
+            assert!(tries.len() > 2, "more than two tries: {}", tries.len());
+            let given: Vec<Option<String>> = tries.into_iter().map(|(_, p)| p).collect();
+            let tokens: Vec<Option<String>> =
+                (0..given.len()).map(|n| Some(fake.token(n))).collect();
+            assert_eq!(given, tokens, "a fresh token each try");
+            let refused = sluice_seams::read_refused(&err).expect("a refused read");
+            assert_eq!(refused.asked, "refs/heads/main");
+            assert!(
+                refused.said.contains("Repository not found."),
+                "{refused:?}"
+            );
+            assert!(!refused.said.contains("refused the fake's"), "{refused:?}");
+            let each: Vec<String> = (0..given.len())
+                .map(|n| format!("the fake's token number {n}"))
+                .collect();
+            let note = format!("origin refused {}", each.join(", then "));
+            assert_eq!(refused.note.as_deref(), Some(note.as_str()));
+            let said = format!("{err:#}");
+            assert!(!said.contains("t-1"), "a report carries no token: {said}");
+        })
     }
 
     /// 134: a read whose request for the remote's refs is answered 503 is
@@ -2293,7 +2376,11 @@ mod tests {
         assert!(called.unwrap().out.status.success());
         let passwords: Vec<_> = given.iter().map(|(_, p)| p.clone()).collect();
         assert_eq!(passwords, vec![Some("t".to_string()); 3]);
-        assert_eq!(fake.renewed.get(), 0, "a 503 buys no token");
+        assert_eq!(
+            fake.renewed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "a 503 buys no token"
+        );
     }
 
     /// `name` in the repository at `git_dir` set to `to`, as a fetch sets
@@ -2311,33 +2398,35 @@ mod tests {
     /// go; its try holds the lock and names it to its git.
     #[test]
     fn a_fetch_waits_for_another_fetch_of_its_repository() {
-        let (repo, _, base) = on_origin("pushed-fetch-lock");
-        let lock_path = repo.git_dir().join("sluice-fetch.lock");
-        let held = std::fs::File::create(&lock_path).unwrap();
-        held.lock().unwrap();
-        let other = std::rc::Rc::new(RefCell::new(Some(held)));
-        let let_go = other.clone();
-        let policy = Policy::command()
-            .trying_for(Duration::from_millis(1))
-            .pausing(
-                move |_| {
-                    let_go.borrow_mut().take();
-                    true
-                },
-                std::time::Instant::now,
-            );
-        let named = lock_path.clone();
-        let tip = base.clone();
-        let (p, way) = answered_by(&repo, None, policy, move |reach| {
-            assert_eq!(reach.held, Some(named.as_path()), "the try names its lock");
-            let probe = std::fs::File::open(&named).unwrap();
-            assert!(probe.try_lock().is_err(), "the try holds the lock");
-            fetched_into(reach.git_dir, "refs/remotes/origin/main", &tip);
-            tried(done())
-        });
-        assert_eq!(p.read("main").unwrap(), Some(base));
-        assert!(other.borrow().is_none(), "the other fetch let go first");
-        assert_eq!(way.tries.borrow().len(), 1, "no try beside the other");
+        crate::in_kit(|kit, programs| {
+            let (repo, _, base) = on_origin(&kit, "pushed-fetch-lock");
+            let lock_path = repo.git_dir().join("sluice-fetch.lock");
+            let held = std::fs::File::create(&lock_path).unwrap();
+            held.lock().unwrap();
+            let other = std::sync::Arc::new(Mutex::new(Some(held)));
+            let let_go = other.clone();
+            let policy = Policy::command()
+                .trying_for(Duration::from_millis(1))
+                .pausing(
+                    move |_| {
+                        let_go.locked().take();
+                        true
+                    },
+                    crate::kit_instant,
+                );
+            let named = lock_path.clone();
+            let tip = base.clone();
+            let (p, way) = answered_by(programs.clone(), &repo, None, policy, move |reach| {
+                assert_eq!(reach.held, Some(named.as_path()), "the try names its lock");
+                let probe = std::fs::File::open(&named).unwrap();
+                assert!(probe.try_lock().is_err(), "the try holds the lock");
+                fetched_into(reach.git_dir, "refs/remotes/origin/main", &tip);
+                tried(done())
+            });
+            assert_eq!(p.read("main").unwrap(), Some(base));
+            assert!(other.locked().is_none(), "the other fetch let go first");
+            assert_eq!(way.tries.locked().len(), 1, "no try beside the other");
+        })
     }
 
     /// 134, rule core.29, record 0109: a fetch whose every try outlasts
@@ -2346,24 +2435,26 @@ mod tests {
     /// lock is free once it fails.
     #[test]
     fn a_fetch_whose_tries_all_stop_is_refused_and_lets_its_lock_go() {
-        let (repo, _, _) = on_origin("pushed-fetch-stopped");
-        let policy = Policy::command()
-            .recording()
-            .trying_for(Duration::from_millis(300));
-        let (p, way) = answered_by(&repo, None, policy, |_| tried(stopped()));
-        let err = p.read("main").unwrap_err();
-        assert!(way.tries.borrow().len() > 1, "tried again");
-        let refused = sluice_seams::read_refused(&err).expect("a refused read");
-        assert!(
-            refused.said.ends_with(
-                "git fetch with origin was still going after 300ms, the most a try may take, \
-                 and was stopped"
-            ),
-            "{}",
-            refused.said
-        );
-        let lock = std::fs::File::open(repo.git_dir().join("sluice-fetch.lock")).unwrap();
-        assert!(lock.try_lock().is_ok(), "the fetch lock outlived the fetch");
+        crate::in_kit(|kit, programs| {
+            let (repo, _, _) = on_origin(&kit, "pushed-fetch-stopped");
+            let policy = Policy::command()
+                .recording()
+                .trying_for(Duration::from_millis(300));
+            let (p, way) = answered_by(programs.clone(), &repo, None, policy, |_| tried(stopped()));
+            let err = p.read("main").unwrap_err();
+            assert!(way.tries.locked().len() > 1, "tried again");
+            let refused = sluice_seams::read_refused(&err).expect("a refused read");
+            assert!(
+                refused.said.ends_with(
+                    "git fetch with origin was still going after 300ms, the most a try may take, \
+                     and was stopped"
+                ),
+                "{}",
+                refused.said
+            );
+            let lock = std::fs::File::open(repo.git_dir().join("sluice-fetch.lock")).unwrap();
+            assert!(lock.try_lock().is_ok(), "the fetch lock outlived the fetch");
+        })
     }
 
     /// 134, record 0019 as amended 2026-11-18: a push the remote refused on
@@ -2387,7 +2478,11 @@ mod tests {
         assert_eq!(given.len(), 1, "one push");
         assert_eq!(called.judged, Some(Judged::Answered));
         assert_eq!(called.note.as_deref(), Some("git sent its own"));
-        assert_eq!(fake.renewed.get(), 0, "no token bought afresh");
+        assert_eq!(
+            fake.renewed.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "no token bought afresh"
+        );
     }
 
     /// branches-1 104, 105: a branch is made on its remote at the revision
@@ -2396,20 +2491,22 @@ mod tests {
     /// takes it from the remote and its copy and tracking ref from here.
     #[test]
     fn a_branch_is_made_on_its_remote_and_removed_with_its_copies() {
-        let (world, repo, p, base) = cloned("pushed-make");
-        assert_eq!(p.make("bolt/x", &base).unwrap(), Moved::Moved);
-        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
-        let elsewhere = repo.commit(&[&base], &[("README", "scratch\n"), ("o", "1\n")]);
-        assert_eq!(
-            p.make("bolt/x", &elsewhere).unwrap(),
-            Moved::Elsewhere(Some(base.clone()))
-        );
-        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
-        assert_eq!(p.level("bolt/x", None, &base).unwrap(), Moved::Moved);
-        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(base.clone()));
-        assert_eq!(p.remove("bolt/x", &base).unwrap(), Moved::Moved);
-        assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
-        assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
-        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-make");
+            assert_eq!(p.make("bolt/x", &base).unwrap(), Moved::Moved);
+            assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+            let elsewhere = repo.commit(&[&base], &[("README", "scratch\n"), ("o", "1\n")]);
+            assert_eq!(
+                p.make("bolt/x", &elsewhere).unwrap(),
+                Moved::Elsewhere(Some(base.clone()))
+            );
+            assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+            assert_eq!(p.level("bolt/x", None, &base).unwrap(), Moved::Moved);
+            assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(base.clone()));
+            assert_eq!(p.remove("bolt/x", &base).unwrap(), Moved::Moved);
+            assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
+            assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
+            assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
+        })
     }
 }

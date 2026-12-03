@@ -2,7 +2,12 @@
 //! its refusals and exits, both forms of its answer, and what the check
 //! seam was asked.
 
-mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+
+    pub use fake_host::*;
+}
 
 use clap::Parser;
 use sluice::{run, Cli, Pause, CONFLICT, FAILED, LANDED};

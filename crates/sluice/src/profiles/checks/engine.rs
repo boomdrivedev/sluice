@@ -599,37 +599,39 @@ mod tests {
     /// checkout's path matched as it resolves too.
     #[test]
     fn a_container_is_the_places_by_a_mount_a_port_or_its_label() {
-        let dir = tempdir();
-        let p = place(&dir);
-        std::fs::create_dir_all(&p.path).unwrap();
-        assert!(owned(&mounting(&p.path.join("tls/cert.pem")), &p));
-        assert!(owned(&mounting(&p.path), &p));
-        assert!(owned(&mounting(&p.tmp.join("socket")), &p));
-        let port = serde_json::json!({
-            "Id": "p", "Names": ["/p"], "Labels": null, "Mounts": [],
-            "Ports": [
-                {"PrivatePort": 4566, "Type": "tcp"},
-                {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 20000, "Type": "tcp"},
-            ],
-        });
-        assert!(owned(&port, &p));
-        let label = serde_json::json!({
-            "Id": "l", "Names": ["/l"], "Ports": [], "Mounts": [],
-            "Labels": {"sluice.place": "sluice-0a1b2c3d4e", "other": "x"},
-        });
-        assert!(owned(&label, &p));
+        crate::in_kit(|kit, _| {
+            let dir = tempdir(kit.state());
+            let p = place(&dir);
+            std::fs::create_dir_all(&p.path).unwrap();
+            assert!(owned(&mounting(&p.path.join("tls/cert.pem")), &p));
+            assert!(owned(&mounting(&p.path), &p));
+            assert!(owned(&mounting(&p.tmp.join("socket")), &p));
+            let port = serde_json::json!({
+                "Id": "p", "Names": ["/p"], "Labels": null, "Mounts": [],
+                "Ports": [
+                    {"PrivatePort": 4566, "Type": "tcp"},
+                    {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 20000, "Type": "tcp"},
+                ],
+            });
+            assert!(owned(&port, &p));
+            let label = serde_json::json!({
+                "Id": "l", "Names": ["/l"], "Ports": [], "Mounts": [],
+                "Labels": {"sluice.place": "sluice-0a1b2c3d4e", "other": "x"},
+            });
+            assert!(owned(&label, &p));
 
-        // `/tmp` is `/private/tmp` on macOS: the engine may report either.
-        let link = dir.join("link");
-        std::os::unix::fs::symlink(dir.join("previews"), &link).unwrap();
-        let through = link.join("preview+2F0123456789ab/tls/cert.pem");
-        assert!(owned(&mounting(&through), &p));
-        let linked = Place {
-            path: link.join("preview+2F0123456789ab"),
-            ..place(&dir)
-        };
-        assert!(owned(&mounting(&p.path.join("tls")), &linked));
-        std::fs::remove_dir_all(&dir).unwrap();
+            // `/tmp` is `/private/tmp` on macOS: the engine may report either.
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(dir.join("previews"), &link).unwrap();
+            let through = link.join("preview+2F0123456789ab/tls/cert.pem");
+            assert!(owned(&mounting(&through), &p));
+            let linked = Place {
+                path: link.join("preview+2F0123456789ab"),
+                ..place(&dir)
+            };
+            assert!(owned(&mounting(&p.path.join("tls")), &linked));
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
     }
 
     /// Record 0121, decision 2: a container of a sibling directory whose
@@ -638,36 +640,38 @@ mod tests {
     /// nothing at all are left.
     #[test]
     fn a_container_of_another_place_is_left() {
-        let dir = tempdir();
-        let p = place(&dir);
-        let sibling = dir.join("previews/preview+2F0123456789ab-other/tls");
-        assert!(!owned(&mounting(&sibling), &p));
-        assert!(!owned(&mounting(&dir.join("previews")), &p));
-        assert!(!owned(&mounting(&dir.join("scratch/01234567890")), &p));
-        let ports = serde_json::json!({
-            "Id": "p", "Names": ["/p"], "Labels": {}, "Mounts": [],
-            "Ports": [
-                {"PrivatePort": 20000, "Type": "tcp"},
-                {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 20001, "Type": "tcp"},
-            ],
-        });
-        assert!(!owned(&ports, &p));
-        let label = serde_json::json!({
-            "Id": "l", "Names": ["/l"], "Ports": [], "Mounts": [],
-            "Labels": {"sluice.place": "sluice-ffffffffff"},
-        });
-        assert!(!owned(&label, &p));
-        assert!(!owned(&serde_json::json!({"Id": "n"}), &p));
+        crate::in_kit(|kit, _| {
+            let dir = tempdir(kit.state());
+            let p = place(&dir);
+            let sibling = dir.join("previews/preview+2F0123456789ab-other/tls");
+            assert!(!owned(&mounting(&sibling), &p));
+            assert!(!owned(&mounting(&dir.join("previews")), &p));
+            assert!(!owned(&mounting(&dir.join("scratch/01234567890")), &p));
+            let ports = serde_json::json!({
+                "Id": "p", "Names": ["/p"], "Labels": {}, "Mounts": [],
+                "Ports": [
+                    {"PrivatePort": 20000, "Type": "tcp"},
+                    {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 20001, "Type": "tcp"},
+                ],
+            });
+            assert!(!owned(&ports, &p));
+            let label = serde_json::json!({
+                "Id": "l", "Names": ["/l"], "Ports": [], "Mounts": [],
+                "Labels": {"sluice.place": "sluice-ffffffffff"},
+            });
+            assert!(!owned(&label, &p));
+            assert!(!owned(&serde_json::json!({"Id": "n"}), &p));
 
-        // A place with no checkout, scratch or environment owns nothing.
-        let bare = Place {
-            name: "bare".into(),
-            path: PathBuf::new(),
-            tmp: PathBuf::new(),
-            env: BTreeMap::new(),
-        };
-        assert!(!owned(&mounting(Path::new("/")), &bare));
-        assert!(!owned(&mounting(&sibling), &bare));
+            // A place with no checkout, scratch or environment owns nothing.
+            let bare = Place {
+                name: "bare".into(),
+                path: PathBuf::new(),
+                tmp: PathBuf::new(),
+                env: BTreeMap::new(),
+            };
+            assert!(!owned(&mounting(Path::new("/")), &bare));
+            assert!(!owned(&mounting(&sibling), &bare));
+        })
     }
 
     /// Record 0121's four containers for `p`, a [`place`] under `dir`: one
@@ -697,20 +701,22 @@ mod tests {
     /// is the same engine, asked once.
     #[test]
     fn the_places_containers_are_removed_and_no_other() {
-        let dir = tempdir();
-        let p = place(&dir);
-        let engines = fake::Engines::default();
-        let socket = fake::socket_at(dir.join("e.sock"));
-        let engine = engines.serve(Endpoint::Unix(socket.clone()));
-        engine.hold(four_containers(&p, &dir));
-        let link = dir.join("l.sock");
-        std::os::unix::fs::symlink(&socket, &link).unwrap();
+        crate::in_kit(|kit, _| {
+            let dir = tempdir(kit.state());
+            let p = place(&dir);
+            let engines = fake::Engines::default();
+            let socket = fake::socket_at(dir.join("e.sock"));
+            let engine = engines.serve(Endpoint::Unix(socket.clone()));
+            engine.hold(four_containers(&p, &dir));
+            let link = dir.join("l.sock");
+            std::os::unix::fs::symlink(&socket, &link).unwrap();
 
-        let both = [Endpoint::Unix(link), Endpoint::Unix(socket)];
-        end_containers_over(&engines, &both, &p).unwrap();
-        assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
-        assert_eq!(engine.listings(), 1, "one engine, asked once");
-        std::fs::remove_dir_all(&dir).unwrap();
+            let both = [Endpoint::Unix(link), Endpoint::Unix(socket)];
+            end_containers_over(&engines, &both, &p).unwrap();
+            assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
+            assert_eq!(engine.listings(), 1, "one engine, asked once");
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
     }
 
     /// Record 0121 (design D5): a removal the engine refuses is named with
@@ -719,39 +725,41 @@ mod tests {
     /// removes the one refused.
     #[test]
     fn a_removal_the_engine_refuses_is_named_and_the_rest_go_on() {
-        let dir = tempdir();
-        let p = place(&dir);
-        let engines = fake::Engines::default();
-        let at = Endpoint::Unix(fake::socket_at(dir.join("e.sock")));
-        let engine = engines.serve(at.clone());
-        let shown = four_containers(&p, &dir);
-        let asked = std::sync::atomic::AtomicU32::new(0);
-        engine.hold_with(move || {
-            let mut all = shown.clone();
-            // Listed, then gone before its removal: the engine answers 404.
-            if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                let vanished = fake::container("vanished", &[], &[20000], &[]);
-                all.as_array_mut().unwrap().push(vanished);
-            }
-            all
-        });
-        engine.refuse("mounts", 1);
+        crate::in_kit(|kit, _| {
+            let dir = tempdir(kit.state());
+            let p = place(&dir);
+            let engines = fake::Engines::default();
+            let at = Endpoint::Unix(fake::socket_at(dir.join("e.sock")));
+            let engine = engines.serve(at.clone());
+            let shown = four_containers(&p, &dir);
+            let asked = std::sync::atomic::AtomicU32::new(0);
+            engine.hold_with(move || {
+                let mut all = shown.clone();
+                // Listed, then gone before its removal: the engine answers 404.
+                if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    let vanished = fake::container("vanished", &[], &[20000], &[]);
+                    all.as_array_mut().unwrap().push(vanished);
+                }
+                all
+            });
+            engine.refuse("mounts", 1);
 
-        let e = end_containers_over(&engines, std::slice::from_ref(&at), &p)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            e,
-            format!(
-                "could not remove the containers preview/0123456789ab left: mounts: {}",
-                fake::REFUSED.1
-            )
-        );
-        assert_eq!(engine.removed(), ["publishes", "labelled"]);
+            let e = end_containers_over(&engines, std::slice::from_ref(&at), &p)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                e,
+                format!(
+                    "could not remove the containers preview/0123456789ab left: mounts: {}",
+                    fake::REFUSED.1
+                )
+            );
+            assert_eq!(engine.removed(), ["publishes", "labelled"]);
 
-        end_containers_over(&engines, &[at], &p).unwrap();
-        assert_eq!(engine.removed(), ["publishes", "labelled", "mounts"]);
-        std::fs::remove_dir_all(&dir).unwrap();
+            end_containers_over(&engines, &[at], &p).unwrap();
+            assert_eq!(engine.removed(), ["publishes", "labelled", "mounts"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
     }
 
     /// Record 0121 (design D4): where no engine answers, there is nothing
@@ -760,31 +768,31 @@ mod tests {
     /// asked nothing past its ping.
     #[test]
     fn a_host_with_no_engine_has_no_container_to_end() {
-        let dir = tempdir();
-        let p = place(&dir);
-        let engines = fake::Engines::default();
-        let end = |endpoints: &[Endpoint]| end_containers_over(&engines, endpoints, &p);
-        end(&[]).unwrap();
-        end(&[Endpoint::Unix(dir.join("none.sock"))]).unwrap();
-        let failing = fake::socket_at(dir.join("e.sock"));
-        engines
-            .serve(Endpoint::Unix(failing.clone()))
-            .failing_ping("answered HTTP/1.0 500 Internal Server Error")
-            .hold(four_containers(&p, &dir));
-        end(&[Endpoint::Unix(failing.clone())]).unwrap();
-        assert_eq!(engines.asked(), [format!("{} ping", failing.display())]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::in_kit(|kit, _| {
+            let dir = tempdir(kit.state());
+            let p = place(&dir);
+            let engines = fake::Engines::default();
+            let end = |endpoints: &[Endpoint]| end_containers_over(&engines, endpoints, &p);
+            end(&[]).unwrap();
+            end(&[Endpoint::Unix(dir.join("none.sock"))]).unwrap();
+            let failing = fake::socket_at(dir.join("e.sock"));
+            engines
+                .serve(Endpoint::Unix(failing.clone()))
+                .failing_ping("answered HTTP/1.0 500 Internal Server Error")
+                .hold(four_containers(&p, &dir));
+            end(&[Endpoint::Unix(failing.clone())]).unwrap();
+            assert_eq!(engines.asked(), [format!("{} ping", failing.display())]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
     }
 
-    /// A directory of the test's own, resolved.
-    fn tempdir() -> PathBuf {
+    /// A directory of the test's own under the kit's state folder, resolved.
+    fn tempdir(state: &Path) -> PathBuf {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "sluice-engine-{}-{}",
-            std::process::id(),
+        let dir = state.join(format!(
+            "engine-{}",
             N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
-        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::canonicalize(&dir).unwrap()
     }

@@ -32,11 +32,9 @@
 //! `notify` posts the outcome and, when a pull request is sent back,
 //! comments once. Intake moves no branch (rule core.4): it fetches heads
 //! and asks the core to submit, forecast and withdraw, as any driver does.
-
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -61,6 +59,7 @@ use super::kept::{Follow, Kept, Reading, Readings};
 use super::render;
 use super::request_refs::{RemoteRefs, RequestRefs};
 use crate::retry;
+use crate::Locked as _;
 use crate::{Across, AcrossRow, Ahead, Followed, GroupRefused, Opened, Queue, Short, TakenInBy};
 use sluice_core::verdict_view::{Standing as Stands, VerdictView};
 
@@ -278,18 +277,18 @@ pub struct Pulls {
     /// The repository: its default branch, its branches and its remotes'
     /// addresses, read with no process (129), and its remotes, reached
     /// under the retry policy every call to a remote runs under (134).
-    refs: Rc<dyn RequestRefs>,
+    refs: Arc<dyn RequestRefs>,
     /// Where intake's lock files are kept.
     locks: PathBuf,
-    forge: Option<Rc<dyn Forge>>,
+    forge: Option<Arc<dyn Forge>>,
     /// The pull requests the last intake read, by place.
-    known: RefCell<BTreeMap<String, Known>>,
+    known: Mutex<BTreeMap<String, Known>>,
     /// Every pull request entry of the branches intake read, by id.
-    entries: RefCell<BTreeMap<u64, Entry>>,
+    entries: Mutex<BTreeMap<u64, Entry>>,
     /// What each pull request's state reads, as last posted, by number.
-    shown: RefCell<BTreeMap<u64, Shown>>,
+    shown: Mutex<BTreeMap<u64, Shown>>,
     /// Each branch's `pull_requests.log_lines`, as intake last read it.
-    log_lines: RefCell<BTreeMap<String, Option<usize>>>,
+    log_lines: Mutex<BTreeMap<String, Option<usize>>>,
     /// What the host keeps of its calls to GitHub, each branch's readings
     /// among them (136).
     kept: Kept,
@@ -300,38 +299,38 @@ pub struct Pulls {
     /// takes it in follows, by number, and when, with its timeline once
     /// read (136); one another host takes in is read through the host's
     /// kept follows instead (137, design D4).
-    seen: RefCell<BTreeMap<u64, Seen>>,
+    seen: Mutex<BTreeMap<u64, Seen>>,
     /// 129: the policies intake read, by revision, kept across its passes.
     policies: sluice_core::Policies,
     /// 129: the default branch's policy as read at a revision, and that
     /// revision: the policy, no policy file, or the words it was refused
     /// with.
-    default_policy: RefCell<Option<(Rev, std::result::Result<Option<Policy>, String>)>>,
+    default_policy: Mutex<Option<(Rev, std::result::Result<Option<Policy>, String>)>>,
     /// This host as its peers name it, and its lease (72, 73, 137).
     peer: sluice_core::Peer,
     /// 128 (design D26): each cause the intake pass under way met, handed
     /// back by [`crate::PullRequests::intake`], printed by none of it, and
     /// whether it asked the forge for the branch's pull requests.
-    causes: RefCell<Vec<crate::IntakeCause>>,
-    asked: std::cell::Cell<bool>,
+    causes: Mutex<Vec<crate::IntakeCause>>,
+    asked: std::sync::atomic::AtomicBool,
     /// Each branch another host keeps on its remote and takes the pull
     /// requests of in, with that host where its records name one, as this
     /// process last found it, by its intake or by following a request into
     /// it (137; design D25).
-    away: RefCell<BTreeMap<String, Option<String>>>,
+    away: Mutex<BTreeMap<String, Option<String>>>,
     /// 137, design D5: what this process's reader's documents last carried
     /// of the pull requests into each branch the host follows, by branch,
     /// read again only once the kept file or the mark moved.
-    kept_across: RefCell<BTreeMap<String, KeptAcross>>,
+    kept_across: Mutex<BTreeMap<String, KeptAcross>>,
     /// The repository's open pull requests as this process last listed
     /// them, by repository: one list that every branch reads its own from
     /// (`one-forge-read-per-repository-per-interval@b3b6757cea2d`).
-    listings: RefCell<BTreeMap<String, Listing>>,
+    listings: Mutex<BTreeMap<String, Listing>>,
     /// The repositories listed this pass: a pass lists each once at most.
-    listed_this_pass: RefCell<std::collections::BTreeSet<String>>,
+    listed_this_pass: Mutex<std::collections::BTreeSet<String>>,
     /// The branches taken in this pass. A branch taken in again starts a
     /// new pass, as each `sluice step` of one branch does.
-    taken_this_pass: RefCell<std::collections::BTreeSet<String>>,
+    taken_this_pass: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// A repository's open pull requests as one list of them answered: when
@@ -392,15 +391,15 @@ impl Pulls {
     /// What this binding remembers of the requests it follows.
     pub fn remembered(&self) -> Remembered {
         Remembered {
-            seen: self.seen.borrow().clone(),
-            shown: self.shown.borrow().clone(),
+            seen: self.seen.locked().clone(),
+            shown: self.shown.locked().clone(),
         }
     }
 
     /// Follow on from what an earlier binding remembered.
     pub fn remember(&self, remembered: Remembered) {
-        *self.seen.borrow_mut() = remembered.seen;
-        *self.shown.borrow_mut() = remembered.shown;
+        *self.seen.locked() = remembered.seen;
+        *self.shown.locked() = remembered.shown;
     }
 }
 
@@ -470,7 +469,7 @@ impl Pulls {
     /// 128 (design D26): note a cause this intake pass met: what it asked
     /// and the words it was refused with.
     fn met(&self, asked: &str, said: String) {
-        self.causes.borrow_mut().push(crate::IntakeCause {
+        self.causes.locked().push(crate::IntakeCause {
             asked: asked.to_string(),
             said,
         });
@@ -485,9 +484,9 @@ impl Pulls {
     /// it, with its lease (137).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        refs: Rc<dyn RequestRefs>,
+        refs: Arc<dyn RequestRefs>,
         common: &Path,
-        forge: Option<Rc<dyn Forge>>,
+        forge: Option<Arc<dyn Forge>>,
         kept: Kept,
         discovery: Duration,
         peer: sluice_core::Peer,
@@ -496,23 +495,23 @@ impl Pulls {
             refs,
             locks: common.join("sluice").join(".intake"),
             forge,
-            known: RefCell::default(),
-            entries: RefCell::default(),
-            shown: RefCell::default(),
-            log_lines: RefCell::default(),
+            known: Mutex::default(),
+            entries: Mutex::default(),
+            shown: Mutex::default(),
+            log_lines: Mutex::default(),
             kept,
             discovery: chrono::TimeDelta::from_std(discovery).unwrap_or(chrono::TimeDelta::MAX),
-            seen: RefCell::default(),
+            seen: Mutex::default(),
             policies: sluice_core::Policies::default(),
-            default_policy: RefCell::default(),
+            default_policy: Mutex::default(),
             peer,
-            causes: RefCell::default(),
-            asked: std::cell::Cell::new(false),
-            away: RefCell::default(),
-            kept_across: RefCell::default(),
-            listings: RefCell::default(),
-            listed_this_pass: RefCell::default(),
-            taken_this_pass: RefCell::default(),
+            causes: Mutex::default(),
+            asked: std::sync::atomic::AtomicBool::new(false),
+            away: Mutex::default(),
+            kept_across: Mutex::default(),
+            listings: Mutex::default(),
+            listed_this_pass: Mutex::default(),
+            taken_this_pass: Mutex::default(),
         }
     }
 
@@ -520,8 +519,8 @@ impl Pulls {
     /// not use are forgotten.
     pub fn next_pass(&self) {
         self.policies.next_pass();
-        self.listed_this_pass.borrow_mut().clear();
-        self.taken_this_pass.borrow_mut().clear();
+        self.listed_this_pass.locked().clear();
+        self.taken_this_pass.locked().clear();
     }
 
     fn forge(&self, branch: &str) -> Result<&dyn Forge> {
@@ -637,7 +636,7 @@ impl Pulls {
 
     /// Read every pull request entry of `subs` for later calls this round.
     fn register(&self, repo: &Repo, subs: &[Submission]) {
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self.entries.locked();
         for s in subs {
             if let Some(n) = number(&s.from.worktree) {
                 entries.insert(
@@ -664,7 +663,7 @@ impl Pulls {
         r: &mut Reading,
     ) -> Result<()> {
         post_check(forge, repo, head, SLUICE_CHECK, &shown.posting, r)?;
-        self.shown.borrow_mut().insert(number, shown);
+        self.shown.locked().insert(number, shown);
         Ok(())
     }
 
@@ -716,13 +715,13 @@ impl Pulls {
         ask: bool,
     ) -> Result<Option<Listing>> {
         let key = repo.to_string();
-        if self.listed_this_pass.borrow().contains(&key) {
-            return Ok(self.listings.borrow().get(&key).cloned());
+        if self.listed_this_pass.locked().contains(&key) {
+            return Ok(self.listings.locked().get(&key).cloned());
         }
         if !ask {
             return Ok(None);
         }
-        self.asked.set(true);
+        self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
         let listed = forge.listed(repo)?;
         let listing = Listing {
             at: now,
@@ -730,8 +729,8 @@ impl Pulls {
             changed: listed.changed,
         };
         self.kept.keep_listed(repo, now)?;
-        self.listed_this_pass.borrow_mut().insert(key.clone());
-        self.listings.borrow_mut().insert(key, listing.clone());
+        self.listed_this_pass.locked().insert(key.clone());
+        self.listings.locked().insert(key, listing.clone());
         Ok(Some(listing))
     }
 
@@ -752,13 +751,13 @@ impl Pulls {
             return Ok(true);
         };
         self.log_lines
-            .borrow_mut()
+            .locked()
             .insert(branch.to_string(), held.conditions.log_lines);
         // A branch taken in a second time is in a new pass, which lists
         // its repository afresh.
-        if !self.taken_this_pass.borrow_mut().insert(branch.to_string()) {
-            self.listed_this_pass.borrow_mut().clear();
-            let mut taken = self.taken_this_pass.borrow_mut();
+        if !self.taken_this_pass.locked().insert(branch.to_string()) {
+            self.listed_this_pass.locked().clear();
+            let mut taken = self.taken_this_pass.locked();
             taken.clear();
             taken.insert(branch.to_string());
         }
@@ -774,7 +773,7 @@ impl Pulls {
         let key = held.repo.to_string();
         let newer = self
             .listings
-            .borrow()
+            .locked()
             .get(&key)
             .filter(|l| kept.asked.is_none_or(|a| l.at > a))
             .cloned();
@@ -817,14 +816,14 @@ impl Pulls {
             Taking::Here => {}
             Taking::Elsewhere(host) => {
                 match t.signed {
-                    true => self.away.borrow_mut().insert(branch.to_string(), host),
-                    false => self.away.borrow_mut().remove(branch),
+                    true => self.away.locked().insert(branch.to_string(), host),
+                    false => self.away.locked().remove(branch),
                 };
                 self.register(&t.repo, &s.status(branch)?.submissions);
                 return Ok(true);
             }
         }
-        self.away.borrow_mut().remove(branch);
+        self.away.locked().remove(branch);
         let at_tip = kept.tip.as_deref() == Some(t.tip.0.as_str());
         let still = at_tip && kept.version == Some(version);
         let listing = self.listing(forge, &t.repo, now, due || !still)?;
@@ -879,7 +878,7 @@ impl Pulls {
         let mut latest = self.latest_of(s, branch, &open)?;
         let ours: Vec<&Pull> = pulls.iter().filter(|p| p.from_repo(&t.repo)).collect();
         for p in &ours {
-            self.known.borrow_mut().insert(
+            self.known.locked().insert(
                 place(p.number),
                 Known {
                     remote: t.remote.clone(),
@@ -889,7 +888,7 @@ impl Pulls {
         }
         // 136: what was read of each while it stands, else what is read
         // of it this pass.
-        let work: RefCell<BTreeMap<u64, Reading>> = RefCell::new(
+        let work: std::cell::RefCell<BTreeMap<u64, Reading>> = std::cell::RefCell::new(
             ours.iter()
                 .map(|p| {
                     let r = standing(&kept, p, latest.get(&place(p.number)), at_tip, still);
@@ -1024,7 +1023,7 @@ impl Pulls {
     /// which version of the records, stands, so the next intake asks as it
     /// would have.
     fn settle_in(&self, s: &Sluice<'_>, branch: &str) -> Result<()> {
-        if self.away.borrow().contains_key(branch) {
+        if self.away.locked().contains_key(branch) {
             return Ok(());
         }
         let Some(t) = self.target(s, branch)? else {
@@ -1063,7 +1062,7 @@ impl Pulls {
             if e.id != *id || !matches!(e.state, State::Failed | State::Conflict) {
                 continue;
             }
-            let pull = self.known.borrow().get(&place(*n)).map(|k| k.pull.clone());
+            let pull = self.known.locked().get(&place(*n)).map(|k| k.pull.clone());
             if let Some(p) = pull.filter(|p| p.head == e.head.0 && submits(p).is_some()) {
                 sent_back.push((p, e.clone()));
             }
@@ -1411,7 +1410,7 @@ impl Pulls {
             })?;
             return Ok(Considered::from(match accepted {
                 Ok(a) => {
-                    self.entries.borrow_mut().insert(
+                    self.entries.locked().insert(
                         a.id,
                         Entry {
                             repo: t.repo.clone(),
@@ -1428,7 +1427,7 @@ impl Pulls {
                             .iter()
                             .find(|x| x.id == i)
                             .map(|x| number(&x.from.worktree))
-                            .unwrap_or_else(|| self.entries.borrow().get(&i).map(|e| e.number))
+                            .unwrap_or_else(|| self.entries.locked().get(&i).map(|e| e.number))
                     };
                     let ahead: Vec<Ahead> = a
                         .ahead
@@ -1569,7 +1568,7 @@ impl Pulls {
         pulls: &[&Pull],
         latest: &BTreeMap<String, Submission>,
         log: &[sluice_core::records::LogLine],
-        work: &RefCell<BTreeMap<u64, Reading>>,
+        work: &std::cell::RefCell<BTreeMap<u64, Reading>>,
     ) -> Result<Groups> {
         let mut groups: BTreeMap<String, Vec<(Group, &Pull)>> = BTreeMap::new();
         for p in pulls {
@@ -1649,7 +1648,7 @@ impl Pulls {
                 match s.submit_group(&req)? {
                     Ok(accepted) => {
                         for (a, p) in accepted.iter().zip(by_k.values()) {
-                            self.entries.borrow_mut().insert(
+                            self.entries.locked().insert(
                                 a.id,
                                 Entry {
                                     repo: t.repo.clone(),
@@ -1766,7 +1765,7 @@ impl Pulls {
                 o.said.push_str(" · marked ready for review");
             }
             // The driver's session of `pull/<n>` answers from what is known.
-            self.known.borrow_mut().insert(
+            self.known.locked().insert(
                 place(p.number),
                 Known {
                     remote: t.remote.clone(),
@@ -1824,7 +1823,7 @@ impl Pulls {
             }
         };
         for ((a, (p, _)), o) in accepted.into_iter().zip(acted).zip(&mut opened) {
-            self.entries.borrow_mut().insert(
+            self.entries.locked().insert(
                 a.id,
                 Entry {
                     repo: t.repo.clone(),
@@ -2942,16 +2941,16 @@ fn comment(
 /// them all. Built for one pass, so no revision outlives it (rule core.14).
 struct ReadOnce<'a> {
     branch: &'a dyn Branch,
-    read: RefCell<BTreeMap<String, Option<Rev>>>,
+    read: Mutex<BTreeMap<String, Option<Rev>>>,
 }
 
 impl Branch for ReadOnce<'_> {
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
-        if let Some(r) = self.read.borrow().get(branch) {
+        if let Some(r) = self.read.locked().get(branch) {
             return Ok(r.clone());
         }
         let r = self.branch.read(branch)?;
-        self.read.borrow_mut().insert(branch.into(), r.clone());
+        self.read.locked().insert(branch.into(), r.clone());
         Ok(r)
     }
 
@@ -3095,10 +3094,10 @@ impl crate::PullRequests for Pulls {
             let modified = self.kept.follows_modified(&t.repo, branch)?;
             Some(((t, lead), modified))
         }) else {
-            self.kept_across.borrow_mut().remove(branch);
+            self.kept_across.locked().remove(branch);
             return Ok(None);
         };
-        if let Some(k) = self.kept_across.borrow().get(branch) {
+        if let Some(k) = self.kept_across.locked().get(branch) {
             if k.modified == modified && k.lead == lead {
                 return Ok(k.across.clone());
             }
@@ -3110,7 +3109,7 @@ impl crate::PullRequests for Pulls {
         // no row for it.
         self.unfollow(&t.repo, branch, &gone);
         let across = across_of(lead.clone(), rows);
-        self.kept_across.borrow_mut().insert(
+        self.kept_across.locked().insert(
             branch.to_string(),
             KeptAcross {
                 modified,
@@ -3131,7 +3130,7 @@ impl crate::PullRequests for Pulls {
         let Some(rev) = seams.branch.held(&default)? else {
             return Ok(Vec::new());
         };
-        let kept = match &*self.default_policy.borrow() {
+        let kept = match &*self.default_policy.locked() {
             Some((at, decided)) if *at == rev => Some(decided.clone()),
             _ => None,
         };
@@ -3146,7 +3145,7 @@ impl crate::PullRequests for Pulls {
                         .map(Some)
                         .map_err(|e| format!("{e:#}")),
                 };
-                *self.default_policy.borrow_mut() = Some((rev, decided.clone()));
+                *self.default_policy.locked() = Some((rev, decided.clone()));
                 decided
             }
         };
@@ -3180,18 +3179,18 @@ impl crate::PullRequests for Pulls {
     fn intake(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<crate::Intake> {
         let memo = ReadOnce {
             branch: seams.branch,
-            read: RefCell::default(),
+            read: Mutex::default(),
         };
         let s = Sluice::new(once(seams, &memo), clock)
             .keeping(&self.policies)
             .as_peer(self.peer.clone());
-        self.causes.borrow_mut().clear();
-        self.asked.set(false);
+        self.causes.locked().clear();
+        self.asked.store(false, std::sync::atomic::Ordering::SeqCst);
         let takes = self.take_in(&s, clock, branch);
-        let causes = std::mem::take(&mut *self.causes.borrow_mut());
+        let causes = std::mem::take(&mut *self.causes.locked());
         Ok(crate::Intake {
             takes: takes?,
-            asked: self.asked.get(),
+            asked: self.asked.load(std::sync::atomic::Ordering::SeqCst),
             causes,
         })
     }
@@ -3199,14 +3198,14 @@ impl crate::PullRequests for Pulls {
     fn settle(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<crate::Intake> {
         let memo = ReadOnce {
             branch: seams.branch,
-            read: RefCell::default(),
+            read: Mutex::default(),
         };
         let s = Sluice::new(once(seams, &memo), clock)
             .keeping(&self.policies)
             .as_peer(self.peer.clone());
-        self.causes.borrow_mut().clear();
+        self.causes.locked().clear();
         let settled = self.settle_in(&s, branch);
-        let causes = std::mem::take(&mut *self.causes.borrow_mut());
+        let causes = std::mem::take(&mut *self.causes.locked());
         settled?;
         Ok(crate::Intake {
             takes: true,
@@ -3216,7 +3215,7 @@ impl crate::PullRequests for Pulls {
     }
 
     fn elsewhere(&self, branch: &str) -> bool {
-        self.away.borrow().contains_key(branch)
+        self.away.locked().contains_key(branch)
     }
 
     fn open(
@@ -3313,7 +3312,7 @@ impl crate::PullRequests for Pulls {
             readied: None,
             entry: entry_of(latest.as_ref()),
         };
-        self.seen.borrow_mut().insert(n, seen);
+        self.seen.locked().insert(n, seen);
         Ok(held)
     }
 
@@ -3339,12 +3338,12 @@ impl crate::PullRequests for Pulls {
         match self.kept_elsewhere(&s, &t, branch)? {
             Some(keeper) => {
                 self.away
-                    .borrow_mut()
+                    .locked()
                     .insert(branch.to_string(), keeper.clone());
                 return self.follow_across(forge, &t, branch, n, now, keeper.as_deref());
             }
             None => {
-                self.away.borrow_mut().remove(branch);
+                self.away.locked().remove(branch);
             }
         }
         // What GitHub last said stands only while the request's entry here
@@ -3355,7 +3354,7 @@ impl crate::PullRequests for Pulls {
         let entry = entry_of(latest.as_ref());
         let fresh = self
             .seen
-            .borrow()
+            .locked()
             .get(&n)
             .filter(|seen| now - seen.at < self.discovery / 4 && seen.entry == entry)
             .map(|seen| seen.pull.clone());
@@ -3369,16 +3368,16 @@ impl crate::PullRequests for Pulls {
                     readied: None,
                     entry,
                 };
-                self.seen.borrow_mut().insert(n, seen);
+                self.seen.locked().insert(n, seen);
                 pull
             }
         };
         let readied = || -> Result<Vec<DateTime<Utc>>> {
-            if let Some(r) = self.seen.borrow().get(&n).and_then(|s| s.readied.clone()) {
+            if let Some(r) = self.seen.locked().get(&n).and_then(|s| s.readied.clone()) {
                 return Ok(r);
             }
             let r = forge.readied(&t.repo, n)?;
-            if let Some(seen) = self.seen.borrow_mut().get_mut(&n) {
+            if let Some(seen) = self.seen.locked().get_mut(&n) {
                 seen.readied = Some(r.clone());
             }
             Ok(r)
@@ -3436,8 +3435,10 @@ impl crate::PullRequests for Pulls {
         let names = names(&status.submissions);
         // As this process last showed it, else as the host last posted it
         // (136).
-        let (title, lines) = match self.shown.borrow().get(&n) {
-            Some(shown) => (shown.posting.title.clone(), shown.lines.clone()),
+        let shown = (self.shown.locked().get(&n))
+            .map(|shown| (shown.posting.title.clone(), shown.lines.clone()));
+        let (title, lines) = match shown {
+            Some(shown) => shown,
             None => {
                 let posted = self
                     .kept
@@ -4101,7 +4102,7 @@ impl Pulls {
     /// detached; its agent the one its body names, or its author; and the
     /// branch it was opened from, for a reader to find its worktree.
     pub fn session(&self, worktree: &str) -> Result<Session> {
-        let k = self.known.borrow().get(worktree).cloned().ok_or_else(|| {
+        let k = self.known.locked().get(worktree).cloned().ok_or_else(|| {
             anyhow!(
                 "{worktree} is a pull request, which only intake submits, and it has not read it"
             )
@@ -4128,7 +4129,7 @@ impl Pulls {
     /// entry intake has not read this round holds no request here, and is
     /// not delivered; the next intake shows it, from its record.
     pub fn notify(&self, n: &Notification) -> Result<Delivery> {
-        let Some(e) = self.entries.borrow().get(&n.submission).cloned() else {
+        let Some(e) = self.entries.locked().get(&n.submission).cloned() else {
             return Ok(Delivery::Undelivered {
                 why: format!("no pull request is held for submission {}", n.submission),
             });
@@ -4137,7 +4138,7 @@ impl Pulls {
         let forge = self.forge(&n.branch)?;
         let names: BTreeMap<u64, String> = self
             .entries
-            .borrow()
+            .locked()
             .iter()
             .map(|(id, e)| (*id, format!("#{}", e.number)))
             .collect();
@@ -4155,7 +4156,7 @@ impl Pulls {
         // ADR 0044: a pull request that landed is closed, so no intake
         // reads it again: its report is posted with the outcome. What the
         // host keeps of the request says what is posted already (136).
-        let log_lines = self.log_lines.borrow().get(&n.branch).copied().flatten();
+        let log_lines = self.log_lines.locked().get(&n.branch).copied().flatten();
         let reading = |f: &mut dyn FnMut(&mut Reading) -> Result<()>| -> Result<()> {
             self.kept.change_readings(&e.repo, &n.branch, |kept| {
                 f(kept.requests.entry(e.number).or_default())
@@ -4185,7 +4186,7 @@ impl Pulls {
         // opened it.
         let known = self
             .known
-            .borrow()
+            .locked()
             .get(&place(e.number))
             .map(|k| k.pull.clone());
         let pull = match known {
@@ -4242,44 +4243,46 @@ mod tests {
     /// answered unchanged changes none.
     #[test]
     fn a_branchs_list_changed_only_where_its_requests_moved() {
-        let main = Readings {
-            requests: [(
-                1,
-                Reading {
-                    head: "a1".into(),
-                    ..Reading::default()
-                },
-            )]
-            .into(),
-            ..Readings::default()
-        };
-        let bolt = Readings {
-            requests: [(
-                2,
-                Reading {
-                    head: "b1".into(),
-                    ..Reading::default()
-                },
-            )]
-            .into(),
-            ..Readings::default()
-        };
-        let listing = Listing {
-            at: Utc::now(),
-            pulls: vec![open_into(1, "main", "a1"), open_into(2, "bolt/x", "b2")],
-            changed: true,
-        };
-        let (mains, changed) = listing.of("main", &main);
-        assert_eq!(mains.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
-        assert!(!changed, "main's own request stands");
-        let (bolts, changed) = listing.of("bolt/x", &bolt);
-        assert_eq!(bolts.iter().map(|p| p.number).collect::<Vec<_>>(), [2]);
-        assert!(changed, "the bolt's request has a new head");
-        let unchanged = Listing {
-            changed: false,
-            ..listing
-        };
-        assert!(!unchanged.of("bolt/x", &bolt).1, "GitHub's 304");
+        crate::in_kit(|kit, _| {
+            let main = Readings {
+                requests: [(
+                    1,
+                    Reading {
+                        head: "a1".into(),
+                        ..Reading::default()
+                    },
+                )]
+                .into(),
+                ..Readings::default()
+            };
+            let bolt = Readings {
+                requests: [(
+                    2,
+                    Reading {
+                        head: "b1".into(),
+                        ..Reading::default()
+                    },
+                )]
+                .into(),
+                ..Readings::default()
+            };
+            let listing = Listing {
+                at: crate::kit_now(&kit),
+                pulls: vec![open_into(1, "main", "a1"), open_into(2, "bolt/x", "b2")],
+                changed: true,
+            };
+            let (mains, changed) = listing.of("main", &main);
+            assert_eq!(mains.iter().map(|p| p.number).collect::<Vec<_>>(), [1]);
+            assert!(!changed, "main's own request stands");
+            let (bolts, changed) = listing.of("bolt/x", &bolt);
+            assert_eq!(bolts.iter().map(|p| p.number).collect::<Vec<_>>(), [2]);
+            assert!(changed, "the bolt's request has a new head");
+            let unchanged = Listing {
+                changed: false,
+                ..listing
+            };
+            assert!(!unchanged.of("bolt/x", &bolt).1, "GitHub's 304");
+        })
     }
     use crate::profiles::github::fake::FileForge;
     use crate::PullRequests as _;
@@ -4308,98 +4311,103 @@ mod tests {
     /// key (many-hosts-3's C.5 addition; ADR 0044).
     #[test]
     fn a_check_per_required_check_per_system() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-checks-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let forge = Rc::new(FileForge::new(&dir.join("github.json"), &repo));
-        let pulls = Pulls::new(
-            Rc::new(GitRefs::new(&dir, None, Rc::new(retry::Policy::command()))),
-            &dir,
-            Some(forge.clone()),
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let mut reading = Reading::default();
-        let view = VerdictView {
-            branch: "main".into(),
-            id: 12,
-            standing: Stands::Testing,
-            combination: Some(Rev::new("c1")),
-            on: Some(Rev::new("m0")),
-            submissions: vec![12],
-            runs: Vec::new(),
-            rows: vec![row("linux-x64", false), row("linux-arm64", true)],
-            tasks: Vec::new(),
-            pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
-        };
-        let names = BTreeMap::from([(12, "#12".to_string())]);
-        let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
-        let mut post = |v: &VerdictView| {
-            pulls
-                .show_report(
-                    &*forge,
-                    &repo,
-                    12,
-                    "head",
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-checks");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
                     None,
-                    &names,
-                    shown.clone(),
-                    Some(v),
-                    &mut reading,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                Some(forge.clone()),
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let mut reading = Reading::default();
+            let view = VerdictView {
+                branch: "main".into(),
+                id: 12,
+                standing: Stands::Testing,
+                combination: Some(Rev::new("c1")),
+                on: Some(Rev::new("m0")),
+                submissions: vec![12],
+                runs: Vec::new(),
+                rows: vec![row("linux-x64", false), row("linux-arm64", true)],
+                tasks: Vec::new(),
+                pending: vec![("cli:build".into(), Some("macos-arm64".into()))],
+            };
+            let names = BTreeMap::from([(12, "#12".to_string())]);
+            let shown = queued("main", &[], queue_at("b", None, &status_of(&[])));
+            let mut post = |v: &VerdictView| {
+                pulls
+                    .show_report(
+                        &*forge,
+                        &repo,
+                        12,
+                        "head",
+                        None,
+                        &names,
+                        shown.clone(),
+                        Some(v),
+                        &mut reading,
+                    )
+                    .unwrap()
+            };
+            post(&view);
+            let held = forge.held().unwrap();
+            let by = |name: &str| {
+                held.posted["head"]
+                    .iter()
+                    .find(|p| p.name == name)
+                    .map(|p| (p.posting.status, p.posting.title.clone()))
+                    .unwrap()
+            };
+            assert_eq!(
+                by("sluice / cli:build (linux-x64)"),
+                (Status::Success, "passed · on box-1 · signed by box".into())
+            );
+            assert_eq!(
+                by("sluice / cli:build (linux-arm64)"),
+                (
+                    Status::Success,
+                    "replayed · from a pass the gate trusts · signed by earlier".into()
                 )
-                .unwrap()
-        };
-        post(&view);
-        let held = forge.held().unwrap();
-        let by = |name: &str| {
-            held.posted["head"]
+            );
+            assert_eq!(by("sluice / cli:build (macos-arm64)").0, Status::InProgress);
+            // Posted again unchanged: nothing.
+            let posts = held.posts.len();
+            post(&view);
+            assert_eq!(forge.held().unwrap().posts.len(), posts);
+            // Formed again: every check waits, none shows an outcome (20).
+            let formed = VerdictView {
+                standing: Stands::FormedAgain,
+                rows: Vec::new(),
+                pending: Vec::new(),
+                ..view
+            };
+            post(&formed);
+            // Record 0096 (D3): GitHub keeps a completed run completed, so a
+            // check that waits again is read by its title, as any host reads
+            // it now; what sluice sent for each is queued.
+            let held = forge.held().unwrap();
+            let per_check: Vec<&Posted> = held.posted["head"]
                 .iter()
-                .find(|p| p.name == name)
-                .map(|p| (p.posting.status, p.posting.title.clone()))
-                .unwrap()
-        };
-        assert_eq!(
-            by("sluice / cli:build (linux-x64)"),
-            (Status::Success, "passed · on box-1 · signed by box".into())
-        );
-        assert_eq!(
-            by("sluice / cli:build (linux-arm64)"),
-            (
-                Status::Success,
-                "replayed · from a pass the gate trusts · signed by earlier".into()
-            )
-        );
-        assert_eq!(by("sluice / cli:build (macos-arm64)").0, Status::InProgress);
-        // Posted again unchanged: nothing.
-        let posts = held.posts.len();
-        post(&view);
-        assert_eq!(forge.held().unwrap().posts.len(), posts);
-        // Formed again: every check waits, none shows an outcome (20).
-        let formed = VerdictView {
-            standing: Stands::FormedAgain,
-            rows: Vec::new(),
-            pending: Vec::new(),
-            ..view
-        };
-        post(&formed);
-        // Record 0096 (D3): GitHub keeps a completed run completed, so a
-        // check that waits again is read by its title, as any host reads
-        // it now; what sluice sent for each is queued.
-        let held = forge.held().unwrap();
-        let per_check: Vec<&Posted> = held.posted["head"]
-            .iter()
-            .filter(|p| p.name != SLUICE_CHECK)
-            .collect();
-        assert_eq!(per_check.len(), 3);
-        assert!(per_check.iter().all(|p| p.posting.title == "formed again"));
-        assert!(per_check.iter().all(|p| held
-            .posts
-            .iter()
-            .rfind(|(rev, name, _)| rev == "head" && *name == p.name)
-            .is_some_and(|(_, _, sent)| sent.status == Status::Queued)));
-        let _ = std::fs::remove_dir_all(dir);
+                .filter(|p| p.name != SLUICE_CHECK)
+                .collect();
+            assert_eq!(per_check.len(), 3);
+            assert!(per_check.iter().all(|p| p.posting.title == "formed again"));
+            assert!(per_check.iter().all(|p| held
+                .posts
+                .iter()
+                .rfind(|(rev, name, _)| rev == "head" && *name == p.name)
+                .is_some_and(|(_, _, sent)| sent.status == Status::Queued)));
+        })
     }
 
     /// 140, "A request's earlier report is brought up to date": a request
@@ -4410,138 +4418,143 @@ mod tests {
     /// record 0083).
     #[test]
     fn a_landing_beside_edits_the_requests_report() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-beside-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let forge = Rc::new(FileForge::new(&dir.join("github.json"), &repo));
-        let pulls = Pulls::new(
-            Rc::new(GitRefs::new(&dir, None, Rc::new(retry::Policy::command()))),
-            &dir,
-            Some(forge.clone()),
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let mut reading = Reading::default();
-        let names = BTreeMap::from([(12, "#12".to_string())]);
-        let mut failed = row("linux-x64", false);
-        failed.result = RowResult::Failed;
-        let blamed = VerdictView {
-            branch: "main".into(),
-            id: 12,
-            standing: Stands::Blamed { timed_out: false },
-            combination: Some(Rev::new("c1")),
-            on: Some(Rev::new("m0")),
-            submissions: vec![12],
-            runs: Vec::new(),
-            rows: vec![failed],
-            tasks: Vec::new(),
-            pending: Vec::new(),
-        };
-        let sent_back = outcome_shown(
-            "main",
-            &Outcome::Failed {
-                tasks: vec!["cli:build".into()],
-                logs: Vec::new(),
-                combination: Rev::new("c1"),
-                ids: vec![12],
-                timed_out: false,
-            },
-            &names,
-            queue_at("b", None, &status_of(&[])),
-        );
-        pulls
-            .show_report(
-                &*forge,
-                &repo,
-                12,
-                "h1",
-                None,
-                &names,
-                sent_back,
-                Some(&blamed),
-                &mut reading,
-            )
-            .unwrap();
-        let held = forge.held().unwrap();
-        let [first] = held.comments[&12].as_slice() else {
-            panic!("one report comment: {:?}", held.comments);
-        };
-        assert!(
-            first.body.contains("failed on main, #12 is to blame"),
-            "{}",
-            first.body
-        );
-        assert!(held.posted["h1"].iter().any(|p| p.name != SLUICE_CHECK));
-
-        let covered_by = Some(CoveringVerdict {
-            at: Rev::new("e25fea4c0ffee0000000000000000000000000ab"),
-            result: "passed".into(),
-            ran: 141,
-            replayed: 0,
-        });
-        let beside = VerdictView {
-            standing: Stands::Landed {
-                landed_as: Rev::new("0cef58d1234"),
-                beside: true,
-                covered_by: covered_by.clone(),
-            },
-            combination: None,
-            on: None,
-            submissions: Vec::new(),
-            rows: Vec::new(),
-            ..blamed
-        };
-        let landed = outcome_shown(
-            "main",
-            &Outcome::Landed {
-                landed_as: Rev::new("0cef58d1234"),
-                beside: true,
-                covered_by,
-            },
-            &names,
-            queue_at("b", None, &status_of(&[])),
-        );
-        pulls
-            .show_report(
-                &*forge,
-                &repo,
-                12,
-                "h2",
-                None,
-                &names,
-                landed,
-                Some(&beside),
-                &mut reading,
-            )
-            .unwrap();
-        let held = forge.held().unwrap();
-        let [comment] = held.comments[&12].as_slice() else {
-            panic!("still one report comment: {:?}", held.comments);
-        };
-        assert_eq!(comment.id, first.id);
-        assert_eq!(held.edits.len(), 1);
-        assert!(
-            comment.body.contains(
-                "## sluice: landed on main as 0cef58d with no check run: no required check \
-                 reads its changes\n\nCovered by the result at \
-                 [`e25fea4`](https://github.com/o/r/commit/e25fea4c0ffee0000000000000000000000000ab), \
-                 passed (141 run, 0 replayed).\n"
-            ),
-            "{}",
-            comment.body
-        );
-        let [check] = held.posted["h2"].as_slice() else {
-            panic!(
-                "only sluice's check on the new head: {:?}",
-                held.posted["h2"]
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-beside");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let forge = Arc::new(FileForge::new(&dir.join("github.json"), &repo));
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                Some(forge.clone()),
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
             );
-        };
-        assert_eq!(check.name, SLUICE_CHECK);
-        assert_eq!(check.posting.status, Status::Success);
-        assert_eq!(check.posting.text.as_deref(), Some(comment.body.as_str()));
-        let _ = std::fs::remove_dir_all(dir);
+            let mut reading = Reading::default();
+            let names = BTreeMap::from([(12, "#12".to_string())]);
+            let mut failed = row("linux-x64", false);
+            failed.result = RowResult::Failed;
+            let blamed = VerdictView {
+                branch: "main".into(),
+                id: 12,
+                standing: Stands::Blamed { timed_out: false },
+                combination: Some(Rev::new("c1")),
+                on: Some(Rev::new("m0")),
+                submissions: vec![12],
+                runs: Vec::new(),
+                rows: vec![failed],
+                tasks: Vec::new(),
+                pending: Vec::new(),
+            };
+            let sent_back = outcome_shown(
+                "main",
+                &Outcome::Failed {
+                    tasks: vec!["cli:build".into()],
+                    logs: Vec::new(),
+                    combination: Rev::new("c1"),
+                    ids: vec![12],
+                    timed_out: false,
+                },
+                &names,
+                queue_at("b", None, &status_of(&[])),
+            );
+            pulls
+                .show_report(
+                    &*forge,
+                    &repo,
+                    12,
+                    "h1",
+                    None,
+                    &names,
+                    sent_back,
+                    Some(&blamed),
+                    &mut reading,
+                )
+                .unwrap();
+            let held = forge.held().unwrap();
+            let [first] = held.comments[&12].as_slice() else {
+                panic!("one report comment: {:?}", held.comments);
+            };
+            assert!(
+                first.body.contains("failed on main, #12 is to blame"),
+                "{}",
+                first.body
+            );
+            assert!(held.posted["h1"].iter().any(|p| p.name != SLUICE_CHECK));
+
+            let covered_by = Some(CoveringVerdict {
+                at: Rev::new("e25fea4c0ffee0000000000000000000000000ab"),
+                result: "passed".into(),
+                ran: 141,
+                replayed: 0,
+            });
+            let beside = VerdictView {
+                standing: Stands::Landed {
+                    landed_as: Rev::new("0cef58d1234"),
+                    beside: true,
+                    covered_by: covered_by.clone(),
+                },
+                combination: None,
+                on: None,
+                submissions: Vec::new(),
+                rows: Vec::new(),
+                ..blamed
+            };
+            let landed = outcome_shown(
+                "main",
+                &Outcome::Landed {
+                    landed_as: Rev::new("0cef58d1234"),
+                    beside: true,
+                    covered_by,
+                },
+                &names,
+                queue_at("b", None, &status_of(&[])),
+            );
+            pulls
+                .show_report(
+                    &*forge,
+                    &repo,
+                    12,
+                    "h2",
+                    None,
+                    &names,
+                    landed,
+                    Some(&beside),
+                    &mut reading,
+                )
+                .unwrap();
+            let held = forge.held().unwrap();
+            let [comment] = held.comments[&12].as_slice() else {
+                panic!("still one report comment: {:?}", held.comments);
+            };
+            assert_eq!(comment.id, first.id);
+            assert_eq!(held.edits.len(), 1);
+            assert!(
+                comment.body.contains(
+                    "## sluice: landed on main as 0cef58d with no check run: no required check \
+                     reads its changes\n\nCovered by the result at \
+                     [`e25fea4`](https://github.com/o/r/commit/e25fea4c0ffee0000000000000000000000000ab), \
+                     passed (141 run, 0 replayed).\n"
+                ),
+                "{}",
+                comment.body
+            );
+            let [check] = held.posted["h2"].as_slice() else {
+                panic!(
+                    "only sluice's check on the new head: {:?}",
+                    held.posted["h2"]
+                );
+            };
+            assert_eq!(check.name, SLUICE_CHECK);
+            assert_eq!(check.posting.status, Status::Success);
+            assert_eq!(check.posting.text.as_deref(), Some(comment.body.as_str()));
+        })
     }
 
     /// reader-tick, "A refused policy stays refused at its revision", of
@@ -4551,33 +4564,38 @@ mod tests {
     /// no policy file is kept the same way (129).
     #[test]
     fn a_refused_policy_is_kept_with_its_words() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-refused-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        gix::init_bare(&dir).unwrap();
-        std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-        let pulls = Pulls::new(
-            Rc::new(GitRefs::new(&dir, None, Rc::new(retry::Policy::command()))),
-            &dir,
-            None,
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let fakes = sluice_fakes::Fakes::new();
-        fakes
-            .world
-            .init("main", &[(POLICY_PATH, "[branches.\"main\"\n")]);
-        let refused = || format!("{:#}", pulls.branches(fakes.seams()).unwrap_err());
-        let words = refused();
-        assert_eq!([refused(), refused()], [words.clone(), words]);
-        assert_eq!(fakes.world.reads_of(POLICY_PATH), 1);
-        // Moved: read again, and its having no policy file kept.
-        fakes.world.hand_commit("main", &[(POLICY_PATH, None)]);
-        for _ in 0..3 {
-            assert!(pulls.branches(fakes.seams()).unwrap().is_empty());
-        }
-        assert_eq!(fakes.world.reads_of(POLICY_PATH), 2);
-        let _ = std::fs::remove_dir_all(dir);
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-refused");
+            gix::init_bare(&dir).unwrap();
+            std::fs::write(dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                None,
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let fakes = sluice_fakes::Fakes::new();
+            fakes
+                .world
+                .init("main", &[(POLICY_PATH, "[branches.\"main\"\n")]);
+            let refused = || format!("{:#}", pulls.branches(fakes.seams()).unwrap_err());
+            let words = refused();
+            assert_eq!([refused(), refused()], [words.clone(), words]);
+            assert_eq!(fakes.world.reads_of(POLICY_PATH), 1);
+            // Moved: read again, and its having no policy file kept.
+            fakes.world.hand_commit("main", &[(POLICY_PATH, None)]);
+            for _ in 0..3 {
+                assert!(pulls.branches(fakes.seams()).unwrap().is_empty());
+            }
+            assert_eq!(fakes.world.reads_of(POLICY_PATH), 2);
+        })
     }
 
     /// GitHub as `forge` holds it, with `meanwhile` run as each pull
@@ -4585,7 +4603,7 @@ mod tests {
     /// made.
     struct Meanwhile<'a> {
         forge: &'a FileForge,
-        meanwhile: Box<dyn Fn() + 'a>,
+        meanwhile: Box<dyn Fn() + Send + Sync + 'a>,
     }
 
     impl Forge for Meanwhile<'_> {
@@ -4664,54 +4682,59 @@ mod tests {
     /// go, so the next status shows no row for it.
     #[test]
     fn a_follow_let_go_while_it_is_read_stays_let_go() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-let-go-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let github = FileForge::new(&dir.join("github.json"), &repo);
-        let opened = github
-            .open(&repo, "main", "unit/x", "x", "", false)
-            .unwrap();
-        github
-            .change(|h| {
-                let p = h.pulls.iter_mut().find(|p| p.number == opened.number);
-                let p = p.expect("the request is held");
-                (p.open, p.merged) = (false, true);
-                Ok(())
+        crate::in_kit(|kit, programs| {
+            let dir = kit.state().join("pulls-let-go");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let github = FileForge::new(&dir.join("github.json"), &repo);
+            let opened = github
+                .open(&repo, "main", "unit/x", "x", "", false)
+                .unwrap();
+            github
+                .change(|h| {
+                    let p = h.pulls.iter_mut().find(|p| p.number == opened.number);
+                    let p = p.expect("the request is held");
+                    (p.open, p.merged) = (false, true);
+                    Ok(())
+                })
+                .unwrap();
+            let n = opened.number;
+            let kept = Kept::new(&dir.join("state"));
+            kept.change_follows(&repo, "main", |f| {
+                f.requests
+                    .insert(n, known(&opened.head, false, "x", "unit/x"))
             })
             .unwrap();
-        let n = opened.number;
-        let kept = Kept::new(&dir.join("state"));
-        kept.change_follows(&repo, "main", |f| {
-            f.requests
-                .insert(n, known(&opened.head, false, "x", "unit/x"))
+            let pulls = Pulls::new(
+                Arc::new(GitRefs::new(
+                    &dir,
+                    None,
+                    Arc::new(retry::Policy::command()),
+                    programs.clone(),
+                )),
+                &dir,
+                None,
+                Kept::new(&dir.join("state")),
+                crate::instance::DISCOVERY,
+                sluice_core::Peer::default(),
+            );
+            let status = Kept::new(&dir.join("state"));
+            let forge = Meanwhile {
+                forge: &github,
+                meanwhile: Box::new(|| {
+                    status
+                        .change_follows(&repo, "main", |f| f.requests.remove(&n))
+                        .unwrap();
+                }),
+            };
+            let read = pulls
+                .read_followed(&forge, &repo, "main", n, crate::kit_now(&kit))
+                .unwrap()
+                .expect("GitHub holds the request");
+            assert!(read.merged, "{read:?}");
+            let follows = kept.follows(&repo, "main").requests;
+            assert!(!follows.contains_key(&n), "{follows:?}");
         })
-        .unwrap();
-        let pulls = Pulls::new(
-            Rc::new(GitRefs::new(&dir, None, Rc::new(retry::Policy::command()))),
-            &dir,
-            None,
-            Kept::new(&dir.join("state")),
-            crate::instance::DISCOVERY,
-            sluice_core::Peer::default(),
-        );
-        let status = Kept::new(&dir.join("state"));
-        let forge = Meanwhile {
-            forge: &github,
-            meanwhile: Box::new(|| {
-                status
-                    .change_follows(&repo, "main", |f| f.requests.remove(&n))
-                    .unwrap();
-            }),
-        };
-        let read = pulls
-            .read_followed(&forge, &repo, "main", n, Utc::now())
-            .unwrap()
-            .expect("GitHub holds the request");
-        assert!(read.merged, "{read:?}");
-        let follows = kept.follows(&repo, "main").requests;
-        assert!(!follows.contains_key(&n), "{follows:?}");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A branch's lock keeps its name when short; a long one is shortened
@@ -5708,45 +5731,45 @@ mod tests {
     /// times.
     #[test]
     fn a_submits_ready_mark_is_read_back() {
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-ready-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let f = FileForge::new(&dir.join("github.json"), &repo);
-        let n = f
-            .open_by("ann", "main", "unit/a", "aaa", false, None)
-            .unwrap();
-        let now = || Utc::now().trunc_subsecs(0);
-        // Out of draft and nothing to count from: a draft, then ready.
-        mark_ready(&f, &repo, n, false, None).unwrap();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), 1);
-        assert!(!f.pull(&repo, n).unwrap().unwrap().draft);
-        // A draft already: ready, and read back at the second it counts
-        // from.
-        f.set_draft(n, true).unwrap();
-        mark_ready(&f, &repo, n, true, Some(now())).unwrap();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
-        // GitHub a second behind: made again the next second.
-        let next = now() + chrono::TimeDelta::seconds(1);
-        mark_ready(&f, &repo, n, false, Some(next)).unwrap();
-        let marks = f.readied(&repo, n).unwrap();
-        assert!(marks.len() >= 4, "{marks:?}");
-        assert!(marks.last().unwrap().trunc_subsecs(0) >= next, "{marks:?}");
-        // Never at or after it: refused after three tries.
-        let later = now() + chrono::TimeDelta::seconds(60);
-        let before = f.readied(&repo, n).unwrap().len();
-        let e = mark_ready(&f, &repo, n, false, Some(later))
-            .unwrap_err()
-            .to_string();
-        assert_eq!(f.readied(&repo, n).unwrap().len(), before + 3);
-        let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        assert!(
-            e.contains(&format!("counts from {}", at(later)))
-                && e.contains("ready mark reads 20")
-                && e.contains("after 3 tries"),
-            "{e}"
-        );
-        let _ = std::fs::remove_dir_all(dir);
+        crate::in_kit(|kit, _| {
+            let dir = kit.state().join("pulls-ready");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let f = FileForge::new(&dir.join("github.json"), &repo);
+            let n = f
+                .open_by("ann", "main", "unit/a", "aaa", false, None)
+                .unwrap();
+            let now = || Utc::now().trunc_subsecs(0);
+            // Out of draft and nothing to count from: a draft, then ready.
+            mark_ready(&f, &repo, n, false, None).unwrap();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), 1);
+            assert!(!f.pull(&repo, n).unwrap().unwrap().draft);
+            // A draft already: ready, and read back at the second it counts
+            // from.
+            f.set_draft(n, true).unwrap();
+            mark_ready(&f, &repo, n, true, Some(now())).unwrap();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), 2);
+            // GitHub a second behind: made again the next second.
+            let next = now() + chrono::TimeDelta::seconds(1);
+            mark_ready(&f, &repo, n, false, Some(next)).unwrap();
+            let marks = f.readied(&repo, n).unwrap();
+            assert!(marks.len() >= 4, "{marks:?}");
+            assert!(marks.last().unwrap().trunc_subsecs(0) >= next, "{marks:?}");
+            // Never at or after it: refused after three tries.
+            let later = now() + chrono::TimeDelta::seconds(60);
+            let before = f.readied(&repo, n).unwrap().len();
+            let e = mark_ready(&f, &repo, n, false, Some(later))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(f.readied(&repo, n).unwrap().len(), before + 3);
+            let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            assert!(
+                e.contains(&format!("counts from {}", at(later)))
+                    && e.contains("ready mark reads 20")
+                    && e.contains("after 3 tries"),
+                "{e}"
+            );
+        })
     }
 
     /// The second a submission left the queue: its withdrawal, blame or
@@ -5909,67 +5932,67 @@ mod tests {
     /// what the submit queued (#285 and #287, 2026-10-29).
     #[test]
     fn a_resubmissions_withdrawal_holds_no_ready_mark_back() {
-        use sluice_core::records::LogLine;
-        let dir = std::env::temp_dir().join(format!("sluice-pulls-resub-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
-        let f = FileForge::new(&dir.join("github.json"), &repo);
-        let body = description(&[], "unit/a", None, "");
-        let n = f
-            .open(&repo, "main", "unit/a", "A", &body, false)
-            .unwrap()
-            .number;
-        let now = Utc::now().trunc_subsecs(0);
-        let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-        let line = |t: DateTime<Utc>, event: Event| LogLine {
-            schema: sluice_core::records::LOG_SCHEMA.into(),
-            at: at(t),
-            event,
-        };
-        let blamed = now - chrono::TimeDelta::seconds(600);
-        let mut log = vec![line(
-            blamed,
-            Event::Blamed {
-                id: 1,
-                combination: Rev::new("c"),
-            },
-        )];
-        // The submit's ready mark, counted from when the blamed one left.
-        mark_ready(&f, &repo, n, false, Some(blamed)).unwrap();
-        // The core queues the new head seconds later, withdrawing the
-        // blamed one as it does.
-        log.push(line(
-            now + chrono::TimeDelta::seconds(3),
-            Event::Withdrawn {
-                id: 1,
-                by: RESUBMISSION.into(),
-                handed_over_to: None,
-            },
-        ));
-        let p = f.pull(&repo, n).unwrap().unwrap();
-        assert!(!p.draft && submits(&p).is_some(), "{p:?}");
-        let old: Submission = serde_json::from_value(serde_json::json!({
-            "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 1, "branch": "main",
-            "head": p.head, "from": { "agent": "unit/a", "worktree": place(n) },
-            "submitted": at(blamed - chrono::TimeDelta::seconds(600)), "after": [],
-            "priority": 0, "attempt": 1, "state": "withdrawn",
-            "withdrawn": { "by": RESUBMISSION, "at": at(now + chrono::TimeDelta::seconds(3)) },
-        }))
-        .unwrap();
-        assert_eq!(acts_from(&log, &old), blamed);
-        let held = is_held(&p, Some(&old), &log, || f.readied(&repo, n)).unwrap();
-        assert!(!held, "the submit's ready mark is held back");
-        // One that only a resubmission ever withdrew left then.
-        let queued = [line(
-            now,
-            Event::Withdrawn {
-                id: 2,
-                by: RESUBMISSION.into(),
-                handed_over_to: None,
-            },
-        )];
-        assert_eq!(removal(&queued, 2), Some(now));
-        let _ = std::fs::remove_dir_all(dir);
+        crate::in_kit(|kit, _| {
+            use sluice_core::records::LogLine;
+            let dir = kit.state().join("pulls-resub");
+            std::fs::create_dir_all(&dir).unwrap();
+            let repo = Repo::from_url("https://github.com/o/r.git").unwrap();
+            let f = FileForge::new(&dir.join("github.json"), &repo);
+            let body = description(&[], "unit/a", None, "");
+            let n = f
+                .open(&repo, "main", "unit/a", "A", &body, false)
+                .unwrap()
+                .number;
+            let now = Utc::now().trunc_subsecs(0);
+            let at = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            let line = |t: DateTime<Utc>, event: Event| LogLine {
+                schema: sluice_core::records::LOG_SCHEMA.into(),
+                at: at(t),
+                event,
+            };
+            let blamed = now - chrono::TimeDelta::seconds(600);
+            let mut log = vec![line(
+                blamed,
+                Event::Blamed {
+                    id: 1,
+                    combination: Rev::new("c"),
+                },
+            )];
+            // The submit's ready mark, counted from when the blamed one left.
+            mark_ready(&f, &repo, n, false, Some(blamed)).unwrap();
+            // The core queues the new head seconds later, withdrawing the
+            // blamed one as it does.
+            log.push(line(
+                now + chrono::TimeDelta::seconds(3),
+                Event::Withdrawn {
+                    id: 1,
+                    by: RESUBMISSION.into(),
+                    handed_over_to: None,
+                },
+            ));
+            let p = f.pull(&repo, n).unwrap().unwrap();
+            assert!(!p.draft && submits(&p).is_some(), "{p:?}");
+            let old: Submission = serde_json::from_value(serde_json::json!({
+                "schema": sluice_core::records::SUBMISSION_SCHEMA, "id": 1, "branch": "main",
+                "head": p.head, "from": { "agent": "unit/a", "worktree": place(n) },
+                "submitted": at(blamed - chrono::TimeDelta::seconds(600)), "after": [],
+                "priority": 0, "attempt": 1, "state": "withdrawn",
+                "withdrawn": { "by": RESUBMISSION, "at": at(now + chrono::TimeDelta::seconds(3)) },
+            }))
+            .unwrap();
+            assert_eq!(acts_from(&log, &old), blamed);
+            let held = is_held(&p, Some(&old), &log, || f.readied(&repo, n)).unwrap();
+            assert!(!held, "the submit's ready mark is held back");
+            // One that only a resubmission ever withdrew left then.
+            let queued = [line(
+                now,
+                Event::Withdrawn {
+                    id: 2,
+                    by: RESUBMISSION.into(),
+                    handed_over_to: None,
+                },
+            )];
+            assert_eq!(removal(&queued, 2), Some(now));
+        })
     }
 }

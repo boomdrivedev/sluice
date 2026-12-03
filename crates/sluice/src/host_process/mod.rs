@@ -41,12 +41,13 @@
 //!
 //! Each worker of the host process, a run's supervisor, a git command, a
 //! credential command, an equip step or a release command, is its child in
-//! a process group of its own, recorded in `host/workers/`
-//! (`crate::workers`; the change `sluice-host-owns-its-workers`). A stop
-//! ends the workers, and a run that ends so has no outcome. A hand-over
-//! starts the newer image afresh in place, with the same pid, so the
-//! workers stay its children. A host process that starts ends the groups
-//! that a killed host process left.
+//! a process group of its own, started through weir-resident's
+//! `Children` and recorded in `host/children/` (the change
+//! `sluice-runs-on-the-residents-skeleton`). A stop ends the children, and
+//! a run that ends so has no outcome. A hand-over starts the newer image
+//! afresh in place, with the same pid, so the children stay its own. A
+//! host process that starts ends the groups that a killed host process
+//! left.
 //!
 //! `sluice daemon` is the same process with its idle end off, on a machine
 //! that chooses to keep it running (137; record 0093 as amended 2026-11-08
@@ -92,7 +93,7 @@ use tokio::sync::{mpsc, Notify};
 use tokio::time::Instant;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
+use weir_resident::tasks::Tasks as Resident;
 
 use crate::exec::Host;
 use crate::host_settings::{HostSettings, Look};
@@ -135,8 +136,9 @@ pub const READY_FD_VAR: &str = "SLUICE_READY_FD";
 /// at once, and a repository with work in play is asked at every pass
 /// (129 as amended 2026-11-19). It is also the minute's backstop: a
 /// reading of each idle repository at least this often, for a change no
-/// event reported.
-pub const IDLE_ASK: Duration = Duration::from_secs(60);
+/// event reported, the resident's one backstop
+/// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
+pub const IDLE_ASK: Duration = weir_resident::wait::BACKSTOP;
 
 /// The tick a reading is current within for a one-shot read (64, 129;
 /// design D16).
@@ -149,8 +151,9 @@ pub fn read_for() -> Duration {
 }
 
 /// The threads of tokio's pool for blocking work, at most: a worker for
-/// each repository in play, the looks, and the connections that read.
-const BLOCKING_THREADS: usize = 256;
+/// each repository in play, the looks, and the connections that read. The
+/// tests' kit bounds its own pool to it, as `main` bounds the host's.
+pub const BLOCKING_THREADS: usize = 256;
 
 /// The longest line a connection reads.
 const LINE_MAX: usize = 1 << 20;
@@ -204,13 +207,7 @@ impl Paths {
     pub fn found_from_env(
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Option<Paths>> {
-        let state = match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d),
-            None => PathBuf::from(var("HOME").context("HOME is not set")?)
-                .join(".local")
-                .join("state"),
-        }
-        .join("sluice");
+        let state = Paths::state_from_env(&var)?;
         let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => user_scratch()?,
@@ -228,17 +225,23 @@ impl Paths {
         }))
     }
 
-    /// As a process whose environment `var` reads finds them: its state
-    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory
-    /// (record 0063), or the one the tests name in its stead.
-    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
-        let state = match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+    /// The state folder `$XDG_STATE_HOME/sluice` of a process whose
+    /// environment `var` reads, making nothing.
+    pub fn state_from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
+        Ok(match var("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => PathBuf::from(var("HOME").context("HOME is not set")?)
                 .join(".local")
                 .join("state"),
         }
-        .join("sluice");
+        .join("sluice"))
+    }
+
+    /// As a process whose environment `var` reads finds them: its state
+    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory
+    /// (record 0063), or the one the tests name in its stead.
+    pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
+        let state = Paths::state_from_env(&var)?;
         let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
             Some(d) => PathBuf::from(d),
             None => user_scratch()?,
@@ -397,19 +400,22 @@ pub(crate) struct Hosting {
     pub named: Named,
     pub room: Shared,
     pub tasks: tasks::Tasks,
-    /// Connections accepted and not yet closed.
-    pub connections: AtomicUsize,
+    /// Connections accepted and not yet closed, and the nudge of the host
+    /// process's loop as one closes, which looks at whether it is idle.
+    pub connections: Arc<Connections>,
     /// Connections accepted whose one request is not answered yet, which
     /// a start afresh answers before it replaces the image.
     pub unanswered: Arc<Unanswered>,
-    /// A connection closed: the host process looks at whether it is idle.
-    pub nudge: Notify,
-    /// The host process ends: every connection ends.
-    pub stop: CancellationToken,
     /// What a connection asks of the host process itself: a hand-over.
     pub control: mpsc::UnboundedSender<Control>,
-    /// The connections' tasks.
-    pub connected: TaskTracker,
+    /// The host process's tasks, on one tracker under one tree of stop
+    /// tokens (`a-resident-tracks-its-tasks-with-tokio-util-and-uses-no-actor-crate@c8571790c0d3`):
+    /// each scope of it, its stores' among them, ends with its stop.
+    pub resident: Resident,
+    /// The scope of the connections: each connection, each subscription
+    /// and each read runs as its task, and its stop ends every connection
+    /// as the host process ends.
+    pub connected: Resident,
     /// Its folder, `host/`, held open since it started: every file it
     /// opens or moves there is named through it, and its device and inode
     /// tell a folder made again at that path, which is not its own
@@ -429,6 +435,14 @@ pub(crate) struct Hosting {
     /// hands over (the change
     /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D6).
     pub stores: Arc<crate::profiles::Stores>,
+    /// The child call each program of its bindings runs through, and its
+    /// name, which each git command of theirs carries to the git hook
+    /// (the change `sluice-runs-on-the-residents-skeleton`).
+    pub programs: crate::programs::Programs,
+    /// Its children: each worker it starts, a run's supervisor and each
+    /// core call's child, and the count of those that run, which its idle
+    /// check reads and its loop wakes on.
+    pub children: weir_resident::children::Children,
     /// The reads joined: a folder's repository, and each read of a
     /// repository (the change `sluice-host-answers-every-read`, design D5).
     pub reads: reads::Reads,
@@ -442,6 +456,52 @@ pub(crate) struct Hosting {
     /// protection's hook is put back in (the change
     /// `the-git-hook-asks-sluice-host`, design D4).
     pub hooks: protection::Hooks,
+}
+
+/// The connections open: each from its accept until its task ends, a
+/// panic too, so a host process that is no daemon still ends for being
+/// idle (`an-idle-host-process-ends@6928bb83d559`). Each close nudges the
+/// host process's loop, which then looks at whether it is idle.
+pub(crate) struct Connections {
+    open: AtomicUsize,
+    closed: Notify,
+}
+
+impl Connections {
+    pub fn new() -> Self {
+        Connections {
+            open: AtomicUsize::new(0),
+            closed: Notify::new(),
+        }
+    }
+
+    /// One more connection, counted until the guard drops.
+    fn open(self: &Arc<Self>) -> Open {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        Open(self.clone())
+    }
+
+    /// Whether no connection is open.
+    fn none(&self) -> bool {
+        self.open.load(Ordering::SeqCst) == 0
+    }
+
+    /// Once a connection closes, or at once where one closed since the
+    /// last wait.
+    async fn closed(&self) {
+        self.closed.notified().await;
+    }
+}
+
+/// A connection counted in [`Connections`] until it drops, on every end of
+/// its task, a panic too. Its drop nudges the host process's loop.
+struct Open(Arc<Connections>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.closed.notify_one();
+    }
 }
 
 /// The connections whose one request is not answered yet: each from its
@@ -657,17 +717,6 @@ pub fn close_inherited() -> Vec<RawFd> {
     closed
 }
 
-/// The host process's runtime: many threads, and a bounded pool for
-/// blocking work (design D1 of `sluice-host-runs-on-a-tokio-edge`).
-fn runtime() -> Result<tokio::runtime::Runtime> {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .max_blocking_threads(BLOCKING_THREADS)
-        .thread_name("sluice-host")
-        .build()
-        .context("starting the host process's runtime")
-}
-
 /// `sluice host`: run as the host process of this user's state folder,
 /// or, where another holds its lock, end at once and move nothing (135;
 /// design D1). `choices` are the telemetry its own command line and
@@ -721,7 +770,11 @@ pub fn run_in(
             }
         },
     };
-    let runtime = runtime()?;
+    // The resident's one runtime, of many threads, with its pool for
+    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
+    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
+        .context("starting the host process's runtime")?;
     run_holding(
         &runtime,
         Holder {
@@ -747,7 +800,11 @@ pub fn run_in(
 /// (D7). The start lock its last image handed it is held until its socket
 /// answers (D6). Its exit.
 pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Result<i32> {
-    let runtime = runtime()?;
+    // The resident's one runtime, of many threads, with its pool for
+    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
+    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
+        .context("starting the host process's runtime")?;
     let successor = Successor::now();
     let paths = Paths::host()?;
     // Its last image noted it: one started afresh notes nothing, so it
@@ -760,7 +817,7 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
         if let Some(why) = paths.refused_start(crate::VERSION) {
             anyhow::bail!(why);
         }
-        note_here(&paths);
+        note_here(&paths, &host_programs(&paths)?);
     }
     let folder = Arc::new(
         Folder::open(&paths.dir).with_context(|| format!("opening {}", paths.dir.display()))?,
@@ -776,18 +833,23 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
             // a socket it was handed is no longer the host's.
             drop(start);
             drop(carried.socket.take());
+            // The wait is a core call of the wait's own tasks, whose stop
+            // the first of `SIGTERM` and `SIGINT` is.
             let placed = runtime.block_on(async {
-                let stop = CancellationToken::new();
-                let signalled = stop.clone();
-                tokio::spawn(async move {
-                    signalled_to_stop().await;
-                    signalled.cancel();
+                let waiting = weir_resident::tasks::Tasks::new();
+                waiting.spawn(|stop| async move {
+                    tokio::select! {
+                        () = signalled_to_stop() => stop.cancel(),
+                        () = stop.cancelled() => {}
+                    }
                 });
+                let stop = waiting.token().clone();
                 let (paths, folder, successor) = (paths.clone(), folder.clone(), successor.clone());
-                let waiting = tokio::task::spawn_blocking(move || {
-                    take_place(&paths, &folder, &successor, &stop)
-                });
-                waiting.await.context("waiting for the host's place")?
+                let placed = waiting
+                    .core(move || take_place(&paths, &folder, &successor, &stop))
+                    .await;
+                waiting.stop().await;
+                placed.context("waiting for the host's place")
             })?;
             match placed {
                 Some(placed) => placed,
@@ -811,6 +873,33 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     )
 }
 
+/// The repository whose run's folder is `dir`, `<common>/sluice/.runs/...`:
+/// its common git directory.
+fn repository_of_run(dir: &Path) -> Option<PathBuf> {
+    let runs = dir
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == ".runs"))?;
+    Some(runs.parent()?.parent()?.to_path_buf())
+}
+
+/// The programs of the `sluice host` of `paths`: each run through a child
+/// call on its folder, `host/`, each git command naming this host, by its
+/// pid and its start time, to the git hook (the change
+/// `the-git-hook-asks-sluice-host`, design D3).
+fn host_programs(paths: &Paths) -> Result<crate::programs::Programs> {
+    let pid = std::process::id();
+    let name =
+        crate::protect::started(pid as i32).map(|start| crate::protect::host_name(pid, start));
+    let direct = weir_resident::children::Direct::new(&paths.dir)
+        .with_context(|| format!("the child call of {}", paths.dir.display()))?;
+    let supervisors = Arc::new(crate::runs::DirectSupervisors::new(paths.dir.clone()));
+    Ok(crate::programs::Programs::new(
+        Arc::new(direct),
+        name,
+        supervisors,
+    ))
+}
+
 /// The first of `SIGTERM` and `SIGINT`, from now.
 async fn signalled_to_stop() {
     use tokio::signal::unix::{signal, SignalKind};
@@ -830,9 +919,9 @@ async fn signalled_to_stop() {
 /// daemon is started in noted in the host's index where it has sluice, as
 /// every command notes its own (135). A folder in no repository, or one
 /// with no sluice, notes nothing, and the daemon starts all the same.
-fn note_here(paths: &Paths) {
+fn note_here(paths: &Paths, programs: &crate::programs::Programs) {
     if let Ok(dir) = std::env::current_dir() {
-        note_in(&dir, paths);
+        note_in(&dir, paths, programs);
     }
 }
 
@@ -844,10 +933,10 @@ fn repository_of(dir: &Path) -> Result<PathBuf> {
 
 /// [`note_here`], the daemon started in `dir`: only a folder that a
 /// repository holds is noted.
-fn note_in(dir: &Path, paths: &Paths) {
+fn note_in(dir: &Path, paths: &Paths, programs: &crate::programs::Programs) {
     let noted = repository_of(dir).and_then(|repository| {
         let index = paths.index();
-        if !index.list()?.contains(&repository) && index::has_sluice(&repository)? {
+        if !index.list()?.contains(&repository) && index::has_sluice(&repository, programs)? {
             index.note(&repository)?;
         }
         Ok(())
@@ -1156,11 +1245,15 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // environment names it, names the drive, its tokens signed by the key
     // the host's credential store keeps (design decision 5 of
     // `sluices-store-syncs-a-landing-live`).
-    let stores =
-        crate::profiles::Stores::new(&paths.dir, runtime.handle().clone()).saying(|line| {
+    // The host process's tasks, of which the stores' are a scope.
+    let resident = Resident::new();
+    let stores = {
+        let _entered = runtime.enter();
+        crate::profiles::Stores::new(&paths.dir, &resident).saying(|line| {
             log(&format!("sluice host: {line}"));
             tracing::warn!("{line}");
-        });
+        })
+    };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
             .env
@@ -1176,18 +1269,58 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }),
         None => stores,
     });
-    // Each worker that it starts is its child, in a process group of its
-    // own, recorded in `host/workers/` (`workers-end-with-their-owner@292e869158d6`).
-    // A worker's end is an event at its edge.
-    let (worker_ended, workers_ended) = mpsc::unbounded_channel();
-    let owner = crate::workers::own(&paths.dir, move || {
-        let _ = worker_ended.send(());
-    })
-    .context("taking the host's workers")?;
     let ending = runtime.block_on(async {
+        // Its children, owned on its folder before its first worker, as a
+        // scope of its tasks: the sweep of what a stopped host process left
+        // and the children of an earlier image owned again
+        // (`nothing-detached@f807c7f5fcea`), each child in a process group
+        // of its own, recorded in `host/children/`, killed whole where it
+        // drops, and ended with its owner
+        // (`workers-end-with-their-owner@292e869158d6`). The limit is the
+        // bound of its pool for blocking work: a run's supervisor, which
+        // `[runs] max` already bounds, or a core call's child, which the
+        // pool's bound holds, so no git command or credential command
+        // waits for a slot of `[runs] max`
+        // (`runs-max-counts-checks-only@2409f7ec2f4f`). That departs in part
+        // from `workers-within-their-tools-limit@205585d82c6b`, which has
+        // the host's settings give the limit: they give `[runs] max` for
+        // checks, and the rest of the limit is the pool's bound.
+        let owning = resident.scope();
+        let children =
+            weir_resident::children::Children::own(&paths.dir, &owning, BLOCKING_THREADS)
+                .await
+                .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
+        // Each run's supervisor is started on its edge, as a task of the
+        // runs' scope, and the run's scheduler is told how its start went
+        // (design "The core answers that a run's supervisor starts").
+        let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
+        let telling = told_to.clone();
+        let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
+            crate::runs::HostChildren::new(children.clone(), owning.token().clone()),
+            resident.scope(),
+            Arc::new(move |dir: &Path, outcome: Result<(), String>| {
+                if let Err(words) = &outcome {
+                    log(&format!("sluice host: {}: {words}", dir.display()));
+                }
+                if let (Some(tasks), Some(repository)) = (telling.get(), repository_of_run(dir)) {
+                    tasks.event(&repository);
+                }
+            }),
+        ));
+        // Each program of its bindings runs through its children, served
+        // from its pool for blocking work, each git command of theirs
+        // naming this host to the git hook (the change
+        // `the-git-hook-asks-sluice-host`, design D3).
+        let owner = children.owner_of();
+        let programs = crate::programs::Programs::new(
+            Arc::new(children.clone()),
+            Some(crate::protect::host_name(owner.pid, owner.start)),
+            supervisors,
+        );
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
+        let looked_running = programs.clone();
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1196,6 +1329,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 settings.clone(),
                 tokens.clone(),
                 stores.clone(),
+                programs.clone(),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1204,6 +1338,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     &looked_holding,
                     &looked_storing,
                     asks,
+                    &looked_running,
                 )
                 .unwrap_or(tasks::Looked {
                     in_play: true,
@@ -1211,16 +1346,18 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     ..Default::default()
                 })
             }),
+            &resident,
         );
         let tasks = match asked_only {
             true => tasks.passes_when_asked(),
             false => tasks,
         };
+        let _ = told_to.set(tasks.clone());
         // D13: a freed part has the repository it is owed to pass at once.
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
-        let connected = TaskTracker::new();
+        let connected = resident.scope();
         let hosting = Arc::new(Hosting {
             reads: reads::Reads::new(connected.clone()),
             followed: Default::default(),
@@ -1229,16 +1366,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             paths,
             named,
             room,
-            connections: AtomicUsize::new(0),
+            connections: Arc::new(Connections::new()),
             unanswered: Arc::new(Unanswered::new()),
-            nudge: Notify::new(),
-            stop: CancellationToken::new(),
             control,
+            resident,
             connected,
             folder,
             settings,
             tokens,
             stores,
+            programs: programs.clone(),
+            children,
         });
         // Design D6: each repository's document is the one-shot overview's
         // read, joined with it.
@@ -1268,38 +1406,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 ""
             }
         ));
-        // Before it claims a run or starts a worker: the groups that a
-        // killed host process left are ended, and the workers that an
-        // earlier image of this process started are its own again
-        // (`nothing-detached@f807c7f5fcea`).
-        // Each worker starts on this runtime, through process-wrap, owned by
-        // a task of the edge (`each-worker-starts-through-process-wrap@025fae162990`).
-        crate::workers::edge(tokio::runtime::Handle::current());
-        let swept = tokio::task::block_in_place(|| crate::workers::sweep(&owner));
-        for r in &swept.ended {
-            log(&format!(
-                "sluice host: ended the process group {} of {}, which a stopped host process \
-                 left",
-                r.pid,
-                r.held.as_ref().map_or("a worker", |h| h.what.as_str())
-            ));
-        }
-        if !swept.kept.is_empty() {
-            log(&format!(
-                "sluice host: it keeps the workers {:?} of its last image",
-                swept.kept
-            ));
-        }
-        if !swept.reaped.is_empty() {
-            log(&format!(
-                "sluice host: it reaped the children {:?} of its last image, which had ended",
-                swept.reaped
-            ));
-        }
         // 135 (design D4): the repositories it holds, found again; a gone
         // one, or one with no sluice, leaves the index.
         let index = hosting.index();
-        match index.prune(|r| !index::has_sluice(r).unwrap_or(true)) {
+        match index.prune(|r| !index::has_sluice(r, &hosting.programs).unwrap_or(true)) {
             Ok(gone) => {
                 for r in gone {
                     log(&format!(
@@ -1320,28 +1430,20 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             &successor,
             telemetry.as_ref(),
             controls,
-            workers_ended,
-            &owner,
         )
         .await;
         let _ = std::fs::remove_file(&hosting.paths.socket);
-        // A stop ends its workers: a run that ended so has no outcome
-        // (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-        let ended = tokio::task::block_in_place(|| crate::workers::stop(&owner));
-        for r in &ended {
-            log(&format!(
-                "sluice host: ended the process group {} of {} as it stops",
-                r.pid,
-                r.held.as_ref().map_or("a worker", |h| h.what.as_str())
-            ));
-        }
-        hosting.connected.close();
-        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.wait()).await;
+        // A stop ends its children, each with its grace: a run that ended
+        // so has no outcome (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+        let _ = tokio::time::timeout(tasks::FINISH_FOR, owning.stop()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
         // Every task has had its last round: each drive's store it opened
         // is shut, so the process after it finds every event committed
         // (design D6 of the change
         // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
         hosting.stores.shut().await;
+        // Every task left of the host process is stopped and waited for.
+        let _ = tokio::time::timeout(tasks::FINISH_FOR, hosting.resident.stop()).await;
         log(&format!(
             "sluice {} {} ends",
             if hosting.named.daemon {
@@ -1459,8 +1561,15 @@ impl TakeUp {
                 let checked = instance.clone();
                 let tokens = hosting.tokens.clone();
                 let stores = hosting.stores.clone();
-                let binding = tokio::task::spawn_blocking(move || {
-                    binds(&checked, &repositories, &tokens, &stores).map_err(|e| format!("{e:#}"))
+                let programs = hosting.programs.clone();
+                let tasks = hosting.resident.clone();
+                let binding = hosting.resident.spawn(move |_| async move {
+                    tasks
+                        .core(move || {
+                            binds(&checked, &repositories, &tokens, &stores, &programs)
+                                .map_err(|e| format!("{e:#}"))
+                        })
+                        .await
                 });
                 self.binding = Some((instance, tables, binding));
             }
@@ -1549,10 +1658,11 @@ fn binds(
     repositories: &[PathBuf],
     tokens: &crate::profiles::Tokens,
     stores: &Arc<crate::profiles::Stores>,
+    programs: &crate::programs::Programs,
 ) -> Result<()> {
-    let retry = std::rc::Rc::new(crate::retry::Policy::round().recording_where_set());
+    let retry = std::sync::Arc::new(crate::retry::Policy::round().recording_where_set());
     if let Some(forge) = &instance.forge {
-        crate::profiles::github::App::open(forge, retry.clone())?;
+        crate::profiles::github::App::open(forge, retry.clone(), programs.clone())?;
     }
     for r in repositories {
         let bound = crate::profiles::Bound::open_holding(
@@ -1562,6 +1672,7 @@ fn binds(
             retry.clone(),
             tokens,
             Some(stores),
+            programs,
         )?;
         sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
             .as_peer(bound.peer())
@@ -1570,13 +1681,15 @@ fn binds(
     Ok(())
 }
 
-/// The start lock, once whatever holds it lets go, waited for on tokio's
-/// pool for blocking work.
-async fn start_lock(folder: &Arc<Folder>) -> Result<File> {
+/// The start lock, once whatever holds it lets go, waited for as a core
+/// call of `tasks`. A panic of the wait answers its words, and the start
+/// afresh does not go on.
+async fn start_lock(tasks: &Resident, folder: &Arc<Folder>) -> Result<File> {
     let folder = folder.clone();
-    tokio::task::spawn_blocking(move || folder.lock(START_LOCK))
+    tasks
+        .core_caught(move || folder.lock(START_LOCK))
         .await
-        .context("waiting for the start lock")?
+        .unwrap_or_else(|panicked| Err(anyhow::anyhow!("waiting for the start lock: {panicked}")))
 }
 
 /// Send what telemetry holds, on this thread, which may block.
@@ -1609,7 +1722,7 @@ async fn start_afresh(
     telemetry: Option<&crate::telemetry::Telemetry>,
     program: &Path,
 ) -> String {
-    let start = match start_lock(&hosting.folder).await {
+    let start = match start_lock(&hosting.resident, &hosting.folder).await {
         Ok(f) => f,
         Err(e) => return format!("{e:#}"),
     };
@@ -1726,7 +1839,7 @@ pub struct EdgeWakes {
     /// The minute's backstop, or the room's next lapse.
     pub timers: std::sync::atomic::AtomicU64,
     /// A connection, a signal, a file event, a binding's answer or a
-    /// nudge.
+    /// connection's close.
     pub events: std::sync::atomic::AtomicU64,
 }
 
@@ -1743,8 +1856,6 @@ async fn serve(
     successor: &Successor,
     telemetry: Option<&crate::telemetry::Telemetry>,
     mut controls: mpsc::UnboundedReceiver<Control>,
-    mut workers_ended: mpsc::UnboundedReceiver<()>,
-    owner: &crate::workers::Owner,
 ) -> Result<Ending> {
     let (mut watch, mut seen) = match watch::Watch::new() {
         Ok((w, bursts)) => (Some(w), Some(bursts)),
@@ -1778,6 +1889,9 @@ async fn serve(
         None
     });
     let mut signalled = Box::pin(signalled_to_stop());
+    // A child's end, a run's supervisor's among them, moves the count of
+    // its live children: an event at its edge.
+    let mut children = hosting.children.count();
     let mut activity = hosting.tasks.activity();
     let mut room = hosting.room.subscribe();
     let mut backstop = tokio::time::interval_at(Instant::now() + IDLE_ASK, IDLE_ASK);
@@ -1938,10 +2052,10 @@ async fn serve(
                 take_up.again = None;
                 take_up.look(hosting);
             }
-            () = hosting.nudge.notified() => count(&EDGE.events),
-            // A worker ended: a run's part of the bound is free whatever
-            // way its run ended.
-            Some(()) = workers_ended.recv() => {
+            () = hosting.connections.closed() => count(&EDGE.events),
+            // A child ended: a run's part of the bound is free whatever way
+            // its run ended.
+            Ok(()) = children.changed() => {
                 count(&EDGE.events);
                 runs_changed(hosting, &registry, watch.as_mut());
             }
@@ -1965,8 +2079,6 @@ async fn serve(
                 take_up.look(hosting);
                 scan_with(hosting, watch.as_mut());
                 runs_changed(hosting, &registry, watch.as_mut());
-                let dir = owner.dir.clone();
-                let _ = tokio::task::spawn_blocking(move || crate::workers::prune(&dir)).await;
                 send_room(hosting, telemetry, &mut sent, &mut names);
             }
         }
@@ -1998,18 +2110,19 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
 
 /// Whether nothing keeps a host process that is no daemon: no scheduler
 /// busy, no connection open, no part held or run waiting (D6), and no
-/// worker of its own running, which would end with it.
+/// child of its own running, which would end with it: a run's supervisor
+/// that a hand-over owned again counts (`an-idle-host-process-ends@6928bb83d559`).
 fn idle(hosting: &Hosting) -> bool {
-    crate::workers::children() == 0
+    *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
-        && hosting.connections.load(Ordering::SeqCst) == 0
+        && hosting.connections.none()
         && !hosting.room.lock().busy(Instant::now())
 }
 
 /// The process ends: every connection ends, and every scheduler finishes
 /// its reading and lets its worker go, as a hand-over ends it.
 async fn end(hosting: &Arc<Hosting>) -> Result<Ending> {
-    hosting.stop.cancel();
+    hosting.connected.token().cancel();
     hosting.tasks.stop_all().await;
     Ok(Ending::Ended)
 }
@@ -2170,18 +2283,18 @@ fn accept_queued(hosting: &Arc<Hosting>, listener: &UnixListener) -> usize {
     n
 }
 
-/// Answer `stream` on a task of its own, counted while it is open, and
-/// counted unanswered from its accept, before its task runs.
+/// Answer `stream` on a task of its own, counted open until the task
+/// ends, a panic too, and counted unanswered from its accept, before its
+/// task runs.
 fn connect(hosting: &Arc<Hosting>, stream: UnixStream) {
-    hosting.connections.fetch_add(1, Ordering::SeqCst);
+    let open = hosting.connections.open();
     let asking = hosting.unanswered.hold();
     let held = hosting.clone();
-    hosting.connected.spawn(async move {
+    hosting.connected.spawn(move |_| async move {
+        let _open = open;
         if let Err(e) = answer(&held, stream, asking).await {
             log(&format!("sluice host: a connection: {e:#}"));
         }
-        held.connections.fetch_sub(1, Ordering::SeqCst);
-        held.nudge.notify_one();
     });
 }
 
@@ -2234,9 +2347,10 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
         &tasks::open_dir(repository),
         std::env::current_exe().ok()?,
         hosting.settings.instance(),
-        std::rc::Rc::new(crate::retry::Policy::round()),
+        std::sync::Arc::new(crate::retry::Policy::round()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     );
     match bound {
         Ok(b) => Some(b.peer().repository),
@@ -2464,11 +2578,11 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             wants,
         } => {
             let held = hosting.clone();
-            let results = tokio::task::spawn_blocking(move || {
-                results_of(&held, &repository, &branch, &wants)
-            })
-            .await
-            .context("reading the results")?;
+            let results = hosting
+                .connected
+                .core_caught(move || results_of(&held, &repository, &branch, &wants))
+                .await
+                .unwrap_or_else(|panicked| Err(anyhow::anyhow!("reading the results: {panicked}")));
             let answer = match results {
                 Ok(lines) => Answer::Results(String::from_utf8_lossy(&lines).into_owned()),
                 Err(e) => Answer::Error(format!("{e:#}")),
@@ -2568,7 +2682,7 @@ impl subscription::Serves for Subscribed {
         if hosting.named.asked_only && kind != FollowKind::Run {
             let tasks = hosting.tasks.clone();
             let read = repository.clone();
-            hosting.connected.spawn(async move {
+            hosting.connected.spawn(move |_| async move {
                 tasks.read(&read, READ_TICK, read_for(), true).await;
             });
         }
@@ -2620,7 +2734,7 @@ async fn subscribe(
         folders,
         lines,
         sink,
-        hosting.stop.child_token(),
+        hosting.connected.token().child_token(),
     )
     .await
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -2640,9 +2754,10 @@ fn results_of(
         &tasks::open_dir(repository),
         std::env::current_exe()?,
         hosting.settings.instance(),
-        std::rc::Rc::new(crate::retry::Policy::round().recording_where_set()),
+        std::sync::Arc::new(crate::retry::Policy::round().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     )?;
     let state = bound
         .state
@@ -2689,27 +2804,55 @@ mod tests {
     /// daemon": a start afresh waits while a connection it took in has no
     /// answer, ends its wait once the last one has its answer, and waits
     /// for nothing where none asked.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_start_afresh_waits_for_each_request_it_took_in() {
-        let unanswered = Arc::new(Unanswered::new());
-        let within = |d| tokio::time::timeout(Duration::from_secs(d), unanswered.answered());
-        within(1).await.expect("none asked");
-        let first = unanswered.hold();
-        let second = unanswered.hold();
-        assert!(within(60).await.is_err(), "two have no answer");
-        drop(first);
-        assert!(within(60).await.is_err(), "one has no answer");
-        let waiting = tokio::spawn({
-            let unanswered = unanswered.clone();
-            async move { unanswered.answered().await }
+    #[test]
+    fn a_start_afresh_waits_for_each_request_it_took_in() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let unanswered = Arc::new(Unanswered::new());
+            let within = |d| tokio::time::timeout(Duration::from_secs(d), unanswered.answered());
+            within(1).await.expect("none asked");
+            let first = unanswered.hold();
+            let second = unanswered.hold();
+            assert!(within(60).await.is_err(), "two have no answer");
+            drop(first);
+            assert!(within(60).await.is_err(), "one has no answer");
+            let waiting = tokio::spawn({
+                let unanswered = unanswered.clone();
+                async move { unanswered.answered().await }
+            });
+            tokio::task::yield_now().await;
+            assert!(!waiting.is_finished(), "one has no answer");
+            drop(second);
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .expect("the last answer ends the wait")
+                .unwrap();
         });
-        tokio::task::yield_now().await;
-        assert!(!waiting.is_finished(), "one has no answer");
-        drop(second);
-        tokio::time::timeout(Duration::from_secs(1), waiting)
-            .await
-            .expect("the last answer ends the wait")
-            .unwrap();
+    }
+
+    /// `an-idle-host-process-ends@6928bb83d559`: a connection whose task
+    /// ends by a panic is counted open no more, and its close wakes the
+    /// host process's loop, which then finds no connection open.
+    #[test]
+    fn a_connection_that_ends_by_a_panic_is_not_counted() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let connections = Arc::new(Connections::new());
+            let answered = connections.open();
+            let open = connections.open();
+            let ended = kit.tasks().spawn(move |_| async move {
+                let _open = open;
+                panic!("a request the host cannot answer");
+            });
+            assert!(ended.await.expect_err("the task panics").is_panic());
+            assert!(!connections.none(), "the other connection is open");
+            tokio::time::timeout(Duration::ZERO, connections.closed())
+                .await
+                .expect("the panicked task's close wakes the loop");
+            drop(answered);
+            assert!(connections.none(), "no connection is counted open");
+            tokio::time::timeout(Duration::ZERO, connections.closed())
+                .await
+                .expect("the last close wakes the loop");
+        });
     }
 
     /// Design D14: a host process passes only when asked as the
@@ -2729,21 +2872,22 @@ mod tests {
     /// environment says, whatever the environment of the process it runs in.
     #[test]
     fn a_follower_over_a_given_client_reads_its_clients_environment() {
-        use std::ffi::OsString;
-        let dir = std::env::temp_dir().join(format!("sluice-follower-{}", std::process::id()));
-        let client = |sleep: Option<&str>| {
-            let mut env: Vec<(OsString, OsString)> = vec![
-                ("XDG_STATE_HOME".into(), dir.join("state").into()),
-                (USER_SCRATCH_VAR.into(), dir.join("scratch").into()),
-            ];
-            if let Some(v) = sleep {
-                env.push((ROUND_SLEEP_VAR.into(), v.into()));
-            }
-            client::Client::new(Path::new("/nonexistent/sluice"), env).unwrap()
-        };
-        assert!(Socketed::over(client(Some("record"))).asked_only());
-        assert!(!Socketed::over(client(None)).asked_only());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            use std::ffi::OsString;
+            let dir = kit.state().join("follower");
+            let client = |sleep: Option<&str>| {
+                let mut env: Vec<(OsString, OsString)> = vec![
+                    ("XDG_STATE_HOME".into(), dir.join("state").into()),
+                    (USER_SCRATCH_VAR.into(), dir.join("scratch").into()),
+                ];
+                if let Some(v) = sleep {
+                    env.push((ROUND_SLEEP_VAR.into(), v.into()));
+                }
+                client::Client::new(Path::new("/nonexistent/sluice"), env).unwrap()
+            };
+            assert!(Socketed::over(client(Some("record"))).asked_only());
+            assert!(!Socketed::over(client(None)).asked_only());
+        })
     }
 
     /// resident-reads, "An older one-shot read" and "An older watch",
@@ -2877,22 +3021,14 @@ mod tests {
         }
     }
 
-    /// A folder of the test's own, removed as it ends.
+    /// A folder of the test's own under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir =
-                std::env::temp_dir().join(format!("sluice-host-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(std::fs::canonicalize(&dir).unwrap())
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -2912,16 +3048,18 @@ mod tests {
     /// folder it holds is its own while it stands.
     #[test]
     fn a_folder_gone_or_made_again_is_not_the_host_processs() {
-        let dir = Scratch::new("folder-gone");
-        let host = dir.0.join("host");
-        std::fs::create_dir_all(&host).unwrap();
-        let held = Folder::open(&host).unwrap();
-        assert!(!folder_gone(&host, &held));
-        std::fs::rename(&host, dir.0.join("aside")).unwrap();
-        std::fs::create_dir_all(&host).unwrap();
-        assert!(folder_gone(&host, &held), "a folder made again");
-        std::fs::remove_dir_all(&host).unwrap();
-        assert!(folder_gone(&host, &held), "a folder gone");
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "folder-gone");
+            let host = dir.0.join("host");
+            std::fs::create_dir_all(&host).unwrap();
+            let held = Folder::open(&host).unwrap();
+            assert!(!folder_gone(&host, &held));
+            std::fs::rename(&host, dir.0.join("aside")).unwrap();
+            std::fs::create_dir_all(&host).unwrap();
+            assert!(folder_gone(&host, &held), "a folder made again");
+            std::fs::remove_dir_all(&host).unwrap();
+            assert!(folder_gone(&host, &held), "a folder gone");
+        })
     }
 
     /// host-process, "A host process records the newest sluice that has
@@ -2931,20 +3069,22 @@ mod tests {
     /// lowers it.
     #[test]
     fn the_newest_sluice_is_raised_and_never_lowered() {
-        let dir = Scratch::new("newest");
-        let folder = Folder::open(&dir.0).unwrap();
-        let read = || Newest::from_bytes(&folder.read(NEWEST).unwrap()).unwrap();
-        let of = |version: &str| Newest {
-            version: version.into(),
-            program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
-        };
-        folder.write(NEWEST, b"not a record").unwrap();
-        raise_newest(&folder, &of("2.0.0")).unwrap();
-        assert_eq!(read(), of("2.0.0"));
-        raise_newest(&folder, &of("3.0.0")).unwrap();
-        assert_eq!(read(), of("3.0.0"));
-        raise_newest(&folder, &of("1.0.0")).unwrap();
-        assert_eq!(read(), of("3.0.0"), "never lowered");
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "newest");
+            let folder = Folder::open(&dir.0).unwrap();
+            let read = || Newest::from_bytes(&folder.read(NEWEST).unwrap()).unwrap();
+            let of = |version: &str| Newest {
+                version: version.into(),
+                program: Some(PathBuf::from(format!("/opt/sluice-{version}"))),
+            };
+            folder.write(NEWEST, b"not a record").unwrap();
+            raise_newest(&folder, &of("2.0.0")).unwrap();
+            assert_eq!(read(), of("2.0.0"));
+            raise_newest(&folder, &of("3.0.0")).unwrap();
+            assert_eq!(read(), of("3.0.0"));
+            raise_newest(&folder, &of("1.0.0")).unwrap();
+            assert_eq!(read(), of("3.0.0"), "never lowered");
+        })
     }
 
     /// host-process, "An older command finds no host process answering"
@@ -2955,25 +3095,27 @@ mod tests {
     /// to remove; the newest, or a newer one, starts one.
     #[test]
     fn a_sluice_older_than_the_newest_starts_no_host_process_and_says_why() {
-        let dir = Scratch::new("refused-start");
-        let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
-        assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
-        std::fs::write(
-            paths.newest(),
-            r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
-        )
-        .unwrap();
-        let said = paths.refused_start("1.0.0").expect("an older sluice");
-        for words in [
-            "sluice 1.0.0 starts no host process".to_string(),
-            "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
-            "Run sluice 9.0.0 or newer".to_string(),
-            format!("remove {}", paths.newest().display()),
-        ] {
-            assert!(said.contains(&words), "{words:?} in {said}");
-        }
-        assert_eq!(paths.refused_start("9.0.0"), None);
-        assert_eq!(paths.refused_start("9.1.0"), None);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "refused-start");
+            let paths = Paths::of(&dir.0.join("state"), &dir.0.join("user")).unwrap();
+            assert_eq!(paths.refused_start("1.0.0"), None, "none has run");
+            std::fs::write(
+                paths.newest(),
+                r#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+            )
+            .unwrap();
+            let said = paths.refused_start("1.0.0").expect("an older sluice");
+            for words in [
+                "sluice 1.0.0 starts no host process".to_string(),
+                "sluice 9.0.0 has run as this host's process (/nowhere/sluice)".to_string(),
+                "Run sluice 9.0.0 or newer".to_string(),
+                format!("remove {}", paths.newest().display()),
+            ] {
+                assert!(said.contains(&words), "{words:?} in {said}");
+            }
+            assert_eq!(paths.refused_start("9.0.0"), None);
+            assert_eq!(paths.refused_start("9.1.0"), None);
+        })
     }
 
     /// host-process, "An older sluice asks a host process to hand over"
@@ -2983,28 +3125,31 @@ mod tests {
     /// versions and the sluice to run; a newer asker is answered.
     #[test]
     fn a_host_process_hands_over_to_no_sluice_older_than_the_newest() {
-        let dir = Scratch::new("refused-hand-over");
-        let folder = Folder::open(&dir.0).unwrap();
-        let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
-        assert!(
-            words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
-                && words.contains("no sluice older than 2.0.0"),
-            "{words}"
-        );
-        assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
-        folder
-            .write(
-                NEWEST,
-                br#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
-            )
-            .unwrap();
-        let words = refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
-        assert!(
-            words.contains("hands over to no sluice older than 9.0.0")
-                && words.contains("Run sluice 9.0.0 or newer"),
-            "{words}"
-        );
-        assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "refused-hand-over");
+            let folder = Folder::open(&dir.0).unwrap();
+            let words = refused_hand_over(&folder, "2.0.0", "1.0.0").expect("older than itself");
+            assert!(
+                words.contains("sluice 1.0.0 asked this host process, sluice 2.0.0, to hand over")
+                    && words.contains("no sluice older than 2.0.0"),
+                "{words}"
+            );
+            assert_eq!(refused_hand_over(&folder, "2.0.0", "3.0.0"), None);
+            folder
+                .write(
+                    NEWEST,
+                    br#"{"version":"9.0.0","program":"/nowhere/sluice"}"#,
+                )
+                .unwrap();
+            let words =
+                refused_hand_over(&folder, "2.0.0", "3.0.0").expect("older than the newest");
+            assert!(
+                words.contains("hands over to no sluice older than 9.0.0")
+                    && words.contains("Run sluice 9.0.0 or newer"),
+                "{words}"
+            );
+            assert_eq!(refused_hand_over(&folder, "2.0.0", "9.0.0"), None);
+        })
     }
 
     /// host-daemon, "A second daemon", "A host process a wait started" and
@@ -3124,12 +3269,14 @@ mod tests {
     /// same.
     #[test]
     fn a_daemon_started_in_no_repository_notes_nothing() {
-        let dir = Scratch::new("note-nowhere");
-        let nowhere = dir.0.join("nowhere");
-        std::fs::create_dir_all(&nowhere).unwrap();
-        // `note_in` notes only the repository this finds, and it finds
-        // none: the daemon's start goes on with nothing noted.
-        assert!(repository_of(&nowhere).is_err());
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "note-nowhere");
+            let nowhere = dir.0.join("nowhere");
+            std::fs::create_dir_all(&nowhere).unwrap();
+            // `note_in` notes only the repository this finds, and it finds
+            // none: the daemon's start goes on with nothing noted.
+            assert!(repository_of(&nowhere).is_err());
+        })
     }
 
     /// A take-up of the settings in `file`, now holding them, whose words
@@ -3163,70 +3310,72 @@ mod tests {
     /// held as the file's, and the take-up is said once, naming the file
     /// and the tables. "A key that holds no private key": settings that do
     /// not bind leave all it holds, said once with the file and why.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
-        let dir = Scratch::new("take-up");
-        let file = dir.0.join("config.toml");
-        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
-        let (mut take_up, said) = taking_up(&file);
-        let room = Shared::new(Room::new(1, 0));
-        let settings = tasks::Settings::new(take_up.settings.held().clone());
-        // A run under test holds the one part of the bound it was started
-        // under; a second waits.
-        use sluice_seams::RunKind;
-        let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
-        let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
-        assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
+    #[test]
+    fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let dir = Scratch::new(kit.state(), "take-up");
+            let file = dir.0.join("config.toml");
+            std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+            let (mut take_up, said) = taking_up(&file);
+            let room = Shared::new(Room::new(1, 0));
+            let settings = tasks::Settings::new(take_up.settings.held().clone());
+            // A run under test holds the one part of the bound it was started
+            // under; a second waits.
+            use sluice_seams::RunKind;
+            let (a, b) = (Path::new("/host/a.git"), Path::new("/host/b.git"));
+            let first = room.hold(RunKind::Queue, a, "main").unwrap().expect("room");
+            assert!(room.hold(RunKind::Queue, b, "main").unwrap().is_none());
 
-        std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
-        let two = Instance::from_host(Some(&file), 8, 8).unwrap();
-        let tables = take_up.settings.held().changed_tables(&two);
-        assert_eq!(tables, ["[runs]"]);
-        take_up.binding = binding(two, tables, Ok(()));
-        let bound = take_up.bound().await;
-        let taken = take_up.landed(&room, &settings, bound);
-        assert!(matches!(taken, Taken::Done));
-        assert_eq!(room.lock().bound(), 2);
-        // The first run keeps its part, and the next admission is under the
-        // bound taken up: the second starts beside it.
-        let second = room.hold(RunKind::Queue, b, "main").unwrap();
-        assert!(second.is_some(), "the next admission takes the new bound");
-        drop((first, second));
-        let (taken_up, held) = settings.current();
-        assert_eq!(
-            (taken_up, held.bound),
-            (1, 2),
-            "every worker binds it afresh"
-        );
-        assert_eq!(take_up.settings.held().bound, 2);
-        assert_eq!(
-            *said.lock().unwrap(),
-            [format!(
-                "sluice: took up the host's settings in {}: [runs] changed",
-                file.display()
-            )]
-        );
+            std::fs::write(&file, "[runs]\nmax = 2\n").unwrap();
+            let two = Instance::from_host(Some(&file), 8, 8).unwrap();
+            let tables = take_up.settings.held().changed_tables(&two);
+            assert_eq!(tables, ["[runs]"]);
+            take_up.binding = binding(two, tables, Ok(()));
+            let bound = take_up.bound().await;
+            let taken = take_up.landed(&room, &settings, bound);
+            assert!(matches!(taken, Taken::Done));
+            assert_eq!(room.lock().bound(), 2);
+            // The first run keeps its part, and the next admission is under the
+            // bound taken up: the second starts beside it.
+            let second = room.hold(RunKind::Queue, b, "main").unwrap();
+            assert!(second.is_some(), "the next admission takes the new bound");
+            drop((first, second));
+            let (taken_up, held) = settings.current();
+            assert_eq!(
+                (taken_up, held.bound),
+                (1, 2),
+                "every worker binds it afresh"
+            );
+            assert_eq!(take_up.settings.held().bound, 2);
+            assert_eq!(
+                *said.lock().unwrap(),
+                [format!(
+                    "sluice: took up the host's settings in {}: [runs] changed",
+                    file.display()
+                )]
+            );
 
-        std::fs::write(&file, "[runs]\nmax = 3\n").unwrap();
-        let three = Instance::from_host(Some(&file), 8, 8).unwrap();
-        take_up.binding = binding(
-            three,
-            vec!["[runs]"],
-            Err("app.pem holds no private key".into()),
-        );
-        let bound = take_up.bound().await;
-        take_up.landed(&room, &settings, bound);
-        assert_eq!(room.lock().bound(), 2, "the bound held");
-        assert_eq!(settings.current().0, 1, "nothing more taken up");
-        let said = said.lock().unwrap().clone();
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(
-            said[1].contains(&format!(
-                "{} is refused, so the host process keeps the settings it holds",
-                file.display()
-            )) && said[1].contains("app.pem holds no private key"),
-            "{said:?}"
-        );
+            std::fs::write(&file, "[runs]\nmax = 3\n").unwrap();
+            let three = Instance::from_host(Some(&file), 8, 8).unwrap();
+            take_up.binding = binding(
+                three,
+                vec!["[runs]"],
+                Err("app.pem holds no private key".into()),
+            );
+            let bound = take_up.bound().await;
+            take_up.landed(&room, &settings, bound);
+            assert_eq!(room.lock().bound(), 2, "the bound held");
+            assert_eq!(settings.current().0, 1, "nothing more taken up");
+            let said = said.lock().unwrap().clone();
+            assert_eq!(said.len(), 2, "{said:?}");
+            assert!(
+                said[1].contains(&format!(
+                    "{} is refused, so the host process keeps the settings it holds",
+                    file.display()
+                )) && said[1].contains("app.pem holds no private key"),
+                "{said:?}"
+            );
+        });
     }
 
     /// settings-take-up, "The host process sends to the collector it is
@@ -3237,61 +3386,63 @@ mod tests {
     /// up nothing of it. One that does not bind, or whose image could not
     /// start, leaves all it holds, said once with the file, the tables and
     /// why.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_change_of_telemetry_is_handed_to_an_image_started_afresh() {
-        let dir = Scratch::new("take-up-afresh");
-        let file = dir.0.join("config.toml");
-        std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
-        let (mut take_up, said) = taking_up(&file);
-        let room = Shared::new(Room::new(1, 0));
-        let held = take_up.settings.held().clone();
-        let settings = tasks::Settings::new(held.clone());
+    #[test]
+    fn a_change_of_telemetry_is_handed_to_an_image_started_afresh() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let dir = Scratch::new(kit.state(), "take-up-afresh");
+            let file = dir.0.join("config.toml");
+            std::fs::write(&file, "[runs]\nmax = 1\n").unwrap();
+            let (mut take_up, said) = taking_up(&file);
+            let room = Shared::new(Room::new(1, 0));
+            let held = take_up.settings.held().clone();
+            let settings = tasks::Settings::new(held.clone());
 
-        take_up.binding = binding(held.clone(), vec!["[telemetry]"], Ok(()));
-        let bound = take_up.bound().await;
-        let Taken::HandOver(tables) = take_up.landed(&room, &settings, bound) else {
-            panic!("a change of [telemetry] taken up in place");
-        };
-        assert_eq!(tables, ["[telemetry]"]);
-        assert_eq!(settings.current().0, 0, "nothing taken up in place");
-        assert_eq!(
-            *said.lock().unwrap(),
-            [format!(
-                "sluice: {} changed [telemetry], which the host process takes up by starting \
-                 afresh in place",
-                file.display()
-            )]
-        );
+            take_up.binding = binding(held.clone(), vec!["[telemetry]"], Ok(()));
+            let bound = take_up.bound().await;
+            let Taken::HandOver(tables) = take_up.landed(&room, &settings, bound) else {
+                panic!("a change of [telemetry] taken up in place");
+            };
+            assert_eq!(tables, ["[telemetry]"]);
+            assert_eq!(settings.current().0, 0, "nothing taken up in place");
+            assert_eq!(
+                *said.lock().unwrap(),
+                [format!(
+                    "sluice: {} changed [telemetry], which the host process takes up by starting \
+                     afresh in place",
+                    file.display()
+                )]
+            );
 
-        take_up.binding = binding(
-            held.clone(),
-            vec!["[runs]", "[forge]", "[telemetry]"],
-            Err("app.pem holds no private key".into()),
-        );
-        let bound = take_up.bound().await;
-        assert!(matches!(
-            take_up.landed(&room, &settings, bound),
-            Taken::Done
-        ));
-        take_up.not_handed(
-            &["[telemetry]"],
-            "it could not start afresh",
-            "no such file",
-        );
-        let said = said.lock().unwrap().clone();
-        assert_eq!(
-            said[1],
-            format!(
-                "sluice: warning: {} changed [runs], [forge], [telemetry], which the host \
-                 process takes up only by handing over, and its settings do not bind, so it \
-                 keeps the settings it holds until the file changes: app.pem holds no private key",
-                file.display()
-            )
-        );
-        assert!(
-            said[2].contains("changed [telemetry], which the host process takes up only by handing over, and it could not start afresh"),
-            "{said:?}"
-        );
-        assert_eq!((room.lock().bound(), settings.current().0), (1, 0));
+            take_up.binding = binding(
+                held.clone(),
+                vec!["[runs]", "[forge]", "[telemetry]"],
+                Err("app.pem holds no private key".into()),
+            );
+            let bound = take_up.bound().await;
+            assert!(matches!(
+                take_up.landed(&room, &settings, bound),
+                Taken::Done
+            ));
+            take_up.not_handed(
+                &["[telemetry]"],
+                "it could not start afresh",
+                "no such file",
+            );
+            let said = said.lock().unwrap().clone();
+            assert_eq!(
+                said[1],
+                format!(
+                    "sluice: warning: {} changed [runs], [forge], [telemetry], which the host \
+                     process takes up only by handing over, and its settings do not bind, so it \
+                     keeps the settings it holds until the file changes: app.pem holds no private key",
+                    file.display()
+                )
+            );
+            assert!(
+                said[2].contains("changed [telemetry], which the host process takes up only by handing over, and it could not start afresh"),
+                "{said:?}"
+            );
+            assert_eq!((room.lock().bound(), settings.current().0), (1, 0));
+        });
     }
 }

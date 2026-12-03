@@ -11,13 +11,11 @@
 //! declines is `[remote rejected]`, with the hook's words; a remote whose
 //! address holds no repository `does not appear to be a git repository`.
 //! Every fetch refspec is taken as forced, as each of sluice's is.
-
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Result};
 use gix::ObjectId;
@@ -26,32 +24,33 @@ use sluice_seams::Rev;
 use super::{Call, PushedRefs, Reach, Reached, Transport, Tried};
 use crate::profiles::local_refs::LocalRefs;
 use crate::scratch_repo::ScratchRepo;
+use crate::Locked as _;
 
 /// The fake way to every remote of a test.
 #[derive(Default)]
 pub(crate) struct Remotes {
     /// Each call made, its command line after `git` as git would run it.
-    calls: RefCell<Vec<Vec<String>>>,
+    calls: Mutex<Vec<Vec<String>>>,
     /// The refs a remote's hook declines, by the remote's path, with what
     /// the hook says.
-    declines: RefCell<BTreeMap<(PathBuf, String), String>>,
+    declines: Mutex<BTreeMap<(PathBuf, String), String>>,
 }
 
 impl Remotes {
-    pub fn new() -> std::rc::Rc<Remotes> {
-        std::rc::Rc::default()
+    pub fn new() -> std::sync::Arc<Remotes> {
+        std::sync::Arc::default()
     }
 
     /// Each call made so far, its command line after `git`.
     pub fn calls(&self) -> Vec<Vec<String>> {
-        self.calls.borrow().clone()
+        self.calls.locked().clone()
     }
 
     /// How many calls so far began with `verb`: `fetch`, `push` or
     /// `ls-remote`.
     pub fn made(&self, verb: &str) -> usize {
         self.calls
-            .borrow()
+            .locked()
             .iter()
             .filter(|l| l.first().map(String::as_str) == Some(verb))
             .count()
@@ -61,14 +60,14 @@ impl Remotes {
     /// its hook saying `words`.
     pub fn decline(&self, remote: &Path, name: &str, words: &str) {
         self.declines
-            .borrow_mut()
+            .locked()
             .insert((remote.to_path_buf(), name.into()), words.into());
     }
 }
 
 impl Transport for Remotes {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
-        self.calls.borrow_mut().push(call.line(reach.remote));
+        self.calls.locked().push(call.line(reach.remote));
         let local = LocalRefs::open(reach.git_dir)?;
         let url = match local.remotes()?.iter().any(|r| r == reach.remote) {
             true => local.remote_url(reach.remote)?,
@@ -80,7 +79,7 @@ impl Transport for Remotes {
             Ok(remote) => match call {
                 Call::Fetch { refspecs, prune } => fetch(&local, &remote, refspecs, *prune)?,
                 Call::Push { refspec, lease } => {
-                    let declined = self.declines.borrow().iter().find_map(|((at, name), w)| {
+                    let declined = self.declines.locked().iter().find_map(|((at, name), w)| {
                         (*at == path && refspec.ends_with(&format!(":{name}"))).then(|| w.clone())
                     });
                     push(&local, &remote, &url, refspec, *lease, declined)?
@@ -358,25 +357,37 @@ fn descends(repo: &gix::Repository, tip: ObjectId, old: ObjectId) -> Result<bool
 }
 
 /// A remote, `origin`, and the hosts that clone it, each a repository
-/// built in the test's process with gix, reached through one fake way.
+/// built in the test's process with gix under the kit's state folder,
+/// reached through one fake way, each program run through the kit's
+/// scripted child call.
 pub(crate) struct World {
-    pub remotes: Rc<Remotes>,
+    pub remotes: Arc<Remotes>,
     pub origin: ScratchRepo,
     name: String,
+    state: PathBuf,
+    programs: crate::programs::Programs,
 }
 
 impl World {
-    /// `origin`, its `main` a commit holding `files`; `name`, distinct
-    /// for each test, names the test's folders.
-    pub fn new(name: &str, files: &[(&str, &str)]) -> World {
-        let origin = ScratchRepo::new(&format!("{name}-origin"));
+    /// `origin`, its `main` a commit holding `files`, in `kit`'s state
+    /// folder; `name` names the test's folders.
+    pub fn new(kit: &weir_resident::kit::Kit, name: &str, files: &[(&str, &str)]) -> World {
+        let origin = ScratchRepo::new(kit.state(), &format!("{name}-origin"));
         let main = origin.commit(&[], files);
         origin.set_ref("refs/heads/main", &main);
         World {
             remotes: Remotes::new(),
             origin,
             name: name.into(),
+            state: kit.state().to_path_buf(),
+            programs: crate::kit_programs(kit),
         }
+    }
+
+    /// The programs of the kit's scripted child call, which a profile of
+    /// the world runs its programs through.
+    pub fn programs(&self) -> crate::programs::Programs {
+        self.programs.clone()
     }
 
     /// A host's clone of `origin`, as `git clone` leaves one: the remote
@@ -384,7 +395,7 @@ impl World {
     /// `main` at origin's. The clone's own fetch is not among the calls
     /// the world's way counts.
     pub fn clone(&self, host: &str) -> ScratchRepo {
-        let repo = ScratchRepo::new(&format!("{}-{host}", self.name));
+        let repo = ScratchRepo::new(&self.state, &format!("{}-{host}", self.name));
         repo.config(&format!(
             "[remote \"origin\"]\n\turl = {}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
             self.origin.path().display()
@@ -457,16 +468,17 @@ impl World {
     pub fn pushed_as(
         &self,
         repo: &ScratchRepo,
-        identity: Option<Rc<dyn crate::identity::Identity>>,
+        identity: Option<Arc<dyn crate::identity::Identity>>,
     ) -> PushedRefs {
         let identity = identity.map(|i| (i, PathBuf::from("sluice")));
-        let policy = Rc::new(crate::retry::Policy::command().recording());
+        let policy = Arc::new(crate::retry::Policy::command().recording());
         PushedRefs::open_through(
             repo.path(),
             "origin",
             identity,
             policy,
             self.remotes.clone(),
+            self.programs.clone(),
         )
         .unwrap()
     }

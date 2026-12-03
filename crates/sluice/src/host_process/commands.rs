@@ -28,8 +28,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -37,6 +35,7 @@ use anyhow::{anyhow, bail, Result};
 use sluice_seams::RunKind;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::ask::{Here, Holding, Holds, HostProcess};
 use super::pass::Report;
@@ -50,10 +49,6 @@ use crate::{Cli, Command};
 /// soon a run's output reaches its client (design D1). Any other command
 /// pauses as it paused in its own process, its tick ([`crate::tick`]).
 const STREAM: Duration = Duration::from_millis(200);
-
-/// How often a pause looks whether its client closed the connection or
-/// the host process stops (design D4).
-const LOOK: Duration = Duration::from_millis(20);
 
 /// Whether `request` is a session's command that `sluice host` runs.
 pub fn is_command(request: &Request) -> bool {
@@ -202,6 +197,7 @@ fn call_of(request: Request) -> Option<Call> {
 /// Answer the session's command `request` on its connection (design D1
 /// to D4): the lines it writes as they come, then its `output`; nothing
 /// more where the client closed the connection or the host process stops.
+/// A panic of the command answers its words.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
@@ -218,14 +214,17 @@ pub(crate) async fn answer(
     let dir = match call.equip {
         true => {
             let folder = call.folder.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::profiles::worktree_top(&folder, &crate::runs::System)
-                    .ok()
-                    .flatten()
-                    .map_or(folder, PathBuf::from)
-            })
-            .await
-            .unwrap_or_else(|_| call.folder.clone())
+            let programs = hosting.programs.clone();
+            hosting
+                .connected
+                .core_caught(move || {
+                    crate::profiles::worktree_top(&folder, &programs)
+                        .ok()
+                        .flatten()
+                        .map_or(folder, PathBuf::from)
+                })
+                .await
+                .unwrap_or_else(|_| call.folder.clone())
         }
         false => call.folder.clone(),
     };
@@ -238,13 +237,19 @@ pub(crate) async fn answer(
         "sluice host: {}: runs {said}",
         repository.display()
     ));
-    let stopped = Arc::new(AtomicBool::new(false));
+    // The command's stop token, a child of its connection's: the client's
+    // close cancels it, and the host's stop cancels the connection's.
+    let stopped = hosting.connected.token().child_token();
     let (sender, sent) = mpsc::unbounded_channel::<Answer>();
     let running = {
-        let (hosting, stopped) = (hosting.clone(), stopped.clone());
+        let (held, stopped) = (hosting.clone(), stopped.clone());
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || {
-            run(&hosting, &repository, &dir, call, sender, stopped, runtime)
+        let tasks = hosting.connected.clone();
+        hosting.connected.spawn(move |_| async move {
+            tasks
+                .core_caught(move || run(&held, &repository, &dir, call, sender, stopped, runtime))
+                .await
+                .unwrap_or_else(|panicked| failed(&format!("the command ended: {panicked}"), json))
         })
     };
     relay(
@@ -252,7 +257,7 @@ pub(crate) async fn answer(
         sent,
         running,
         super::closed(lines),
-        &hosting.stop,
+        hosting.connected.token(),
         &stopped,
         json,
     )
@@ -261,17 +266,17 @@ pub(crate) async fn answer(
 
 /// Send the command's answers to its client as they come, then its
 /// `output` (design D1 to D4). Where the client closed its side, as its
-/// Ctrl-C does, the command is `stopped`, and what it says of its stop
-/// still reaches the client with its `output`. Where the client is gone,
-/// or the host process stops (`stop`), the command is stopped and no
-/// `output` is sent.
+/// Ctrl-C does, the command's token `stopped` is cancelled, and what it
+/// says of its stop still reaches the client with its `output`. Where the
+/// client is gone, or the host process stops (`stop`, the parent of
+/// `stopped`), the command is stopped and no `output` is sent.
 async fn relay(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     mut sent: mpsc::UnboundedReceiver<Answer>,
     mut running: tokio::task::JoinHandle<Output>,
     closed: impl std::future::Future<Output = ()>,
-    stop: &tokio_util::sync::CancellationToken,
-    stopped: &AtomicBool,
+    stop: &CancellationToken,
+    stopped: &CancellationToken,
     json: bool,
 ) -> Result<()> {
     tokio::pin!(closed);
@@ -284,7 +289,7 @@ async fn relay(
                 Some(answer) => {
                     if !gone && super::send(writer, &answer).await.is_err() {
                         gone = true;
-                        stopped.store(true, Ordering::SeqCst);
+                        stopped.cancel();
                     }
                 }
                 None => drained = true,
@@ -292,11 +297,10 @@ async fn relay(
             ran = &mut running => break ran,
             () = &mut closed, if !shut => {
                 shut = true;
-                stopped.store(true, Ordering::SeqCst);
+                stopped.cancel();
             }
             () = stop.cancelled(), if !stopping => {
                 stopping = true;
-                stopped.store(true, Ordering::SeqCst);
             }
         }
     };
@@ -321,7 +325,7 @@ fn run(
     dir: &Path,
     call: Call,
     sender: mpsc::UnboundedSender<Answer>,
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
     runtime: tokio::runtime::Handle,
 ) -> Output {
     let Call {
@@ -364,12 +368,16 @@ fn run(
                 call.take().expect("the command runs once");
             crate::caller::in_folder(caller, Some(folder.clone()), || {
                 crate::profiles::checks::with_run_env(run_env, || -> Result<i32> {
-                    let bound = bind(hosting, repository, dir, runtime, stopped.clone())?;
+                    let bound = bind(hosting, repository, dir, runtime.clone(), stopped.clone())?;
                     let every = match &cli.command {
                         Some(Command::Exec { .. }) => STREAM,
                         command => crate::tick(command.as_ref()),
                     };
-                    let pause = Stopping { stopped, every };
+                    let pause = Stopping {
+                        stopped,
+                        every,
+                        runtime,
+                    };
                     crate::run(
                         cli,
                         bound.seams(),
@@ -405,7 +413,7 @@ fn bind(
     repository: &Path,
     dir: &Path,
     runtime: tokio::runtime::Handle,
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
 ) -> Result<crate::profiles::Bound> {
     // A command reads the host's settings as its command read them as it
     // started (rule core.54).
@@ -415,9 +423,10 @@ fn bind(
         dir,
         std::env::current_exe()?,
         settings,
-        Rc::new(crate::retry::Policy::command().recording_where_set()),
+        Arc::new(crate::retry::Policy::command().recording_where_set()),
         &hosting.tokens,
         Some(&hosting.stores),
+        &hosting.programs,
     )?;
     Ok(crate::profiles::Bound {
         tests: bound
@@ -473,22 +482,27 @@ impl Write for Streamed {
 
 /// A command's pause of `every`, ended at once where its client closed the
 /// connection or the host process stops, as Ctrl-C ended the command's own
-/// (design D4).
+/// (design D4): the command's stop token, and the runtime its pause waits
+/// through.
 struct Stopping {
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
     every: Duration,
+    runtime: tokio::runtime::Handle,
 }
 
 impl crate::Pause for Stopping {
+    /// Waits, through the runtime, for the first of tokio's sleep of
+    /// `every` and the stop token's cancel: true where the pause ran its
+    /// course, false where the command stops.
     fn pause(&self) -> bool {
-        let until = std::time::Instant::now() + self.every;
-        while std::time::Instant::now() < until {
-            if self.stopped.load(Ordering::SeqCst) {
-                return false;
+        let (stopped, every) = (self.stopped.clone(), self.every);
+        self.runtime.block_on(async move {
+            tokio::select! {
+                biased;
+                () = stopped.cancelled() => false,
+                () = tokio::time::sleep(every) => !stopped.is_cancelled(),
             }
-            std::thread::sleep(LOOK);
-        }
-        !self.stopped.load(Ordering::SeqCst)
+        })
     }
 }
 
@@ -498,7 +512,7 @@ struct Running {
     hosting: Arc<Hosting>,
     repository: PathBuf,
     runtime: tokio::runtime::Handle,
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
 }
 
 impl HostProcess for Running {
@@ -611,7 +625,7 @@ struct Waiting {
     said: Option<Why>,
     changed: tokio::sync::watch::Receiver<u64>,
     runtime: tokio::runtime::Handle,
-    stopped: Arc<AtomicBool>,
+    stopped: CancellationToken,
 }
 
 impl Waiting {
@@ -628,7 +642,7 @@ impl Holding for Waiting {
         let Some(waiter) = self.waiter else {
             bail!("the slot was held already");
         };
-        if self.stopped.load(Ordering::SeqCst) {
+        if self.stopped.is_cancelled() {
             self.let_go();
             return Ok(None);
         }
@@ -658,9 +672,12 @@ impl Holding for Waiting {
         let lapse = self.room.lock().next_lapse();
         let now = Instant::now();
         let until = lapse.map_or(wait, |l| wait.min(l.saturating_duration_since(now)));
-        let mut changed = self.changed.clone();
+        let (mut changed, stopped) = (self.changed.clone(), self.stopped.clone());
         self.runtime.block_on(async {
-            let _ = tokio::time::timeout(until, changed.changed()).await;
+            tokio::select! {
+                _ = tokio::time::timeout(until, changed.changed()) => {}
+                () = stopped.cancelled() => {}
+            }
         });
         Ok(None)
     }
@@ -692,13 +709,11 @@ mod tests {
     /// says it was stopped and ends with Ctrl-C's exit.
     fn command(
         sender: mpsc::UnboundedSender<Answer>,
-        stopped: Arc<AtomicBool>,
+        stopped: CancellationToken,
     ) -> tokio::task::JoinHandle<Output> {
         tokio::spawn(async move {
             let _ = sender.send(Answer::Stdout("checking\n".into()));
-            while !stopped.load(Ordering::SeqCst) {
-                tokio::time::sleep(LOOK).await;
-            }
+            stopped.cancelled().await;
             let _ = sender.send(Answer::Stderr(
                 "stopped: the run was ended; nothing recorded".into(),
             ));
@@ -719,14 +734,14 @@ mod tests {
     async fn a_client_that_closes_its_side_stops_the_command_and_still_hears_it() {
         let (client, mut host) = tokio::io::duplex(1 << 16);
         let (sender, sent) = mpsc::unbounded_channel();
-        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = CancellationToken::new();
+        let stopped = stop.child_token();
         let running = command(sender, stopped.clone());
-        let stop = tokio_util::sync::CancellationToken::new();
         relay(&mut host, sent, running, async {}, &stop, &stopped, false)
             .await
             .expect("relayed");
         drop(host);
-        assert!(stopped.load(Ordering::SeqCst));
+        assert!(stopped.is_cancelled());
         let got = read_all(client).await;
         assert_eq!(got.len(), 3, "{got:?}");
         assert_eq!(got[0], Answer::Stdout("checking\n".into()));
@@ -748,9 +763,9 @@ mod tests {
         let (client, mut host) = tokio::io::duplex(1 << 16);
         drop(client);
         let (sender, sent) = mpsc::unbounded_channel();
-        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = CancellationToken::new();
+        let stopped = stop.child_token();
         let running = command(sender, stopped.clone());
-        let stop = tokio_util::sync::CancellationToken::new();
         relay(
             &mut host,
             sent,
@@ -762,7 +777,7 @@ mod tests {
         )
         .await
         .expect("relayed");
-        assert!(stopped.load(Ordering::SeqCst));
+        assert!(stopped.is_cancelled());
     }
 
     /// Design D4 (`workers-end-with-their-owner@292e869158d6`): a host
@@ -774,9 +789,9 @@ mod tests {
     async fn a_host_process_that_stops_stops_the_command_and_sends_no_output() {
         let (client, mut host) = tokio::io::duplex(1 << 16);
         let (sender, sent) = mpsc::unbounded_channel();
-        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = CancellationToken::new();
+        let stopped = stop.child_token();
         let running = command(sender, stopped.clone());
-        let stop = tokio_util::sync::CancellationToken::new();
         stop.cancel();
         relay(
             &mut host,
@@ -790,7 +805,7 @@ mod tests {
         .await
         .expect("relayed");
         drop(host);
-        assert!(stopped.load(Ordering::SeqCst));
+        assert!(stopped.is_cancelled());
         let got = read_all(client).await;
         assert!(
             got.iter().all(|a| !matches!(a, Answer::Output(_))),
@@ -801,28 +816,60 @@ mod tests {
     /// The change `sluice-host-runs-a-sessions-checks`, design D3, D4: a
     /// session's wait for a slot whose client stopped it lets its wait go
     /// at its next look, so it is counted nowhere.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
-        let room = Shared::new(super::super::room::Room::new(1, 0));
-        let repository = PathBuf::from("/host/r.git");
-        let waiter = room.lock().wait(&repository, Some("main"));
-        assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
-        let mut waiting = Waiting {
-            room: room.clone(),
-            repository: repository.clone(),
-            branch: "main".into(),
-            waiter: Some(waiter),
-            said: None,
-            changed: room.subscribe(),
-            runtime: tokio::runtime::Handle::current(),
-            stopped: Arc::new(AtomicBool::new(true)),
-        };
-        assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
-        assert_eq!(
-            room.lock().waiting(Instant::now()).sessions,
-            0,
-            "counted nowhere"
-        );
-        assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
+    #[test]
+    fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let room = Shared::new(super::super::room::Room::new(1, 0));
+            let repository = PathBuf::from("/host/r.git");
+            let waiter = room.lock().wait(&repository, Some("main"));
+            assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
+            let mut waiting = Waiting {
+                room: room.clone(),
+                repository: repository.clone(),
+                branch: "main".into(),
+                waiter: Some(waiter),
+                said: None,
+                changed: room.subscribe(),
+                runtime: tokio::runtime::Handle::current(),
+                stopped: {
+                    let stopped = CancellationToken::new();
+                    stopped.cancel();
+                    stopped
+                },
+            };
+            assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
+            assert_eq!(
+                room.lock().waiting(Instant::now()).sessions,
+                0,
+                "counted nowhere"
+            );
+            assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
+        });
+    }
+
+    /// Design D4: a command's pause ends at once at its stop, waiting on the
+    /// stop token, not on a look again and again: a pause of an hour whose
+    /// token is cancelled returns false with no hour passed on the kit's
+    /// clock.
+    #[test]
+    fn a_commands_pause_ends_at_its_stop() {
+        use crate::Pause as _;
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let stopped = CancellationToken::new();
+            let pause = Stopping {
+                stopped: stopped.clone(),
+                every: Duration::from_secs(60 * 60),
+                runtime: tokio::runtime::Handle::current(),
+            };
+            let (paused, ()) = tokio::join!(kit.tasks().core(move || pause.pause()), async {
+                stopped.cancel()
+            });
+            assert!(!paused, "the pause says that the command stops");
+            assert!(
+                kit.clock().elapsed() < Duration::from_secs(60 * 60),
+                "{:?} passed",
+                kit.clock().elapsed()
+            );
+        });
     }
 }

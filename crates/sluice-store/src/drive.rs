@@ -30,11 +30,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{anyhow, bail, Result};
 use livestore_schema::EventInput;
 use tokio::runtime::Handle;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::TaskTracker;
 use weir_attach::{read_attachment, HostKey, KeyError, KeyName, KeyStore, Words};
 use weir_resident::store::{OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
+use weir_resident::tasks::Tasks;
 
 use crate::tables;
 use crate::written::Event;
@@ -120,30 +119,37 @@ impl fmt::Display for Drive {
 /// opened by the host process alone, through `weir-resident`: each opened
 /// at its first commit, and held open until [`Stores::shut`]. A commit
 /// after a shut opens the store again: the host process goes on where it
-/// could not hand over. Every store's end runs on one tracker, under one
-/// stop token, which a drop of the stores cancels.
+/// could not hand over. Every store opens under one scope of the
+/// resident's tasks, which a shut stops and a drop of the stores cancels,
+/// and a commit after a shut opens its store under a new scope
+/// (`a-resident-tracks-its-tasks-with-tokio-util-and-uses-no-actor-crate@c8571790c0d3`).
 pub struct Stores {
     host: PathBuf,
     accounts: Option<Accounts>,
+    /// The runtime of the resident's tasks, which a call from its pool for
+    /// blocking work blocks on.
     runtime: Handle,
-    tasks: TaskTracker,
-    stop: CancellationToken,
+    /// The resident's tasks, of which each scope of the stores is one.
+    tasks: Tasks,
+    /// The scope the stores open under now.
+    scope: Mutex<Tasks>,
     open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
     say: Box<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Stores {
     /// The stores kept under `host/stores/`, `host` the host process's
-    /// folder, each booted on `runtime`, reading no `host.toml`: a host
+    /// folder, each opened under a scope of `tasks`, the resident's tasks,
+    /// on the runtime this is called in, reading no `host.toml`: a host
     /// that was never attached. What fails of them is said through
     /// `tracing::warn!`.
-    pub fn new(host: &Path, runtime: Handle) -> Stores {
+    pub fn new(host: &Path, tasks: &Tasks) -> Stores {
         Stores {
             host: host.to_path_buf(),
             accounts: None,
-            runtime,
-            tasks: TaskTracker::new(),
-            stop: CancellationToken::new(),
+            runtime: Handle::current(),
+            tasks: tasks.clone(),
+            scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
             say: Box::new(|line| tracing::warn!("{line}")),
         }
@@ -240,7 +246,7 @@ impl Stores {
     /// first commit, and returns once its leader holds them on disk. A
     /// store that does not open fails this commit, and is tried again at
     /// the next. It blocks the calling thread, which is not one of the
-    /// runtime's: a write's call on the pool for blocking work.
+    /// runtime's: a write's core call on the pool for blocking work.
     pub fn commit(&self, drive: &Drive, events: Vec<Event>) -> Result<()> {
         if events.is_empty() {
             return Ok(());
@@ -258,7 +264,10 @@ impl Stores {
     /// so a host that attaches, or a drive that a `host.toml` adds or drops,
     /// takes effect at the drive's next commit, with no restart. A
     /// `host.toml` that does not read, where none that reads names the
-    /// drive, shuts the store and fails the call. `weir-resident` fixes a
+    /// drive, shuts the store and fails the call. A store whose shut
+    /// returns with LiveStore's lock still held fails the call where it
+    /// would open again, and is said where it only shuts, so no second
+    /// store opens on a held lock. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
     /// `weir-resident`, one owner that both call (design decision 6 of
@@ -273,7 +282,9 @@ impl Stores {
             Ok(attaching) => attaching,
             Err(error) => {
                 if let Some(store) = open.remove(drive) {
-                    self.runtime.block_on(store.shut());
+                    if let Err(held) = self.runtime.block_on(store.shut()) {
+                        (self.say)(&held.to_string());
+                    }
                 }
                 return Err(error);
             }
@@ -286,14 +297,19 @@ impl Stores {
                 return Ok(store.clone());
             }
             let store = open.remove(drive).expect("just found");
-            self.runtime.block_on(store.shut());
+            self.runtime.block_on(store.shut())?;
         }
         let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
         opening.attached = attaching.map(|(attached, _)| attached);
+        let scope = self
+            .scope
+            .lock()
+            .expect("no thread panics holding it")
+            .clone();
         let store = Arc::new(self.runtime.block_on(weir_resident::store::open(
             opening,
-            &self.tasks,
-            self.stop.clone(),
+            scope.tracker(),
+            scope.token().child_token(),
         ))?);
         open.insert(drive.clone(), store.clone());
         Ok(store)
@@ -335,32 +351,42 @@ impl Stores {
             .ok_or_else(|| anyhow!("the store {} is shut", drive.store()))
     }
 
-    /// Shuts each store opened, once its commits have returned, then waits
-    /// for every store's end on the tracker: what the host process does
-    /// before it ends or hands over, after every task's last round, so the
-    /// process after it finds every event committed.
+    /// Shuts each store opened, once its commits have returned, each shut
+    /// returning once its store's end is done, then stops the stores'
+    /// scope: what the host process does before it ends or hands over,
+    /// after every task's last round, so the process after it finds every
+    /// event committed. A store whose end let its lock go with LiveStore's
+    /// still held is said. A commit after it opens its store under a new
+    /// scope.
     pub async fn shut(&self) {
         let stores = std::mem::take(&mut *self.open.lock().expect("no thread panics holding it"));
         for store in stores.values() {
-            store.shut().await;
+            if let Err(held) = store.shut().await {
+                (self.say)(&held.to_string());
+            }
         }
         drop(stores);
-        self.tasks.close();
-        self.tasks.wait().await;
-        self.tasks.reopen();
+        let scope = std::mem::replace(
+            &mut *self.scope.lock().expect("no thread panics holding it"),
+            self.tasks.scope(),
+        );
+        scope.stop().await;
     }
 }
 
 impl Drop for Stores {
     /// Stores dropped end every store still open, so each lock goes.
     fn drop(&mut self) {
-        self.stop.cancel();
+        let scope = self.scope.get_mut().unwrap_or_else(|e| e.into_inner());
+        scope.token().cancel();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use weir_attach::{write_attachment, Attachment, HostKey, KeyError, KeyName, Origin};
+
+    use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
     use crate::events::v1;
@@ -410,14 +436,23 @@ mod tests {
         path
     }
 
-    /// The stores of a scratch host folder, attached through the accounts
-    /// folder `accounts`, with keys in memory.
-    fn attached(host: &Path, accounts: &Path, runtime: &tokio::runtime::Runtime) -> Stores {
-        Stores::new(host, runtime.handle().clone()).attached(Accounts {
+    /// The stores of the host folder `host`, attached through the
+    /// accounts folder `accounts`, with keys in memory, on `tasks`.
+    fn attached(host: &Path, accounts: &Path, tasks: &Tasks) -> Stores {
+        Stores::new(host, tasks).attached(Accounts {
             folder: accounts.to_path_buf(),
             keys: Arc::new(MemoryKeys::default()),
             words: host_calls(),
         })
+    }
+
+    /// The kit's state folder's folders for a host and its accounts,
+    /// made.
+    fn folders(kit: &Kit) -> (PathBuf, PathBuf) {
+        let (host, accounts) = (kit.state().join("host"), kit.state().join("accounts"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&accounts).unwrap();
+        (host, accounts)
     }
 
     fn cloud(origin: &str) -> Backend {
@@ -442,51 +477,67 @@ mod tests {
     /// opened at its first commit, and again at a commit after a shut.
     #[test]
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let stores = Stores::new(host.path(), runtime.handle().clone());
-        assert_eq!(Drive::local().store(), "sluice_local");
-        for drive in [Drive::local(), Drive::named("d1")] {
-            let folder = host.path().join(format!("stores/sluice_{drive}"));
-            assert_eq!(stores.folder(&drive), folder);
-            assert!(!folder.exists(), "a store is opened at its first commit");
-            stores.commit(&drive, vec![landed("o/r")]).unwrap();
-            assert!(folder.join("eventlog.db").is_file(), "{drive}");
-            assert!(folder.join("leader.lock").is_file(), "{drive}");
-        }
-        runtime.block_on(stores.shut());
-        stores
-            .commit(&Drive::local(), vec![landed("o/r")])
-            .expect("a shut store opens again at its next commit");
-        runtime.block_on(stores.shut());
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            assert_eq!(Drive::local().store(), "sluice_local");
+            let (s, at) = (stores.clone(), host.clone());
+            kit.tasks()
+                .core(move || {
+                    for drive in [Drive::local(), Drive::named("d1")] {
+                        let folder = at.join(format!("stores/sluice_{drive}"));
+                        assert_eq!(s.folder(&drive), folder);
+                        assert!(!folder.exists(), "a store is opened at its first commit");
+                        s.commit(&drive, vec![landed("o/r")]).unwrap();
+                        assert!(folder.join("eventlog.db").is_file(), "{drive}");
+                        assert!(folder.join("leader.lock").is_file(), "{drive}");
+                    }
+                })
+                .await;
+            stores.shut().await;
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || s.commit(&Drive::local(), vec![landed("o/r")]))
+                .await
+                .expect("a shut store opens again at its next commit");
+            stores.shut().await;
+        });
     }
 
     /// Spec "A hand-over keeps every event": a store shut and opened again,
     /// as the stores open it, holds every event committed before.
     #[test]
     fn a_store_reopened_holds_what_was_committed() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let stores = Stores::new(host.path(), runtime.handle().clone());
-        stores
-            .commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")])
-            .unwrap();
-        runtime.block_on(stores.shut());
-        drop(stores);
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || s.commit(&Drive::named("d1"), vec![landed("o/a"), landed("o/b")]))
+                .await
+                .unwrap();
+            stores.shut().await;
+            drop(stores);
 
-        let reopened = Stores::new(host.path(), runtime.handle().clone());
-        let rows = reopened
-            .rows(
-                &Drive::named("d1"),
-                "select repository from landings order by repository",
-            )
-            .unwrap();
-        let repositories: Vec<&str> = rows
-            .iter()
-            .map(|row| row["repository"].as_str().unwrap())
-            .collect();
-        assert_eq!(repositories, ["o/a", "o/b"]);
-        runtime.block_on(reopened.shut());
+            let reopened = Arc::new(Stores::new(&host, kit.tasks()));
+            let r = reopened.clone();
+            let rows = kit
+                .tasks()
+                .core(move || {
+                    r.rows(
+                        &Drive::named("d1"),
+                        "select repository from landings order by repository",
+                    )
+                })
+                .await
+                .unwrap();
+            let repositories: Vec<&str> = rows
+                .iter()
+                .map(|row| row["repository"].as_str().unwrap())
+                .collect();
+            assert_eq!(repositories, ["o/a", "o/b"]);
+            reopened.shut().await;
+        });
     }
 
     /// Design decision 4: a store's folder keeps its client id, one made
@@ -495,36 +546,51 @@ mod tests {
     /// second leader.
     #[test]
     fn a_stores_folder_keeps_its_client_id() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let stores = Stores::new(host.path(), runtime.handle().clone());
-        stores.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
-        let file = stores.folder(&Drive::local()).join("client-id");
-        let made = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(made.trim().len(), 32, "{made:?}");
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let second = Arc::new(Stores::new(&host, kit.tasks()));
+            let (s, t) = (stores.clone(), second.clone());
+            let (file, made) = kit
+                .tasks()
+                .core(move || {
+                    s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
+                    let file = s.folder(&Drive::local()).join("client-id");
+                    let made = std::fs::read_to_string(&file).unwrap();
+                    assert_eq!(made.trim().len(), 32, "{made:?}");
+                    let held = t.commit(&Drive::local(), vec![landed("o/r")]).unwrap_err();
+                    assert!(format!("{held:#}").contains("another leader"), "{held:#}");
+                    (file, made)
+                })
+                .await;
+            stores.shut().await;
 
-        let second = Stores::new(host.path(), runtime.handle().clone());
-        let held = second
-            .commit(&Drive::local(), vec![landed("o/r")])
-            .unwrap_err();
-        assert!(format!("{held:#}").contains("another leader"), "{held:#}");
-        runtime.block_on(stores.shut());
+            let t = second.clone();
+            let kept = kit
+                .tasks()
+                .core(move || {
+                    t.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
+                    std::fs::read_to_string(&file).unwrap()
+                })
+                .await;
+            assert_eq!(kept, made);
+            second.shut().await;
 
-        second.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), made);
-        runtime.block_on(second.shut());
-
-        let kept = stores.folder(&Drive::named("d1"));
-        std::fs::create_dir_all(&kept).unwrap();
-        std::fs::write(kept.join("client-id"), "deneb\n").unwrap();
-        stores
-            .commit(&Drive::named("d1"), vec![landed("o/r")])
-            .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(kept.join("client-id")).unwrap(),
-            "deneb\n"
-        );
-        runtime.block_on(stores.shut());
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let kept = s.folder(&Drive::named("d1"));
+                    std::fs::create_dir_all(&kept).unwrap();
+                    std::fs::write(kept.join("client-id"), "deneb\n").unwrap();
+                    s.commit(&Drive::named("d1"), vec![landed("o/r")]).unwrap();
+                    assert_eq!(
+                        std::fs::read_to_string(kept.join("client-id")).unwrap(),
+                        "deneb\n"
+                    );
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 
     /// Spec "A drive's store syncs while an account's host.toml names its
@@ -532,20 +598,21 @@ mod tests {
     /// object at its origin as its store's backend.
     #[test]
     fn a_drive_that_host_toml_names_has_the_clouds_backend() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let path = attach(accounts.path(), "acct-1", REFUSING, &["d0", "d1"]);
-        let stores = attached(host.path(), accounts.path(), &runtime);
-        let given = stores.attachment(&Drive::named("d1")).unwrap().unwrap();
-        assert_eq!(given.host_toml, path);
-        assert_eq!(
-            stores.backend(&Drive::named("d1")).unwrap(),
-            cloud(REFUSING)
-        );
-        stores
-            .commit(&Drive::named("d1"), vec![landed("o/r")])
-            .unwrap();
-        runtime.block_on(stores.shut());
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            let path = attach(&accounts, "acct-1", REFUSING, &["d0", "d1"]);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
+                    assert_eq!(given.host_toml, path);
+                    assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
+                    s.commit(&Drive::named("d1"), vec![landed("o/r")]).unwrap();
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 
     /// Spec "A drive that no host.toml names": a drive that no account's
@@ -553,55 +620,71 @@ mod tests {
     /// given none, has no backend.
     #[test]
     fn a_drive_that_no_host_toml_names_has_no_backend() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        attach(accounts.path(), "acct-1", REFUSING, &["d0"]);
-        let d1 = Drive::named("d1");
-        for stores in [
-            attached(host.path(), accounts.path(), &runtime),
-            attached(host.path(), &accounts.path().join("none"), &runtime),
-            Stores::new(host.path(), runtime.handle().clone()),
-        ] {
-            assert!(stores.attachment(&d1).unwrap().is_none());
-            assert_eq!(stores.backend(&d1).unwrap(), Backend::None);
-            stores.commit(&d1, vec![landed("o/r")]).unwrap();
-            runtime.block_on(stores.shut());
-        }
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["d0"]);
+            for stores in [
+                attached(&host, &accounts, kit.tasks()),
+                attached(&host, &accounts.join("none"), kit.tasks()),
+                Stores::new(&host, kit.tasks()),
+            ] {
+                let stores = Arc::new(stores);
+                let s = stores.clone();
+                kit.tasks()
+                    .core(move || {
+                        let d1 = Drive::named("d1");
+                        assert!(s.attachment(&d1).unwrap().is_none());
+                        assert_eq!(s.backend(&d1).unwrap(), Backend::None);
+                        s.commit(&d1, vec![landed("o/r")]).unwrap();
+                    })
+                    .await;
+                stores.shut().await;
+            }
+        });
     }
 
     /// The drive `local` never syncs, and reads no `host.toml`: not one
     /// that names it, and not one that does not read.
     #[test]
     fn local_reads_no_host_toml() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        attach(accounts.path(), "acct-1", REFUSING, &["local"]);
-        std::fs::create_dir_all(accounts.path().join("acct-2")).unwrap();
-        std::fs::write(accounts.path().join("acct-2/host.toml"), "not [toml").unwrap();
-        let stores = attached(host.path(), accounts.path(), &runtime);
-        assert!(stores.attachment(&Drive::local()).unwrap().is_none());
-        stores.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
-        assert_eq!(stores.backend(&Drive::local()).unwrap(), Backend::None);
-        runtime.block_on(stores.shut());
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["local"]);
+            std::fs::create_dir_all(accounts.join("acct-2")).unwrap();
+            std::fs::write(accounts.join("acct-2/host.toml"), "not [toml").unwrap();
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    assert!(s.attachment(&Drive::local()).unwrap().is_none());
+                    s.commit(&Drive::local(), vec![landed("o/r")]).unwrap();
+                    assert_eq!(s.backend(&Drive::local()).unwrap(), Backend::None);
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 
     /// Where several accounts' `host.toml` name the drive, the first in
     /// the order of the accounts' ids gives it.
     #[test]
     fn the_first_account_that_names_the_drive_gives_it() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        attach(accounts.path(), "acct-c", "http://127.0.0.1:7", &["d1"]);
-        attach(accounts.path(), "acct-a", "http://127.0.0.1:5", &["d0"]);
-        let first = attach(accounts.path(), "acct-b", REFUSING, &["d1"]);
-        let stores = attached(host.path(), accounts.path(), &runtime);
-        let given = stores.attachment(&Drive::named("d1")).unwrap().unwrap();
-        assert_eq!(given.host_toml, first);
-        assert_eq!(
-            stores.backend(&Drive::named("d1")).unwrap(),
-            cloud(REFUSING)
-        );
-        runtime.block_on(stores.shut());
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-c", "http://127.0.0.1:7", &["d1"]);
+            attach(&accounts, "acct-a", "http://127.0.0.1:5", &["d0"]);
+            let first = attach(&accounts, "acct-b", REFUSING, &["d1"]);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let given = s.attachment(&Drive::named("d1")).unwrap().unwrap();
+                    assert_eq!(given.host_toml, first);
+                    assert_eq!(s.backend(&Drive::named("d1")).unwrap(), cloud(REFUSING));
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 
     /// Spec "A host.toml that does not read holds a drive's store closed":
@@ -611,32 +694,38 @@ mod tests {
     /// and names the drive opens it all the same.
     #[test]
     fn a_host_toml_that_does_not_read_opens_no_store() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        attach(accounts.path(), "acct-1", REFUSING, &["d0"]);
-        let later = accounts.path().join("acct-2/host.toml");
-        std::fs::create_dir_all(later.parent().unwrap()).unwrap();
-        let text = std::fs::read_to_string(accounts.path().join("acct-1/host.toml"))
-            .unwrap()
-            .replace("weir-attachment/1", "weir-attachment/2");
-        std::fs::write(&later, &text).unwrap();
-        let stores = attached(host.path(), accounts.path(), &runtime);
-        let d1 = Drive::named("d1");
-        let failed = format!("{:#}", stores.commit(&d1, vec![landed("o/r")]).unwrap_err());
-        for named in [later.display().to_string(), "sluice_d1".to_string()] {
-            assert!(failed.contains(&named), "{named} in {failed}");
-        }
-        assert!(!stores.folder(&d1).exists(), "no store of d1 opened");
-        let failed = stores.commit(&d1, vec![landed("o/r")]).unwrap_err();
-        assert!(
-            format!("{failed:#}").contains("weir-attachment/2"),
-            "{failed:#}"
-        );
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["d0"]);
+            let later = accounts.join("acct-2/host.toml");
+            std::fs::create_dir_all(later.parent().unwrap()).unwrap();
+            let text = std::fs::read_to_string(accounts.join("acct-1/host.toml"))
+                .unwrap()
+                .replace("weir-attachment/1", "weir-attachment/2");
+            std::fs::write(&later, &text).unwrap();
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    let failed = format!("{:#}", s.commit(&d1, vec![landed("o/r")]).unwrap_err());
+                    for named in [later.display().to_string(), "sluice_d1".to_string()] {
+                        assert!(failed.contains(&named), "{named} in {failed}");
+                    }
+                    assert!(!s.folder(&d1).exists(), "no store of d1 opened");
+                    let failed = s.commit(&d1, vec![landed("o/r")]).unwrap_err();
+                    assert!(
+                        format!("{failed:#}").contains("weir-attachment/2"),
+                        "{failed:#}"
+                    );
 
-        attach(accounts.path(), "acct-0", REFUSING, &["d1"]);
-        stores.commit(&d1, vec![landed("o/r")]).unwrap();
-        assert_eq!(stores.backend(&d1).unwrap(), cloud(REFUSING));
-        runtime.block_on(stores.shut());
+                    attach(&accounts, "acct-0", REFUSING, &["d1"]);
+                    s.commit(&d1, vec![landed("o/r")]).unwrap();
+                    assert_eq!(s.backend(&d1).unwrap(), cloud(REFUSING));
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 
     /// Spec "The host attaches while sluice host runs": a drive's store
@@ -645,24 +734,30 @@ mod tests {
     /// events committed before and after.
     #[test]
     fn a_store_takes_its_new_backend_at_its_next_commit() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (host, accounts) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let stores = attached(host.path(), accounts.path(), &runtime);
-        let d1 = Drive::named("d1");
-        stores.commit(&d1, vec![landed("o/a")]).unwrap();
-        assert_eq!(stores.backend(&d1).unwrap(), Backend::None);
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![landed("o/a")]).unwrap();
+                    assert_eq!(s.backend(&d1).unwrap(), Backend::None);
 
-        attach(accounts.path(), "acct-1", REFUSING, &["d1"]);
-        stores.commit(&d1, vec![landed("o/b")]).unwrap();
-        assert_eq!(stores.backend(&d1).unwrap(), cloud(REFUSING));
-        let rows = stores
-            .rows(&d1, "select repository from landings order by repository")
-            .unwrap();
-        let repositories: Vec<&str> = rows
-            .iter()
-            .map(|row| row["repository"].as_str().unwrap())
-            .collect();
-        assert_eq!(repositories, ["o/a", "o/b"]);
-        runtime.block_on(stores.shut());
+                    attach(&accounts, "acct-1", REFUSING, &["d1"]);
+                    s.commit(&d1, vec![landed("o/b")]).unwrap();
+                    assert_eq!(s.backend(&d1).unwrap(), cloud(REFUSING));
+                    let rows = s
+                        .rows(&d1, "select repository from landings order by repository")
+                        .unwrap();
+                    let repositories: Vec<&str> = rows
+                        .iter()
+                        .map(|row| row["repository"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(repositories, ["o/a", "o/b"]);
+                })
+                .await;
+            stores.shut().await;
+        });
     }
 }

@@ -1,5 +1,6 @@
 //! Whole lives of submissions through sluice's core over the fakes, its
-//! records `Recorded` with a store in a temporary folder: the store holds
+//! records `Recorded` with the stores of a host folder in the kit's state
+//! folder, on the kit's tasks: the store holds
 //! each life's events in order, each as the branch's records hold it (the
 //! change `sluice-keeps-a-store-for-each-drive-its-host-serves`, spec "A
 //! whole life in order" and each event's requirement), and each drive's
@@ -15,6 +16,7 @@ use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_fakes::{FakeState, Fakes};
 use sluice_store::drive::{Drive, Stores};
 use sluice_store::Recorded;
+use weir_resident::kit::{self, Setup};
 
 const BRANCH: &str = "main";
 
@@ -33,37 +35,34 @@ struct Life {
     fakes: Fakes,
     recorded: Recorded<FakeState>,
     stores: Arc<Stores>,
-    runtime: tokio::runtime::Runtime,
-    _host: tempfile::TempDir,
 }
 
-impl Life {
-    /// `main` holding the project `a/`, whose check `a:test` is tagged
-    /// `gate`, in the repository `o/r`.
-    fn new() -> Life {
-        Life::under(POLICY)
-    }
-
-    /// The same, under the policy `policy`.
-    fn under(policy: &str) -> Life {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = tempfile::tempdir().unwrap();
-        let stores = Arc::new(Stores::new(host.path(), runtime.handle().clone()));
+/// `test` run in the kit, off its runtime as sluice's core runs, over
+/// `main` holding the project `a/` under the policy `policy`, whose check
+/// `a:test` is tagged `gate`, in the repository `o/r`. The stores are a
+/// host folder's in the kit's state folder, and shut at the test's end.
+fn in_life(policy: &'static str, test: impl FnOnce(&Life) + Send + 'static) {
+    kit::run(Setup::default(), |kit| async move {
+        let host = kit.state().join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let stores = Arc::new(Stores::new(&host, kit.tasks()));
         let fakes = Fakes::new();
         fakes
             .world
             .init(BRANCH, &[(".config/sluice.toml", policy), ("a/lib", "a1")]);
         fakes.world.task("a:test", "a/");
         let records = Fakes::of(fakes.world.clone()).state;
-        Life {
+        let life = Life {
             recorded: Recorded::new(records, "o/r", stores.clone()),
             fakes,
-            stores,
-            runtime,
-            _host: host,
-        }
-    }
+            stores: stores.clone(),
+        };
+        kit.tasks().core(move || test(&life)).await;
+        stores.shut().await;
+    });
+}
 
+impl Life {
     fn sluice(&self) -> Sluice<'_> {
         Sluice::new(
             Seams {
@@ -133,9 +132,7 @@ impl Life {
 
     /// The store's events, by name and arguments, in its log's order.
     fn events(&self) -> Vec<(String, Value)> {
-        let events = self.stores.events(&Drive::local()).unwrap();
-        self.runtime.block_on(self.stores.shut());
-        events
+        self.stores.events(&Drive::local()).unwrap()
     }
 
     /// The events of `drive`'s store, each by its name and the submissions
@@ -182,23 +179,23 @@ fn pair(name: &str, named: Value) -> (String, Value) {
 /// nothing in `sluice_local`.
 #[test]
 fn two_submissions_of_one_drive_land_in_its_store() {
-    let life = Life::under(BATCHED);
-    let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
-    let two = life.submit_from("unit/b", &[("a/other", Some("b"))], Some("d1"));
-    life.settle();
-    assert_eq!(life.landed(), [one, two]);
-    assert_eq!(
-        life.named("d1"),
-        [
-            pair("v1.Submitted", json!(one)),
-            pair("v1.Submitted", json!(two)),
-            pair("v1.Combined", json!([one, two])),
-            pair("v1.Judged", Value::Null),
-            pair("v1.Landed", json!([one, two])),
-        ]
-    );
-    assert_eq!(life.named("local"), []);
-    life.runtime.block_on(life.stores.shut());
+    in_life(BATCHED, |life| {
+        let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
+        let two = life.submit_from("unit/b", &[("a/other", Some("b"))], Some("d1"));
+        life.settle();
+        assert_eq!(life.landed(), [one, two]);
+        assert_eq!(
+            life.named("d1"),
+            [
+                pair("v1.Submitted", json!(one)),
+                pair("v1.Submitted", json!(two)),
+                pair("v1.Combined", json!([one, two])),
+                pair("v1.Judged", Value::Null),
+                pair("v1.Landed", json!([one, two])),
+            ]
+        );
+        assert_eq!(life.named("local"), []);
+    });
 }
 
 /// Spec "Two drives in one combination": a submission that names `d1` and
@@ -207,24 +204,24 @@ fn two_submissions_of_one_drive_land_in_its_store() {
 /// events once in each.
 #[test]
 fn a_combination_of_two_drives_lands_in_both_stores() {
-    let life = Life::under(BATCHED);
-    let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
-    let two = life.submit_from("unit/b", &[("a/other", Some("b"))], None);
-    life.settle();
-    assert_eq!(life.landed(), [one, two]);
-    for (drive, own) in [("d1", one), ("local", two)] {
-        assert_eq!(
-            life.named(drive),
-            [
-                pair("v1.Submitted", json!(own)),
-                pair("v1.Combined", json!([one, two])),
-                pair("v1.Judged", Value::Null),
-                pair("v1.Landed", json!([one, two])),
-            ],
-            "{drive}"
-        );
-    }
-    life.runtime.block_on(life.stores.shut());
+    in_life(BATCHED, |life| {
+        let one = life.submit_from("unit/a", &[("a/lib", Some("a2"))], Some("d1"));
+        let two = life.submit_from("unit/b", &[("a/other", Some("b"))], None);
+        life.settle();
+        assert_eq!(life.landed(), [one, two]);
+        for (drive, own) in [("d1", one), ("local", two)] {
+            assert_eq!(
+                life.named(drive),
+                [
+                    pair("v1.Submitted", json!(own)),
+                    pair("v1.Combined", json!([one, two])),
+                    pair("v1.Judged", Value::Null),
+                    pair("v1.Landed", json!([one, two])),
+                ],
+                "{drive}"
+            );
+        }
+    });
 }
 
 /// The time of the log's first line of the kind `of` picks out.
@@ -238,129 +235,131 @@ fn at(log: &[LogLine], of: impl Fn(&Line) -> bool) -> String {
 
 #[test]
 fn a_landed_life_is_in_the_store_in_order() {
-    let life = Life::new();
-    let id = life.submit(&[("a/lib", Some("a2"))]);
-    life.settle();
-    let log = life.log();
-    let Some(Line::Landed { to, .. }) = log
-        .iter()
-        .map(|l| l.event.clone())
-        .find(|e| matches!(e, Line::Landed { .. }))
-    else {
-        panic!("{id} never landed: {log:?}");
-    };
-    let Some(Line::Testing { combination, .. }) = log
-        .iter()
-        .map(|l| l.event.clone())
-        .find(|e| matches!(e, Line::Testing { .. }))
-    else {
-        panic!("{id} was never under test");
-    };
-    let head = life
-        .fakes
-        .world
-        .files(BRANCH)
-        .iter()
-        .find(|(path, _)| path.ends_with(&format!("{id}.json")))
-        .map(|(_, doc)| serde_json::from_slice::<Value>(doc).unwrap()["head"].clone())
-        .expect("its document");
-    let events = life.events();
-    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"]
-    );
-    assert_eq!(
-        events[0].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "submission": id,
-            "head": head,
-            "work": "unit/a",
-            "agent": "agent-a",
-            "subject": "a's work",
-            "after": [],
-            "priority": 0,
-            "attempt": 1,
-            "submitted_at": at(&log, |e| matches!(e, Line::Submitted { .. })),
-        })
-    );
-    assert_eq!(
-        events[1].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "combination": combination.0,
-            "submissions": [id],
-            "combined_at": at(&log, |e| matches!(e, Line::Testing { .. })),
-        })
-    );
-    assert_eq!(
-        events[2].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "combination": combination.0,
-            "result": "passed",
-            "failed": [],
-            "judged_at": at(&log, |e| matches!(e, Line::Result { .. })),
-        })
-    );
-    assert_eq!(
-        events[3].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "submissions": [id],
-            "revision": to.0,
-            "how": "tested",
-            "landed_at": at(&log, |e| matches!(e, Line::Landed { .. })),
-        })
-    );
+    in_life(POLICY, |life| {
+        let id = life.submit(&[("a/lib", Some("a2"))]);
+        life.settle();
+        let log = life.log();
+        let Some(Line::Landed { to, .. }) = log
+            .iter()
+            .map(|l| l.event.clone())
+            .find(|e| matches!(e, Line::Landed { .. }))
+        else {
+            panic!("{id} never landed: {log:?}");
+        };
+        let Some(Line::Testing { combination, .. }) = log
+            .iter()
+            .map(|l| l.event.clone())
+            .find(|e| matches!(e, Line::Testing { .. }))
+        else {
+            panic!("{id} was never under test");
+        };
+        let head = life
+            .fakes
+            .world
+            .files(BRANCH)
+            .iter()
+            .find(|(path, _)| path.ends_with(&format!("{id}.json")))
+            .map(|(_, doc)| serde_json::from_slice::<Value>(doc).unwrap()["head"].clone())
+            .expect("its document");
+        let events = life.events();
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"]
+        );
+        assert_eq!(
+            events[0].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "submission": id,
+                "head": head,
+                "work": "unit/a",
+                "agent": "agent-a",
+                "subject": "a's work",
+                "after": [],
+                "priority": 0,
+                "attempt": 1,
+                "submitted_at": at(&log, |e| matches!(e, Line::Submitted { .. })),
+            })
+        );
+        assert_eq!(
+            events[1].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "combination": combination.0,
+                "submissions": [id],
+                "combined_at": at(&log, |e| matches!(e, Line::Testing { .. })),
+            })
+        );
+        assert_eq!(
+            events[2].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "combination": combination.0,
+                "result": "passed",
+                "failed": [],
+                "judged_at": at(&log, |e| matches!(e, Line::Result { .. })),
+            })
+        );
+        assert_eq!(
+            events[3].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "submissions": [id],
+                "revision": to.0,
+                "how": "tested",
+                "landed_at": at(&log, |e| matches!(e, Line::Landed { .. })),
+            })
+        );
+    });
 }
 
 #[test]
 fn a_blamed_life_is_in_the_store_in_order() {
-    let life = Life::new();
-    life.fakes.world.fails_with("a:test", "a/lib", "broken");
-    let id = life.submit(&[("a/lib", Some("broken"))]);
-    life.settle();
-    let log = life.log();
-    let Some(Line::Blamed { combination, .. }) = log
-        .iter()
-        .map(|l| l.event.clone())
-        .find(|e| matches!(e, Line::Blamed { .. }))
-    else {
-        panic!("{id} was never blamed: {log:?}");
-    };
-    let events = life.events();
-    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Blamed"]
-    );
-    assert_eq!(events[1].1["combination"], json!(combination.0));
-    assert_eq!(events[1].1["submissions"], json!([id]));
-    assert_eq!(
-        events[2].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "combination": combination.0,
-            "result": "failed",
-            "failed": ["a:test"],
-            "judged_at": at(&log, |e| matches!(e, Line::Result { .. })),
-        })
-    );
-    assert_eq!(
-        events[3].1,
-        json!({
-            "repository": "o/r",
-            "branch": "main",
-            "submission": id,
-            "combination": combination.0,
-            "blamed_at": at(&log, |e| matches!(e, Line::Blamed { .. })),
-        })
-    );
+    in_life(POLICY, |life| {
+        life.fakes.world.fails_with("a:test", "a/lib", "broken");
+        let id = life.submit(&[("a/lib", Some("broken"))]);
+        life.settle();
+        let log = life.log();
+        let Some(Line::Blamed { combination, .. }) = log
+            .iter()
+            .map(|l| l.event.clone())
+            .find(|e| matches!(e, Line::Blamed { .. }))
+        else {
+            panic!("{id} was never blamed: {log:?}");
+        };
+        let events = life.events();
+        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Blamed"]
+        );
+        assert_eq!(events[1].1["combination"], json!(combination.0));
+        assert_eq!(events[1].1["submissions"], json!([id]));
+        assert_eq!(
+            events[2].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "combination": combination.0,
+                "result": "failed",
+                "failed": ["a:test"],
+                "judged_at": at(&log, |e| matches!(e, Line::Result { .. })),
+            })
+        );
+        assert_eq!(
+            events[3].1,
+            json!({
+                "repository": "o/r",
+                "branch": "main",
+                "submission": id,
+                "combination": combination.0,
+                "blamed_at": at(&log, |e| matches!(e, Line::Blamed { .. })),
+            })
+        );
+    });
 }

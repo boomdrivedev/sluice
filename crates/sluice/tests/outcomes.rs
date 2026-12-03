@@ -5,7 +5,12 @@
 //! for one in no pane; one they deliver to, for one in a pane that took the
 //! round's notice.
 
-mod support;
+/// The parts of the tests' support that these tests take.
+mod support {
+    pub mod fake_host;
+
+    pub use fake_host::*;
+}
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -60,7 +65,12 @@ fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
     let code = run(
         cli,
         f.seams(),
-        &support::FakeHost::new(f.world.clone(), 0).owing_for(SPAN.with(Cell::get)),
+        &{
+            let mut host = support::FakeHost::new(f.world.clone(), 0);
+            // This host's outcomes owed for the span set (weir 104).
+            host.peer.expire_after = SPAN.with(Cell::get);
+            host
+        },
         &(),
         &(),
         &f.clock,

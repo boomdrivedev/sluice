@@ -44,12 +44,14 @@ mod tests {
 
     /// D5: on a paused clock, the core's time moves only as a test moves
     /// tokio's clock.
-    #[tokio::test(start_paused = true)]
-    async fn the_cores_time_moves_with_tokios_clock() {
-        let clock = TokioClock::new();
-        let first = clock.now();
-        assert_eq!(clock.now(), first);
-        tokio::time::advance(Duration::from_secs(59)).await;
-        assert_eq!(clock.now() - first, chrono::TimeDelta::seconds(59));
+    #[test]
+    fn the_cores_time_moves_with_tokios_clock() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let clock = TokioClock::new();
+            let first = clock.now();
+            assert_eq!(clock.now(), first);
+            tokio::time::advance(Duration::from_secs(59)).await;
+            assert_eq!(clock.now() - first, chrono::TimeDelta::seconds(59));
+        });
     }
 }

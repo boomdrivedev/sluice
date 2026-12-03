@@ -370,14 +370,12 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Barrier};
 
-    /// A scratch state directory, removed when dropped.
+    /// A scratch state directory, `name` under the kit's state folder.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("sluice-host-count-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Self {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
         }
@@ -391,12 +389,6 @@ mod tests {
             let dir = self.0.join("repo/sluice/.runs").join(n);
             std::fs::create_dir_all(&dir).unwrap();
             dir
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -434,30 +426,32 @@ mod tests {
     /// failed gives its part back.
     #[test]
     fn an_admission_under_the_limit_is_granted_and_one_at_it_refused() {
-        let s = Scratch::new("limit");
-        let count = s.count();
-        let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
-        let first = count.admit(&entry(Kind::Queue, &a), 2).unwrap().unwrap();
-        let second = count.admit(&entry(Kind::Session, &b), 2).unwrap().unwrap();
-        assert_eq!(
-            count.running().unwrap(),
-            Running {
-                queue: 1,
-                sessions: 1
-            }
-        );
-        assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "limit");
+            let count = s.count();
+            let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
+            let first = count.admit(&entry(Kind::Queue, &a), 2).unwrap().unwrap();
+            let second = count.admit(&entry(Kind::Session, &b), 2).unwrap().unwrap();
+            assert_eq!(
+                count.running().unwrap(),
+                Running {
+                    queue: 1,
+                    sessions: 1
+                }
+            );
+            assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
 
-        let _supervisor = supervise(&a);
-        first.started();
-        assert_eq!(count.running().unwrap().queue, 1, "its supervisor holds it");
-        assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
+            let _supervisor = supervise(&a);
+            first.started();
+            assert_eq!(count.running().unwrap().queue, 1, "its supervisor holds it");
+            assert!(count.admit(&entry(Kind::Queue, &c), 2).unwrap().is_none());
 
-        drop(second);
-        assert_eq!(count.running().unwrap().sessions, 0, "its start failed");
-        assert!(!named(&count).contains(&b));
-        let third = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
-        assert!(third.is_some());
+            drop(second);
+            assert_eq!(count.running().unwrap().sessions, 0, "its start failed");
+            assert!(!named(&count).contains(&b));
+            let third = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
+            assert!(third.is_some());
+        })
     }
 
     /// 71 (record 0087; design D12): the host process's room counts an
@@ -465,39 +459,41 @@ mod tests {
     /// are counted by an older sluice's.
     #[test]
     fn a_room_counts_an_older_sluices_admission() {
-        use crate::host_process::room::{Asked, Asker, Room};
-        let s = Scratch::new("older");
-        let older = s.run_dir("older");
-        let repository = s.0.join("repo");
-        let now = tokio::time::Instant::now();
-        let mut room = Room::over(s.count(), 1, 0);
-        let admitted = s
-            .count()
-            .admit(&entry(Kind::Session, &older), 1)
-            .unwrap()
-            .expect("the older sluice's exec is admitted");
-        let asker = Asker::Queue(repository.clone());
-        assert!(matches!(
-            room.ask(&asker, &repository, None, now).unwrap(),
-            Asked::Refused(_)
-        ));
-        drop(admitted);
-        let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
-            panic!("the room is free once the older run's start failed");
-        };
-        assert!(
-            s.count()
+        crate::in_kit(|kit, _| {
+            use crate::host_process::room::{Asked, Asker, Room};
+            let s = Scratch::new(kit.state(), "older");
+            let older = s.run_dir("older");
+            let repository = s.0.join("repo");
+            let now = tokio::time::Instant::now();
+            let mut room = Room::over(s.count(), 1, 0);
+            let admitted = s
+                .count()
                 .admit(&entry(Kind::Session, &older), 1)
                 .unwrap()
-                .is_none(),
-            "the room's part counts for the older sluice"
-        );
-        room.give_back(id);
-        assert!(s
-            .count()
-            .admit(&entry(Kind::Session, &older), 1)
-            .unwrap()
-            .is_some());
+                .expect("the older sluice's exec is admitted");
+            let asker = Asker::Queue(repository.clone());
+            assert!(matches!(
+                room.ask(&asker, &repository, None, now).unwrap(),
+                Asked::Refused(_)
+            ));
+            drop(admitted);
+            let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
+                panic!("the room is free once the older run's start failed");
+            };
+            assert!(
+                s.count()
+                    .admit(&entry(Kind::Session, &older), 1)
+                    .unwrap()
+                    .is_none(),
+                "the room's part counts for the older sluice"
+            );
+            room.give_back(id);
+            assert!(s
+                .count()
+                .admit(&entry(Kind::Session, &older), 1)
+                .unwrap()
+                .is_some());
+        })
     }
 
     /// 71, 135 (design D6, D12): a room made afresh, as a host process
@@ -507,35 +503,37 @@ mod tests {
     /// runs in a process of its own, as cargo-nextest runs each test.
     #[test]
     fn a_new_room_counts_the_runs_still_supervised() {
-        use crate::host_process::room::{Asked, Asker, Room};
-        let s = Scratch::new("afresh");
-        let dir = s.run_dir("outlived");
-        let repository = s.0.join("repo");
-        let asker = Asker::Queue(repository.clone());
-        let now = tokio::time::Instant::now();
-        let supervisor = {
-            let mut room = Room::over(s.count(), 1, 0);
-            let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
-                panic!("an empty host has room");
+        crate::in_kit(|kit, _| {
+            use crate::host_process::room::{Asked, Asker, Room};
+            let s = Scratch::new(kit.state(), "afresh");
+            let dir = s.run_dir("outlived");
+            let repository = s.0.join("repo");
+            let asker = Asker::Queue(repository.clone());
+            let now = tokio::time::Instant::now();
+            let supervisor = {
+                let mut room = Room::over(s.count(), 1, 0);
+                let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
+                    panic!("an empty host has room");
+                };
+                room.begin(id, "sluice/try/main/1", &dir).unwrap();
+                assert_eq!(named(&s.count()), std::slice::from_ref(&dir));
+                let supervisor = supervise(&dir);
+                room.started(id);
+                supervisor
+                // The process that held the room stops.
             };
-            room.begin(id, "sluice/try/main/1", &dir).unwrap();
-            assert_eq!(named(&s.count()), std::slice::from_ref(&dir));
-            let supervisor = supervise(&dir);
-            room.started(id);
-            supervisor
-            // The process that held the room stops.
-        };
-        let mut room = Room::over(s.count(), 1, 0);
-        assert_eq!(room.running().unwrap().queue, 1);
-        assert!(matches!(
-            room.ask(&asker, &repository, None, now).unwrap(),
-            Asked::Refused(_)
-        ));
-        drop(supervisor);
-        assert!(matches!(
-            room.ask(&asker, &repository, None, now).unwrap(),
-            Asked::Held(_)
-        ));
+            let mut room = Room::over(s.count(), 1, 0);
+            assert_eq!(room.running().unwrap().queue, 1);
+            assert!(matches!(
+                room.ask(&asker, &repository, None, now).unwrap(),
+                Asked::Refused(_)
+            ));
+            drop(supervisor);
+            assert!(matches!(
+                room.ask(&asker, &repository, None, now).unwrap(),
+                Asked::Held(_)
+            ));
+        })
     }
 
     /// The spec's "A killed run frees its part of the bound": an entry
@@ -543,66 +541,71 @@ mod tests {
     /// next admission removes it.
     #[test]
     fn an_entry_whose_hold_and_run_are_free_counts_nothing_and_goes() {
-        let s = Scratch::new("dead");
-        let count = s.count();
-        let (dead, next) = (s.run_dir("dead"), s.run_dir("next"));
-        {
-            let supervisor = supervise(&dead);
-            count
-                .admit(&entry(Kind::Queue, &dead), 1)
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "dead");
+            let count = s.count();
+            let (dead, next) = (s.run_dir("dead"), s.run_dir("next"));
+            {
+                let supervisor = supervise(&dead);
+                count
+                    .admit(&entry(Kind::Queue, &dead), 1)
+                    .unwrap()
+                    .unwrap()
+                    .started();
+                assert_eq!(count.running().unwrap().queue, 1);
+                // Its supervisor is killed.
+                drop(supervisor);
+            }
+            assert_eq!(named(&count), std::slice::from_ref(&dead));
+            assert_eq!(count.running().unwrap(), Running::default());
+            let admitted = count.admit(&entry(Kind::Queue, &next), 1).unwrap();
+            assert!(
+                admitted.is_some(),
+                "the dead entry holds no part of the bound"
+            );
+            assert_eq!(named(&count), std::slice::from_ref(&next));
+            let holds = std::fs::read_dir(count.dir())
                 .unwrap()
-                .unwrap()
-                .started();
-            assert_eq!(count.running().unwrap().queue, 1);
-            // Its supervisor is killed.
-            drop(supervisor);
-        }
-        assert_eq!(named(&count), std::slice::from_ref(&dead));
-        assert_eq!(count.running().unwrap(), Running::default());
-        let admitted = count.admit(&entry(Kind::Queue, &next), 1).unwrap();
-        assert!(
-            admitted.is_some(),
-            "the dead entry holds no part of the bound"
-        );
-        assert_eq!(named(&count), std::slice::from_ref(&next));
-        let holds = std::fs::read_dir(count.dir())
-            .unwrap()
-            .filter(|e| {
-                let name = e.as_ref().unwrap().file_name();
-                name.to_string_lossy().ends_with(".hold")
-            })
-            .count();
-        assert_eq!(holds, 1, "the dead entry's hold went with it");
+                .filter(|e| {
+                    let name = e.as_ref().unwrap().file_name();
+                    name.to_string_lossy().ends_with(".hold")
+                })
+                .count();
+            assert_eq!(holds, 1, "the dead entry's hold went with it");
+        })
     }
 
     /// The spec's "Two rounds race for one free run": starters admitting
     /// at once against a limit of one leave exactly one admitted.
     #[test]
     fn two_threads_admitting_against_a_limit_of_one_leave_one_admitted() {
-        let s = Scratch::new("race");
-        for round in 0..20 {
-            let dirs = [
-                s.run_dir(&format!("{round}-a")),
-                s.run_dir(&format!("{round}-b")),
-            ];
-            let barrier = Arc::new(Barrier::new(2));
-            let threads: Vec<_> = dirs
-                .iter()
-                .map(|d| {
-                    let (count, barrier, e) = (s.count(), barrier.clone(), entry(Kind::Queue, d));
-                    std::thread::spawn(move || {
-                        barrier.wait();
-                        count.admit(&e, 1).unwrap()
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "race");
+            for round in 0..20 {
+                let dirs = [
+                    s.run_dir(&format!("{round}-a")),
+                    s.run_dir(&format!("{round}-b")),
+                ];
+                let barrier = Arc::new(Barrier::new(2));
+                let threads: Vec<_> = dirs
+                    .iter()
+                    .map(|d| {
+                        let (count, barrier, e) =
+                            (s.count(), barrier.clone(), entry(Kind::Queue, d));
+                        std::thread::spawn(move || {
+                            barrier.wait();
+                            count.admit(&e, 1).unwrap()
+                        })
                     })
-                })
-                .collect();
-            let admitted: Vec<Admission> = threads
-                .into_iter()
-                .filter_map(|t| t.join().unwrap())
-                .collect();
-            assert_eq!(admitted.len(), 1, "round {round}");
-            assert_eq!(s.count().running().unwrap().queue, 1, "round {round}");
-        }
+                    .collect();
+                let admitted: Vec<Admission> = threads
+                    .into_iter()
+                    .filter_map(|t| t.join().unwrap())
+                    .collect();
+                assert_eq!(admitted.len(), 1, "round {round}");
+                assert_eq!(s.count().running().unwrap().queue, 1, "round {round}");
+            }
+        })
     }
 
     /// The spec's "Nothing but the count decides": both kinds count against
@@ -610,46 +613,48 @@ mod tests {
     /// every core is busy is answered as an idle one.
     #[test]
     fn the_decision_reads_only_the_entries_and_the_limit() {
-        let s = Scratch::new("only");
-        let count = s.count();
-        let decide = |count: &HostCount| {
-            let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
-            let first = count.admit(&entry(Kind::Session, &a), 3).unwrap();
-            let second = count.admit(&entry(Kind::Queue, &b), 3).unwrap();
-            let at = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
-            let under = count.admit(&entry(Kind::Queue, &c), 3).unwrap();
-            let got = (
-                first.is_some(),
-                second.is_some(),
-                at.is_some(),
-                under.is_some(),
-            );
-            drop((first, second, at, under));
-            got
-        };
-        std::fs::create_dir_all(count.dir()).unwrap();
-        std::fs::write(count.dir().join("load"), "95.0 90.0 80.0").unwrap();
-        let idle = decide(&count);
-        assert_eq!(idle, (true, true, false, true));
+        crate::in_kit(|kit, _| {
+            let s = Scratch::new(kit.state(), "only");
+            let count = s.count();
+            let decide = |count: &HostCount| {
+                let (a, b, c) = (s.run_dir("a"), s.run_dir("b"), s.run_dir("c"));
+                let first = count.admit(&entry(Kind::Session, &a), 3).unwrap();
+                let second = count.admit(&entry(Kind::Queue, &b), 3).unwrap();
+                let at = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
+                let under = count.admit(&entry(Kind::Queue, &c), 3).unwrap();
+                let got = (
+                    first.is_some(),
+                    second.is_some(),
+                    at.is_some(),
+                    under.is_some(),
+                );
+                drop((first, second, at, under));
+                got
+            };
+            std::fs::create_dir_all(count.dir()).unwrap();
+            std::fs::write(count.dir().join("load"), "95.0 90.0 80.0").unwrap();
+            let idle = decide(&count);
+            assert_eq!(idle, (true, true, false, true));
 
-        let stop = Arc::new(AtomicBool::new(false));
-        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let busy: Vec<_> = (0..cores)
-            .map(|_| {
-                let stop = stop.clone();
-                std::thread::spawn(move || {
-                    let mut n = 0u64;
-                    while !stop.load(Ordering::Relaxed) {
-                        n = std::hint::black_box(n.wrapping_add(1));
-                    }
+            let stop = Arc::new(AtomicBool::new(false));
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+            let busy: Vec<_> = (0..cores)
+                .map(|_| {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || {
+                        let mut n = 0u64;
+                        while !stop.load(Ordering::Relaxed) {
+                            n = std::hint::black_box(n.wrapping_add(1));
+                        }
+                    })
                 })
-            })
-            .collect();
-        let loaded = decide(&count);
-        stop.store(true, Ordering::Relaxed);
-        for t in busy {
-            t.join().unwrap();
-        }
-        assert_eq!(loaded, idle);
+                .collect();
+            let loaded = decide(&count);
+            stop.store(true, Ordering::Relaxed);
+            for t in busy {
+                t.join().unwrap();
+            }
+            assert_eq!(loaded, idle);
+        })
     }
 }

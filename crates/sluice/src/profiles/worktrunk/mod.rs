@@ -16,7 +16,6 @@
 //! waiting and then follows (C.5 worktrunk; record 0065): `sluice wait`
 //! itself removes nothing.
 
-use crate::workers::Run as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,18 +30,24 @@ pub mod herdr;
 /// The worktrunk driver, on the host its peers name `host`.
 pub struct Worktrunk {
     host: String,
+    /// The child call its git and its notifications run through.
+    programs: crate::programs::Programs,
 }
 
 impl Worktrunk {
     /// The driver on `host`, as its peers name it: the instance's
     /// `[peers] name`, else the hostname, which the binding reads (rule
-    /// core.2).
-    pub fn new(host: impl Into<String>) -> Worktrunk {
-        Worktrunk { host: host.into() }
+    /// core.2), each program it runs run through `programs`.
+    pub fn new(host: impl Into<String>, programs: crate::programs::Programs) -> Worktrunk {
+        Worktrunk {
+            host: host.into(),
+            programs,
+        }
     }
 
     fn git(&self, worktree: &Path, args: &[&str]) -> Result<std::process::Output> {
-        crate::workers::command("git", "git")
+        let mut command = self.programs.git();
+        command
             .arg("-C")
             // A request's call reads a relative path from its caller's
             // folder (the change `sluice-host-makes-each-change`, design D1).
@@ -52,9 +57,8 @@ impl Worktrunk {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
             .env_remove("GIT_COMMON_DIR")
-            .stdin(Stdio::null())
-            .worker_output()
-            .context("running git")
+            .stdin(Stdio::null());
+        self.programs.output("git", command).context("running git")
     }
 
     /// The session of the worktree `worktree`, as `git` there answers
@@ -251,14 +255,16 @@ impl Driver for Worktrunk {
             sluice_core::notice(n.submission, &n.branch, &n.decided),
             n.id
         );
-        Ok(match herdr::prompt(pane, socket, &notice, herdr::BOUND)? {
-            herdr::Answer::Took => Delivery::Handed {
-                way: "notice".into(),
-                to: session.clone(),
-                confirms: false,
+        Ok(
+            match herdr::prompt(pane, socket, &notice, herdr::BOUND, &self.programs)? {
+                herdr::Answer::Took => Delivery::Handed {
+                    way: "notice".into(),
+                    to: session.clone(),
+                    confirms: false,
+                },
+                herdr::Answer::Refused(why) => Delivery::Undelivered { why },
             },
-            herdr::Answer::Refused(why) => Delivery::Undelivered { why },
-        })
+        )
     }
 }
 
@@ -1002,25 +1008,27 @@ mod tests {
     /// pane, nothing of the folder read (`named_records_no_worktree`).
     #[test]
     fn a_branch_by_name_records_no_worktree() {
-        let w = Worktrunk::new("box-1");
-        let from = crate::caller::as_caller(vars(&PANE), || w.named("bolt/x")).unwrap();
-        assert_eq!(
-            from,
-            Submitter {
-                agent: "bolt/x".into(),
-                worktree: "bolt/x".into(),
-                path: None,
-                head: Some("bolt/x".into()),
-                host: Some("box-1".into()),
-                session: None,
-            }
-        );
-        assert!(from.by_name());
-        let mut named = vars(&PANE);
-        named.insert("SLUICE_AGENT".into(), "flume-base-1".into());
-        let from = crate::caller::as_caller(named, || w.named("bolt/x")).unwrap();
-        assert_eq!(from.agent, "flume-base-1");
-        assert_eq!((from.path, from.session), (None, None));
+        crate::in_kit(|_kit, programs| {
+            let w = Worktrunk::new("box-1", programs.clone());
+            let from = crate::caller::as_caller(vars(&PANE), || w.named("bolt/x")).unwrap();
+            assert_eq!(
+                from,
+                Submitter {
+                    agent: "bolt/x".into(),
+                    worktree: "bolt/x".into(),
+                    path: None,
+                    head: Some("bolt/x".into()),
+                    host: Some("box-1".into()),
+                    session: None,
+                }
+            );
+            assert!(from.by_name());
+            let mut named = vars(&PANE);
+            named.insert("SLUICE_AGENT".into(), "flume-base-1".into());
+            let from = crate::caller::as_caller(named, || w.named("bolt/x")).unwrap();
+            assert_eq!(from.agent, "flume-base-1");
+            assert_eq!((from.path, from.session), (None, None));
+        })
     }
 
     fn landing(to: Submitter) -> Notification {
@@ -1056,23 +1064,25 @@ mod tests {
     /// `a_submission_from_another_host_is_not_pushed`).
     #[test]
     fn an_outcome_reaches_only_a_pane_on_this_host() {
-        let w = Worktrunk::new("box-2");
-        let why = |to: Submitter| match w.notify(&landing(to)).unwrap() {
-            Delivery::Undelivered { why } => why,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(why(submitter(Some("box-2"), None)), "no session recorded");
-        assert_eq!(
-            why(submitter(
-                Some("box-1"),
-                Some("herdr:w1:p2@/run/herdr.sock")
-            )),
-            "herdr:w1:p2@/run/herdr.sock is on box-1, and this round on box-2"
-        );
-        assert_eq!(
-            why(submitter(Some("box-2"), Some("tmux:%1"))),
-            "tmux:%1 is no herdr pane"
-        );
+        crate::in_kit(|_kit, programs| {
+            let w = Worktrunk::new("box-2", programs.clone());
+            let why = |to: Submitter| match w.notify(&landing(to)).unwrap() {
+                Delivery::Undelivered { why } => why,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(why(submitter(Some("box-2"), None)), "no session recorded");
+            assert_eq!(
+                why(submitter(
+                    Some("box-1"),
+                    Some("herdr:w1:p2@/run/herdr.sock")
+                )),
+                "herdr:w1:p2@/run/herdr.sock is on box-1, and this round on box-2"
+            );
+            assert_eq!(
+                why(submitter(Some("box-2"), Some("tmux:%1"))),
+                "tmux:%1 is no herdr pane"
+            );
+        })
     }
 
     /// One call of git and its answer: its arguments, its exit, its output
@@ -1122,10 +1132,11 @@ mod tests {
     /// What the driver reads of a folder whose git answers `answers`, with
     /// `vars` as its caller's environment: its session and its recipient.
     fn read(
+        programs: crate::programs::Programs,
         answers: &'static [Answer],
         vars: std::collections::BTreeMap<String, String>,
     ) -> (Result<Session>, Result<Option<Submitter>>) {
-        let w = Worktrunk::new("h");
+        let w = Worktrunk::new("h", programs);
         let git = Answers(answers);
         crate::caller::as_caller(vars, || {
             (
@@ -1142,42 +1153,54 @@ mod tests {
     /// Its recipient is the same submitter.
     #[test]
     fn a_worktree_on_a_branch_is_its_session() {
-        let answers = &[HEAD, ON_A, FILES, TOP, STATUS];
-        let (session, me) = read(answers, vars(&PANE));
-        let session = session.unwrap();
-        let from = Submitter {
-            agent: "unit/a".into(),
-            worktree: "unit/a".into(),
-            path: Some("/w/a".into()),
-            head: None,
-            host: Some("h".into()),
-            session: Some("herdr:w1:p2@/run/herdr.sock".into()),
-        };
-        assert_eq!(
-            session,
-            Session {
-                head: Rev::new("1".repeat(40)),
-                from: from.clone(),
-                dirty: vec![" M a.txt".into(), "?? new.txt".into()],
-                detached: false,
-            }
-        );
-        assert_eq!(me.unwrap(), Some(from));
-        let (named, _) = read(answers, vars(&[("SLUICE_AGENT", "crw-1-unit-1")]));
-        let named = named.unwrap();
-        assert_eq!(named.from.agent, "crw-1-unit-1");
-        assert_eq!(named.from.session, None);
+        crate::in_kit(|_kit, programs| {
+            let answers = &[HEAD, ON_A, FILES, TOP, STATUS];
+            let (session, me) = read(programs.clone(), answers, vars(&PANE));
+            let session = session.unwrap();
+            let from = Submitter {
+                agent: "unit/a".into(),
+                worktree: "unit/a".into(),
+                path: Some("/w/a".into()),
+                head: None,
+                host: Some("h".into()),
+                session: Some("herdr:w1:p2@/run/herdr.sock".into()),
+            };
+            assert_eq!(
+                session,
+                Session {
+                    head: Rev::new("1".repeat(40)),
+                    from: from.clone(),
+                    dirty: vec![" M a.txt".into(), "?? new.txt".into()],
+                    detached: false,
+                }
+            );
+            assert_eq!(me.unwrap(), Some(from));
+            let (named, _) = read(
+                programs.clone(),
+                answers,
+                vars(&[("SLUICE_AGENT", "crw-1-unit-1")]),
+            );
+            let named = named.unwrap();
+            assert_eq!(named.from.agent, "crw-1-unit-1");
+            assert_eq!(named.from.session, None);
+        })
     }
 
     /// 51: a worktree on no branch is detached, and no one collects
     /// outcomes there.
     #[test]
     fn a_detached_worktree_is_no_ones() {
-        let (session, me) = read(&[HEAD, ON_NONE, FILES, TOP, STATUS], vars(&[]));
-        let session = session.unwrap();
-        assert!(session.detached);
-        assert_eq!(session.from.worktree, "");
-        assert_eq!(me.unwrap(), None);
+        crate::in_kit(|_kit, programs| {
+            let (session, me) = read(
+                programs.clone(),
+                &[HEAD, ON_NONE, FILES, TOP, STATUS],
+                vars(&[]),
+            );
+            let session = session.unwrap();
+            assert!(session.detached);
+            assert_eq!(session.from.worktree, "");
+            assert_eq!(me.unwrap(), None);
+        })
     }
 
     /// 2, record 0085, rule core.48: a folder with no files checked out, a
@@ -1187,24 +1210,26 @@ mod tests {
     /// same by the one who collects outcomes there.
     #[test]
     fn a_folder_with_no_files_checked_out_has_no_path() {
-        let (session, me) = read(&[HEAD, ON_MAIN, NO_FILES], vars(&[]));
-        let session = session.unwrap();
-        assert_eq!(
-            (session.from.worktree.as_str(), session.from.path.as_deref()),
-            ("main", None)
-        );
-        assert!(session.dirty.is_empty() && !session.detached);
-        let me = me.unwrap().expect("main's");
-        assert_eq!(
-            (me.worktree.as_str(), me.agent.as_str(), me.path.as_deref()),
-            ("main", "main", None)
-        );
-        const UNBORN: Answer = ("symbolic-ref -q --short HEAD", 0, b"nothing\n", "");
-        let git = Answers(&[UNBORN, NO_FILES]);
-        let me = crate::caller::as_caller(vars(&[]), || {
-            Worktrunk::new("h").recipient_by("/w/a", &|a| git.git(a))
-        });
-        assert_eq!(me.unwrap().map(|m| m.worktree), Some("nothing".into()));
+        crate::in_kit(|_kit, programs| {
+            let (session, me) = read(programs.clone(), &[HEAD, ON_MAIN, NO_FILES], vars(&[]));
+            let session = session.unwrap();
+            assert_eq!(
+                (session.from.worktree.as_str(), session.from.path.as_deref()),
+                ("main", None)
+            );
+            assert!(session.dirty.is_empty() && !session.detached);
+            let me = me.unwrap().expect("main's");
+            assert_eq!(
+                (me.worktree.as_str(), me.agent.as_str(), me.path.as_deref()),
+                ("main", "main", None)
+            );
+            const UNBORN: Answer = ("symbolic-ref -q --short HEAD", 0, b"nothing\n", "");
+            let git = Answers(&[UNBORN, NO_FILES]);
+            let me = crate::caller::as_caller(vars(&[]), || {
+                Worktrunk::new("h", programs.clone()).recipient_by("/w/a", &|a| git.git(a))
+            });
+            assert_eq!(me.unwrap().map(|m| m.worktree), Some("nothing".into()));
+        })
     }
 
     /// A folder git cannot read is an error, in git's words: no commit for
@@ -1212,37 +1237,43 @@ mod tests {
     /// fails.
     #[test]
     fn a_folder_git_cannot_read_is_an_error() {
-        const NO_HEAD: Answer = (
-            "rev-parse --verify HEAD",
-            128,
-            b"",
-            "fatal: not a git repository",
-        );
-        const NO_REPOSITORY: Answer = (
-            "symbolic-ref -q --short HEAD",
-            128,
-            b"",
-            "fatal: not a git repository",
-        );
-        const CORRUPT: Answer = (
-            "status --porcelain=v1 -z --untracked-files=all",
-            128,
-            b"",
-            "fatal: index file corrupt",
-        );
-        let (session, me) = read(&[NO_HEAD, NO_REPOSITORY], vars(&[]));
-        assert_eq!(
-            format!("{:#}", session.unwrap_err()),
-            "/w/a is no git worktree with a commit: fatal: not a git repository"
-        );
-        assert_eq!(
-            format!("{:#}", me.unwrap_err()),
-            "/w/a is no git repository: fatal: not a git repository"
-        );
-        let (session, _) = read(&[HEAD, ON_A, FILES, TOP, CORRUPT], vars(&[]));
-        assert_eq!(
-            format!("{:#}", session.unwrap_err()),
-            "git status in /w/a: fatal: index file corrupt"
-        );
+        crate::in_kit(|_kit, programs| {
+            const NO_HEAD: Answer = (
+                "rev-parse --verify HEAD",
+                128,
+                b"",
+                "fatal: not a git repository",
+            );
+            const NO_REPOSITORY: Answer = (
+                "symbolic-ref -q --short HEAD",
+                128,
+                b"",
+                "fatal: not a git repository",
+            );
+            const CORRUPT: Answer = (
+                "status --porcelain=v1 -z --untracked-files=all",
+                128,
+                b"",
+                "fatal: index file corrupt",
+            );
+            let (session, me) = read(programs.clone(), &[NO_HEAD, NO_REPOSITORY], vars(&[]));
+            assert_eq!(
+                format!("{:#}", session.unwrap_err()),
+                "/w/a is no git worktree with a commit: fatal: not a git repository"
+            );
+            assert_eq!(
+                format!("{:#}", me.unwrap_err()),
+                "/w/a is no git repository: fatal: not a git repository"
+            );
+            let (session, _) = read(
+                programs.clone(),
+                &[HEAD, ON_A, FILES, TOP, CORRUPT],
+                vars(&[]),
+            );
+            assert_eq!(
+                format!("{:#}", session.unwrap_err()),
+                "git status in /w/a: fatal: index file corrupt"
+            );
+        })
     }
 }

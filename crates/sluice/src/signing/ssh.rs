@@ -177,12 +177,11 @@ mod tests {
 
     #[test]
     fn a_key_file_reads_back_as_its_key() {
-        let dir = std::env::temp_dir().join(format!("sluice-ssh-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let k = key();
-        let plain = dir.join("plain");
-        k.write_openssh_file(&plain, LineEnding::LF).unwrap();
-        assert_eq!(private_key(&plain).unwrap().public_key(), k.public_key());
-        let _ = std::fs::remove_dir_all(&dir);
+        crate::in_kit(|kit, _| {
+            let k = key();
+            let plain = kit.state().join("plain");
+            k.write_openssh_file(&plain, LineEnding::LF).unwrap();
+            assert_eq!(private_key(&plain).unwrap().public_key(), k.public_key());
+        })
     }
 }

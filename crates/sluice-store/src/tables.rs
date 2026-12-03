@@ -191,38 +191,18 @@ fn sql(query: Result<SqlQuery, QueryBuilderError>) -> Result<SqlStatement, Mater
 
 #[cfg(test)]
 mod tests {
+    use livestore_schema::EventInput;
     use serde_json::{json, Value};
+    use weir_resident::kit::{self, Setup};
+    use weir_resident::store::OpenStore;
 
-    use crate::drive::{Drive, Stores};
     use crate::events::v1;
     use crate::written::Event;
 
-    /// The drive `local`'s store, opened as sluice host opens it, in a
-    /// scratch host folder.
-    struct Open {
-        stores: Stores,
-        _host: tempfile::TempDir,
-        runtime: tokio::runtime::Runtime,
-    }
-
-    impl Open {
-        fn new() -> Open {
-            let runtime = tokio::runtime::Runtime::new().unwrap();
-            let host = tempfile::tempdir().unwrap();
-            Open {
-                stores: Stores::new(host.path(), runtime.handle().clone()),
-                _host: host,
-                runtime,
-            }
-        }
-
-        fn commit(&self, events: Vec<Event>) {
-            self.stores.commit(&Drive::local(), events).unwrap();
-        }
-
-        fn shut(&self) {
-            self.runtime.block_on(self.stores.shut());
-        }
+    /// `events` committed to `store`, once its leader holds them.
+    async fn commit(store: &OpenStore, events: Vec<Event>) {
+        let inputs: Vec<EventInput> = events.into_iter().map(EventInput::from).collect();
+        store.commit(inputs).await.unwrap();
     }
 
     fn example<T: serde::de::DeserializeOwned>(event: &str, n: usize) -> T {
@@ -242,99 +222,104 @@ mod tests {
         ]
     }
 
-    fn rows(store: &Open, table: &str) -> Vec<Value> {
+    fn rows(store: &OpenStore, table: &str) -> Vec<Value> {
         store
-            .stores
-            .rows(&Drive::local(), &format!("select * from \"{table}\""))
+            .leader()
+            .expect("the store is open")
+            .query(&format!("select * from \"{table}\""))
             .unwrap()
             .into_iter()
             .map(Value::Object)
             .collect()
     }
 
+    /// The kit's store of sluice's schema takes each event and writes its
+    /// row.
     #[test]
     fn each_event_writes_its_row() {
-        let store = Open::new();
-        store.commit(each_event());
-        assert_eq!(
-            rows(&store, "submissions"),
-            [json!({
-                "repository": "o/r",
-                "branch": "main",
-                "submission": 4,
-                "head": "3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a",
-                "work": "feature/store",
-                "agent": "claude",
-                "subject": "feat(store): keep a store for each drive",
-                "after": "[]",
-                "priority": 0,
-                "attempt": 1,
-                "submitted_at": "2026-11-30T09:15:00Z",
-            })]
-        );
-        assert_eq!(
-            rows(&store, "combinations"),
-            [json!({
-                "repository": "o/r",
-                "branch": "main",
-                "combination": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
-                "submissions": "[4,5]",
-                "combined_at": "2026-11-30T09:16:03Z",
-            })]
-        );
-        assert_eq!(
-            rows(&store, "results"),
-            [json!({
-                "repository": "o/r",
-                "branch": "main",
-                "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-                "result": "failed",
-                "failed": "[\"cli:test\"]",
-                "judged_at": "2026-11-30T09:40:12Z",
-            })]
-        );
-        assert_eq!(
-            rows(&store, "blames"),
-            [json!({
-                "repository": "o/r",
-                "branch": "main",
-                "submission": 6,
-                "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
-                "blamed_at": "2026-11-30T09:40:12Z",
-            })]
-        );
-        assert_eq!(
-            rows(&store, "landings"),
-            [json!({
-                "repository": "o/r",
-                "branch": "main",
-                "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
-                "submissions": "[4,5]",
-                "how": "tested",
-                "landed_at": "2026-11-30T09:25:07Z",
-            })]
-        );
-        store.shut();
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema()).await;
+            commit(&store, each_event()).await;
+            assert_eq!(
+                rows(&store, "submissions"),
+                [json!({
+                    "repository": "o/r",
+                    "branch": "main",
+                    "submission": 4,
+                    "head": "3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a",
+                    "work": "feature/store",
+                    "agent": "claude",
+                    "subject": "feat(store): keep a store for each drive",
+                    "after": "[]",
+                    "priority": 0,
+                    "attempt": 1,
+                    "submitted_at": "2026-11-30T09:15:00Z",
+                })]
+            );
+            assert_eq!(
+                rows(&store, "combinations"),
+                [json!({
+                    "repository": "o/r",
+                    "branch": "main",
+                    "combination": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+                    "submissions": "[4,5]",
+                    "combined_at": "2026-11-30T09:16:03Z",
+                })]
+            );
+            assert_eq!(
+                rows(&store, "results"),
+                [json!({
+                    "repository": "o/r",
+                    "branch": "main",
+                    "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+                    "result": "failed",
+                    "failed": "[\"cli:test\"]",
+                    "judged_at": "2026-11-30T09:40:12Z",
+                })]
+            );
+            assert_eq!(
+                rows(&store, "blames"),
+                [json!({
+                    "repository": "o/r",
+                    "branch": "main",
+                    "submission": 6,
+                    "combination": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+                    "blamed_at": "2026-11-30T09:40:12Z",
+                })]
+            );
+            assert_eq!(
+                rows(&store, "landings"),
+                [json!({
+                    "repository": "o/r",
+                    "branch": "main",
+                    "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+                    "submissions": "[4,5]",
+                    "how": "tested",
+                    "landed_at": "2026-11-30T09:25:07Z",
+                })]
+            );
+        });
     }
 
     #[test]
     fn an_event_read_twice_leaves_one_row() {
-        let store = Open::new();
-        let landed: v1::Landed = example("Landed", 0);
-        store.commit(vec![Event::Landed(landed.clone())]);
-        store.commit(vec![Event::Landed(landed)]);
-        for event in each_event() {
-            store.commit(vec![event.clone(), event]);
-        }
-        for table in [
-            "submissions",
-            "combinations",
-            "results",
-            "blames",
-            "landings",
-        ] {
-            assert_eq!(rows(&store, table).len(), 1, "{table}");
-        }
-        store.shut();
+        kit::run(Setup::default(), |kit| async move {
+            let store = kit.store(super::schema()).await;
+            let landed: v1::Landed = example("Landed", 0);
+            commit(&store, vec![Event::Landed(landed.clone())]).await;
+            commit(&store, vec![Event::Landed(landed)]).await;
+            for event in each_event() {
+                commit(&store, vec![event.clone(), event]).await;
+            }
+            for table in [
+                "submissions",
+                "combinations",
+                "results",
+                "blames",
+                "landings",
+            ] {
+                assert_eq!(rows(&store, table).len(), 1, "{table}");
+            }
+        });
     }
 }

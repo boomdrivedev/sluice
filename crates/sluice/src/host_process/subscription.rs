@@ -470,30 +470,32 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_removed_folder_leaves_both_maps() {
-        let fake = Arc::new(Fake::default());
-        fake.document("/a", "a1");
-        let mut c = Client::start(fake.clone(), CancellationToken::new());
-        c.say(r#"{"add":"/a","as":"run"}"#).await;
-        assert!(c.next().await.is_some());
-        assert!(fake.report("/a", "pass 1"));
-        assert_eq!(
-            c.next().await.unwrap(),
-            serde_json::json!({"pass": {"folder": "/a", "report": "pass 1"}})
-        );
-        c.say(r#"{"remove":"/a"}"#).await;
-        // Its guard is dropped, and its streams with it.
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while fake.alive.load(Ordering::SeqCst) != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!fake.report("/a", "pass 2"), "no stream holds its reports");
-        fake.document("/a", "a2");
-        assert_eq!(c.next().await, None);
+    #[test]
+    fn a_removed_folder_leaves_both_maps() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let fake = Arc::new(Fake::default());
+            fake.document("/a", "a1");
+            let mut c = Client::start(fake.clone(), CancellationToken::new());
+            c.say(r#"{"add":"/a","as":"run"}"#).await;
+            assert!(c.next().await.is_some());
+            assert!(fake.report("/a", "pass 1"));
+            assert_eq!(
+                c.next().await.unwrap(),
+                serde_json::json!({"pass": {"folder": "/a", "report": "pass 1"}})
+            );
+            c.say(r#"{"remove":"/a"}"#).await;
+            // Its guard is dropped, and its streams with it.
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while fake.alive.load(Ordering::SeqCst) != 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(!fake.report("/a", "pass 2"), "no stream holds its reports");
+            fake.document("/a", "a2");
+            assert_eq!(c.next().await, None);
+        });
     }
 
     #[tokio::test(start_paused = true)]
@@ -519,37 +521,41 @@ mod tests {
         assert_eq!(c.next().await, None, "one stream, one line");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_cancelled_token_ends_the_connection() {
-        let fake = Arc::new(Fake::default());
-        let token = CancellationToken::new();
-        let mut c = Client::start(fake.clone(), token.clone());
-        c.say(r#"{"add":"/a"}"#).await;
-        token.cancel();
-        let ended = tokio::time::timeout(Duration::from_secs(1), &mut c.ended)
-            .await
-            .unwrap();
-        assert_eq!(ended.unwrap(), Ok(()));
-        assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+    #[test]
+    fn a_cancelled_token_ends_the_connection() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let fake = Arc::new(Fake::default());
+            let token = CancellationToken::new();
+            let mut c = Client::start(fake.clone(), token.clone());
+            c.say(r#"{"add":"/a"}"#).await;
+            token.cancel();
+            let ended = tokio::time::timeout(Duration::from_secs(1), &mut c.ended)
+                .await
+                .unwrap();
+            assert_eq!(ended.unwrap(), Ok(()));
+            assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+        });
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_closed_client_drops_each_follower() {
-        let fake = Arc::new(Fake::default());
-        fake.document("/a", "a1");
-        fake.document("/b", "b1");
-        let mut c = Client::start(fake.clone(), CancellationToken::new());
-        c.say(r#"{"add":"/a"}"#).await;
-        c.say(r#"{"add":"/b","as":"run"}"#).await;
-        assert!(c.next().await.is_some());
-        assert!(c.next().await.is_some());
-        assert_eq!(fake.alive.load(Ordering::SeqCst), 2);
-        c.write.shutdown().await.unwrap();
-        let ended = tokio::time::timeout(Duration::from_secs(1), &mut c.ended)
-            .await
-            .unwrap();
-        assert_eq!(ended.unwrap(), Ok(()));
-        assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+    #[test]
+    fn a_closed_client_drops_each_follower() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let fake = Arc::new(Fake::default());
+            fake.document("/a", "a1");
+            fake.document("/b", "b1");
+            let mut c = Client::start(fake.clone(), CancellationToken::new());
+            c.say(r#"{"add":"/a"}"#).await;
+            c.say(r#"{"add":"/b","as":"run"}"#).await;
+            assert!(c.next().await.is_some());
+            assert!(c.next().await.is_some());
+            assert_eq!(fake.alive.load(Ordering::SeqCst), 2);
+            c.write.shutdown().await.unwrap();
+            let ended = tokio::time::timeout(Duration::from_secs(1), &mut c.ended)
+                .await
+                .unwrap();
+            assert_eq!(ended.unwrap(), Ok(()));
+            assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+        });
     }
 
     /// A folder whose document ends it leaves the subscription, and the

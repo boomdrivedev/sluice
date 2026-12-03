@@ -229,25 +229,15 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, UNIX_EPOCH};
 
-    /// A scratch folder of the test's own, removed when dropped; no test
-    /// reads or writes the host's own settings.
+    /// A scratch folder of the test's own, `name` under the kit's state
+    /// folder; no test reads or writes the host's own settings.
     struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "sluice-host-settings-{name}-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
+        fn new(state: &Path, name: &str) -> Scratch {
+            let dir = state.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -270,15 +260,17 @@ mod tests {
     /// could no longer read is no refusal while it stands (core.31).
     #[test]
     fn a_look_at_a_file_that_stands_reads_nothing() {
-        let scratch = Scratch::new("stands");
-        let path = scratch.0.join("config.toml");
-        std::fs::write(&path, "[runs]\nmax = 2\n").unwrap();
-        let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let look = settings.look();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(matches!(look, Look::Same), "{look:?}");
-        assert_eq!(settings.held().bound, 2);
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(kit.state(), "stands");
+            let path = scratch.0.join("config.toml");
+            std::fs::write(&path, "[runs]\nmax = 2\n").unwrap();
+            let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let look = settings.look();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(matches!(look, Look::Same), "{look:?}");
+            assert_eq!(settings.held().bound, 2);
+        })
     }
 
     /// The spec's "A file written after the run started" and "The same
@@ -286,29 +278,31 @@ mod tests {
     /// same settings written again change nothing.
     #[test]
     fn a_changed_file_is_read_once_and_the_same_settings_change_nothing() {
-        let scratch = Scratch::new("once");
-        let path = scratch.0.join("config.toml");
-        let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
-        assert_eq!(settings.held().bound, 4);
-        assert!(matches!(settings.look(), Look::Same));
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(kit.state(), "once");
+            let path = scratch.0.join("config.toml");
+            let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
+            assert_eq!(settings.held().bound, 4);
+            assert!(matches!(settings.look(), Look::Same));
 
-        std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
-        let three = changed(settings.look());
-        assert_eq!(three.bound, 3);
-        settings.accept(three);
-        assert!(matches!(settings.look(), Look::Same));
+            std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
+            let three = changed(settings.look());
+            assert_eq!(three.bound, 3);
+            settings.accept(three);
+            assert!(matches!(settings.look(), Look::Same));
 
-        let was = std::fs::metadata(&path).unwrap().modified().unwrap();
-        std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(was + Duration::from_secs(1))
-            .unwrap();
-        let look = settings.look();
-        assert!(matches!(look, Look::Same), "{look:?}");
-        assert_eq!(settings.held().bound, 3);
+            let was = std::fs::metadata(&path).unwrap().modified().unwrap();
+            std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(was + Duration::from_secs(1))
+                .unwrap();
+            let look = settings.look();
+            assert!(matches!(look, Look::Same), "{look:?}");
+            assert_eq!(settings.held().bound, 3);
+        })
     }
 
     /// The spec's "A link moved to a store file of the same size and time":
@@ -316,28 +310,30 @@ mod tests {
     /// target's time and size cannot (design D1).
     #[test]
     fn a_link_moved_to_a_file_of_the_same_size_and_time_is_a_change() {
-        let scratch = Scratch::new("link");
-        let store = scratch.0.join("store");
-        std::fs::create_dir_all(&store).unwrap();
-        let (a, b) = (store.join("a-config.toml"), store.join("b-config.toml"));
-        for (file, text) in [(&a, "[runs]\nmax = 2\n"), (&b, "[runs]\nmax = 3\n")] {
-            std::fs::write(file, text).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(file)
-                .unwrap()
-                .set_modified(UNIX_EPOCH + Duration::from_secs(1))
-                .unwrap();
-        }
-        let path = scratch.0.join("config.toml");
-        std::os::unix::fs::symlink(&a, &path).unwrap();
-        let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
-        assert_eq!(settings.held().bound, 2);
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(kit.state(), "link");
+            let store = scratch.0.join("store");
+            std::fs::create_dir_all(&store).unwrap();
+            let (a, b) = (store.join("a-config.toml"), store.join("b-config.toml"));
+            for (file, text) in [(&a, "[runs]\nmax = 2\n"), (&b, "[runs]\nmax = 3\n")] {
+                std::fs::write(file, text).unwrap();
+                std::fs::File::options()
+                    .write(true)
+                    .open(file)
+                    .unwrap()
+                    .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+                    .unwrap();
+            }
+            let path = scratch.0.join("config.toml");
+            std::os::unix::fs::symlink(&a, &path).unwrap();
+            let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
+            assert_eq!(settings.held().bound, 2);
 
-        let next = scratch.0.join("config.toml.next");
-        std::os::unix::fs::symlink(&b, &next).unwrap();
-        std::fs::rename(&next, &path).unwrap();
-        assert_eq!(changed(settings.look()).bound, 3);
+            let next = scratch.0.join("config.toml.next");
+            std::os::unix::fs::symlink(&b, &next).unwrap();
+            std::fs::rename(&next, &path).unwrap();
+            assert_eq!(changed(settings.look()).bound, 3);
+        })
     }
 
     /// The spec's "A file sluice refuses, and then mends" and "A gone
@@ -345,27 +341,29 @@ mod tests {
     /// D4; core.54).
     #[test]
     fn a_file_that_does_not_read_leaves_the_settings_held_and_is_said_once() {
-        let scratch = Scratch::new("refused");
-        let path = scratch.0.join("config.toml");
-        std::fs::write(&path, "[runs]\nmax = 2\n").unwrap();
-        let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(kit.state(), "refused");
+            let path = scratch.0.join("config.toml");
+            std::fs::write(&path, "[runs]\nmax = 2\n").unwrap();
+            let mut settings = HostSettings::at(Some(&path), 16, 16).unwrap();
 
-        std::fs::write(&path, "[runs]\nmax = \"two\"\n").unwrap();
-        let why = refused(settings.look());
-        assert!(why.contains("max"), "{why}");
-        assert!(why.contains(&path.display().to_string()), "{why}");
-        assert_eq!(settings.held().bound, 2);
-        assert!(matches!(settings.look(), Look::Same));
+            std::fs::write(&path, "[runs]\nmax = \"two\"\n").unwrap();
+            let why = refused(settings.look());
+            assert!(why.contains("max"), "{why}");
+            assert!(why.contains(&path.display().to_string()), "{why}");
+            assert_eq!(settings.held().bound, 2);
+            assert!(matches!(settings.look(), Look::Same));
 
-        std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
-        let three = changed(settings.look());
-        assert_eq!(three.bound, 3);
-        settings.accept(three);
+            std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
+            let three = changed(settings.look());
+            assert_eq!(three.bound, 3);
+            settings.accept(three);
 
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(refused(settings.look()), GONE);
-        assert_eq!(settings.held().bound, 3);
-        assert!(matches!(settings.look(), Look::Same));
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(refused(settings.look()), GONE);
+            assert_eq!(settings.held().bound, 3);
+            assert!(matches!(settings.look(), Look::Same));
+        })
     }
 
     /// The spec's "The first look after a hand-over": settings handed over
@@ -374,48 +372,52 @@ mod tests {
     /// not read leaves what is held (135; record 0107; core.54; design D4).
     #[test]
     fn a_run_handed_over_holds_what_it_was_handed_and_reads_the_file_once() {
-        let scratch = Scratch::new("handed");
-        let path = scratch.0.join("config.toml");
-        let text = "[runs]\nmax = 3\n";
-        std::fs::write(&path, text).unwrap();
-        let mut settings = HostSettings::handed(text, Some(&path), 16, 16).unwrap();
-        assert_eq!(settings.held().bound, 3);
+        crate::in_kit(|kit, _| {
+            let scratch = Scratch::new(kit.state(), "handed");
+            let path = scratch.0.join("config.toml");
+            let text = "[runs]\nmax = 3\n";
+            std::fs::write(&path, text).unwrap();
+            let mut settings = HostSettings::handed(text, Some(&path), 16, 16).unwrap();
+            assert_eq!(settings.held().bound, 3);
 
-        let look = settings.look();
-        assert!(matches!(look, Look::Same), "{look:?}");
-        assert_eq!(settings.held().bound, 3);
+            let look = settings.look();
+            assert!(matches!(look, Look::Same), "{look:?}");
+            assert_eq!(settings.held().bound, 3);
 
-        std::fs::write(&path, "[runs]\nmax = 4\n").unwrap();
-        let four = match settings.look() {
-            Look::Changed(i, read) => {
-                assert_eq!(read, "[runs]\nmax = 4\n");
-                i
-            }
-            other => panic!("not changed: {other:?}"),
-        };
-        assert_eq!(four.bound, 4);
-        settings.accept(four);
+            std::fs::write(&path, "[runs]\nmax = 4\n").unwrap();
+            let four = match settings.look() {
+                Look::Changed(i, read) => {
+                    assert_eq!(read, "[runs]\nmax = 4\n");
+                    i
+                }
+                other => panic!("not changed: {other:?}"),
+            };
+            assert_eq!(four.bound, 4);
+            settings.accept(four);
 
-        std::fs::write(&path, "[runs]\nmax = \"two\"\n").unwrap();
-        let why = refused(settings.look());
-        assert!(why.contains("max"), "{why}");
-        assert_eq!(settings.held().bound, 4);
+            std::fs::write(&path, "[runs]\nmax = \"two\"\n").unwrap();
+            let why = refused(settings.look());
+            assert!(why.contains("max"), "{why}");
+            assert_eq!(settings.held().bound, 4);
+        })
     }
 
     /// Design D3: the settings a host process reads are the file its own
     /// start environment names, `XDG_CONFIG_HOME`'s, never this process's.
     #[test]
     fn the_settings_are_read_from_the_environment_given() {
-        let dir = Scratch::new("read-in");
-        let path = dir.0.join("sluice/config.toml");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
-        let env = vec![(
-            std::ffi::OsString::from("XDG_CONFIG_HOME"),
-            dir.0.clone().into_os_string(),
-        )];
-        let settings = HostSettings::read_in(&env).unwrap();
-        assert_eq!(settings.path(), Some(path.as_path()));
-        assert_eq!(settings.held().bound, 3);
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "read-in");
+            let path = dir.0.join("sluice/config.toml");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "[runs]\nmax = 3\n").unwrap();
+            let env = vec![(
+                std::ffi::OsString::from("XDG_CONFIG_HOME"),
+                dir.0.clone().into_os_string(),
+            )];
+            let settings = HostSettings::read_in(&env).unwrap();
+            assert_eq!(settings.path(), Some(path.as_path()));
+            assert_eq!(settings.held().bound, 3);
+        })
     }
 }
