@@ -268,6 +268,14 @@ impl Watched {
     }
 
     /// Blocks until the file `path`, under the kit's state folder, holds
+    /// other than `was`.
+    pub fn until_other(&self, path: &Path, was: &str) {
+        while std::fs::read_to_string(path).unwrap_or_default() == was {
+            let _event = self.events.recv().expect("the folder's events");
+        }
+    }
+
+    /// Blocks until the file `path`, under the kit's state folder, holds
     /// `words`.
     pub fn until_holds(&self, path: &Path, words: &str) {
         while !std::fs::read_to_string(path)

@@ -948,26 +948,6 @@ fn asks_a_remote(start: &str) -> bool {
         .any(|a| format!(" {start} ").contains(a))
 }
 
-/// Wait until the file at `path` holds other than `was`, on its folder's
-/// file events.
-fn until_changed(path: &Path, was: &str) {
-    use notify_debouncer_full::notify::{recommended_watcher, RecursiveMode, Watcher};
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut watcher = recommended_watcher(move |e| {
-        let _ = tx.send(e);
-    })
-    .unwrap();
-    watcher
-        .watch(
-            path.parent().expect("a folder"),
-            RecursiveMode::NonRecursive,
-        )
-        .unwrap();
-    while std::fs::read_to_string(path).unwrap_or_default() == was {
-        let _event = rx.recv().expect("the folder's events");
-    }
-}
-
 /// The main path of `sluice daemon` (135, 137, 150; design D1, D7, D8 of
 /// `sluice-runs-as-a-daemon`): with a submission queued in a repository
 /// that no host process holds and the host's index does not list, `sluice
@@ -998,8 +978,9 @@ fn a_daemon_keeps_running_and_lands_what_it_is_given() {
         let main = d.repo.dir().join(".git/refs/heads/main");
         let before = std::fs::read_to_string(&main).unwrap();
 
+        let watched = support::Watched::new(&kit);
         let mut daemon = Resident::start(&d, d.repo.dir(), "daemon");
-        until_changed(&main, &before);
+        watched.until_other(&main, &before);
         assert_eq!(index.list().unwrap(), vec![repository]);
         let version = paths.named().expect("host/version");
         assert!(version.daemon, "{version:?}");
