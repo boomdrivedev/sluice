@@ -49,6 +49,7 @@ use sluice_core::Sluice;
 use sluice_seams::{HostCopy, Rev};
 
 use crate::exec::Host;
+use crate::host_process::protocol::Output;
 
 /// The line that marks a hook as sluice's.
 const MARKER: &str =
@@ -97,14 +98,21 @@ fn git(dir: &Path, args: &[&str]) -> Result<String> {
 fn hookdir(dir: &Path) -> Result<PathBuf> {
     match located(dir)? {
         (hooks, None) => Ok(hooks),
-        (hooks, Some(worktree)) => bail!(
-            "core.hooksPath is {}, inside the worktree {}: sluice will not write a tracked hook; \
-             add `{} hook {HOOK} \"$1\"` to that hook yourself",
-            hooks.display(),
-            worktree.display(),
-            std::env::current_exe()?.display()
-        ),
+        (hooks, Some(worktree)) => Err(tracked(&hooks, &worktree, &std::env::current_exe()?)),
     }
+}
+
+/// Why sluice writes no hook in `hooks`, a hooks folder inside the
+/// worktree `worktree`, which git tracks: and what to add to that hook by
+/// hand, for the sluice at `program`.
+fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
+    anyhow::anyhow!(
+        "core.hooksPath is {}, inside the worktree {}: sluice will not write a tracked hook; \
+         add `{} hook {HOOK} \"$1\"` to that hook yourself",
+        hooks.display(),
+        worktree.display(),
+        program.display()
+    )
 }
 
 /// The repository's hook directory, as git finds it from `dir`, and the
@@ -122,6 +130,14 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
         return Ok((hooks, None));
     }
     let list = git(dir, &["worktree", "list", "--porcelain"])?;
+    let worktree = inside(&hooks, &list);
+    Ok((hooks, worktree))
+}
+
+/// The worktree of `git worktree list --porcelain`'s `list` that holds
+/// `hooks`, a hooks folder outside the repository's common directory:
+/// where git tracks it. A bare entry holds none.
+fn inside(hooks: &Path, list: &str) -> Option<PathBuf> {
     let mut path = None;
     for line in list.lines().chain(std::iter::once("")) {
         if let Some(p) = line.strip_prefix("worktree ") {
@@ -131,12 +147,12 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
         } else if line.is_empty() {
             if let Some(p) = path.take() {
                 if hooks.starts_with(&p) {
-                    return Ok((hooks, Some(p)));
+                    return Some(p);
                 }
             }
         }
     }
-    Ok((hooks, None))
+    None
 }
 
 fn shim(program: &Path) -> String {
@@ -239,7 +255,11 @@ fn write(hooks: &Path, shim: &str) -> Result<()> {
 /// Take sluice's hook out, putting back the hook it chained; `false` when
 /// it was not in.
 pub fn remove(dir: &Path) -> Result<bool> {
-    let hooks = hookdir(dir)?;
+    remove_at(&hookdir(dir)?)
+}
+
+/// [`remove`], in the hooks folder `hooks`.
+fn remove_at(hooks: &Path) -> Result<bool> {
     let _turn = writing();
     let hook = hooks.join(HOOK);
     match std::fs::read_to_string(&hook) {
@@ -425,36 +445,93 @@ pub fn ask(lines: String) -> i32 {
             return 1;
         }
     };
-    let git_dir = std::env::var_os("GIT_DIR")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from);
-    let request = crate::host_process::protocol::Request::ReferenceTransaction {
+    let request = transaction(folder, std::env::var_os("GIT_DIR"), caller(), lines);
+    let said = asked_within(
+        request,
+        |request| crate::host_process::client::Client::host().and_then(|c| c.output(&request)),
+        ASK_FOR,
+    );
+    print!("{}", said.stdout);
+    for line in &said.stderr {
+        eprintln!("{line}");
+    }
+    said.code
+}
+
+/// `sluice hook <name> <state>`, the transaction read from `input`, its
+/// exit: decide nothing unless git asks for the decision, and then
+/// [`ask`] it with `ask`. Whatever it decides, it reads the whole
+/// transaction first: git runs it with `SIGPIPE` ignored, so a writer
+/// that met the pipe closed, the shim's `printf` among them, would say
+/// so on the caller's terminal (124). A transaction it cannot read is
+/// refused where git asks for the decision; a hook sluice runs none of
+/// passes, said once, as a transaction the protection cannot read does.
+pub fn hook(
+    name: &str,
+    state: &str,
+    input: &mut dyn std::io::Read,
+    ask: impl FnOnce(String) -> i32,
+) -> i32 {
+    let mut lines = String::new();
+    let read = input.read_to_string(&mut lines);
+    let _ = std::io::copy(input, &mut std::io::sink());
+    match (name, state, read) {
+        ("reference-transaction", "prepared", Ok(_)) => ask(lines),
+        ("reference-transaction", "prepared", Err(e)) => {
+            eprintln!("{}", no_answer(Some(&e.into())));
+            1
+        }
+        ("reference-transaction", _, _) => 0,
+        (other, "prepared", _) => {
+            eprintln!(
+                "{}",
+                unread(&anyhow::anyhow!("sluice runs no {other} hook"))
+            );
+            0
+        }
+        (_, _, _) => 0,
+    }
+}
+
+/// The hook's request of `sluice host` (design D1): the transaction
+/// `lines`, the folder git ran the hook in, git's `GIT_DIR` where it set
+/// one, and `by`, git's command line.
+fn transaction(
+    folder: PathBuf,
+    git_dir: Option<std::ffi::OsString>,
+    by: String,
+    lines: String,
+) -> crate::host_process::protocol::Request {
+    crate::host_process::protocol::Request::ReferenceTransaction {
         folder,
-        git_dir,
-        by: caller(),
+        git_dir: git_dir.filter(|d| !d.is_empty()).map(PathBuf::from),
+        by,
         lines,
-    };
+    }
+}
+
+/// What the hook says and its exit: `request` asked by `asking` on a
+/// thread of its own, and its answer, where it comes within `wait`; else
+/// the write is refused, saying why (design D2).
+fn asked_within(
+    request: crate::host_process::protocol::Request,
+    asking: impl FnOnce(crate::host_process::protocol::Request) -> Result<Output> + Send + 'static,
+    wait: Duration,
+) -> Output {
     let (send, answered) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let output = crate::host_process::client::Client::host().and_then(|c| c.output(&request));
-        let _ = send.send(output);
+        let _ = send.send(asking(request));
     });
-    match answered.recv_timeout(ASK_FOR) {
-        Ok(Ok(output)) => {
-            print!("{}", output.stdout);
-            for line in &output.stderr {
-                eprintln!("{line}");
-            }
-            output.code
-        }
-        Ok(Err(e)) => {
-            eprintln!("{}", no_answer(Some(&e)));
-            1
-        }
-        Err(_) => {
-            eprintln!("{}", no_answer(None));
-            1
-        }
+    let refused = |why: Option<&anyhow::Error>| Output {
+        stdout: String::new(),
+        stderr: vec![no_answer(why)],
+        code: 1,
+        pass: None,
+    };
+    match answered.recv_timeout(wait) {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => refused(Some(&e)),
+        Err(_) => refused(None),
     }
 }
 
@@ -468,7 +545,12 @@ pub fn ask(lines: String) -> i32 {
 /// cause (148). One whose lock does not come within [`RECORD_WAIT`] is said
 /// and recorded nowhere.
 pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str) -> i32 {
-    let refused = match judge(s, &|| host.repository(), text) {
+    judged_in(s, &|| host.repository(), text, by)
+}
+
+/// [`judged`], `repository` naming the repository's common git directory.
+fn judged_in(s: &Sluice<'_>, repository: &dyn Fn() -> Result<String>, text: &str, by: &str) -> i32 {
+    let refused = match judge(s, repository, text) {
         Ok(refused) => refused,
         Err(e) => {
             crate::telemetry::say(&unread(&e));
@@ -917,10 +999,17 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].copy);
         assert_eq!(refused[0].from, tip);
-        let said = refusal(&refused[0], "git reset --hard");
-        assert!(
-            said.contains("sluice levels this host's bolt/x to each landing itself"),
-            "{said}"
+        let by = format!("git reset -q --hard {head}");
+        assert_eq!(
+            refusal(&refused[0], &by),
+            format!(
+                "error: bolt/x is protected by sluice; submit the change to sluice instead\n\
+                 \x20 `{by}` would move it from {} to {}\n\
+                 \x20 sluice levels this host's bolt/x to each landing itself\n\
+                 \x20 the worktree may hold the attempted change: git merge --abort or git reset --hard",
+                tip.short(),
+                head.short()
+            )
         );
     }
 
@@ -979,5 +1068,275 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("protected by sluice"), "{said}");
+    }
+
+    /// 1, S1, 148: `sluice host`'s judgment of a transaction says each
+    /// refusal and records it in the branch's log, with the ref, both
+    /// revisions and the command, and refuses; one that moves no
+    /// protected branch is let go with nothing said or recorded; one it
+    /// cannot read is let go, said once.
+    #[test]
+    fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
+        let (f, tip, head) = protected();
+        let common = Common::new("protect-judged");
+        let repository = common.0.to_string_lossy().into_owned();
+        let s = f.sluice().guarding();
+        let judged = |text: &str, by: &str| {
+            crate::telemetry::capturing(|| judged_in(&s, &|| Ok(repository.clone()), text, by))
+        };
+        let protected_lines = || {
+            let snap = sluice_seams::State::read(&f.state, "bolt/x").unwrap();
+            sluice_core::line::Line::read_log(&snap)
+                .unwrap()
+                .into_iter()
+                .filter_map(|l| match l.event {
+                    sluice_core::records::Event::Protected {
+                        reference,
+                        from,
+                        to,
+                        by,
+                        ..
+                    } => Some((reference, from, to, by)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let by = format!("git update-ref refs/heads/bolt/x {head}");
+        let move_it = update(tip.as_str(), head.as_str(), "refs/heads/bolt/x");
+        let (code, said) = judged(&move_it, &by);
+        assert_eq!(code, 1);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains(&format!(
+                "`{by}` would move it from {} to {}",
+                tip.short(),
+                head.short()
+            )),
+            "{said:?}"
+        );
+        assert_eq!(
+            protected_lines(),
+            [(
+                "refs/heads/bolt/x".into(),
+                tip.clone(),
+                Some(head.clone()),
+                by
+            )]
+        );
+
+        let (code, said) = judged(
+            &update(ZERO, head.as_str(), "refs/heads/unit/s"),
+            "git commit",
+        );
+        assert_eq!((code, said.len()), (0, 0), "{said:?}");
+        assert_eq!(protected_lines().len(), 1);
+
+        let broken = f.world.work(
+            &tip,
+            &[(
+                ".config/sluice.toml",
+                Some("[branches.\"bolt/*\"\nnot toml"),
+            )],
+        );
+        f.world.set_branch("bolt/p", &broken);
+        let (code, said) = judged(
+            &update(broken.as_str(), head.as_str(), "refs/heads/bolt/p"),
+            "git branch -f bolt/p",
+        );
+        assert_eq!(code, 0);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("warning: sluice's branch protection let this through unread: ")
+        );
+    }
+
+    /// 3: removing sluice's hook puts back the hook it chained; with no
+    /// hook it removes nothing, and a hook that is not sluice's it leaves,
+    /// saying so.
+    #[test]
+    fn removing_sluices_hook_puts_back_the_one_it_chained() {
+        let dir = hooks("remove");
+        assert!(!remove_at(&dir).unwrap(), "no hook");
+        let theirs = "#!/bin/sh\n# the person's\n";
+        std::fs::write(dir.join(HOOK), theirs).unwrap();
+        let e = format!("{:#}", remove_at(&dir).unwrap_err());
+        assert!(e.ends_with("is not sluice's hook"), "{e}");
+        install_at(&dir, Path::new("/opt/sluice")).unwrap();
+        assert!(remove_at(&dir).unwrap());
+        assert_eq!(std::fs::read_to_string(dir.join(HOOK)).unwrap(), theirs);
+        assert!(!dir.join(CHAINED).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hooks folder inside a worktree, as `core.hooksPath` names it, is
+    /// one git tracks: the worktree that holds it is found in git's list,
+    /// a bare entry holding none, and sluice says it will not write it and
+    /// what to add to that hook by hand. One outside every worktree is not
+    /// tracked.
+    #[test]
+    fn a_hooks_folder_inside_a_worktree_is_tracked() {
+        let list = "worktree /w/app\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\n\
+                    worktree /w/feat\nHEAD 2222222222222222222222222222222222222222\ndetached\n\n\
+                    worktree /r.git\nbare\n";
+        assert_eq!(
+            inside(Path::new("/w/app/.githooks"), list),
+            Some(PathBuf::from("/w/app"))
+        );
+        assert_eq!(
+            inside(Path::new("/w/feat/hooks"), list),
+            Some(PathBuf::from("/w/feat"))
+        );
+        assert_eq!(inside(Path::new("/r.git/hooks"), list), None);
+        assert_eq!(inside(Path::new("/srv/hooks"), list), None);
+        assert_eq!(
+            tracked(
+                Path::new("/w/app/.githooks"),
+                Path::new("/w/app"),
+                Path::new("/opt/sluice")
+            )
+            .to_string(),
+            "core.hooksPath is /w/app/.githooks, inside the worktree /w/app: sluice will not \
+             write a tracked hook; add `/opt/sluice hook reference-transaction \"$1\"` to that \
+             hook yourself"
+        );
+    }
+
+    /// 124: the hook reads the whole transaction git hands it before it
+    /// leaves, in every state, whether git asks for a decision or not, one
+    /// larger than a pipe holds among them, so whatever writes it to the
+    /// hook, the shim's `printf` among them, never meets a closed pipe.
+    /// Only `prepared` asks; a hook sluice runs none of passes; bytes that
+    /// are no text are refused where git asks, and read to their end all
+    /// the same.
+    #[test]
+    fn the_hook_reads_its_whole_transaction_before_it_leaves() {
+        let zero = "0".repeat(40);
+        let one = "1".repeat(40);
+        let transaction: String = (0..4096)
+            .map(|n| format!("{zero} {one} refs/heads/bolt/n{n}\n"))
+            .collect();
+        assert!(transaction.len() > 256 * 1024);
+        for (name, state, code) in [
+            ("reference-transaction", "preparing", 0),
+            ("reference-transaction", "committed", 0),
+            ("reference-transaction", "aborted", 0),
+            ("reference-transaction", "prepared", 7),
+            ("post-checkout", "prepared", 0),
+        ] {
+            let mut input = std::io::Cursor::new(transaction.as_bytes());
+            let asked = std::cell::Cell::new(false);
+            let exit = hook(name, state, &mut input, |lines| {
+                assert_eq!(lines, transaction);
+                asked.set(true);
+                7
+            });
+            assert_eq!(exit, code, "{name} {state}");
+            assert_eq!(
+                input.position() as usize,
+                transaction.len(),
+                "{name} {state}"
+            );
+            assert_eq!(asked.get(), code == 7, "{name} {state}");
+        }
+        let mut bytes = transaction.clone().into_bytes();
+        bytes[10] = 0xff;
+        let mut input = std::io::Cursor::new(&bytes[..]);
+        let exit = hook("reference-transaction", "prepared", &mut input, |_| {
+            unreachable!("asked")
+        });
+        assert_eq!(exit, 1);
+        assert_eq!(input.position() as usize, bytes.len());
+    }
+
+    /// Design D1 of the change `the-git-hook-asks-sluice-host`: the hook's
+    /// request names the transaction, the folder git ran it in, git's
+    /// `GIT_DIR` where it set one, and git's command line.
+    #[test]
+    fn the_hooks_request_names_its_transaction_folder_and_command() {
+        let asked = |git_dir: Option<&str>| {
+            transaction(
+                "/w/feat".into(),
+                git_dir.map(Into::into),
+                "git update-ref refs/heads/feature/y 1".into(),
+                "0 1 refs/heads/feature/y\n".into(),
+            )
+        };
+        let request =
+            |git_dir: Option<&str>| crate::host_process::protocol::Request::ReferenceTransaction {
+                folder: "/w/feat".into(),
+                git_dir: git_dir.map(Into::into),
+                by: "git update-ref refs/heads/feature/y 1".into(),
+                lines: "0 1 refs/heads/feature/y\n".into(),
+            };
+        assert_eq!(asked(Some("absent.git")), request(Some("absent.git")));
+        assert_eq!(asked(Some("")), request(None));
+        assert_eq!(asked(None), request(None));
+    }
+
+    /// Design D1: the hook says what `sluice host` answers, its output and
+    /// its errors, and exits with its code.
+    #[test]
+    fn the_hook_says_what_sluice_host_answers() {
+        let answer = Output {
+            stdout: String::new(),
+            stderr: vec!["error: refused by the host".into()],
+            code: 1,
+            pass: None,
+        };
+        let request = transaction("/w".into(), None, "git branch y".into(), String::new());
+        let (sent, asked) = std::sync::mpsc::channel();
+        let given = answer.clone();
+        let said = asked_within(
+            request.clone(),
+            move |r| {
+                sent.send(r).unwrap();
+                Ok(given)
+            },
+            ASK_FOR,
+        );
+        assert_eq!(said, answer);
+        assert_eq!(asked.recv().unwrap(), request);
+    }
+
+    /// Design D2: where `sluice host` does not answer within the hook's
+    /// wait, or cannot be reached, the write is refused, saying that
+    /// sluice's host process did not answer and naming `sluice protect
+    /// --remove`.
+    #[test]
+    fn a_hook_whose_sluice_host_does_not_answer_refuses() {
+        let request = transaction("/w".into(), None, "git branch y".into(), String::new());
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let said = asked_within(
+            request.clone(),
+            move |_| {
+                let _ = holding.recv();
+                anyhow::bail!("the test let go")
+            },
+            Duration::ZERO,
+        );
+        drop(held);
+        assert_eq!(said.code, 1);
+        assert_eq!(said.stderr, [no_answer(None)]);
+        assert!(
+            said.stderr[0].starts_with(
+                "error: sluice's host process did not answer within 10 seconds, so sluice's \
+                 branch protection refuses this write\n"
+            ),
+            "{said:?}"
+        );
+        assert!(said.stderr[0].ends_with(
+            "`sluice protect --remove` takes sluice's branch protection out of this repository"
+        ));
+
+        let said = asked_within(request, |_| anyhow::bail!("no socket"), ASK_FOR);
+        assert_eq!(said.code, 1);
+        assert!(
+            said.stderr[0].starts_with(
+                "error: sluice's host process did not answer, so sluice's branch protection \
+                 refuses this write: no socket\n"
+            ),
+            "{said:?}"
+        );
     }
 }

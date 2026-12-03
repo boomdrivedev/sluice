@@ -5244,8 +5244,10 @@ fn exec_release_releases_after_the_run() {
     );
 }
 
-/// 25, rule core.16: a submission from a worktree that ran `sluice exec`
-/// lands, and no round releases the worktree's place.
+/// 25, rule core.16; record 0065: a submission from a worktree that ran
+/// `sluice exec` lands, and no round releases the worktree's place; nor
+/// does `sluice wait`, which follows a submission made without waiting to
+/// its landing and leaves the worktree held, with its ports, unremoved.
 #[test]
 fn a_landing_leaves_a_sessions_place_alone() {
     let f = setup_releasing();
@@ -5260,6 +5262,38 @@ fn a_landing_leaves_a_sessions_place_alone() {
     assert_eq!(code, LANDED);
     assert_eq!(f.world.adopted_places(), ["session/unit/a"]);
     assert!(f.world.session_releases().is_empty());
+
+    work(
+        &f,
+        "unit/b",
+        "agent-b",
+        &[("plugin/lib/plan.py", Some("p3"))],
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/b"]);
+    let held = || {
+        let (_, out) = sluice(&f, &["status", "--json"]);
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        doc["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["worktree"] == "unit/b")
+            .cloned()
+            .unwrap_or_else(|| panic!("unit/b is not held: {doc}"))
+    };
+    let ports = held()["ports"].clone();
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/b", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["wait", "2"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        f.world.adopted_places(),
+        ["session/unit/a", "session/unit/b"]
+    );
+    assert!(f.world.session_releases().is_empty());
+    let after = held();
+    assert_eq!(after["ports"], ports, "{after}");
+    assert_eq!(after["removed"], false, "{after}");
 }
 
 // ---------------------------------------------------------------------------
