@@ -8,7 +8,7 @@ file, read the claims that bind it with `boom query --path sluice:<file>`.
 ## 1. weir's revision
 
 - [x] 1.1 The workspace takes every weir crate, `weir-delivery`, `weir-pack`, `weir-bounded`, `weir-schema`, `weir-resident` and `weir-attach`, from `https://github.com/boomdrivedev/weir` at `4ab932dba7e9e4f0b9631b481fa0da7fd7dc59d3`, the landing of weir's fix `a-stores-end-lets-its-locks-go`, which comes after its fix `a-direct-child-looks-and-ends-with-its-grace`: a store's end returns only once its locks are free, and `OpenStore::shut` gives a `Result` that sluice reads. LiveStore's crates stay at `afterthought/livestore-contrib` `fc59ceea48433714d97ba23bd27273d40aac11a2`, which weir's workspace names at that revision. Each comment names the revision and why: the skeleton's child call, tasks and kit, and `each-tool-takes-livestores-rust-crates-at-weirs-source-and-revision`. `weir-resident` with the feature `kit` joins the dev-dependencies of `sluice` and `sluice-store`. What changed in weir's crates since `228ab3df` is fixed where sluice uses them (design.md, "sluice takes weir at 434304cb"). Proved by `sluice exec main -- moon run root:lint`.
-- [ ] 1.2 The flake's `cargoLock.outputHashes` names the hash of weir at `4ab932db` under the crate name it keys today. Proved by hand with `nix build .#default --no-link`, since no task of the gate builds the flake's package.
+- [x] 1.2 The flake's `cargoLock.outputHashes` names the hash of weir at `4ab932db` under the crate name it keys today. Proved by hand with `nix build .#default --no-link`, since no task of the gate builds the flake's package.
 
 ## 2. sluice host's tasks run on the skeleton's Tasks
 
