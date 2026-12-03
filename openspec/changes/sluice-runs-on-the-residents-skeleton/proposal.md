@@ -12,11 +12,13 @@ the person approved its design. Its section on sluice is this change's plan.
 
 ## What Changes
 
-- sluice takes every weir crate at weir's main `434304cb`, which lands
-  weir's fix `a-direct-child-looks-and-ends-with-its-grace`, and LiveStore
-  at weir's revision. That fix gives `DirectChild` a look that does not
-  block and an end with the call's grace, and gives `Children` a count of
-  its live children.
+- sluice takes every weir crate at weir's main `4ab932db`, and LiveStore
+  at weir's revision. That revision lands weir's fix
+  `a-direct-child-looks-and-ends-with-its-grace`, which gives
+  `DirectChild` a look that does not block and an end with the call's
+  grace, and gives `Children` a count of its live children. It then lands
+  weir's fix `a-stores-end-lets-its-locks-go`: a store's end returns only
+  once its locks are free.
 - `workers.rs` goes. `sluice host` starts each worker through `Children`. A
   command, a run's supervisor, a pool's job and the git hook start each
   process through `Direct`. Each seam of sluice's to a real program takes the

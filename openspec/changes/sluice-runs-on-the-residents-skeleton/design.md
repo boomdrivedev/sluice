@@ -10,8 +10,9 @@ weir's specs `resident-children`, `resident-tasks`, `resident-test-kit` and
 `resident-waits` state what the skeleton does. This design cites them and
 does not restate them.
 
-What `weir-resident` gives at weir's main `434304cb`, the landing of weir's
-fix `a-direct-child-looks-and-ends-with-its-grace`:
+What `weir-resident` gives at weir's main `4ab932db`, which lands weir's
+fixes `a-direct-child-looks-and-ends-with-its-grace` and
+`a-stores-end-lets-its-locks-go`:
 
 - `Children`, on a resident's edge. `Children::own(state, tasks, limit)`
   sweeps `children/` and holds the limit. `Children::start(call)` gives a
@@ -81,11 +82,14 @@ landing, and works from the items that this design names.
 
 ## Decisions
 
-### sluice takes weir at 434304cb
+### sluice takes weir at 4ab932db
 
 The workspace takes every weir crate at weir's main
-`434304cbc7600f55d719292ee8f27815e318d874`, the landing of weir's fix
-`a-direct-child-looks-and-ends-with-its-grace`. LiveStore's crates take the
+`4ab932dba7e9e4f0b9631b481fa0da7fd7dc59d3`, the landing of weir's fix
+`a-stores-end-lets-its-locks-go`, which comes after its fix
+`a-direct-child-looks-and-ends-with-its-grace`. A store's end returns only
+once its locks are free, and `OpenStore::shut` gives a `Result` that sluice
+reads. LiveStore's crates take the
 source and revision that weir's workspace names there
 (`each-tool-takes-livestores-rust-crates-at-weirs-source-and-revision`):
 `afterthought/livestore-contrib` at
