@@ -102,6 +102,49 @@ fn finished(runs: &Runs, name: &str) -> Ended {
     }
 }
 
+/// spec resident-workers, "A release command that leaves a process": a
+/// checkout's release command that starts `sleep 600` in the background
+/// and exits 0 ends with exit 0, run through the kit's children, and what
+/// it left of its group, the `sleep`, is killed at once as it ends.
+#[test]
+fn a_release_that_leaves_a_process_has_it_killed() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        let programs =
+            sluice::programs::Programs::new(std::sync::Arc::new(kit.children().await), None);
+        let runs = Runs::new(
+            &common,
+            PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
+            programs,
+        );
+        let req = Request {
+            release: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "sleep 600 & echo $! > sleep.pid; exit 0".into(),
+            ]),
+            ..request(&place, "true", Some(60))
+        };
+        let left = place.join("sleep.pid");
+        let sleep = kit
+            .tasks()
+            .core(move || {
+                runs.start("p1", &req).unwrap();
+                finished(&runs, "p1");
+                runs.remove("p1").expect("the release exits 0");
+                number(&left)
+            })
+            .await;
+        assert_eq!(
+            sluice::protect::started(sleep),
+            None,
+            "the sleep {sleep} is left"
+        );
+    });
+}
+
 /// The run supervisor's contract with real processes, which is also
 /// `sluice supervise`'s main path (32, 34, 35, 37, 66; design D5; rule
 /// core.10; `nothing-detached@f807c7f5fcea`): the supervisor leads a

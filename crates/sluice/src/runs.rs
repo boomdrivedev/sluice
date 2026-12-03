@@ -75,7 +75,7 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Output, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -184,15 +184,6 @@ pub trait Processes: Send + Sync {
     /// owner: ended, its group is asked to end and given
     /// [`crate::workers::STOP_GRACE`].
     fn supervise(&self, command: Command) -> std::io::Result<Box<dyn Started>>;
-    /// `command`, a release command, run to its end, or to `limit` with
-    /// `grace` given its group, as [`crate::workers::output_within`] runs
-    /// it.
-    fn release(
-        &self,
-        command: Command,
-        limit: Duration,
-        grace: Duration,
-    ) -> std::io::Result<Option<Output>>;
     /// End the process group `pgid`, no child of this process: it is asked
     /// to end, given `grace`, then killed.
     fn end_group(&self, pgid: i32, grace: Duration);
@@ -225,15 +216,6 @@ impl Processes for System {
     fn supervise(&self, mut command: Command) -> std::io::Result<Box<dyn Started>> {
         let worker = crate::workers::start(&mut command, crate::workers::STOP_GRACE)?;
         Ok(Box::new(worker))
-    }
-
-    fn release(
-        &self,
-        mut command: Command,
-        limit: Duration,
-        grace: Duration,
-    ) -> std::io::Result<Option<Output>> {
-        crate::workers::output_within(&mut command, limit, grace)
     }
 
     fn end_group(&self, pgid: i32, grace: Duration) {
@@ -731,33 +713,33 @@ impl Runs {
             None => &request.cwd,
         };
         let log = dir.join("release.log");
-        let mut command = Command::new(program);
+        let mut command = self.programs.command(program);
         command
             .args(args)
             .current_dir(cwd)
             .env_clear()
-            .envs(&request.env)
-            .process_group(0);
-        crate::workers::take(&mut command, "release");
+            .envs(&request.env);
+        // Through the child call that the runs are given, in a group of its
+        // own, to its limit and its grace: what is left of its group once
+        // it ends is killed at once (spec resident-workers, "What is left
+        // of a worker's group ends with its leader").
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
+        let call = weir_resident::children::Call::new("release", command)
+            .with_limit(limit)
+            .with_grace(Duration::from_secs(request.grace));
         let ran = self
-            .processes
-            .release(command, limit, Duration::from_secs(request.grace))
+            .programs
+            .ended(call)
             .with_context(|| format!("starting the release command {program}"))?;
-        let (said, status) = match &ran {
-            Some(out) => (
-                [&out.stdout[..], &out.stderr[..]].concat(),
-                Some(out.status),
-            ),
-            None => (Vec::new(), None),
-        };
+        let said = [&ran.stdout[..], &ran.stderr[..]].concat();
         std::fs::write(&log, &said).with_context(|| format!("writing {}", log.display()))?;
-        let Some(status) = status else {
-            bail!(
+        let status = match (ran.status, ran.stopped) {
+            (Some(status), None) => status,
+            _ => bail!(
                 "the release command of {} did not end within {} s",
                 request.cwd.display(),
                 limit.as_secs()
-            );
+            ),
         };
         if !status.success() {
             let tail = log_end(&log);
@@ -1430,6 +1412,7 @@ pub(crate) mod fake {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::os::unix::process::ExitStatusExt;
+    use std::process::Output;
     use std::rc::Rc;
     use std::sync::Mutex;
 
@@ -1826,38 +1809,6 @@ pub(crate) mod fake {
             }
         }
 
-        fn release(
-            &self,
-            command: Command,
-            _limit: Duration,
-            _grace: Duration,
-        ) -> std::io::Result<Option<Output>> {
-            let argv: Vec<String> = std::iter::once(command.get_program())
-                .chain(command.get_args())
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            self.say(format!("release {}", argv.join(" ")));
-            let mut state = self.state();
-            state.released.push(Released {
-                argv,
-                cwd: command.get_current_dir().map(Path::to_path_buf),
-                env: command
-                    .get_envs()
-                    .filter_map(|(k, v)| {
-                        Some((
-                            k.to_string_lossy().into_owned(),
-                            v?.to_string_lossy().into_owned(),
-                        ))
-                    })
-                    .collect(),
-            });
-            Ok(Some(state.answers.pop_front().unwrap_or(Output {
-                status: ExitStatus::from_raw(0),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            })))
-        }
-
         fn end_group(&self, pgid: i32, _grace: Duration) {
             self.say(format!("end {pgid}"));
             if let Some((dir, lock)) = self.state().held.remove(&pgid) {
@@ -1890,9 +1841,47 @@ pub(crate) mod fake {
 
     impl Host {
         /// The programs whose child call this host stands in for, each
-        /// answered as [`Host::running`] says.
+        /// answered as [`Host::running`] says, and each release command as
+        /// [`Host::answering`] says.
         pub(crate) fn programs(self: &Arc<Self>) -> crate::programs::Programs {
             crate::programs::Programs::new(self.clone(), None)
+        }
+
+        /// A release command run: kept, and answered by the next answer
+        /// given, a pass where none is left.
+        fn release(&self, command: &Command) -> weir_bounded::Ended {
+            let argv: Vec<String> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            self.say(format!("release {}", argv.join(" ")));
+            let mut state = self.state();
+            state.released.push(Released {
+                argv,
+                cwd: command.get_current_dir().map(Path::to_path_buf),
+                env: command
+                    .get_envs()
+                    .filter_map(|(k, v)| {
+                        Some((
+                            k.to_string_lossy().into_owned(),
+                            v?.to_string_lossy().into_owned(),
+                        ))
+                    })
+                    .collect(),
+            });
+            let out = state.answers.pop_front().unwrap_or(Output {
+                status: ExitStatus::from_raw(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+            weir_bounded::Ended {
+                status: Some(out.status),
+                stopped: None,
+                stdout: out.stdout,
+                stderr: out.stderr,
+                stdout_cut: false,
+                stderr_cut: false,
+            }
         }
     }
 
@@ -1904,8 +1893,11 @@ pub(crate) mod fake {
             &self,
             call: weir_resident::children::Call,
         ) -> std::io::Result<weir_bounded::Ended> {
-            let mut runs = self.runs.lock().expect("the fake's answer");
             let command = call.command();
+            if call.what() == "release" {
+                return Ok(self.release(command));
+            }
+            let mut runs = self.runs.lock().expect("the fake's answer");
             let Some(answer) = runs.as_mut() else {
                 let argv: Vec<String> = std::iter::once(command.get_program())
                     .chain(command.get_args())

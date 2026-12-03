@@ -14,6 +14,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The setup of sluice's tests: the kit's, its pool for blocking work
+/// bounded as `sluice host` bounds its own (the change
+/// `sluice-runs-on-the-residents-skeleton`).
+pub fn setup() -> weir_resident::kit::Setup {
+    weir_resident::kit::Setup {
+        blocking: sluice::host_process::BLOCKING_THREADS,
+        ..weir_resident::kit::Setup::default()
+    }
+}
+
 /// herdr's variables, which every pane it runs sets (51).
 pub const HERDR: [&str; 8] = [
     "HERDR_ENV",
