@@ -103,7 +103,7 @@ async fn edge_runs(
     let children = kit.children().await;
     let (tell, told) = tokio::sync::mpsc::unbounded_channel();
     let supervisors = std::sync::Arc::new(sluice::runs::EdgeSupervisors::new(
-        children.clone(),
+        sluice::runs::HostChildren::new(children.clone(), kit.tasks().token().clone()),
         kit.tasks().scope(),
         std::sync::Arc::new(move |dir: &Path, outcome| {
             let _ = tell.send((dir.to_path_buf(), outcome));

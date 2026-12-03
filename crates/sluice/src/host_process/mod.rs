@@ -1246,7 +1246,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
         let telling = told_to.clone();
         let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
-            children.clone(),
+            crate::runs::HostChildren::new(children.clone(), owning.token().clone()),
             resident.scope(),
             Arc::new(move |dir: &Path, outcome: Result<(), String>| {
                 if let Err(words) = &outcome {

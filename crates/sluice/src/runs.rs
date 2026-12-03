@@ -321,36 +321,224 @@ impl Supervisors for DirectSupervisors {
     }
 }
 
-/// The supervisors of `sluice host` (the change
-/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
-/// a run's supervisor starts"): the core gives each call to the edge and
-/// returns at once. A task of the host's `runs` scope starts it through
-/// the host's children, as the host's own with its owner's variable and
-/// the grace [`STOP_GRACE`], and holds the child for its run: it waits for
-/// the child's end or for the run's time to start, reads once then
-/// whether the supervisor holds the run, ends the child where it does not,
-/// and tells the run's scheduler how the start went. A run whose start
-/// failed ends with the words of its start.
-pub struct EdgeSupervisors {
-    children: weir_resident::children::Children,
-    runs: weir_resident::tasks::Tasks,
-    told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
-    starting: Arc<std::sync::Mutex<BTreeMap<PathBuf, tokio::task::JoinHandle<()>>>>,
+/// The word a run's supervisor says on its standard output once it holds
+/// its run, which the edge of `sluice host` reads.
+pub const HELD: &str = "held";
+
+/// A supervisor that the edge started, as the edge hears of it: its word
+/// that it holds its run, its end, and its end asked. Its form for `sluice
+/// host` is a child of the host's children. A unit test gives a fake, so
+/// what the edge decides is proven with no process started (the change
+/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that a
+/// run's supervisor starts, and the edge starts it").
+pub trait Started: Send + 'static {
+    /// Whether it said that it holds its run: false where its output ended
+    /// first.
+    fn held(&mut self) -> impl std::future::Future<Output = bool> + Send;
+    /// Its end.
+    fn ended(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<weir_resident::children::Exit>> + Send;
+    /// Ends it with its grace, and gives its end.
+    fn end(
+        &mut self,
+    ) -> impl std::future::Future<Output = std::io::Result<weir_resident::children::Exit>> + Send;
 }
 
-impl EdgeSupervisors {
-    /// The supervisors started through `children` as tasks of `runs`, each
-    /// start's outcome told through `told`, by the run's folder.
+/// What the edge starts each supervisor through, and whether the host
+/// stops.
+pub trait Starts: Send + Sync + 'static {
+    /// A supervisor it started.
+    type Child: Started;
+    /// Starts `call`.
+    fn start(
+        &self,
+        call: Call,
+    ) -> impl std::future::Future<Output = std::io::Result<Self::Child>> + Send;
+    /// Whether the host stops: a start that fails then, or a supervisor
+    /// that the stop ended, is no failed start.
+    fn stopping(&self) -> bool;
+}
+
+/// The supervisors of `sluice host`: each a child of the host's children,
+/// as the host's own, with its owner's variable, its output read for its
+/// word. The host's stop is `stopping`'s cancel.
+pub struct HostChildren {
+    children: weir_resident::children::Children,
+    stopping: tokio_util::sync::CancellationToken,
+}
+
+impl HostChildren {
+    /// The supervisors started through `children`, whose owner's stop is
+    /// `stopping`.
     pub fn new(
         children: weir_resident::children::Children,
+        stopping: tokio_util::sync::CancellationToken,
+    ) -> HostChildren {
+        HostChildren { children, stopping }
+    }
+}
+
+/// A supervisor that the host's children hold, its output read once for
+/// its word.
+pub struct HostChild {
+    child: weir_resident::children::Child,
+    out: Option<tokio::io::BufReader<tokio::process::ChildStdout>>,
+}
+
+impl Starts for HostChildren {
+    type Child = HostChild;
+
+    async fn start(&self, mut call: Call) -> std::io::Result<HostChild> {
+        let (var, owner) = self.children.owner();
+        call.command_mut().env(var, owner).stdout(Stdio::piped());
+        let mut child = self.children.start(call).await?;
+        let out = child.stdout().map(tokio::io::BufReader::new);
+        Ok(HostChild { child, out })
+    }
+
+    fn stopping(&self) -> bool {
+        self.stopping.is_cancelled()
+    }
+}
+
+impl Started for HostChild {
+    /// Its first line, then its output let go: it says nothing more there.
+    async fn held(&mut self) -> bool {
+        use tokio::io::AsyncBufReadExt as _;
+        let Some(out) = self.out.as_mut() else {
+            return false;
+        };
+        let mut line = String::new();
+        let said = matches!(out.read_line(&mut line).await, Ok(n) if n > 0);
+        self.out = None;
+        said && line.trim_end() == HELD
+    }
+
+    async fn ended(&mut self) -> std::io::Result<weir_resident::children::Exit> {
+        self.child.wait().await
+    }
+
+    async fn end(&mut self) -> std::io::Result<weir_resident::children::Exit> {
+        self.child.end().await
+    }
+}
+
+/// How the start of a supervisor went, as the edge heard it.
+enum Heard<C> {
+    /// It holds its run: the edge holds it for its whole run.
+    Held(C),
+    /// Its run ended before its word was read: it wrote the run's end.
+    Ran,
+    /// It failed to start, ended first, or never held its run, with the
+    /// words of the run's end.
+    Failed(String),
+    /// The host's stop ended it, or refused its start: the run has no
+    /// result, as one that the stop ended has none
+    /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+    Stopped,
+    /// Its end was asked while it started: ended with its grace, and the
+    /// run's end is its asker's.
+    Ended,
+}
+
+/// The start of the supervisor `call` of the run `name` in `dir`, which
+/// has `within` to hold its run, through `starts`, its end asked by `end`.
+async fn hear<S: Starts>(
+    starts: &S,
+    call: Call,
+    name: &str,
+    dir: &Path,
+    within: Duration,
+    end: &tokio_util::sync::CancellationToken,
+) -> Heard<S::Child> {
+    let mut child = match starts.start(call).await {
+        Ok(child) => child,
+        Err(_) if starts.stopping() => return Heard::Stopped,
+        Err(e) => return Heard::Failed(format!("starting {name}'s supervisor: {e}")),
+    };
+    let said = tokio::select! {
+        biased;
+        () = end.cancelled() => None,
+        said = child.held() => Some(said),
+        () = tokio::time::sleep(within) => {
+            // A supervisor whose word did not come, though it holds its
+            // run, is let be.
+            if supervised(dir).unwrap_or(false) || read_ended(dir).ok().flatten().is_some() {
+                return Heard::Held(child);
+            }
+            let _ = child.end().await;
+            return Heard::Failed(never_held(name));
+        }
+    };
+    match said {
+        None => {
+            let _ = child.end().await;
+            Heard::Ended
+        }
+        Some(true) => Heard::Held(child),
+        Some(false) => {
+            // Its output ended before its word: it has ended, or ends now.
+            let exit = tokio::select! {
+                biased;
+                () = end.cancelled() => {
+                    let _ = child.end().await;
+                    return Heard::Ended;
+                }
+                exit = child.ended() => exit,
+            };
+            if read_ended(dir).ok().flatten().is_some() {
+                return Heard::Ran;
+            }
+            match exit {
+                Ok(exit) if exit.stopped.is_some() || starts.stopping() => Heard::Stopped,
+                Ok(exit) => Heard::Failed(ended_first(name, exit.status)),
+                Err(_) if starts.stopping() => Heard::Stopped,
+                Err(e) => Heard::Failed(format!("the supervisor of {name}: {e}")),
+            }
+        }
+    }
+}
+
+/// A supervisor that the edge holds while it starts: its end asked, and
+/// its task.
+struct Starting {
+    end: tokio_util::sync::CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// The supervisors of `sluice host` (the change
+/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
+/// a run's supervisor starts, and the edge starts it"): the core gives each
+/// call to the edge and returns at once. A task of the host's `runs` scope
+/// starts it through `starts`, with the grace [`STOP_GRACE`], and hears its
+/// start once it says that it holds its run. It tells the run's scheduler
+/// how the start went, and holds the supervisor for its whole run. A run
+/// whose supervisor failed to start ends with the words of its start; one
+/// whose supervisor the host's stop ended has no result.
+pub struct EdgeSupervisors<S: Starts = HostChildren> {
+    starts: Arc<S>,
+    runs: weir_resident::tasks::Tasks,
+    told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
+    starting: Arc<std::sync::Mutex<BTreeMap<PathBuf, Starting>>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl<S: Starts> EdgeSupervisors<S> {
+    /// The supervisors started through `starts` as tasks of `runs`, on the
+    /// runtime this is made on, each start's outcome told through `told`,
+    /// by the run's folder.
+    pub fn new(
+        starts: S,
         runs: weir_resident::tasks::Tasks,
         told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
-    ) -> EdgeSupervisors {
+    ) -> EdgeSupervisors<S> {
         EdgeSupervisors {
-            children,
+            starts: Arc::new(starts),
             runs,
             told,
             starting: Arc::default(),
+            runtime: tokio::runtime::Handle::current(),
         }
     }
 }
@@ -362,54 +550,37 @@ fn locked_table<T>(
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-impl Supervisors for EdgeSupervisors {
-    fn start(&self, name: &str, dir: &Path, mut call: Call, within: Duration) -> Result<()> {
-        let (var, owner) = self.children.owner();
-        call.command_mut().env(var, owner);
+impl<S: Starts> Supervisors for EdgeSupervisors<S> {
+    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
         let call = call.with_grace(STOP_GRACE);
-        let (children, told, starting) = (
-            self.children.clone(),
+        let (starts, told, starting) = (
+            self.starts.clone(),
             self.told.clone(),
             self.starting.clone(),
         );
         let (name, folder) = (name.to_string(), dir.to_path_buf());
+        let end = tokio_util::sync::CancellationToken::new();
+        let ending = end.clone();
         // The table holds the run as starting from before its task runs.
         let mut table = locked_table(&self.starting);
         let task = self.runs.spawn(move |_| async move {
-            let heard = |outcome: std::result::Result<(), String>| {
-                if let Err(words) = &outcome {
-                    let _ = unstarted(&folder, words);
-                }
-                locked_table(&starting).remove(&folder);
-                told(&folder, outcome);
-            };
-            let mut child = match children.start(call).await {
-                Ok(child) => child,
-                Err(e) => return heard(Err(format!("starting {name}'s supervisor: {e}"))),
-            };
-            tokio::select! {
-                exit = child.wait() => {
-                    let outcome = match exit {
-                        _ if read_ended(&folder).ok().flatten().is_some() => Ok(()),
-                        Ok(exit) => Err(ended_first(&name, exit.status)),
-                        Err(e) => Err(format!("the supervisor of {name}: {e}")),
-                    };
-                    heard(outcome);
-                }
-                () = tokio::time::sleep(within) => {
-                    let held = supervised(&folder).unwrap_or(false)
-                        || read_ended(&folder).ok().flatten().is_some();
-                    if !held {
-                        let _ = child.end().await;
-                        return heard(Err(never_held(&name)));
-                    }
-                    heard(Ok(()));
+            let heard = hear(&*starts, call, &name, &folder, within, &ending).await;
+            locked_table(&starting).remove(&folder);
+            match heard {
+                Heard::Held(mut child) => {
+                    told(&folder, Ok(()));
                     // Held for its whole run: its end ends the supervisor.
-                    let _ = child.wait().await;
+                    let _ = child.ended().await;
                 }
+                Heard::Ran => told(&folder, Ok(())),
+                Heard::Failed(words) => {
+                    let _ = unstarted(&folder, &words);
+                    told(&folder, Err(words));
+                }
+                Heard::Stopped | Heard::Ended => {}
             }
         });
-        table.insert(dir.to_path_buf(), task);
+        table.insert(dir.to_path_buf(), Starting { end, task });
         Ok(())
     }
 
@@ -417,12 +588,16 @@ impl Supervisors for EdgeSupervisors {
         locked_table(&self.starting).contains_key(dir)
     }
 
-    /// A supervisor still starting is dropped with its task: its whole
-    /// group is killed at once.
+    /// A supervisor that does not yet hold its run is ended with its
+    /// grace, and this returns once it has ended. One that holds its run
+    /// is its run's: [`Runs::end`] ends the run's checks, and the
+    /// supervisor writes the run's end.
     fn end(&self, dir: &Path) {
-        if let Some(task) = locked_table(&self.starting).remove(dir) {
-            task.abort();
-        }
+        let Some(Starting { end, task }) = locked_table(&self.starting).remove(dir) else {
+            return;
+        };
+        end.cancel();
+        let _ = self.runtime.block_on(task);
     }
 }
 
@@ -1004,6 +1179,8 @@ pub(crate) trait Supervising {
     /// Whether its owner, `sluice host`, has ended without asking, as a
     /// host killed does.
     fn owner_ended(&self) -> bool;
+    /// Say to whoever started it that it holds its run, once it does.
+    fn held(&mut self);
 }
 
 /// A process a supervisor started: the run's checks or its watch.
@@ -1062,6 +1239,26 @@ impl Supervising for Direct {
                 .and_then(crate::protect::started)
                 != Some(owner.start)
     }
+
+    /// [`HELD`] on its standard output, where the edge of `sluice host`
+    /// reads it, then its standard output let go, so nothing it writes
+    /// later reaches a reader that has stopped reading. A pool's job
+    /// gives it no reader, and the word goes nowhere.
+    fn held(&mut self) {
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd as _;
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{HELD}");
+        let _ = out.flush();
+        if let Ok(null) = OpenOptions::new().write(true).open("/dev/null") {
+            // SAFETY: dup2 onto the process's own standard output, which
+            // the lock above holds against any other writer of this
+            // process.
+            unsafe {
+                libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO);
+            }
+        }
+    }
 }
 
 /// `sluice supervise <dir>`: run the request in `dir` to its end, each
@@ -1100,6 +1297,7 @@ pub(crate) fn hold(dir: &Path, system: &mut dyn Supervising) -> Result<()> {
         .open(dir.join("lock"))?;
     lock.lock()?;
     std::fs::write(dir.join("lock"), format!("{}\n", std::process::id()))?;
+    system.held();
     let ran = run_held(dir, started, system);
     drop(lock);
     ran
@@ -1779,6 +1977,8 @@ pub(crate) mod fake {
         fn owner_ended(&self) -> bool {
             false
         }
+
+        fn held(&mut self) {}
     }
 
     /// What a supervisor that [`Host`] starts does.
@@ -2824,5 +3024,256 @@ mod tests {
         let unique: std::collections::BTreeSet<&String> = dirs.iter().collect();
         assert_eq!(unique.len(), names.len(), "{dirs:?}");
         assert_eq!(dir_name("sluice/try/main/39"), "sluice+2Ftry+2Fmain+2F39");
+    }
+}
+
+/// The edge's decisions on a supervisor's start, over a fake of what it
+/// starts, in the kit, whose paused clock passes a start's time at once
+/// (the change `sluice-runs-on-the-residents-skeleton`, design "The core
+/// answers that a run's supervisor starts, and the edge starts it").
+#[cfg(test)]
+mod edge {
+    use super::{read_ended, EdgeSupervisors, Started, Starts, Supervisors};
+    use std::collections::VecDeque;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitStatus};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+    use weir_bounded::Stopped;
+    use weir_resident::children::{Call, Exit};
+
+    /// What a fake supervisor does once it is started.
+    #[derive(Clone, Copy)]
+    enum Does {
+        /// It says that it holds its run, and runs until its stop.
+        Holds,
+        /// It exits with `code` before it says anything.
+        EndsFirst(i32),
+        /// It says nothing, and runs until it is ended.
+        Never,
+        /// The host's stop ends it before it says anything.
+        Stopped,
+    }
+
+    /// What the edge starts: each start does as the next [`Does`] says,
+    /// and one with none left is refused. What it ends is logged.
+    struct Fake {
+        does: Mutex<VecDeque<Does>>,
+        stopping: AtomicBool,
+        stop: CancellationToken,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    struct Child {
+        does: Does,
+        stop: CancellationToken,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    fn exit(status: i32, stopped: Option<Stopped>) -> Exit {
+        Exit {
+            status: ExitStatus::from_raw(status),
+            stopped,
+        }
+    }
+
+    impl Started for Child {
+        async fn held(&mut self) -> bool {
+            match self.does {
+                Does::Holds => true,
+                Does::EndsFirst(_) | Does::Stopped => false,
+                Does::Never => std::future::pending().await,
+            }
+        }
+
+        async fn ended(&mut self) -> std::io::Result<Exit> {
+            match self.does {
+                Does::EndsFirst(code) => Ok(exit(code << 8, None)),
+                Does::Stopped => Ok(exit(libc::SIGTERM, Some(Stopped::Halted))),
+                Does::Holds | Does::Never => {
+                    self.stop.cancelled().await;
+                    Ok(exit(libc::SIGTERM, Some(Stopped::Halted)))
+                }
+            }
+        }
+
+        async fn end(&mut self) -> std::io::Result<Exit> {
+            self.log.lock().unwrap().push("ended with its grace");
+            Ok(exit(libc::SIGTERM, None))
+        }
+    }
+
+    impl Starts for Fake {
+        type Child = Child;
+
+        async fn start(&self, _: Call) -> std::io::Result<Child> {
+            let does = self.does.lock().unwrap().pop_front();
+            match does {
+                Some(does) => Ok(Child {
+                    does,
+                    stop: self.stop.clone(),
+                    log: self.log.clone(),
+                }),
+                None => Err(std::io::Error::other("its resident stops")),
+            }
+        }
+
+        fn stopping(&self) -> bool {
+            self.stopping.load(Ordering::SeqCst)
+        }
+    }
+
+    /// The run's time to start.
+    const WITHIN: Duration = Duration::from_secs(60);
+
+    type Told = mpsc::UnboundedReceiver<(PathBuf, Result<(), String>)>;
+
+    /// The edge over a fake that does `does`, the host stopping where
+    /// `stopping` says, its tasks a scope of the kit's, for `test`, given
+    /// the edge, a run's folder, what the edge tells, and what the fake
+    /// ended. The scope stops once `test` returns, its fake supervisors
+    /// with it.
+    fn edge<F>(does: &[Does], stopping: bool, test: F)
+    where
+        F: AsyncFnOnce(
+                Arc<EdgeSupervisors<Fake>>,
+                PathBuf,
+                &mut Told,
+                Arc<Mutex<Vec<&'static str>>>,
+                &weir_resident::kit::Kit,
+            ) + 'static,
+    {
+        let does = does.to_vec();
+        weir_resident::kit::run(crate::kit_setup(), move |kit| async move {
+            let runs = kit.tasks().scope();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let fake = Fake {
+                does: Mutex::new(does.into()),
+                stopping: AtomicBool::new(stopping),
+                stop: runs.token().clone(),
+                log: log.clone(),
+            };
+            let (tell, mut told) = mpsc::unbounded_channel();
+            let edge = Arc::new(EdgeSupervisors::new(
+                fake,
+                runs.clone(),
+                Arc::new(move |dir: &Path, outcome| {
+                    let _ = tell.send((dir.to_path_buf(), outcome));
+                }),
+            ));
+            let dir = kit.state().join("run");
+            std::fs::create_dir_all(&dir).unwrap();
+            test(edge, dir, &mut told, log, &kit).await;
+            runs.stop().await;
+        })
+    }
+
+    /// A call of `sluice supervise`, which the fake never runs.
+    fn call() -> Call {
+        Call::new("supervisor", Command::new("sluice"))
+    }
+
+    /// Until the edge no longer holds the run in `dir` as starting.
+    async fn heard(edge: &EdgeSupervisors<Fake>, dir: &Path) {
+        while edge.starting(dir) {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A supervisor that says it holds its run is heard as started, and
+    /// the run has no result of the edge's.
+    #[test]
+    fn a_supervisor_that_holds_its_run_is_heard_started() {
+        edge(&[Does::Holds], false, async |edge, dir, told, log, _| {
+            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            assert!(edge.starting(&dir), "starting until it is heard");
+            assert_eq!(told.recv().await.unwrap(), (dir.clone(), Ok(())));
+            assert!(!edge.starting(&dir));
+            assert_eq!(read_ended(&dir).unwrap(), None);
+            assert!(log.lock().unwrap().is_empty(), "nothing ended");
+        });
+    }
+
+    /// A supervisor that exits before it says anything fails its start,
+    /// and the run ends with the words of a supervisor that exited at once.
+    #[test]
+    fn a_supervisor_that_ends_first_fails_its_start() {
+        edge(
+            &[Does::EndsFirst(1)],
+            false,
+            async |edge, dir, told, _, _| {
+                edge.start("p1", &dir, call(), WITHIN).unwrap();
+                let (_, outcome) = told.recv().await.unwrap();
+                let words = outcome.unwrap_err();
+                assert!(words.contains("exited at once"), "{words}");
+                let ended = read_ended(&dir).unwrap().expect("the run's end");
+                assert_eq!(ended.error.as_deref(), Some(words.as_str()));
+            },
+        );
+    }
+
+    /// A supervisor that never holds its run is ended with its grace once
+    /// the run's time to start passes on the kit's clock, and the run ends
+    /// with the words of a supervisor that did not start.
+    #[test]
+    fn a_supervisor_that_never_holds_its_run_is_ended_at_its_time() {
+        edge(&[Does::Never], false, async |edge, dir, told, log, _| {
+            let began = tokio::time::Instant::now();
+            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            let (_, outcome) = told.recv().await.unwrap();
+            assert!(began.elapsed() >= WITHIN, "{:?}", began.elapsed());
+            let words = outcome.unwrap_err();
+            assert!(words.contains("did not start"), "{words}");
+            assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
+            assert!(read_ended(&dir).unwrap().is_some());
+        });
+    }
+
+    /// A supervisor that the host's stop ends before it holds its run
+    /// leaves the run with no result, and no outcome is told
+    /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+    #[test]
+    fn a_supervisor_that_the_stop_ends_leaves_its_run_with_no_result() {
+        edge(&[Does::Stopped], true, async |edge, dir, told, _, _| {
+            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            heard(&edge, &dir).await;
+            tokio::task::yield_now().await;
+            assert!(told.try_recv().is_err(), "an outcome was told");
+            assert_eq!(read_ended(&dir).unwrap(), None);
+        });
+    }
+
+    /// A start that the host's stop refuses leaves the run with no result,
+    /// and no outcome is told.
+    #[test]
+    fn a_start_that_the_stop_refuses_leaves_its_run_with_no_result() {
+        edge(&[], true, async |edge, dir, told, _, _| {
+            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            heard(&edge, &dir).await;
+            tokio::task::yield_now().await;
+            assert!(told.try_recv().is_err(), "an outcome was told");
+            assert_eq!(read_ended(&dir).unwrap(), None);
+        });
+    }
+
+    /// A supervisor whose end is asked while it starts is ended with its
+    /// grace, and the end returns once it has ended. The run's end is its
+    /// asker's: the edge writes none, and tells no outcome.
+    #[test]
+    fn a_supervisor_ended_while_it_starts_is_ended_with_its_grace() {
+        edge(&[Does::Never], false, async |edge, dir, told, log, kit| {
+            edge.start("p1", &dir, call(), WITHIN).unwrap();
+            let (ending, at) = (edge.clone(), dir.clone());
+            kit.tasks().core(move || ending.end(&at)).await;
+            assert_eq!(*log.lock().unwrap(), ["ended with its grace"]);
+            assert!(!edge.starting(&dir));
+            tokio::task::yield_now().await;
+            assert!(told.try_recv().is_err(), "an outcome was told");
+            assert_eq!(read_ended(&dir).unwrap(), None);
+        });
     }
 }

@@ -214,14 +214,29 @@ outlives its call from a synchronous caller, so the seam is sluice's.
 
 - In `sluice host`, the seam hands the call to the edge and returns at
   once. The call carries `Children::owner()` and the grace `STOP_GRACE`.
-  The edge starts it with `Children::start` and gives the `Child` to a
-  task of a `runs` scope of the host's `Tasks`. The task waits for the
-  child's end, or for `start_within`. At `start_within` it reads once
-  whether the supervisor holds the run, and ends the child where it does
-  not. The task tells the scheduler of the run's repository the outcome:
-  started, ended first, or failed to start, with the words that
-  `Runs::start` gives now. The core keeps the run as starting until it
-  hears the outcome, and reads its state only after.
+  The edge starts it with `Children::start`, its standard output piped,
+  and gives the `Child` to a task of a `runs` scope of the host's
+  `Tasks`. The supervisor says `held` on its standard output once it
+  holds the run's lock, and then lets its standard output go. The task
+  hears the start when it reads that word, or when the child ends, or at
+  `start_within`, where it reads once whether the supervisor holds the run
+  and ends the child with its grace where it does not. The task tells the
+  scheduler of the run's repository the outcome: started, ended first, or
+  failed to start, with the words that `Runs::start` gives now. The core
+  keeps the run as starting until it hears the outcome, and reads its
+  state only after. Once the start is heard, the task holds the child for
+  its whole run.
+- A supervisor that the host's stop ends before its start is heard writes
+  no result, and the edge writes none for it either, nor for a start that
+  the stop refused: the run has no outcome, as a run that the stop ended
+  has none (`sluices-runs-end-with-its-host-process@e814b716f3b1`). An end
+  of the run asked before its start is heard ends the supervisor with its
+  grace, and `Runs::end` returns once it has ended. Once its start is
+  heard, `Runs::end` ends the run's checks, and the supervisor writes the
+  run's end, as on main.
+- The edge decides over a seam of what it starts: a start, and of each
+  supervisor started its word, its end and its end asked. Units over a
+  fake of the seam read each outcome in the kit.
 - In a pool's job, the seam starts the supervisor with `Direct::start`.
   `Runs` holds the `DirectChild` until the run ends, and `began` looks at
   it with `DirectChild::try_wait` and ends it with `DirectChild::end`. The job no longer hands the supervisor to the
