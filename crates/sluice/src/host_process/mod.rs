@@ -400,13 +400,12 @@ pub(crate) struct Hosting {
     pub named: Named,
     pub room: Shared,
     pub tasks: tasks::Tasks,
-    /// Connections accepted and not yet closed.
-    pub connections: AtomicUsize,
+    /// Connections accepted and not yet closed, and the nudge of the host
+    /// process's loop as one closes, which looks at whether it is idle.
+    pub connections: Arc<Connections>,
     /// Connections accepted whose one request is not answered yet, which
     /// a start afresh answers before it replaces the image.
     pub unanswered: Arc<Unanswered>,
-    /// A connection closed: the host process looks at whether it is idle.
-    pub nudge: Notify,
     /// What a connection asks of the host process itself: a hand-over.
     pub control: mpsc::UnboundedSender<Control>,
     /// The host process's tasks, on one tracker under one tree of stop
@@ -457,6 +456,52 @@ pub(crate) struct Hosting {
     /// protection's hook is put back in (the change
     /// `the-git-hook-asks-sluice-host`, design D4).
     pub hooks: protection::Hooks,
+}
+
+/// The connections open: each from its accept until its task ends, a
+/// panic too, so a host process that is no daemon still ends for being
+/// idle (`an-idle-host-process-ends@6928bb83d559`). Each close nudges the
+/// host process's loop, which then looks at whether it is idle.
+pub(crate) struct Connections {
+    open: AtomicUsize,
+    closed: Notify,
+}
+
+impl Connections {
+    pub fn new() -> Self {
+        Connections {
+            open: AtomicUsize::new(0),
+            closed: Notify::new(),
+        }
+    }
+
+    /// One more connection, counted until the guard drops.
+    fn open(self: &Arc<Self>) -> Open {
+        self.open.fetch_add(1, Ordering::SeqCst);
+        Open(self.clone())
+    }
+
+    /// Whether no connection is open.
+    fn none(&self) -> bool {
+        self.open.load(Ordering::SeqCst) == 0
+    }
+
+    /// Once a connection closes, or at once where one closed since the
+    /// last wait.
+    async fn closed(&self) {
+        self.closed.notified().await;
+    }
+}
+
+/// A connection counted in [`Connections`] until it drops, on every end of
+/// its task, a panic too. Its drop nudges the host process's loop.
+struct Open(Arc<Connections>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.open.fetch_sub(1, Ordering::SeqCst);
+        self.0.closed.notify_one();
+    }
 }
 
 /// The connections whose one request is not answered yet: each from its
@@ -1321,9 +1366,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             paths,
             named,
             room,
-            connections: AtomicUsize::new(0),
+            connections: Arc::new(Connections::new()),
             unanswered: Arc::new(Unanswered::new()),
-            nudge: Notify::new(),
             control,
             resident,
             connected,
@@ -1795,7 +1839,7 @@ pub struct EdgeWakes {
     /// The minute's backstop, or the room's next lapse.
     pub timers: std::sync::atomic::AtomicU64,
     /// A connection, a signal, a file event, a binding's answer or a
-    /// nudge.
+    /// connection's close.
     pub events: std::sync::atomic::AtomicU64,
 }
 
@@ -2008,7 +2052,7 @@ async fn serve(
                 take_up.again = None;
                 take_up.look(hosting);
             }
-            () = hosting.nudge.notified() => count(&EDGE.events),
+            () = hosting.connections.closed() => count(&EDGE.events),
             // A child ended: a run's part of the bound is free whatever way
             // its run ended.
             Ok(()) = children.changed() => {
@@ -2071,7 +2115,7 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
 fn idle(hosting: &Hosting) -> bool {
     *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
-        && hosting.connections.load(Ordering::SeqCst) == 0
+        && hosting.connections.none()
         && !hosting.room.lock().busy(Instant::now())
 }
 
@@ -2239,18 +2283,18 @@ fn accept_queued(hosting: &Arc<Hosting>, listener: &UnixListener) -> usize {
     n
 }
 
-/// Answer `stream` on a task of its own, counted while it is open, and
-/// counted unanswered from its accept, before its task runs.
+/// Answer `stream` on a task of its own, counted open until the task
+/// ends, a panic too, and counted unanswered from its accept, before its
+/// task runs.
 fn connect(hosting: &Arc<Hosting>, stream: UnixStream) {
-    hosting.connections.fetch_add(1, Ordering::SeqCst);
+    let open = hosting.connections.open();
     let asking = hosting.unanswered.hold();
     let held = hosting.clone();
     hosting.connected.spawn(move |_| async move {
+        let _open = open;
         if let Err(e) = answer(&held, stream, asking).await {
             log(&format!("sluice host: a connection: {e:#}"));
         }
-        held.connections.fetch_sub(1, Ordering::SeqCst);
-        held.nudge.notify_one();
     });
 }
 
@@ -2782,6 +2826,32 @@ mod tests {
                 .await
                 .expect("the last answer ends the wait")
                 .unwrap();
+        });
+    }
+
+    /// `an-idle-host-process-ends@6928bb83d559`: a connection whose task
+    /// ends by a panic is counted open no more, and its close wakes the
+    /// host process's loop, which then finds no connection open.
+    #[test]
+    fn a_connection_that_ends_by_a_panic_is_not_counted() {
+        weir_resident::kit::run(crate::kit_setup(), |kit| async move {
+            let connections = Arc::new(Connections::new());
+            let answered = connections.open();
+            let open = connections.open();
+            let ended = kit.tasks().spawn(move |_| async move {
+                let _open = open;
+                panic!("a request the host cannot answer");
+            });
+            assert!(ended.await.expect_err("the task panics").is_panic());
+            assert!(!connections.none(), "the other connection is open");
+            tokio::time::timeout(Duration::ZERO, connections.closed())
+                .await
+                .expect("the panicked task's close wakes the loop");
+            drop(answered);
+            assert!(connections.none(), "no connection is counted open");
+            tokio::time::timeout(Duration::ZERO, connections.closed())
+                .await
+                .expect("the last close wakes the loop");
         });
     }
 
