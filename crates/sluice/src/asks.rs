@@ -289,19 +289,34 @@ pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::
 /// nothing itself (the change `sluice-host-answers-every-read`, design D1,
 /// D2, D4).
 pub fn read(client: Result<Client>, request: &Request, json: bool, out: &mut dyn Write) -> i32 {
-    match client.and_then(|c| c.output(request)) {
-        Ok(output) => {
-            let _ = out.write_all(output.stdout.as_bytes());
-            let _ = out.flush();
-            for line in &output.stderr {
-                crate::telemetry::say(line);
-            }
-            output.code
+    let answered = client.and_then(|c| c.output(request)).map(|output| {
+        let _ = out.write_all(output.stdout.as_bytes());
+        let _ = out.flush();
+        for line in &output.stderr {
+            crate::telemetry::say(line);
         }
+        output.code
+    });
+    exit_of(
+        answered.map_err(|e| e.context("sluice's host process did not answer")),
+        json,
+        out,
+        crate::telemetry::say,
+    )
+}
+
+/// The exit of a command that sluice's host process ran, or that its
+/// client ran against it: the command's own where it ran; where it did
+/// not, sluice failing itself, exit 3, with why given to `say` as
+/// `sluice: <why>` and, where the reader asked for JSON, told on `out` as
+/// the one document there (the change `sluice-host-answers-every-read`,
+/// design D4; the change `sluice-host-runs-a-sessions-checks`, design D4).
+pub fn exit_of(ran: Result<i32>, json: bool, out: &mut dyn Write, say: impl FnOnce(&str)) -> i32 {
+    match ran {
+        Ok(code) => code,
         Err(e) => {
-            let e = e.context("sluice's host process did not answer");
-            crate::telemetry::say(&format!("sluice: {e:#}"));
-            tell_json(json, &e);
+            say(&format!("sluice: {e:#}"));
+            tell_json_on(json, &e, out);
             3
         }
     }
@@ -310,9 +325,16 @@ pub fn read(client: Result<Client>, request: &Request, json: bool, out: &mut dyn
 /// sluice failing itself (exit 3), told on stdout as well when the reader
 /// asked for JSON and waits for it there.
 pub fn tell_json(json: bool, e: &anyhow::Error) {
+    tell_json_on(json, e, &mut std::io::stdout());
+}
+
+/// sluice failing itself, told on `out` as a JSON document where the
+/// reader asked for JSON.
+fn tell_json_on(json: bool, e: &anyhow::Error, out: &mut dyn Write) {
     if json {
         let d = crate::told::document(crate::told::Kind::Internal, &format!("{e:#}"), &[]);
-        println!("{d}");
+        let _ = writeln!(out, "{d}");
+        let _ = out.flush();
     }
 }
 
@@ -320,6 +342,67 @@ pub fn tell_json(json: bool, e: &anyhow::Error) {
 mod tests {
     use super::*;
     use clap::Parser as _;
+
+    /// resident-reads, "No host process answers" (design D4): a read whose
+    /// host process ended before it answered, or that none answered, exits
+    /// 3 saying that sluice's host process did not answer, with what the
+    /// client found. Where the reader asked for JSON, that is the one
+    /// document on its output; else its output holds nothing.
+    #[test]
+    fn a_read_no_host_process_answers_exits_3_saying_so() {
+        let ask = Request::Status {
+            folder: PathBuf::from("/w/a"),
+            caller: Default::default(),
+            target: Some("main".into()),
+            all: false,
+            json: true,
+            branch: None,
+        };
+        let ended = || {
+            Err(anyhow::anyhow!(
+                "sluice's host process, sluice 0.72.0 (pid 7), ended before it answered: early eof"
+            ))
+        };
+        let mut out = Vec::new();
+        assert_eq!(read(ended(), &ask, true, &mut out), 3);
+        let told: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(told["error"]["kind"], "internal", "{told}");
+        assert_eq!(
+            told["error"]["message"],
+            "sluice's host process did not answer: sluice's host process, sluice 0.72.0 \
+             (pid 7), ended before it answered: early eof",
+            "{told}"
+        );
+        let mut out = Vec::new();
+        assert_eq!(read(ended(), &ask, false, &mut out), 3);
+        assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
+    }
+
+    /// The change `sluice-host-runs-a-sessions-checks`, design D4, and
+    /// `sluice-host-answers-every-read`, design D7: a session's command,
+    /// or a watch, whose host process ended before it did exits 3, saying
+    /// why once and, for a reader of JSON, in one document on its output;
+    /// one that ran exits as it did, and nothing more is said.
+    #[test]
+    fn a_command_its_host_process_left_exits_3_saying_why() {
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |line: &str| said.borrow_mut().push(line.to_string());
+        let mut out = Vec::new();
+        let ended = anyhow::anyhow!("sluice's host process ended before the command did");
+        assert_eq!(exit_of(Err(ended), true, &mut out, say), 3);
+        assert_eq!(
+            said.borrow().as_slice(),
+            ["sluice: sluice's host process ended before the command did"]
+        );
+        let told: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(told["error"]["kind"], "internal", "{told}");
+
+        let mut out = Vec::new();
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |line: &str| said.borrow_mut().push(line.to_string());
+        assert_eq!(exit_of(Ok(1), true, &mut out, say), 1);
+        assert!(out.is_empty() && said.borrow().is_empty());
+    }
 
     fn cli(args: &[&str]) -> Cli {
         Cli::try_parse_from(std::iter::once("sluice").chain(args.iter().copied())).unwrap()

@@ -574,14 +574,12 @@ fn session(cli: &Cli) -> Option<i32> {
         },
         false => sluice::host_process::client::Client::host().and_then(|c| c.command(&request)),
     };
-    Some(match ran {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("sluice: {e:#}");
-            sluice::asks::tell_json(cli.json(), &e);
-            3
-        }
-    })
+    Some(sluice::asks::exit_of(
+        ran,
+        cli.json(),
+        &mut std::io::stdout(),
+        |line| eprintln!("{line}"),
+    ))
 }
 
 /// `sluice overview --json --watch`, with `--stdin` or without, as a
@@ -615,14 +613,12 @@ fn watch(cli: &Cli) -> Option<i32> {
                 &mut out,
             ),
         });
-    Some(match watched {
-        Ok(code) => code,
-        Err(e) => {
-            sluice::telemetry::error(&format!("sluice: {e:#}"));
-            sluice::asks::tell_json(true, &e);
-            3
-        }
-    })
+    Some(sluice::asks::exit_of(
+        watched,
+        true,
+        &mut out,
+        sluice::telemetry::error,
+    ))
 }
 
 /// `sluice wait` as a client of sluice's host process: its exit; `None` for
