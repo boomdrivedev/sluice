@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn the_pools_calls() {
         use crate::profiles::github::fake::api::testing::{skipping, KEY};
-        use crate::profiles::github::fake::api::{json as answer, Api};
+        use crate::profiles::github::fake::api::{json as answer, Answering, Api};
         use crate::scratch_repo::ScratchRepo;
         let api = Api::start(|r| {
             let path = r.path.as_str();

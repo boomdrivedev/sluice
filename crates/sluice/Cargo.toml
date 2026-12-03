@@ -21,6 +21,10 @@ sluice-core = { path = "../sluice-core" }
 # The drive's store, which sluice host commits each write's events to (the
 # change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
 sluice-store = { path = "../sluice-store" }
+# What the pull request driver asks of GitHub, a crate of its own so that
+# the fake GitHub, which only tests take, is one crate for the units and
+# for the end-to-end set.
+sluice-forge = { path = "../sluice-forge" }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
@@ -89,24 +93,14 @@ path = "tests/end_to_end/main.rs"
 name = "moon_telemetry"
 path = "tests/profiles/moon_telemetry.rs"
 
-# A profile's acceptance tests that name its tool live under a profile
-# directory (rule core.1).
-[[test]]
-name = "forge"
-path = "tests/profiles/forge.rs"
-
 [features]
 # The acceptance tests that need a real tool (git), the check-tools tier.
 tools = []
-# The fakes and hooks that the crate's own tests take, and no build of
-# the library or the binary holds: GitHub's fake, and the calls to
-# GitHub, to a credential command and to AWS answered in the test's own
-# process. Only the dev-dependency below turns it on.
-test-util = []
 
 [dev-dependencies]
-# The crate's own test binaries take its fakes and hooks (`test-util`).
-sluice = { path = ".", features = ["test-util"] }
+# The fake GitHub: the units give it each call an app makes in their own
+# process, and the end-to-end set serves it over HTTP.
+sluice-forge-fake = { path = "../sluice-forge-fake" }
 # A test of sluice host's edge pauses tokio's clock and moves it.
 tokio = { workspace = true, features = ["test-util"] }
 ssh-key.workspace = true

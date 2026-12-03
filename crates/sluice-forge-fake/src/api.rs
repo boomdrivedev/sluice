@@ -1,7 +1,7 @@
-//! GitHub's API in this process, for tests: each call an [`App`] makes is
-//! given to a fake with no connection ([`App::answered_by`]), so a test of
-//! what sluice does with GitHub's answers starts no server and binds no
-//! socket.
+//! GitHub's API as a function from a call to its answer, for tests: a
+//! unit test gives each call sluice's app makes to it in the test's own
+//! process, with no connection, so it starts no server and binds no
+//! socket; the end-to-end set serves it over HTTP to sluice's binary.
 //!
 //! [`Api`] answers each call as a test's handler says and keeps each call.
 //! [`GitHub`] is one repository's API, `o/r`, answered from a
@@ -22,9 +22,6 @@
 //! gives the app's bot user, [`BOT`], to whoever asks. It gives every
 //! answer to a `GET` an ETag, answers `304` to a `GET` whose
 //! `If-None-Match` is the answer's own, and keeps each call's status.
-//!
-//! [`App`]: crate::profiles::github::App
-//! [`App::answered_by`]: crate::profiles::github::App::answered_by
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -32,10 +29,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+use sluice_forge::{Forge, Posting, Pull, Repo, Request as Whole, Standing, Status};
+
 use super::{FileForge, LOGIN};
-use crate::profiles::github::client::{Answered, Answerer};
-use crate::profiles::github::forge::{Forge, Posting, Pull, Request as Whole, Standing, Status};
-use crate::profiles::github::Repo;
 
 /// A call as the fake took it: its method, its path with its query, its
 /// headers and its body.
@@ -54,23 +50,6 @@ impl Request {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
-    }
-
-    /// The call as the fake takes it from `req`.
-    pub fn of(req: &http::Request<String>) -> Request {
-        Request {
-            method: req.method().to_string(),
-            path: req
-                .uri()
-                .path_and_query()
-                .map_or_else(|| req.uri().path().to_string(), |p| p.to_string()),
-            headers: req
-                .headers()
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or_default().to_string()))
-                .collect(),
-            body: req.body().clone(),
-        }
     }
 }
 
@@ -127,27 +106,6 @@ impl Api {
     pub fn answer(&self, r: &Request) -> Answer {
         self.seen.lock().unwrap().push(r.clone());
         (self.handler)(r)
-    }
-
-    /// The answerer an app's calls are given to ([`App::answered_by`]).
-    ///
-    /// [`App::answered_by`]: crate::profiles::github::App::answered_by
-    pub fn answerer(&self) -> Answerer {
-        let api = self.clone();
-        Arc::new(move |req| {
-            let (status, headers, body) = api.answer(&Request::of(&req));
-            match status {
-                CUT => Answered::Cut,
-                UNCONNECTED => Answered::Unconnected,
-                _ => {
-                    let mut answer = http::Response::builder().status(status);
-                    for (k, v) in headers {
-                        answer = answer.header(k, v);
-                    }
-                    Answered::Answer(answer.body(body).expect("an answer the fake can give"))
-                }
-            }
-        })
     }
 }
 
@@ -267,11 +225,6 @@ impl GitHub {
     /// The address the app calls it at.
     pub fn url(&self) -> &str {
         self.api.url()
-    }
-
-    /// The answerer an app's calls are given to.
-    pub fn answerer(&self) -> Answerer {
-        self.api.answerer()
     }
 
     /// Its answer to `r`, kept among the calls it took.
@@ -908,87 +861,5 @@ fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Requ
             json(200, json!({}))
         }
         _ => not_found(),
-    }
-}
-
-/// What the forge's units share: the app's key, a fake GitHub holding one
-/// open pull request in a folder of the test's own, the folder standing
-/// for the host's state, and the retry policies they call under.
-#[cfg(test)]
-pub(crate) mod testing {
-    use std::cell::{Cell, RefCell};
-    use std::rc::Rc;
-    use std::time::{Duration, Instant};
-
-    use chrono::Utc;
-
-    use super::GitHub;
-    use crate::profiles::github::kept::Kept;
-    use crate::profiles::github::App;
-    use crate::retry::Policy;
-
-    /// The app's private key, which the fake takes any JWT of.
-    pub const KEY: &[u8] = include_bytes!("../../../../tests/profiles/forge/test-key.pem");
-
-    /// A fake GitHub holding one open pull request from `unit/a` at
-    /// `aaa`, the folder that holds its file, and the folder that stands
-    /// for the host's state; both go with it.
-    pub struct OnGitHub {
-        pub gh: GitHub,
-        /// The open pull request's number.
-        pub n: u64,
-        pub state: tempfile::TempDir,
-        _dir: tempfile::TempDir,
-    }
-
-    impl OnGitHub {
-        pub fn new() -> OnGitHub {
-            let dir = tempfile::tempdir().unwrap();
-            let gh = GitHub::start(&dir.path().join("github.json"));
-            let n = gh
-                .forge
-                .open_by("ann", "main", "unit/a", "aaa", false, None)
-                .unwrap();
-            OnGitHub {
-                gh,
-                n,
-                state: tempfile::tempdir().unwrap(),
-                _dir: dir,
-            }
-        }
-
-        /// The app on the fake under `policy`, keeping nothing on the host.
-        pub fn app(&self, policy: Rc<Policy>) -> App {
-            App::new(super::APP, KEY, self.gh.url(), Box::new(Utc::now), policy)
-                .unwrap()
-                .answered_by(self.gh.answerer())
-        }
-
-        /// The app on the fake under `policy`, keeping its answers and
-        /// pauses in the host's state, as each process on one host does.
-        pub fn kept(&self, policy: Rc<Policy>) -> App {
-            self.app(policy).keeping(Kept::new(self.state.path()))
-        }
-    }
-
-    /// A command's retry policy, its pauses skipped.
-    pub fn skipping() -> Rc<Policy> {
-        Rc::new(Policy::command().recording())
-    }
-
-    /// `policy`, each pause kept and skipped, its clock moved on by each.
-    pub fn pausing_as(policy: Policy) -> (Rc<Policy>, Rc<RefCell<Vec<Duration>>>) {
-        let pauses = Rc::new(RefCell::new(Vec::new()));
-        let clock = Rc::new(Cell::new(Instant::now()));
-        let (kept, moved) = (pauses.clone(), clock.clone());
-        let policy = policy.pausing(
-            move |d| {
-                kept.borrow_mut().push(d);
-                moved.set(moved.get() + d);
-                true
-            },
-            move || clock.get(),
-        );
-        (Rc::new(policy), pauses)
     }
 }

@@ -135,7 +135,7 @@ pub type Reroute = Arc<dyn Fn(Uri) -> Uri + Send + Sync>;
 
 /// What a GitHub in this process does with a call it takes: answers it,
 /// or leaves it unanswered as a connection can.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 pub enum Answered {
     /// GitHub's answer.
     Answer(Response<String>),
@@ -147,7 +147,7 @@ pub enum Answered {
 
 /// A GitHub that answers each call in this process, in place of one over
 /// a connection: a test's fake.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 pub type Answerer = Arc<dyn Fn(Request<String>) -> Answered + Send + Sync>;
 
 /// How a [`Client`]'s calls reach GitHub.
@@ -159,7 +159,7 @@ pub enum Transport {
     /// Over a connection, each address given to the reroute first.
     Rerouted(Reroute),
     /// Answered in this process, with no connection: a test's fake.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     Answered(Answerer),
 }
 
@@ -179,11 +179,11 @@ macro_rules! stacked {
 }
 
 /// The service that gives each call to an [`Answerer`] in this process.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 #[derive(Clone)]
 struct InProcess(Answerer);
 
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 impl Service<Request<octocrab::OctoBody>> for InProcess {
     type Response = Response<http_body_util::Full<tokio_util::bytes::Bytes>>;
     type Error = std::io::Error;
@@ -273,7 +273,7 @@ impl Client {
         let reroute = match transport {
             Transport::Network => None,
             Transport::Rerouted(r) => Some(r),
-            #[cfg(any(test, feature = "test-util"))]
+            #[cfg(test)]
             Transport::Answered(answerer) => {
                 let entered = runtime.enter();
                 let octocrab = stacked!(InProcess(answerer))?;

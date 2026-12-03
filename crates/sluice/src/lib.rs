@@ -8155,6 +8155,7 @@ mod tests {
     #[test]
     fn status_says_who_pushes_the_branch() {
         use crate::profiles::github::fake::api::testing::{skipping, KEY};
+        use crate::profiles::github::fake::Answering;
         let repo = crate::scratch_repo::ScratchRepo::new("status-pusher");
         let policy = "[branches.main]\nremote = \"origin\"\n";
         let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);

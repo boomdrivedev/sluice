@@ -2,21 +2,36 @@
 //! answers each call in this process, with no connection (C.4 pushed
 //! refs). Nothing here starts a process or binds a socket.
 
-#[path = "../support/mod.rs"]
-mod support;
-
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use crate::identity::{CredentialCommand, Identity};
+use crate::profiles::github::check::{check, Finding};
+use crate::profiles::github::fake::api::{json, Answer, Answering, Api as Fake, Request};
+use crate::profiles::github::{App, Repo};
+use crate::retry::Policy;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::json;
-use sluice::identity::{CredentialCommand, Identity};
-use sluice::profiles::github::check::{check, Finding};
-use sluice::profiles::github::fake::api::{json, Answer, Api as Fake, Request};
-use sluice::profiles::github::{App, Repo};
-use sluice::retry::Policy;
 
-const KEY: &[u8] = include_bytes!("forge/test-key.pem");
+const KEY: &[u8] = include_bytes!("../../../tests/profiles/forge/test-key.pem");
+
+/// A folder of the test's own, removed when it drops.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        Scratch(
+            tempfile::Builder::new()
+                .prefix(&format!("sluice-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
+    }
+
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
+    }
+}
 const APP: u64 = 4242;
 const INSTALLATION: u64 = 7;
 /// The user id GitHub gives the app's bot.
@@ -218,7 +233,7 @@ fn app(fake: &Fake, clock: &Clock) -> App {
 /// A credential command of the test's own (record 0108), answered in this
 /// process as a helper script would answer it, keeping what it counts and
 /// logs in the test's scratch directory, `here`.
-fn credential_script(scratch: &support::Scratch, answers: Answers) -> CredentialCommand {
+fn credential_script(scratch: &Scratch, answers: Answers) -> CredentialCommand {
     CredentialCommand::answered_by(
         scratch.path().join("token-helper"),
         std::sync::Arc::new(Script {
@@ -257,7 +272,7 @@ struct Script {
     answers: Answers,
 }
 
-impl sluice::identity::CredentialRun for Script {
+impl crate::identity::CredentialRun for Script {
     fn run(&self, operation: &str, input: &str) -> std::io::Result<weir_bounded::Ended> {
         use std::io::Write as _;
         let mut out = String::new();
@@ -320,12 +335,12 @@ fn runs_in(here: &std::path::Path) -> usize {
 }
 
 /// How many times a counting script gave a token.
-fn runs(scratch: &support::Scratch) -> usize {
+fn runs(scratch: &Scratch) -> usize {
     std::fs::read_to_string(scratch.path().join("runs")).map_or(0, |n| n.trim().parse().unwrap())
 }
 
 /// A counting script's log: each operation, an erase with its password.
-fn script_log(scratch: &support::Scratch) -> Vec<String> {
+fn script_log(scratch: &Scratch) -> Vec<String> {
     std::fs::read_to_string(scratch.path().join("log"))
         .unwrap_or_default()
         .lines()
@@ -337,7 +352,7 @@ fn script_log(scratch: &support::Scratch) -> Vec<String> {
 fn commanded(
     fake: &Fake,
     command: CredentialCommand,
-    now: sluice::profiles::github::app::Now,
+    now: crate::profiles::github::app::Now,
 ) -> App {
     App::commanded(APP, command, fake.url(), now, policy()).answered_by(fake.answerer())
 }
@@ -353,7 +368,7 @@ fn minted(fake: &Fake) -> usize {
 /// the app's own JWT, read once however often it is asked for.
 #[test]
 fn the_apps_login_is_read_once() {
-    use sluice::profiles::github::forge::Forge as _;
+    use crate::profiles::github::forge::Forge as _;
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
     let app = app(&fake, &clock);
@@ -379,10 +394,10 @@ fn the_apps_login_is_read_once() {
 /// never asked (C.5 pull request, 120; record 0108).
 #[test]
 fn the_bot_under_a_command_is_the_viewers() {
-    use sluice::profiles::github::forge::Forge as _;
+    use crate::profiles::github::forge::Forge as _;
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-bot");
+    let scratch = Scratch::new("command-bot");
     let command = credential_script(&scratch, counting(End::None));
     let app = commanded(&fake, command, ticking(&clock));
     assert_eq!(app.login(&repo()).unwrap(), "sluice-test[bot]");
@@ -415,7 +430,7 @@ fn took(fake: &Fake, method: &str, path: &str) -> usize {
 /// The app on `fake` under its key, its clock `clock`, keeping its answers
 /// in `state` as each process on one host does.
 fn kept_on(fake: &Fake, clock: &Clock, state: &std::path::Path) -> App {
-    app(fake, clock).keeping(sluice::profiles::github::kept::Kept::new(state))
+    app(fake, clock).keeping(crate::profiles::github::kept::Kept::new(state))
 }
 
 /// The forge-identity spec's "Read once for the host": the app's author is
@@ -427,7 +442,7 @@ fn kept_on(fake: &Fake, clock: &Clock, state: &std::path::Path) -> App {
 fn the_apps_author_is_its_bot_kept_on_the_host() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let state = support::Scratch::new("author-kept");
+    let state = Scratch::new("author-kept");
     let first = kept_on(&fake, &clock, state.path());
     let second = kept_on(&fake, &clock, state.path());
     assert_eq!(first.author(&repo()).unwrap().to_string(), AUTHOR);
@@ -453,7 +468,7 @@ fn the_apps_author_is_its_bot_kept_on_the_host() {
 fn the_apps_author_under_a_command_is_the_viewers_bot() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("author-command");
+    let scratch = Scratch::new("author-command");
     let command = credential_script(&scratch, counting(End::None));
     let app = commanded(&fake, command, ticking(&clock));
     assert_eq!(app.author(&repo()).unwrap().to_string(), AUTHOR);
@@ -477,7 +492,7 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
     let clock = Clock::new();
     let forge = Forge::new(&clock);
     let fake = forge.clone().start();
-    let state = support::Scratch::new("author-not-given");
+    let state = Scratch::new("author-not-given");
     let user = "/users/sluice-test%5Bbot%5D";
     forge.user_answers(404);
     let app = kept_on(&fake, &clock, state.path());
@@ -495,7 +510,7 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
     let forge = Forge::new(&clock);
     let fake = forge.clone().start();
     forge.viewer_is("octocat");
-    let scratch = support::Scratch::new("author-a-persons");
+    let scratch = Scratch::new("author-a-persons");
     let command = credential_script(&scratch, counting(End::None));
     let app = commanded(&fake, command, ticking(&clock));
     let e = format!("{:#}", app.author(&repo()).unwrap_err());
@@ -519,7 +534,7 @@ fn a_kept_author_stands_while_github_cannot_be_read() {
     let clock = Clock::new();
     let forge = Forge::new(&clock);
     let fake = forge.clone().start();
-    let state = support::Scratch::new("author-stands");
+    let state = Scratch::new("author-stands");
     let user = "/users/sluice-test%5Bbot%5D";
     let file = state.path().join("forge/authors/4242.json");
     assert_eq!(
@@ -580,7 +595,7 @@ fn a_token_is_bought_once_an_hour() {
 fn a_commands_token_is_got_once_before_each_end() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-hourly");
+    let scratch = Scratch::new("command-hourly");
     let start = clock.now();
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
     let command = credential_script(&scratch, counting(End::Hourly));
@@ -611,7 +626,7 @@ fn a_commands_token_is_got_once_before_each_end() {
 fn a_commands_token_with_no_end_is_held_until_refused() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-no-end");
+    let scratch = Scratch::new("command-no-end");
     let command = credential_script(&scratch, counting(End::None));
     let at = clock.clone();
     let app = commanded(&fake, command, Box::new(move || at.now()));
@@ -631,7 +646,7 @@ fn a_commands_token_with_no_end_is_held_until_refused() {
 fn a_commands_credentials_say_what_their_token_is() {
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-about");
+    let scratch = Scratch::new("command-about");
     let start = clock.now();
     std::fs::write(scratch.path().join("base"), start.timestamp().to_string()).unwrap();
     let command = credential_script(&scratch, counting(End::After(3600)));
@@ -668,7 +683,7 @@ fn a_commands_token_for_another_repository_is_refused() {
     let mut forge = Forge::new(&clock);
     forge.reaches = json!([{ "full_name": "o/other" }]);
     let fake = forge.start();
-    let scratch = support::Scratch::new("command-other");
+    let scratch = Scratch::new("command-other");
     let command = credential_script(&scratch, counting(End::None));
     let program = command.program().display().to_string();
     let app = commanded(&fake, command, ticking(&clock));
@@ -705,7 +720,7 @@ fn a_refused_token_says_why() {
 }
 
 /// A clock that moves ten seconds on at each reading.
-fn ticking(clock: &Clock) -> sluice::profiles::github::app::Now {
+fn ticking(clock: &Clock) -> crate::profiles::github::app::Now {
     let clock = clock.clone();
     Box::new(move || {
         let t = clock.now();
@@ -779,7 +794,7 @@ fn no_installation_withholds_the_credentials_and_says_what_to_do() {
     let Err(e) = app.credentials("https://github.com/o/r.git") else {
         panic!("credentials given");
     };
-    let w = sluice::identity::withheld(&e).expect("withheld");
+    let w = crate::identity::withheld(&e).expect("withheld");
     assert_eq!(w.said, "GET /repos/o/r/installation: 404 Not Found");
     let note = w.note.as_deref().unwrap_or_default();
     assert!(
@@ -906,8 +921,8 @@ fn forge_check_names_each_failure() {
 
 /// The app on `fake` whose tokens a script the test writes gives, each
 /// `token-<n>`, reaching the fake's git there too.
-fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (support::Scratch, App) {
-    let scratch = support::Scratch::new(name);
+fn commanded_on(fake: &Fake, name: &str, clock: &Clock) -> (Scratch, App) {
+    let scratch = Scratch::new(name);
     let command = credential_script(&scratch, counting(End::None));
     let app = commanded(fake, command, ticking(clock)).serving_git(fake.url());
     (scratch, app)
@@ -974,7 +989,7 @@ fn forge_check_with_a_command_names_each_failure() {
 /// Skipped when unset.
 #[test]
 fn live_pull_request_calls() {
-    use sluice::profiles::github::forge::{Forge as _, Posting, Status};
+    use crate::profiles::github::forge::{Forge as _, Posting, Status};
     let Ok(name) = std::env::var("SLUICE_GITHUB_TEST_REPO") else {
         return;
     };
@@ -984,7 +999,7 @@ fn live_pull_request_calls() {
     let app = App::new(
         var("SLUICE_GITHUB_TEST_APP").parse().unwrap(),
         &key,
-        sluice::profiles::github::app::API,
+        crate::profiles::github::app::API,
         Box::new(Utc::now),
         Rc::new(Policy::command()),
     )
@@ -1045,7 +1060,7 @@ fn live_pull_request_calls() {
 /// which sluice holds after.
 #[test]
 fn a_call_refused_its_token_is_made_on_a_fresh_one() {
-    use sluice::profiles::github::forge::Forge as _;
+    use crate::profiles::github::forge::Forge as _;
     let clock = Clock::new();
     let forge = Forge::new(&clock);
     let sold = Mutex::new(0);
@@ -1112,10 +1127,10 @@ fn pull_reads(fake: &Fake) -> Vec<String> {
 /// holds the fresh one after (134; rule core.29; record 0108).
 #[test]
 fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
-    use sluice::profiles::github::forge::Forge as _;
+    use crate::profiles::github::forge::Forge as _;
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = support::Scratch::new("command-renew");
+    let scratch = Scratch::new("command-renew");
     let command = credential_script(&scratch, counting(End::None));
     // A clock that moves on at each reading, so the fresh token is
     // settled at once.
@@ -1134,10 +1149,10 @@ fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
 /// 2026-11-19).
 #[test]
 fn apps_holding_one_store_get_a_repositorys_token_once() {
-    use sluice::profiles::Tokens;
+    use crate::profiles::Tokens;
     let clock = Clock::new();
     let fake = Forge::new(&clock).start();
-    let scratch = support::Scratch::new("command-shared");
+    let scratch = Scratch::new("command-shared");
     let command = credential_script(&scratch, counting(End::FromNow(3600)));
     let tokens = Tokens::default();
     let start = Arc::new(std::sync::Barrier::new(8));
@@ -1188,11 +1203,11 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
 /// asked again (record 0108 as amended 2026-11-19).
 #[test]
 fn a_token_got_afresh_is_the_one_another_refused_takes() {
-    use sluice::profiles::github::forge::Forge as _;
-    use sluice::profiles::Tokens;
+    use crate::profiles::github::forge::Forge as _;
+    use crate::profiles::Tokens;
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = support::Scratch::new("command-shared-renew");
+    let scratch = Scratch::new("command-shared-renew");
     let command = credential_script(&scratch, counting(End::None));
     let tokens = Tokens::default();
     let one = commanded(&fake, command.clone(), ticking(&clock)).holding(tokens.clone());
@@ -1210,10 +1225,10 @@ fn a_token_got_afresh_is_the_one_another_refused_takes() {
 /// and the read is not made again (record 0108).
 #[test]
 fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
-    use sluice::profiles::github::forge::Forge as _;
+    use crate::profiles::github::forge::Forge as _;
     let clock = Clock::new();
     let fake = refusing(Forge::new(&clock), "Bearer token-1");
-    let scratch = support::Scratch::new("command-same");
+    let scratch = Scratch::new("command-same");
     let command = credential_script(&scratch, Answers::Fixed("token-1".into()));
     let app = commanded(&fake, command, ticking(&clock));
     let err = format!("{:#}", app.pull(&repo(), 7).unwrap_err());
@@ -1244,8 +1259,8 @@ fn recorded_bundle(name: &str) -> String {
 
 /// The identity of the workflow the public-good bundle was signed by, run
 /// from `git_ref`.
-fn signers_workflow(git_ref: &str) -> sluice::profiles::github::keyless::Identity {
-    sluice::profiles::github::keyless::Identity::workflow(
+fn signers_workflow(git_ref: &str) -> crate::profiles::github::keyless::Identity {
+    crate::profiles::github::keyless::Identity::workflow(
         "prefix-dev",
         "sigstore-example",
         ".github/workflows/action.yaml",
@@ -1258,7 +1273,7 @@ fn signers_workflow(git_ref: &str) -> sluice::profiles::github::keyless::Identit
 /// sluice carries, and holds its statement.
 #[test]
 fn a_bundle_from_the_signers_workflow_counts() {
-    use sluice::profiles::github::keyless::verify;
+    use crate::profiles::github::keyless::verify;
     let statement = verify(
         &recorded_bundle("public-good"),
         &signers_workflow("refs/heads/main"),
@@ -1279,7 +1294,7 @@ fn a_bundle_from_the_signers_workflow_counts() {
 /// GitHub's root, which sluice carries, by the identity it was issued.
 #[test]
 fn a_bundle_of_githubs_own_instance_counts() {
-    use sluice::profiles::github::keyless::{verify, Identity};
+    use crate::profiles::github::keyless::{verify, Identity};
     let identity = Identity {
         uri: "https://dotcom.releases.github.com".into(),
         issuer: None,
@@ -1291,7 +1306,7 @@ fn a_bundle_of_githubs_own_instance_counts() {
     );
     let other = Identity {
         uri: "https://github.com/o/r/.github/workflows/sluice.yml@refs/heads/main".into(),
-        issuer: Some(sluice::profiles::github::keyless::GITHUB_ISSUER.into()),
+        issuer: Some(crate::profiles::github::keyless::GITHUB_ISSUER.into()),
     };
     assert!(verify(&recorded_bundle("github"), &other).is_err());
 }
@@ -1301,7 +1316,7 @@ fn a_bundle_of_githubs_own_instance_counts() {
 /// counts for nothing, naming the identity it carried.
 #[test]
 fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
-    use sluice::profiles::github::keyless::verify;
+    use crate::profiles::github::keyless::verify;
     let err = verify(
         &recorded_bundle("public-good"),
         &signers_workflow("refs/pull/7/merge"),
@@ -1320,7 +1335,7 @@ fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
 /// one of Sigstore's staging instance, counts for nothing, with why.
 #[test]
 fn a_bundle_no_carried_root_verifies_counts_for_nothing() {
-    use sluice::profiles::github::keyless::{statement_of, verify, Identity};
+    use crate::profiles::github::keyless::{statement_of, verify, Identity};
     let bundle = recorded_bundle("staging");
     assert!(statement_of(&bundle).is_ok(), "a statement it holds");
     let identity = Identity {
@@ -1396,9 +1411,9 @@ fn custom_environment() -> serde_json::Value {
 fn forge_check_names_a_pools_missing_workflow() {
     let clock = Clock::new();
     let (pool, signer) = actions_pool();
-    let wants = sluice::profiles::github::workflows::sluice("1.2.3", &pool.runners);
+    let wants = crate::profiles::github::workflows::sluice("1.2.3", &pool.runners);
     let fake = pool_forge(&clock, None, custom_environment(), &["main"]);
-    let found = sluice::profiles::github::check::pool(
+    let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
         &pool,
@@ -1421,7 +1436,7 @@ fn forge_check_names_a_pools_missing_workflow() {
 
     // As init writes it: all set. One that differs is named.
     let fake = pool_forge(&clock, Some(&wants), custom_environment(), &["main"]);
-    let found = sluice::profiles::github::check::pool(
+    let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
         &pool,
@@ -1435,7 +1450,7 @@ fn forge_check_names_a_pools_missing_workflow() {
         custom_environment(),
         &["main"],
     );
-    let found = sluice::profiles::github::check::pool(
+    let found = crate::profiles::github::check::pool(
         &app(&fake, &clock),
         &repo(),
         &pool,
@@ -1457,10 +1472,10 @@ fn forge_check_names_a_pools_missing_workflow() {
 fn forge_check_names_an_environment_any_branch_may_use() {
     let clock = Clock::new();
     let (pool, signer) = actions_pool();
-    let wants = sluice::profiles::github::workflows::sluice("1.2.3", &pool.runners);
+    let wants = crate::profiles::github::workflows::sluice("1.2.3", &pool.runners);
     let check = |environment: serde_json::Value, branches: &[&str]| -> Vec<String> {
         let fake = pool_forge(&clock, Some(&wants), environment, branches);
-        let found = sluice::profiles::github::check::pool(
+        let found = crate::profiles::github::check::pool(
             &app(&fake, &clock),
             &repo(),
             &pool,

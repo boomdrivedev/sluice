@@ -62,7 +62,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sluice_seams::Unanswered;
 
-#[cfg(any(test, feature = "test-util"))]
+pub use sluice_forge::Repo;
+
+#[cfg(test)]
 use super::client::Answerer;
 use super::client::{Budget, Client, Reroute, Transport};
 use super::kept::{self, Allowance, Bot, Kept, Pause};
@@ -99,47 +101,6 @@ const BOT_FOR: TimeDelta = TimeDelta::days(1);
 
 /// The time now; a test's own clock in tests.
 pub type Now = Box<dyn Fn() -> DateTime<Utc>>;
-
-/// A repository on github.com.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Repo {
-    pub owner: String,
-    pub name: String,
-}
-
-impl Repo {
-    /// The repository a remote's URL names on github.com, in its HTTPS,
-    /// `ssh://` or `git@github.com:` form; `None` for any other host.
-    pub fn from_url(url: &str) -> Option<Repo> {
-        let path = [
-            "https://github.com/",
-            "ssh://git@github.com/",
-            "git@github.com:",
-        ]
-        .iter()
-        .find_map(|p| url.strip_prefix(p))?;
-        let path = path.trim_end_matches('/');
-        let path = path.strip_suffix(".git").unwrap_or(path);
-        let (owner, name) = path.split_once('/')?;
-        if owner.is_empty() || name.is_empty() || name.contains('/') {
-            return None;
-        }
-        Some(Repo {
-            owner: owner.into(),
-            name: name.into(),
-        })
-    }
-
-    pub fn https(&self) -> String {
-        format!("https://github.com/{}/{}.git", self.owner, self.name)
-    }
-}
-
-impl std::fmt::Display for Repo {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/{}", self.owner, self.name)
-    }
-}
 
 /// The app's installation on a repository.
 pub struct Installation {
@@ -431,7 +392,7 @@ impl App {
 
     /// `self`, each call answered by `answerer` in this process with no
     /// connection: a test's fake GitHub.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     pub fn answered_by(mut self, answerer: Answerer) -> App {
         self.transport = Transport::Answered(answerer);
         self.client = std::cell::OnceCell::new();
@@ -1573,6 +1534,7 @@ mod tests {
     /// than that is refused.
     #[test]
     fn a_reading_token_asks_to_read_one_repository() {
+        use crate::profiles::github::fake::Answering;
         let ends = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
         let wider = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let widened = wider.clone();
@@ -1680,38 +1642,13 @@ mod tests {
         assert_eq!(e.to_string(), format!("GET {path}: 404 Not Found"));
     }
 
-    #[test]
-    fn a_remote_on_github_and_others() {
-        let r = Repo {
-            owner: "o".into(),
-            name: "r".into(),
-        };
-        for url in [
-            "https://github.com/o/r.git",
-            "https://github.com/o/r",
-            "git@github.com:o/r.git",
-            "ssh://git@github.com/o/r.git",
-        ] {
-            assert_eq!(Repo::from_url(url), Some(r.clone()), "{url}");
-        }
-        assert_eq!(r.https(), "https://github.com/o/r.git");
-        for url in [
-            "https://gitlab.com/o/r.git",
-            "/srv/git/r.git",
-            "https://github.com/o",
-            "https://github.com/o/r/x",
-        ] {
-            assert_eq!(Repo::from_url(url), None, "{url}");
-        }
-    }
-
     // The calls an app makes to the fake GitHub in this process: the retry
     // policy around each, the pause of a spent allowance that every
     // process on the host honours, and the answers the host keeps (134 as
     // amended 2026-10-28, 136; rules core.29, core.32; ADR 0071).
 
     use crate::profiles::github::fake::api::testing::{pausing_as, skipping, OnGitHub};
-    use crate::profiles::github::fake::api::{self as fake, Trouble};
+    use crate::profiles::github::fake::api::{self as fake, Answering, Trouble};
     use crate::profiles::github::forge::Forge as _;
 
     fn o_r() -> Repo {

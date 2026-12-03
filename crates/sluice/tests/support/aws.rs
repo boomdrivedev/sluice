@@ -92,7 +92,11 @@ impl FakeAws {
     pub fn point_here(&self) {
         let aws = self.clone();
         let client = infallible_client_fn(move |req| response(aws.take(&request(&req))));
-        super::AWS_AT.with(|a| *a.borrow_mut() = Some(Chain::answered_by(client)));
+        let chain = Chain {
+            client,
+            ..as_no_one(None)
+        };
+        super::AWS_AT.with(|a| *a.borrow_mut() = Some(chain));
     }
 
     /// The fake served on HTTP at an address the system picks, as the
@@ -438,6 +442,31 @@ pub fn public(key: &SigningKey) -> String {
     ];
     let point = key.verifying_key().to_encoded_point(false);
     STANDARD.encode([PREFIX, point.as_bytes()].concat())
+}
+
+/// The chain of a host whose `[aws] profile` names `fake`, a profile of
+/// AWS files given in place of the host's: its keys no one's, and every
+/// service reached at `endpoint` where one is named, as the AWS tools read
+/// a profile's `endpoint_url`.
+pub fn as_no_one(endpoint: Option<&str>) -> Chain {
+    use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
+    let config = match endpoint {
+        Some(url) => format!("[profile fake]\nendpoint_url = {url}\n"),
+        None => "[profile fake]\n".into(),
+    };
+    Chain {
+        aws: sluice::instance::Aws {
+            profile: Some("fake".into()),
+        },
+        files: EnvConfigFiles::builder()
+            .with_contents(EnvConfigFileKind::Config, config)
+            .with_contents(
+                EnvConfigFileKind::Credentials,
+                "[fake]\naws_access_key_id = AKIATEST\naws_secret_access_key = test\n",
+            )
+            .build(),
+        ..Chain::default()
+    }
 }
 
 /// The files under `dir`, zipped as CodeBuild zips an artifact.

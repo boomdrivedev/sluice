@@ -18,7 +18,6 @@ use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use serde_json::Value;
-use sluice::profiles::github::fake::FileForge;
 use sluice::profiles::github::forge::{
     Check, Comment, Forge, Listed, Posted, Posting, Pull, Request, Review, Standing, Status,
 };
@@ -30,6 +29,7 @@ use sluice::retry::{clock, Limited};
 use sluice::{run, Cli, Pause};
 use sluice_core::policy::POLICY_PATH;
 use sluice_fakes::{Fakes, World};
+use sluice_forge_fake::FileForge;
 use sluice_seams::{Changes, Delivery, Driver, Notification, Rev, Session, Submitter};
 use support::Scratch;
 
@@ -1915,7 +1915,7 @@ fn held_when_github_refuses_the_draft() {
             warned.iter().any(|w| w.contains(&format!(
                 "taking in main's pull requests: pull/{n}: it waits for the next submit, and \
                  GitHub would not mark it a draft"
-            )) && w.contains(sluice::profiles::github::fake::NOT_ACCESSIBLE)),
+            )) && w.contains(sluice_forge_fake::NOT_ACCESSIBLE)),
             "{warned:?}"
         );
     }

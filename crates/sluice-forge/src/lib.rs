@@ -1,12 +1,55 @@
 //! What the pull request driver asks of GitHub (C.5 pull request), behind
-//! one interface: [`super::App`] asks GitHub's API as sluice's app, and
-//! [`super::fake::FileForge`] answers from a file, for tests.
+//! one interface: sluice's GitHub App asks GitHub's API, and a fake that
+//! keeps the repository in a file answers its tests. The pull requests,
+//! reviews and checks GitHub holds, as sluice reads them, and the
+//! repository they are in, are this crate's, so that the fake, a crate of
+//! its own that only tests take, is one fake for sluice's unit tests and
+//! for its end-to-end set.
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::app::Repo;
+/// A repository on github.com.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Repo {
+    pub owner: String,
+    pub name: String,
+}
+
+impl Repo {
+    /// The repository a remote's URL names on github.com, in its HTTPS,
+    /// `ssh://` or `git@github.com:` form; `None` for any other host.
+    pub fn from_url(url: &str) -> Option<Repo> {
+        let path = [
+            "https://github.com/",
+            "ssh://git@github.com/",
+            "git@github.com:",
+        ]
+        .iter()
+        .find_map(|p| url.strip_prefix(p))?;
+        let path = path.trim_end_matches('/');
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = path.split_once('/')?;
+        if owner.is_empty() || name.is_empty() || name.contains('/') {
+            return None;
+        }
+        Some(Repo {
+            owner: owner.into(),
+            name: name.into(),
+        })
+    }
+
+    pub fn https(&self) -> String {
+        format!("https://github.com/{}/{}.git", self.owner, self.name)
+    }
+}
+
+impl std::fmt::Display for Repo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.owner, self.name)
+    }
+}
 
 /// The name of the check run sluice posts on a pull request's head.
 pub const SLUICE_CHECK: &str = sluice_core::policy::OWN_CHECK;
@@ -169,18 +212,6 @@ pub struct Request {
     pub readied: Vec<DateTime<Utc>>,
 }
 
-/// Each reviewer's latest review that decides anything, in the order
-/// given: what GitHub's `latestOpinionatedReviews` holds of `reviews`,
-/// oldest first.
-pub fn latest_opinionated(reviews: &[Review]) -> Vec<Review> {
-    let mut out: Vec<Review> = Vec::new();
-    for r in reviews.iter().filter(|r| r.state != "COMMENTED") {
-        out.retain(|o| o.user != r.user);
-        out.push(r.clone());
-    }
-    out
-}
-
 /// ADR 0044: the name of sluice's check of `task` on `system`.
 pub fn check_name(task: &str, system: Option<&str>) -> String {
     match system {
@@ -339,35 +370,28 @@ mod tests {
         assert_eq!(approvals(&[], "head"), 0);
     }
 
-    /// 136: each reviewer's latest review that decides anything counts as
-    /// every review does.
     #[test]
-    fn the_latest_opinionated_reviews_count_as_every_review() {
-        let rs = [
-            review("ann", "APPROVED", "old"),
-            review("bob", "APPROVED", "head"),
-            review("cat", "APPROVED", "head"),
-            review("cat", "COMMENTED", "head"),
-            review("dan", "APPROVED", "head"),
-            review("dan", "CHANGES_REQUESTED", "head"),
-            review("ann", "APPROVED", "head"),
-            review("ann", "DISMISSED", "head"),
-        ];
-        let latest = latest_opinionated(&rs);
-        assert_eq!(
-            latest
-                .iter()
-                .map(|r| (r.user.as_str(), r.state.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("bob", "APPROVED"),
-                ("cat", "APPROVED"),
-                ("dan", "CHANGES_REQUESTED"),
-                ("ann", "DISMISSED"),
-            ]
-        );
-        for head in ["head", "old"] {
-            assert_eq!(approvals(&latest, head), approvals(&rs, head), "{head}");
+    fn a_remote_on_github_and_others() {
+        let r = Repo {
+            owner: "o".into(),
+            name: "r".into(),
+        };
+        for url in [
+            "https://github.com/o/r.git",
+            "https://github.com/o/r",
+            "git@github.com:o/r.git",
+            "ssh://git@github.com/o/r.git",
+        ] {
+            assert_eq!(Repo::from_url(url), Some(r.clone()), "{url}");
+        }
+        assert_eq!(r.https(), "https://github.com/o/r.git");
+        for url in [
+            "https://gitlab.com/o/r.git",
+            "/srv/git/r.git",
+            "https://github.com/o",
+            "https://github.com/o/r/x",
+        ] {
+            assert_eq!(Repo::from_url(url), None, "{url}");
         }
     }
 }

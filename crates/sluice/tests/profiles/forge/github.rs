@@ -1,4 +1,4 @@
-//! The fake GitHub of `sluice::profiles::github::fake::api` served over
+//! The fake GitHub of `sluice_forge_fake::api` served over
 //! HTTP on a port the system picks, for the tests that run sluice's real
 //! client, or the binary, against it. Given the bare repository that
 //! stands for GitHub's git, it keeps each open pull request's head at its
@@ -10,10 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sluice::profiles::github::fake::api;
-use sluice::profiles::github::fake::FileForge;
+use sluice_forge_fake::api;
+use sluice_forge_fake::FileForge;
 
-pub use sluice::profiles::github::fake::api::{repo, Trouble, APP, INSTALLATION, TOKEN};
+pub use sluice_forge_fake::api::{repo, Trouble, APP, INSTALLATION, TOKEN};
 
 use crate::support::http::{Fake, Request};
 

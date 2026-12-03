@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use sluice::profiles::codebuild::aws::Aws as _;
-use sluice::profiles::codebuild::sdk::{Chain, Sdk};
+use sluice::profiles::codebuild::sdk::Sdk;
 use sluice::retry::Policy;
 
 use crate::support::aws::{FakeAws, ACCOUNT};
@@ -29,7 +29,7 @@ fn the_aws_calls_over_http() {
     aws.put_object("sluice-hand-over", object, &bytes);
     let served = aws.serve();
     let sdk = Sdk::new(
-        Chain::reaching(served.url()),
+        crate::support::aws::as_no_one(Some(served.url())),
         "us-east-1",
         Rc::new(Policy::command()),
     );

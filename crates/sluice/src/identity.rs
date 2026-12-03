@@ -199,14 +199,14 @@ pub struct CredentialCommand {
     program: PathBuf,
     args: Vec<String>,
     limit: Duration,
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     answers: Option<std::sync::Arc<dyn CredentialRun>>,
 }
 
 /// What answers a credential command in place of its program: the
 /// operation and what is asked on its standard input in, how the command
 /// ended and what it printed out.
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(test)]
 pub trait CredentialRun: Send + Sync {
     fn run(&self, operation: &str, input: &str) -> std::io::Result<Ended>;
 }
@@ -217,7 +217,7 @@ impl std::fmt::Debug for CredentialCommand {
         d.field("program", &self.program)
             .field("args", &self.args)
             .field("limit", &self.limit);
-        #[cfg(any(test, feature = "test-util"))]
+        #[cfg(test)]
         d.field("answered", &self.answers.is_some());
         d.finish()
     }
@@ -254,14 +254,14 @@ impl CredentialCommand {
             program: program.into(),
             args,
             limit: COMMAND_LIMIT,
-            #[cfg(any(test, feature = "test-util"))]
+            #[cfg(test)]
             answers: None,
         }
     }
 
     /// Whether `self` and `other` are answered by one thing: by their
     /// programs, or by one answer a test gave both.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     fn answered_alike(&self, other: &CredentialCommand) -> bool {
         match (&self.answers, &other.answers) {
             (None, None) => true,
@@ -272,14 +272,14 @@ impl CredentialCommand {
 
     /// Whether `self` and `other` are answered by one thing: their
     /// programs, in a build that holds no test's answers.
-    #[cfg(not(any(test, feature = "test-util")))]
+    #[cfg(not(test))]
     fn answered_alike(&self, _: &CredentialCommand) -> bool {
         true
     }
 
     /// The command named `program`, answered by `answers` in place of a
     /// program that runs.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     pub fn answered_by(
         program: impl Into<PathBuf>,
         answers: std::sync::Arc<dyn CredentialRun>,
@@ -427,7 +427,7 @@ impl CredentialCommand {
     fn run(&self, operation: &str, input: &str, kept: u64) -> Result<Ended> {
         let failed =
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
-        #[cfg(any(test, feature = "test-util"))]
+        #[cfg(test)]
         if let Some(answers) = &self.answers {
             return answers.run(operation, input).map_err(failed);
         }

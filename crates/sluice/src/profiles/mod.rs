@@ -882,7 +882,7 @@ mod tests {
     // GitHub in this process (C.4 pushed refs; record 0119, design D14).
 
     use crate::profiles::github::fake::api::testing::{skipping, KEY};
-    use crate::profiles::github::fake::api::{json as answer, Api};
+    use crate::profiles::github::fake::api::{json as answer, Answering, Api};
     use crate::scratch_repo::ScratchRepo;
     use serde_json::json;
 
