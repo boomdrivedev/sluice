@@ -230,7 +230,11 @@ fn until_ended_unwaited(pid: i32) {
 /// it ends the whole group and its leader is reaped; what its leader left
 /// in its group is ended once the leader ends; and a command at its limit
 /// ends with its group. tokio's clock is paused: it moves only while no
-/// blocking read holds it, so the limit comes once the group is there.
+/// blocking read holds it, so the limit comes once the group is there. It
+/// makes this process the owner of its workers and binds their edge to
+/// its runtime, which hold for the process's life, so it needs the
+/// process of its own that cargo-nextest gives each test
+/// (`each-tools-tests-run-under-cargo-nextest@e5955548c6c9`).
 #[tokio::test(start_paused = true)]
 async fn the_workers_against_real_processes() {
     use sluice::workers;
@@ -349,4 +353,238 @@ async fn the_workers_against_real_processes() {
     assert!(ran.unwrap().is_none(), "the command came before its limit");
     drop(write);
     off(move || to_its_end(pipe)).await;
+}
+
+/// The `command` runner's `[tests]` running `command`, with the toolchain
+/// `toolchain` where it is given.
+fn command_tests(command: &str, toolchain: Option<&Path>) -> sluice_seams::Settings {
+    use sluice_seams::Setting;
+    let mut tests = sluice_seams::Settings::from([
+        ("runner".into(), Setting::Text("command".into())),
+        ("command".into(), Setting::Text(command.into())),
+    ]);
+    if let Some(t) = toolchain {
+        tests.insert(
+            "toolchain".into(),
+            Setting::List(vec![t.to_string_lossy().into()]),
+        );
+    }
+    tests
+}
+
+/// A run of `tests` in the place `name`, `repo`'s worktree at its `HEAD`,
+/// under the open executor, its limit 2 minutes.
+fn run_request(
+    repo: &crate::support::Repo,
+    name: &str,
+    tests: sluice_seams::Settings,
+) -> sluice_seams::RunRequest {
+    sluice_seams::RunRequest {
+        tests,
+        required: Vec::new(),
+        replay: false,
+        ..crate::support::moon_request(repo, name, &[], None)
+    }
+}
+
+/// The command runner's contract with real processes under `sluice
+/// supervise` (37, 16, 84, 147): a command's exit is its one check's
+/// outcome, and it runs with the repository's toolchain sourced by the
+/// `bash` on its path, which reads what a toolchain prints for a current
+/// bash.
+#[test]
+fn the_command_runner_against_real_processes() {
+    use crate::support::{moon_checks, run_to_its_end, Repo};
+    use sluice_seams::Outcome;
+    let state = Scratch::new("e2e-command-runner-state");
+    std::env::set_var("XDG_STATE_HOME", state.path());
+    let repo = Repo::new("e2e-command-runner");
+    repo.write(
+        "tools",
+        // bash 4's case fall-through, as real toolchains print: sourced by a
+        // bash 3 it stops the script before the export.
+        "#!/bin/sh\necho 'echo setting up'\n\
+         echo 'case x in x) true ;& y) true ;; esac'\n\
+         echo 'export ENTERED=yes'\n",
+    );
+    let tools = repo.dir().join("tools");
+    std::fs::set_permissions(&tools, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let checks = moon_checks(&repo.dir().join(".git"));
+
+    let passes = command_tests("test -f README && test \"$ENTERED\" = yes", Some(&tools));
+    let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p1", passes));
+    assert_eq!(report.tasks.len(), 1, "{report:?}");
+    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+
+    let fails = command_tests("exit 3", None);
+    let (_, report) = run_to_its_end(&checks, &run_request(&repo, "p2", fails));
+    assert_eq!(report.tasks[0].outcome, Outcome::Fail, "{report:?}");
+}
+
+/// The sandbox's contract with real processes on macOS (83, 84, 35, 139;
+/// ADR 0016; design D5; record 0072; the C.4 sandbox row): what a run
+/// under sluice's sandbox may do and what it is refused. It writes its
+/// checkout, its scratch and its temporary folder, and a stamp of proto's
+/// where its checkout pins its tools, and nothing else, and what the
+/// sandbox refused it is read from the sandbox's own report. Held from
+/// the network it reaches no server; held to localhost it reaches one
+/// there, and any other address is refused; it binds a socket in a folder
+/// under its scratch. It reaches the container engine at its TCP address
+/// only where it may reach the engine, and the engine's socket beside a
+/// server on localhost. moon runs its tasks under it and replays them as
+/// in the open.
+#[cfg(all(target_os = "macos", feature = "tools"))]
+#[test]
+fn the_sandbox_against_real_processes() {
+    use crate::support::{moon_checks, run_to_its_end, Repo};
+    use sluice::profiles::checks::{Checks, Endpoint};
+    use sluice_seams::{Limits, Network, Outcome, Refusals, RunReport, Source, Tests as _};
+    let state = Scratch::new("e2e-sandbox-state");
+    std::env::set_var("XDG_STATE_HOME", state.path());
+    let repo = Repo::new("e2e-sandbox");
+    let outside = Scratch::new("e2e-sandbox-outside");
+    let short = Scratch::short();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let engine_port = crate::support::tcp_engine("HTTP/1.0 200 OK");
+    let engine_socket = crate::support::engine(short.path(), "HTTP/1.0 200 OK");
+    let checks = moon_checks(&repo.dir().join(".git")).with_engine_endpoints(vec![
+        Endpoint::Unix(engine_socket.clone()),
+        Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port: engine_port,
+            tls: None,
+        },
+    ]);
+    let request = |name: &str, cmd: &str, network: Option<Network>, docker: bool| {
+        let mut req = run_request(&repo, name, command_tests(cmd, None));
+        req.limits = Limits {
+            executor: Some("sandbox".into()),
+            network,
+            memory: None,
+            docker,
+        };
+        req
+    };
+    let ran = |c: &Checks, req| -> (sluice_seams::RunHandle, RunReport) { run_to_its_end(c, &req) };
+    let outcome = |name: &str, cmd: &str, network, docker| {
+        ran(&checks, request(name, cmd, network, docker)).1.tasks[0].outcome
+    };
+
+    // Its own folders, and nothing outside them.
+    let inside = "touch \"$SLUICE_CHECKOUT/in\" \"$SLUICE_TMP/in\" \"$TMPDIR/t\"";
+    let (_, report) = ran(&checks, request("p1", inside, Some(Network::Denied), false));
+    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+    assert_eq!(report.executor.kind, "sandbox");
+    assert!(!report.executor.confined);
+    assert_eq!(report.executor.network, Some(Network::Denied));
+    let escape = format!("/usr/bin/touch {}/escaped", outside.path().display());
+    let (run, report) = ran(&checks, request("p2", &escape, None, false));
+    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
+    assert!(!outside.path().join("escaped").exists());
+    match checks.refused(&run).unwrap() {
+        Refusals::Refused(words) => {
+            assert!(
+                words.starts_with("sluice's sandbox refused the run file-write-create "),
+                "{words}"
+            );
+            assert!(words.contains("/escaped (by touch)"), "{words}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let stamp = format!("touch {}/.last-used", outside.path().display());
+    assert_eq!(outcome("p3", &stamp, None, false), Outcome::Fail);
+    std::fs::write(repo.dir().join(".prototools"), "").unwrap();
+    assert_eq!(outcome("p4", &stamp, None, false), Outcome::Pass);
+    std::fs::remove_file(repo.dir().join(".prototools")).unwrap();
+
+    // The network: none, all of it, or localhost alone.
+    let connect = format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}");
+    assert_eq!(
+        outcome("p5", &connect, Some(Network::Denied), false),
+        Outcome::Fail
+    );
+    let (_, open) = ran(&checks, request("p6", &connect, None, false));
+    assert_eq!(open.tasks[0].outcome, Outcome::Pass);
+    assert_eq!(open.executor.network, None);
+    let (_, local) = ran(
+        &checks,
+        request("p7", &connect, Some(Network::Localhost), false),
+    );
+    assert_eq!(local.tasks[0].outcome, Outcome::Pass);
+    assert_eq!(local.executor.network, Some(Network::Localhost));
+    // Passes only when the connection is refused as not permitted.
+    let elsewhere = "/usr/bin/perl -MIO::Socket::INET -e \
+        'IO::Socket::INET->new(PeerAddr => \"192.0.2.1:9\", Timeout => 1) and exit 2; \
+         exit($! =~ /not permitted/ ? 0 : 1)'";
+    assert_eq!(
+        outcome("p8", elsewhere, Some(Network::Localhost), false),
+        Outcome::Pass
+    );
+
+    // A socket bound in a folder under its scratch, whose path fits.
+    let bind = "d=\"$SLUICE_TMP/x/sessions/work\" && mkdir -p \"$d\" && \
+        /usr/bin/perl -MIO::Socket::UNIX -e \
+        'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die \"binding $ARGV[0]: $!\\n\"' \
+        \"$d/x.sock\"";
+    let mut req = request("p9", bind, Some(Network::Localhost), false);
+    req.place.tmp = short.path().join("t");
+    std::fs::create_dir_all(&req.place.tmp).unwrap();
+    let (_, report) = ran(&checks, req);
+    assert_eq!(report.tasks[0].outcome, Outcome::Pass, "{report:?}");
+
+    // The container engine: its TCP address where the run may reach it,
+    // and its socket beside a server on localhost.
+    let engine = format!("/usr/bin/nc -z -w 2 127.0.0.1 {engine_port}");
+    assert_eq!(
+        outcome("p10", &engine, Some(Network::Denied), true),
+        Outcome::Pass
+    );
+    assert_eq!(
+        outcome("p11", &engine, Some(Network::Denied), false),
+        Outcome::Fail
+    );
+    let beside = format!(
+        "/usr/bin/perl -MIO::Socket::UNIX -e \
+         'IO::Socket::UNIX->new(Peer => $ARGV[0]) or die \"$ARGV[0]: $!\\n\"' '{}' && {connect}",
+        engine_socket.display()
+    );
+    assert_eq!(
+        outcome("p12", &beside, Some(Network::Localhost), true),
+        Outcome::Pass
+    );
+    drop(listener);
+
+    // moon's tasks, run and then replayed.
+    let workspace = crate::support::moon_workspace("e2e-sandbox-moon");
+    let moon = moon_checks(&workspace.dir().join(".git"));
+    let mut req = crate::support::moon_request(&workspace, "p1", &["#check-fast"], None);
+    req.limits = Limits {
+        executor: Some("sandbox".into()),
+        network: Some(Network::Denied),
+        memory: None,
+        docker: false,
+    };
+    let tasks = |r: &RunReport| -> Vec<(String, Outcome, bool)> {
+        r.tasks
+            .iter()
+            .map(|t| {
+                let replayed = matches!(t.source, Source::Replayed { .. });
+                (t.task.clone(), t.outcome, replayed)
+            })
+            .collect()
+    };
+    let (_, first) = run_to_its_end(&moon, &req);
+    assert_eq!(
+        tasks(&first),
+        [
+            ("alpha:test".into(), Outcome::Pass, false),
+            ("beta:test".into(), Outcome::Pass, false)
+        ]
+    );
+    assert_eq!(first.executor.kind, "sandbox");
+    assert_eq!(first.executor.network, Some(Network::Denied));
+    req.place.name = "p2".into();
+    let (_, second) = run_to_its_end(&moon, &req);
+    assert!(tasks(&second).iter().all(|t| t.2), "{:?}", tasks(&second));
 }

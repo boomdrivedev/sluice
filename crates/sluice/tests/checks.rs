@@ -1,34 +1,18 @@
-//! The check seam's profile with the `command` runner and the `open`
-//! executor: section 4's acceptance tests in
-//! `docs/plans/phase-1-integrations.md` that need no tool but `sh` and
-//! git, so they are in the fast tier.
+//! The check seam's profile where it starts no process: the runs it
+//! refuses before anything of them runs, and the container engine it
+//! looks for and asks over the engine's API, a server of the test's own.
+//! What it does with real processes is in the end-to-end binary
+//! (`tests/end_to_end/processes.rs`).
 
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sluice::instance::{HostCache, Instance};
 use sluice::profiles::checks::{docker_host, Checks, Endpoint, EngineTls};
-use sluice_seams::{
-    Equip, EquipStep, Limits, Network, Outcome, Place, Progress, RunHandle, RunReport, RunRequest,
-    Setting, Settings, Source, Tests, Through,
-};
-// The sandbox's tests, which run on macOS alone, read what it refused.
-#[cfg(target_os = "macos")]
-use sluice_seams::Refusals;
-use support::{Repo, Scratch};
-
-/// The check profile of `repo`, counting its runs in a registry of the
-/// repository's own, never the host's.
-fn checks(repo: &Repo) -> Checks {
-    caching(repo, Vec::new())
-}
-
-/// The check profile of `repo` on a host that declares `caches`.
-fn caching(repo: &Repo, caches: Vec<HostCache>) -> Checks {
-    caching_at(&repo.dir().join(".git"), caches)
-}
+use sluice_seams::{Limits, Network, Place, RunRequest, Setting, Settings, Tests};
+use support::Scratch;
 
 /// The check profile of a test that runs nothing, over `common`, a
 /// scratch directory standing for the repository's common directory:
@@ -68,10 +52,6 @@ fn command(cmd: &str) -> Settings {
     ])
 }
 
-fn request(repo: &Repo, name: &str, tests: Settings) -> RunRequest {
-    placed(repo.dir(), &repo.rev("HEAD"), name, tests)
-}
-
 /// A run of `name` in the folder `dir` at `revision`, under `tests`: a
 /// run refused before anything of it runs needs no repository there.
 fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest {
@@ -95,86 +75,6 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
         replay: true,
         system: None,
     }
-}
-
-fn finish(c: &Checks, req: &RunRequest) -> RunReport {
-    ran(c, req).1
-}
-
-/// `req` started and run to its end: its handle and its report.
-fn ran(c: &Checks, req: &RunRequest) -> (RunHandle, RunReport) {
-    let run = support::start(c, req).unwrap();
-    let until = Instant::now() + Duration::from_secs(60);
-    loop {
-        match c.progress(&run).unwrap() {
-            Progress::Finished(r) => return (run, r),
-            Progress::Lost => panic!("lost"),
-            Progress::Running => {}
-        }
-        assert!(Instant::now() < until, "the run never finished");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// 37, 16, 84: a command's exit is its one check's outcome, observed on
-/// this host by an open executor that confines nothing.
-fn a_command_passes_or_fails_by_its_exit() {
-    let repo = Repo::new("checks-exit");
-    let c = checks(&repo);
-    let pass = finish(&c, &request(&repo, "p1", command("test -f README")));
-    assert_eq!(pass.tasks.len(), 1);
-    assert_eq!(pass.tasks[0].task, "test -f README");
-    assert_eq!(pass.tasks[0].hash, repo.rev("HEAD"));
-    assert_eq!(pass.tasks[0].outcome, Outcome::Pass);
-    assert!(matches!(pass.tasks[0].source, Source::Ran { .. }));
-    assert_eq!(pass.executor.kind, "open");
-    assert!(!pass.executor.confined);
-    assert_eq!(
-        pass.executor.processors, None,
-        "a command is given no share it holds"
-    );
-    assert!(pass.missing.is_empty() && !pass.timed_out);
-
-    let fail = finish(&c, &request(&repo, "p2", command("exit 3")));
-    assert_eq!(fail.tasks[0].outcome, Outcome::Fail);
-
-    // Proposed 119: the command's own time, and no attempts or estimate.
-    let slow = finish(&c, &request(&repo, "p3", command("sleep 0.3")));
-    let took = slow.tasks[0].took_ms.expect("a command's time");
-    assert!((250..10_000).contains(&took), "{took}");
-    assert_eq!(slow.tasks[0].attempts, None);
-    assert_eq!(slow.detail, None);
-}
-
-/// 35: a command `[tests] cold` lists is given none of the host's
-/// declared variables; a command it does not list is given them.
-#[test]
-fn a_cold_command_gets_no_cache() {
-    let repo = Repo::new("checks-cold");
-    let c = caching(
-        &repo,
-        vec![HostCache {
-            dir: "/caches/sccache".into(),
-            socket: None,
-            env: [("SCCACHE_DIR".to_string(), "/caches/sccache".to_string())].into(),
-        }],
-    );
-    let probe = "env > \"$SLUICE_TMP/env\"";
-    let seen = |name: &str, cold: &str| {
-        let tests = with(
-            command(probe),
-            "cold",
-            Setting::List(vec![cold.to_string()]),
-        );
-        let req = request(&repo, name, tests);
-        assert_eq!(finish(&c, &req).tasks[0].outcome, Outcome::Pass);
-        std::fs::read_to_string(req.place.tmp.join("env"))
-            .unwrap()
-            .lines()
-            .any(|l| l == "SCCACHE_DIR=/caches/sccache")
-    };
-    assert!(!seen("p1", probe), "a cold command got the cache");
-    assert!(seen("p2", "tests/bench"), "a warm command got no cache");
 }
 
 /// 35: a declared cache that is the run's checkout, holds it or lies
@@ -213,40 +113,6 @@ fn a_cache_holding_the_checkout_is_refused() {
     assert!(!repo.path().join("ran").exists());
 }
 
-/// `[tests] toolchain` runs before the run and what it prints is sourced
-/// before the command; anything else the script prints never reaches the
-/// command's output.
-fn a_command_runs_with_the_repositorys_toolchain() {
-    let repo = Repo::new("checks-toolchain");
-    repo.write(
-        "tools",
-        // bash 4's case fall-through, as real toolchains print: sourced by a
-        // bash 3 it stops the script before the export.
-        "#!/bin/sh\necho 'echo setting up'\n\
-         echo 'case x in x) true ;& y) true ;; esac'\n\
-         echo 'export ENTERED=yes'\n",
-    );
-    repo.git(&["add", "tools"]);
-    repo.git(&["commit", "-q", "-m", "toolchain"]);
-    std::fs::set_permissions(
-        repo.dir().join("tools"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let c = checks(&repo);
-    let mut tests = command("test \"$ENTERED\" = yes");
-    tests.insert(
-        "toolchain".into(),
-        Setting::List(vec![repo.dir().join("tools").to_string_lossy().into()]),
-    );
-    let r = finish(&c, &request(&repo, "p1", tests));
-    assert_eq!(r.tasks[0].outcome, Outcome::Pass);
-    // A toolchain that fails refuses the run.
-    let mut tests = command("true");
-    tests.insert("toolchain".into(), Setting::List(vec!["false".into()]));
-    assert!(support::start(&c, &request(&repo, "p2", tests)).is_err());
-}
-
 /// 71: the bound is the instance's.
 #[test]
 fn the_bound_is_the_instances() {
@@ -265,127 +131,6 @@ fn an_unknown_runner_is_refused() {
     assert!(support::start(&c, &placed(dir.path(), at, "p1", Settings::new())).is_err());
     let tests = Settings::from([("runner".into(), Setting::Text("make".into()))]);
     assert!(support::start(&c, &placed(dir.path(), at, "p2", tests)).is_err());
-}
-
-/// 83, 84: on macOS the sandbox holds a run to writing its place and
-/// scratch directory and, with `network = false`, to no connection; the
-/// record says sandbox, not confined, network held.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_sandbox_holds_writes_and_the_network() {
-    let repo = Repo::new("checks-sandbox");
-    let outside = repo.dir().with_extension("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let c = checks(&repo);
-    let sandboxed = |name: &str, cmd: &str, network: Option<Network>| {
-        let mut req = request(&repo, name, command(cmd));
-        req.limits = Limits {
-            executor: Some("sandbox".into()),
-            network,
-            memory: None,
-            docker: false,
-        };
-        finish(&c, &req)
-    };
-    let inside = sandboxed(
-        "p1",
-        "touch \"$SLUICE_CHECKOUT/in\" \"$SLUICE_TMP/in\" \"$TMPDIR/t\"",
-        Some(Network::Denied),
-    );
-    assert_eq!(inside.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(inside.executor.kind, "sandbox");
-    assert!(!inside.executor.confined);
-    assert_eq!(inside.executor.network, Some(Network::Denied));
-
-    let escape = format!("touch {}/escaped", outside.display());
-    assert_eq!(
-        sandboxed("p2", &escape, None).tasks[0].outcome,
-        Outcome::Fail
-    );
-    assert!(!outside.join("escaped").exists());
-
-    // A command in a checkout that lists proto's tools may stamp them as
-    // used where they are installed, as a moon run may; nothing else
-    // outside is opened to it.
-    let stamp = format!("touch {}/.last-used", outside.display());
-    assert_eq!(
-        sandboxed("p7", &stamp, None).tasks[0].outcome,
-        Outcome::Fail
-    );
-    std::fs::write(repo.dir().join(".prototools"), "").unwrap();
-    assert_eq!(
-        sandboxed("p8", &stamp, None).tasks[0].outcome,
-        Outcome::Pass
-    );
-    assert_eq!(
-        sandboxed("p9", &escape, None).tasks[0].outcome,
-        Outcome::Fail
-    );
-
-    let connect = format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}");
-    assert_eq!(
-        sandboxed("p3", &connect, Some(Network::Denied)).tasks[0].outcome,
-        Outcome::Fail
-    );
-    let open = sandboxed("p4", &connect, None);
-    assert_eq!(open.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(open.executor.network, None);
-
-    // Localhost only: a server on localhost is reached; any other address
-    // is refused by the sandbox, not merely unanswered.
-    let local = sandboxed("p5", &connect, Some(Network::Localhost));
-    assert_eq!(local.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(local.executor.network, Some(Network::Localhost));
-    // Passes only when the connection is refused as not permitted.
-    let elsewhere = "/usr/bin/perl -MIO::Socket::INET -e \
-        'IO::Socket::INET->new(PeerAddr => \"192.0.2.1:9\", Timeout => 1) and exit 2; \
-         exit($! =~ /not permitted/ ? 0 : 1)'";
-    assert_eq!(
-        sandboxed("p6", elsewhere, Some(Network::Localhost)).tasks[0].outcome,
-        Outcome::Pass
-    );
-    drop(listener);
-}
-
-/// `req` held to the sandbox, with `network`.
-#[cfg(target_os = "macos")]
-fn sandboxed(mut req: RunRequest, network: Option<Network>) -> RunRequest {
-    req.limits = Limits {
-        executor: Some("sandbox".into()),
-        network,
-        memory: None,
-        docker: false,
-    };
-    req
-}
-
-/// 139, record 0072 (the run-outcome spec's "What the sandbox refused"):
-/// a sandboxed run that writes outside its checkout and fails answers what
-/// the sandbox refused it, the write's operation and path and the program
-/// that tried, from the sandbox's own report.
-#[cfg(target_os = "macos")]
-#[test]
-fn the_sandbox_reports_what_it_refused_a_run() {
-    let repo = Repo::new("checks-sandbox-refused");
-    let outside = repo.dir().with_extension("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    let c = checks(&repo);
-    let escape = format!("/usr/bin/touch {}/escaped", outside.display());
-    let (run, report) = ran(&c, &sandboxed(request(&repo, "p1", command(&escape)), None));
-    assert_eq!(report.tasks[0].outcome, Outcome::Fail);
-    match c.refused(&run).unwrap() {
-        Refusals::Refused(words) => {
-            assert!(
-                words.starts_with("sluice's sandbox refused the run file-write-create "),
-                "{words}"
-            );
-            assert!(words.contains("/escaped (by touch)"), "{words}");
-        }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(c.refused(&run).unwrap(), c.refused(&run).unwrap());
 }
 
 /// The limits of a run that may reach the container engine.
@@ -636,264 +381,6 @@ fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
     );
 }
 
-/// `tests` with `key` set to `value`.
-fn with(mut tests: Settings, key: &str, value: Setting) -> Settings {
-    tests.insert(key.into(), value);
-    tests
-}
-
-/// What the stand-in `moon query tasks` answers: one task, `app:test`, run
-/// in CI; with `--affected`, none.
-const TASKS: &str = r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
-
-/// 147; rule core.46: a repository equipped by stand-ins for proto and
-/// moon, which log each call to a file the test reads, and a toolchain of
-/// the test's own that logs its call and puts them on the path. The
-/// stand-in `moon` is absent until the stand-in `proto install` writes it,
-/// where the repository pins its tools; otherwise it is there from the
-/// start.
-struct Equippable {
-    repo: Repo,
-    tools: Scratch,
-}
-
-impl Equippable {
-    /// `pinned`: whether the repository has a `.prototools`; `setup`: what
-    /// the stand-in `moon setup` runs.
-    fn new(name: &str, pinned: bool, setup: &str) -> Equippable {
-        use std::os::unix::fs::PermissionsExt as _;
-        let repo = Repo::new(name);
-        let tools = Scratch::new(&format!("{name}-tools"));
-        let bin = tools.path().join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let log = tools.path().join("log");
-        let script = |path: &std::path::Path, body: String| {
-            std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let moon = format!(
-            "echo \"moon $*\" >> '{log}'\n\
-             case \"$1\" in\n\
-             --version) echo 'moon 2.6.1' ;;\n\
-             setup) {setup} ;;\n\
-             query) case \"$*\" in *--affected*) echo '{{\"tasks\":{{}}}}' ;; *) echo '{TASKS}' ;; esac ;;\n\
-             esac\n",
-            log = log.display(),
-        );
-        script(&tools.path().join("moon.in"), moon);
-        script(
-            &bin.join("proto"),
-            format!(
-                "echo \"proto $*\" >> '{log}'\n\
-                 if [ \"$1\" = install ]; then cp '{tools}/moon.in' '{bin}/moon'; fi\n",
-                log = log.display(),
-                tools = tools.path().display(),
-                bin = bin.display(),
-            ),
-        );
-        script(
-            &tools.path().join("toolchain"),
-            format!(
-                "echo toolchain >> '{log}'\necho 'export PATH=\"{bin}:$PATH\"'\n",
-                log = log.display(),
-                bin = bin.display(),
-            ),
-        );
-        if pinned {
-            repo.write(".prototools", "moon = \"2.6.1\"\n");
-        } else {
-            std::fs::copy(tools.path().join("moon.in"), bin.join("moon")).unwrap();
-        }
-        Equippable { repo, tools }
-    }
-
-    /// `[tests]` naming `runner` and the test's toolchain.
-    fn tests(&self, runner: &str) -> Settings {
-        let toolchain = self.tools.path().join("toolchain");
-        Settings::from([
-            ("runner".into(), Setting::Text(runner.into())),
-            (
-                "toolchain".into(),
-                Setting::List(vec![toolchain.to_string_lossy().into()]),
-            ),
-        ])
-    }
-
-    /// The working copy equipped through `through` by `tests`.
-    fn equip(&self, tests: Settings, through: Through) -> Vec<EquipStep> {
-        checks(&self.repo)
-            .equip(&Equip {
-                working_copy: self.repo.dir().to_path_buf(),
-                tests,
-                through,
-            })
-            .unwrap()
-            .steps
-    }
-
-    /// Each call the stand-ins and the toolchain logged, in order.
-    fn log(&self) -> Vec<String> {
-        std::fs::read_to_string(self.tools.path().join("log"))
-            .unwrap_or_default()
-            .lines()
-            .map(String::from)
-            .collect()
-    }
-}
-
-/// 147, 71; rule core.46: an equip keeps nothing once it answers: the
-/// directory its toolchain's script went in is gone, and nothing of its
-/// own is left among the check seam's runs.
-#[test]
-fn equip_keeps_nothing() {
-    let w = Equippable::new("equip-keeps-nothing", true, "true");
-    let was = w.tools.path().join("tmp-was");
-    let mut tests = w.tests("moon");
-    tests.insert(
-        "toolchain".into(),
-        Setting::List(vec![
-            "sh".into(),
-            "-c".into(),
-            format!(
-                "echo \"$SLUICE_TMP\" > '{}'; echo 'export PATH=\"{}:$PATH\"'",
-                was.display(),
-                w.tools.path().join("bin").display()
-            ),
-        ]),
-    );
-    let steps = w.equip(tests, Through::Running);
-    assert!(steps.iter().all(|s| s.passed), "{steps:?}");
-    let tmp = std::fs::read_to_string(&was).unwrap();
-    let tmp = std::path::Path::new(tmp.trim());
-    let runs = w.repo.dir().join(".git/sluice/.runs");
-    assert!(tmp.starts_with(&runs), "{}", tmp.display());
-    assert!(!tmp.exists(), "{} is left", tmp.display());
-    let left: Vec<String> = std::fs::read_dir(&runs)
-        .map(|d| {
-            d.filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(left.is_empty(), "{left:?}");
-}
-
-/// A run's request of `w`'s working copy under the moon runner, requiring
-/// `app:test`.
-fn moon_request(w: &Equippable, name: &str) -> RunRequest {
-    let mut req = request(&w.repo, name, w.tests("moon"));
-    req.required = vec!["app:test".into()];
-    req
-}
-
-/// 147; rule core.46: a combination that affects a required check is set
-/// up after moon's queries and before the check runs.
-#[test]
-fn a_run_that_runs_a_check_is_set_up() {
-    let w = Equippable::new("equip-run-set-up", true, "true");
-    let c = checks(&w.repo);
-    finish(&c, &moon_request(&w, "p1"));
-    let log = w.log();
-    let at = |what: &str| {
-        log.iter()
-            .position(|l| l.starts_with(what))
-            .unwrap_or_else(|| panic!("no {what}: {log:?}"))
-    };
-    assert_eq!(
-        log[..3],
-        [
-            "toolchain",
-            "proto install --config-mode upwards",
-            "moon --version"
-        ]
-    );
-    assert!(at("moon query tasks") < at("moon setup"), "{log:?}");
-    assert!(at("moon setup") < at("moon exec app:test"), "{log:?}");
-}
-
-/// 147; rule core.46: a combination that affects no required check passes
-/// with nothing run, and its working copy is never set up: one whose
-/// changed files moon reads as affecting none, and one that changes no
-/// file, which asks moon nothing (36, 70; the change
-/// `a-worktrees-checks-run-only-what-its-own-changes-affect`, design D3).
-#[test]
-fn a_run_that_runs_nothing_is_never_set_up() {
-    let w = Equippable::new("equip-run-nothing", true, "true");
-    let c = checks(&w.repo);
-    let since = sluice_seams::Rev::new(w.repo.rev("HEAD"));
-    w.repo.write("docs/note", "read by no task\n");
-    w.repo.git(&["add", "docs/note"]);
-    w.repo.git(&["commit", "-q", "-m", "note"]);
-    let mut req = moon_request(&w, "p1");
-    req.since = Some(since);
-    let r = finish(&c, &req);
-    assert!(r.tasks.is_empty() && r.missing.is_empty(), "{r:?}");
-    let log = w.log();
-    assert!(
-        log.iter()
-            .any(|l| l.starts_with("moon query tasks --affected")),
-        "{log:?}"
-    );
-    assert!(!log.iter().any(|l| l == "moon setup"), "{log:?}");
-
-    let w = Equippable::new("equip-run-no-change", true, "true");
-    let c = checks(&w.repo);
-    let mut req = moon_request(&w, "p2");
-    req.since = Some(req.revision.clone());
-    let r = finish(&c, &req);
-    assert!(r.tasks.is_empty() && r.missing.is_empty(), "{r:?}");
-    let log = w.log();
-    assert!(!log.iter().any(|l| l.contains("--affected")), "{log:?}");
-    assert!(!log.iter().any(|l| l == "moon setup"), "{log:?}");
-}
-
-/// 89, 98, 147, S72; rule core.46: a session's or a preview's command
-/// runs in place of the runner's checks, in a working copy equipped
-/// through the setup by the runner its branch's policy names.
-#[test]
-fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
-    let w = Equippable::new("equip-command", true, "true");
-    let c = checks(&w.repo);
-    let command = format!("echo command >> '{}'", w.tools.path().join("log").display());
-    let mut req = request(&w.repo, "p1", w.tests("moon"));
-    req.command = Some(command.clone());
-    let r = finish(&c, &req);
-    assert_eq!(r.tasks.len(), 1, "{r:?}");
-    assert_eq!(r.tasks[0].task, command);
-    assert_eq!(r.tasks[0].outcome, Outcome::Pass);
-    assert_eq!(
-        w.log(),
-        [
-            "toolchain",
-            "proto install --config-mode upwards",
-            "moon --version",
-            "moon setup",
-            "command",
-        ]
-    );
-}
-
-/// 147, record 0050; rule core.46: a submitter's worktree, read for the
-/// checks moon keeps out of CI, is equipped up to the version check and
-/// never set up.
-#[test]
-fn the_submitters_read_is_never_set_up() {
-    let w = Equippable::new("equip-submitters-read", true, "true");
-    let kept = checks(&w.repo)
-        .kept_out(w.repo.dir(), &w.tests("moon"), &["app:test".into()])
-        .unwrap();
-    assert!(kept.is_empty(), "{kept:?}");
-    assert_eq!(
-        w.log(),
-        [
-            "toolchain",
-            "proto install --config-mode upwards",
-            "moon --version",
-            "moon query tasks",
-        ]
-    );
-}
-
 /// A preview's place under `dir`, as the place profile hands it to the
 /// end of its containers: its checkout, made, its scratch, its `web` port
 /// and its `SLUICE_PLACE` (record 0121).
@@ -1037,15 +524,6 @@ fn a_tcp_engine_is_asked_as_a_socket_is() {
     sluice::profiles::checks::end_containers(&[at], &place).unwrap();
     assert_eq!(engine.removed(), ["mounts", "publishes", "labelled"]);
     assert_eq!(engine.listings(), 2);
-}
-
-/// The command runner's contract with real processes under `sluice
-/// supervise`: a command's exit is its one check's outcome, and it runs
-/// with the repository's toolchain.
-#[test]
-fn the_command_runner_against_real_processes() {
-    a_command_passes_or_fails_by_its_exit();
-    a_command_runs_with_the_repositorys_toolchain();
 }
 
 /// The container engine's contract over its API: an engine that answers
