@@ -5,7 +5,10 @@
 #            or "" before the reader knows;
 #   $told    the told list's text, "" where there is none: a first sight;
 #   $paths   the learned worktrees' text.
-# Prints `forecast` with the worktree, the branch, the result (`clean`,
+# Prints `worktree` with the folder, its repository ("" for none) and the
+# line's worktree as JSON, for the line of a worktree the source follows
+# (the change `sluices-clients-reach-sluice-host-alone`);
+# `forecast` with the worktree, the branch, the result (`clean`,
 # `conflicts` or `none`), the head forecast and the conflict's entries
 # and paths as JSON, for a forecast the source sent (the change
 # `sluices-herdr-plugin-leaves-no-process-and-forecasts-from-its-subscription`,
@@ -71,7 +74,10 @@ def records: (.branches | length) + (.sessions | length) > 0;
 | ($raw | [normalized] | first) as $d
 # A folder sluice is not set up in, or whose repository is gone: no
 # document to keep (D4).
-| if $folder != null and ($raw.forecast | type) == "object" then
+| if ($raw | type) == "object" and ($raw.worktree | type) == "object" and ($raw.worktree.folder | type) == "string" then
+    $raw.worktree as $w
+    | ["worktree", $w.folder, ($w.repository | if type == "string" then . else "" end), ($w | tojson)] | row
+  elif $folder != null and ($raw.forecast | type) == "object" then
     $raw.forecast as $f
     | ["forecast", $folder, ($raw.branch // "" | tostring),
         (if $f | has("conflict") then (if $f.conflict == null then "clean" else "conflicts" end) else "none" end),

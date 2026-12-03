@@ -112,11 +112,19 @@ Before Claude runs a shell command, a guard checks it. A `git push` to a
 protected branch, a `git merge` or `git update-ref` onto one, or a
 `gh pr merge` into one is refused, with the reason naming the
 `sluice submit` command to run instead. Every other command, its own
-branch's push included, goes through. The guard reads which branches are
-protected from the policy committed in the repository. sluice's own git
-hook already refuses a local update; the guard says why before git does,
-and covers a push to GitHub and a pull request merge, which that hook
-never sees. It needs `jq`, and lets everything through without it.
+branch's push included, goes through. sluice's own git hook already
+refuses a local update; the guard says why before git does, and covers a
+push to GitHub and a pull request merge, which that hook never sees.
+
+Neither hook runs git. The guard starts no program for a command that
+names no push, merge, ref update or pull request merge. It hands any
+other command to `sluice guard`, and sluice's host process judges it: the
+branches protected by the policy committed in the folder, and the base of
+a pull request among the open ones it holds. Where it holds none, a
+`gh pr merge` is refused in a repository whose policy takes pull
+requests. The session note asks `sluice protect --list --json` once for
+the protected branches, and needs `jq`. Where `sluice` is missing or too
+old, the guard lets everything through and the note says so.
 
 ## The queue in your session
 

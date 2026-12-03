@@ -24,6 +24,8 @@ use anyhow::{bail, Context as _, Result};
 use clap::{CommandFactory as _, FromArgMatches as _};
 use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter};
 
+use super::git_read;
+
 pub mod flow;
 pub mod herdr;
 
@@ -45,83 +47,42 @@ impl Worktrunk {
         }
     }
 
-    fn git(&self, worktree: &Path, args: &[&str]) -> Result<std::process::Output> {
-        let mut command = self.programs.git();
-        command
-            .arg("-C")
-            // A request's call reads a relative path from its caller's
-            // folder (the change `sluice-host-makes-each-change`, design D1).
-            .arg(crate::caller::path(worktree))
-            .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_COMMON_DIR")
-            .stdin(Stdio::null());
-        self.programs.output("git", command).context("running git")
-    }
-
-    /// The session of the worktree `worktree`, as `git` there answers
-    /// ([`Driver::session`]).
-    fn session_by(&self, worktree: &str, git: Git<'_>) -> Result<Session> {
-        let head = git(&["rev-parse", "--verify", "HEAD"])?;
-        if !head.status.success() {
-            bail!(
-                "{worktree} is no git worktree with a commit: {}",
-                String::from_utf8_lossy(&head.stderr).trim()
-            );
-        }
-        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
-        let branch = git(&["symbolic-ref", "-q", "--short", "HEAD"])?;
-        let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    /// The session of the worktree `worktree`, from what gix read of it,
+    /// `seen`, and its uncommitted paths, `dirty`, read only where it has
+    /// files checked out ([`Driver::session`]).
+    fn session_of(
+        &self,
+        worktree: &str,
+        seen: &git_read::Seen,
+        dirty: impl FnOnce() -> Result<Vec<String>>,
+    ) -> Result<Session> {
+        let Some(head) = &seen.head else {
+            bail!("{worktree} is no git worktree with a commit: its branch has no commit");
+        };
+        let branch = seen.branch.clone().unwrap_or_default();
         // 2: a repository with no files checked out, a bare one or a git
-        // directory, holds no uncommitted work, and git status refuses to
-        // run there; nor has it a top level to find a session by (record
-        // 0085).
-        let (path, dirty) = if !checked_out(git)? {
-            (None, Vec::new())
-        } else {
+        // directory, holds no uncommitted work; nor has it a top level to
+        // find a session by (record 0085).
+        let (path, dirty) = match &seen.top {
+            None => (None, Vec::new()),
             // Where it was submitted from, for a reader to find the session
             // by its worktree.
-            let path = top_level(git)?;
-            let status = git(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])?;
-            if !status.status.success() {
-                bail!(
-                    "git status in {worktree}: {}",
-                    String::from_utf8_lossy(&status.stderr).trim()
-                );
-            }
-            (path, dirty(&status.stdout))
+            Some(top) => (Some(top.display().to_string()), dirty()?),
         };
         Ok(Session {
-            head: Rev::new(head),
+            head: Rev::new(head.clone()),
             from: self.submitter(&branch, path),
             dirty,
             detached: branch.is_empty(),
         })
     }
 
-    /// Who collects outcomes in `folder`, as `git` there answers
+    /// Who collects outcomes in a folder, from what gix read of it, `seen`
     /// ([`Driver::recipient`]).
-    fn recipient_by(&self, folder: &str, git: Git<'_>) -> Result<Option<Submitter>> {
-        let read = git(&["symbolic-ref", "-q", "--short", "HEAD"])?;
-        // `-q` answers 1, saying nothing, for a `HEAD` on no branch; any
-        // other failure is a folder git cannot read as a repository.
-        if !read.status.success() && read.status.code() != Some(1) {
-            bail!(
-                "{folder} is no git repository: {}",
-                String::from_utf8_lossy(&read.stderr).trim()
-            );
-        }
-        let branch = String::from_utf8_lossy(&read.stdout).trim().to_string();
-        if branch.is_empty() {
-            return Ok(None);
-        }
-        let path = match checked_out(git)? {
-            true => top_level(git)?,
-            false => None,
-        };
-        Ok(Some(self.submitter(&branch, path)))
+    fn recipient_of(&self, seen: &git_read::Seen) -> Option<Submitter> {
+        let branch = seen.branch.as_deref().filter(|b| !b.is_empty())?;
+        let path = seen.top.as_ref().map(|t| t.display().to_string());
+        Some(self.submitter(branch, path))
     }
 
     /// 3, 51: who submits from `branch`, empty for none, at `path`: the
@@ -137,24 +98,6 @@ impl Worktrunk {
             session: herdr::session_here(),
         }
     }
-}
-
-/// `git` in the folder the driver reads, with these arguments.
-type Git<'a> = &'a dyn Fn(&[&str]) -> Result<std::process::Output>;
-
-/// 2: whether the folder `git` runs in has files checked out: false for a
-/// bare repository or a git directory, where git status refuses to run.
-fn checked_out(git: Git<'_>) -> Result<bool> {
-    let inside = git(&["rev-parse", "--is-inside-work-tree"])?;
-    Ok(String::from_utf8_lossy(&inside.stdout).trim() == "true")
-}
-
-/// The top level of the worktree `git` runs in, `None` where git names
-/// none.
-fn top_level(git: Git<'_>) -> Result<Option<String>> {
-    let top = git(&["rev-parse", "--show-toplevel"])?;
-    let path = String::from_utf8_lossy(&top.stdout).trim().to_string();
-    Ok((top.status.success() && !path.is_empty()).then_some(path))
 }
 
 /// `git status --porcelain=v1 -z --untracked-files=all`, one entry per
@@ -192,24 +135,32 @@ impl Driver for Worktrunk {
     /// path, this host, where the outcome is pushed once it is decided,
     /// its herdr pane, and every path held beyond its commits as git
     /// status gives it; on no branch, detached. A folder with no files
-    /// checked out has no path and holds nothing beyond its commits, git
-    /// status never run.
+    /// checked out has no path and holds nothing beyond its commits, its
+    /// status never read. Each is read with gix, with no git process (the
+    /// change `sluices-clients-reach-sluice-host-alone`).
     fn session(&self, worktree: &str) -> Result<Session> {
-        let dir = Path::new(worktree);
-        self.session_by(worktree, &|args| self.git(dir, args))
+        // A request's call reads a relative path from its caller's folder
+        // (the change `sluice-host-makes-each-change`, design D1).
+        let folder = crate::caller::path(worktree);
+        let repo = git_read::open(&folder)
+            .with_context(|| format!("{worktree} is no git worktree with a commit"))?;
+        let seen = git_read::seen(&repo, &folder)?;
+        self.session_of(worktree, &seen, || {
+            git_read::dirty(&repo, false).with_context(|| format!("git status in {worktree}"))
+        })
     }
 
     /// 51: who collects outcomes in `folder`: the branch its `HEAD` names,
-    /// read with `symbolic-ref`, so a branch with no commit yet is read all
-    /// the same; the top level as its path only where files are checked
+    /// read with gix, so a branch with no commit yet is read all the same; the top level as its path only where files are checked
     /// out; the agent the session's harness names, else the branch; this
-    /// host; the herdr pane it runs in. No `HEAD` commit and no `git status`
-    /// are read, so a bare repository or a git directory is the worktree on
+    /// host; the herdr pane it runs in. No status is read, so a bare repository or a git directory is the worktree on
     /// its branch with no path (2, 3; record 0099; rule core.48). `None`
     /// where `HEAD` names no branch.
     fn recipient(&self, folder: &str) -> Result<Option<Submitter>> {
-        let dir = Path::new(folder);
-        self.recipient_by(folder, &|args| self.git(dir, args))
+        let dir = crate::caller::path(folder);
+        let repo =
+            git_read::open(&dir).with_context(|| format!("{folder} is no git repository"))?;
+        Ok(self.recipient_of(&git_read::seen(&repo, &dir)?))
     }
 
     /// 124: a branch submitted by name, from anywhere in the repository:
@@ -514,53 +465,86 @@ pub fn standing(
     Err(words())
 }
 
+/// `sluice` with `args`, asked of `sluice host` in this process as the
+/// binary asks it (the change `sluices-clients-reach-sluice-host-alone`,
+/// design "The client half of `main` moves into the library"): what it
+/// prints on `out`, what it says on `err`, and its exit. It starts no
+/// `sluice`.
+pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
+    let words = std::iter::once(OsString::from("sluice")).chain(args.iter().cloned());
+    let cli = match <crate::Cli as clap::Parser>::try_parse_from(words) {
+        Ok(cli) => cli,
+        Err(e) => {
+            let _ = write!(err, "{}", e.render());
+            return if e.exit_code() == 0 { 0 } else { crate::USAGE };
+        }
+    };
+    crate::asks::run(&cli, out, err).unwrap_or_else(|| {
+        let words: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let _ = writeln!(
+            err,
+            "wt submit: `sluice {}` is not asked of sluice host",
+            words.join(" ")
+        );
+        crate::INTERNAL
+    })
+}
+
 /// What stands of `worktree`'s last submission to `branch`, as sluice
 /// records it, at the revision a submit from the worktree would send now;
-/// or why it could not be read.
+/// or why it could not be read. It asks `sluice host` in this process.
 pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
-    let out = Command::new("sluice")
-        .args(["submit", branch, "--status", "--json", "--worktree"])
-        .arg(worktree)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("running sluice: {e}"))?;
-    standing(out.status.code(), &out.stdout, &out.stderr)
+    let args: Vec<OsString> = vec![
+        "submit".into(),
+        branch.into(),
+        "--status".into(),
+        "--json".into(),
+        "--worktree".into(),
+        worktree.into(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = asked(&args, &mut out, &mut err);
+    standing(Some(code), &out, &err)
 }
 
 /// Whether worktrunk removes a worktree once it lands: the user's
-/// `[merge] remove`, true when unset, as `wt merge` reads it.
-pub fn removes_on_landing(worktree: &Path) -> bool {
-    let out = Command::new("wt")
-        .arg("-C")
-        .arg(worktree)
-        .args(["config", "show", "--format", "json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Some(out) = out.ok().filter(|o| o.status.success()) else {
-        return true;
-    };
-    serde_json::from_slice::<serde_json::Value>(&out.stdout)
-        .ok()
-        .and_then(|v| v["user"]["config"]["merge"]["remove"].as_bool())
+/// `[merge] remove`, true when unset, as `wt merge` reads it, read from
+/// worktrunk's user config file, `$XDG_CONFIG_HOME/worktrunk/config.toml`,
+/// else `~/.config/worktrunk/config.toml`. It starts no `wt` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "wt-submit reads
+/// worktrunk's setting from its file").
+pub fn removes_on_landing() -> bool {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let text = config.and_then(|c| std::fs::read_to_string(c.join("worktrunk/config.toml")).ok());
+    removes_in(text.as_deref())
+}
+
+/// Whether worktrunk's user config `text` removes a worktree once it
+/// lands: its `[merge] remove`, true where the file, the table or the key
+/// is missing, or the file cannot be read.
+fn removes_in(text: Option<&str>) -> bool {
+    text.and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("merge")?.get("remove")?.as_bool())
         .unwrap_or(true)
 }
 
 /// Session-runs-1 clause 95, C.5 worktrunk: `sluice release` in the
 /// landed session's worktree, before worktrunk removes it, so a
-/// `post-remove` hook finds nothing of its runs left. What it says goes to
-/// stderr, so a `--json` submit's stdout stays its one document.
+/// `post-remove` hook finds nothing of its runs left. It asks `sluice
+/// host` in this process; what it says goes to stderr, so a `--json`
+/// submit's stdout stays its one document.
 pub fn release(worktree: &Path) -> Result<()> {
-    let status = Command::new("sluice")
-        .arg("release")
-        .arg("--worktree")
-        .arg(worktree)
-        .stdin(Stdio::null())
-        .stdout(std::io::stderr())
-        .status()
-        .context("running sluice release")?;
-    if !status.success() {
-        bail!("sluice release exited {status}");
+    let args: Vec<OsString> = vec!["release".into(), "--worktree".into(), worktree.into()];
+    let mut err = std::io::stderr();
+    let code = asked(&args, &mut std::io::stderr(), &mut err);
+    if code != 0 {
+        bail!("sluice release exited {code}");
     }
     Ok(())
 }
@@ -1087,75 +1071,44 @@ mod tests {
 
     /// One call of git and its answer: its arguments, its exit, its output
     /// and its errors.
-    type Answer = (&'static str, i32, &'static [u8], &'static str);
-
-    const HEAD: Answer = (
-        "rev-parse --verify HEAD",
-        0,
-        b"1111111111111111111111111111111111111111\n",
-        "",
-    );
-    const ON_A: Answer = ("symbolic-ref -q --short HEAD", 0, b"unit/a\n", "");
-    const ON_MAIN: Answer = ("symbolic-ref -q --short HEAD", 0, b"main\n", "");
-    const ON_NONE: Answer = ("symbolic-ref -q --short HEAD", 1, b"", "");
-    const FILES: Answer = ("rev-parse --is-inside-work-tree", 0, b"true\n", "");
-    const NO_FILES: Answer = ("rev-parse --is-inside-work-tree", 0, b"false\n", "");
-    const TOP: Answer = ("rev-parse --show-toplevel", 0, b"/w/a\n", "");
-    const STATUS: Answer = (
-        "status --porcelain=v1 -z --untracked-files=all",
-        0,
-        b" M a.txt\0?? new.txt\0",
-        "",
-    );
-
-    /// git in a folder, answering each call as `answers` says; a call it
-    /// was given no answer for fails the test.
-    struct Answers(&'static [Answer]);
-
-    impl Answers {
-        fn git(&self, args: &[&str]) -> Result<std::process::Output> {
-            use std::os::unix::process::ExitStatusExt as _;
-            let line = args.join(" ");
-            let (_, code, stdout, stderr) = self
-                .0
-                .iter()
-                .find(|(asked, ..)| *asked == line)
-                .unwrap_or_else(|| panic!("git {line} was run"));
-            Ok(std::process::Output {
-                status: std::process::ExitStatus::from_raw(code << 8),
-                stdout: stdout.to_vec(),
-                stderr: stderr.as_bytes().to_vec(),
-            })
+    /// What gix reads of a worktree at `/w/a` on `branch`, with files
+    /// checked out where `top`.
+    fn seen(branch: Option<&str>, top: bool) -> git_read::Seen {
+        git_read::Seen {
+            common: "/r/.git".into(),
+            top: top.then(|| "/w/a".into()),
+            branch: branch.map(str::to_string),
+            head: Some("1".repeat(40)),
         }
     }
 
-    /// What the driver reads of a folder whose git answers `answers`, with
+    /// The uncommitted paths of `/w/a`.
+    fn status() -> Result<Vec<String>> {
+        Ok(vec![" M a.txt".into(), "?? new.txt".into()])
+    }
+
+    /// What the driver reads of a folder that gix reads as `seen`, with
     /// `vars` as its caller's environment: its session and its recipient.
     fn read(
         programs: crate::programs::Programs,
-        answers: &'static [Answer],
+        seen: git_read::Seen,
         vars: std::collections::BTreeMap<String, String>,
-    ) -> (Result<Session>, Result<Option<Submitter>>) {
+    ) -> (Result<Session>, Option<Submitter>) {
         let w = Worktrunk::new("h", programs);
-        let git = Answers(answers);
         crate::caller::as_caller(vars, || {
-            (
-                w.session_by("/w/a", &|a| git.git(a)),
-                w.recipient_by("/w/a", &|a| git.git(a)),
-            )
+            (w.session_of("/w/a", &seen, status), w.recipient_of(&seen))
         })
     }
 
     /// 2, 3, 51; record 0099; rule core.48: a worktree on a branch is its
     /// session: its head, the branch as its work, the branch as its agent
     /// unless the harness names one, its top level as its path, this host,
-    /// its herdr pane, and every path git status holds beyond its commits.
+    /// its herdr pane, and every path its status holds beyond its commits.
     /// Its recipient is the same submitter.
     #[test]
     fn a_worktree_on_a_branch_is_its_session() {
         crate::in_kit(|_kit, programs| {
-            let answers = &[HEAD, ON_A, FILES, TOP, STATUS];
-            let (session, me) = read(programs.clone(), answers, vars(&PANE));
+            let (session, me) = read(programs.clone(), seen(Some("unit/a"), true), vars(&PANE));
             let session = session.unwrap();
             let from = Submitter {
                 agent: "unit/a".into(),
@@ -1174,10 +1127,10 @@ mod tests {
                     detached: false,
                 }
             );
-            assert_eq!(me.unwrap(), Some(from));
+            assert_eq!(me, Some(from));
             let (named, _) = read(
                 programs.clone(),
-                answers,
+                seen(Some("unit/a"), true),
                 vars(&[("SLUICE_AGENT", "crw-1-unit-1")]),
             );
             let named = named.unwrap();
@@ -1191,89 +1144,81 @@ mod tests {
     #[test]
     fn a_detached_worktree_is_no_ones() {
         crate::in_kit(|_kit, programs| {
-            let (session, me) = read(
-                programs.clone(),
-                &[HEAD, ON_NONE, FILES, TOP, STATUS],
-                vars(&[]),
-            );
+            let (session, me) = read(programs.clone(), seen(None, true), vars(&[]));
             let session = session.unwrap();
             assert!(session.detached);
             assert_eq!(session.from.worktree, "");
-            assert_eq!(me.unwrap(), None);
+            assert_eq!(me, None);
         })
     }
 
     /// 2, record 0085, rule core.48: a folder with no files checked out, a
     /// bare repository or a git directory, is the worktree on its branch
-    /// with no path, holding nothing beyond its commits, with no top level
-    /// and no git status asked; a branch with no commit yet is read all the
-    /// same by the one who collects outcomes there.
+    /// with no path, holding nothing beyond its commits, its status never
+    /// read; a branch with no commit yet is read all the same by the one
+    /// who collects outcomes there, and is no session.
     #[test]
     fn a_folder_with_no_files_checked_out_has_no_path() {
         crate::in_kit(|_kit, programs| {
-            let (session, me) = read(programs.clone(), &[HEAD, ON_MAIN, NO_FILES], vars(&[]));
-            let session = session.unwrap();
+            let w = Worktrunk::new("h", programs.clone());
+            let bare = seen(Some("main"), false);
+            let session = crate::caller::as_caller(vars(&[]), || {
+                w.session_of("/w/a", &bare, || panic!("a status was read"))
+            })
+            .unwrap();
             assert_eq!(
                 (session.from.worktree.as_str(), session.from.path.as_deref()),
                 ("main", None)
             );
             assert!(session.dirty.is_empty() && !session.detached);
-            let me = me.unwrap().expect("main's");
+            let me = crate::caller::as_caller(vars(&[]), || w.recipient_of(&bare)).expect("main's");
             assert_eq!(
                 (me.worktree.as_str(), me.agent.as_str(), me.path.as_deref()),
                 ("main", "main", None)
             );
-            const UNBORN: Answer = ("symbolic-ref -q --short HEAD", 0, b"nothing\n", "");
-            let git = Answers(&[UNBORN, NO_FILES]);
-            let me = crate::caller::as_caller(vars(&[]), || {
-                Worktrunk::new("h", programs.clone()).recipient_by("/w/a", &|a| git.git(a))
-            });
-            assert_eq!(me.unwrap().map(|m| m.worktree), Some("nothing".into()));
+            let unborn = git_read::Seen {
+                head: None,
+                ..seen(Some("nothing"), false)
+            };
+            let me = crate::caller::as_caller(vars(&[]), || w.recipient_of(&unborn));
+            assert_eq!(me.map(|m| m.worktree), Some("nothing".into()));
+            let session =
+                crate::caller::as_caller(vars(&[]), || w.session_of("/w/a", &unborn, status));
+            assert_eq!(
+                format!("{:#}", session.unwrap_err()),
+                "/w/a is no git worktree with a commit: its branch has no commit"
+            );
         })
     }
 
-    /// A folder git cannot read is an error, in git's words: no commit for
-    /// a session, no repository for a recipient, and a git status that
-    /// fails.
+    /// A status that cannot be read is the session's error.
     #[test]
-    fn a_folder_git_cannot_read_is_an_error() {
+    fn a_status_that_cannot_be_read_is_an_error() {
         crate::in_kit(|_kit, programs| {
-            const NO_HEAD: Answer = (
-                "rev-parse --verify HEAD",
-                128,
-                b"",
-                "fatal: not a git repository",
-            );
-            const NO_REPOSITORY: Answer = (
-                "symbolic-ref -q --short HEAD",
-                128,
-                b"",
-                "fatal: not a git repository",
-            );
-            const CORRUPT: Answer = (
-                "status --porcelain=v1 -z --untracked-files=all",
-                128,
-                b"",
-                "fatal: index file corrupt",
-            );
-            let (session, me) = read(programs.clone(), &[NO_HEAD, NO_REPOSITORY], vars(&[]));
+            let w = Worktrunk::new("h", programs.clone());
+            let session = crate::caller::as_caller(vars(&[]), || {
+                w.session_of("/w/a", &seen(Some("unit/a"), true), || {
+                    Err(anyhow::anyhow!("index file corrupt")).context("git status in /w/a")
+                })
+            });
             assert_eq!(
                 format!("{:#}", session.unwrap_err()),
-                "/w/a is no git worktree with a commit: fatal: not a git repository"
-            );
-            assert_eq!(
-                format!("{:#}", me.unwrap_err()),
-                "/w/a is no git repository: fatal: not a git repository"
-            );
-            let (session, _) = read(
-                programs.clone(),
-                &[HEAD, ON_A, FILES, TOP, CORRUPT],
-                vars(&[]),
-            );
-            assert_eq!(
-                format!("{:#}", session.unwrap_err()),
-                "git status in /w/a: fatal: index file corrupt"
+                "git status in /w/a: index file corrupt"
             );
         })
+    }
+
+    /// The change `sluices-clients-reach-sluice-host-alone`, design
+    /// "wt-submit reads worktrunk's setting from its file": worktrunk's
+    /// `[merge] remove` is read from its user config file; a missing file,
+    /// table or key, or a file that cannot be read, removes.
+    #[test]
+    fn worktrunks_remove_is_read_from_its_file() {
+        assert!(!removes_in(Some("[merge]\nremove = false\n")));
+        assert!(removes_in(Some("[merge]\nremove = true\n")));
+        assert!(removes_in(Some("[merge]\nsquash = true\n")));
+        assert!(removes_in(Some("[list]\nfull = true\n")));
+        assert!(removes_in(Some("not toml [")));
+        assert!(removes_in(None));
     }
 }

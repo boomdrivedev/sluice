@@ -142,6 +142,9 @@ mod tests {
         fn reserved(&self) -> usize {
             unreachable!("equip asks no reserve")
         }
+        fn programs(&self) -> Result<crate::programs::Programs> {
+            unreachable!("equip asks no programs of the host")
+        }
         fn host_process(&self) -> &dyn crate::host_process::HostProcess {
             unreachable!("equip asks no host process")
         }

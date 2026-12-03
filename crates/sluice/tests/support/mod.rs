@@ -142,6 +142,28 @@ pub fn programs(kit: &Kit) -> Programs {
 }
 
 #[cfg(feature = "tools")]
+/// Programs whose child call starts nothing: each call fails, naming its
+/// program, so a read given them shows that it starts no program (the
+/// change `sluices-clients-reach-sluice-host-alone`).
+pub fn no_programs(kit: &Kit) -> Programs {
+    struct Refused;
+    impl weir_resident::children::Run for Refused {
+        fn output(&self, call: Call) -> std::io::Result<weir_resident::children::Ended> {
+            panic!(
+                "the child `{}` ({:?}) was started",
+                call.what(),
+                call.command().get_program()
+            )
+        }
+    }
+    Programs::new(
+        Arc::new(Refused),
+        None,
+        Arc::new(sluice::runs::DirectSupervisors::new(kit.state())),
+    )
+}
+
+#[cfg(feature = "tools")]
 /// `command`, a child that the test calls `what`, started through the
 /// kit's children, from a body on the kit's pool for blocking work: the
 /// leader of a group of its own, killed whole where it drops, and ended

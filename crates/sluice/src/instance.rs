@@ -1248,6 +1248,7 @@ mod tests {
             let made_as = |aws: &Aws, env: &[(&str, &str)]| -> String {
                 let chain = crate::profiles::codebuild::sdk::Chain {
                     aws: aws.clone(),
+                    region: None,
                     files: files.clone(),
                     ..Default::default()
                 };

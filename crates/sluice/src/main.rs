@@ -158,67 +158,17 @@ fn main() {
             sluice::protect::ask,
         ));
     }
-    // A read is answered by sluice's host process: the command sends its
-    // folder and prints the answer, and binds no repository (the change
-    // `sluice-host-answers-every-read`, design D1, D2).
-    if let Some(code) = read(&cli) {
-        std::process::exit(code);
-    }
-    // A change is made by sluice's host process: the command sends its
-    // folder, its arguments and its caller's session, and prints the
-    // answer, and binds no repository (the change
-    // `sluice-host-makes-each-change`, design D1, D2).
-    if let Some(code) = change(&cli) {
-        std::process::exit(code);
-    }
-    // A watch follows sluice's host process on a subscription, and binds
-    // no repository either (design D7).
-    if let Some(code) = watch(&cli) {
-        std::process::exit(code);
-    }
-    // A wait follows sluice's host process, which takes each of its steps,
-    // a pull request's among them, and binds no repository (design D8 of
-    // `sluice-host-answers-every-read`, D2 of
-    // `sluice-host-makes-each-change`).
-    if let Some(code) = wait(&cli) {
-        std::process::exit(code);
-    }
-    // A session's command runs in sluice's host process: the command sends
-    // its folder and prints what the host process sends as it comes, and
-    // binds no repository (the change `sluice-host-runs-a-sessions-checks`,
-    // design D1).
-    if let Some(code) = session(&cli) {
+    // A read, a change, a watch, a wait or a session's command is asked of
+    // sluice's host process, and binds no repository (the change
+    // `sluices-clients-reach-sluice-host-alone`, design "The client half of
+    // `main` moves into the library").
+    if let Some(code) = sluice::asks::run(&cli, &mut std::io::stdout(), &mut std::io::stderr()) {
         std::process::exit(code);
     }
     let retry = Arc::new(retry(&cli));
     // Each program this command runs, in its own process group with no
     // record, as on main (the change `sluice-runs-on-the-residents-skeleton`).
     let programs = sluice::programs::Programs::of_command();
-    // The forge check reads the host's config itself, and says what in it
-    // is wrong rather than failing on it.
-    if let Some(Command::Forge {
-        command: sluice::ForgeCommand::Check { branch, json },
-    }) = &cli.command
-    {
-        let code = std::env::current_dir()
-            .map_err(anyhow::Error::from)
-            .and_then(|dir| {
-                sluice::profiles::forge_check(
-                    &dir,
-                    branch.as_deref(),
-                    *json,
-                    &mut std::io::stdout(),
-                    retry.clone(),
-                    programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
-                )
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("sluice: {e:#}");
-                sluice::asks::tell_json(*json, &e);
-                3
-            });
-        std::process::exit(code);
-    }
     // The host's own settings, read once: telemetry starts from them before
     // the bound opens on them and before the interrupt handler is set, so
     // no thread of sluice's runs while telemetry takes the caller's OTLP
@@ -287,10 +237,25 @@ fn main() {
         finish(telemetry);
         std::process::exit(code);
     }
+    // A pool's job alone opens a repository in its own process: its
+    // machine runs no `sluice host` (the change
+    // `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+    // are asks of sluice host"). Every other command was asked of `sluice
+    // host` above.
+    if !matches!(cli.command, Some(Command::Job { .. })) {
+        let e = anyhow::anyhow!(
+            "`{}` is asked of sluice's host process, and opens no repository itself",
+            cli.words()
+        );
+        eprintln!("sluice: {e:#}");
+        sluice::asks::tell_json(json, &e);
+        finish(telemetry);
+        std::process::exit(3);
+    }
     let opened = repository_dir().and_then(|dir| {
         let program = std::env::current_exe()?;
         let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone(), programs)?;
+        let bound = Bound::open_with(&dir, program, instance, retry.clone(), programs)?;
         // Design D17: a command asks sluice's host process for results.
         let bound = Bound {
             state: bound.state.map(|records| {
@@ -298,32 +263,16 @@ fn main() {
             }),
             ..bound
         };
-        // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's
-        // release that no host process answered asks none.
-        let bound = match &cli.command {
-            Some(Command::Release { name: None, .. }) => sluice::profiles::Bound {
-                host_process: Box::new(sluice::host_process::ask::Unasked),
-                ..bound
-            },
-            _ => bound,
-        };
         // Record 0119 (design D11; rule core.49): a pool's job is its
         // runner's one work, and holds its run's room in its own process,
         // of no host's bound.
-        let bound = match &cli.command {
-            Some(Command::Job { .. }) => {
-                let common = bound.branch.common_dir()?;
-                Bound {
-                    tests: bound
-                        .tests
-                        .with_running(common.join("sluice-job").join("running")),
-                    ..bound
-                }
-            }
-            _ => bound,
-        };
-        let _ = (dir, program);
-        Ok(bound)
+        let common = bound.branch.common_dir()?;
+        Ok(Bound {
+            tests: bound
+                .tests
+                .with_running(common.join("sluice-job").join("running")),
+            ..bound
+        })
     });
     let bound = match opened {
         Ok(opened) => opened,
@@ -353,10 +302,11 @@ fn main() {
     let every = sluice::tick(cli.command.as_ref());
     let mut out = std::io::stdout();
     let skipped = Skipped::new(every);
-    let (clock, pause): (&dyn Clock, &dyn Pause) = match std::env::var(ROUND_SLEEP_VAR).as_deref() {
-        Ok("record") => (&skipped, &skipped),
-        _ => (&SystemClock, &Sleep(every)),
-    };
+    let (clock, pause): (&dyn Clock, &dyn Pause) =
+        match std::env::var(sluice::asks::ROUND_SLEEP_VAR).as_deref() {
+            Ok("record") => (&skipped, &skipped),
+            _ => (&SystemClock, &Sleep(every)),
+        };
     let ran = run(
         cli,
         bound.seams(),
@@ -377,324 +327,6 @@ fn main() {
     };
     finish(telemetry);
     std::process::exit(code);
-}
-
-/// A change, made by sluice's host process, started where none answers:
-/// its output printed, and its exit code; `None` for a command that is no
-/// change. A waiting submit then follows the wait `sluice host` names, and
-/// `sluice step` prints the round `sluice host` took. Where no host process
-/// answers, the command says so and exits 3, and changes nothing itself
-/// (the change `sluice-host-makes-each-change`, design D1, D2, D5).
-fn change(cli: &Cli) -> Option<i32> {
-    let folder = match std::env::current_dir() {
-        Ok(f) => f,
-        Err(e) => {
-            let e = anyhow::Error::from(e);
-            eprintln!("sluice: {e:#}");
-            sluice::asks::tell_json(cli.json(), &e);
-            return Some(3);
-        }
-    };
-    let step = match &cli.command {
-        Some(Command::Step { branch, json }) => Some((branch.clone(), *json)),
-        _ => None,
-    };
-    let request = match step {
-        Some(_) => None,
-        None => Some(sluice::asks::change_request(cli, &folder)?),
-    };
-    // 124: a command still reads the host's settings in full, and refuses
-    // a field it does not know, naming the file and the field.
-    if let Err(e) = Instance::read() {
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(cli.json(), &e);
-        return Some(3);
-    }
-    let did_not = |e: anyhow::Error| {
-        let e = e.context("sluice's host process did not answer");
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(cli.json(), &e);
-        Some(3)
-    };
-    let client = match sluice::host_process::client::Client::host() {
-        Ok(c) => c,
-        Err(e) => return did_not(e),
-    };
-    let mut out = std::io::stdout();
-    if let Some((branch, json)) = step {
-        return match client.step(&folder, &branch) {
-            Ok(stepped) => match sluice::say_step(&stepped, json, &mut out) {
-                Ok(code) => Some(code),
-                Err(e) => did_not(e),
-            },
-            Err(e) => did_not(e),
-        };
-    }
-    let request = request?;
-    let printed = |o: &sluice::host_process::protocol::Output| {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(o.stdout.as_bytes());
-        let _ = out.flush();
-        for line in &o.stderr {
-            eprintln!("{line}");
-        }
-    };
-    if !matches!(
-        request,
-        sluice::host_process::protocol::Request::Submit { .. }
-    ) {
-        return match client.output(&request) {
-            Ok(output) => {
-                printed(&output);
-                Some(output.code)
-            }
-            Err(e) => did_not(e),
-        };
-    }
-    // 122, 123: a submit that waits follows `sluice host` before it
-    // submits, so each pass that its submission starts reports to it,
-    // what the pass released among it, however soon the pass ends.
-    let waits = matches!(
-        &request,
-        sluice::host_process::protocol::Request::Submit { submit, .. }
-            if !submit.no_wait && !submit.status
-    );
-    let process = sluice::host_process::Socketed::over(client.clone());
-    let mut waiter = sluice::subscriber::Waiter::new(&process, None, folder.clone());
-    if waits {
-        waiter.served(sluice::host_process::read_for());
-    }
-    let submitted = match client.submitted(&request) {
-        Ok(s) => s,
-        Err(e) => return did_not(e),
-    };
-    printed(&submitted.output);
-    let Some(ask) = submitted.wait else {
-        return Some(submitted.output.code);
-    };
-    // The waiting submit follows `sluice host`, which takes each step of
-    // its wait (design D2).
-    let every = sluice::tick(cli.command.as_ref());
-    let skipped = Skipped::new(every);
-    let (clock, pause): (&dyn Clock, &dyn Pause) = match std::env::var(ROUND_SLEEP_VAR).as_deref() {
-        Ok("record") => (&skipped, &skipped),
-        _ => (&SystemClock, &Sleep(every)),
-    };
-    let followed = sluice::stop_on_interrupt().and_then(|()| {
-        sluice::follow_waiting(
-            waiter,
-            &process,
-            None,
-            folder,
-            ask,
-            submitted
-                .queued
-                .then_some(sluice_core::records::State::Queued),
-            None,
-            clock,
-            pause,
-            &mut out,
-        )
-    });
-    match followed {
-        Ok(code) => Some(code),
-        Err(e) => {
-            sluice::telemetry::error(&format!("sluice: {e:#}"));
-            sluice::asks::tell_json(cli.json(), &e);
-            Some(3)
-        }
-    }
-}
-
-/// A read, asked of sluice's host process, started where none answers: its
-/// output printed, and its exit code; `None` for a command that is no read.
-/// Where no host process answers, the command says so and exits 3, and
-/// reads nothing itself (the change `sluice-host-answers-every-read`,
-/// design D1, D2, D4).
-fn read(cli: &Cli) -> Option<i32> {
-    let folder = match std::env::current_dir() {
-        Ok(f) => f,
-        Err(e) => {
-            let e = anyhow::Error::from(e);
-            eprintln!("sluice: {e:#}");
-            sluice::asks::tell_json(cli.json(), &e);
-            return Some(3);
-        }
-    };
-    let request = sluice::asks::read_request(cli, &folder)?;
-    // 124: a command still reads the host's settings in full, and refuses
-    // a field it does not know, naming the file and the field.
-    if let Err(e) = Instance::read() {
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(cli.json(), &e);
-        return Some(3);
-    }
-    let mut out = std::io::stdout();
-    Some(sluice::asks::read(
-        sluice::host_process::client::Client::host(),
-        &request,
-        cli.json(),
-        &mut out,
-    ))
-}
-
-/// A session's command, run by sluice's host process, started where none
-/// answers: what it writes printed as it comes, and its exit code; `None`
-/// for any other command. A host process that ends before the command
-/// does is said, and the command exits 3 (the change
-/// `sluice-host-runs-a-sessions-checks`, design D1, D4).
-fn session(cli: &Cli) -> Option<i32> {
-    let folder = match std::env::current_dir() {
-        Ok(f) => f,
-        Err(e) => {
-            let e = anyhow::Error::from(e);
-            eprintln!("sluice: {e:#}");
-            sluice::asks::tell_json(cli.json(), &e);
-            return Some(3);
-        }
-    };
-    let request = sluice::asks::session_request(cli, &folder)?;
-    // 124: a command still reads the host's settings in full, and refuses
-    // a field it does not know, naming the file and the field.
-    if let Err(e) = Instance::read() {
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(cli.json(), &e);
-        return Some(3);
-    }
-    // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's
-    // release asks sluice's host process only where one answers; where
-    // none does, it frees what it reads of the records itself, below, and
-    // starts none.
-    let release = matches!(
-        request,
-        sluice::host_process::protocol::Request::ReleaseWorktree { .. }
-    );
-    if let Err(e) = sluice::stop_on_interrupt() {
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(cli.json(), &e);
-        return Some(3);
-    }
-    let ran = match release {
-        // Where no host process has run, or none answers, the release goes
-        // on below, making nothing to find one.
-        true => match sluice::host_process::client::Client::found() {
-            Ok(Some(c)) => match c.command_if_answering(&request) {
-                Ok(None) => return None,
-                ran => ran.map(|code| code.unwrap_or(0)),
-            },
-            Ok(None) | Err(_) => return None,
-        },
-        false => sluice::host_process::client::Client::host().and_then(|c| c.command(&request)),
-    };
-    Some(sluice::asks::exit_of(
-        ran,
-        cli.json(),
-        &mut std::io::stdout(),
-        |line| eprintln!("{line}"),
-    ))
-}
-
-/// `sluice overview --json --watch`, with `--stdin` or without, as a
-/// client of a subscription to sluice's host process: its exit; `None` for
-/// any other command (the change `sluice-host-answers-every-read`, design
-/// D7).
-fn watch(cli: &Cli) -> Option<i32> {
-    let Some(Command::Overview {
-        watch: true, stdin, ..
-    }) = &cli.command
-    else {
-        return None;
-    };
-    let mut out = std::io::stdout();
-    let every = sluice::tick(cli.command.as_ref());
-    let skipped = Skipped::new(every);
-    let (clock, pause): (&dyn Clock, &dyn Pause) = match std::env::var(ROUND_SLEEP_VAR).as_deref() {
-        Ok("record") => (&skipped, &skipped),
-        _ => (&SystemClock, &Sleep(every)),
-    };
-    let watched = sluice::stop_on_interrupt()
-        .and_then(|()| Ok(std::env::current_dir()?))
-        .and_then(|folder| match stdin {
-            true => sluice::subscriber::watch_input(&folder, &mut out),
-            false => sluice::subscriber::watch(
-                &sluice::host_process::Socketed::default(),
-                None,
-                folder,
-                clock,
-                pause,
-                &mut out,
-            ),
-        });
-    Some(sluice::asks::exit_of(
-        watched,
-        true,
-        &mut out,
-        sluice::telemetry::error,
-    ))
-}
-
-/// `sluice wait` as a client of sluice's host process: its exit; `None` for
-/// any other command (the change `sluice-host-answers-every-read`, design
-/// D8; the change `sluice-host-makes-each-change`, design D2).
-fn wait(cli: &Cli) -> Option<i32> {
-    let Some(Command::Wait {
-        target,
-        timeout,
-        worktree,
-        json,
-        confirm,
-        confirm_landing,
-        branch,
-        pull_request,
-    }) = &cli.command
-    else {
-        return None;
-    };
-    // 124: a command still reads the host's settings in full.
-    if let Err(e) = Instance::read() {
-        eprintln!("sluice: {e:#}");
-        sluice::asks::tell_json(*json, &e);
-        return Some(3);
-    }
-    let every = sluice::tick(cli.command.as_ref());
-    let skipped = Skipped::new(every);
-    let (clock, pause): (&dyn Clock, &dyn Pause) = match std::env::var(ROUND_SLEEP_VAR).as_deref() {
-        Ok("record") => (&skipped, &skipped),
-        _ => (&SystemClock, &Sleep(every)),
-    };
-    let deadline = timeout
-        .map(|t| clock.now() + chrono::Duration::from_std(t).unwrap_or(chrono::Duration::MAX));
-    let mut out = std::io::stdout();
-    let process = sluice::host_process::Socketed::default();
-    let followed = sluice::stop_on_interrupt()
-        .and_then(|()| Ok(std::env::current_dir()?))
-        .and_then(|folder| {
-            let ask = sluice::host_process::protocol::WaitAsk {
-                target: target.clone(),
-                branch: branch.clone(),
-                pull_request: *pull_request,
-                worktree: Some(
-                    sluice::asks::from_folder(&folder, worktree)
-                        .display()
-                        .to_string(),
-                ),
-                json: *json,
-                confirm: *confirm,
-                confirm_landing: *confirm_landing,
-                ..Default::default()
-            };
-            sluice::follow_wait(
-                &process, None, folder, ask, None, deadline, clock, pause, &mut out,
-            )
-        });
-    match followed {
-        Ok(code) => Some(code),
-        Err(e) => {
-            sluice::telemetry::error(&format!("sluice: {e:#}"));
-            sluice::asks::tell_json(*json, &e);
-            Some(3)
-        }
-    }
 }
 
 /// Raise this process's soft limit on open files to its hard limit, as
@@ -744,10 +376,11 @@ fn keep(
 ) -> i32 {
     let every = sluice::tick(cli.command.as_ref());
     let skipped = Skipped::new(every);
-    let (clock, pause): (&dyn Clock, &dyn Pause) = match std::env::var(ROUND_SLEEP_VAR).as_deref() {
-        Ok("record") => (&skipped, &skipped),
-        _ => (&SystemClock, &Sleep(every)),
-    };
+    let (clock, pause): (&dyn Clock, &dyn Pause) =
+        match std::env::var(sluice::asks::ROUND_SLEEP_VAR).as_deref() {
+            Ok("record") => (&skipped, &skipped),
+            _ => (&SystemClock, &Sleep(every)),
+        };
     let mut out = std::io::stdout();
     let ran = sluice::stop_on_interrupt()
         .and_then(|()| Ok(std::env::current_dir()?))
@@ -919,7 +552,3 @@ fn retry(cli: &Cli) -> Policy {
     };
     policy.recording_where_set()
 }
-
-/// Set to `record` in tests, the pauses between a run's or a wait's rounds
-/// are skipped, and the clock the command reads moved on by each.
-const ROUND_SLEEP_VAR: &str = "SLUICE_ROUND_SLEEP";

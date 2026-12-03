@@ -6,11 +6,12 @@
 //! a real program takes the skeleton's Run").
 //!
 //! `sluice host` gives its `Children`, served from its pool for blocking
-//! work, and its own name. A command runs each child as std's `Command`
-//! runs it, in the command's own process group, with no record, as on
-//! main: the change `sluices-clients-reach-sluice-host-alone` takes those
-//! calls out of the commands. A test gives the kit's scripted child call,
-//! or its children.
+//! work, and its own name. A pool's job, the one command that runs
+//! outside `sluice host`, runs each child as std's `Command` runs it, in
+//! its own process group, with no record; every other command asks
+//! `sluice host`, and starts no program of its own (the change
+//! `sluices-clients-reach-sluice-host-alone`). A test gives the kit's
+//! scripted child call, or its children.
 
 use std::ffi::OsStr;
 use std::io;
@@ -59,9 +60,9 @@ impl Programs {
         &self.supervisors
     }
 
-    /// The programs of a command: each child runs as std's `Command` runs
-    /// it, in the command's own process group, with no record in sluice's
-    /// state folder, as on main. A run's supervisor that a pool's job
+    /// The programs of a pool's job, which runs where no `sluice host`
+    /// does: each child runs as std's `Command` runs it, in the job's own
+    /// process group, with no record in sluice's state folder. A run's supervisor that a pool's job
     /// starts goes through a `Direct` on sluice's host state folder, made
     /// at its start (design "The core answers that a run's supervisor
     /// starts, and the edge starts it").

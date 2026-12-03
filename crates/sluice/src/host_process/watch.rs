@@ -5,7 +5,8 @@
 //! One debouncer of notify-debouncer-full watches:
 //!
 //! - for each repository the host process holds: the git common folder,
-//!   for `packed-refs`; its `refs`; each worktree's `HEAD` under its
+//!   for `packed-refs`, and its own `HEAD` and `config`, which a followed
+//!   worktree's line reads; its `refs`; each worktree's `HEAD` under its
 //!   `worktrees`; and sluice's records in the host's files, `sluice/` and
 //!   each branch's folder in it;
 //! - the run folder of each run the host's registry counts, and the
@@ -91,6 +92,10 @@ impl Bursts {
 pub struct Seen {
     /// The repositories whose refs or records changed.
     pub repositories: BTreeSet<PathBuf>,
+    /// The repositories whose refs, `packed-refs`, `config`, own `HEAD`
+    /// or a linked worktree's `HEAD` changed: what a followed worktree's
+    /// line reads (the change `sluices-clients-reach-sluice-host-alone`).
+    pub worktrees: BTreeSet<PathBuf>,
     /// A run ended or began, or the registry changed.
     pub runs: bool,
     /// The host process's folder, or the state folder, changed.
@@ -174,6 +179,24 @@ fn tells(common: &Path, path: &Path) -> bool {
                     .components()
                     .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
         }
+        _ => false,
+    }
+}
+
+/// Whether an event at `path` under the repository `common` can change a
+/// followed worktree's line: a ref, `packed-refs`, the common folder's own
+/// `HEAD` or `config`, or a linked worktree's `HEAD`.
+fn tells_worktrees(common: &Path, path: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix(common) else {
+        return false;
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let top = rest.components().count() == 1;
+    let mut parts = rest.components().map(|c| c.as_os_str().to_string_lossy());
+    match parts.next().as_deref() {
+        Some("refs") => !name.ends_with(".lock"),
+        Some("packed-refs" | "HEAD" | "config") => top,
+        Some("worktrees") => name == "HEAD",
         _ => false,
     }
 }
@@ -488,6 +511,9 @@ impl Watch {
                 seen.repositories.insert(r.clone());
             }
         }
+        // What a repository's stream may have missed, a followed
+        // worktree's line may have too.
+        seen.worktrees = seen.repositories.clone();
         seen
     }
 
@@ -641,6 +667,9 @@ impl Watch {
             for (common, names) in &self.names {
                 if names.iter().any(|n| tells(n, path)) {
                     seen.repositories.insert(common.clone());
+                }
+                if names.iter().any(|n| tells_worktrees(n, path)) {
+                    seen.worktrees.insert(common.clone());
                 }
             }
         }

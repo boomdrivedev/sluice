@@ -180,6 +180,30 @@ pub struct Follow {
     pub check: Option<Posted>,
 }
 
+/// An open pull request the host holds: the branch it is into, its
+/// number, its head, and, where the host follows it, the branch it is
+/// opened from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldRequest {
+    pub base: String,
+    pub number: u64,
+    pub head: String,
+    pub from: Option<String>,
+}
+
+/// The branch a kept file's name `flat` names, as
+/// [`crate::runs::flat_name`] wrote it; `None` for a name it shortened.
+fn unflat(flat: &str) -> Option<String> {
+    if flat.contains("%~") || flat.starts_with('.') {
+        return None;
+    }
+    let flat = match flat.strip_prefix("%2E") {
+        Some(rest) => format!(".{rest}"),
+        None => flat.to_string(),
+    };
+    Some(flat.replace("%2F", "/").replace("%25", "%"))
+}
+
 /// The app's bot as GitHub last gave it: its login, its user id, and when
 /// they were read (record 0019 as amended 2026-11-18).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +386,59 @@ impl Kept {
             .join(&repo.owner)
             .join(&repo.name)
             .join(format!("{}.{ext}", crate::runs::flat_name(base)))
+    }
+
+    /// Each branch of `repo` whose open pull requests the host keeps
+    /// readings of or follows, with the head of each request into it by
+    /// its number, and the branch each one it follows is opened from: what
+    /// the guard finds a pull request's base among (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
+    /// guard asks sluice host through `sluice guard`"). A file whose name
+    /// is shortened names no branch, and is passed over.
+    pub fn held_requests(&self, repo: &Repo) -> Vec<HeldRequest> {
+        let mut held = Vec::new();
+        for (kind, followed) in [("requests", false), ("follows", true)] {
+            let dir = self.dir.join(kind).join(&repo.owner).join(&repo.name);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Some(base) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".json"))
+                    .and_then(unflat)
+                else {
+                    continue;
+                };
+                if followed {
+                    let follows: Follows = read(&path).unwrap_or_default();
+                    held.extend(follows.requests.into_iter().filter(|(_, f)| f.open).map(
+                        |(number, f)| HeldRequest {
+                            base: base.clone(),
+                            number,
+                            head: f.head,
+                            from: Some(f.from),
+                        },
+                    ));
+                } else {
+                    let readings: Readings = read(&path).unwrap_or_default();
+                    held.extend(
+                        readings
+                            .requests
+                            .into_iter()
+                            .map(|(number, r)| HeldRequest {
+                                base: base.clone(),
+                                number,
+                                head: r.head,
+                                from: None,
+                            }),
+                    );
+                }
+            }
+        }
+        held
     }
 
     /// 137: the pull requests into `base` of `repo` the host follows; none

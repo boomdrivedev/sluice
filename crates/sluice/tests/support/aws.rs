@@ -329,6 +329,7 @@ pub fn as_no_one(endpoint: Option<&str>) -> Chain {
         aws: sluice::instance::Aws {
             profile: Some("fake".into()),
         },
+        region: None,
         files: EnvConfigFiles::builder()
             .with_contents(EnvConfigFileKind::Config, config)
             .with_contents(

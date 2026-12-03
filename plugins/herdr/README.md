@@ -14,15 +14,16 @@ herdr plugin install agentplot/sluice/plugins/herdr
 Needs herdr 0.9.3 or later, the `sluice` of the same release and `jq` on
 `PATH`, on Linux or macOS. It reads everything from one
 `sluice overview --json --watch --stdin`, which it tells the folder of
-each repository that a pane of any of your herdr servers is in, and shows
-the repositories with sluice's records. One watcher does this for all of
-your herdr servers on a host: the first server's startup command becomes
-the watcher, a child of that herdr server, and each server's startup and
-new panes and worktrees have it serve that server. When the herdr server
-that started it stops, the watcher stops too, and another server it
-serves starts the next one by the action `agentplot.sluice.watch`. The
-watcher stops once no server runs. It never submits, withdraws or lands
-anything.
+each repository that a pane of any of your herdr servers is in, and of
+each folder a pane is in, whose worktree it follows; it shows the
+repositories with sluice's records, and runs no git. One watcher does
+this for all of your herdr servers on a host: the first server's startup
+command becomes the watcher, a child of that herdr server, and each
+server's startup and new panes and worktrees have it serve that server.
+When the herdr server that started it stops, the watcher stops too, and
+another server it serves starts the next one by the action
+`agentplot.sluice.watch`. The watcher stops once no server runs. It never
+submits, withdraws or lands anything.
 
 ## What you get
 
@@ -90,7 +91,8 @@ anything.
 
   The ahead line's forecast is asked on the same subscription, as a
   `forecast <branch> <worktree>` line on its input; the plugin starts no
-  other `sluice` for it.
+  other `sluice` for it. The head and the count come from the worktree's
+  line that sluice sends on the subscription at each commit or checkout.
   A conflict names what it is with, a submission or the branch itself, and
   the first file in conflict, with how many more. The forecast runs again
   only when the worktree's head, the branch's revision or the submissions
@@ -113,6 +115,34 @@ anything.
 
 Every token is set again within a minute and expires two minutes after,
 so nothing stale stays if the plugin stops.
+
+## What it starts
+
+- **The watcher** starts one `sluice overview --json --watch --stdin` and
+  its reader, `bin/document.sh`, and between changes nothing but the
+  `sleep` that times its tick of 15 seconds. A document, a worktree's
+  line, a herdr event or the popup's asking has it run `jq` and herdr's
+  CLI for what changed. While a server shows a token of the plugin's, it
+  lists that server's panes and sets the tokens again once a minute; while
+  the tab bar's line shows a combination's time under test, each tick
+  writes the line again with one `jq`. It runs no git and tests no head:
+  sluice sends each followed worktree's line, its repository, top, head
+  and how many commits it is ahead of each branch, at once and again at
+  each commit, checkout or landing, and the reader keeps it.
+- **herdr's startup and events** run `bin/watch.sh --ensure`, which
+  registers the server with the shell, `dirname`, `sed`, `mkdir`, `ln`,
+  `mv`, `touch` and `ps` on the plugin's own files, wakes the watcher, and
+  reads nothing of sluice or git.
+- **The tab-bar segment**, which herdr runs every five seconds, starts no
+  program: the shell reads the folders the watcher keeps, the longest that
+  holds the focused pane's folder, and prints the line the watcher wrote
+  for that folder's repository. A folder the watcher has not read prints
+  nothing.
+- **The popup, the dashboard, the jump and the links** run herdr's CLI and
+  `jq`, and no git: the pane's repository is the one the watcher keeps for
+  its folder. In a folder the watcher has not read yet, the popup says
+  `Waiting for sluice to read <folder>...` and asks the watcher to follow
+  it.
 
 ## Setting it up
 
@@ -222,9 +252,12 @@ in the session's environment.
 By default the plugin runs `sluice overview --json --watch --stdin` once,
 for every repository. It writes `add <folder>` on its input for each
 repository that a pane of any herdr server is in, and `remove <folder>`
-once no pane of any server is there. A repository where sluice is not set
-up, or that has no records, shows `No sluice records in this repository.`
-To read documents from anywhere else, list the commands in `sources.toml`,
+once no pane of any server is there. It writes `worktree <folder>` for
+each folder a pane is in, and `remove <folder>` once no pane is in it,
+unless a repository was added by that folder: that follow ends with the
+repository. A repository where sluice is not set up, or that has no
+records, shows `No sluice records in this repository.` To read documents
+from anywhere else, list the commands in `sources.toml`,
 in the plugin's config directory (`herdr plugin config-dir
 agentplot.sluice`):
 
@@ -251,7 +284,10 @@ input, and prints each document with its `folder`. It also gets a line
 `forecast <branch> <worktree>` for each ahead forecast, and prints the
 forecast as `{"folder", "branch", "forecast"}`, `forecast` being what
 `sluice submit <branch> --check --json` prints. A source that prints none
-leaves the ahead count alone on the line. The key
+leaves the ahead count alone on the line. The first such source also gets
+the `worktree` lines, and prints each worktree's line as
+`{"worktree": {...}}`, as `sluice overview` does; with no such source, a
+pane's folder has no repository, and no pane gets a token. The key
 `each_repository` is no key of the file: a file that names it runs no
 source, and the plugin's log and the popup say
 `sources.toml line <n>: each_repository is not a key: use folders = true`.

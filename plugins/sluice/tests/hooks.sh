@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# The plugin's hooks on a scratch repository: the guard refuses a push,
-# merge, ref update or pull request merge onto a protected branch and lets
-# everything else through; the session note names the protected branches.
-# git runs isolated from the user's config and credentials, and `gh` is a
-# stand-in, so nothing reaches a network or asks anyone anything.
+# The plugin's hooks on a scratch repository: the guard lets through a
+# call that names no push, merge, ref update or pull request merge, and
+# hands each other call whole to `sluice guard`, whose cases are
+# sluice's own units (crates/sluice/src/guard.rs); the session note names
+# the protected branches. git runs isolated from the user's config and
+# credentials, and `sluice` is a stand-in, so nothing reaches a network or
+# asks anyone anything.
 
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,16 +21,6 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_ASKPASS SSH_ASKPASS
-
-# A stand-in gh: `gh pr view` answers the base the test sets.
-mkdir -p "$scratch/bin"
-cat >"$scratch/bin/gh" <<'EOF'
-#!/bin/sh
-[ -n "${FAKE_GH_BASE:-}" ] || exit 1
-echo "$FAKE_GH_BASE"
-EOF
-chmod +x "$scratch/bin/gh"
-export PATH="$scratch/bin:$PATH"
 
 repo=$scratch/repo
 git init -q -b main "$repo"
@@ -57,64 +49,109 @@ git init -q -b main "$plain"
 git -C "$plain" commit -q --allow-empty -m root
 
 failures=0
-
-run_guard() { # dir command
-  jq -n --arg c "$2" --arg d "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}' | "$guard"
-}
-
-denies() { # dir command
-  local out
-  out=$(run_guard "$1" "$2")
-  if printf '%s' "$out" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/null 2>&1 &&
-    printf '%s' "$out" | grep -q 'sluice submit'; then
-    echo "ok    denies: $2"
-  else
-    echo "FAIL  should deny: $2 (in $1) -> ${out:-nothing}"
-    failures=$((failures + 1))
-  fi
-}
-
-allows() { # dir command
-  local out
-  out=$(run_guard "$1" "$2")
-  if [ -z "$out" ]; then
-    echo "ok    allows: $2"
-  else
-    echo "FAIL  should allow: $2 (in $1) -> $out"
-    failures=$((failures + 1))
-  fi
-}
-
 wt=$scratch/unit-x
 
-denies "$wt" 'git push origin HEAD:main'
-denies "$wt" 'git push origin main'
-denies "$wt" 'git push -f origin unit/x:refs/heads/main'
-denies "$wt" 'git push origin unit/x:feature/y'
-denies "$wt" 'git push --all origin'
-denies "$wt" "git -C $repo merge unit/x"
-denies "$wt" "cd $repo && git merge --no-ff unit/x"
-denies "$wt" 'git update-ref refs/heads/main HEAD'
-denies "$wt" 'git status; git push origin HEAD:main'
-FAKE_GH_BASE=main denies "$wt" 'gh pr merge 5 --merge'
-denies "$wt" 'gh pr merge 5'
+# The guard's path: a stand-in sluice that keeps its words and its input
+# and answers as sluice host refusing, so a call it lets through answers
+# nothing.
+stubs=$scratch/stubs
+mkdir -p "$stubs"
+cat >"$stubs/sluice" <<EOF
+#!/bin/sh
+echo "sluice \$*" >> "$scratch/asked"
+while IFS= read -r line || [ -n "\$line" ]; do printf '%s\\n' "\$line"; done > "$scratch/given"
+echo '{"hookSpecificOutput":{"permissionDecision":"deny"}}'
+EOF
+chmod +x "$stubs/sluice"
+nosluice=$scratch/nosluice
+mkdir -p "$nosluice"
 
-allows "$wt" 'sluice status --all'
-allows "$wt" 'sluice exec main -- cargo test'
-allows "$wt" 'git push origin unit/x'
-allows "$wt" 'git push -u origin HEAD'
-allows "$wt" 'git push'
-allows "$wt" 'git merge main'
-allows "$repo" 'git merge --abort'
-allows "$wt" 'git update-ref refs/heads/unit/x HEAD'
-FAKE_GH_BASE=feature allows "$wt" 'gh pr merge 5'
-allows "$wt" 'echo "git push origin main"'
-allows "$wt" 'ls -la'
-allows "$plain" 'git push origin main'
-allows "$plain" 'git merge topic'
+input_of() { # dir command
+  jq -n --arg c "$2" --arg d "$1" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d}'
+}
 
-# The session note.
-out=$(jq -n --arg d "$wt" '{cwd: $d}' | "$note")
+run_guard() { # path input
+  rm -f "$scratch/asked" "$scratch/given"
+  printf '%s' "$2" | PATH=$1 /bin/bash "$guard"
+}
+
+lets_through() { # command
+  local input out status
+  input=$(input_of "$wt" "$1")
+  out=$(run_guard "$stubs" "$input")
+  status=$?
+  if [ "$status" = 0 ] && [ -z "$out" ]; then
+    echo "ok    lets through: $1"
+  else
+    echo "FAIL  should let through: $1 -> exit $status, ${out:-nothing}"
+    failures=$((failures + 1))
+  fi
+}
+
+asks_sluice() { # command
+  local input out
+  input=$(input_of "$wt" "$1")
+  out=$(run_guard "$stubs" "$input")
+  if [ "$(cat "$scratch/asked" 2>/dev/null)" = "sluice guard" ] &&
+    [ "$(cat "$scratch/given" 2>/dev/null)" = "$input" ] &&
+    [ "$out" = '{"hookSpecificOutput":{"permissionDecision":"deny"}}' ]; then
+    echo "ok    asks sluice guard with the input whole: $1"
+  else
+    echo "FAIL  should ask sluice guard: $1 -> asked: $(cat "$scratch/asked" 2>/dev/null) out: ${out:-nothing}"
+    failures=$((failures + 1))
+  fi
+}
+
+lets_through 'sluice status --all'
+lets_through 'sluice exec main -- cargo test'
+lets_through 'git status'
+lets_through 'git log --oneline -3'
+lets_through 'ls -la'
+lets_through 'gh pr view 5'
+
+asks_sluice 'git push origin HEAD:main'
+asks_sluice 'git -C ../repo merge unit/x'
+asks_sluice 'git update-ref refs/heads/main HEAD'
+asks_sluice 'gh pr merge 5 --merge'
+asks_sluice 'git status &&
+git push origin main'
+
+# A call it would ask of sluice, with no sluice on the path: let through.
+out=$(run_guard "$nosluice" "$(input_of "$wt" 'git push origin HEAD:main')")
+if [ -z "$out" ]; then
+  echo "ok    no sluice, nothing said"
+else
+  echo "FAIL  with no sluice: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+
+# The session note, on paths of its own: the real jq, and a stand-in
+# sluice that answers `protect --list --json` as sluice host does, by the
+# folder it runs in, or as an older sluice refusing `--list`.
+notes=$scratch/notes
+for kind in current older none; do
+  mkdir -p "$notes/$kind"
+  ln -s "$(command -v jq)" "$notes/$kind/jq"
+done
+cat >"$notes/current/sluice" <<EOF
+#!/bin/sh
+case \$PWD in
+"$plain"*) echo '{"protected":[],"pull_requests":[]}' ;;
+*) echo '{"protected":["feature/*","main"],"pull_requests":["main"]}' ;;
+esac
+EOF
+cat >"$notes/older/sluice" <<EOF
+#!/bin/sh
+echo "error: unexpected argument '--list' found" >&2
+exit 64
+EOF
+chmod +x "$notes/current/sluice" "$notes/older/sluice"
+
+run_note() { # kind dir
+  jq -n --arg d "$2" '{cwd: $d}' | PATH=$notes/$1 /bin/bash "$note"
+}
+
+out=$(run_note current "$wt")
 # shellcheck disable=SC2016 # backticks are the text
 if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q '`feature/\*`, `main` only move through it.*Before anything else, run `sluice inbox` once in your worktree.*Act on each, then run `sluice confirm <key>` for it; an outcome you have not confirmed is handed over again by your next `sluice inbox`.*`sluice submit main --no-wait --json`.*start `sluice wait <id> --timeout 9m --json` as a background command.*again the same way for as long as it exits 5.*Under worktrunk, submit and wait in one command instead: start `wt submit main --timeout 9m --json` as a background command, again the same way for as long as it exits 5. It submits once.*removes your worktree once it lands.*never remove a landed worktree by hand.*Wait in the foreground only where your harness runs nothing in the background.*An agent this session starts to work in a worktree submits its own work through sluice from there, told so in the prompt it is given; never ask the user to run `sluice submit`'; then
   echo "ok    the session note names the protected branches, has sluice inbox run first and each outcome confirmed once acted on, has a submission watched from the background, under worktrunk submitted and waited on with wt submit, which removes the landed worktree, and says who submits an agent's work"
@@ -122,11 +159,33 @@ else
   echo "FAIL  session note: ${out:-nothing}"
   failures=$((failures + 1))
 fi
-out=$(jq -n --arg d "$plain" '{cwd: $d}' | "$note")
+out=$(run_note current "$plain")
 if [ -z "$out" ]; then
   echo "ok    no note where nothing is protected"
 else
   echo "FAIL  a note in a repository with no policy: $out"
+  failures=$((failures + 1))
+fi
+mkdir -p "$scratch/nowhere/below"
+out=$(run_note current "$scratch/nowhere/below")
+if [ -z "$out" ]; then
+  echo "ok    no note outside a worktree"
+else
+  echo "FAIL  outside a worktree: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note older "$wt")
+if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q 'older than this plugin.*setting-up-sluice skill upgrades it'; then
+  echo "ok    an older sluice is said to need an upgrade"
+else
+  echo "FAIL  an older sluice's note: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note none "$wt")
+if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q 'sluice itself is not installed on this host: the setting-up-sluice skill installs it'; then
+  echo "ok    a missing sluice is said to need installing"
+else
+  echo "FAIL  a missing sluice's note: ${out:-nothing}"
   failures=$((failures + 1))
 fi
 

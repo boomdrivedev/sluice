@@ -8,6 +8,7 @@
 # --once prints one frame and exits.
 set -u
 . "$(dirname "$0")/../lib/common.sh"
+. "$lib/folders.sh"
 
 all=false
 once=false
@@ -18,15 +19,23 @@ for a in "$@"; do
   esac
 done
 
-# The directory of the pane the popup was opened over.
+# The directory of the pane the popup was opened over, and its repository
+# by the folders the watcher keeps (lib/folders.sh): `known` where the
+# watcher has the folder's line, and the key of its repository, empty for a
+# folder in no repository. No git runs (the change
+# `sluices-clients-reach-sluice-host-alone`).
 ctx=${HERDR_PLUGIN_CONTEXT_JSON:-}
 [ -n "$ctx" ] || ctx='{}'
 dir=${SLUICE_HERDR_DIR:-$(printf '%s' "$ctx" |
   jq -r '.focused_pane_cwd // .workspace_cwd // empty' 2>/dev/null)}
-repo=
-[ -n "$dir" ] && repo=$(repo_of "$dir")
-name=
-[ -n "$repo" ] && name=$(name_of "$repo")
+known=false
+key=
+if [ -n "$dir" ] && folder_key "$dir" "$state/segment/folders"; then
+  known=true
+  key=$fk_key
+fi
+# Its name, and the checksum its marks are kept by, from the key.
+name=${key%-*}
 # The branch named for that pane by its `sluice_branch` token, which its
 # repository's view shows first.
 pane=$(printf '%s' "$ctx" | jq -r '.focused_pane_id // empty' 2>/dev/null)
@@ -57,7 +66,8 @@ frame() {
   every=$all
   note=
   # A pane in no repository: every repository held, saying so.
-  if [ "$all" = false ] && [ -z "$repo" ] && [ "$(printf '%s' "$docs" | jq length)" -gt 0 ]; then
+  if [ "$all" = false ] && [ -z "$key" ] && { [ -z "$dir" ] || [ "$known" = true ]; } &&
+    [ "$(printf '%s' "$docs" | jq length)" -gt 0 ]; then
     every=true
     if [ -n "$dir" ]; then
       note="$(printf '%s' "$dir" | tr -d '\000-\037\177') is in no git repository. Every repository held:"
@@ -67,16 +77,16 @@ frame() {
   fi
   height=null
   [ -n "${1:-}" ] && height=$(($1 - 2))
-  shown=$(printf '%s' "$docs" | jqw -c --argjson all "$every" --arg r "$repo" --arg n "$name" '
+  shown=$(printf '%s' "$docs" | jqw -c --argjson all "$every" --arg n "$name" '
     include "words";
-    if $all then . else map(select(.repository == $r or (.repository | repo_name) == $n)) end
+    if $all then . else map(select($n != "" and (.repository | repo_name) == $n)) end
     | sort_by(.repository, .host)')
   if [ "$(printf '%s' "$shown" | jq length)" -gt 0 ]; then
     drawn=$(printf '%s' "$shown" | jqw -c --argjson now "$t" --argjson color "$tty" --argjson numbers "$numbers" \
-      --arg note "$note" --argjson height "$height" --argjson top "$top" --arg r "$repo" --arg n "$name" --arg named "$named" '
+      --arg note "$note" --argjson height "$height" --argjson top "$top" --arg n "$name" --arg named "$named" '
       include "words";
       (if $note == "" then [] else [{text: $note, kind: "heading"}, {text: "", kind: "blank"}] end)
-      + [.[] | (if $named != "" and (.repository == $r or (.repository | repo_name) == $n) then $named else null end) as $first
+      + [.[] | (if $named != "" and $n != "" and (.repository | repo_name) == $n then $named else null end) as $first
           | rows($now; $color; $first)[]]
       | fit($height; $top; $color) | if $numbers then numbered else . end')
     printf '%s' "$drawn" | jq -r '.[] | select(.n) | .url' >"$links_file"
@@ -86,12 +96,14 @@ frame() {
     sluice_problem
   elif [ "$all" = true ]; then
     echo "No repository with sluice's records is open in a pane."
-  elif [ -z "$repo" ]; then
+  elif [ -n "$dir" ] && [ "$known" = false ]; then
+    echo "Waiting for sluice to read $dir..."
+  elif [ -z "$key" ]; then
     echo "No sluice records in this repository."
-  elif [ "$(cut -d' ' -f1 "$state/marks/$(sum "$repo")" 2>/dev/null)" = none ]; then
+  elif [ "$(cut -d' ' -f1 "$state/marks/${key##*-}" 2>/dev/null)" = none ]; then
     echo "No sluice records in this repository."
   else
-    echo "Waiting for sluice to read $repo..."
+    echo "Waiting for sluice to read $dir..."
   fi
   echo
   if [ "$all" = true ]; then
@@ -135,13 +147,20 @@ draw() {
   top=$(cat "$top_file" 2>/dev/null || echo 0)
 }
 
-# A repository the watcher has not read yet: asked for, and the watcher,
-# woken, or started by this herdr server as its own child, looks for it at
-# once (D13). Else, where a watcher has
-# the lease and does not serve this popup's server, that server is
-# registered with it (D2).
-if [ -n "$repo" ] && [ "$(all_docs | jq --arg r "$repo" 'any(.repository == $r)')" = false ]; then
-  printf '%s\n' "$dir" >"$state/want/$(sum "$repo")"
+# A folder the watcher has not read yet, or whose repository it holds no
+# document of: asked for, and the watcher, woken, or started by this herdr
+# server as its own child, follows the folder and looks for its
+# repository at once (D13). Else, where a watcher has the lease and does
+# not serve this popup's server, that server is registered with it (D2).
+asks=false
+if [ -n "$dir" ] && [ "$known" = false ]; then
+  asks=true
+elif [ -n "$key" ]; then
+  set -- "$state"/docs/*--"$key".json
+  [ -e "$1" ] || asks=true
+fi
+if [ "$asks" = true ]; then
+  printf '%s\n' "$dir" >"$state/want/$(sum "$dir")"
   sh "$root/bin/watch.sh" --register
 else
   enlist

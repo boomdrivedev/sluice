@@ -25,6 +25,7 @@ use std::io::{BufReader, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -38,6 +39,30 @@ use super::{environment, Paths};
 /// How long a command waits for a process it started to answer (design
 /// D2).
 pub const START_WAIT: Duration = Duration::from_secs(10);
+
+/// A host process that did not answer an ask within the ask's own read
+/// deadline (the change `sluices-clients-reach-sluice-host-alone`, design
+/// "Each client's ask has a read deadline of its own").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub within: Duration,
+    pub version: String,
+    pub pid: u32,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sluice's host process, sluice {} (pid {}), did not answer within {} ms",
+            self.version,
+            self.pid,
+            self.within.as_millis()
+        )
+    }
+}
+
+impl std::error::Error for Unanswered {}
 
 /// How long a newer command waits for an older host process it asked to
 /// hand over to end: the time that process gives its tasks to finish the
@@ -106,6 +131,30 @@ fn refused(answer: Result<Answer>) -> Result<()> {
     }
 }
 
+/// Whether this process is a client installed beside the `sluice` of its
+/// release, as `wt-submit` is, rather than that `sluice` itself.
+static BESIDE_SLUICE: AtomicBool = AtomicBool::new(false);
+
+/// Declares this process a client installed beside the `sluice` of its
+/// release, as `wt-submit` is: it starts that `sluice` as `sluice host`.
+/// The binary's `main` declares it before it asks anything.
+pub fn installed_beside_sluice() {
+    BESIDE_SLUICE.store(true, Ordering::Relaxed);
+}
+
+/// The `sluice` of this release, which a client starts as `sluice host`
+/// and names in a hand-over: this executable, whatever its name, unless
+/// the process is a client installed beside it, and then the `sluice`
+/// beside it (the change `sluices-clients-reach-sluice-host-alone`: a
+/// client and its `sluice host` are one release).
+fn own_sluice() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if BESIDE_SLUICE.load(Ordering::Relaxed) {
+        return Ok(exe.with_file_name("sluice"));
+    }
+    Ok(exe)
+}
+
 impl Client {
     /// `program`'s way to the host process a command whose environment is
     /// `env` reaches: that environment's state folder's.
@@ -129,7 +178,7 @@ impl Client {
             return Ok(None);
         };
         Ok(Some(Client {
-            program: std::env::current_exe()?,
+            program: own_sluice()?,
             paths,
             version: crate::VERSION.to_string(),
             env,
@@ -138,7 +187,7 @@ impl Client {
 
     /// This sluice's way to its user's host process.
     pub fn host() -> Result<Client> {
-        Client::new(&std::env::current_exe()?, std::env::vars_os().collect())
+        Client::new(&own_sluice()?, std::env::vars_os().collect())
     }
 
     pub fn paths(&self) -> &Paths {
@@ -475,7 +524,13 @@ impl Client {
     /// process that ends before it answers, or answers with an error, is
     /// an error, in its words.
     pub fn output(&self, request: &Request) -> Result<Output> {
-        self.reach()?.output(request)
+        self.reach()?.output(request, None)
+    }
+
+    /// [`Client::output`], its answer waited for `within` at most: past
+    /// it, the error is an [`Unanswered`].
+    pub fn output_within(&self, request: &Request, within: Duration) -> Result<Output> {
+        self.reach()?.output(request, Some(within))
     }
 
     /// A session's command (the change `sluice-host-runs-a-sessions-checks`,
@@ -488,24 +543,44 @@ impl Client {
     /// printed (design D4). A host process that ends before the command's
     /// `output`, or answers with an error, is an error, in its words.
     pub fn command(&self, request: &Request) -> Result<i32> {
+        self.command_to(request, &mut std::io::stdout(), &mut std::io::stderr())
+    }
+
+    /// [`Client::command`], what it writes on `out` and `err`.
+    pub fn command_to(
+        &self,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<i32> {
         let c = self.reach()?;
-        Client::command_on(c, request)
+        Client::command_on(c, request, out, err)
     }
 
     /// [`Client::command`] where a host process answers now, starting none:
     /// `None` where none answers, or its socket cannot be reached (record
     /// 0120 as amended 2026-11-17: a worktree's release with nothing to free
     /// starts no host process).
-    pub fn command_if_answering(&self, request: &Request) -> Result<Option<i32>> {
+    pub fn command_if_answering(
+        &self,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<Option<i32>> {
         let Ok(Some(c)) = self.answering() else {
             return Ok(None);
         };
-        Client::command_on(c, request).map(Some)
+        Client::command_on(c, request, out, err).map(Some)
     }
 
-    /// `request` asked on `c`, its lines printed as they come (design D1,
-    /// D4).
-    fn command_on(mut c: Connection, request: &Request) -> Result<i32> {
+    /// `request` asked on `c`, its lines written on `out` and `err` as
+    /// they come (design D1, D4).
+    fn command_on(
+        mut c: Connection,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<i32> {
         send(&mut c.writer, request)?;
         let closing = c.writer.try_clone()?;
         std::thread::spawn(move || {
@@ -514,7 +589,7 @@ impl Client {
             }
             let _ = closing.shutdown(std::net::Shutdown::Write);
         });
-        c.relay(&mut std::io::stdout(), &mut std::io::stderr())
+        c.relay(out, err)
     }
 }
 
@@ -523,10 +598,12 @@ impl Connection {
     /// `sluice-host-answers-every-read`, design D1): what the command
     /// prints and its exit code. A host process that ends before it
     /// answers, or answers with an error, is an error, in its words and
-    /// naming its version.
-    fn output(&mut self, request: &Request) -> Result<Output> {
+    /// naming its version. One that does not answer `within`, where given,
+    /// is an [`Unanswered`].
+    fn output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
         let named = self.named.clone();
         send(&mut self.writer, request)?;
+        self.reader.get_ref().set_read_timeout(within)?;
         match receive::<Answer>(&mut self.reader) {
             Ok(Answer::Output(output)) => Ok(output),
             Ok(Answer::Error(words)) => bail!(
@@ -535,6 +612,19 @@ impl Connection {
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
+            Err(e)
+                if within.is_some()
+                    && e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                        matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                    }) =>
+            {
+                Err(Unanswered {
+                    within: within.unwrap_or_default(),
+                    version: named.version,
+                    pid: named.pid,
+                }
+                .into())
+            }
             Err(e) => bail!(
                 "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
                 named.version,
@@ -1228,7 +1318,7 @@ mod tests {
             branch: None,
         };
         let (mut closed, host) = connected("0.72.0", |theirs, _| drop(theirs));
-        let failed = closed.output(&ask).unwrap_err();
+        let failed = closed.output(&ask, None).unwrap_err();
         host.join().unwrap();
         assert!(
             format!("{failed:#}")
@@ -1240,12 +1330,48 @@ mod tests {
             assert!(matches!(request, Request::Status { .. }), "{request:?}");
             send(&mut theirs, &Answer::Error(words.into())).unwrap();
         });
-        let failed = older.output(&ask).unwrap_err();
+        let failed = older.output(&ask, None).unwrap_err();
         host.join().unwrap();
         assert!(
             format!("{failed:#}")
                 .contains(&format!("sluice 9.9.9 (pid 7), did not answer: {words}")),
             "{failed:#}"
+        );
+    }
+
+    /// The change `sluices-clients-reach-sluice-host-alone`, design "Each
+    /// client's ask has a read deadline of its own": an ask whose host
+    /// process reads it and does not answer within its deadline fails as
+    /// an [`Unanswered`], naming the host process and the deadline.
+    #[test]
+    fn an_ask_past_its_deadline_is_unanswered() {
+        let ask = Request::Protected {
+            folder: PathBuf::from("/w/a"),
+            json: true,
+        };
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let (mut slow, host) = connected("0.72.0", move |theirs, request| {
+            assert!(matches!(request, Request::Protected { .. }), "{request:?}");
+            let _ = waiting.recv();
+            drop(theirs);
+        });
+        let failed = slow
+            .output(&ask, Some(Duration::from_millis(50)))
+            .unwrap_err();
+        done.send(()).unwrap();
+        host.join().unwrap();
+        assert_eq!(
+            failed.downcast_ref::<Unanswered>(),
+            Some(&Unanswered {
+                within: Duration::from_millis(50),
+                version: "0.72.0".into(),
+                pid: 7,
+            }),
+            "{failed:#}"
+        );
+        assert_eq!(
+            failed.to_string(),
+            "sluice's host process, sluice 0.72.0 (pid 7), did not answer within 50 ms"
         );
     }
 

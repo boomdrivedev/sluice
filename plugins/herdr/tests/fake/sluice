@@ -14,6 +14,20 @@ first() {
   jq -c --arg f "$1" '{folder: $f} + .' "$FAKE/watch-$b.jsonl"
 }
 
+# The line of the worktree that holds folder $1, as `sluice host` sends it
+# to a subscription that follows it (tests/worktree-line.sh), printed and
+# logged in worktree-lines, and kept in the folder $2 by its checksum, for
+# a line the same as the last to be printed no more; one of a folder in no
+# repository ends its follow, and is kept nowhere.
+followed() {
+  fw_l=$(sh "$(dirname "$0")/../worktree-line.sh" "$1")
+  fw_k=$2/$(printf '%s' "$1" | cksum | cut -d' ' -f1)
+  [ "$(cat "$fw_k" 2>/dev/null)" = "$fw_l" ] && return 0
+  case $fw_l in *'"repository":null'*) ;; *) printf '%s\n' "$fw_l" >"$fw_k" ;; esac
+  printf '%s %s\n' "$me" "$fw_l" >>"$FAKE/worktree-lines"
+  printf '%s\n' "$fw_l"
+}
+
 case "$*" in
 "overview --json --watch --stdin")
   # Its pid, under the test's own directory, for the test to tell that
@@ -21,12 +35,25 @@ case "$*" in
   echo $$ >>"$FAKE/watch-pids"
   served=$FAKE/served.$$
   : >"$served"
+  # The worktrees followed, each its last line by its folder's checksum.
+  lines=$FAKE/followed.$$
+  mkdir -p "$lines"
   # While the test holds it, each folder served prints next-<folder>.jsonl
   # when a test puts it there, as `sluice host` sends a document when the
-  # queue changes; it ends with this process.
+  # queue changes; each worktree followed prints its line again when the
+  # test says it moved, by `moved`, as `sluice host` sends one at a commit;
+  # it ends with this process.
   me=$$
   (
     while kill -0 "$me" 2>/dev/null; do
+      if [ -f "$FAKE/moved" ]; then
+        rm -f "$FAKE/moved"
+        for k in "$lines"/*; do
+          [ -f "$k" ] || continue
+          f=$(jq -r .worktree.folder "$k")
+          followed "$f" "$lines"
+        done
+      fi
       if [ -f "$FAKE/hold" ]; then
         while IFS= read -r f; do
           n=$FAKE/next-$(basename "$f").jsonl
@@ -48,6 +75,12 @@ case "$*" in
     "remove "*)
       grep -vxF -- "${l#remove }" "$served" >"$served.tmp"
       mv -f "$served.tmp" "$served"
+      rm -f "$lines/$(printf '%s' "${l#remove }" | cksum | cut -d' ' -f1)"
+      ;;
+    "worktree "*)
+      # Followed afresh: its line is sent at once.
+      rm -f "$lines/$(printf '%s' "${l#worktree }" | cksum | cut -d' ' -f1)"
+      followed "${l#worktree }" "$lines"
       ;;
     "forecast "*)
       f=${l#forecast }
@@ -58,7 +91,7 @@ case "$*" in
   # Its input closed: held open while the test wants it, as a watch that
   # serves folders goes on.
   while [ -f "$FAKE/hold" ]; do sleep 1; done
-  rm -f "$served"
+  rm -rf "$served" "$lines"
   ;;
 *) exit 2 ;;
 esac

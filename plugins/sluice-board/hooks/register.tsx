@@ -1,13 +1,14 @@
 // sluice's queue inside a Claude Code session: a band above the prompt, a
 // pane on /sluice, a status line, and a turn that delivers an idle session its
 // submission's outcome in sluice's words, or that its work has come to
-// conflict. Everything is read from `sluice overview --json --watch`
-// (sluice/overview@1; ADR 0023), never from a one-shot read of the records in
-// its place (129), from `sluice submit --check` for its own worktree, and
-// from `sluice inbox`, which alone records an outcome handed over to the
-// session, owed until its agent confirms it (51; record 0102): the board
-// decides nothing, keeps no list of what it handed over, and writes nothing
-// of sluice's but through a sluice command.
+// conflict. Everything is read from `sluice overview --json --watch --stdin`
+// (sluice/overview@1; ADR 0023), the board's one subscription, which follows
+// the session's worktree too, never from a one-shot read of the records in
+// its place (129), nor from git; from `sluice submit --check` for its own
+// worktree, and from `sluice inbox`, which alone records an outcome handed
+// over to the session, owed until its agent confirms it (51; record 0102):
+// the board decides nothing, keeps no list of what it handed over, and
+// writes nothing of sluice's but through a sluice command.
 
 import type { EngineInterface, Register } from "claude-code";
 import { atom, read, update } from "claude-code";
@@ -22,9 +23,11 @@ import type {
   Overview,
   OverviewFailed,
   OverviewTask,
+  WatchedWorktree,
 } from "../types";
 import type { CheckRow, Collected } from "./board";
 import {
+  aheadOf,
   bandLines,
   cannotFollow,
   checkLines,
@@ -48,13 +51,13 @@ import {
   forecasts,
   forecastToast,
   forecastWords,
-  githubBase,
   heldLines,
   heldPlaces,
   hostLine,
   hostsLine,
   isMine,
   isOverview,
+  lastLines,
   latest,
   learn,
   limit,
@@ -71,8 +74,10 @@ import {
   pullBase,
   pullOf,
   pullsOf,
+  READ_MOST,
   recentInWay,
   recentWords,
+  remoteBases,
   rewatchWait,
   shown,
   signature,
@@ -85,6 +90,8 @@ import {
   unlistedHeld,
   unreadReason,
   unsupported,
+  watchedWorktree,
+  watchInput,
 } from "./board";
 
 const PANE = "sluice";
@@ -110,6 +117,8 @@ const mine = atom({ plugin: "sluice-board", key: "mine" } as const, NO_ONE);
 const isHidden = atom({ plugin: "sluice-board", key: "isHidden" } as const, false);
 const now = atom({ plugin: "sluice-board", key: "now" } as const, 0);
 const remotes = atom({ plugin: "sluice-board", key: "remotes" } as const, {});
+// The session's worktree, as the watch's last line of it says.
+const worktree = atom({ plugin: "sluice-board", key: "worktree" } as const, null);
 // Failures opened in place: their keys, and what each showed when opened.
 const opened = atom({ plugin: "sluice-board", key: "opened" } as const, []);
 const details = atom({ plugin: "sluice-board", key: "details" } as const, {});
@@ -129,17 +138,28 @@ const refused = atom({ plugin: "sluice-board", key: "refused" } as const, null);
 
 type Detail = OpenedTest;
 
-/** A log's last 20 lines, read with `tail`, or why they could not be read. */
+/**
+ * A log's last 20 lines, read in the board's own process, or why they could
+ * not be read: a log over what the engine reads at once is too large to show.
+ */
 async function tailOf($: $, log: string): Promise<OpenedLog> {
-  const got = await $.process.run(["tail", "-n", "20", "--", log]).catch(() => null);
-  if (got && got.exitCode === 0)
-    return { log, tail: got.stdout.split("\n").filter((l) => l !== "") };
-  return { log, error: (got?.stderr ?? "").trim() || "it could not be read" };
+  try {
+    return { log, tail: lastLines(await $.fs.read(log)) };
+  } catch (e) {
+    const size = await $.fs.stat(log).then(
+      (s) => (s.kind === "file" ? s.size : 0),
+      () => 0,
+    );
+    if (size > READ_MOST) return { log, tooLarge: true };
+    // The engine's refusal names the board and the call before the reason: the reason alone.
+    const why = (e instanceof Error ? e.message : String(e)).replace(/^.*?\$\.fs\.read: /, "");
+    return { log, error: why.trim().split("\n")[0] || "it could not be read" };
+  }
 }
 
 /**
- * What a failure shows opened: each failed test's log tail, read with
- * `tail`, and for a flaky one the run it contradicts, its log's tail too.
+ * What a failure shows opened: each failed test's log tail, and for a flaky
+ * one the run it contradicts, its log's tail too.
  */
 async function open($: $, failed: OverviewFailed[]): Promise<Detail[]> {
   const out: Detail[] = [];
@@ -195,20 +215,6 @@ type $ = EngineInterface;
 type How = { wake: boolean; forecast: boolean };
 
 /**
- * Each remote a branch names that the board has not resolved: its GitHub
- * base, read once with `git remote get-url`. Its URL is never kept, so one
- * carrying credentials leaves none in the board's state.
- */
-async function learnRemotes($: $, next: Overview, cwd: string) {
-  const known = await read($, remotes);
-  const named = next.branches.map((b) => b.remote).filter((r): r is string => r !== undefined);
-  for (const name of [...new Set(named)].filter((r) => !(r in known))) {
-    const url = await output($, ["git", "remote", "get-url", name], cwd);
-    await update($, remotes, (all) => ({ ...all, [name]: url ? githubBase(url) : null }));
-  }
-}
-
-/**
  * A new overview: learn this session's submissions, and raise each outcome
  * of theirs the overview before it did not show. The board keeps no list of
  * its own of what the session was given (51): it asks sluice, at its first
@@ -220,13 +226,14 @@ async function take($: $, next: Overview, cwd: string, how: How, loaded: boolean
   await update($, unread, () => null);
   await update($, cannot, () => null);
   await update($, absent, () => false);
-  await learnRemotes($, next, cwd);
   const prev = await read($, doc);
   await update($, doc, () => next);
   const known = learn(next, await read($, mine));
   await update($, mine, () => known);
   $.ui.status(statusLine(next, known, await read($, named), await $.clock.now()));
-  if (how.forecast) void forecast($, how.wake, prev === null);
+  // What the session's first overview's forecast finds was there when it started.
+  if (prev === null) fresh = true;
+  if (how.forecast) void forecast($, how.wake);
   // What happened before the first overview is sluice's to tell, not news.
   const found = prev === null ? [] : outcomes(prev, next, known);
   for (const o of found) raise($, o);
@@ -253,10 +260,13 @@ async function output($: $, argv: string[], cwd: string): Promise<string | null>
   return got && got.exitCode === 0 ? got.stdout.trim() : null;
 }
 
-// One forecast at a time: a document that comes while one runs is forecast
-// once it has ended.
+// One forecast at a time: a document or a worktree's line that comes while
+// one runs is forecast once it has ended.
 let running = false;
 let again = false;
+// The session's first overview has come, and no forecast has judged the
+// worktree since: what the next finds was there when the session started.
+let fresh = false;
 // One collect at a time: however many are wanted while one runs, one more is
 // made once it has ended, of everything owed where any of them asked for it.
 let collecting = false;
@@ -298,19 +308,17 @@ async function collect($: $, cwd: string, all: boolean) {
 }
 
 /** 64: forecast the session's worktree when what it rests on has moved. */
-async function forecast($: $, wake: boolean, quiet: boolean) {
+async function forecast($: $, wake: boolean) {
   if (running) {
     again = true;
     return;
   }
   running = true;
   try {
-    let q = quiet;
     do {
       again = false;
       // It decides nothing: one that fails is passed over.
-      await forecastOnce($, wake, q).catch(() => undefined);
-      q = false;
+      await forecastOnce($, wake).catch(() => undefined);
     } while (again);
   } finally {
     running = false;
@@ -319,22 +327,26 @@ async function forecast($: $, wake: boolean, quiet: boolean) {
 
 /**
  * Tell a conflict the board has not told of, and a told one that cleared
- * with the head unchanged; once each, kept across a reload. A conflict
- * there when the session started is not news: a toast, not a turn.
+ * with the head unchanged; once each, kept across a reload. The head and its
+ * count ahead of the branch are the worktree's last line's, so no git runs;
+ * the forecast itself is sluice's. A conflict there when the session started
+ * is not news: a toast, not a turn.
  */
-async function forecastOnce($: $, wake: boolean, quiet: boolean) {
+async function forecastOnce($: $, wake: boolean) {
   const d = await read($, doc);
   const m = await read($, mine);
-  if (!d || m.root === null) return;
+  const t = await read($, worktree);
+  if (!d || m.root === null || !t?.head) return;
+  const quiet = fresh;
+  fresh = false;
   const b = forecastBranch(d, m);
   if (!b || !forecasts(b, m)) return;
-  const head = await output($, ["git", "rev-parse", "HEAD"], m.root);
-  if (!head) return;
-  const key = forecastKey(head, b, m);
+  const head = t.head;
+  const ahead = aheadOf(t, b.branch);
+  const key = forecastKey(head, ahead, b, m);
   const last = await read($, forecasting);
   if (last.key === key) return;
   const sameHead = last.head === head;
-  const ahead = Number(await output($, ["git", "rev-list", "--count", `${b.at}..HEAD`], m.root));
   let f: Forecast | null = null;
   if (ahead > 0) {
     const got = await $.process
@@ -428,14 +440,19 @@ async function refuse($: $, words: string) {
 let wake: (() => void) | null = null;
 
 /**
- * A line a watch printed: an overview, the first of which sets the board up
- * to follow sluice; one saying the repository has no sluice, which drops
- * whatever the board showed; or an error document, the band's one line while
- * the last overview stays, and while the board has none the pane's reason,
- * which it answers true for. A line that is none of these is passed over, and
- * the watch kept.
+ * A line a watch printed: the session's worktree, kept; an overview, the
+ * first of which sets the board up to follow sluice; one saying the
+ * repository has no sluice, which drops whatever the board showed; or an
+ * error document, the band's one line while the last overview stays, and
+ * while the board has none the pane's reason, which it answers true for. A
+ * line that is none of these is passed over, and the watch kept.
  */
 async function see($: $, next: unknown, cwd: string, chosen: How): Promise<boolean> {
+  const t = watchedWorktree(next);
+  if (t !== null) {
+    await track($, t);
+    return false;
+  }
   if (notSetUp(next)) {
     // 129: nothing of sluice's where it isn't set up: no queue, no line, no
     // forecast, no turn, and no further watch until /sluice.
@@ -459,7 +476,7 @@ async function see($: $, next: unknown, cwd: string, chosen: How): Promise<boole
         return false;
       }
     }
-    following ??= await follow($, cwd, chosen);
+    following ??= await follow($, chosen);
     await take($, next, cwd, following, loaded);
     return false;
   }
@@ -478,15 +495,22 @@ type Ended = { exitCode: number | null; signal: string | null; stderr: string };
 const STDERR_KEPT = 4096;
 
 /**
- * One `sluice overview --json --watch`, each line taken as it comes, until
- * it ends: how it ended, or null when it could not be started or its stream
- * broke; and whether it printed the pane's reason.
+ * One `sluice overview --json --watch --stdin`, the board's one subscription,
+ * serving the session's folder and following its worktree, each line taken
+ * as it comes, until it ends: how it ended, or null when it could not be
+ * started or its stream broke; and whether it printed the pane's reason. The
+ * engine writes its input once and closes it; the watch goes on while it
+ * serves the folder.
  */
 async function watch($: $, cwd: string, chosen: How) {
   let said = false;
   let stderr = "";
   try {
-    const stream = $.process.spawn({ argv: ["sluice", "overview", "--json", "--watch"], cwd });
+    const stream = $.process.spawn({
+      argv: ["sluice", "overview", "--json", "--watch", "--stdin"],
+      cwd,
+      input: watchInput(cwd),
+    });
     let rest = "";
     for await (const chunk of stream) {
       if (chunk.stream === "stderr") {
@@ -512,9 +536,9 @@ async function watch($: $, cwd: string, chosen: How) {
 }
 
 /**
- * `sluice overview --json --watch` from the session's start for its life,
- * one at a time, its first overview the board's first queue: when it ends or
- * can't be started, it is started again after a wait that grows
+ * `sluice overview --json --watch --stdin` from the session's start for its
+ * life, one at a time, its first overview the board's first queue: when it
+ * ends or can't be started, it is started again after a wait that grows
  * (`rewatchWait`), never replaced by a read of the records in its place. A
  * watch ends only when killed, replaced, its repository is gone, or where the
  * repository has no sluice, and a new one follows the host's reader (129; ADR
@@ -565,27 +589,40 @@ async function feed($: $, cwd: string, chosen: How) {
 
 /**
  * Set the board up to follow sluice, once a load, on the first overview a
- * watch prints: the session's worktree and branch, its remotes, and the wake
- * and the forecast as the options turn them on.
+ * watch prints: the session's branch, and the wake and the forecast as the
+ * options turn them on. The session's worktree, its top and its remotes come
+ * on the watch's own line of it (`track`), never from git.
  */
-async function follow($: $, cwd: string, chosen: How): Promise<How> {
-  const top = await $.process
-    .run(["git", "rev-parse", "--show-toplevel"], { cwd })
-    .catch(() => null);
-  const root = top && top.exitCode === 0 ? top.stdout.trim() : null;
-  await update($, mine, (m) => ({ ...m, root }));
+async function follow($: $, chosen: How): Promise<How> {
   // An orchestrator that starts several agents in one checkout names each
   // one's branch, which the checkout can't say.
   const hint = await $.env.get("SLUICE_BRANCH").catch(() => undefined);
   await update($, named, () => (hint ? hint : null));
-  const origin = await $.process
-    .run(["git", "remote", "get-url", "origin"], { cwd })
-    .catch(() => null);
-  const base = origin && origin.exitCode === 0 ? githubBase(origin.stdout) : null;
-  await update($, remotes, (all) => ({ ...all, origin: base }));
   // A session whose orchestrator forecasts for it turns this off.
   const env = await $.env.get("SLUICE_FORECAST").catch(() => undefined);
   return { wake: chosen.wake, forecast: chosen.forecast && env !== "0" };
+}
+
+/**
+ * The session's worktree as the watch's line says it: its top is the
+ * session's root, each remote's GitHub base where a link goes, and its head
+ * and counts ahead what the forecast rests on. A new line runs the
+ * forecast's test as a new overview does. A remote's address is never kept,
+ * so one carrying credentials leaves none in the board's state.
+ */
+async function track($: $, t: WatchedWorktree) {
+  const { remotes: addresses, ...kept } = t;
+  await update($, worktree, () => kept);
+  await update($, remotes, () => remoteBases(addresses));
+  const was = await read($, mine);
+  if (was.root !== t.top) {
+    // An overview that came first is matched again against the session's root.
+    const d = await read($, doc);
+    const known = d ? learn(d, { ...was, root: t.top }) : { ...was, root: t.top };
+    await update($, mine, () => known);
+    if (d) $.ui.status(statusLine(d, known, await read($, named), await $.clock.now()));
+  }
+  if (following?.forecast) void forecast($, following.wake);
 }
 
 export const register: Register = (on, options) => {
@@ -863,6 +900,11 @@ export const register: Register = (on, options) => {
       l.error && (
         <Text key={`${k}-error`} color="red">
           cannot read it: {l.error}
+        </Text>
+      ),
+      l.tooLarge && (
+        <Text key={`${k}-large`} dimColor>
+          too large to show: over 4 MiB
         </Text>
       ),
       ...(l.tail ?? []).map((line, n) => (

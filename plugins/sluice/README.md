@@ -17,7 +17,11 @@ work through the queue instead of merging.
 Two hooks: at session start, a note naming the branches sluice protects;
 before each shell command, a guard that refuses a push, merge or ref
 update onto one, naming `sluice submit` instead (`scripts/`, tested by
-`tests/hooks.sh`).
+`tests/hooks.sh`). Each reaches sluice's host process through `sluice`
+alone, and starts no git and no `gh`: the note runs `sluice protect --list
+--json` once, and the guard starts no program for a command that names no
+push, merge, ref update or `gh pr merge`, and hands any other to the
+hidden `sluice guard`, which `sluice host` judges.
 
 Guide: <https://agentplot.github.io/sluice/guides/claude-code/>.
 

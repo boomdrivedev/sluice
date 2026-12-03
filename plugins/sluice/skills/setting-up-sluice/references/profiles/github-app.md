@@ -85,9 +85,11 @@ allow**. Remove every other entry.
 sluice forge check main
 ```
 
-It reads the rulesets with the user's own token (`GH_TOKEN`, `GITHUB_TOKEN`
-or `gh auth token`) and everything else as the app, prints `ok` or `failed`
-per item, and exits `1` naming what is wrong.
+It reads the rulesets with the user's own token, the `GH_TOKEN` or
+`GITHUB_TOKEN` of its environment (`GH_TOKEN=$(gh auth token) sluice forge
+check main` gives it the one `gh` holds), and everything else as the app,
+in sluice's host process; it prints `ok` or `failed` per item, and exits
+`1` naming what is wrong.
 
 ## Limits
 

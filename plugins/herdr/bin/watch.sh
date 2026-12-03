@@ -16,10 +16,15 @@
 # them, is told each repository's folder on its input, `add <folder>`, and
 # `remove <folder>` once no pane of any server is in it: one subscription
 # for every repository (the change `the-plugins-hold-one-subscription-each`,
-# D1, D2). It keeps each server's sidebar and the forecasts current, until
-# it serves no server.
+# D1, D2). The first such source also follows the worktree of each folder
+# a pane is in, `worktree <folder>`, and its reader keeps each worktree's
+# line, from which the panes' repositories, tops and heads are read; no git
+# runs (the change `sluices-clients-reach-sluice-host-alone`). It keeps
+# each server's sidebar, the forecasts and the tab-bar segment's lines
+# current, until it serves no server.
 # Between changes it waits on its tick's one sleep, and a tick forks
-# nothing unless the shell's own tests find a change (D4, D5).
+# nothing unless the shell's own tests find a change (D4, D5); it tests no
+# worktree's head, which moves as a worktree's line.
 # `--ticks N` stops it after N ticks, the first at its start (the tests).
 set -u
 . "$(dirname "$0")/../lib/common.sh"
@@ -94,11 +99,12 @@ register() {
 
 # The tab-bar segment runs from the host's state, which outlives a
 # reinstall; the plugin's own directory does not. The watcher refreshes the
-# copy as it starts, and an ensure leaves it (D12).
+# copy as it starts, and an ensure leaves it (D12). The segment reads the
+# folders and the lines the watcher writes beside it, and runs nothing.
 # Each file replaced in one step, since herdr may be running it.
 copy_segment() {
   mkdir -p "$state/segment/bin" "$state/segment/lib"
-  for f in bin/segment.sh lib/common.sh lib/words.jq; do
+  for f in bin/segment.sh lib/folders.sh; do
     cp "$root/$f" "$state/segment/$f.tmp.$$" && mv -f "$state/segment/$f.tmp.$$" "$state/segment/$f"
   done
 }
@@ -283,7 +289,13 @@ formers_ended() {
   return 0
 }
 
+# End this watcher's sources and give up its lease. A signal's trap runs
+# it between any two commands, as a function that turned globbing off or
+# set IFS may have left them: both are set back first, so the sources'
+# files are found.
 stop() {
+  set +f
+  unset IFS
   [ -n "${timer:-}" ] && kill "$timer" 2>/dev/null
   for f in "$runs"/*.pids; do
     [ -e "$f" ] || continue
@@ -521,51 +533,39 @@ dead() {
   ! alive "$1"
 }
 
-# Keep the git folder of the worktree at $1, for the ticks to test its head
-# against its stamp, made here where it has none (D10). Read by the shell
-# from the worktree's `.git`, a folder or a file naming one.
-keep_head() {
-  kh_g=$1/.git
-  if [ -f "$kh_g" ]; then
-    kh_l=
-    IFS= read -r kh_l 2>/dev/null <"$kh_g"
-    kh_g=${kh_l#gitdir: }
-    case $kh_g in /*) ;; *) kh_g=$1/$kh_g ;; esac
-  fi
-  [ -d "$kh_g" ] || return 0
-  kh_k=$(sum "$1")
-  [ -e "$state/checks/$kh_k.stamp" ] || : >"$state/checks/$kh_k.stamp"
-  heads="$heads$kh_g	$kh_k$nl"
-}
-
-# Whether a kept worktree's head moved: its HEAD or logs/HEAD no older than
-# its stamp, a time equal to the stamp's counting as moved, by the shell's
-# `-nt` alone; their keys in moved (D10).
-heads_moved() {
-  moved=
-  [ -n "$heads" ] || return 1
-  hm_ifs=$IFS
+# The lines of the list $1 but the line $2, in dl_out.
+drop_line() {
+  dl_out=
+  dl_ifs=$IFS
+  case $- in *f*) dl_f=true ;; *) dl_f=false ;; esac
   IFS=$nl
   set -f
-  for hm in $heads; do
-    hm_g=${hm%	*}
-    hm_s=$state/checks/${hm##*	}.stamp
-    [ -e "$hm_g/HEAD" ] || continue
-    if ! [ "$hm_s" -nt "$hm_g/HEAD" ] ||
-      { [ -e "$hm_g/logs/HEAD" ] && ! [ "$hm_s" -nt "$hm_g/logs/HEAD" ]; }; then
-      moved="$moved ${hm##*	}"
-    fi
+  for dl_l in $1; do
+    [ "$dl_l" = "$2" ] || dl_out="$dl_out$dl_l$nl"
   done
-  set +f
-  IFS=$hm_ifs
-  [ -n "$moved" ]
+  [ "$dl_f" = true ] || set +f
+  IFS=$dl_ifs
+}
+
+# The folders followed on the input of the source of run file $1, a line
+# each in its file `.follows`, which its reader reads, in fl_v.
+follows_of() {
+  fl_v=
+  [ -f "$1.follows" ] || return 0
+  while IFS= read -r fl_l || [ -n "$fl_l" ]; do fl_v="$fl_v$fl_l$nl"; done <"$1.follows"
+}
+
+# Keep the folders followed on the input of the source of run file $1 as
+# the lines $2, written before what they ask is sent, so the reader keeps
+# the line that answers it.
+put_follows() {
+  { printf '%s' "$2" >"$1.follows.tmp.$$" && mv -f "$1.follows.tmp.$$" "$1.follows"; } 2>/dev/null
 }
 
 # What a look found no pane of any server in (D7): each repository's
 # folder is removed from the source that serves it, and its documents,
 # learned worktrees and told list go with it, so its return is a first
-# sight; a source is never stopped for want of panes. Each worktree's head
-# stamp and forecast go too.
+# sight; a source is never stopped for want of panes.
 gone_by() {
   for gb_f in "$runs"/*.folder; do
     [ -e "$gb_f" ] || continue
@@ -578,20 +578,13 @@ gone_by() {
     case "$nl$found" in *"$nl$gb_r	"*) continue ;; esac
     leave "$gb_f" "$gb_t" "$gb_r"
   done
-  set --
-  for gb_f in "$state"/checks/*.stamp; do
-    [ -e "$gb_f" ] || continue
-    gb_k=${gb_f##*/}
-    case $heads in *"	${gb_k%.stamp}$nl"*) continue ;; esac
-    set -- "$@" "$gb_f" "${gb_f%.stamp}"
-  done
-  [ $# -gt 0 ] && rm -f "$@"
   return 0
 }
 
 # Remove the folder $2 of repository $3 from the source whose file of it
-# is $1, and forget the repository: every host's documents of it, by the
-# key document.sh keeps them under, as the segment finds them (D2).
+# is $1, which ends that folder's follow too, with its line, and forget the
+# repository: every host's documents of it, by the key document.sh keeps
+# them under, and its segment line (D2).
 leave() {
   lv_f=$1
   lv_t=$2
@@ -599,12 +592,21 @@ leave() {
   rm -f "$lv_f"
   lv_run=${lv_f%.*.folder}
   [ -e "$lv_run.ended" ] || send "$lv_run" "remove $lv_t"
+  follows_of "$lv_run"
+  case "$nl$fl_v" in
+  *"$nl$lv_t$nl"*)
+    drop_line "$fl_v" "$lv_t"
+    put_follows "$lv_run" "$dl_out"
+    ;;
+  esac
   lv_s=$(name_of "$lv_r")-$(sum "$lv_r")
-  set --
-  for lv_f in "$state"/docs/*--"$lv_s".* "$state"/told/*--"$lv_s".json; do
+  set -- "$state/worktrees/$(sum "$lv_t")"
+  for lv_f in "$state"/docs/*--"$lv_s".* "$state"/told/*--"$lv_s".json "$state/segment/$lv_s"; do
     [ -e "$lv_f" ] && set -- "$@" "$lv_f"
   done
-  [ $# -gt 0 ] && rm -f "$@"
+  rm -f "$@"
+  drop_line "$timed" "$lv_r"
+  timed=$dl_out
   say "no pane is in $lv_r; its folder is off the subscription"
 }
 
@@ -623,9 +625,55 @@ due_add() {
   return 0
 }
 
-# Sources and repositories, and the worktrees whose heads the ticks test,
-# from every server's panes as kept (D6, D7): when a server's panes read
-# changed, at the popup's asking, and at a tick after a source ended.
+# Follow on the input of the source of run file $1 the worktree of each
+# folder of $follow, `worktree <folder>`, and end the follow of each it
+# followed that is not among them, `remove <folder>`, unless a repository
+# was added by that folder: that follow ends with the repository (leave).
+# The folders followed are kept before the lines are sent (the change
+# `sluices-clients-reach-sluice-host-alone`).
+follow_on() {
+  fo_run=$1
+  follows_of "$fo_run"
+  fo_was=$fl_v
+  fo_adds=
+  for fo_f in "$fo_run".*.folder; do
+    [ -e "$fo_f" ] || continue
+    fo_t=
+    IFS= read -r fo_t 2>/dev/null <"$fo_f"
+    fo_adds="$fo_adds$fo_t$nl"
+  done
+  fo_now=
+  fo_send=
+  fo_ifs=$IFS
+  IFS=$nl
+  set -f
+  for fo_f in $follow; do
+    fo_now="$fo_now$fo_f$nl"
+    case "$nl$fo_was" in *"$nl$fo_f$nl"*) ;; *) fo_send="${fo_send}worktree $fo_f$nl" ;; esac
+  done
+  for fo_f in $fo_was; do
+    case "$nl$follow" in *"$nl$fo_f$nl"*) continue ;; esac
+    case "$nl$fo_adds" in
+    *"$nl$fo_f$nl"*) fo_now="$fo_now$fo_f$nl" ;;
+    *) fo_send="${fo_send}remove $fo_f$nl" ;;
+    esac
+  done
+  [ "$fo_now" = "$fo_was" ] || put_follows "$fo_run" "$fo_now"
+  for fo_l in $fo_send; do
+    send "$fo_run" "$fo_l" || break
+  done
+  set +f
+  IFS=$fo_ifs
+  return 0
+}
+
+# Sources, repositories and the worktrees followed, from every server's
+# panes as kept and the worktree lines kept (D6, D7): when a server's panes
+# read changed, a worktree's line came, at the popup's asking, and at a
+# tick after a source ended. A folder a pane is in, or the popup asked
+# for, is followed until its line comes; the line gives its repository,
+# which is added by the top of its worktree. The folders the segment and
+# the popup read are kept too.
 look() {
   cfg=$(read_sources)
   # The sources whose readers marked them ended, those marks taken up.
@@ -638,11 +686,11 @@ look() {
     ended="$ended${f%.ended} "
   done
   [ $# -gt 0 ] && rm -f "$@"
-  # Repositories every server's kept panes are in, each with a worktree to
-  # run in, and those the popup asked for; each worktree's git folder kept.
-  # Whether every server served has its panes kept and read whole, since
-  # only then is a repository known to have no pane: a server whose list
-  # failed keeps the panes it had.
+  # Every server's kept panes, the lines kept, the popup's asks, each its
+  # file and folder, and the folder each repository was added by. Whether
+  # every server served has its panes kept and read whole, since only then
+  # is a repository known to have no pane: a server whose list failed keeps
+  # the panes it had.
   lk_all=true
   set --
   for lk_d in "$state"/servers/*; do
@@ -650,37 +698,85 @@ look() {
     if [ -f "$lk_d/panes.json" ]; then set -- "$@" "$lk_d/panes.json"; else lk_all=false; fi
   done
   lk_n=$#
-  listed=
-  if [ "$lk_n" -gt 0 ]; then
-    listed=$(jq -s -r 'map(arrays[]) | [.[] | objects | select(.repo)]
-      | (unique_by(.repo)[] | ["r", .repo, .top]), (unique_by(.top)[] | ["h", .top]) | @tsv' "$@" 2>/dev/null) ||
-      lk_all=false
-  fi
+  for lk_f in "$state"/worktrees/*; do
+    [ -e "$lk_f" ] && set -- "$@" "$lk_f"
+  done
+  [ $# -gt 0 ] || set -- /dev/null
+  lk_wants=
+  for lk_f in "$state"/want/*; do
+    [ -e "$lk_f" ] || continue
+    lk_w=
+    IFS= read -r lk_w 2>/dev/null <"$lk_f"
+    lk_wants="$lk_wants$lk_f	$lk_w$nl"
+  done
+  lk_adds=
+  for lk_f in "$runs"/*.folder; do
+    [ -e "$lk_f" ] || continue
+    lk_t=
+    lk_r=
+    {
+      IFS= read -r lk_t
+      IFS= read -r lk_r
+    } 2>/dev/null <"$lk_f"
+    lk_adds="$lk_adds$lk_t	$lk_r$nl"
+  done
+  # Each a line: `r` a repository with a pane or asked for and the folder
+  # to add it by, the top of its worktree; `f` a folder to follow; `w` an
+  # ask answered, its file, and `p` one whose line has not come; `k` a
+  # folder a pane is in whose line has come and its repository, empty for
+  # none; `x` a line kept of a folder no longer followed.
+  listed=$(jq -n -R -r --arg s "$state/" --arg wants "$lk_wants" --arg adds "$lk_adds" '
+    def rows($t): $t | splits("\n") | select(length > 0) | split("\t");
+    [inputs as $l | {f: (input_filename | ltrimstr($s)), v: ($l | try fromjson catch null)}] as $in
+    | [$in[] | select(.f | test("^servers/[^/]+/panes\\.json$")) | .v | arrays | .[] | objects
+        | select(.cwd | type == "string")] as $panes
+    | [$in[] | select((.f | startswith("worktrees/")) and (.v | type) == "object" and (.v.folder | type) == "string")] as $kept
+    | ([$kept[] | {(.v.folder): .v}] | add // {}) as $line
+    | [rows($wants) | {file: .[0], dir: (.[1] // "")}] as $w
+    | ([$panes[] | select(.repo) | {repo, add: (.top // .cwd)}]
+        + [$w[] | $line[.dir] | objects | select(.repository | type == "string") | {repo: .repository, add: (.top // .folder)}]
+        | unique_by(.repo)) as $found
+    | ([$panes[].cwd] | unique) as $cwds
+    | ($cwds + [$w[] | select($line[.dir] == null and .dir != "") | .dir] | unique) as $follow
+    | ($follow + [$found[].add] + [rows($adds) | select(.[1] as $r | any($found[]; .repo == $r)) | .[0]]) as $keep
+    | ($found[] | ["r", .repo, .add]),
+      ($follow[] | ["f", .]),
+      ($w[] | if $line[.dir] then ["w", .file] else ["p", .file] end),
+      ($cwds[] | select($line[.]) | ["k", ., ($line[.].repository | strings // "")]),
+      ($kept[] | select(.v.folder as $f | any($keep[]; . == $f) | not) | ["x", .f])
+    | join("\t")' "$@" 2>/dev/null)
+  # A line removed after it was listed is read as gone (jq's 2); any other
+  # failure leaves the panes unread whole.
+  case $? in 0 | 2) ;; *) lk_all=false ;; esac
   found=
-  heads=
+  follow=
+  known=
+  prune=
   old_ifs=$IFS
   IFS=$nl
   set -f
   for line in $listed; do
     case $line in
     "r	"*) found="$found${line#r	}$nl" ;;
-    "h	"*) keep_head "${line#h	}" ;;
+    "f	"*) follow="$follow${line#f	}$nl" ;;
+    "w	"*) rm -f "${line#w	}" ;;
+    # An ask whose folder is followed now waits for its line, apart from
+    # the asks a wake takes up.
+    "p	"*) case $line in *.pending) ;; *) mv -f "${line#p	}" "${line#p	}.pending" 2>/dev/null ;; esac ;;
+    "k	"*) known="$known${line#k	}$nl" ;;
+    "x	"*) prune="$prune$state/${line#x	}$nl" ;;
     esac
   done
   set +f
   IFS=$old_ifs
-  for w in "$state"/want/*; do
-    [ -e "$w" ] || continue
-    d=$(cat "$w")
-    rm -f "$w"
-    r=$(repo_of "$d") && t=$(top_of "$d") && found="$found$r	$t$nl"
-  done
   [ "$lk_n" -gt 0 ] && [ "$lk_all" = true ] && gone_by
   # A sources.toml refused is said in the log and the popup, and no
   # source runs from it (D5).
   problem=$(printf '%s' "$cfg" | jq -r '.refused // empty')
   n=$(printf '%s' "$cfg" | jq '.sources | length')
   i=0
+  frun=
+  ffirst=true
   while [ "$i" -lt "$n" ]; do
     s=$(printf '%s' "$cfg" | jq -c ".sources[$i]")
     i=$((i + 1))
@@ -709,12 +805,21 @@ look() {
       rm -f "$run.pids" "$run.ended"
       start "$run" "$name" "$argv" "$fd" || continue
       # The new subscription holds no folder: each the former one served
-      # is added again (D1).
+      # is added again, and each worktree it followed followed again (D1).
       for f in "$run".*.folder; do
         [ -e "$f" ] || continue
         IFS= read -r ft 2>/dev/null <"$f"
         send "$run" "add $ft" || break
       done
+      follows_of "$run"
+      old_ifs=$IFS
+      IFS=$nl
+      set -f
+      for ft in $fl_v; do
+        send "$run" "worktree $ft" || break
+      done
+      set +f
+      IFS=$old_ifs
     fi
     old_ifs=$IFS
     IFS=$nl
@@ -734,7 +839,27 @@ look() {
       }
     done
     IFS=$old_ifs
+    # The first source that names its folders follows the panes' worktrees;
+    # where it has ended, the next look, which starts it again, does.
+    if [ "$ffirst" = true ]; then
+      ffirst=false
+      [ -e "$run.ended" ] || {
+        frun=$run
+        follow_on "$run"
+      }
+    fi
   done
+  # The lines of folders followed no more go, where a source follows them.
+  if [ -n "$frun" ] && [ -n "$prune" ]; then
+    old_ifs=$IFS
+    IFS=$nl
+    set -f
+    # shellcheck disable=SC2086 # the files, a line each
+    rm -f $prune
+    set +f
+    IFS=$old_ifs
+  fi
+  keep_folders "$known"
   set_problem "$problem"
 }
 
@@ -773,15 +898,66 @@ ask_forecasts() {
   return 0
 }
 
-# Do what the reads, the markers and the heads ask (D4, D5, D6, D9, D10).
-# The panes of each server in $rd are read and kept; each server in
-# $shown, the minute's pass, has its panes read and every token it shows
-# set again, in one tokens.sh. A look follows where a server's panes
-# changed or $ac_look asks; a forecast, once for every server, where its
-# panes changed, a head in $moved moved or a document was kept; then the
-# tokens of every server where panes changed or a head moved, else of each
-# with a pane in a repository whose document was kept. $ac_all has it do
-# all of these as if every server's panes had changed.
+# Write the line the tab-bar segment prints for each repository of the
+# lines $1, from its documents of every host, by the key document.sh keeps
+# them under (D12): replaced where it changed, gone where there is none to
+# show. A repository whose line shows a combination's time under test is
+# kept in $timed, for each tick to write it again, so the time moves
+# within a tick (the change `sluices-clients-reach-sluice-host-alone`).
+write_segments() {
+  ws_done=
+  ws_ifs=$IFS
+  IFS=$nl
+  set -f
+  for ws_r in $1; do
+    case $ws_r in - | '') continue ;; esac
+    case "$nl$ws_done" in *"$nl$ws_r$nl"*) continue ;; esac
+    ws_done="$ws_done$ws_r$nl"
+    ws_k=$(name_of "$ws_r")-$(sum "$ws_r")
+    ws_f=$state/segment/$ws_k
+    set +f
+    set -- "$state"/docs/*--"$ws_k".json
+    set -f
+    ws_l=
+    ws_t=false
+    if [ -e "$1" ]; then
+      # The line, then whether it shows a time under test.
+      ws_o=$(jqw -s -r --arg r "$ws_r" --argjson now "${SLUICE_HERDR_NOW:-null}" 'include "words";
+        ($now // (now | floor)) as $t | map(select(.repository == $r))
+        | segment($t), (any(.[].branches[]; testing | any(.started | strings | since($t) != null)) | tostring)' \
+        "$@" 2>/dev/null) || continue
+      ws_l=${ws_o%"$nl"*}
+      ws_t=${ws_o##*"$nl"}
+    fi
+    drop_line "$timed" "$ws_r"
+    timed=$dl_out
+    [ "$ws_t" = true ] && timed="$timed$ws_r$nl"
+    if [ -z "$ws_l" ]; then
+      [ -e "$ws_f" ] && rm -f "$ws_f"
+      continue
+    fi
+    ws_was=
+    { IFS= read -r ws_was <"$ws_f" || :; } 2>/dev/null
+    [ "$ws_was" = "$ws_l" ] && continue
+    [ -d "$state/segment" ] || mkdir -p "$state/segment"
+    { printf '%s\n' "$ws_l" >"$ws_f.tmp.$$" && mv -f "$ws_f.tmp.$$" "$ws_f"; } 2>/dev/null
+  done
+  set +f
+  IFS=$ws_ifs
+  return 0
+}
+
+# Do what the reads and the markers ask (D4, D5, D6, D9, D10). The panes of
+# each server in $rd are read and kept; each server in $shown, the minute's
+# pass, has its panes read and every token it shows set again, in one
+# tokens.sh. Where a worktree's line came, every server's panes are given
+# the lines kept. A look follows where a server's panes changed, a line
+# came or $ac_look asks; a forecast, once for every server, where its
+# panes changed or a document or a line was kept, whose repository's
+# segment line is written; then the tokens of every server where panes
+# changed, else of each with a pane in a repository whose document or line
+# was kept. $ac_all has it do all of these as if every server's panes had
+# changed.
 act() {
   ac_panes=$ac_all
   ac_ifs=$IFS
@@ -816,14 +992,39 @@ act() {
     line_of "$ac_d"
     [ "$line_v" = "$ac_b" ] || ac_panes=true
   done
+  ac_lines=false
+  if [ -e "$state/worktrees.new" ]; then
+    rm -f "$state/worktrees.new"
+    ac_lines=true
+    for ac_d in "$state"/servers/*; do
+      [ -f "$ac_d/socket" ] || continue
+      line_of "$ac_d"
+      ac_b=$line_v
+      join_panes "$ac_d"
+      line_of "$ac_d"
+      [ "$line_v" = "$ac_b" ] || ac_panes=true
+    done
+  fi
   enough
-  if [ "$ac_panes" = true ] || [ "$ac_look" = true ]; then look; fi
+  if [ "$ac_panes" = true ] || [ "$ac_look" = true ] || [ "$ac_lines" = true ]; then look; fi
   ac_dirty=false
   take_dirty && ac_dirty=true
-  if [ "$ac_panes" = true ] || [ -n "$moved" ] || [ "$ac_dirty" = true ]; then
+  if [ "$ac_dirty" = true ] || [ "$ac_all" = true ]; then
+    ac_segs=$dirty_repos
+    if [ "$ac_all" = true ]; then
+      ac_ifs=$IFS
+      IFS=$nl
+      set -f
+      for ac_l in $found; do ac_segs="$ac_segs${ac_l%%	*}$nl"; done
+      set +f
+      IFS=$ac_ifs
+    fi
+    write_segments "$ac_segs"
+  fi
+  if [ "$ac_panes" = true ] || [ "$ac_dirty" = true ]; then
     ask_forecasts "$(sh "$root/bin/forecast.sh")"
   fi
-  if [ "$ac_panes" = true ] || [ -n "$moved" ]; then
+  if [ "$ac_panes" = true ]; then
     each_tokens
   elif [ "$ac_dirty" = true ]; then
     for ac_d in "$state"/servers/*; do
@@ -892,7 +1093,9 @@ asked() {
     set -- "$@" "$ak_f"
     due="$due${ak_f%/due}$nl"
   done
+  # An ask whose folder's line has not come waits for the line.
   for ak_f in "$state"/want/*; do
+    case $ak_f in *.pending) continue ;; esac
     [ -e "$ak_f" ] && ak_want=true && break
   done
   [ $# -gt 0 ] && rm -f "$@"
@@ -903,15 +1106,14 @@ asked() {
 # each of the next two ticks, so that what herdr is told of a pane just
 # after it opens is read a whole tick after the ensure however soon the
 # next tick comes (D6); the popup's repository is looked for now; a
-# document kept has the tokens of the servers with a pane in its
-# repository set, and what moved forecast. A source's end waits for the
-# tick.
+# document or a worktree's line kept has the tokens of the servers with a
+# pane in its repository set, and what moved forecast. A source's end
+# waits for the tick.
 wake() {
   owned
   mine
   rd=
   shown=
-  moved=
   ac_look=false
   ac_all=false
   if asked; then
@@ -920,14 +1122,16 @@ wake() {
     next2="$next2$due"
     ac_look=$ak_want
   fi
-  if [ -n "$rd" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ]; then act; fi
+  if [ -n "$rd" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ] || [ -e "$state/worktrees.new" ]; then act; fi
 }
 
 # A tick (D5). The shell's own tests read its folder's manifest, the
-# lease, each server's socket, the sources' ends, each worktree's head and
-# the markers; it forks for what they found changed, for the servers whose
-# ensure asked to be read again at this tick, and, every fourth tick, for
-# the minute's pass of each server that shows a token.
+# lease, each server's socket, the sources' ends and the markers; it forks
+# for what they found changed, for the servers whose ensure asked to be
+# read again at this tick, every fourth tick for the minute's pass of each
+# server that shows a token, and while a segment line shows a time under
+# test, to write it again. It tests no worktree's head: a head that moves
+# comes as its worktree's line.
 tock() {
   # Its folder's manifest gone or newer than its lease: the plugin was
   # reinstalled there, or a former version put back. The next server's
@@ -960,11 +1164,6 @@ tock() {
     next1="$next1$due"
     ac_look=$ak_want
   fi
-  # A moved head's stamp is renewed before its forecast reads it, so a
-  # commit after the forecast's read is no older than the stamp.
-  if heads_moved; then
-    for k in $moved; do : >"$state/checks/$k.stamp"; done
-  fi
   shown=
   if [ "$ticked" -gt 0 ] && [ $((ticked % 4)) -eq 0 ]; then
     for tk_d in "$state"/servers/*; do
@@ -974,7 +1173,8 @@ tock() {
   for f in "$runs"/*.ended; do
     [ -e "$f" ] && ac_look=true && break
   done
-  if [ -n "$rd$shown$moved" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ]; then act; fi
+  if [ -n "$rd$shown" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ] || [ -e "$state/worktrees.new" ]; then act; fi
+  [ -z "$timed" ] || write_segments "$timed"
 }
 
 ticked=0
@@ -986,8 +1186,8 @@ done
 next1=
 next2=
 timer=
-heads=
-moved=
+timed=
+found=
 while :; do
   tock
   enough

@@ -106,8 +106,13 @@ REPO=$ROOT/shop
 # moon's own variables never leak in from a caller's shell: moon reads MOON_* as options.
 for v in $(env | sed -n 's/^\(MOON_[A-Z0-9_]*\)=.*/\1/p'); do unset "$v"; done
 # Nothing of the user's: git's config, credentials and prompts, sluice's host state.
-export GIT_AUTHOR_NAME=dev GIT_AUTHOR_EMAIL=dev@example.com GIT_COMMITTER_NAME=dev GIT_COMMITTER_EMAIL=dev@example.com
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+# The scene's git configuration names its user, so sluice's host process,
+# which keeps where git's configuration comes from but no user the
+# environment names, runs a git with a user named: a git with none,
+# writing a ref's log, looks the host's name up for an address, which the
+# gate's sandbox refuses.
+printf '[user]\n\tname = dev\n\temail = dev@example.com\n' >"$ROOT/gitconfig"
+export GIT_CONFIG_GLOBAL=$ROOT/gitconfig GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
 unset GIT_ASKPASS SSH_ASKPASS
 export XDG_STATE_HOME=$ROOT/state XDG_CONFIG_HOME=$ROOT/config
 # The directory standing for the user's, where each checkout's scratch is

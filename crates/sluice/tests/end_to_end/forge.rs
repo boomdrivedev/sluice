@@ -285,8 +285,16 @@ mod tools {
             );
             repo.git(&["add", "-A"]);
             repo.git(&["commit", "-q", "-m", "sluice's policy"]);
-            let _bare = repo.bare_origin();
+            // GitHub's address, rewritten to the bare clone, so a read of
+            // the remote that `sluice host` makes after the check reaches
+            // no network.
+            let bare = repo.bare_origin();
             repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+            repo.git(&[
+                "config",
+                &format!("url.{}.insteadOf", bare.display()),
+                "https://github.com/o/r.git",
+            ]);
             let config = support::folder(&kit, "forge-check-config");
             let dir = config.join("sluice");
             std::fs::create_dir_all(&dir).unwrap();
@@ -342,6 +350,100 @@ mod tools {
             let input = std::fs::read_to_string(dir.join("input")).unwrap();
             assert_eq!(args.trim_end(), "--app sluice get");
             assert_eq!(input, "protocol=https\nhost=github.com\npath=o/r\n\n");
+        });
+    }
+
+    /// `sluice forge check` is a `forge-check` request (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "The setup
+    /// commands are asks of sluice host"): `sluice host` reads the branch,
+    /// starts the host's credential command and calls the forge, and takes
+    /// the operator's token from the command's `GH_TOKEN` alone. A check
+    /// with `GH_TOKEN` says the command gives a token and the rules let only
+    /// the app through; one from a command with no `GH_TOKEN` reads no
+    /// token of the operator's, and says to set `GH_TOKEN`.
+    #[test]
+    fn forge_check_takes_the_operators_token_from_the_command() {
+        support::in_kit(|kit| {
+            let repo = Repo::new(&kit, "forge-in-host");
+            repo.write(
+                ".config/sluice.toml",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\nremote = \"origin\"\n",
+            );
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-q", "-m", "sluice's policy"]);
+            // GitHub's address, rewritten to the bare clone, so a read of
+            // the remote that `sluice host` makes after the check reaches
+            // no network.
+            let bare = repo.bare_origin();
+            repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+            repo.git(&[
+                "config",
+                &format!("url.{}.insteadOf", bare.display()),
+                "https://github.com/o/r.git",
+            ]);
+            let config = support::folder(&kit, "forge-in-host-config");
+            let dir = config.join("sluice");
+            std::fs::create_dir_all(&dir).unwrap();
+            let helper = dir.join("token-helper");
+            std::fs::write(
+                &helper,
+                "#!/bin/sh\nwhile IFS= read -r line && [ -n \"$line\" ]; do :; done\n\
+                 case \"$*\" in *get) echo password=token-1 ;; esac\nexit 0\n",
+            )
+            .unwrap();
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::fs::write(
+                dir.join("config.toml"),
+                format!(
+                    "[forge]\napp_id = {}\ncredential = [{:?}, \"--app\", \"sluice\"]\n",
+                    github::APP,
+                    helper.display().to_string()
+                ),
+            )
+            .unwrap();
+            let fake = reached_by_a_command();
+            let check = |token: Option<&str>| {
+                let mut c = Command::new(env!("CARGO_BIN_EXE_sluice"));
+                support::isolated(&mut c, &kit)
+                    .current_dir(repo.dir())
+                    .args(["forge", "check", "main"])
+                    .env("XDG_CONFIG_HOME", &config)
+                    .env("XDG_STATE_HOME", &config)
+                    .env("SLUICE_FORGE_API", fake.url())
+                    .env_remove("GITHUB_TOKEN")
+                    .env_remove("GIT_DIR")
+                    .stdout(std::fs::File::create(config.join("said")).unwrap())
+                    .stderr(std::fs::File::create(config.join("errors")).unwrap());
+                match token {
+                    Some(t) => c.env("GH_TOKEN", t),
+                    None => c.env_remove("GH_TOKEN"),
+                };
+                support::stops_host(&kit, &support::env_of(&c));
+                let mut child = support::started(&kit, "sluice", c);
+                let status = support::ended(&mut child);
+                let said = std::fs::read_to_string(config.join("said")).unwrap()
+                    + &std::fs::read_to_string(config.join("errors")).unwrap();
+                (status, said)
+            };
+
+            let (status, said) = check(Some("operator"));
+            assert_eq!(status.code(), Some(0), "{said}");
+            assert!(said.contains("gives a token for o/r"), "{said}");
+            assert!(
+                said.contains(&format!("lets only app {} through", github::APP)),
+                "{said}"
+            );
+
+            let (status, said) = check(None);
+            assert_eq!(status.code(), Some(1), "{said}");
+            assert!(
+                said.contains("no token of yours to read main's rulesets with")
+                    && said.contains("set GH_TOKEN or GITHUB_TOKEN"),
+                "{said}"
+            );
         });
     }
 

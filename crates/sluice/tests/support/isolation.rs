@@ -74,15 +74,18 @@ pub(super) fn settings(kit: &Kit) -> PathBuf {
 }
 
 /// The global git configuration of every git a test runs, sluice's own
-/// among them, in the kit's state folder: nothing but git's maintenance
-/// turned off. A push into a test's bare repository otherwise starts `git
-/// maintenance run --auto --detach`, which outlives the test. The file
+/// among them, in the kit's state folder: git's maintenance turned off,
+/// and a user named. A push into a test's bare repository otherwise starts
+/// `git maintenance run --auto --detach`, which outlives the test; and a
+/// git with no user named, writing a ref's log, looks the host's name up
+/// for an address, a name lookup that sluice's sandbox refuses. The file
 /// holds no credential helper, as `/dev/null` held none. A push to a local
 /// repository keeps this variable for the receiving side, where it clears
 /// `GIT_CONFIG_COUNT`.
 pub fn test_git_config(kit: &Kit) -> PathBuf {
     let path = kit.state().join("gitconfig");
-    let text = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n";
+    let text = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n\
+                [user]\n\tname = test\n\temail = test@localhost\n";
     if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
         let tmp = path.with_extension(format!("{:?}.tmp", std::thread::current().id()));
         std::fs::write(&tmp, text).expect("the tests' git configuration");

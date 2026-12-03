@@ -161,7 +161,36 @@ export type Overview = {
   hosts?: OverviewHost[];
   /** `false` on a watch's last line where the repository has no sluice (129); absent otherwise. */
   set_up?: false;
+  /** The folder a `--stdin` watch's line is the document of. */
+  folder?: string;
 };
+
+/**
+ * The worktree a `--stdin` watch follows for a folder its input named with
+ * `worktree <folder>`, as its line `{"worktree": {...}}` gives it.
+ */
+export type WatchedWorktree = {
+  folder: string;
+  /** The repository's common git folder; null for a folder in no repository. */
+  repository: string | null;
+  /** Whether sluice serves the repository; false ends the follow after this line. The board doesn't read it. */
+  set_up?: boolean;
+  /** The worktree's top; null in a bare repository or its git folder. */
+  top: string | null;
+  /** The branch checked out; null for a detached head. */
+  branch: string | null;
+  /** The head's commit; null where the branch has no commit yet. */
+  head: string | null;
+  /** For each branch the overview lists at a revision, how many commits of the head aren't on it. */
+  ahead: Record<string, number>;
+  /** Each remote's address as configured. */
+  remotes: Record<string, string>;
+  /** The last read's failure, where it failed: the other fields are the last read's that didn't. */
+  error?: string;
+};
+
+/** The session's worktree as the board keeps it: its last line, but for its remotes' addresses. */
+export type Followed = Omit<WatchedWorktree, "remotes">;
 
 /** A preview of a landed revision, and the addresses its stack answers on. */
 export type OverviewPreview = {
@@ -216,7 +245,7 @@ export type Forecast = {
 
 /** What the board last forecast on, and the conflict it told of. */
 export type Forecasting = {
-  /** The head, the branch's `at` and the others waiting, as last forecast. */
+  /** The head, its count ahead, the branch's `at` and the others waiting, as last forecast. */
   key: string | null;
   head: string | null;
   /** The conflict told, by its signature, or null. */
@@ -230,8 +259,11 @@ export type Forecasting = {
 /** The session's latest submission, as the document shows it. */
 export type Latest = { id: number; branch: string; conflict: boolean; active: boolean };
 
-/** A log as an opened failure shows it: its path, its last lines, or why not. */
-export type OpenedLog = { log?: string; tail?: string[]; error?: string };
+/**
+ * A log as an opened failure shows it: its path, its last lines, or why not:
+ * `tooLarge` where it is over what the engine reads at once.
+ */
+export type OpenedLog = { log?: string; tail?: string[]; error?: string; tooLarge?: boolean };
 
 /**
  * A failed test as an opened failure shows it: its log's last lines, or why
@@ -248,6 +280,8 @@ declare module "claude-code" {
       now: number;
       /** Each remote's `https://github.com/<owner>/<repo>`, or null when it is not on GitHub. */
       remotes: Record<string, string | null>;
+      /** The session's worktree, from the watch's last line of it; null before one. */
+      worktree: Followed | null;
       /** The keys of the failures opened in place on the pane. */
       opened: string[];
       /** What each opened failure showed when it was opened. */

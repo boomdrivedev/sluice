@@ -8842,6 +8842,10 @@ mod refused_alone {
             self.host.reserved()
         }
 
+        fn programs(&self) -> anyhow::Result<sluice::programs::Programs> {
+            self.host.programs()
+        }
+
         fn host_process(&self) -> &dyn sluice::host_process::HostProcess {
             self.host.host_process()
         }

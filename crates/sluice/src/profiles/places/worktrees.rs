@@ -1,9 +1,10 @@
 //! The git a place is made and removed by (C.1's git worktree row; ADR
 //! 0013): a repository's worktrees, as git keeps them. [`GitWorktrees`]
 //! reads them from the repository's files with gix, with no process
-//! started (129; rule core.31), where git's own list says enough, and
-//! starts git to read its porcelain list and a checkout's status, and to
-//! add, unlock, remove and prune a checkout, with nothing of a caller's
+//! started (129; rule core.31): its list, each entry's revision and lock,
+//! and a checkout's status (the change
+//! `sluices-clients-reach-sluice-host-alone`). It starts git only to add,
+//! unlock, remove and prune a checkout, with nothing of a caller's
 //! repository or hooks.
 
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::process::{Output, Stdio};
 use anyhow::{anyhow, bail, Context as _, Result};
 use sluice_seams::{CheckedOut, Rev};
 
-use super::{parse_worktree_entries, Listed};
+use super::Listed;
 
 /// A repository's worktrees as the places profile makes and removes them.
 pub trait Worktrees: Send + Sync {
@@ -133,33 +134,51 @@ impl Worktrees for GitWorktrees {
     }
 
     /// Record 0122 (design D3, D4): what `git worktree list --porcelain`
-    /// says of the folder `path`, matched by what it is on disk
-    /// ([`Folder`]) or, where it is gone, by its spelling: the revision it
-    /// holds and whether, and why, git keeps it locked. `None` where git
-    /// lists no such folder.
+    /// says of the folder `path`, read with gix from the repository's
+    /// files with no process started (the change
+    /// `sluices-clients-reach-sluice-host-alone`), matched by what it is
+    /// on disk ([`Folder`]) or, where it is gone, by its spelling: the
+    /// revision it holds and whether, and why, git keeps it locked. `None`
+    /// where git lists no such folder.
     fn entry(&self, path: &Path) -> Result<Option<Listed>> {
-        let out = self.git(&["worktree", "list", "--porcelain", "-z"])?;
-        if !out.status.success() {
-            bail!(
-                "git worktree list: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
-        }
+        let repo = self.repo()?;
         let want = Folder::of(path).ok();
-        Ok(parse_worktree_entries(&out.stdout)
-            .into_iter()
-            .find(|(at, _)| match &want {
-                Some(w) => Folder::of(at).is_ok_and(|f| f == *w),
-                None => at == path,
-            })
-            .map(|(_, listed)| listed))
+        let is = |at: &Path| match &want {
+            Some(w) => Folder::of(at).is_ok_and(|f| f == *w),
+            None => at == path,
+        };
+        let held = |head: &str| -> Option<Rev> {
+            let mut found = repo.try_find_reference(head).ok()??;
+            found.peel_to_id().ok().map(|id| Rev(id.to_string()))
+        };
+        if !repo.is_bare() && repo.workdir().is_some_and(is) {
+            return Ok(Some(Listed {
+                head: held("main-worktree/HEAD"),
+                locked: None,
+            }));
+        }
+        let linked = repo
+            .worktrees()
+            .map_err(|e| anyhow!("listing the worktrees: {e}"))?;
+        for w in linked {
+            let (Ok(base), Ok(id)) = (w.base(), w.id()) else {
+                continue;
+            };
+            if is(&base) {
+                return Ok(Some(Listed {
+                    head: held(&format!("worktrees/{id}/HEAD")),
+                    locked: w.lock_reason().map(|r| r.to_string()),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Read as `git worktree list` lists them with no process started
     /// (129): the main worktree where the repository is not bare, then
     /// each linked one whose directory is there or which is locked; one
     /// whose HEAD names no branch is left out, as
-    /// [`super::parse_worktree_list`] leaves it.
+    /// `git worktree list` leaves it.
     fn checked_out(&self) -> Result<Vec<CheckedOut>> {
         let repo = self.repo()?;
         let mut found = Vec::new();
@@ -208,16 +227,16 @@ impl Worktrees for GitWorktrees {
         )
     }
 
+    /// Read with gix, with no process started (the change
+    /// `sluices-clients-reach-sluice-host-alone`): the checkout opened at
+    /// `path` itself, never a repository above it, and its status with
+    /// untracked and ignored files counted. A checkout that cannot be
+    /// read is not clean.
     fn clean(&self, path: &Path) -> Result<bool> {
-        let status = self.git(&[
-            "-C",
-            text(path)?,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "--ignored",
-        ])?;
-        Ok(status.status.success() && status.stdout.is_empty())
+        let Ok(repo) = gix::open(path) else {
+            return Ok(false);
+        };
+        Ok(crate::profiles::git_read::dirty(&repo, true).is_ok_and(|d| d.is_empty()))
     }
 
     fn unlock(&self, path: &Path) -> Result<()> {

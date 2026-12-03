@@ -2,7 +2,7 @@ import type { On } from "claude-code";
 import type { Engine, MockClock, TestBody } from "claude-code/testing";
 import { expect, mock, test } from "claude-code/testing";
 
-import type { Flaky, Mine, Overview, Recent } from "../types";
+import type { Flaky, Mine, Overview, Recent, WatchedWorktree } from "../types";
 import {
   NOW,
   overview,
@@ -13,6 +13,7 @@ import {
   withPreviews,
   withRelease,
   withTasks,
+  worktree,
 } from "./fixture";
 
 const ROOT = "/work/sluice/plugin-board";
@@ -20,6 +21,54 @@ const WHOLE = { isStdoutTruncated: false, isStderrTruncated: false };
 const LOG = "/work/sluice/sluice.git/sluice/.logs/main/c41/cli:test.log";
 /** The log of the run a flaky failure contradicts. */
 const OTHER = "/work/sluice/sluice.git/sluice/.logs/main/c38/cli:test.log";
+
+/** The board's one subscription, and what it is given on its input for the session's folder. */
+const WATCH = "sluice overview --json --watch --stdin";
+const INPUT = `add ${ROOT}\nworktree ${ROOT}\n`;
+
+/**
+ * What the watch prints at once for the worktree its input names, when it
+ * names one, before any document: a line `{"worktree": {...}}`.
+ */
+function watchedLines(input: string | undefined, cwd: string | undefined, tree: WatchedWorktree) {
+  const follows = (input ?? "").split("\n").includes(`worktree ${cwd}`);
+  return follows ? [`${JSON.stringify({ worktree: tree })}\n`] : [];
+}
+
+/**
+ * The logs on the host, by path, each host setting them afresh: a log's
+ * text, or the size of one over 4 MiB, which the engine refuses to read.
+ * Any other `.log` is not there. Each log the board read is kept.
+ */
+const files: Record<string, string | number> = {};
+const logsRead: string[] = [];
+
+/** The host's logs as `files` says: `LOG` ends `first`, `last line`. */
+function filesAfresh() {
+  for (const path of Object.keys(files)) delete files[path];
+  files[LOG] = "first\nlast line\n";
+  logsRead.length = 0;
+}
+
+/** The engine's reads of the host's logs, as `files` says. */
+function logs(on: On) {
+  filesAfresh();
+  const gone = (path: string) => ({ deny: `ENOENT: no such file or directory, open '${path}'` });
+  on("fs.read", ($, e, next) => {
+    const at = files[e.path];
+    if (at === undefined && !e.path.endsWith(".log")) return next(e);
+    logsRead.push(e.path);
+    if (at === undefined) return gone(e.path);
+    if (typeof at === "number") return { deny: `${e.path}: the file is over 4 MiB` };
+    return { value: at };
+  });
+  on("fs.stat", ($, e, next) => {
+    const at = files[e.path];
+    if (at === undefined) return e.path.endsWith(".log") ? gone(e.path) : next(e);
+    const size = typeof at === "number" ? at : at.length;
+    return { value: { kind: "file" as const, size, mtimeMs: NOW, isLink: false } };
+  });
+}
 
 /** `cli:test` passed here, read as failed for a fail recorded earlier, whose log is `log`. */
 function flaky(log?: string): Flaky {
@@ -130,10 +179,18 @@ function blamedWithLog(log: string, f?: Flaky): Overview {
 }
 
 /**
- * A host where sluice answers from `docs`, streamed by its watch in turn, and
- * the session was started with the variables `env`; a command `more` names
+ * The session's worktree as the host's watch prints it, each host setting it
+ * afresh: `worktree()`, nothing ahead of main and origin on GitHub, until
+ * the test says otherwise.
+ */
+const hosted = { tree: worktree() };
+
+/**
+ * A host where sluice answers from `docs`, streamed by its watch in turn
+ * after the line of the worktree its input names, as `hosted` says, and the
+ * session was started with the variables `env`; a command `more` names
  * prints what it says there, before any other answer; `sluice inbox`
- * answers as `inbox` says.
+ * answers as `inbox` says, and the logs are as `files` says.
  */
 function host(
   on: On,
@@ -144,6 +201,8 @@ function host(
 ) {
   mock.env(on, env);
   inboxAfresh();
+  logs(on);
+  hosted.tree = worktree();
   on("session.start", ($, e) => ({ cwd: e.cwd }));
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
@@ -153,8 +212,6 @@ function host(
     if (answer !== undefined)
       return { value: { exitCode: 0, stdout: answer, stderr: "", ...WHOLE } };
     if (argv === INBOX || argv === INBOX_NEW) return inboxRun(e.init?.cwd, argv);
-    if (argv === `tail -n 20 -- ${LOG}`)
-      return { value: { exitCode: 0, stdout: "first\nlast line\n", stderr: "", ...WHOLE } };
     if (argv === "sluice status 9 --branch main --json") {
       return {
         value: {
@@ -165,22 +222,6 @@ function host(
         },
       };
     }
-    if (argv.startsWith("tail -n 20 -- "))
-      return {
-        value: { exitCode: 1, stdout: "", stderr: "tail: No such file or directory\n", ...WHOLE },
-      };
-    if (argv === "git remote get-url origin") {
-      return {
-        value: {
-          exitCode: 0,
-          stdout: "git@github.com:agentplot/sluice.git\n",
-          stderr: "",
-          ...WHOLE,
-        },
-      };
-    }
-    if (argv === "git rev-parse --show-toplevel")
-      return { value: { exitCode: 0, stdout: `${ROOT}\n`, stderr: "", ...WHOLE } };
     if (argv === "sluice status 13 --branch main --json") {
       return {
         value: {
@@ -193,8 +234,11 @@ function host(
     }
     return { value: { exitCode: 1, stdout: "", stderr: `no ${argv}`, ...WHOLE } };
   });
-  on("process.spawn", async function* () {
-    for (const d of docs) yield { stream: "stdout" as const, text: `${JSON.stringify(d)}\n` };
+  on("process.spawn", async function* ($, e) {
+    for (const text of watchedLines(e.input, e.cwd, hosted.tree))
+      yield { stream: "stdout" as const, text };
+    for (const d of docs)
+      yield { stream: "stdout" as const, text: `${JSON.stringify({ folder: e.cwd, ...d })}\n` };
     return { value: { code: 0, signal: null } };
   });
   on("ui.status", ($, e) => {
@@ -213,12 +257,13 @@ function host(
 }
 
 /**
- * The host's `sluice overview --json --watch`, as the test drives it: each
- * watch stays open, printing what the test hands it, until the test ends it;
- * while `failing`, one fails to start, and while `refusing`, one writes it to
- * stderr and exits 2 at once. It keeps when each watch started and ended, by
- * the mocked clock, what each ran and where, and the most that ran at one
- * time.
+ * The host's `sluice overview --json --watch --stdin`, as the test drives
+ * it: each watch prints at once the line of the worktree its input names, as
+ * `tree` says, unless `tree` is null, then stays open, printing what the test
+ * hands it, until the test ends it; while `failing`, one fails to start, and
+ * while `refusing`, one writes it to stderr and exits 2 at once. It keeps when
+ * each watch started and ended, by the mocked clock, what each ran, where and
+ * with what input, and the most that ran at one time.
  */
 function watches(on: On, clock: MockClock) {
   type Piece = { stream: "stdout" | "stderr"; text: string };
@@ -231,9 +276,10 @@ function watches(on: On, clock: MockClock) {
   const w = {
     failing: false,
     refusing: null as string | null,
+    tree: worktree() as WatchedWorktree | null,
     started: [] as number[],
     ended: [] as number[],
-    spawned: [] as { argv: string; cwd: string | undefined }[],
+    spawned: [] as { argv: string; cwd: string | undefined; input: string | undefined }[],
     running: 0,
     most: 0,
     isOpen: () => open !== null,
@@ -246,6 +292,11 @@ function watches(on: On, clock: MockClock) {
     /** Prints `d` on the open watch, as one line. */
     print(d: object) {
       return w.say(`${JSON.stringify(d)}\n`);
+    },
+    /** The worktree changes, as a commit changes it: the watch prints its line again. */
+    commit(change: Partial<WatchedWorktree>) {
+      w.tree = { ...(w.tree ?? worktree()), ...change };
+      return w.print({ worktree: w.tree });
     },
     /** Ends the open watch, as one killed ends. */
     async end() {
@@ -263,17 +314,22 @@ function watches(on: On, clock: MockClock) {
   };
   on("process.spawn", async function* ($, e) {
     w.started.push(clock.now());
-    w.spawned.push({ argv: e.argv.join(" "), cwd: e.cwd });
+    w.spawned.push({ argv: e.argv.join(" "), cwd: e.cwd, input: e.input });
     if (w.failing) throw new Error("sluice: command not found");
     w.running += 1;
     w.most = Math.max(w.most, w.running);
+    const followed = w.tree ? watchedLines(e.input, e.cwd, w.tree) : [];
     const me: Open = w.refusing
       ? {
           pieces: [{ stream: "stderr", text: w.refusing }],
           ended: { code: 2, signal: null },
           wake: () => undefined,
         }
-      : { pieces: [], ended: null, wake: () => undefined };
+      : {
+          pieces: followed.map((text) => ({ stream: "stdout" as const, text })),
+          ended: null,
+          wake: () => undefined,
+        };
     open = me;
     try {
       for (;;) {
@@ -358,21 +414,17 @@ test("a branch that lands on another remote links its pull requests there", asyn
   await clock.set(NOW);
   const d = overview();
   d.branches[0]!.remote = "upstream";
-  // Two documents name it: it is resolved once.
-  host(
-    on,
-    [d, d],
-    nothingSeen(),
-    {},
-    {
-      "git remote get-url origin": "git@github.com:fork-owner/sluice.git\n",
-      "git remote get-url upstream": "https://github.com/agentplot/sluice.git\n",
+  // Two documents name it: its address is the worktree's line's.
+  host(on, [d, d], nothingSeen());
+  hosted.tree = worktree({
+    remotes: {
+      origin: "git@github.com:fork-owner/sluice.git",
+      upstream: "https://github.com/agentplot/sluice.git",
     },
-  );
+  });
   ran.length = 0;
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(ran.filter((r) => r === "git remote get-url upstream")).toHaveLength(1);
   const pane = await $.ui.mount({
     plugin: "sluice-board",
     surface: "terminal",
@@ -385,11 +437,22 @@ test("a branch that lands on another remote links its pull requests there", asyn
   await pane.unmount();
 });
 
-/** The pane of a host whose overview is `d`, its remotes answering as `more` says. */
-async function paneOf($: Engine, on: On, d: Overview, more: Record<string, string> = {}) {
+/**
+ * The pane of a host whose overview is `d`, its commands answering as `more`
+ * says, and its worktree's remotes as `remotes`, origin on GitHub where it
+ * names none.
+ */
+async function paneOf(
+  $: Engine,
+  on: On,
+  d: Overview,
+  more: Record<string, string> = {},
+  remotes: Record<string, string> = {},
+) {
   const clock = mock.clock(on);
   await clock.set(NOW);
   host(on, [d], nothingSeen(), {}, more);
+  hosted.tree = worktree({ remotes: { ...worktree().remotes, ...remotes } });
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   return $.ui.mount({
@@ -438,9 +501,13 @@ test("a landing with no remote, or one off GitHub, names its commit as plain tex
 });
 
 test("a branch whose remote is off GitHub links nothing", async ($, on) => {
-  const pane = await paneOf($, on, withLinks("mirror"), {
-    "git remote get-url mirror": "https://git.example.test/sluice.git\n",
-  });
+  const pane = await paneOf(
+    $,
+    on,
+    withLinks("mirror"),
+    {},
+    { mirror: "https://git.example.test/sluice.git" },
+  );
   expect(
     await pane.find({ type: "Text", text: /✓ 19:41 #11 #12 landed as 9ecc34a$/ }),
   ).toBeDefined();
@@ -480,7 +547,8 @@ test("a blame whose number another branch holds opens its own branch's tests", a
   ran.length = 0;
   await pane.press({ key: "blamed-main-9-2026-10-16T19:42:00Z" });
   await pane.redraw();
-  expect(ran).toEqual(["sluice status 9 --branch main --json", `tail -n 20 -- ${LOG}`]);
+  expect(ran).toEqual(["sluice status 9 --branch main --json"]);
+  expect(logsRead).toEqual([LOG]);
   expect(await pane.find({ type: "Text", text: "last line" })).toBeDefined();
   await pane.unmount();
 });
@@ -1106,8 +1174,6 @@ test("an overview's error is one line in the band, from --watch, until a documen
   on("process.run", ($, e) => {
     const argv = e.argv.join(" ");
     if (argv === READ) reads.push(argv);
-    if (argv === "git rev-parse --show-toplevel")
-      return { value: { exitCode: 0, stdout: `${ROOT}\n`, stderr: "", ...WHOLE } };
     return { value: { exitCode: 1, stdout: "", stderr: `no ${argv}`, ...WHOLE } };
   });
   const watch = watches(on, clock);
@@ -1676,7 +1742,6 @@ function watchedHost(
     const answer = more[argv];
     if (answer !== undefined) return out(answer);
     if (argv === INBOX || argv === INBOX_NEW) return inboxRun(e.init?.cwd, argv);
-    if (argv === "git rev-parse --show-toplevel") return out(`${ROOT}\n`);
     return { value: { exitCode: 1, stdout: "", stderr: `no ${argv}`, ...WHOLE } };
   });
   on("ui.status", ($, e) => {
@@ -1936,13 +2001,23 @@ function noSluice(): Overview {
 // `the-plugins-hold-one-subscription-each`, D6): at most one watch runs at
 // any time over the session's life.
 
-test("the board's watch serves the session's folder with no --stdin", async ($, on) => {
+test("the board's watch is `sluice overview --json --watch --stdin`, given `add` and `worktree` of the session's folder, and the band shows the queue", async ($, on) => {
   const clock = mock.clock(on);
   await clock.set(NOW);
-  const watch = watchedHost(on, clock, nothingSeen());
+  const seen = nothingSeen();
+  const watch = watchedHost(on, clock, seen);
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(watch.spawned).toEqual([{ argv: "sluice overview --json --watch", cwd: ROOT }]);
+  expect(watch.spawned).toEqual([{ argv: WATCH, cwd: ROOT, input: INPUT }]);
+  expect(INPUT).toBe("add /work/sluice/plugin-board\nworktree /work/sluice/plugin-board\n");
+  // Its lines: the worktree's, at once, then the folder's document, as the board reads it.
+  await watch.print({ folder: ROOT, ...overview() });
+  expect(await bandOf($)).toEqual([
+    "sluice main · 3 submissions · testing main+#12+#13 2m10s/15m · #14 waiting · last #9 blamed on 4f1c2aa",
+  ]);
+  // The worktree's line kept: #13 came from its top.
+  expect(seen.status.at(-1)).toBe("sluice: 3 submissions · yours #13 testing");
+  expect(watch.started).toHaveLength(1);
 });
 
 test("a watch that ends three times never runs beside the next", async ($, on) => {
@@ -2149,7 +2224,57 @@ test("a failure opens in place, folds, and moves no one", async ($, on) => {
   await pane.redraw();
   expect(await pane.find({ type: "Text", text: "last line" })).toBeUndefined();
   // Nothing but sluice's own record and the log was read: no pane moved.
-  expect(ran).toEqual(["sluice status 9 --branch main --json", `tail -n 20 -- ${LOG}`]);
+  expect(ran).toEqual(["sluice status 9 --branch main --json"]);
+  expect(logsRead).toEqual([LOG]);
+  await pane.unmount();
+});
+
+/** `n` numbered lines of a log, `line 1` first, as the file holds them. */
+function numbered(n: number): string {
+  return `${Array.from({ length: n }, (_, i) => `line ${i + 1}`).join("\n")}\n`;
+}
+
+test("an opened failure shows its log's last 20 lines, read in the board's process, and no tail is started", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  host(on, [blamedWithLog(LOG)], nothingSeen());
+  files[LOG] = numbered(30);
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  ran.length = 0;
+  const pane = await mountPane($);
+  await pane.press({ key: "log-main-cli:test" });
+  await pane.redraw();
+  const shown = await openedTexts(pane);
+  expect(shown.slice(0, 22)).toEqual([
+    "cli:test",
+    `${LOG} [copy]`,
+    ...Array.from({ length: 20 }, (_, i) => `line ${i + 11}`),
+  ]);
+  expect(await pane.find({ type: "Text", text: "line 10" })).toBeUndefined();
+  expect(logsRead).toEqual([LOG]);
+  expect(ran).toEqual([]);
+  await pane.unmount();
+});
+
+test("a log over 4 MiB shows its path and that it is too large to show", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  host(on, [blamedWithLog(LOG)], nothingSeen());
+  files[LOG] = 5 * 1024 * 1024;
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  ran.length = 0;
+  const pane = await mountPane($);
+  await pane.press({ key: "log-main-cli:test" });
+  await pane.redraw();
+  expect((await openedTexts(pane)).slice(0, 3)).toEqual([
+    "cli:test",
+    `${LOG} [copy]`,
+    "too large to show: over 4 MiB",
+  ]);
+  expect(await pane.find({ type: "Text", text: /^cannot read it/ })).toBeUndefined();
+  expect(ran).toEqual([]);
   await pane.unmount();
 });
 
@@ -2174,7 +2299,10 @@ test("a log it cannot read says why", async ($, on) => {
   await pane.press({ key: "log-main-cli:test" });
   await pane.redraw();
   expect(
-    await pane.find({ type: "Text", text: /cannot read it: tail: No such file or directory/ }),
+    await pane.find({
+      type: "Text",
+      text: "cannot read it: ENOENT: no such file or directory, open '/gone/cli:test.log'",
+    }),
   ).toBeDefined();
   await pane.unmount();
 });
@@ -2199,11 +2327,9 @@ test("a flaky failure opens to this run and the run it contradicts, each with it
     [blamedWithLog(LOG, flaky(OTHER))],
     nothingSeen(),
     {},
-    {
-      "sluice status 9 --branch main --json": JSON.stringify(status),
-      [`tail -n 20 -- ${OTHER}`]: "other first\nother last\n",
-    },
+    { "sluice status 9 --branch main --json": JSON.stringify(status) },
   );
+  files[OTHER] = "other first\nother last\n";
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   ran.length = 0;
@@ -2235,13 +2361,8 @@ test("a flaky failure opens to this run and the run it contradicts, each with it
   await pane.press({ key: "log-main-cli:test" });
   await pane.redraw();
   expect((await openedTexts(pane)).slice(0, both.length)).toEqual(both);
-  expect(ran).toEqual([
-    "sluice status 9 --branch main --json",
-    `tail -n 20 -- ${LOG}`,
-    `tail -n 20 -- ${OTHER}`,
-    `tail -n 20 -- ${LOG}`,
-    `tail -n 20 -- ${OTHER}`,
-  ]);
+  expect(ran).toEqual(["sluice status 9 --branch main --json"]);
+  expect(logsRead).toEqual([LOG, OTHER, LOG, OTHER]);
   await pane.unmount();
 });
 
@@ -2266,7 +2387,8 @@ test("a flaky failure whose contradicting run's log was not kept says so", async
     THAT_RUN,
     "its log was not kept",
   ]);
-  expect(ran).toEqual([`tail -n 20 -- ${LOG}`]);
+  expect(ran).toEqual([]);
+  expect(logsRead).toEqual([LOG]);
   await pane.unmount();
 });
 
@@ -2274,15 +2396,8 @@ test("a flaky failure whose own log cannot be read still shows the run it contra
   const clock = mock.clock(on);
   await clock.set(NOW);
   const gone = "/gone/cli:test.log";
-  host(
-    on,
-    [blamedWithLog(gone, flaky(OTHER))],
-    nothingSeen(),
-    {},
-    {
-      [`tail -n 20 -- ${OTHER}`]: "other first\nother last\n",
-    },
-  );
+  host(on, [blamedWithLog(gone, flaky(OTHER))], nothingSeen());
+  files[OTHER] = "other first\nother last\n";
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   const pane = await $.ui.mount({
@@ -2298,7 +2413,7 @@ test("a flaky failure whose own log cannot be read still shows the run it contra
     "cli:test",
     THIS_RUN,
     `${gone} [copy]`,
-    "cannot read it: tail: No such file or directory",
+    `cannot read it: ENOENT: no such file or directory, open '${gone}'`,
     THAT_RUN,
     `${OTHER} [copy]`,
     "other first",
@@ -2374,9 +2489,10 @@ const WITH_217 = {
 };
 
 /**
- * A host whose watch the test hands each document to, `w.doc` first; whose
- * worktree is 4 commits ahead at `w.head`, whose forecast says `w.answer`,
- * and whose `sluice inbox` prints nothing.
+ * A host whose watch the test hands each document to, `w.doc` first, after
+ * the line of the session's worktree, 4 commits ahead of main at `w.head`;
+ * whose forecast says `w.answer`, and whose `sluice inbox` prints nothing.
+ * Each command it runs is kept in `ran`.
  */
 function forecastHost(
   on: On,
@@ -2389,11 +2505,9 @@ function forecastHost(
   on("command.register", ($, e) => ({ value: { command: e.name } }));
   on("process.run", ($, e) => {
     const argv = e.argv.join(" ");
+    ran.push(argv);
     const out = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: "", ...WHOLE } });
     if (argv === INBOX || argv === INBOX_NEW) return inboxRun(e.init?.cwd, argv);
-    if (argv === "git rev-parse --show-toplevel") return out(`${ROOT}\n`);
-    if (argv === "git rev-parse HEAD") return out(`${w.head}\n`);
-    if (argv.startsWith("git rev-list --count ")) return out("4\n");
     if (argv === "sluice submit main --check --json") {
       w.forecasts += 1;
       return out(JSON.stringify(w.answer));
@@ -2413,7 +2527,9 @@ function forecastHost(
     seen.prompts.push(e.text);
     return { text: e.text };
   });
-  return watches(on, clock);
+  const watch = watches(on, clock);
+  watch.tree = worktree({ head: w.head, ahead: { main: 4 } });
+  return watch;
 }
 
 function nothingSeen() {
@@ -2442,15 +2558,15 @@ test("a press only reads", async ($, on) => {
     {},
     {
       "sluice status 9 --branch main --json": JSON.stringify(status),
-      [`tail -n 20 -- ${OTHER}`]: "other first\nother last\n",
-      "git rev-parse HEAD": "h1\n",
-      "git rev-list --count 9ecc34a1b2..HEAD": "4\n",
       "sluice submit main --check --json": JSON.stringify(WITH_217),
     },
   );
+  files[OTHER] = "other first\nother last\n";
+  hosted.tree = worktree({ ahead: { main: 4 } });
   await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
   await clock.settle();
   ran.length = 0;
+  logsRead.length = 0;
   const pane = await $.ui.mount({
     plugin: "sluice-board",
     surface: "terminal",
@@ -2480,13 +2596,8 @@ test("a press only reads", async ($, on) => {
   }
   // Only sluice's record of the blamed submission and the logs' last lines
   // were read, by the blame and the `log of` row; the rest ran nothing.
-  expect(ran).toEqual([
-    "sluice status 9 --branch main --json",
-    `tail -n 20 -- ${LOG}`,
-    `tail -n 20 -- ${OTHER}`,
-    `tail -n 20 -- ${LOG}`,
-    `tail -n 20 -- ${OTHER}`,
-  ]);
+  expect(ran).toEqual(["sluice status 9 --branch main --json"]);
+  expect(logsRead).toEqual([LOG, OTHER, LOG, OTHER]);
   await pane.unmount();
 });
 
@@ -2649,11 +2760,78 @@ test("a conflict cleared by the agent's own merge starts no turn", async ($, on)
   await watch.print(free("b2c3d4e5f6"));
   expect(seen.prompts).toHaveLength(1);
 
-  w.head = "h2";
+  // The agent merges main in and commits: the worktree's line alone forecasts again.
   w.answer = CLEAR;
-  await watch.print(free("b2c3d4e5f6"));
+  await watch.commit({ head: "h2", ahead: { main: 5 } });
   expect(w.forecasts).toBe(3);
   expect(seen.prompts).toHaveLength(1);
+});
+
+test("a session that commits twice: the band shows the queue, its links go to origin's pull requests, and each commit is forecast", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  const w: World = { doc: free(), head: "h1", answer: CLEAR, forecasts: 0 };
+  const seen = nothingSeen();
+  const watch = forecastHost(on, clock, w, seen);
+  watch.tree = worktree({ head: "h1", ahead: { main: 1 } });
+  ran.length = 0;
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await watch.print(w.doc);
+  expect(w.forecasts).toBe(1);
+  // Two commits: each a worktree's line with a new head and one more ahead of main.
+  await watch.commit({ head: "h2", ahead: { main: 2 } });
+  expect(w.forecasts).toBe(2);
+  await watch.commit({ head: "h3", ahead: { main: 3 } });
+  expect(w.forecasts).toBe(3);
+  // The same line again moves nothing.
+  await watch.commit({ head: "h3", ahead: { main: 3 } });
+  expect(w.forecasts).toBe(3);
+  expect(await bandOf($)).toEqual([
+    "sluice main · 3 submissions · testing main+#12+#13 2m10s/15m · #14 waiting · last #9 blamed on 4f1c2aa",
+  ]);
+  const pane = await mountPane($);
+  const link = await pane.find({ type: "Link", text: "PR 41" });
+  expect(link?.props.href).toBe("https://github.com/agentplot/sluice/pull/41");
+  await pane.unmount();
+  // Each commit is forecast once.
+  expect(ran.filter((r) => r.startsWith("sluice submit"))).toEqual([
+    "sluice submit main --check --json",
+    "sluice submit main --check --json",
+    "sluice submit main --check --json",
+  ]);
+});
+
+test("a worktree's line after the first overview: the session's own submission is found, and a conflict there at the start is a toast", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  const w: World = { doc: free(), head: "h1", answer: LANDED, forecasts: 0 };
+  const seen = nothingSeen();
+  const watch = forecastHost(on, clock, w, seen);
+  watch.tree = null;
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  // The overview comes first: with no worktree's line yet, nothing is forecast.
+  await watch.print(w.doc);
+  expect(w.forecasts).toBe(0);
+  await watch.commit({ head: "h1", ahead: { main: 4 } });
+  expect(w.forecasts).toBe(1);
+  expect(seen.toasts).toContain("sluice: your work would conflict with main in docs/builds.md");
+  expect(seen.prompts).toEqual([]);
+});
+
+test("a worktree's line after the first overview finds the session's submissions by its top", async ($, on) => {
+  const clock = mock.clock(on);
+  await clock.set(NOW);
+  const seen = nothingSeen();
+  const watch = watchedHost(on, clock, seen);
+  watch.tree = null;
+  await $.session.start({ cwd: ROOT, surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await watch.print(overview());
+  expect(seen.status.at(-1)).toBe("sluice: 3 submissions");
+  await watch.commit({});
+  expect(seen.status.at(-1)).toBe("sluice: 3 submissions · yours #13 testing");
 });
 
 test("a conflict there when the session starts is a toast, not a turn", async ($, on) => {

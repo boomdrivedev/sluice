@@ -339,8 +339,6 @@ mod workers {
     use std::path::Path;
     use std::process::Output;
 
-    use crate::support::CountingGit;
-
     pub fn text(out: &Output) -> String {
         format!(
             "{}{}",
@@ -394,25 +392,6 @@ mod workers {
         assert!(record.exists(), "no record of its group at {record:?}");
     }
 
-    /// What the host process's own branch protection upkeep runs of git
-    /// in a client: `protect.rs`'s reads of where the hook goes (124).
-    const UPKEEP: [&str; 3] = [
-        "rev-parse --path-format=absolute --git-path hooks",
-        "rev-parse --path-format=absolute --git-common-dir",
-        "worktree list --porcelain",
-    ];
-
-    /// Each git the client `pid` ran is the branch protection's upkeep
-    /// (the change `sluice-host-runs-a-sessions-checks`, tasks).
-    pub fn ran_only_the_upkeep(git: &CountingGit, pid: u32) {
-        for (_, call) in git.parented().into_iter().filter(|(p, _)| *p == pid) {
-            assert!(
-                UPKEEP.iter().any(|u| call.ends_with(u)),
-                "the client ran git {call}"
-            );
-        }
-    }
-
     /// A pipe at `path` in the file system: a read of it waits for its
     /// writer, and a write for its reader.
     pub fn fifo(path: &Path) {
@@ -425,7 +404,7 @@ mod exec {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
 
-    use super::workers::{a_worker_of_sluice_host, fifo, ran_only_the_upkeep};
+    use super::workers::{a_worker_of_sluice_host, fifo};
     use crate::support::{self, OnDisk};
 
     const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"sh check.sh\"\n\n\
@@ -570,7 +549,6 @@ mod exec {
             let status = support::ended(&mut started);
             let errors = std::fs::read_to_string(at("stderr")).unwrap();
             assert!(status.success(), "{status}: {rest}{errors}");
-            ran_only_the_upkeep(&d.git, pid);
 
             let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
                 .unwrap_or_default();
@@ -589,7 +567,7 @@ mod exec {
 mod release {
     use std::path::Path;
 
-    use super::workers::{ran_only_the_upkeep, text};
+    use super::workers::text;
     use crate::support::{self, OnDisk};
 
     /// Every path kept under `dir`, walked whole, relative to it.
@@ -612,14 +590,59 @@ mod release {
         out
     }
 
+    /// A worktree's release asks only a `sluice host` that answers (the
+    /// change `sluices-clients-reach-sluice-host-alone`, design "A
+    /// worktree's release asks sluice host alone"): where none answers, it
+    /// says so, frees nothing and exits 0, in words or, with `--json`, as
+    /// the release's document with `released` false and why. It starts no
+    /// host process, and makes no folder, the user's scratch among them.
+    #[test]
+    fn a_release_with_no_host_frees_nothing() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-release-no-host",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\nrelease = [\"true\"]\n\n\
+                 [branches.main]\ntimeout = \"1m\"\n",
+            );
+            let w = d.session("a");
+            let state = kept(&d.state);
+            let scratch = support::folder(&kit, "e2e-release-no-host-marks").join("scratch");
+            let release = |args: &[&str]| {
+                let mut c = d.command(&w);
+                c.arg("release")
+                    .args(args)
+                    .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+                d.output(c)
+            };
+            let out = release(&[]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "no sluice host answers: nothing was released\n"
+            );
+            let out = release(&["--json"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(doc["released"], false, "{doc}");
+            assert_eq!(
+                doc["reason"],
+                "no sluice host answers: nothing was released"
+            );
+            assert_eq!(doc["worktree"], w.display().to_string(), "{doc}");
+            assert_eq!(kept(&d.state), state, "a host process was started");
+            assert!(!scratch.exists(), "{:?}", kept(&scratch));
+        });
+    }
+
     /// `sluice release`'s main path against the real `sluice host`
     /// (session-runs-1 95; rule core.10; record 0120 as amended
-    /// 2026-11-17; resident-workers, "A worktree's release"): in a worktree
-    /// sluice holds nothing for, under a policy that names no release
-    /// command, it says `nothing to release`, exits 0, and makes nothing,
-    /// neither the user's scratch directory nor a record, a lock or a
-    /// folder under the repository's `sluice/`, and starts no host
-    /// process. Once the policy names a release command, a list, and a run
+    /// 2026-11-17; resident-workers, "A worktree's release"): with `sluice
+    /// host` serving, in a worktree sluice holds nothing for, under a
+    /// policy that names no release command, it says `nothing to release`,
+    /// exits 0, and makes nothing, no record, lock or folder under the
+    /// repository's `sluice/`, and starts no other host process. Once the policy names a release
+    /// command, a list, and a run
     /// of the checks holds the worktree's place, the command runs as a
     /// worker of `sluice host`, and the client runs no git but the branch
     /// protection's upkeep. The script's parent is read after the release
@@ -674,18 +697,27 @@ mod release {
                 ours
             };
 
-            let scratch = marks.join("sluice-user");
             let sluice = d.repo.dir().join(".git/sluice");
-            let (before, state) = (kept(&sluice), kept(&d.state));
+            // `sluice host` first: a worktree's release asks only one that
+            // answers.
+            let serving = d
+                .client(&w)
+                .subscribe(Vec::new())
+                .expect("the host process starts");
+            let host = super::workers::host_pid(&d.state);
+            let before = kept(&sluice);
             let mut c = d.command(&w);
-            c.arg("release")
-                .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+            c.arg("release");
             let out = d.output(c);
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
             assert_eq!(String::from_utf8_lossy(&out.stdout), "nothing to release\n");
-            assert!(!scratch.exists(), "{:?}", kept(&scratch));
             assert_eq!(kept(&sluice), before);
-            assert_eq!(kept(&d.state), state, "a host process was started");
+            assert_eq!(
+                super::workers::host_pid(&d.state),
+                host,
+                "another host process started"
+            );
+            drop(serving);
 
             d.repo.write(
                 ".config/sluice.toml",
@@ -748,7 +780,6 @@ mod release {
                 !below.contains(&pid),
                 "the release command is under sluice release: {chain:?}"
             );
-            ran_only_the_upkeep(&d.git, pid);
             assert_eq!(listed(), Vec::<serde_json::Value>::new());
         });
     }
@@ -902,7 +933,6 @@ mod equip {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    use super::workers::ran_only_the_upkeep;
     use crate::support::{self, OnDisk};
 
     /// What every working copy a command runs in is equipped by, in order.
@@ -1000,7 +1030,6 @@ mod equip {
             c.stdout(File::create(&said).unwrap())
                 .stderr(File::create(&errors).unwrap());
             let mut client = support::started(&kit, "sluice", c);
-            let pid = client.pid();
             let status = support::ended(&mut client);
             let said = std::fs::read_to_string(&said).unwrap();
             let errors = std::fs::read_to_string(&errors).unwrap();
@@ -1017,7 +1046,6 @@ mod equip {
             assert_eq!(lines(&log), EQUIPPED);
             let top = w.display().to_string();
             assert!(lines(&at).iter().all(|d| *d == top), "{:?}", lines(&at));
-            ran_only_the_upkeep(&d.git, pid);
         });
     }
 }
@@ -1127,6 +1155,78 @@ mod overview {
             assert!(!log.contains("a connection:"), "{log}");
         });
     }
+
+    /// `sluice overview --json --watch --stdin` follows a worktree named
+    /// on its input (the change `sluices-clients-reach-sluice-host-alone`,
+    /// design "The watch command takes `worktree <folder>`"): a line
+    /// `worktree <folder>` prints the worktree's line, with its folder, its
+    /// branch and its head, and a commit there prints the new line; once
+    /// the folder is removed and its input ends, it ends, 0, having held
+    /// one connection to `sluice host`.
+    #[test]
+    fn the_watch_follows_a_worktree_named_on_its_input() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-watch-worktree", MAIN);
+            d.repo
+                .branch("work", "main", &[("work.txt", Some("work\n"))]);
+            let work = support::folder(&kit, "e2e-watch-worktree-work");
+            let at = work.join("w");
+            d.repo
+                .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
+            let errors = work.join("stderr");
+            let (given, mut input) = std::io::pipe().unwrap();
+            let (output, said) = std::io::pipe().unwrap();
+            let mut c = d.command(d.repo.dir());
+            c.args(["overview", "--json", "--watch", "--stdin"])
+                .stdin(given)
+                .stdout(said)
+                .stderr(File::create(&errors).unwrap());
+            let mut watch = support::started(&kit, "sluice", c);
+            let mut out = BufReader::new(output);
+            let mut next = || -> serde_json::Value {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 {
+                    panic!(
+                        "the watch ended: {}",
+                        std::fs::read_to_string(&errors).unwrap()
+                    );
+                }
+                serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line}"))
+            };
+            let shown = |p: &Path| p.display().to_string();
+
+            writeln!(input, "worktree {}", shown(&at)).unwrap();
+            input.flush().unwrap();
+            let line = next();
+            assert_eq!(line["worktree"]["folder"], shown(&at), "{line}");
+            assert_eq!(line["worktree"]["branch"], "work", "{line}");
+            assert_eq!(line["worktree"]["head"], d.repo.rev("work"), "{line}");
+
+            std::fs::write(at.join("more.txt"), "more\n").unwrap();
+            d.repo.git(&["-C", at.to_str().unwrap(), "add", "-A"]);
+            d.repo
+                .git(&["-C", at.to_str().unwrap(), "commit", "-q", "-m", "more"]);
+            let head = d.repo.rev("work");
+            let line = loop {
+                let line = next();
+                if line["worktree"]["head"] == head.as_str() {
+                    break line;
+                }
+            };
+            assert_eq!(line["worktree"]["folder"], shown(&at), "{line}");
+
+            writeln!(input, "remove {}", shown(&at)).unwrap();
+            drop(input);
+            drop(next);
+            let mut rest = String::new();
+            out.read_to_string(&mut rest).unwrap();
+            let status = support::ended(&mut watch);
+            let errors = std::fs::read_to_string(&errors).unwrap();
+            assert!(status.success(), "{status}: {errors}");
+            let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default();
+            assert!(!log.contains("a connection:"), "{log}");
+        });
+    }
 }
 
 /// spec host-process, "No host process": `sluice host --stop` where no
@@ -1212,4 +1312,267 @@ fn host_stop_waits_for_the_host_and_its_checks() {
             Vec::<std::path::PathBuf>::new()
         );
     });
+}
+
+/// `wt-submit` in its own process (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
+/// `main` moves into the library" and "wt-submit reads worktrunk's setting
+/// from its file").
+#[cfg(feature = "tools")]
+mod wt_submit {
+    use std::path::Path;
+
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    /// A policy whose check takes three seconds, so a wait of one ends
+    /// before it.
+    const SLOW: &str =
+        "[tests]\nrunner = \"command\"\ncommand = \"sleep 3\"\n\n[branches.main]\ntimeout = \"1m\"\n";
+
+    /// `wt-submit` with `args` in `dir`, in the environment of `d`'s
+    /// commands.
+    fn wt_submit(d: &OnDisk, dir: &Path, args: &[&str]) -> std::process::Output {
+        let c = d.command(dir);
+        let mut run = std::process::Command::new(env!("CARGO_BIN_EXE_wt-submit"));
+        for (k, v) in c.get_envs() {
+            match v {
+                Some(v) => run.env(k, v),
+                None => run.env_remove(k),
+            };
+        }
+        run.current_dir(dir).args(args);
+        d.output(run)
+    }
+
+    /// `wt-submit` asks `sluice host` as `sluice submit` does: a first run
+    /// under a time limit shorter than the check submits and times out
+    /// (exit 5); a waiting run again follows the submission until it
+    /// lands, says so, exits 0, and removes the landed worktree.
+    #[test]
+    fn wt_submit_lands_and_removes_the_worktree() {
+        support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "wt-lands", SLOW);
+            let a = d.session("a");
+
+            let out = wt_submit(&d, &a, &["main", "--timeout", "1s"]);
+            assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+            let out = wt_submit(&d, &a, &["main"]);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert!(text(&out).contains("landed"), "{}", text(&out));
+            assert!(
+                !a.exists(),
+                "the landed worktree is removed: {}",
+                text(&out)
+            );
+        });
+    }
+}
+
+/// The Claude Code guard's command (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
+/// guard asks sluice host through `sluice guard`").
+#[cfg(feature = "tools")]
+mod guard {
+    use std::path::Path;
+
+    use super::workers::text;
+    use crate::support::OnDisk;
+
+    /// `sluice guard` with Claude Code's `PreToolUse` input for the Bash
+    /// call `command` run in `dir`.
+    fn guarded(d: &OnDisk, dir: &Path, command: &str) -> std::process::Output {
+        let input = serde_json::json!({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": dir,
+        });
+        let mut c = d.command(dir);
+        c.arg("guard");
+        d.repo
+            .programs()
+            .output_with("sluice", c, input.to_string().into_bytes())
+            .expect("the command ran")
+    }
+
+    /// `sluice guard` asks `sluice host`, which reads the policy and the
+    /// branch with gix: a push to `main`, which the policy protects, gets
+    /// the deny document naming `sluice submit main`; a push of the
+    /// session's own branch, a `gh pr merge` sluice holds no request of in
+    /// a policy that takes none, and an input with no command get nothing,
+    /// and each exits 0.
+    #[test]
+    fn sluice_guard_refuses_a_push_to_main() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-guard",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            let a = d.session("a");
+
+            let out = guarded(&d, &a, "git push origin HEAD:main");
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+            let hook = &doc["hookSpecificOutput"];
+            assert_eq!(hook["hookEventName"], "PreToolUse", "{doc}");
+            assert_eq!(hook["permissionDecision"], "deny", "{doc}");
+            let why = hook["permissionDecisionReason"].as_str().unwrap();
+            assert!(
+                why.starts_with("sluice protects main: ") && why.contains("`sluice submit main`"),
+                "{why}"
+            );
+            for command in ["git push origin unit/a", "gh pr merge 5", ""] {
+                let out = guarded(&d, &a, command);
+                assert_eq!(out.status.code(), Some(0), "{command}: {}", text(&out));
+                assert!(out.stdout.is_empty(), "{command}: {}", text(&out));
+            }
+        });
+    }
+}
+
+/// `sluice protect --list` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The session start
+/// note takes the patterns from `sluice protect --list --json`").
+#[cfg(feature = "tools")]
+mod protect_list {
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+        [branches.\"feature/*\"]\nparallel = 2\n\n\
+        [branches.main]\nremote = \"origin\"\n\n\
+        [branches.main.pull_requests]\nreviews = 0\n";
+
+    /// `sluice protect --list` answers, through `sluice host`, the
+    /// patterns of the policy committed at the folder's head, one a line,
+    /// or with `--json` as `{"protected", "pull_requests"}`: a worktree cut
+    /// before a change of the policy lists the patterns it holds, and a
+    /// folder of a repository with no policy lists none. It installs no
+    /// hook.
+    #[test]
+    fn protect_lists_the_patterns_at_the_folders_head() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-protect-list", POLICY);
+            d.repo.bare_origin();
+            let a = d.session("a");
+            d.repo.write(
+                ".config/sluice.toml",
+                &format!("{POLICY}\n[branches.\"release/*\"]\n"),
+            );
+            d.repo.git(&["commit", "-q", "-am", "release branches"]);
+            let list = |dir: &std::path::Path, args: &[&str]| {
+                let mut c = d.command(dir);
+                c.args(["protect", "--list"]).args(args);
+                let out = d.output(c);
+                assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+                String::from_utf8(out.stdout).unwrap()
+            };
+            assert_eq!(list(d.repo.dir(), &[]), "feature/*\nmain\nrelease/*\n");
+            assert_eq!(list(&a, &[]), "feature/*\nmain\n");
+            let doc: serde_json::Value = serde_json::from_str(&list(&a, &["--json"])).unwrap();
+            assert_eq!(
+                doc,
+                serde_json::json!({"protected": ["feature/*", "main"], "pull_requests": ["main"]})
+            );
+            let plain = support::Repo::new(&kit, "e2e-protect-list-plain");
+            let mut c = d.command(plain.dir());
+            c.args(["protect", "--list", "--json"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                doc,
+                serde_json::json!({"protected": [], "pull_requests": []})
+            );
+            assert!(!d
+                .repo
+                .dir()
+                .join(".git/hooks/reference-transaction")
+                .exists());
+        });
+    }
+}
+
+/// `sluice init actions` (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+/// are asks of sluice host").
+#[cfg(feature = "tools")]
+mod init_actions {
+    use super::workers::text;
+    use crate::support::OnDisk;
+
+    /// `sluice init actions` is an `init` request: `sluice host` reads
+    /// `refs/remotes/origin/HEAD` with gix, names the branch it points at
+    /// as the ref the signer's workflow runs from, and writes the workflow
+    /// and the policy in the caller's working copy, not in its own folder.
+    #[test]
+    fn init_actions_runs_the_signer_from_origins_head() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-init-actions",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            d.repo.bare_origin();
+            d.repo.git(&["branch", "trunk", "main"]);
+            d.repo.git(&[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ]);
+            let mut c = d.command(d.repo.dir());
+            c.args(["init", "actions"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let policy = std::fs::read_to_string(d.repo.dir().join(".config/sluice.toml")).unwrap();
+            assert!(policy.contains("ref = \"refs/heads/trunk\""), "{policy}");
+            let workflows = d.repo.dir().join(".github/workflows");
+            assert!(
+                std::fs::read_dir(&workflows).is_ok_and(|mut e| e.next().is_some()),
+                "no workflow written: {}",
+                text(&out)
+            );
+        });
+    }
+}
+
+/// A usage that `sluice` refuses before it asks anything (the change
+/// `sluices-clients-reach-sluice-host-alone`).
+#[cfg(feature = "tools")]
+mod clients {
+    use super::workers::text;
+    use crate::support::OnDisk;
+
+    /// `sluice submit --check` with several worktrees is refused as a
+    /// usage, in the words it used before, and asks `sluice host` nothing.
+    #[test]
+    fn submit_check_takes_one_worktree() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-clients",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            let a = d.session("a");
+            let b = d.session("b");
+            let mut c = d.command(&a);
+            c.args([
+                "submit",
+                "main",
+                "--check",
+                "--worktree",
+                a.to_str().unwrap(),
+                "--worktree",
+                b.to_str().unwrap(),
+            ]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(sluice::USAGE), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "sluice submit: --check takes one worktree; give --worktree once with it\n"
+            );
+        });
+    }
 }

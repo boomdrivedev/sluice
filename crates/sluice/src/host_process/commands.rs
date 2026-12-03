@@ -214,14 +214,10 @@ pub(crate) async fn answer(
     let dir = match call.equip {
         true => {
             let folder = call.folder.clone();
-            let programs = hosting.programs.clone();
             hosting
                 .connected
                 .core_caught(move || {
-                    crate::profiles::worktree_top(&folder, &programs)
-                        .ok()
-                        .flatten()
-                        .map_or(folder, PathBuf::from)
+                    crate::profiles::worktree_top(&folder).map_or(folder, PathBuf::from)
                 })
                 .await
                 .unwrap_or_else(|_| call.folder.clone())

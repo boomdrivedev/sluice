@@ -172,6 +172,9 @@ fn input_line(line: &str, cwd: &Path) -> Option<crate::host_process::protocol::S
         "remove" => Some(SubscriptionAsk::Remove {
             remove: cwd.join(rest.trim()),
         }),
+        "worktree" => Some(SubscriptionAsk::Worktree {
+            worktree: cwd.join(rest.trim()),
+        }),
         "forecast" => {
             let (branch, folder) = rest.trim().split_once(' ')?;
             Some(SubscriptionAsk::Forecast {
@@ -225,7 +228,7 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
     )
 }
 
-/// The lines of a watch's input, each `add`, `remove` or `forecast` given
+/// The lines of a watch's input, each `add`, `remove`, `forecast` or `worktree` given
 /// to `send` as its ask, a relative folder read from `cwd`; any other
 /// line passed over. Whether the input ended with no folder staying, so
 /// the watch's stream is to be shut down: `false` where a folder stays,
@@ -242,8 +245,9 @@ fn fed(
             continue;
         };
         match &ask {
-            SubscriptionAsk::Add { add, .. } => {
-                folders.insert(add.clone());
+            SubscriptionAsk::Add { add: folder, .. }
+            | SubscriptionAsk::Worktree { worktree: folder } => {
+                folders.insert(folder.clone());
             }
             SubscriptionAsk::Remove { remove } => {
                 folders.remove(remove);
@@ -315,6 +319,13 @@ fn printed(
                     "branch": f.branch,
                     "forecast": f.forecast,
                 });
+                writeln!(out, "{}", crate::json::line(&line))?;
+                out.flush()?;
+            }
+            // A followed worktree's line, as `sluice host` sends it (the
+            // change `sluices-clients-reach-sluice-host-alone`).
+            Ok(Some(SubscriptionLine::Worktree(w))) => {
+                let line = serde_json::json!({ "worktree": w });
                 writeln!(out, "{}", crate::json::line(&line))?;
                 out.flush()?;
             }
@@ -603,7 +614,9 @@ impl<'a> Waiter<'a> {
                     self.seen = self.seen.max(p.report.pass);
                     self.reports.push(p.report);
                 }
-                SubscriptionLine::Forecast(_) | SubscriptionLine::Error(_) => {}
+                SubscriptionLine::Forecast(_)
+                | SubscriptionLine::Worktree(_)
+                | SubscriptionLine::Error(_) => {}
             }
         }
     }

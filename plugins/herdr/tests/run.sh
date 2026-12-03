@@ -258,6 +258,11 @@ if [ -n "${SLUICE_HERDR_SH:-}" ]; then
   export PATH="$scratch/sh:$PATH"
 fi
 echo "scripts run under $(command -v sh) -> $(readlink "$(command -v sh)" || echo itself)"
+# The git the stand-in sluice reads worktrees with, as `sluice host` reads
+# them itself: never one on PATH, where a test puts a git that logs what
+# the plugin runs.
+FAKE_GIT=$(command -v git)
+export FAKE_GIT
 export PATH="$here/fake:$PATH" HERDR_BIN_PATH="$here/fake/herdr" HERDR_PLUGIN_ROOT="$plugin"
 NOW=$(jq -n '"2026-10-16T19:45:10Z" | fromdateiso8601')
 export SLUICE_HERDR_NOW="$NOW"
@@ -283,6 +288,23 @@ third_common=$(cd "$scratch/third/.git" && pwd -P)
 work=$scratch/work
 other=$scratch/other
 
+# What a watcher keeps once sluice has sent the line of each folder above:
+# the worktree lines, as the reader keeps them, and the folders the
+# segment and the popup read. Each test starts from them (fresh), as from
+# a watcher that has followed a pane in each.
+seed=$scratch/seed
+for f in "$work" "$other" "$scratch/home" "$scratch/plain" "$scratch/third"; do
+  sh "$here/worktree-line.sh" "$f"
+done | HERDR_PLUGIN_STATE_DIR=$seed HERDR_PLUGIN_CONFIG_DIR=$seed/config sh "$plugin/bin/document.sh" local
+HERDR_PLUGIN_STATE_DIR=$seed HERDR_PLUGIN_CONFIG_DIR=$seed/config sh -c '. "$HERDR_PLUGIN_ROOT/lib/common.sh"; . "$lib/panes.sh"; keep_folders "$1"' _ \
+  "$(printf '%s\t%s\n' "$work" "$common" "$other" "$common" "$scratch/home" "" "$scratch/plain" "$plain_common" "$scratch/third" "$third_common")"
+# Those kept in the state folder $1.
+seeded() {
+  mkdir -p "$1/segment"
+  cp -R "$seed/worktrees" "$1/"
+  cp "$seed/segment/folders" "$1/segment/"
+}
+
 failures=0
 failed_before=0
 count=0
@@ -302,6 +324,7 @@ fresh() {
   # The host's state, which every herdr server's views read.
   S=$t/state
   mkdir -p "$S/docs" "$S/marks"
+  seeded "$S"
   : >"$FAKE/herdr-calls"
   : >"$FAKE/sluice-calls"
   : >"$FAKE/stdin-lines"
@@ -727,8 +750,12 @@ doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 60 2>/dev/null &
 w=$!
-# The stand-in reads its input once its own one child runs.
+# The stand-in reads its input once its own one child runs, and has
+# answered each worktree it follows, work, other and home, by the time it
+# is still.
 within 15 'grep -q " add $work\$" "$FAKE/stdin-lines"' || fail "no source started"
+within 15 '[ "$(grep -c . "$FAKE/worktree-lines" 2>/dev/null)" = 3 ]' || fail "not three worktree lines: $(cat "$FAKE/worktree-lines")"
+settled
 src=$(watching)
 kids=$(pgrep -P "$src" 2>/dev/null)
 if [ $? -gt 1 ]; then
@@ -998,7 +1025,7 @@ kill "$a" 2>/dev/null
 wait "$a" 2>/dev/null
 pass
 
-fresh 'watch: idle ticks run nothing'
+fresh 'watch: idle ticks run nothing, and test no head'
 # Panes in a worktree with nothing to say and outside git: no token.
 jq -n -c --arg other "$other" --arg home "$scratch/home" '{result: {panes: [
   {pane_id: "p2", tab_id: "t2", workspace_id: "w2", agent: "claude", cwd: $other, foreground_cwd: $other, focused: false},
@@ -1010,8 +1037,11 @@ w=$!
 within 15 '[ -n "$(ls "$S"/docs/*.json 2>/dev/null)" ]' || fail "no document kept"
 settled || fail "the watcher did not settle"
 for f in herdr sluice jq git; do : >"$FAKE/$f-calls"; done
-# Five ticks and more, with nothing changed.
+# Five ticks and more with nothing changed but a commit in other, of which
+# no worktree line comes: the ticks test no head, so nothing runs.
+git -C "$other" commit -q --allow-empty -m idle
 sleep 6
+git -C "$other" reset -q --hard HEAD~1
 for f in herdr sluice jq git; do
   [ -s "$FAKE/$f-calls" ] && fail "$f ran in idle ticks: $(cat "$FAKE/$f-calls")"
 done
@@ -1139,6 +1169,37 @@ mark_of() {
 }
 
 queued3='.branches[0].depth = 1 | .branches[0].submissions = [{id: 3, state: "queued", from: {agent: "claude", worktree: "w"}}]'
+
+fresh "watch: a new pane's token comes of its worktree's line"
+# No line is kept of any folder: each comes from the subscription.
+rm -rf "$S/worktrees" "$S/segment"
+doc >"$FAKE/watch-work.jsonl"
+touch "$FAKE/hold"
+panes_at p3 "$scratch/home"
+# Long ticks: only the ensures and the lines that come have it look.
+SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ensure &
+ensured $!
+within 15 'grep -q " worktree $scratch/home\$" "$FAKE/stdin-lines"' || fail "home is not followed: $(cat "$FAKE/stdin-lines")"
+settled
+# A pane is created in the worktree work, of a repository with sluice's
+# records: its worktree is followed, and its line gives the token.
+panes_at p3 "$scratch/home" p1 "$work"
+: >"$FAKE/herdr-calls"
+sh "$plugin/bin/watch.sh" --ensure &
+ensured $!
+within 10 'grep -q "\"folder\":\"$work\"" "$FAKE/worktree-lines"' || fail "no line of work came: $(cat "$FAKE/stdin-lines")"
+within 5 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' ||
+  fail "the new pane's token is not about its repository: $(calls)"
+[ "$(grep -c " worktree $work\$" "$FAKE/stdin-lines")" = 1 ] || fail "not one worktree line for work: $(cat "$FAKE/stdin-lines")"
+[ "$(adds_of "$work")" = 1 ] || fail "its repository is not added once: $(cat "$FAKE/stdin-lines")"
+# The last pane in a folder closes: its follow ends.
+panes_at p1 "$work"
+sh "$plugin/bin/watch.sh" --ensure &
+ensured $!
+within 10 'grep -q " remove $scratch/home\$" "$FAKE/stdin-lines"' || fail "home's follow did not end: $(cat "$FAKE/stdin-lines")"
+grep -q " remove $work\$" "$FAKE/stdin-lines" && fail "work was removed with a pane in it"
+rm -f "$FAKE/hold"
+pass
 
 fresh 'watch: no configuration'
 # A pane in the worktree work, of a repository with sluice's records, and
@@ -1535,7 +1596,7 @@ fresh 'watch: two documents'
 feed "$(doc)" "$testing95" "$(doc '.branches[0].recent += [{schema: "sluice/log@1", at: "2026-10-16T19:45:00Z", event: "landed", ids: [95], to: "aaaaaaa"}]')"
 f=$(ls "$S"/docs/*.json)
 [ "$(jq -r '.branches[0].recent[0].ids[0]' "$f")" = 95 ] || fail "the state file is not the last document"
-set -- "$S"/docs/*.tmp.*
+set -- "$S"/docs/.*.tmp.*
 [ -e "$1" ] && fail "a temporary file was left"
 pass
 
@@ -2057,11 +2118,45 @@ SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 seg=$HERDR_PLUGIN_STATE_DIR/segment/bin/segment.sh
 # The copy stands alone: nothing in it names the plugin's own directory.
 grep -rqF "$plugin" "$HERDR_PLUGIN_STATE_DIR/segment" && fail "the copy names the plugin's directory"
+line='sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ 2m10s/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa'
 out=$(cd "$work" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR sh "$seg")
-[ "$out" = 'sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ 2m10s/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa' ] || fail "the segment printed: $out"
+[ "$out" = "$line" ] || fail "the segment printed: $out"
+# In a folder the watcher has not read, nothing.
+out=$(cd "$t" && env -u HERDR_PLUGIN_ROOT -u HERDR_PLUGIN_STATE_DIR sh "$seg" 2>"$t/err")
+[ -z "$out" ] || fail "in a folder the watcher has not read the segment printed: $out"
+[ -s "$t/err" ] && fail "in a folder the watcher has not read the segment said: $(cat "$t/err")"
+# The watcher writes the line again when a document changes.
 feed "$(doc '.host = "host-a"')"
+SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 out=$(cd "$work" && sh "$seg")
 [ -z "$out" ] || fail "with no queue it printed: $out"
+pass
+
+fresh "status: the segment's time moves at each tick"
+# #12 and #13 under test for 130 s of 900 s by the host's clock, and no
+# document after: each tick writes the line again, so its time is never
+# more than a tick behind.
+began=$(($(date +%s) - 130))
+printf '%s\n' "$board" | jq -c --argjson b "$began" '.branches[0].candidates[0].started = ($b | todate)' >"$FAKE/watch-work.jsonl"
+touch "$FAKE/hold"
+SLUICE_HERDR_NOW='' SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+w=$!
+seg=$S/segment/bin/segment.sh
+within 15 '[ -n "$(cd "$work" && sh "$seg" 2>/dev/null)" ]' || fail "no segment line: $(cat "$t/log")"
+first=$(cd "$work" && sh "$seg")
+within 5 '[ "$(cd "$work" && sh "$seg")" != "$first" ]' || fail "the line did not move at a tick: $first"
+out=$(cd "$work" && sh "$seg")
+took=$(($(date +%s) - began))
+shown=$(printf '%s' "$out" | sed -n 's|.* \([0-9]*\)m\([0-9]*\)s/15m .*|\1 \2|p')
+# Seconds as the line pads them, read as decimal.
+secs=-1
+sec=${shown#* }
+[ -n "$shown" ] && secs=$((${shown% *} * 60 + ${sec#0}))
+[ "$secs" -le "$took" ] && [ "$secs" -ge $((took - 2)) ] ||
+  fail "the line gives ${shown:-no time} ${took}s after the combination started: $out"
+rm -f "$FAKE/hold"
+kill "$w" 2>/dev/null
+wait "$w" 2>/dev/null
 pass
 
 fresh 'status: the segment names what waits and the last event'
@@ -2133,8 +2228,9 @@ SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 seg=$HERDR_PLUGIN_STATE_DIR/segment/bin/segment.sh
 band='sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ 2m10s/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa'
 segment_with() {
-  # $1 the document's changes, as jq
+  # $1 the document's changes, as jq; the watcher writes the line
   feed "$(printf '%s\n' "$board" | jq -c --arg r "$common" ".repository = \$r | $1")"
+  SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
   (cd "$work" && sh "$seg")
 }
 out=$(segment_with '.branches[0].window = 2 | .room = {bound: 2, queue: 1, sessions: 1, reserve: 0}')
@@ -2263,10 +2359,12 @@ fresh 'status: the segment counts held places'
 SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 band='sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ 2m10s/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa'
 feed "$(printf '%s\n' "$board" | jq -c --arg r "$common" ".repository = \$r | $held48")"
+SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 out=$(cd "$work" && sh "$HERDR_PLUGIN_STATE_DIR/segment/bin/segment.sh")
 [ "$out" = "$band · 1 held: release failed" ] || fail "beside a queue the segment printed: $out"
 # The same host's document, in place of the board's.
 feed "$(doc "$held48 | $held_unit_a | .host = \"host-a\"")"
+SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 out=$(cd "$work" && sh "$HERDR_PLUGIN_STATE_DIR/segment/bin/segment.sh")
 [ "$out" = 'sluice main · 0 submissions · 2 held: release failed' ] || fail "with nothing queued the segment printed: $out"
 pass
@@ -2290,6 +2388,7 @@ for h in mac box; do
   home=$t/$h
   st=$home/.local/state/herdr/plugins/agentplot.sluice
   mkdir -p "$st"
+  seeded "$st"
   printf '%s\n' "$board" | jq -c --arg r "$common" --arg h "$h" '.repository = $r | .branches[0].branch = "main-\($h)"' |
     HERDR_PLUGIN_STATE_DIR=$st sh "$plugin/bin/document.sh" local
   HOME=$home HERDR_PLUGIN_STATE_DIR=$st SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
@@ -2309,14 +2408,15 @@ fresh "status: the segment is the server's"
 home=$t/server
 st=$home/.local/state/herdr/plugins/agentplot.sluice
 mkdir -p "$st"
+seeded "$st"
 printf '%s\n' "$board" | jq -c --arg r "$common" '.repository = $r' |
   HERDR_PLUGIN_STATE_DIR=$st sh "$plugin/bin/document.sh" local
 HOME=$home HERDR_PLUGIN_STATE_DIR=$st SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 1 2>/dev/null
 cmd=$(HOME=$home HERDR_PLUGIN_STATE_DIR=$st sh "$plugin/bin/setup.sh" </dev/null | sed -n "s/.*command = '\(.*\)', interval_seconds.*/\1/p")
 # As herdr runs it on the server, whatever host the client is on: the
-# server's home and PATH, nothing else, not even its socket, so the clock
-# is the host's own and the time under test is however long ago the
-# board's run started.
+# server's home and PATH, nothing else, not even its socket. The line is
+# the one the host's watcher wrote, its time under test by the watcher's
+# clock.
 out=$(cd "$work" && env -i HOME="$home" PATH="$PATH" /bin/sh -lc "$cmd")
 case $out in 'sluice main · 3 submissions · testing main + #12 Batch review cards + #13 plugin-board 3/5 ▓▓▓▓▓▓░░░░ '*'/15m · #14 Herdr popup waiting · last #9 unit/sidebar blamed on 4f1c2aa') ;;
 *) fail "with only the server's environment it printed: $out" ;;
@@ -2349,6 +2449,7 @@ extra='.later = {"anything": 1} | .branches[0].candidates |= map(.tasks = [{"nam
 for run in plain extra; do
   fresh_state=$t/$run
   mkdir -p "$fresh_state"
+  seeded "$fresh_state"
   : >"$FAKE/herdr-calls"
   if [ "$run" = extra ]; then e=$extra; else e=.; fi
   one=$(doc "$e | .branches[0].depth = 1 | .branches[0].submissions = [$(sub 95 '$work' testing)] | .branches[0].candidates = [{id: \"c1\", submissions: [95], revision: \"x\", state: \"testing\", started: \"2026-10-16T19:42:00Z\", limit: 900, targets: [\"#check-fast\"], executor: \"sandbox\", ran: 0, replayed: 0, failed: []}] | $e")
@@ -2819,7 +2920,7 @@ has '--token sluice=3 ahead · clean'
 has '--token sluice=release · nothing queued'
 pass
 
-fresh 'sidebar: two servers forecast once'
+fresh 'sidebar: two servers forecast once, and again after a commit'
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
 # Each server has a pane in the worktree work, 3 commits ahead of main.
@@ -2834,7 +2935,16 @@ within 20 'grep -q "^one.sock: pane report-metadata p1 .*--token sluice=3 ahead 
   fail "not both servers' panes say 3 ahead · clean: $(calls)"
 settled
 [ "$(forecasts_of "$work")" = 1 ] || fail "not one forecast: $(cat "$FAKE/stdin-lines")"
+# A commit, whose worktree line comes: a new forecast, once, for both.
+git -C "$work" commit -q --allow-empty -m w4
+: >"$FAKE/moved"
+within 20 'grep -q "^one.sock: pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls" &&
+  grep -q "^two.sock: pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls"' ||
+  fail "not both servers' panes say 4 ahead · clean: $(calls)"
+settled
+[ "$(forecasts_of "$work")" = 2 ] || fail "not one forecast after the commit: $(cat "$FAKE/stdin-lines")"
 rm -f "$FAKE/hold"
+git -C "$work" reset -q --hard HEAD~1
 pass
 
 fresh 'sidebar: named in one server, not in another'
@@ -2928,19 +3038,25 @@ kill "$w" 2>/dev/null
 wait "$w" 2>/dev/null
 pass
 
-fresh 'sidebar: a commit is forecast within a tick'
+fresh "sidebar: a commit's token within a second of its worktree line"
 doc >"$FAKE/watch-work.jsonl"
 touch "$FAKE/hold"
-SLUICE_HERDR_TICK=1 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
+# Long ticks: what follows the commit comes of its worktree's line.
+SLUICE_HERDR_TICK=60 sh "$plugin/bin/watch.sh" --ticks 60 2>"$t/log" &
 w=$!
 within 15 'grep -q "pane report-metadata p1 .*--token sluice=3 ahead · clean" "$FAKE/herdr-calls"' || fail "no token: $(calls)"
-sleep 2
+settled
 : >"$FAKE/stdin-lines"
-# One more commit, and no document or herdr event follows.
+# One more commit, and no document or herdr event follows: sluice sends
+# the worktree's line, with its new head.
 git -C "$work" commit -q --allow-empty -m w4
-within 5 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls"' || fail "the token did not follow the commit: $(calls)"
-# Forecast once: the ticks after see the head no newer than its stamp.
-sleep 3
+# shellcheck disable=SC2034 # read by within's condition
+head=$(git -C "$work" rev-parse HEAD)
+: >"$FAKE/moved"
+within 10 'grep -q "\"head\":\"$head\"" "$FAKE/worktree-lines"' || fail "no line of the new head came: $(cat "$FAKE/worktree-lines")"
+within 1 'grep -q "pane report-metadata p1 .*--token sluice=4 ahead · clean" "$FAKE/herdr-calls"' ||
+  fail "the token did not follow the line within a second: $(calls)"
+settled
 [ "$(forecasts_of "$work")" = 1 ] || fail "not one forecast: $(cat "$FAKE/stdin-lines")"
 rm -f "$FAKE/hold"
 kill "$w" 2>/dev/null

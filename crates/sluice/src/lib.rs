@@ -10,6 +10,7 @@ pub mod branch;
 pub mod caller;
 pub mod equip;
 pub mod exec;
+pub mod guard;
 pub mod hand_over;
 pub mod home;
 pub mod host_count;
@@ -715,11 +716,18 @@ pub enum Command {
     HandOver,
     /// Install the hook that refuses updates to protected branches by
     /// anything but sluice; `submit`, `step` and `run` install it too.
-    #[command(after_help = "Examples:\n  $ sluice protect\n  $ sluice protect --remove")]
+    #[command(
+        after_help = "Examples:\n  $ sluice protect\n  $ sluice protect --remove\n  $ sluice protect --list --json"
+    )]
     Protect {
         /// Take it out instead.
         #[arg(long)]
         remove: bool,
+        /// List the patterns of the branches the policy committed at this
+        /// folder's head protects, one a line, or with `--json` as
+        /// `{"protected", "pull_requests"}`; install nothing.
+        #[arg(long, conflicts_with = "remove")]
+        list: bool,
         /// One JSON document on stdout; the rest on stderr.
         #[arg(long)]
         json: bool,
@@ -727,6 +735,11 @@ pub enum Command {
     /// Run by git's hook: `reference-transaction <state>`, updates on stdin.
     #[command(hide = true)]
     Hook { name: String, state: String },
+    /// Run by the Claude Code plugin's guard: a `PreToolUse` input on
+    /// stdin, judged by `sluice host`; prints the deny document, or
+    /// nothing (the change `sluices-clients-reach-sluice-host-alone`).
+    #[command(hide = true)]
+    Guard,
     // branches-1 104, 105; 121.
     /// Make or remove a branch sluice lands on, on its remote when its
     /// policy names one, or accept the revision a held branch is read at.
@@ -1444,7 +1457,8 @@ pub enum ForgeCommand {
     },
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "command", rename_all = "kebab-case")]
 pub enum InitCommand {
     /// Write the workflows a pool on GitHub Actions runs, append its signer
     /// and pool to the policy where it names no pool on GitHub, and say what
@@ -1803,6 +1817,7 @@ impl Cli {
                 Command::HandOver => "hand-over",
                 Command::Protect { .. } => "protect",
                 Command::Hook { .. } => "hook",
+                Command::Guard => "guard",
                 Command::Branch { command } => match command {
                     BranchCommand::Create { .. } => "branch create",
                     BranchCommand::Delete { .. } => "branch delete",
@@ -2272,9 +2287,11 @@ fn dispatch(
             json,
         } => confirm(&s, &keys, who.is_some(), &worktree, json, out),
         Command::Job { .. } => unreachable!("a job is run before the instance"),
+        // A setup command runs in `sluice host`, in its caller's folder
+        // (the change `sluices-clients-reach-sluice-host-alone`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&worktree, force, out),
+        } => init::actions(&caller::path(&worktree), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2284,7 +2301,7 @@ fn dispatch(
                     stack: None,
                     ..
                 },
-        } => init::codebuild(&worktree, &systems, force, out),
+        } => init::codebuild(&caller::path(&worktree), &systems, force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2296,7 +2313,7 @@ fn dispatch(
                     ..
                 },
         } => init::codebuild_stack(
-            &worktree,
+            &caller::path(&worktree),
             &systems,
             &stack,
             region.as_deref(),
@@ -2847,10 +2864,10 @@ fn dispatch(
         Command::Daemon => host_process::daemon(telemetry::Choices::default(), Default::default()),
         // main answers it before any repository is read.
         Command::HandOver => Ok(0),
-        Command::Protect { remove, json } => {
+        Command::Protect { remove, json, .. } => {
             let dir = caller::folder()?;
             if remove {
-                let removed = protect::remove(&dir, &programs::Programs::of_command()?)?;
+                let removed = protect::remove(&dir)?;
                 if json {
                     writeln!(
                         out,
@@ -2863,11 +2880,8 @@ fn dispatch(
                     writeln!(out, "branch protection removed")?;
                 }
             } else {
-                let installed = protect::install(
-                    &dir,
-                    &std::fs::canonicalize(std::env::current_exe()?)?,
-                    &programs::Programs::of_command()?,
-                )?;
+                let installed =
+                    protect::install(&dir, &std::fs::canonicalize(std::env::current_exe()?)?)?;
                 // The hook guards the branch; a worktree holding it is
                 // only said, never moved (ADR 0024).
                 let held = s.held();
@@ -2929,12 +2943,12 @@ fn dispatch(
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
-            &std::env::current_dir()?,
+            &caller::folder()?,
             branch.as_deref(),
             json,
             out,
             std::sync::Arc::new(retry::Policy::command()),
-            &programs::Programs::of_command()?,
+            &host.programs()?,
         ),
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
@@ -2943,6 +2957,9 @@ fn dispatch(
         // The hook binds no repository: it asks `sluice host` (the change
         // `the-git-hook-asks-sluice-host`, design D1).
         Command::Hook { name, .. } => anyhow::bail!("sluice's {name} hook binds no repository"),
+        // The guard binds no repository: it asks `sluice host` (the change
+        // `sluices-clients-reach-sluice-host-alone`).
+        Command::Guard => anyhow::bail!("sluice guard binds no repository"),
     }
 }
 

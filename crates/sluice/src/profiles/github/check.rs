@@ -159,7 +159,7 @@ fn rules(app: &App, repo: &Repo, branch: &str, operator: Option<&str>) -> Vec<Fi
     let Some(operator) = operator else {
         return vec![failed(format!(
             "no token of yours to read {branch}'s rulesets with: GitHub shows who may bypass \
-             a ruleset only to its admins; set GH_TOKEN or sign in with gh"
+             a ruleset only to its admins; set GH_TOKEN or GITHUB_TOKEN"
         ))];
     };
     ids.into_iter()

@@ -471,6 +471,12 @@ impl sluice::exec::Host for FakeHost {
         self.reserved
     }
 
+    /// The tests' host runs a command's programs as a process of its own
+    /// runs them.
+    fn programs(&self) -> anyhow::Result<sluice::programs::Programs> {
+        sluice::programs::Programs::of_command()
+    }
+
     /// The chain to the fake of AWS a test on this thread pointed its
     /// host at, else the host's settings, as sluice's own host reaches AWS.
     fn aws(&self, settings: &sluice::instance::Aws) -> sluice::profiles::codebuild::sdk::Chain {

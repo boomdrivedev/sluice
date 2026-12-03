@@ -10,7 +10,15 @@
 //! report, in order. A `{"forecast":"<worktree>","branch":"<branch>"}`
 //! line asks for one forecast of the worktree's head on the branch, which
 //! the resident sends as a `forecast` line when it is made; the documents
-//! and the reports go on while it is made.
+//! and the reports go on while it is made. A `{"worktree":"<folder>"}`
+//! line follows the worktree that holds the folder: the resident sends a
+//! `worktree` line when it is asked, and again each time the line it reads
+//! differs from the last one it sent on the connection, until a `remove`
+//! of the folder, or a line that ends the follow (the change
+//! `sluices-clients-reach-sluice-host-alone`, design "A subscription
+//! follows a worktree"). The folder's documents and its worktree are two
+//! follows: an `add` of the folder, and a document that ends it, replace
+//! or end its documents alone, and a `remove` ends both.
 //!
 //! The connection's task holds a `StreamMap` of `WatchStream`s of the
 //! documents and a `StreamMap` of the reports, each keyed by folder, and a
@@ -53,6 +61,8 @@ pub enum Ask<K> {
     Remove { remove: PathBuf },
     /// Forecast the head of the worktree `forecast` on `branch`, once.
     Forecast { forecast: PathBuf, branch: String },
+    /// Follow the worktree that holds `worktree`.
+    Worktree { worktree: PathBuf },
 }
 
 /// A folder's document, as the resident sends it.
@@ -80,10 +90,12 @@ pub struct Forecast<D> {
 /// A line that the resident sends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Sent<D, R> {
+pub enum Sent<D, R, W> {
     Document(Document<D>),
     Pass(Pass<R>),
     Forecast(Forecast<D>),
+    /// A followed worktree's line, which names its folder.
+    Worktree(W),
     /// A line that the resident could not read, in these words.
     Error(String),
 }
@@ -100,6 +112,15 @@ pub struct Served<D, R, G> {
     pub guard: G,
 }
 
+/// A followed worktree's lines.
+pub struct Followed<W, F> {
+    /// The worktree's lines, each one that differs from the last. `None`
+    /// is a line not yet read, which the loop passes over.
+    pub lines: watch::Receiver<Option<W>>,
+    /// What the loop drops when the follow ends or the connection does.
+    pub following: F,
+}
+
 /// What a resident serves on a subscription.
 pub trait Serves: Send + Sync {
     /// How a client follows a folder.
@@ -110,6 +131,10 @@ pub trait Serves: Send + Sync {
     type Report: Serialize + Send + 'static;
     /// What keeps a folder followed while the loop holds it.
     type Guard: Send;
+    /// A followed worktree's line.
+    type Worktree: Clone + PartialEq + Serialize + Send + Sync + 'static;
+    /// What keeps a worktree followed while the loop holds it.
+    type Following: Send;
 
     /// Serve `folder`, followed as `kind`. Where it cannot be served, the
     /// document that says why, which the loop sends once.
@@ -133,6 +158,17 @@ pub trait Serves: Send + Sync {
         folder: PathBuf,
         branch: String,
     ) -> impl Future<Output = Self::Document> + Send;
+
+    /// Follow the worktree that holds `folder`: its lines as the resident
+    /// reads them.
+    fn follow(
+        &self,
+        folder: PathBuf,
+    ) -> impl Future<Output = Followed<Self::Worktree, Self::Following>> + Send;
+
+    /// Whether `line` ends its worktree's follow: its folder is in no
+    /// repository.
+    fn unfollowed(&self, line: &Self::Worktree) -> bool;
 }
 
 /// What a connection's loop holds.
@@ -140,13 +176,32 @@ struct Held<S: Serves> {
     documents: StreamMap<PathBuf, WatchStream<Option<S::Document>>>,
     passes: StreamMap<PathBuf, UnboundedReceiverStream<S::Report>>,
     guards: std::collections::BTreeMap<PathBuf, S::Guard>,
+    /// Each followed worktree's lines, what keeps it followed, and the
+    /// last line sent of it.
+    worktrees: StreamMap<PathBuf, WatchStream<Option<S::Worktree>>>,
+    followings: std::collections::BTreeMap<PathBuf, S::Following>,
+    sent: std::collections::BTreeMap<PathBuf, S::Worktree>,
 }
 
 impl<S: Serves> Held<S> {
+    /// End both of `folder`'s follows: its documents and its worktree.
     fn remove(&mut self, folder: &PathBuf) {
+        self.end_documents(folder);
+        self.unfollow(folder);
+    }
+
+    /// End `folder`'s documents and reports, and keep its worktree's
+    /// follow.
+    fn end_documents(&mut self, folder: &PathBuf) {
         self.documents.remove(folder);
         self.passes.remove(folder);
         self.guards.remove(folder);
+    }
+
+    fn unfollow(&mut self, folder: &PathBuf) {
+        self.worktrees.remove(folder);
+        self.followings.remove(folder);
+        self.sent.remove(folder);
     }
 }
 
@@ -169,6 +224,9 @@ where
         documents: StreamMap::new(),
         passes: StreamMap::new(),
         guards: Default::default(),
+        worktrees: StreamMap::new(),
+        followings: Default::default(),
+        sent: Default::default(),
     };
     // The forecasts asked and not yet made, each sent when it is made.
     let mut forecasts = FuturesUnordered::new();
@@ -199,6 +257,12 @@ where
                     Ok(Ask::Forecast { forecast, branch }) => {
                         forecasts.push(forecast_of(serves, forecast, branch));
                     }
+                    Ok(Ask::Worktree { worktree }) => {
+                        held.unfollow(&worktree);
+                        let followed = serves.follow(worktree.clone()).await;
+                        held.worktrees.insert(worktree.clone(), WatchStream::new(followed.lines));
+                        held.followings.insert(worktree, followed.following);
+                    }
                     Err(e) => {
                         let words = format!("a subscription's line that could not be read: {e}");
                         let _ = send::<S, _>(&mut sink, &Sent::Error(words.clone())).await;
@@ -218,11 +282,26 @@ where
                 let sent = Sent::Document(Document { folder: folder.clone(), overview: document });
                 send::<S, _>(&mut sink, &sent).await?;
                 if ends {
-                    held.remove(&folder);
+                    held.end_documents(&folder);
                 }
             }
             Some(sent) = forecasts.next(), if !forecasts.is_empty() => {
                 send::<S, _>(&mut sink, &sent).await?;
+            }
+            Some((folder, line)) = held.worktrees.next(), if !held.worktrees.is_empty() => {
+                // A line not yet read, or the one sent last.
+                let Some(line) = line else {
+                    continue;
+                };
+                if held.sent.get(&folder) == Some(&line) {
+                    continue;
+                }
+                let ends = serves.unfollowed(&line);
+                send::<S, _>(&mut sink, &Sent::Worktree(line.clone())).await?;
+                held.sent.insert(folder.clone(), line);
+                if ends {
+                    held.unfollow(&folder);
+                }
             }
         }
     }
@@ -233,7 +312,7 @@ async fn forecast_of<S: Serves>(
     serves: &S,
     folder: PathBuf,
     branch: String,
-) -> Sent<S::Document, S::Report> {
+) -> Sent<S::Document, S::Report, S::Worktree> {
     let forecast = serves.forecast(folder.clone(), branch.clone()).await;
     Sent::Forecast(Forecast {
         folder,
@@ -242,15 +321,16 @@ async fn forecast_of<S: Serves>(
     })
 }
 
-/// Add `folder`, followed as `kind`, replacing what the loop held for it;
-/// where it cannot be served, the document to send for it.
+/// Add `folder`, followed as `kind`, replacing the documents and reports
+/// the loop held for it, and keeping its worktree's follow; where it
+/// cannot be served, the document to send for it.
 async fn add<S: Serves>(
     serves: &S,
     held: &mut Held<S>,
     folder: PathBuf,
     kind: S::Kind,
-) -> Option<Sent<S::Document, S::Report>> {
-    held.remove(&folder);
+) -> Option<Sent<S::Document, S::Report, S::Worktree>> {
+    held.end_documents(&folder);
     match serves.serve(folder.clone(), kind).await {
         Ok(served) => {
             held.documents
@@ -272,7 +352,7 @@ async fn add<S: Serves>(
 /// Send `sent` as one line.
 async fn send<S: Serves, W: AsyncWrite + Unpin>(
     sink: &mut FramedWrite<W, LinesCodec>,
-    sent: &Sent<S::Document, S::Report>,
+    sent: &Sent<S::Document, S::Report, S::Worktree>,
 ) -> Result<(), String> {
     let line = serde_json::to_string(sent).map_err(|e| e.to_string())?;
     sink.send(line).await.map_err(|e| e.to_string())
@@ -313,6 +393,8 @@ mod tests {
         served: AtomicUsize,
         /// What lets the forecast of `/slow` be made.
         release: tokio::sync::Notify,
+        /// Each followed worktree's lines.
+        worktrees: Mutex<BTreeMap<PathBuf, watch::Sender<Option<String>>>>,
     }
 
     impl Fake {
@@ -322,6 +404,14 @@ mod tests {
                 .entry(PathBuf::from(folder))
                 .or_insert_with(|| watch::Sender::new(None));
             tx.send_replace(Some(document.to_string()));
+        }
+
+        fn worktree(&self, folder: &str, line: &str) {
+            let mut worktrees = self.worktrees.lock().unwrap();
+            let tx = worktrees
+                .entry(PathBuf::from(folder))
+                .or_insert_with(|| watch::Sender::new(None));
+            tx.send_replace(Some(line.to_string()));
         }
 
         fn report(&self, folder: &str, report: &str) -> bool {
@@ -338,6 +428,8 @@ mod tests {
         type Document = String;
         type Report = String;
         type Guard = Counted;
+        type Worktree = String;
+        type Following = Counted;
 
         async fn serve(
             &self,
@@ -380,6 +472,25 @@ mod tests {
                 self.release.notified().await;
             }
             format!("{} on {branch}", folder.display())
+        }
+
+        async fn follow(&self, folder: PathBuf) -> Followed<String, Counted> {
+            let lines = self
+                .worktrees
+                .lock()
+                .unwrap()
+                .entry(folder)
+                .or_insert_with(|| watch::Sender::new(None))
+                .subscribe();
+            self.alive.fetch_add(1, Ordering::SeqCst);
+            Followed {
+                lines,
+                following: Counted(self.alive.clone()),
+            }
+        }
+
+        fn unfollowed(&self, line: &String) -> bool {
+            line.ends_with("in no repository")
         }
     }
 
@@ -618,5 +729,121 @@ mod tests {
             serde_json::json!({"forecast": {"folder": "/slow", "branch": "main", "forecast": "/slow on main"}})
         );
         assert_eq!(c.next().await, None, "one line for each forecast");
+    }
+
+    /// A worktree is followed on the subscription (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+    /// follows a worktree"): `{"worktree":"<folder>"}` reads as the ask
+    /// to follow it, and a `worktree` line is written as the resident's
+    /// line itself. The line read when asked is sent, then each line that
+    /// differs from the last one sent, and none that does not; a `remove`
+    /// ends the follow, and a line that says the folder is in no
+    /// repository is sent and ends it too.
+    #[tokio::test(start_paused = true)]
+    async fn a_worktree_ask_and_line_read_as_written() {
+        let ask: Ask<Kind> = serde_json::from_str(r#"{"worktree":"/w/a"}"#).unwrap();
+        assert!(
+            matches!(&ask, Ask::Worktree { worktree } if worktree == std::path::Path::new("/w/a"))
+        );
+        let line: Sent<String, String, serde_json::Value> =
+            Sent::Worktree(serde_json::json!({"folder": "/w/a", "head": "1"}));
+        assert_eq!(
+            serde_json::to_value(&line).unwrap(),
+            serde_json::json!({"worktree": {"folder": "/w/a", "head": "1"}})
+        );
+
+        let fake = Arc::new(Fake::default());
+        fake.worktree("/w/a", "a at 1");
+        let mut c = Client::start(fake.clone(), CancellationToken::new());
+        c.say(r#"{"worktree":"/w/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 1"})
+        );
+        fake.worktree("/w/a", "a at 1");
+        assert_eq!(
+            c.next().await,
+            None,
+            "a line that does not differ is not sent"
+        );
+        fake.worktree("/w/a", "a at 2");
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 2"})
+        );
+        c.say(r#"{"remove":"/w/a"}"#).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while fake.alive.load(Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        fake.worktree("/w/a", "a at 3");
+        assert_eq!(
+            c.next().await,
+            None,
+            "a removed worktree is followed no more"
+        );
+
+        fake.worktree("/nowhere", "/nowhere in no repository");
+        c.say(r#"{"worktree":"/nowhere"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "/nowhere in no repository"})
+        );
+        fake.worktree("/nowhere", "/nowhere in no repository, again");
+        assert_eq!(c.next().await, None, "the follow ended");
+        assert_eq!(fake.alive.load(Ordering::SeqCst), 0);
+    }
+
+    /// A folder's worktree followed first and its documents added after,
+    /// as the herdr plugin asks for a pane at its worktree's top: the
+    /// `add` keeps the worktree's follow, and so does a document that ends
+    /// the folder's documents. A `remove` ends both.
+    #[tokio::test(start_paused = true)]
+    async fn an_add_keeps_the_folders_worktree_followed() {
+        let fake = Arc::new(Fake::default());
+        fake.worktree("/w/a", "a at 1");
+        fake.document("/w/a", "a1");
+        let mut c = Client::start(fake.clone(), CancellationToken::new());
+        c.say(r#"{"worktree":"/w/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 1"})
+        );
+        c.say(r#"{"add":"/w/a"}"#).await;
+        assert_eq!(
+            c.next().await.unwrap()["document"]["overview"],
+            serde_json::json!("a1")
+        );
+        fake.worktree("/w/a", "a at 2");
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 2"})
+        );
+        fake.document("/w/a", "gone");
+        assert_eq!(
+            c.next().await.unwrap()["document"]["overview"],
+            serde_json::json!("gone")
+        );
+        fake.worktree("/w/a", "a at 3");
+        assert_eq!(
+            c.next().await.unwrap(),
+            serde_json::json!({"worktree": "a at 3"})
+        );
+        c.say(r#"{"add":"/w/a"}"#).await;
+        assert!(c.next().await.is_some());
+        c.say(r#"{"remove":"/w/a"}"#).await;
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while fake.alive.load(Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        fake.worktree("/w/a", "a at 4");
+        fake.document("/w/a", "a4");
+        assert_eq!(c.next().await, None, "a remove ends both follows");
     }
 }

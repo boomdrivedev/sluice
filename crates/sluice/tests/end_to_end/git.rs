@@ -482,7 +482,8 @@ fn the_worktrunk_driver_against_real_git() {
         let repo = Repo::new(&kit, "wt-driver");
         repo.git(&["switch", "-q", "main"]);
         let at = support::folder(&kit, "wt-driver-worktrees");
-        let driver = Worktrunk::new("h", repo.programs().clone());
+        // The driver reads with gix, and starts no program.
+        let driver = Worktrunk::new("h", support::no_programs(&kit));
         let read = |f: &dyn Fn() -> anyhow::Result<()>| {
             sluice::caller::as_caller(Default::default(), f).unwrap();
         };
@@ -579,6 +580,523 @@ fn the_worktrunk_driver_against_real_git() {
             assert_eq!(session.dirty, ["?? untracked.txt"]);
             Ok(())
         });
+    });
+}
+
+/// A worktree's session reads as git shows it, with no git (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "sluice host reads a
+/// worktree, a branch, a head and a remote's address with gix"): a change
+/// in the index, a change in the worktree, both on one path, a rename, a
+/// deletion, untracked files in a new folder, and an ignored file, which
+/// the session leaves out, each as `git status --porcelain=v1 -z
+/// --untracked-files=all` gives it.
+#[test]
+fn a_worktrees_session_reads_as_git_shows_it() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "session-read");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "session-read-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        let in_a = |args: &[&str]| {
+            let mut all = vec!["-C", a.to_str().unwrap()];
+            all.extend(args);
+            repo.git(&all)
+        };
+        let write = |path: &str, text: &str| {
+            let p = a.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write(".gitignore", "*.log\n");
+        for f in ["index.txt", "work.txt", "both.txt", "gone.txt"] {
+            write(f, &format!("{f}\n"));
+        }
+        write(
+            "old.txt",
+            "a file long enough that git takes its move for a rename\n",
+        );
+        in_a(&["add", "-A"]);
+        in_a(&["commit", "-q", "-m", "files"]);
+        write("index.txt", "staged\n");
+        in_a(&["add", "index.txt"]);
+        write("work.txt", "changed\n");
+        write("both.txt", "staged\n");
+        in_a(&["add", "both.txt"]);
+        write("both.txt", "and changed\n");
+        in_a(&["mv", "old.txt", "new.txt"]);
+        std::fs::remove_file(a.join("gone.txt")).unwrap();
+        write("fresh/one.txt", "1\n");
+        write("fresh/two.txt", "2\n");
+        write("run.log", "ignored\n");
+
+        let status = repo.programs().output("git", {
+            let mut git = support::git_command(&kit);
+            git.current_dir(&a)
+                .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+            git
+        });
+        let shown = sluice::profiles::worktrunk::dirty(&status.unwrap().stdout);
+        let driver = Worktrunk::new("h", support::no_programs(&kit));
+        let session =
+            sluice::caller::as_caller(Default::default(), || driver.session(a.to_str().unwrap()))
+                .unwrap();
+        assert_eq!(session.dirty, shown);
+        assert_eq!(
+            session.dirty,
+            [
+                "MM both.txt",
+                " D gone.txt",
+                "M  index.txt",
+                "R  new.txt <- old.txt",
+                " M work.txt",
+                "?? fresh/one.txt",
+                "?? fresh/two.txt",
+            ]
+        );
+        assert_eq!(session.head.0, repo.rev("unit/a"));
+        assert_eq!(session.from.worktree, "unit/a");
+        assert_eq!(session.from.path.as_deref(), a.to_str());
+    });
+}
+
+/// A worktree's top and a revision named in a folder read with gix, as
+/// git answers them, with no git (the change
+/// `sluices-clients-reach-sluice-host-alone`): the top from a folder deep
+/// in a linked worktree and from the checkout on main, none in a bare
+/// repository, a git folder or a folder in no repository; a branch, an
+/// annotated tag peeled to its commit, a short commit and `HEAD` in a
+/// linked worktree each read as git verifies it, and a name of no commit
+/// or of a tree reads as none.
+#[test]
+fn a_worktrees_top_and_a_revision_read_with_no_git() {
+    use sluice::profiles::{revision_in, worktree_top};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "top-and-revision");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "top-and-revision-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        std::fs::create_dir_all(a.join("deep/er")).unwrap();
+        std::fs::write(a.join("a.txt"), "a\n").unwrap();
+        repo.git(&["-C", a.to_str().unwrap(), "add", "-A"]);
+        repo.git(&["-C", a.to_str().unwrap(), "commit", "-q", "-m", "a"]);
+        let git_top =
+            |dir: &Path| repo.git(&["-C", dir.to_str().unwrap(), "rev-parse", "--show-toplevel"]);
+
+        let deep = a.join("deep/er");
+        assert_eq!(worktree_top(&deep), Some(git_top(&deep)));
+        assert_eq!(worktree_top(repo.dir()), Some(git_top(repo.dir())));
+        let bare = at.as_path().join("bare.git");
+        repo.git(&[
+            "clone",
+            "-q",
+            "--bare",
+            repo.dir().to_str().unwrap(),
+            bare.to_str().unwrap(),
+        ]);
+        assert_eq!(worktree_top(&bare), None);
+        assert_eq!(worktree_top(&repo.dir().join(".git")), None);
+        let nowhere = support::folder(&kit, "in-no-repository");
+        std::fs::create_dir_all(&nowhere).unwrap();
+        assert_eq!(worktree_top(&nowhere), None);
+
+        repo.git(&["tag", "-a", "-m", "a tag", "v1", "main"]);
+        let main = repo.rev("main");
+        assert_eq!(
+            revision_in(repo.dir(), "main").as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(
+            revision_in(repo.dir(), "v1").as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(
+            revision_in(&deep, &main[..12]).as_deref(),
+            Some(main.as_str())
+        );
+        assert_eq!(revision_in(&deep, "HEAD"), Some(repo.rev("unit/a")));
+        assert_eq!(revision_in(repo.dir(), "nowhere"), None);
+        let tree = repo.rev("main^{tree}");
+        assert_eq!(revision_in(repo.dir(), &tree), None);
+        assert_eq!(revision_in(&nowhere, "main"), None);
+    });
+}
+
+/// A repository's hooks folder is found with gix where git finds it,
+/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
+/// with `core.hooksPath` unset, the common folder's `hooks`, from the
+/// checkout and from a linked worktree; set outside the worktrees, that
+/// folder; set inside one, a tracked folder that sluice will not write,
+/// naming the worktree.
+#[test]
+fn a_hooks_folder_is_found_as_git_finds_it() {
+    use sluice::protect::hooks_of;
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "hooks-folder");
+        repo.git(&["switch", "-q", "main"]);
+        let at = support::folder(&kit, "hooks-folder-worktrees");
+        let a = at.as_path().join("a");
+        add_worktree(&repo, "unit/a", &a);
+        let git_hooks = |dir: &Path| {
+            PathBuf::from(repo.git(&[
+                "-C",
+                dir.to_str().unwrap(),
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "hooks",
+            ]))
+        };
+
+        for dir in [repo.dir(), a.as_path()] {
+            assert_eq!(hooks_of(dir).unwrap(), git_hooks(dir), "{}", dir.display());
+        }
+
+        let outside = support::folder(&kit, "hooks-folder-shared");
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside = outside.canonicalize().unwrap();
+        repo.git(&["config", "core.hooksPath", outside.to_str().unwrap()]);
+        for dir in [repo.dir(), a.as_path()] {
+            assert_eq!(hooks_of(dir).unwrap(), outside, "{}", dir.display());
+            assert_eq!(hooks_of(dir).unwrap(), git_hooks(dir), "{}", dir.display());
+        }
+
+        let inside = a.join(".githooks");
+        repo.git(&["config", "core.hooksPath", inside.to_str().unwrap()]);
+        assert_eq!(git_hooks(repo.dir()), inside);
+        let refused = format!("{:#}", hooks_of(repo.dir()).unwrap_err());
+        assert!(
+            refused.starts_with(&format!(
+                "core.hooksPath is {}, inside the worktree {}: sluice will not write a tracked hook",
+                inside.display(),
+                a.display()
+            )),
+            "{refused}"
+        );
+    });
+}
+
+/// A place's entry, its revision and its lock, and whether a place is
+/// clean with ignored files counted, read with gix as git shows them,
+/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
+/// the main worktree, a detached place, a place locked with a reason and
+/// one locked with none, and a gone folder matched by its spelling, each
+/// as `git worktree list --porcelain -z` lists it; a place clean as made,
+/// and not clean with a changed file, an untracked one or an ignored one.
+#[test]
+fn a_places_entry_and_cleanness_read_as_git_shows_them() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "place-entries");
+        repo.write(".gitignore", "*.log\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "ignore logs"]);
+        let main = repo.rev("main");
+        let at = support::folder(&kit, "place-entries-worktrees");
+        let add = |name: &str| {
+            let place = at.as_path().join(name);
+            repo.git(&[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                place.to_str().unwrap(),
+                "main",
+            ]);
+            place
+        };
+        let place = add("place");
+        let held = add("held");
+        repo.git(&[
+            "worktree",
+            "lock",
+            "--reason",
+            "away for now",
+            held.to_str().unwrap(),
+        ]);
+        let bare_lock = add("bare-lock");
+        repo.git(&["worktree", "lock", bare_lock.to_str().unwrap()]);
+        let gone = add("gone");
+        std::fs::remove_dir_all(&gone).unwrap();
+
+        // git's own list, by each folder's spelling.
+        let out = repo.git_raw(&["worktree", "list", "--porcelain", "-z"]);
+        assert!(out.status.success());
+        let mut git: Vec<(PathBuf, Listed)> = Vec::new();
+        for entry in out
+            .stdout
+            .split(|b| *b == 0)
+            .collect::<Vec<_>>()
+            .split(|f| f.is_empty())
+        {
+            let mut listed = Listed {
+                head: None,
+                locked: None,
+            };
+            let mut path = None;
+            for f in entry {
+                let f = String::from_utf8_lossy(f);
+                if let Some(p) = f.strip_prefix("worktree ") {
+                    path = Some(PathBuf::from(p));
+                } else if let Some(h) = f.strip_prefix("HEAD ") {
+                    listed.head = Some(rev(h));
+                } else if f == "locked" {
+                    listed.locked = Some(String::new());
+                } else if let Some(why) = f.strip_prefix("locked ") {
+                    listed.locked = Some(why.to_string());
+                }
+            }
+            git.extend(path.map(|p| (p, listed)));
+        }
+        assert_eq!(git.len(), 5, "{git:?}");
+
+        let w = GitWorktrees::new(&repo.dir().join(".git"), support::no_programs(&kit));
+        for (path, listed) in &git {
+            assert_eq!(
+                w.entry(path).unwrap().as_ref(),
+                Some(listed),
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            w.entry(&held).unwrap(),
+            Some(Listed {
+                head: Some(rev(&main)),
+                locked: Some("away for now".into())
+            })
+        );
+        assert_eq!(
+            w.entry(&bare_lock).unwrap().unwrap().locked.as_deref(),
+            Some("")
+        );
+        assert_eq!(w.entry(&gone).unwrap().unwrap().head, Some(rev(&main)));
+        assert_eq!(w.entry(&at.as_path().join("never")).unwrap(), None);
+
+        assert!(w.clean(&place).unwrap());
+        for (file, text) in [
+            ("README", "changed\n"),
+            ("new.txt", "untracked\n"),
+            ("run.log", "ignored\n"),
+        ] {
+            let before = std::fs::read(place.join(file)).ok();
+            std::fs::write(place.join(file), text).unwrap();
+            assert!(!w.clean(&place).unwrap(), "{file}");
+            match before {
+                Some(b) => std::fs::write(place.join(file), b).unwrap(),
+                None => std::fs::remove_file(place.join(file)).unwrap(),
+            }
+            assert!(w.clean(&place).unwrap(), "{file} put back");
+        }
+        assert!(!w.clean(&gone).unwrap());
+    });
+}
+
+/// The commit that landed a revision is found by a first-parent walk with
+/// gix, as git's `rev-list --first-parent --ancestry-path` names it, with
+/// no git: the repository is opened with no child call, so a git started
+/// fails the read (the change `sluices-clients-reach-sluice-host-alone`).
+/// A head landed by a merge is landed by that merge, with later commits on
+/// the line; a revision landed by a fast-forward is on the line, and so
+/// landed itself; a revision the line does not hold is landed by none.
+#[test]
+fn the_commit_that_landed_a_revision_is_found_with_no_git() {
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "landed-by");
+        repo.git(&["switch", "-q", "main"]);
+        let head = repo.branch("unit/a", "main", &[("a", Some("1"))]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.write("m", "main moves\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "main moves"]);
+        repo.git(&["merge", "-q", "--no-ff", "-m", "land a", "unit/a"]);
+        let merge = repo.rev("main");
+        let quick = repo.branch("unit/b", "main", &[("b", Some("2"))]);
+        repo.git(&["switch", "-q", "main"]);
+        repo.git(&["merge", "-q", "--ff-only", "unit/b"]);
+        repo.write("later", "after both\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "-m", "later"]);
+        let tip = repo.rev("main");
+        let elsewhere = repo.branch("unit/c", &merge, &[("c", Some("3"))]);
+
+        // What git's walk names: the last of the line, or the revision
+        // where that commit's first parent is the revision.
+        let git_landed = |of: &str| {
+            let line = repo.git(&[
+                "rev-list",
+                "--first-parent",
+                "--ancestry-path",
+                &format!("{of}..{tip}"),
+            ]);
+            match line.lines().last() {
+                None => of.to_string(),
+                Some(oldest) if repo.rev(&format!("{oldest}^1")) == of => of.to_string(),
+                Some(oldest) => oldest.to_string(),
+            }
+        };
+        let r = LocalRefs::open(repo.dir()).expect("open");
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&head)).unwrap(),
+            Some(rev(&merge))
+        );
+        assert_eq!(git_landed(&head), merge);
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&quick)).unwrap(),
+            Some(rev(&quick))
+        );
+        assert_eq!(git_landed(&quick), quick);
+        assert_eq!(
+            r.landed_by(&rev(&tip), &rev(&tip)).unwrap(),
+            Some(rev(&tip))
+        );
+        assert_eq!(r.landed_by(&rev(&tip), &rev(&elsewhere)).unwrap(), None);
+    });
+}
+
+/// A remote's address, with its `insteadOf` rewrites, and a stored
+/// `http.<url>.extraHeader` for it, read with gix as git reads them, with
+/// no git (the change `sluices-clients-reach-sluice-host-alone`): the
+/// longest prefix rewrites, as `git ls-remote --get-url` answers; a header
+/// is stored for an exact URL, a path prefix on a whole component, and a
+/// wildcard host label, the best match's value deciding, as `git config
+/// --get-urlmatch http.extraheader` answers; an address nothing rewrites
+/// has no header to read.
+#[test]
+fn a_remotes_address_and_header_read_as_git_reads_them() {
+    use sluice::profiles::pushed_refs::{Git, Transport as _};
+    support::in_kit(|kit| {
+        let repo = Repo::new(&kit, "address-and-header");
+        let config = |key: &str, value: &str| {
+            repo.git(&["config", "--add", key, value]);
+        };
+        config("url.https://forge.test/o/.insteadOf", "ex:");
+        config("url.https://forge.test/.insteadOf", "e");
+        config("url.https://forge.test/team/.insteadOf", "team:");
+        config("url.https://forge.test/teamwork/.insteadOf", "teamwork:");
+        config("url.https://git.wild.test/.insteadOf", "wild:");
+        config("url.https://a.b.wild.test/.insteadOf", "deep:");
+        config("url.https://forge.test/quiet/.insteadOf", "quiet:");
+        config(
+            "http.https://forge.test/o/r.git.extraheader",
+            "AUTHORIZATION: exact",
+        );
+        config(
+            "http.https://forge.test/team.extraheader",
+            "AUTHORIZATION: team",
+        );
+        config(
+            "http.https://*.wild.test.extraheader",
+            "AUTHORIZATION: wild",
+        );
+        config(
+            "http.https://forge.test/quiet.extraheader",
+            "AUTHORIZATION: shadowed",
+        );
+        config("http.https://forge.test/quiet/r.git.extraheader", "");
+
+        let git_dir = repo.dir().join(".git");
+        let way = Git(support::no_programs(&kit));
+        let git_url = |url: &str| repo.git(&["ls-remote", "--get-url", url]);
+        let git_header = |url: &str| {
+            let out = repo.git_raw(&["config", "--get-urlmatch", "http.extraheader", url]);
+            out.status.success() && !out.stdout.trim_ascii().is_empty()
+        };
+        for (url, reached, header) in [
+            ("ex:r.git", "https://forge.test/o/r.git", true),
+            ("team:r.git", "https://forge.test/team/r.git", true),
+            ("teamwork:r.git", "https://forge.test/teamwork/r.git", false),
+            ("wild:r.git", "https://git.wild.test/r.git", true),
+            ("deep:r.git", "https://a.b.wild.test/r.git", false),
+            ("quiet:r.git", "https://forge.test/quiet/r.git", false),
+            (
+                "https://forge.test/o/r.git",
+                "https://forge.test/o/r.git",
+                false,
+            ),
+        ] {
+            let read = way.reached(&git_dir, url);
+            assert_eq!(read.url, reached, "{url}");
+            assert_eq!(read.url, git_url(url), "{url}");
+            assert_eq!(read.header, header, "{url}");
+            assert_eq!(read.header, reached != url && git_header(reached), "{url}");
+        }
+    });
+}
+
+/// A commit in a protected repository, to a branch sluice does not
+/// protect, goes through (the change `sluices-clients-reach-sluice-host-alone`,
+/// design "The git hook's script starts sluice only to decide"), and the
+/// hook sluice's chains gets each transaction whole in each state, as git
+/// gives a hook it runs itself.
+#[test]
+fn a_chained_hook_gets_each_transaction_whole() {
+    use std::os::unix::fs::PermissionsExt;
+    support::in_kit(|kit| {
+        let repo = guarded(&kit, "one-sluice");
+        repo.git(&["switch", "-q", "unit/a"]);
+        stops_host_of(&repo, "no-state");
+        let marks = support::folder(&kit, "one-sluice-marks");
+        let script = |path: &Path, text: String| {
+            std::fs::write(path, text).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let hooks = repo.dir().join(".git/hooks");
+        let chained = marks.join("chained");
+        std::fs::create_dir_all(&hooks).unwrap();
+        script(
+            &hooks.join("reference-transaction"),
+            format!(
+                "#!/bin/sh\necho \"state $1\" >> '{at}'\n\
+                 while IFS= read -r line; do echo \"$line\" >> '{at}'; done\n",
+                at = chained.display()
+            ),
+        );
+        assert!(sluice::protect::install_at(&hooks, sluice_bin()).unwrap());
+
+        let mut git = support::git_command(&kit);
+        git.current_dir(repo.dir())
+            .args(["commit", "-q", "--allow-empty", "-m", "one"])
+            .env("XDG_CONFIG_HOME", repo.dir().join(".git/no-config"))
+            .env("XDG_STATE_HOME", repo.dir().join(".git/no-state"))
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@localhost")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@localhost");
+        let out = repo.programs().output("git", git).unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+
+        let said = std::fs::read_to_string(&chained).unwrap();
+        // What git gives a hook it runs itself, the same commit's, with no
+        // shim before it: each state's transaction, whole.
+        let plain = support::folder(&kit, "one-sluice-plain");
+        let alone = Repo::clone_of(&kit, repo.dir(), "one-sluice-alone");
+        alone.git(&["switch", "-q", "unit/a"]);
+        std::fs::create_dir_all(alone.dir().join(".git/hooks")).unwrap();
+        script(
+            &alone.dir().join(".git/hooks/reference-transaction"),
+            format!(
+                "#!/bin/sh\necho \"state $1\" >> '{at}'\n\
+                 while IFS= read -r line; do echo \"$line\" >> '{at}'; done\n",
+                at = plain.join("log").display()
+            ),
+        );
+        alone.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let given = std::fs::read_to_string(plain.join("log")).unwrap();
+        let shape = |text: &str| -> Vec<String> {
+            text.lines()
+                .map(|l| match l.split(' ').collect::<Vec<_>>()[..] {
+                    [_, _, name] => format!("old new {name}"),
+                    _ => l.to_string(),
+                })
+                .collect()
+        };
+        assert_eq!(
+            shape(&said),
+            shape(&given),
+            "the chained hook's transactions"
+        );
+        assert!(said.contains(" refs/heads/unit/a\n"), "{said}");
     });
 }
 

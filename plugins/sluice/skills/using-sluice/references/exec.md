@@ -159,11 +159,15 @@ stays.
   or round on the host.
 - `sluice status` (no argument) lists every worktree sluice holds ports or
   runs for.
+- `sluice release` asks sluice's host process, and only one that answers.
+  Where none answers, it says `no sluice host answers: nothing was
+  released` and exits `0`: a host process never ends while it holds a
+  worktree, so there is nothing to free.
 
 `sluice exec`, `sluice equip` and `sluice release` in the worktree run in
-the command itself. A submit, `sluice amend`, `sluice withdraw`, `sluice
-confirm`, `sluice release <preview>` and the branch commands are made by
-sluice's host process instead: the command sends its folder and prints
-the answer, and exits `3`, changing nothing, where the host process does
-not answer. Run the command again; it starts the host process where none
-runs.
+sluice's host process, as a submit, `sluice amend`, `sluice withdraw`,
+`sluice confirm`, `sluice release <preview>` and the branch commands do:
+the command sends its folder and prints the answer, and exits `3`,
+changing nothing, where the host process does not answer. Run the
+command again; it starts the host process where none runs. A worktree's
+`sluice release` alone starts none, as the list above says.

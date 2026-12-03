@@ -32,6 +32,10 @@ use crate::{Pause, Pushers, CONFLICT, FAILED, LANDED, STOPPED};
 pub trait Host {
     /// The part of the bound session runs never use (91).
     fn reserved(&self) -> usize;
+    /// The child call a command's own programs run through: `sluice
+    /// host`'s, where every command but a pool's job runs (the change
+    /// `sluices-clients-reach-sluice-host-alone`).
+    fn programs(&self) -> anyhow::Result<crate::programs::Programs>;
     /// How a command reaches AWS for a CodeBuild pool (record 0119): as
     /// the host's `[aws]` settings, `settings`, name it.
     fn aws(&self, settings: &crate::instance::Aws) -> crate::profiles::codebuild::sdk::Chain {

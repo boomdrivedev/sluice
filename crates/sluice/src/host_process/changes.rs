@@ -40,6 +40,9 @@ pub fn is_change(request: &Request) -> bool {
             | Request::Branch { .. }
             | Request::Protect { .. }
             | Request::Previews { .. }
+            | Request::ForgeCheck { .. }
+            | Request::Init { .. }
+            | Request::PoolCheck { .. }
     )
 }
 
@@ -91,6 +94,15 @@ fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
             caller,
             branch,
         } => (folder.clone(), caller.clone(), branch_json(branch)),
+        Request::ForgeCheck {
+            folder,
+            caller,
+            json,
+            ..
+        } => (folder.clone(), caller.clone(), *json),
+        Request::Init { folder, caller, .. } | Request::PoolCheck { folder, caller, .. } => {
+            (folder.clone(), caller.clone(), false)
+        }
         _ => (PathBuf::new(), BTreeMap::new(), false),
     }
 }
@@ -406,7 +418,20 @@ fn cli_of(request: Request) -> Cli {
             json,
         }),
         Request::Branch { branch, .. } => Some(Command::Branch { command: branch }),
-        Request::Protect { remove, json, .. } => Some(Command::Protect { remove, json }),
+        Request::ForgeCheck { branch, json, .. } => Some(Command::Forge {
+            command: crate::ForgeCommand::Check { branch, json },
+        }),
+        Request::Init { init, .. } => Some(Command::Init { command: init }),
+        Request::PoolCheck {
+            branch, profile, ..
+        } => Some(Command::Pool {
+            command: crate::PoolCommand::Check { branch, profile },
+        }),
+        Request::Protect { remove, json, .. } => Some(Command::Protect {
+            remove,
+            json,
+            list: false,
+        }),
         Request::Previews { json, .. } => Some(Command::Previews { json }),
         _ => None,
     };
