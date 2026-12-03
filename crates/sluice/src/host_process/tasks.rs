@@ -2193,7 +2193,8 @@ mod tests {
 
     /// A worker that records its passes, finding work in play where
     /// `work` says, each pass waiting at `held`; the first binding of
-    /// `panics` panics in its first pass.
+    /// `panics` panics in its first pass; each pass passes `main` by with
+    /// the words `failed` where it holds some.
     struct Fake {
         repository: PathBuf,
         seen: Seen,
@@ -2201,6 +2202,7 @@ mod tests {
         held: Hold,
         panics: bool,
         refused: Option<String>,
+        failed: Option<String>,
         gone: Arc<AtomicBool>,
     }
 
@@ -2224,6 +2226,11 @@ mod tests {
             Ok(Report {
                 in_play: self.work.load(Ordering::SeqCst),
                 refused: self.refused.clone().filter(|_| asks),
+                failed: self
+                    .failed
+                    .iter()
+                    .map(|words| ("main".to_string(), words.clone()))
+                    .collect(),
                 ..Report::default()
             })
         }
@@ -2242,7 +2249,8 @@ mod tests {
 
     /// The fakes' binding: work in play where `work` says; a repository
     /// named in `refused` refuses to start; `panics` panics in its first
-    /// binding's pass.
+    /// binding's pass; the repository `failed` names passes its `main` by
+    /// with its words.
     #[derive(Default)]
     struct Fakes {
         seen: Seen,
@@ -2250,6 +2258,7 @@ mod tests {
         held: Hold,
         refused: Option<PathBuf>,
         panics: Option<PathBuf>,
+        failed: Option<(PathBuf, String)>,
         /// The words the remote refuses each ask with.
         remote: Option<String>,
         /// The repositories' workers find them gone.
@@ -2261,6 +2270,7 @@ mod tests {
             let (seen, work, held) = (self.seen.clone(), self.work.clone(), self.held.clone());
             let (refused, panics) = (self.refused.clone(), self.panics.clone());
             let (remote, gone) = (self.remote.clone(), self.gone.clone());
+            let failed = self.failed.clone();
             Arc::new(move |r: &Path| {
                 locked(&seen.binds).push(r.to_path_buf());
                 seen.moved.mark();
@@ -2275,6 +2285,10 @@ mod tests {
                     held: held.clone(),
                     panics: first && panics.as_deref() == Some(r),
                     refused: remote.clone(),
+                    failed: failed
+                        .as_ref()
+                        .filter(|(f, _)| f == r)
+                        .map(|(_, words)| words.clone()),
                     gone: gone.clone(),
                 }) as Box<dyn Worker>)
             })
@@ -2423,6 +2437,88 @@ mod tests {
         })
         .await;
         assert_eq!(fakes.seen.binds(&repo), 2);
+    }
+
+    /// 26 (`each-repositorys-queues-move-apart@10fb57a9adb7`,
+    /// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`): a
+    /// repository whose `main` has a policy sluice refuses holds no round
+    /// of another repository. Its pass passes `main` by in the refusal's
+    /// words and keeps its work in play; the other's pass and a round of
+    /// its `main` are answered while the refusal stands; and at each tick
+    /// after, each is passed again, both held.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_policy_in_one_repository_holds_no_others_round() {
+        let (refused, other) = (
+            PathBuf::from("/host/refused.git"),
+            PathBuf::from("/host/other.git"),
+        );
+        let words = "reading .config/sluice.toml: unknown field `bogus`";
+        let fakes = Fakes {
+            failed: Some((refused.clone(), words.to_string())),
+            ..Fakes::default()
+        };
+        fakes.work.store(true, Ordering::SeqCst);
+        let tasks = fakes.tasks();
+        let passed = tasks.handle(&refused).pass(None).await.expect("a pass");
+        assert_eq!(passed.failed.get("main").map(String::as_str), Some(words));
+        assert!(passed.in_play, "its submission stays in play");
+        let passed = tasks.handle(&other).pass(None).await.expect("a pass");
+        assert!(passed.failed.is_empty(), "{:?}", passed.failed);
+        assert!(tasks.handle(&other).step("main").await.is_ok());
+        for _ in 0..3 {
+            let before = (
+                fakes.seen.passes(&refused).len(),
+                fakes.seen.passes(&other).len(),
+            );
+            // The paused clock runs through the tick, each pass due in it
+            // run as it falls due.
+            tokio::time::sleep(tick(false) + Duration::from_millis(1)).await;
+            until(&fakes.seen.moved, &[], || {
+                fakes.seen.passes(&refused).len() > before.0
+                    && fakes.seen.passes(&other).len() > before.1
+            })
+            .await;
+        }
+        assert!(tasks.holds(&refused) && tasks.holds(&other));
+    }
+
+    /// `runs-max-counts-checks-only@2409f7ec2f4f`: with the host's bound
+    /// at one and a session's check holding it, a read of the repository
+    /// is answered at once, current, with no wait on the clock. It takes
+    /// no part of the room and waits for none: the room is as it was, and
+    /// the check still holds the one part.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_takes_no_room() {
+        use super::super::room::{Room, Shared};
+        use sluice_seams::RunKind;
+        let repo = PathBuf::from("/host/held.git");
+        let fakes = Fakes::default();
+        let tasks = fakes.tasks();
+        let room = Shared::new(Room::new(1, 0));
+        let told = tasks.clone();
+        room.on_free(move |r| told.owed(r));
+        let check = room
+            .hold(RunKind::Session, &repo, "main")
+            .unwrap()
+            .expect("the one part");
+        let before = super::super::view_of(&room).unwrap();
+        let began = tokio::time::Instant::now();
+        let read = tasks
+            .read(
+                &repo,
+                Duration::from_millis(500),
+                Duration::from_secs(5),
+                false,
+            )
+            .await;
+        assert!(read.current && read.ended.is_some(), "{read:?}");
+        assert_eq!(began.elapsed(), Duration::ZERO, "no wait on the clock");
+        assert_eq!(super::super::view_of(&room).unwrap(), before);
+        assert!(
+            room.hold(RunKind::Queue, &repo, "main").unwrap().is_none(),
+            "the check holds the one part"
+        );
+        drop(check);
     }
 
     /// D13, D14: a part of the host's bound that frees has the repository
