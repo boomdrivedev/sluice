@@ -488,24 +488,44 @@ impl Client {
     /// printed (design D4). A host process that ends before the command's
     /// `output`, or answers with an error, is an error, in its words.
     pub fn command(&self, request: &Request) -> Result<i32> {
+        self.command_to(request, &mut std::io::stdout(), &mut std::io::stderr())
+    }
+
+    /// [`Client::command`], what it writes on `out` and `err`.
+    pub fn command_to(
+        &self,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<i32> {
         let c = self.reach()?;
-        Client::command_on(c, request)
+        Client::command_on(c, request, out, err)
     }
 
     /// [`Client::command`] where a host process answers now, starting none:
     /// `None` where none answers, or its socket cannot be reached (record
     /// 0120 as amended 2026-11-17: a worktree's release with nothing to free
     /// starts no host process).
-    pub fn command_if_answering(&self, request: &Request) -> Result<Option<i32>> {
+    pub fn command_if_answering(
+        &self,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<Option<i32>> {
         let Ok(Some(c)) = self.answering() else {
             return Ok(None);
         };
-        Client::command_on(c, request).map(Some)
+        Client::command_on(c, request, out, err).map(Some)
     }
 
-    /// `request` asked on `c`, its lines printed as they come (design D1,
-    /// D4).
-    fn command_on(mut c: Connection, request: &Request) -> Result<i32> {
+    /// `request` asked on `c`, its lines written on `out` and `err` as
+    /// they come (design D1, D4).
+    fn command_on(
+        mut c: Connection,
+        request: &Request,
+        out: &mut dyn std::io::Write,
+        err: &mut dyn std::io::Write,
+    ) -> Result<i32> {
         send(&mut c.writer, request)?;
         let closing = c.writer.try_clone()?;
         std::thread::spawn(move || {
@@ -514,7 +534,7 @@ impl Client {
             }
             let _ = closing.shutdown(std::net::Shutdown::Write);
         });
-        c.relay(&mut std::io::stdout(), &mut std::io::stderr())
+        c.relay(out, err)
     }
 }
 
