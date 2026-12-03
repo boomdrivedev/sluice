@@ -11,8 +11,21 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::host_process::client::Client;
+use crate::host_process::client::{Client, Unanswered};
 use crate::{Cli, Command};
+
+/// How long the Claude Code guard waits for `sluice host`'s judgment of a
+/// Bash call. Past it the guard says so and lets the call through, as it
+/// does where no host answers, so a slow host never stalls a push (the
+/// change `sluices-clients-reach-sluice-host-alone`, design "Each client's
+/// ask has a read deadline of its own").
+pub const GUARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long `sluice protect --list`, the session note's read, waits for
+/// `sluice host`'s answer. Past it the command says so and exits 3, as
+/// where no host answers, and the note says nothing, so a slow host never
+/// stalls a session's start.
+pub const PROTECTED_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `path` from `folder`, with no `.` in it: the path a read sends.
 pub fn from_folder(folder: &Path, path: &str) -> PathBuf {
@@ -418,7 +431,7 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     // The Claude Code guard's judgment is `sluice host`'s (the change
     // `sluices-clients-reach-sluice-host-alone`).
     if let Some(Command::Guard) = &cli.command {
-        return Some(guard(&mut std::io::stdin().lock(), out));
+        return Some(guard(&mut std::io::stdin().lock(), out, err));
     }
     // A session's command runs in sluice's host process: the command sends
     // its folder and prints what the host process sends as it comes, and
@@ -431,10 +444,12 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
 /// Bash command and the folder it runs in, judged by `sluice host`, which
 /// is started where none answers; the deny document printed on `out`
 /// where it refuses the call, and nothing where it lets it through or
-/// cannot be asked, which lets the call through. Its exit, 0 (the change
+/// cannot be asked, which lets the call through. A host that does not
+/// answer within [`GUARD_WAIT`] is said on `err`, and the call goes
+/// through. Its exit, 0 (the change
 /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
 /// asks sluice host through `sluice guard`").
-pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write) -> i32 {
+pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut text = String::new();
     if input.read_to_string(&mut text).is_err() {
         return 0;
@@ -459,8 +474,14 @@ pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write) -> i32 {
         folder,
         command: command.to_string(),
     };
-    let Ok(answered) = Client::host().and_then(|c| c.output(&request)) else {
-        return 0;
+    let answered = match Client::host().and_then(|c| c.output_within(&request, GUARD_WAIT)) {
+        Ok(answered) => answered,
+        Err(e) => {
+            if let Some(late) = e.downcast_ref::<Unanswered>() {
+                let _ = writeln!(err, "sluice guard: {late}; the call goes through");
+            }
+            return 0;
+        }
     };
     let reason = answered.stdout.trim();
     if answered.code != 0 || reason.is_empty() {
@@ -621,8 +642,17 @@ fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32
     if let Some(code) = settings_read(cli.json(), out, err) {
         return Some(code);
     }
+    // The session note's read has a deadline of its own.
+    let within = matches!(
+        request,
+        crate::host_process::protocol::Request::Protected { .. }
+    )
+    .then_some(PROTECTED_WAIT);
     let answered = Client::host()
-        .and_then(|c| c.output(&request))
+        .and_then(|c| match within {
+            Some(within) => c.output_within(&request, within),
+            None => c.output(&request),
+        })
         .map(|output| {
             let _ = out.write_all(output.stdout.as_bytes());
             let _ = out.flush();

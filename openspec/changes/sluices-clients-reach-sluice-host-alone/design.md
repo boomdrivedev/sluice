@@ -346,6 +346,19 @@ It answers the reason to refuse, or nothing. `sluice guard` prints the
 fails lets the call through, as the script does now with what it cannot
 read.
 
+### Each client's ask has a read deadline of its own
+
+A client in another tool's way waits for `sluice host`'s answer for a
+deadline of its own, short and named in the code, so a slow host never
+stalls a push or a session's start. `sluice guard` waits `GUARD_WAIT`,
+three seconds, for its judgment: past it, it says so on its standard
+error and lets the call through, as it does where no host answers.
+`sluice protect --list`, the session note's read, waits
+`PROTECTED_WAIT`, three seconds: past it, it says so and exits 3, as
+where no host answers, and the note says nothing. The deadline is the
+connection's read timeout for the one answer, and a host that passes it
+fails the ask as `Unanswered`, naming the host and the deadline.
+
 The parser moves into Rust with its cases as unit tests: the cases that
 `plugins/sluice/tests/hooks.sh` states today. The plugin's test keeps
 the filter's cases and checks that a match reaches a `sluice` on its

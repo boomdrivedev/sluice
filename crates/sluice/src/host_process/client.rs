@@ -40,6 +40,30 @@ use super::{environment, Paths};
 /// D2).
 pub const START_WAIT: Duration = Duration::from_secs(10);
 
+/// A host process that did not answer an ask within the ask's own read
+/// deadline (the change `sluices-clients-reach-sluice-host-alone`, design
+/// "Each client's ask has a read deadline of its own").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unanswered {
+    pub within: Duration,
+    pub version: String,
+    pub pid: u32,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "sluice's host process, sluice {} (pid {}), did not answer within {} ms",
+            self.version,
+            self.pid,
+            self.within.as_millis()
+        )
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
 /// How long a newer command waits for an older host process it asked to
 /// hand over to end: the time that process gives its tasks to finish the
 /// rounds they are in, and a start's wait after (design D8).
@@ -500,7 +524,13 @@ impl Client {
     /// process that ends before it answers, or answers with an error, is
     /// an error, in its words.
     pub fn output(&self, request: &Request) -> Result<Output> {
-        self.reach()?.output(request)
+        self.reach()?.output(request, None)
+    }
+
+    /// [`Client::output`], its answer waited for `within` at most: past
+    /// it, the error is an [`Unanswered`].
+    pub fn output_within(&self, request: &Request, within: Duration) -> Result<Output> {
+        self.reach()?.output(request, Some(within))
     }
 
     /// A session's command (the change `sluice-host-runs-a-sessions-checks`,
@@ -568,10 +598,12 @@ impl Connection {
     /// `sluice-host-answers-every-read`, design D1): what the command
     /// prints and its exit code. A host process that ends before it
     /// answers, or answers with an error, is an error, in its words and
-    /// naming its version.
-    fn output(&mut self, request: &Request) -> Result<Output> {
+    /// naming its version. One that does not answer `within`, where given,
+    /// is an [`Unanswered`].
+    fn output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
         let named = self.named.clone();
         send(&mut self.writer, request)?;
+        self.reader.get_ref().set_read_timeout(within)?;
         match receive::<Answer>(&mut self.reader) {
             Ok(Answer::Output(output)) => Ok(output),
             Ok(Answer::Error(words)) => bail!(
@@ -580,6 +612,19 @@ impl Connection {
                 named.pid
             ),
             Ok(other) => Err(unexpected(other)),
+            Err(e)
+                if within.is_some()
+                    && e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                        matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+                    }) =>
+            {
+                Err(Unanswered {
+                    within: within.unwrap_or_default(),
+                    version: named.version,
+                    pid: named.pid,
+                }
+                .into())
+            }
             Err(e) => bail!(
                 "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
                 named.version,
@@ -1273,7 +1318,7 @@ mod tests {
             branch: None,
         };
         let (mut closed, host) = connected("0.72.0", |theirs, _| drop(theirs));
-        let failed = closed.output(&ask).unwrap_err();
+        let failed = closed.output(&ask, None).unwrap_err();
         host.join().unwrap();
         assert!(
             format!("{failed:#}")
@@ -1285,12 +1330,48 @@ mod tests {
             assert!(matches!(request, Request::Status { .. }), "{request:?}");
             send(&mut theirs, &Answer::Error(words.into())).unwrap();
         });
-        let failed = older.output(&ask).unwrap_err();
+        let failed = older.output(&ask, None).unwrap_err();
         host.join().unwrap();
         assert!(
             format!("{failed:#}")
                 .contains(&format!("sluice 9.9.9 (pid 7), did not answer: {words}")),
             "{failed:#}"
+        );
+    }
+
+    /// The change `sluices-clients-reach-sluice-host-alone`, design "Each
+    /// client's ask has a read deadline of its own": an ask whose host
+    /// process reads it and does not answer within its deadline fails as
+    /// an [`Unanswered`], naming the host process and the deadline.
+    #[test]
+    fn an_ask_past_its_deadline_is_unanswered() {
+        let ask = Request::Protected {
+            folder: PathBuf::from("/w/a"),
+            json: true,
+        };
+        let (done, waiting) = std::sync::mpsc::channel::<()>();
+        let (mut slow, host) = connected("0.72.0", move |theirs, request| {
+            assert!(matches!(request, Request::Protected { .. }), "{request:?}");
+            let _ = waiting.recv();
+            drop(theirs);
+        });
+        let failed = slow
+            .output(&ask, Some(Duration::from_millis(50)))
+            .unwrap_err();
+        done.send(()).unwrap();
+        host.join().unwrap();
+        assert_eq!(
+            failed.downcast_ref::<Unanswered>(),
+            Some(&Unanswered {
+                within: Duration::from_millis(50),
+                version: "0.72.0".into(),
+                pid: 7,
+            }),
+            "{failed:#}"
+        );
+        assert_eq!(
+            failed.to_string(),
+            "sluice's host process, sluice 0.72.0 (pid 7), did not answer within 50 ms"
         );
     }
 

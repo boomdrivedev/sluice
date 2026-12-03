@@ -2,6 +2,20 @@
 
 ## ADDED Requirements
 
+### Requirement: The guard and the session note wait for sluice host a few seconds at most
+
+`sluice guard` SHALL wait for `sluice host`'s judgment for a deadline of its own, a few seconds, named in the code. Past it, it SHALL say so on its standard error and let the call through. `sluice protect --list` SHALL wait for `sluice host`'s answer for a deadline of its own, a few seconds. Past it, it SHALL say so and exit 3, and the session note SHALL say nothing. (`clients-never-fetch-or-start-a-tool@8aa9c57f19b2`)
+
+#### Scenario: A host that does not answer the guard
+
+- **WHEN** `sluice host` takes the guard's request and does not answer within the guard's deadline
+- **THEN** `sluice guard` says that the host did not answer within its deadline, prints nothing on its standard output, and exits 0
+
+#### Scenario: A host that does not answer the session note
+
+- **WHEN** `sluice host` takes `sluice protect --list --json` and does not answer within its deadline
+- **THEN** the command says that the host did not answer within its deadline and exits 3, and the plugin adds no note
+
 ### Requirement: The guard asks sluice host
 
 The plugin's Bash guard SHALL hand a Bash call that names `git` with `push`, `merge` or `update-ref`, or `gh` with `pr merge`, to `sluice guard`. `sluice guard` SHALL send the command and its folder to `sluice host`, which SHALL judge each destination by the patterns of the policy committed at the folder's head. The guard SHALL start no git and no `gh`. (`reads-go-through-the-resident@69134e5825d7`)
