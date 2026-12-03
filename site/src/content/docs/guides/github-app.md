@@ -153,8 +153,9 @@ ok      ruleset "main" on main lets only app 123456 through
 ```
 
 GitHub shows who may bypass a ruleset only to the repository's admins,
-so `sluice forge check` reads the ruleset with your own token, from `gh`
-or `GH_TOKEN`. It exits `1` and names what is wrong when anything is,
+so `sluice forge check` reads the ruleset with your own token, from
+`GH_TOKEN` or `GITHUB_TOKEN` in its environment: `GH_TOKEN=$(gh auth
+token) sluice forge check main` gives it the one `gh` holds. It exits `1` and names what is wrong when anything is,
 such as a second bypass left on the ruleset.
 
 ## GitHub's allowance of calls

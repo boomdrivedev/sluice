@@ -1095,9 +1095,18 @@ runs unless it is named. It says each thing it checked, and exits `1`
 when any fails, naming which.
 
 GitHub shows who may bypass a ruleset only to the ruleset's admins, so
-the check reads the rulesets with your own token: `GH_TOKEN`,
-`GITHUB_TOKEN`, or the one `gh` is signed in with. Everything else it
-reads as the app.
+the check reads the rulesets with your own token: the `GH_TOKEN`, else
+the `GITHUB_TOKEN`, of the command's environment. It asks `gh` for
+none: where neither is set, the check of each ruleset fails and says to
+set `GH_TOKEN`. Everything else it reads as the app.
+
+The check runs in sluice's host process, as `sluice init actions`,
+`sluice init codebuild` and `sluice pool check` do: the command sends
+its folder, its arguments, and its `GH_TOKEN`, `GITHUB_TOKEN`,
+`AWS_PROFILE` and `AWS_REGION` where they are set, and prints what the
+host process says. The host process reads the repository, runs the
+`[forge]` credential command and calls GitHub and AWS; the command
+itself opens no repository and starts no `git` and no `gh`.
 
 ```console
 $ sluice forge check main
@@ -1238,7 +1247,9 @@ walks through it.
 
 Reads each CodeBuild pool the policy at the branch's revision names back
 from AWS, as the host's [`[aws] profile`](/sluice/reference/configuration/#aws)
-reaches it, or `--profile <p>`. It fails where the branch's `trust`
+reaches it, or `--profile <p>`, else as the `AWS_PROFILE` and
+`AWS_REGION` of the command's environment, which the command sends to
+sluice's host process, where the check runs. It fails where the branch's `trust`
 names no signer a host signs as, since no host can then run its queue,
 and says which signer the hosts that may run its queue sign as. It
 says who it reaches AWS as. Each run
