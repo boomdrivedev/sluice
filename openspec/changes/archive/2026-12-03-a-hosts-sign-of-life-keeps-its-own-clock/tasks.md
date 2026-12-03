@@ -15,6 +15,6 @@ Each check runs through sluice: `sluice exec main -- <command>`.
 
 ## 3. The change
 
-- [ ] 3.1 Run `openspec validate a-hosts-sign-of-life-keeps-its-own-clock --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
-- [ ] 3.2 Run the gate's checks: `sluice exec main`.
-- [ ] 3.3 Archive the change with `openspec archive a-hosts-sign-of-life-keeps-its-own-clock`.
+- [x] 3.1 Run `openspec validate a-hosts-sign-of-life-keeps-its-own-clock --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
+- [x] 3.2 Run the gate's checks: `sluice exec main`.
+- [x] 3.3 Archive the change with `openspec archive a-hosts-sign-of-life-keeps-its-own-clock`.
