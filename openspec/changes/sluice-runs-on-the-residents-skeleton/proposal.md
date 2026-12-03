@@ -12,13 +12,15 @@ the person approved its design. Its section on sluice is this change's plan.
 
 ## What Changes
 
-- sluice takes every weir crate at weir's main `4ab932db`, and LiveStore
+- sluice takes every weir crate at weir's main `fb6e9003`, and LiveStore
   at weir's revision. That revision lands weir's fix
   `a-direct-child-looks-and-ends-with-its-grace`, which gives
   `DirectChild` a look that does not block and an end with the call's
   grace, and gives `Children` a count of its live children. It then lands
   weir's fix `a-stores-end-lets-its-locks-go`: a store's end returns only
-  once its locks are free.
+  once its locks are free. Last, it lands weir's fix
+  `a-core-call-can-answer-its-panic-as-words`: `Tasks::core_caught` gives
+  a core call's panic back to its caller as words.
 - `workers.rs` goes. `sluice host` starts each worker through `Children`. A
   command, a run's supervisor, a pool's job and the git hook start each
   process through `Direct`. Each seam of sluice's to a real program takes the
@@ -36,6 +38,11 @@ the person approved its design. Its section on sluice is this change's plan.
   skeleton's `tasks::runtime`, `Tasks` and its scopes. Each repository's
   thread becomes a task whose core calls run through `Tasks::core`. The
   store's own tracker and token take the resident's `Tasks`.
+- A core call that answers a client or a hook runs through
+  `Tasks::core_caught`, so its panic ends that request alone. The client
+  gets the words of the call that ended, the connection stops being
+  counted, a shared read lets its next ask call again, and the host serves
+  on, as on main.
 - A command's pause and its stop flag, with their 20 ms sleep loop, take the
   stop token.
 - `sluice host`'s idle check and its wake read `Children`'s count of live

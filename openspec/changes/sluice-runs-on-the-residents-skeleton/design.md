@@ -10,9 +10,10 @@ weir's specs `resident-children`, `resident-tasks`, `resident-test-kit` and
 `resident-waits` state what the skeleton does. This design cites them and
 does not restate them.
 
-What `weir-resident` gives at weir's main `4ab932db`, which lands weir's
-fixes `a-direct-child-looks-and-ends-with-its-grace` and
-`a-stores-end-lets-its-locks-go`:
+What `weir-resident` gives at weir's main `fb6e9003`, which lands weir's
+fixes `a-direct-child-looks-and-ends-with-its-grace`,
+`a-stores-end-lets-its-locks-go` and
+`a-core-call-can-answer-its-panic-as-words`:
 
 - `Children`, on a resident's edge. `Children::own(state, tasks, limit)`
   sweeps `children/` and holds the limit. `Children::start(call)` gives a
@@ -30,8 +31,10 @@ fixes `a-direct-child-looks-and-ends-with-its-grace` and
   weir-bounded.
 - The seam `Run`, whose `output(call)` is synchronous. `Children`,
   `Direct` and the kit's `Scripted` serve it.
-- `Tasks`, its scopes, `Tasks::core`, `tasks::runtime(blocking)` and
-  `Clock`.
+- `Tasks`, its scopes, `Tasks::core`, `Tasks::core_caught`,
+  `tasks::runtime(blocking)` and `Clock`. `Tasks::core_caught` runs a core
+  call as `Tasks::core` does, and gives its panic back as `Panicked`, which
+  holds the panic's words.
 - The feature `kit`: `kit::run(setup, test)` and a `Kit` with its state
   folder, clock, tasks, store, children, scripted child call and `serve`.
 - `wait::BACKSTOP`, 60 seconds.
@@ -82,14 +85,16 @@ landing, and works from the items that this design names.
 
 ## Decisions
 
-### sluice takes weir at 4ab932db
+### sluice takes weir at fb6e9003
 
 The workspace takes every weir crate at weir's main
-`4ab932dba7e9e4f0b9631b481fa0da7fd7dc59d3`, the landing of weir's fix
-`a-stores-end-lets-its-locks-go`, which comes after its fix
-`a-direct-child-looks-and-ends-with-its-grace`. A store's end returns only
-once its locks are free, and `OpenStore::shut` gives a `Result` that sluice
-reads. LiveStore's crates take the
+`fb6e9003a0214ffb1857bdd1a581f1d5f15c5ea9`, the landing of weir's fix
+`a-core-call-can-answer-its-panic-as-words`. It comes after weir's fixes
+`a-direct-child-looks-and-ends-with-its-grace` and
+`a-stores-end-lets-its-locks-go`. A store's end returns only once its locks
+are free, and `OpenStore::shut` gives a `Result` that sluice reads.
+`Tasks::core_caught` gives a core call's panic back to its caller as
+words. LiveStore's crates take the
 source and revision that weir's workspace names there
 (`each-tool-takes-livestores-rust-crates-at-weirs-source-and-revision`):
 `afterthought/livestore-contrib` at
@@ -284,6 +289,37 @@ outlives its call from a synchronous caller, so the seam is sluice's.
   shut opens its store under a new scope.
 - `IDLE_ASK` takes `wait::BACKSTOP`.
 
+### A core call's panic ends its request alone
+
+On main, each core call of a connection ran on tokio's blocking pool, and
+the edge answered a panic with words. `Tasks::core` hands a panic on to
+its caller, so a panic would end the connection's task with no answer.
+Three parts keep a panic to its one request:
+
+- Each core call that answers a client or a hook runs through
+  `Tasks::core_caught`, and answers its `Panicked` with the words that main
+  gave: "the read ended", "the wait ended", "the change ended", "the
+  command ended", "the judgment ended" to the git hook, "resolving the
+  folder", "finding the hooks folder", "writing the hook", "reading the
+  results" and "waiting for the start lock". The host serves the next
+  request. sluice writes no `catch_unwind` of its own.
+- A connection is counted open by a guard that its task holds. The guard's
+  drop subtracts it and nudges the idle check, on every end of the task, a
+  panic too. So a host that is no daemon still ends for being idle.
+- A shared read's call is held by a guard in its task. Where the task ends
+  with no answer, a panic too, the guard ends the call in flight: the key
+  leaves, and each ask that waits on it ends with no answer. The next ask
+  makes a call of its own, so no read of the folder waits for ever.
+
+The core calls of a repository's scheduler stay on `Tasks::core`: their
+panic reaches the scheduler, as section "sluice host's tasks run on the
+skeleton's Tasks" says. The binding of the host's settings stays on
+`Tasks::core` in a task of its own, whose end gives its words.
+
+Option not taken: one wrapper of sluice's own around `Tasks::core`. weir's
+call gives each tool the same form, and each call site keeps its own
+words.
+
 ### A command's pause waits on the stop token
 
 A command that `sluice host` runs for a client pauses through `Pause`.
@@ -363,6 +399,9 @@ never syncs and its clock is paused. It keeps its own harness.
   worktrunk driver's four and `wt_submit.rs`'s two take `Direct` too.
 - The sweep returns nothing of what it ended, so `sluice host`'s log lines
   of the groups that a stopped host left go.
+- weir's section gave no core call whose panic comes back as words, and a
+  host that serves clients needs one. weir's fix gives
+  `Tasks::core_caught`.
 
 ## Risks / Trade-offs
 
