@@ -3373,13 +3373,6 @@ mod edge {
         Call::new("supervisor", Command::new("sluice"))
     }
 
-    /// Until the edge no longer holds the run in `dir` as starting.
-    async fn heard(edge: &EdgeSupervisors<Fake>, dir: &Path) {
-        while edge.starting(dir) {
-            tokio::task::yield_now().await;
-        }
-    }
-
     /// A supervisor that says it holds its run is heard as started, and
     /// the run has no result of the edge's.
     #[test]
@@ -3440,8 +3433,10 @@ mod edge {
         edge(&[Does::Stopped], true, async |edge, dir, told, _, _| {
             edge.start("p1", &dir, call(), WITHIN, &super::System)
                 .unwrap();
-            heard(&edge, &dir).await;
-            tokio::task::yield_now().await;
+            // The host's stop returns once the edge's task of the start
+            // has ended.
+            edge.runs.stop().await;
+            assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
         });
@@ -3454,8 +3449,10 @@ mod edge {
         edge(&[], true, async |edge, dir, told, _, _| {
             edge.start("p1", &dir, call(), WITHIN, &super::System)
                 .unwrap();
-            heard(&edge, &dir).await;
-            tokio::task::yield_now().await;
+            // The host's stop returns once the edge's task of the start
+            // has ended.
+            edge.runs.stop().await;
+            assert!(!edge.starting(&dir));
             assert!(told.try_recv().is_err(), "an outcome was told");
             assert_eq!(read_ended(&dir).unwrap(), None);
         });
