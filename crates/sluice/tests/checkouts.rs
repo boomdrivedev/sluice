@@ -4,8 +4,8 @@
 //! supervisors and release commands would be processes of their own. Its
 //! ports, scratch, records, releases and previews are proven here in the
 //! test's own process, starting no process and no git; git's own part,
-//! what a checkout holds and how git lists and locks one, is
-//! `tests/profiles/places.rs`'s.
+//! what a checkout holds and how git lists and locks one, is the contract
+//! test `tests/end_to_end/git.rs::the_git_worktree_places_against_real_git`.
 
 mod support;
 
