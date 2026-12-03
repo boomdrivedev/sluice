@@ -239,17 +239,45 @@ pub(crate) async fn answer(
         repository.display()
     ));
     let stopped = Arc::new(AtomicBool::new(false));
-    let (sender, mut sent) = mpsc::unbounded_channel::<Answer>();
-    let mut running = {
+    let (sender, sent) = mpsc::unbounded_channel::<Answer>();
+    let running = {
         let (hosting, stopped) = (hosting.clone(), stopped.clone());
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
             run(&hosting, &repository, &dir, call, sender, stopped, runtime)
         })
     };
+    relay(
+        writer,
+        sent,
+        running,
+        super::closed(lines),
+        &hosting.stop,
+        &stopped,
+        json,
+    )
+    .await
+}
+
+/// Send the command's answers to its client as they come, then its
+/// `output` (design D1 to D4). Where the client closed its side, as its
+/// Ctrl-C does, the command is `stopped`, and what it says of its stop
+/// still reaches the client with its `output`. Where the client is gone,
+/// or the host process stops (`stop`), the command is stopped and no
+/// `output` is sent.
+async fn relay(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    mut sent: mpsc::UnboundedReceiver<Answer>,
+    mut running: tokio::task::JoinHandle<Output>,
+    closed: impl std::future::Future<Output = ()>,
+    stop: &tokio_util::sync::CancellationToken,
+    stopped: &AtomicBool,
+    json: bool,
+) -> Result<()> {
+    tokio::pin!(closed);
     // Whether the client closed its side, whether it reads no more, and
     // whether the host process stops.
-    let (mut closed, mut gone, mut stopping, mut drained) = (false, false, false, false);
+    let (mut shut, mut gone, mut stopping, mut drained) = (false, false, false, false);
     let ran = loop {
         tokio::select! {
             answer = sent.recv(), if !drained => match answer {
@@ -262,11 +290,11 @@ pub(crate) async fn answer(
                 None => drained = true,
             },
             ran = &mut running => break ran,
-            () = super::closed(lines), if !closed => {
-                closed = true;
+            () = &mut closed, if !shut => {
+                shut = true;
                 stopped.store(true, Ordering::SeqCst);
             }
-            () = hosting.stop.cancelled(), if !stopping => {
+            () = stop.cancelled(), if !stopping => {
                 stopping = true;
                 stopped.store(true, Ordering::SeqCst);
             }
@@ -641,5 +669,160 @@ impl Holding for Waiting {
 impl Drop for Waiting {
     fn drop(&mut self) {
         self.let_go();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    /// The answers a client reads until the host's side ends.
+    async fn read_all(client: tokio::io::DuplexStream) -> Vec<Answer> {
+        let mut lines = tokio::io::BufReader::new(client).lines();
+        let mut got = Vec::new();
+        while let Ok(Some(line)) = lines.next_line().await {
+            got.push(serde_json::from_str(&line).unwrap());
+        }
+        got
+    }
+
+    /// A session's command that says it checks, runs until it is stopped,
+    /// looking at its stop as its pause does, on the paused clock, then
+    /// says it was stopped and ends with Ctrl-C's exit.
+    fn command(
+        sender: mpsc::UnboundedSender<Answer>,
+        stopped: Arc<AtomicBool>,
+    ) -> tokio::task::JoinHandle<Output> {
+        tokio::spawn(async move {
+            let _ = sender.send(Answer::Stdout("checking\n".into()));
+            while !stopped.load(Ordering::SeqCst) {
+                tokio::time::sleep(LOOK).await;
+            }
+            let _ = sender.send(Answer::Stderr(
+                "stopped: the run was ended; nothing recorded".into(),
+            ));
+            Output {
+                stdout: String::new(),
+                stderr: Vec::new(),
+                code: crate::STOPPED,
+                pass: None,
+            }
+        })
+    }
+
+    /// The change `sluice-host-runs-a-sessions-checks`, design D4: a client
+    /// that closes its side of the connection, as its Ctrl-C does, stops
+    /// its command, and still hears what the command says of its stop and
+    /// its `output`.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_client_that_closes_its_side_stops_the_command_and_still_hears_it() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let (sender, sent) = mpsc::unbounded_channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let running = command(sender, stopped.clone());
+        let stop = tokio_util::sync::CancellationToken::new();
+        relay(&mut host, sent, running, async {}, &stop, &stopped, false)
+            .await
+            .expect("relayed");
+        drop(host);
+        assert!(stopped.load(Ordering::SeqCst));
+        let got = read_all(client).await;
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0], Answer::Stdout("checking\n".into()));
+        assert_eq!(
+            got[1],
+            Answer::Stderr("stopped: the run was ended; nothing recorded".into())
+        );
+        assert!(
+            matches!(&got[2], Answer::Output(o) if o.code == crate::STOPPED),
+            "{got:?}"
+        );
+    }
+
+    /// Design D4: a client that is gone, its connection read by none,
+    /// stops its command at the first answer that cannot reach it, and is
+    /// sent nothing more.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_client_that_is_gone_stops_the_command() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        drop(client);
+        let (sender, sent) = mpsc::unbounded_channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let running = command(sender, stopped.clone());
+        let stop = tokio_util::sync::CancellationToken::new();
+        relay(
+            &mut host,
+            sent,
+            running,
+            std::future::pending(),
+            &stop,
+            &stopped,
+            false,
+        )
+        .await
+        .expect("relayed");
+        assert!(stopped.load(Ordering::SeqCst));
+    }
+
+    /// Design D4 (`workers-end-with-their-owner@292e869158d6`): a host
+    /// process that stops stops a session's command and sends it no
+    /// `output`: its client reads the connection closed after what came
+    /// before, and says so
+    /// (`a_command_whose_host_process_ends_before_its_output_says_so`).
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_host_process_that_stops_stops_the_command_and_sends_no_output() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let (sender, sent) = mpsc::unbounded_channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let running = command(sender, stopped.clone());
+        let stop = tokio_util::sync::CancellationToken::new();
+        stop.cancel();
+        relay(
+            &mut host,
+            sent,
+            running,
+            std::future::pending(),
+            &stop,
+            &stopped,
+            false,
+        )
+        .await
+        .expect("relayed");
+        drop(host);
+        assert!(stopped.load(Ordering::SeqCst));
+        let got = read_all(client).await;
+        assert!(
+            got.iter().all(|a| !matches!(a, Answer::Output(_))),
+            "{got:?}"
+        );
+    }
+
+    /// The change `sluice-host-runs-a-sessions-checks`, design D3, D4: a
+    /// session's wait for a slot whose client stopped it lets its wait go
+    /// at its next look, so it is counted nowhere.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
+        let room = Shared::new(super::super::room::Room::new(1, 0));
+        let repository = PathBuf::from("/host/r.git");
+        let waiter = room.lock().wait(&repository, Some("main"));
+        assert_eq!(room.lock().waiting(Instant::now()).sessions, 1);
+        let mut waiting = Waiting {
+            room: room.clone(),
+            repository: repository.clone(),
+            branch: "main".into(),
+            waiter: Some(waiter),
+            said: None,
+            changed: room.subscribe(),
+            runtime: tokio::runtime::Handle::current(),
+            stopped: Arc::new(AtomicBool::new(true)),
+        };
+        assert!(matches!(waiting.next(Duration::ZERO), Ok(None)));
+        assert_eq!(
+            room.lock().waiting(Instant::now()).sessions,
+            0,
+            "counted nowhere"
+        );
+        assert!(waiting.next(Duration::ZERO).is_err(), "its wait is gone");
     }
 }
