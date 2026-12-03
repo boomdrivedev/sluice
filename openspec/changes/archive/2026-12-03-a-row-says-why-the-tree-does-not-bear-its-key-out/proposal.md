@@ -29,8 +29,8 @@ this one.
 
 ### Modified Capabilities
 
-- `verdict-report`: a check failed under a key the tree does not bear
-  out is listed failed, with why.
+- `verdict-report`: the report says why the tree does not bear a
+  check's key out.
 - `pull-request-status`: a check's row says why the tree does not bear
   a failed check's key out.
 

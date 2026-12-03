@@ -10,5 +10,5 @@ Each slow check runs through sluice: `sluice exec main -- <command>`.
 
 ## 2. The change
 
-- [ ] 2.1 Run `openspec validate a-row-says-why-the-tree-does-not-bear-its-key-out --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
-- [ ] 2.2 Archive the change with `openspec archive a-row-says-why-the-tree-does-not-bear-its-key-out`.
+- [x] 2.1 Run `openspec validate a-row-says-why-the-tree-does-not-bear-its-key-out --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
+- [x] 2.2 Archive the change with `openspec archive a-row-says-why-the-tree-does-not-bear-its-key-out`.
