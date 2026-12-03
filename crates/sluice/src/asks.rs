@@ -371,6 +371,25 @@ fn paced(cli: &Cli) -> (crate::Skipped, crate::Sleep, bool) {
 /// which the binary runs itself, and for a worktree's release that no
 /// host process answers.
 pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+    // 125: several worktrees are one act, which neither forecasts nor
+    // reports one worktree's last submission: refused before anything is
+    // asked or opened (the change `sluices-clients-reach-sluice-host-alone`).
+    if let Some(Command::Submit {
+        check,
+        status,
+        worktree,
+        ..
+    }) = &cli.command
+    {
+        if worktree.len() > 1 && (*check || *status) {
+            let flag = if *check { "--check" } else { "--status" };
+            let _ = writeln!(
+                out,
+                "sluice submit: {flag} takes one worktree; give --worktree once with it"
+            );
+            return Some(crate::USAGE);
+        }
+    }
     // A read is answered by sluice's host process: the command sends its
     // folder and prints the answer, and binds no repository (the change
     // `sluice-host-answers-every-read`, design D1, D2).

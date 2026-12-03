@@ -1645,3 +1645,139 @@ mod init_actions {
         });
     }
 }
+
+/// What each command opens and starts (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+/// are asks of sluice host").
+#[cfg(feature = "tools")]
+mod clients {
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    /// Every command but `sluice job`, `sluice supervise` and `sluice
+    /// credential` reaches `sluice host` and opens no repository itself: run
+    /// with a recording git, gh and wt first on its path, none of them is
+    /// started by the command's own process, whatever `sluice host` starts
+    /// for it. `sluice submit --check` with several worktrees is refused
+    /// before anything is asked.
+    #[test]
+    fn no_command_but_a_job_opens_a_repository() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(
+                &kit,
+                "e2e-clients",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+            );
+            let a = d.session("a");
+            let b = d.session("b");
+            let marks = support::folder(&kit, "e2e-clients-marks");
+            let bin = marks.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let log = marks.join("started");
+            for program in ["gh", "wt"] {
+                let path = bin.join(program);
+                std::fs::write(
+                    &path,
+                    format!(
+                        "#!/bin/sh\nprintf '%s\\t{program} %s\\n' \"$PPID\" \"$*\" >> '{}'\nexit 1\n",
+                        log.display()
+                    ),
+                )
+                .unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let a_at = a.to_str().unwrap();
+            let b_at = b.to_str().unwrap();
+            let commands: Vec<Vec<&str>> = vec![
+                vec![],
+                vec!["status"],
+                vec!["status", "--json"],
+                vec!["overview", "--json"],
+                vec!["inbox"],
+                vec!["confirm", "no-such-key"],
+                vec!["submit", "main", "--check", "--json"],
+                vec!["submit", "main", "--status", "--json"],
+                vec!["submit", "main", "--no-wait", "--json"],
+                vec!["wait", "main", "--timeout", "1s"],
+                vec!["withdraw", "999"],
+                vec!["step", "main"],
+                vec!["exec", "main", "--", "true"],
+                vec!["previews"],
+                vec!["release"],
+                vec!["protect", "--list"],
+                vec!["protect"],
+                vec!["forge", "check", "main"],
+                vec!["overview", "--json", "--watch", "--stdin"],
+                vec!["guard"],
+                vec!["hand-over"],
+            ];
+            for args in &commands {
+                let mut c = d.command(&a);
+                let path = c
+                    .get_envs()
+                    .find(|(k, _)| *k == "PATH")
+                    .and_then(|(_, v)| v.map(|v| v.to_os_string()))
+                    .unwrap();
+                let path = std::env::join_paths(
+                    std::iter::once(bin.clone()).chain(std::env::split_paths(&path)),
+                )
+                .unwrap();
+                c.env("PATH", path)
+                    .env("SLUICE_ROUND_SLEEP", "record")
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::fs::File::create(marks.join("errors")).unwrap());
+                let mut child = support::started(&kit, "sluice", c);
+                let pid = child.pid();
+                support::ended(&mut child);
+                let errors = std::fs::read_to_string(marks.join("errors")).unwrap();
+                assert!(
+                    !errors.contains("opens no repository itself"),
+                    "sluice {} was not asked of sluice host: {errors}",
+                    args.join(" ")
+                );
+                let git: Vec<String> = d
+                    .git
+                    .parented()
+                    .into_iter()
+                    .filter(|(p, _)| *p == pid)
+                    .map(|(_, call)| call)
+                    .collect();
+                assert!(
+                    git.is_empty(),
+                    "sluice {} started git: {git:#?}",
+                    args.join(" ")
+                );
+                let others: Vec<String> = std::fs::read_to_string(&log)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| l.split('\t').next() == Some(pid.to_string().as_str()))
+                    .map(str::to_string)
+                    .collect();
+                assert!(
+                    others.is_empty(),
+                    "sluice {} started {others:#?}",
+                    args.join(" ")
+                );
+            }
+
+            let mut c = d.command(&a);
+            c.args([
+                "submit",
+                "main",
+                "--check",
+                "--worktree",
+                a_at,
+                "--worktree",
+                b_at,
+            ]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(sluice::USAGE), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "sluice submit: --check takes one worktree; give --worktree once with it\n"
+            );
+        });
+    }
+}

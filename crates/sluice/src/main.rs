@@ -237,10 +237,25 @@ fn main() {
         finish(telemetry);
         std::process::exit(code);
     }
+    // A pool's job alone opens a repository in its own process: its
+    // machine runs no `sluice host` (the change
+    // `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+    // are asks of sluice host"). Every other command was asked of `sluice
+    // host` above.
+    if !matches!(cli.command, Some(Command::Job { .. })) {
+        let e = anyhow::anyhow!(
+            "`{}` is asked of sluice's host process, and opens no repository itself",
+            cli.words()
+        );
+        eprintln!("sluice: {e:#}");
+        sluice::asks::tell_json(json, &e);
+        finish(telemetry);
+        std::process::exit(3);
+    }
     let opened = repository_dir().and_then(|dir| {
         let program = std::env::current_exe()?;
         let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let bound = Bound::open_with(&dir, program.clone(), instance, retry.clone(), programs)?;
+        let bound = Bound::open_with(&dir, program, instance, retry.clone(), programs)?;
         // Design D17: a command asks sluice's host process for results.
         let bound = Bound {
             state: bound.state.map(|records| {
@@ -251,20 +266,13 @@ fn main() {
         // Record 0119 (design D11; rule core.49): a pool's job is its
         // runner's one work, and holds its run's room in its own process,
         // of no host's bound.
-        let bound = match &cli.command {
-            Some(Command::Job { .. }) => {
-                let common = bound.branch.common_dir()?;
-                Bound {
-                    tests: bound
-                        .tests
-                        .with_running(common.join("sluice-job").join("running")),
-                    ..bound
-                }
-            }
-            _ => bound,
-        };
-        let _ = (dir, program);
-        Ok(bound)
+        let common = bound.branch.common_dir()?;
+        Ok(Bound {
+            tests: bound
+                .tests
+                .with_running(common.join("sluice-job").join("running")),
+            ..bound
+        })
     });
     let bound = match opened {
         Ok(opened) => opened,
