@@ -320,3 +320,121 @@ fn on_branch(repo: &gix::Repository, head: &str, worktree: PathBuf) -> Result<Op
         head: Rev(at),
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::scratch_repo::ScratchRepo;
+
+    /// The files `git worktree add` writes for a worktree of the
+    /// repository whose common directory is `common`, named `id`, at the
+    /// folder `at`, its HEAD holding `head`.
+    fn linked(common: &Path, id: &str, at: &Path, head: &str) {
+        let admin = common.join("worktrees").join(id);
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::create_dir_all(at).unwrap();
+        std::fs::write(admin.join("HEAD"), format!("{head}\n")).unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        std::fs::write(
+            admin.join("gitdir"),
+            format!("{}\n", at.join(".git").display()),
+        )
+        .unwrap();
+        std::fs::write(at.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    }
+
+    /// A repository on `main`, its one commit: the repository and it.
+    fn on_main(name: &str) -> (ScratchRepo, Rev) {
+        let repo = ScratchRepo::new(name);
+        let main = repo.commit(&[], &[("README", "scratch\n")]);
+        repo.set_ref("refs/heads/main", &main);
+        std::fs::write(repo.git_dir().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        (repo, main)
+    }
+
+    /// 129, ADR 0024: the worktrees on a branch, read with no process, are
+    /// those `git worktree list` lists on a branch: the main worktree and
+    /// a linked one, each at its branch's revision; a locked one whose
+    /// folder is gone, which git keeps; and one on a branch with no commit
+    /// yet, at the null revision. A detached one, and one whose folder is
+    /// gone and which git would prune, are not.
+    #[test]
+    fn the_worktrees_on_a_branch_are_read_as_git_keeps_them() {
+        let (repo, main) = on_main("worktrees-on-a-branch");
+        let common = repo.git_dir();
+        for branch in ["unit/linked", "unit/gone", "unit/locked"] {
+            repo.set_ref(&format!("refs/heads/{branch}"), &main);
+        }
+        let at = |name: &str| repo.path().join(name);
+        linked(
+            &common,
+            "linked",
+            &at("linked"),
+            "ref: refs/heads/unit/linked",
+        );
+        linked(&common, "detached", &at("detached"), main.as_str());
+        linked(&common, "gone", &at("gone"), "ref: refs/heads/unit/gone");
+        std::fs::remove_dir_all(at("gone")).unwrap();
+        linked(
+            &common,
+            "locked",
+            &at("locked"),
+            "ref: refs/heads/unit/locked",
+        );
+        std::fs::write(common.join("worktrees/locked/locked"), "away").unwrap();
+        std::fs::remove_dir_all(at("locked")).unwrap();
+        linked(
+            &common,
+            "unborn",
+            &at("unborn"),
+            "ref: refs/heads/unit/unborn",
+        );
+
+        let mut read = GitWorktrees::new(&common).checked_out().unwrap();
+        read.sort_by(|a, b| a.branch.cmp(&b.branch));
+        let on = |worktree: PathBuf, branch: &str, head: &Rev| CheckedOut {
+            worktree,
+            branch: branch.into(),
+            head: head.clone(),
+        };
+        let null = Rev("0".repeat(40));
+        assert_eq!(
+            read,
+            [
+                on(repo.path().to_path_buf(), "main", &main),
+                on(at("linked"), "unit/linked", &main),
+                on(at("locked"), "unit/locked", &main),
+                on(at("unborn"), "unit/unborn", &null),
+            ]
+        );
+    }
+
+    /// Records 0120 and 0115: a folder is listed by what it is on disk,
+    /// whatever spells its path: the main worktree, a linked one, the same
+    /// reached through a link, and one whose folder is gone while git
+    /// keeps its entry; a folder git keeps no entry for is not, its entry
+    /// dropped with the folder left among them.
+    #[test]
+    fn a_folder_is_listed_whatever_spells_its_path() {
+        let (repo, main) = on_main("worktrees-listed");
+        let common = repo.git_dir();
+        let at = |name: &str| repo.path().join(name);
+        linked(&common, "linked", &at("linked"), main.as_str());
+        linked(&common, "gone", &at("gone"), main.as_str());
+        std::fs::remove_dir_all(at("gone")).unwrap();
+        std::os::unix::fs::symlink(repo.path(), at("link")).unwrap();
+        std::fs::create_dir_all(at("other")).unwrap();
+        let w = GitWorktrees::new(&common);
+
+        assert!(w.listed(repo.path()).unwrap());
+        assert!(w.listed(&at("linked")).unwrap());
+        assert!(w.listed(&at("link").join("linked")).unwrap());
+        assert!(w.listed(&at("gone")).unwrap());
+        assert!(!w.listed(&at("other")).unwrap());
+        std::fs::remove_dir_all(common.join("worktrees/linked")).unwrap();
+        assert!(at("linked").is_dir());
+        assert!(!w.listed(&at("linked")).unwrap());
+        assert!(!w.listed(&at("link").join("linked")).unwrap());
+    }
+}

@@ -73,10 +73,12 @@ use super::moon::{self, Moon};
 use crate::host_count::HostCount;
 use crate::host_process::room::{self, Room, Shared};
 use crate::instance::{HostCache, Instance};
-use crate::runs::{Ended, Request, RunState, Runs};
+use crate::runs::{Ended, Processes, Request, RunState, Runs};
 use crate::sessions::Sessions;
 
 mod engine;
+#[cfg(test)]
+mod profile_tests;
 
 pub use engine::{end_containers, PLACE_LABEL};
 
@@ -89,6 +91,8 @@ pub struct Context<'a> {
     pub toolchain: Option<&'a Path>,
     /// The cores the run is given.
     pub jobs: usize,
+    /// What runs each command to its end: the system's, or a unit's fake.
+    pub processes: &'a dyn Processes,
 }
 
 impl Context<'_> {
@@ -121,13 +125,16 @@ impl Context<'_> {
             return Ok(self.env.clone());
         }
         let argv = self.argv(&["env", "-0"]);
-        let out = crate::workers::command(&argv[0], "equip")
+        let mut command = crate::workers::command(&argv[0], "equip");
+        command
             .args(&argv[1..])
             .current_dir(&self.request.place.path)
             .env_clear()
             .envs(self.env)
-            .stdin(std::process::Stdio::null())
-            .worker_output()
+            .stdin(std::process::Stdio::null());
+        let out = self
+            .processes
+            .output(command, None)
             .with_context(|| format!("running {}", argv.join(" ")))?;
         if !out.status.success() {
             bail!(
@@ -248,11 +255,9 @@ pub struct Checks {
     /// Where the container engine is looked for, when not where the
     /// sandbox lets a run reach it.
     engines: Option<Vec<Endpoint>>,
-    /// The link the active system is read from, when not the host's.
-    system_link: Option<PathBuf>,
-    /// The program a sandboxed run's reports are streamed with, when not
-    /// the host's.
-    log: Option<PathBuf>,
+    /// How the look's calls reach the container engine: its sockets, or a
+    /// unit test's fake.
+    engine: Box<dyn engine::Transport>,
 }
 
 impl Checks {
@@ -267,8 +272,7 @@ impl Checks {
             room: std::cell::OnceCell::new(),
             pools: BTreeMap::new(),
             engines: None,
-            system_link: None,
-            log: None,
+            engine: Box::new(engine::Sockets),
         }
     }
 
@@ -279,6 +283,7 @@ impl Checks {
     }
 
     /// The same profile, keeping the host's session runs under `dir`.
+    #[cfg(test)]
     pub fn with_sessions(mut self, dir: PathBuf) -> Self {
         self.sessions = Some(Sessions::new(dir));
         self
@@ -319,6 +324,7 @@ impl Checks {
     /// The same profile, looking for the container engine at the unix
     /// sockets `sockets` in place of where the sandbox lets a run reach it
     /// (design D2).
+    #[cfg(test)]
     pub fn with_engine_sockets(self, sockets: Vec<PathBuf>) -> Self {
         self.with_engine_endpoints(sockets.into_iter().map(Endpoint::Unix).collect())
     }
@@ -326,36 +332,38 @@ impl Checks {
     /// The same profile, looking for the container engine at `endpoints`,
     /// and letting a sandboxed run reach it there, in place of the host's
     /// (design D5).
+    #[cfg(test)]
     pub fn with_engine_endpoints(mut self, endpoints: Vec<Endpoint>) -> Self {
         self.engines = Some(endpoints);
         self
     }
 
-    /// The same profile, reading the active system from the link at
-    /// `path` in place of the host's (design D8).
-    pub fn with_system_link(mut self, path: PathBuf) -> Self {
-        self.system_link = Some(path);
+    /// The same profile, its look's calls reaching the container engine
+    /// by `transport`: a unit test's fake.
+    #[cfg(test)]
+    pub(crate) fn with_engine_transport(mut self, transport: Box<dyn engine::Transport>) -> Self {
+        self.engine = transport;
         self
     }
 
-    /// The same profile, streaming a sandboxed run's reports with the
-    /// program at `path` in place of the host's `log` (design D5): how a
-    /// test stands for a log that cannot be streamed.
-    pub fn with_log(mut self, path: PathBuf) -> Self {
-        self.log = Some(path);
+    /// The same profile, its runs' supervisors, release commands, groups
+    /// and waits those of `processes`: a unit test's fake.
+    #[cfg(test)]
+    pub(crate) fn with_processes(
+        mut self,
+        processes: std::sync::Arc<dyn crate::runs::Processes>,
+    ) -> Self {
+        self.runs = self.runs.with_processes(processes);
         self
     }
 
-    /// The link the active system is read from: the one this profile was
-    /// given, else the one [`SYSTEM_LINK_VAR`] names, else the host's
-    /// [`SYSTEM_LINK`] (design D1, D8).
+    /// The link the active system is read from: the one
+    /// [`SYSTEM_LINK_VAR`] names, else the host's [`SYSTEM_LINK`] (design
+    /// D1, D8).
     fn system_link(&self) -> PathBuf {
-        match &self.system_link {
-            Some(p) => p.clone(),
-            None => std::env::var_os(SYSTEM_LINK_VAR)
-                .filter(|v| !v.is_empty())
-                .map_or_else(|| PathBuf::from(SYSTEM_LINK), PathBuf::from),
-        }
+        std::env::var_os(SYSTEM_LINK_VAR)
+            .filter(|v| !v.is_empty())
+            .map_or_else(|| PathBuf::from(SYSTEM_LINK), PathBuf::from)
     }
 
     /// Where the container engine is looked for: the endpoints this
@@ -760,18 +768,19 @@ fn toolchain(
     place: &Path,
     env: &BTreeMap<String, String>,
     script: &Path,
+    processes: &dyn Processes,
 ) -> Result<EquipStep> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| anyhow!("[tests] toolchain names no command"))?;
-    let out = match crate::workers::command(program, "equip")
+    let mut command = crate::workers::command(program, "equip");
+    command
         .args(args)
         .current_dir(place)
         .env_clear()
         .envs(env)
-        .stdin(std::process::Stdio::null())
-        .worker_output()
-    {
+        .stdin(std::process::Stdio::null());
+    let out = match processes.output(command, None) {
         Ok(out) => out,
         Err(e) => return Ok(failed(TOOLCHAIN, &format!("could not be run: {e}"), "")),
     };
@@ -853,16 +862,20 @@ pub struct Equipping<'a> {
     runner: Vec<moon::Step>,
     /// The steps run so far, in order.
     steps: Vec<EquipStep>,
+    /// What runs each step's command.
+    processes: &'a dyn Processes,
 }
 
 impl<'a> Equipping<'a> {
     /// The sequence for `request`'s place by its `[tests]`, each step run
-    /// with `env`, the toolchain's output kept in `script`. Runs nothing.
+    /// with `env` by `processes`, the toolchain's output kept in `script`.
+    /// Runs nothing.
     pub fn new(
         request: &'a RunRequest,
         env: &'a BTreeMap<String, String>,
         jobs: usize,
         script: &'a Path,
+        processes: &'a dyn Processes,
     ) -> Result<Self> {
         let toolchain = toolchain_argv(&request.tests)?;
         let runner = match text(&request.tests, "runner")? {
@@ -881,6 +894,7 @@ impl<'a> Equipping<'a> {
             script,
             runner,
             steps: Vec::new(),
+            processes,
         })
     }
 
@@ -889,9 +903,13 @@ impl<'a> Equipping<'a> {
     pub fn through(&mut self, stop: Through) -> Result<()> {
         while let Some(next) = self.next(stop) {
             let step = match next {
-                Next::Toolchain(argv) => {
-                    toolchain(argv, &self.request.place.path, self.env, self.script)?
-                }
+                Next::Toolchain(argv) => toolchain(
+                    argv,
+                    &self.request.place.path,
+                    self.env,
+                    self.script,
+                    self.processes,
+                )?,
                 Next::Runner(step) => (step.run)(&Moon, &self.context(), step.name),
             };
             self.steps.push(step);
@@ -948,6 +966,7 @@ impl<'a> Equipping<'a> {
             env: self.env,
             toolchain: sourced.then_some(self.script),
             jobs: self.jobs,
+            processes: self.processes,
         }
     }
 
@@ -1093,6 +1112,24 @@ fn environment(
                 env.insert(k.into(), v);
             }
         }
+    }
+    env
+}
+
+/// A run's command's environment: [`environment`], with `telemetry`, the
+/// variables that join what the checks export to the round (ADR 0014),
+/// and, under the sandbox, `TMPDIR` the place's scratch.
+fn run_environment(
+    request: &RunRequest,
+    jobs: usize,
+    caches: &[HostCache],
+    kind: Kind,
+    telemetry: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env = environment(request, jobs, caches);
+    env.extend(telemetry);
+    if kind == Kind::Sandbox {
+        env.insert("TMPDIR".into(), request.place.tmp.to_string_lossy().into());
     }
     env
 }
@@ -1353,26 +1390,22 @@ const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// (design D3): `no container engine answers: `, then each endpoint tried
 /// with what it said, or, where none was, the paths looked at. It runs as
 /// the process that would run the checks, so it finds what their run would
-/// reach.
-pub fn engine_unmet(endpoints: &[Endpoint]) -> Option<String> {
+/// reach. Each ping reaches its engine by `transport`.
+fn engine_unmet_over(transport: &dyn engine::Transport, endpoints: &[Endpoint]) -> Option<String> {
     let mut said = Vec::new();
     let mut looked = std::collections::BTreeSet::new();
     for e in endpoints {
-        let answer = match e {
-            Endpoint::Unix(socket) => {
-                if !socket.exists() {
-                    continue;
-                }
-                // A path and the path it resolves to are one socket.
-                let real = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.clone());
-                if !looked.insert(real) {
-                    continue;
-                }
-                ping(socket)
+        if let Endpoint::Unix(socket) = e {
+            if !socket.exists() {
+                continue;
             }
-            Endpoint::Tcp { port, tls, .. } => ping_tcp(&e.host_part(), *port, tls.as_ref()),
-        };
-        match answer {
+            // A path and the path it resolves to are one socket.
+            let real = std::fs::canonicalize(socket).unwrap_or_else(|_| socket.clone());
+            if !looked.insert(real) {
+                continue;
+            }
+        }
+        match transport.ping(e) {
             Ok(()) => return None,
             Err(why) => said.push(format!("{e} {why}")),
         }
@@ -1424,13 +1457,28 @@ fn ping(socket: &Path) -> Result<(), String> {
         Err(_) => return Err(format!("took no connection within {wait}")),
     };
     match said {
-        Ok(status) => match status.split_whitespace().nth(1) {
-            Some("200") => Ok(()),
-            Some(_) => Err(format!("answered {}", status.trim())),
-            None if status.trim().is_empty() => Err("closed the connection unanswered".into()),
-            None => Err(format!("answered {:?}", status.trim())),
-        },
+        Ok(status) => ping_said(&status),
         Err(e) => Err(io_words(&e, &wait)),
+    }
+}
+
+/// What an engine's answer to `GET /_ping` over a unix socket says, by the
+/// status line it began with: `Ok` for `200`, else what it did, in words.
+fn ping_said(status: &str) -> Result<(), String> {
+    match status.split_whitespace().nth(1) {
+        Some("200") => Ok(()),
+        Some(_) => Err(format!("answered {}", status.trim())),
+        None if status.trim().is_empty() => Err("closed the connection unanswered".into()),
+        None => Err(format!("answered {:?}", status.trim())),
+    }
+}
+
+/// What an engine's answer to `GET /_ping` at a TCP address says, by its
+/// `status`: `Ok` for `200`, else what it did, in words.
+fn ping_status(status: ureq::http::StatusCode) -> Result<(), String> {
+    match status.as_u16() {
+        200 => Ok(()),
+        _ => Err(format!("answered {status}")),
     }
 }
 
@@ -1466,8 +1514,7 @@ fn ping_tcp(host: &str, port: u16, tls: Option<&EngineTls>) -> Result<(), String
     };
     let agent: ureq::Agent = config.build().into();
     match agent.get(&format!("{scheme}://{host}:{port}/_ping")).call() {
-        Ok(r) if r.status() == 200 => Ok(()),
-        Ok(r) => Err(format!("answered {}", r.status())),
+        Ok(r) => ping_status(r.status()),
         Err(e) => Err(tcp_words(e, &wait)),
     }
 }
@@ -1552,7 +1599,11 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// caches, whatever the network (35; design D4). The grant names each
 /// shared folder a `<cache>`, as a declared cache is (design D1). Each refusal
 /// rule carries `mark`, the run's (139; design D4 of the change
-/// `a-check-its-executor-refused-has-no-outcome`).
+/// `a-check-its-executor-refused-has-no-outcome`). `user_tmp` is the
+/// user's own temporary directory, as [`user_tmp`] reads it of the
+/// system: the caller reads it, so the profile renders from what it is
+/// given.
+#[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
     limits: &Limits,
@@ -1561,10 +1612,11 @@ fn sandbox_profile(
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
+    user_tmp: Option<PathBuf>,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
-        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp())
+        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp)
     }
     .profile()
 }
@@ -1723,7 +1775,8 @@ fn not_run_exits(tests: &Settings) -> Result<Vec<i32>> {
 /// policy's `[tests]` and limits state it now, under the same executor,
 /// toolchain and environment its runs had, ports and the host's `caches`
 /// included; `None` when the policy names no release command. What the
-/// toolchain and the executor write goes in `dir`.
+/// toolchain and the executor write goes in `dir`, and its toolchain is
+/// entered through `processes`.
 pub fn release_request(
     place: &Place,
     tests: &Settings,
@@ -1731,6 +1784,7 @@ pub fn release_request(
     jobs: usize,
     caches: &[HostCache],
     dir: &Path,
+    processes: &dyn Processes,
 ) -> Result<Option<Request>> {
     let Some(release) = release_argv(tests)? else {
         return Ok(None);
@@ -1759,7 +1813,7 @@ pub fn release_request(
     // 95: the working copy was equipped by the run it releases; the
     // release enters its toolchain alone.
     if let Some(argv) = &tool_argv {
-        let step = toolchain(argv, &place.path, &env, &script)?;
+        let step = toolchain(argv, &place.path, &env, &script, processes)?;
         if !step.passed {
             bail!("{}: {}", step.step, step.words);
         }
@@ -1769,6 +1823,7 @@ pub fn release_request(
         env: &env,
         toolchain: tool_argv.is_some().then_some(script.as_path()),
         jobs,
+        processes,
     };
     let r: Vec<&str> = release.iter().map(String::as_str).collect();
     let mut argv = cx.argv(&r);
@@ -1781,7 +1836,7 @@ pub fn release_request(
         std::fs::write(
             &profile,
             // A release runs no check whose proof sluice reads.
-            sandbox_profile(place, limits, &[], caches, &[], engines, None).text,
+            sandbox_profile(place, limits, &[], caches, &[], engines, None, user_tmp()).text,
         )?;
         argv.splice(
             0..0,
@@ -1894,18 +1949,13 @@ impl Tests for Checks {
         let kind = choose(&request.limits)?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
         let jobs = self.instance.jobs();
-        let run_env = |caches: &[HostCache]| {
-            let mut env = environment(request, jobs, caches);
-            // ADR 0014: what the checks export is found beside the round.
-            env.extend(crate::telemetry::run_env(&[
-                ("sluice.place", &request.place.name),
-                ("sluice.revision", request.revision.as_str()),
-            ]));
-            if kind == Kind::Sandbox {
-                env.insert("TMPDIR".into(), request.place.tmp.to_string_lossy().into());
-            }
-            env
-        };
+        // ADR 0014: what the checks export is found beside the round.
+        let telemetry = crate::telemetry::run_env(&[
+            ("sluice.place", &request.place.name),
+            ("sluice.revision", request.revision.as_str()),
+        ]);
+        let run_env =
+            |caches: &[HostCache]| run_environment(request, jobs, caches, kind, telemetry.clone());
         let env = run_env(&self.instance.caches);
         // A session's place takes a new run each time, and keeps the last
         // (session-runs-1 clause 94).
@@ -1926,7 +1976,7 @@ impl Tests for Checks {
         let script = dir.join("toolchain.sh");
         // 147: equipped up to the version check before the runner is
         // asked anything, and through the setup only where it runs a check.
-        let mut equipping = Equipping::new(request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         let cx = equipping.context();
         let sourced = cx.toolchain.is_some();
@@ -2000,6 +2050,7 @@ impl Tests for Checks {
                     env: &env,
                     toolchain: sourced.then_some(script.as_path()),
                     jobs,
+                    processes: self.runs.processes(),
                 };
                 Some(super::moon::store(
                     &request.place.path,
@@ -2033,7 +2084,7 @@ impl Tests for Checks {
             Kind::Open => (None, None),
             Kind::Sandbox => {
                 let mark = run_mark(&dir, started_ms);
-                let log = self.log.clone().unwrap_or_else(|| PathBuf::from(LOG));
+                let log = PathBuf::from(LOG);
                 let watch = watch_argv(&log, &mark);
                 (Some(mark), Some(watch))
             }
@@ -2066,6 +2117,7 @@ impl Tests for Checks {
                         false => Vec::new(),
                     },
                     mark.as_deref(),
+                    user_tmp(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -2136,7 +2188,7 @@ impl Tests for Checks {
         if !limits.docker {
             return Ok(None);
         }
-        Ok(engine_unmet(&self.engines()))
+        Ok(engine_unmet_over(self.engine.as_ref(), &self.engines()))
     }
 
     /// 84, 114, record 0097 (design D3, D4): the system the run noted as
@@ -2214,17 +2266,7 @@ impl Tests for Checks {
         let mut dependencies = Vec::new();
         let mut failed_by = Vec::new();
         let (mut tasks, not_run) = match &ended.error {
-            Some(e) => (
-                Vec::new(),
-                meta.targets
-                    .iter()
-                    .map(|t| NotRun {
-                        task: t.clone(),
-                        reason: e.clone(),
-                        key: None,
-                    })
-                    .collect(),
-            ),
+            Some(e) => (Vec::new(), could_not_start(&meta, e)),
             None => match meta.runner.as_str() {
                 "moon" => {
                     // 66: in a run its time limit ended, nothing is read
@@ -2652,7 +2694,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         Moon.kept_out(&equipping.context())
     }
@@ -2695,7 +2737,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.ready(Through::Reading)?;
         Moon.reads(&equipping.context(), &reading.pairs)
     }
@@ -2731,7 +2773,7 @@ impl Tests for Checks {
         let jobs = self.instance.jobs();
         let env = environment(&request, jobs, &self.instance.caches);
         let script = scratch.0.join("toolchain.sh");
-        let mut equipping = Equipping::new(&request, &env, jobs, &script)?;
+        let mut equipping = Equipping::new(&request, &env, jobs, &script, self.runs.processes())?;
         equipping.through(equip.through)?;
         Ok(equipping.equipped())
     }
@@ -2843,6 +2885,19 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
     (tasks, Vec::new())
 }
 
+/// Could-not-run-1 114: each check of a run whose runner never started,
+/// which judged nothing, with why it could not start.
+fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
+    meta.targets
+        .iter()
+        .map(|t| NotRun {
+            task: t.clone(),
+            reason: why.to_string(),
+            key: None,
+        })
+        .collect()
+}
+
 /// Why a check that exited `code` could not run.
 pub fn not_run_reason(code: i32) -> String {
     format!("exited {code}, which [tests] not_run names: it could not run here")
@@ -2859,6 +2914,275 @@ fn took_ms(started: &str, ended: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The record of a `command` run of `targets` on an open executor,
+    /// its policy's `not_run` exits `not_run`.
+    fn meta(targets: &[&str], not_run: &[i32]) -> Meta {
+        serde_json::from_value(serde_json::json!({
+            "runner": "command",
+            "revision": "c0ffee",
+            "place": "/place",
+            "targets": targets,
+            "executor": {"kind": "open", "confined": false},
+            "host": "host-a",
+            "not_run": not_run,
+        }))
+        .unwrap()
+    }
+
+    /// How a run ended: its exit, whether its limit ended it, and why it
+    /// could not start, 300 ms after it began.
+    fn ended(exit: Option<i32>, timed_out: bool, error: Option<&str>) -> Ended {
+        Ended {
+            exit,
+            signal: None,
+            timed_out,
+            error: error.map(str::to_string),
+            started: "2026-12-02T10:00:00.000Z".into(),
+            ended: "2026-12-02T10:00:00.300Z".into(),
+        }
+    }
+
+    /// 153 (design D6): a finished run of the `command` runner is timed as
+    /// its one check, from the run's own start to its end, with its
+    /// outcome; a command that fails is timed the same, and its result
+    /// takes the same time.
+    #[test]
+    fn a_command_run_is_timed_by_its_start_and_end() {
+        for (exit, state, outcome) in [
+            (0, TaskState::Passed, Outcome::Pass),
+            (3, TaskState::Failed, Outcome::Fail),
+        ] {
+            let (m, e) = (meta(&["make test"], &[]), ended(Some(exit), false, None));
+            let timed = command_timed(&m, &e);
+            assert_eq!(timed.len(), 1, "{timed:?}");
+            let t = &timed[0];
+            assert_eq!(
+                (t.target.as_str(), t.state, t.exit),
+                ("make test", state, Some(exit))
+            );
+            assert_eq!(
+                (t.started.as_deref(), t.ended.as_deref()),
+                (Some(e.started.as_str()), Some(e.ended.as_str()))
+            );
+            let (results, not_run) = command_result(&m, &e);
+            assert!(not_run.is_empty());
+            assert_eq!(results[0].outcome, outcome);
+            assert_eq!(results[0].took_ms, Some(300));
+        }
+    }
+
+    /// Could-not-run-1 114: a check whose program could not be started
+    /// did not judge it: it is timed by nothing, and named as not run with
+    /// why it could not start, so no fail is recorded under its key.
+    #[test]
+    fn a_check_that_could_not_start_judged_nothing() {
+        let m = meta(&["true"], &[]);
+        let why = "starting bash: No such file or directory";
+        assert!(command_timed(&m, &ended(None, false, Some(why))).is_empty());
+        let not_run = could_not_start(&m, why);
+        assert_eq!(not_run.len(), 1);
+        assert_eq!(
+            (not_run[0].task.as_str(), not_run[0].reason.as_str()),
+            ("true", why)
+        );
+    }
+
+    /// 66: a run over its time limit is ended with no outcome observed.
+    #[test]
+    fn a_run_its_limit_ended_observed_nothing() {
+        let (results, not_run) =
+            command_result(&meta(&["sleep 300"], &[]), &ended(None, true, None));
+        assert!(results.is_empty() && not_run.is_empty());
+    }
+
+    /// Could-not-run-1 114: an exit the policy's `not_run` names says the
+    /// check could not run here, so no fail is under its key. Any other
+    /// exit is the check's own.
+    #[test]
+    fn an_exit_the_policy_names_records_no_fail() {
+        let m = meta(&["make test"], &[77]);
+        let (results, not_run) = command_result(&m, &ended(Some(77), false, None));
+        assert!(results.is_empty(), "{results:?}");
+        assert_eq!(not_run.len(), 1);
+        assert_eq!(not_run[0].task, "make test");
+        assert!(not_run[0].reason.contains("exited 77"), "{not_run:?}");
+        let (results, not_run) = command_result(&m, &ended(Some(1), false, None));
+        assert!(not_run.is_empty());
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].outcome, Outcome::Fail);
+    }
+
+    /// 84, 114, record 0097 (design D4, D5): a run whose system's link
+    /// moved from one store path to another says the host's system was
+    /// switched, naming both; a link that stood, or that went, since a
+    /// switch replaces the link and never removes it, says nothing.
+    #[test]
+    fn a_switch_names_both_systems_and_a_link_that_stood_or_went_none() {
+        let (a, b) = (Path::new("/nix/store/aaa"), Path::new("/nix/store/bbb"));
+        assert_eq!(
+            switch(Some(a), Some(b)).as_deref(),
+            Some("the host's system was switched during the run, from /nix/store/aaa to /nix/store/bbb")
+        );
+        assert_eq!(switch(Some(a), Some(a)), None);
+        assert_eq!(switch(Some(a), None), None);
+        assert_eq!(switch(None, Some(b)), None);
+    }
+
+    /// 83, 84: a limit the open executor cannot hold refuses the run
+    /// before anything runs, naming the limit; a network the policy allows
+    /// needs no holding.
+    #[test]
+    fn the_open_executor_refuses_what_it_cannot_hold() {
+        let refused = |limits: Limits, word: &str| {
+            let e = format!("{:#}", choose(&limits).unwrap_err());
+            assert!(e.contains(word), "{word}: {e}");
+        };
+        refused(
+            Limits {
+                memory: Some(1 << 30),
+                ..Limits::default()
+            },
+            "memory",
+        );
+        for network in [Network::Denied, Network::Localhost] {
+            refused(
+                Limits {
+                    network: Some(network),
+                    ..Limits::default()
+                },
+                "network",
+            );
+        }
+        refused(
+            Limits {
+                executor: Some("container".into()),
+                ..Limits::default()
+            },
+            "container",
+        );
+        // On macOS the sandbox cannot hold memory; where it is not built
+        // yet, it refuses the run for that.
+        refused(
+            Limits {
+                executor: Some("sandbox".into()),
+                memory: Some(1 << 30),
+                ..Limits::default()
+            },
+            if cfg!(target_os = "macos") {
+                "memory"
+            } else {
+                "not built"
+            },
+        );
+        assert!(choose(&Limits {
+            network: Some(Network::Allowed),
+            ..Limits::default()
+        })
+        .is_ok());
+    }
+
+    /// 60: a run whose folder is gone, its place released or the folder
+    /// removed, has no outcome: its progress reads as lost, so the round
+    /// runs its checks again, and never fails for it.
+    #[test]
+    fn a_run_whose_folder_is_gone_reads_as_lost() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("run-gone");
+        let checks = Checks::new(
+            &host.dir("repo.git"),
+            PathBuf::from("sluice"),
+            Instance::from_file(None, 4).unwrap(),
+        );
+        let run = RunHandle("p1".into());
+        assert!(matches!(checks.progress(&run).unwrap(), Progress::Lost));
+        assert!(checks.tasks(&run).unwrap().is_empty());
+    }
+
+    /// 139, record 0072 (design D6): what the sandbox refused a run is read
+    /// from the reports of the run's mark that its watch kept, and from
+    /// nothing a check printed. A run with no mark, as an open one is,
+    /// refuses nothing; a watch that said why it could not read leaves the
+    /// refusals unread, with its words; a watch that kept no report of the
+    /// run's mark refuses nothing.
+    #[test]
+    fn a_runs_refusals_are_read_from_its_watch() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("refusals-read");
+        let checks = Checks::new(
+            &host.dir("repo.git"),
+            PathBuf::from("sluice"),
+            Instance::from_file(None, 4).unwrap(),
+        );
+        let run = |name: &str, mark: Option<&str>, files: &[(&str, &str)]| -> RunHandle {
+            let dir = checks.runs().dir(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut meta = serde_json::to_value(meta(&["exit 1"], &[])).unwrap();
+            if let Some(mark) = mark {
+                meta["mark"] = mark.into();
+            }
+            let request = crate::runs::Request {
+                argv: vec!["sh".into(), "-c".into(), "exit 1".into()],
+                cwd: "/place".into(),
+                env: BTreeMap::new(),
+                limit: None,
+                grace: 1,
+                meta,
+                release: None,
+                watch: None,
+            };
+            std::fs::write(
+                dir.join("request.json"),
+                serde_json::to_vec(&request).unwrap(),
+            )
+            .unwrap();
+            for (file, text) in files {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            RunHandle(name.into())
+        };
+        assert_eq!(
+            checks.refused(&run("open", None, &[])).unwrap(),
+            Refusals::None
+        );
+        assert_eq!(
+            checks
+                .refused(&run(
+                    "unread",
+                    Some("m1"),
+                    &[("watch-error", "no log here\n")]
+                ))
+                .unwrap(),
+            Refusals::Unread("no log here".into())
+        );
+        assert_eq!(
+            checks
+                .refused(&run("clean", Some("m1"), &[("watch.out", "")]))
+                .unwrap(),
+            Refusals::None
+        );
+    }
+
+    /// C.3: a sandboxed command may open a pseudo-terminal, as a test that
+    /// starts a terminal multiplexer does: the profile opens `/dev/ptmx`,
+    /// and the `ttys` it gives.
+    #[test]
+    fn the_seatbelt_profile_lets_a_command_open_a_pseudo_terminal() {
+        let host = Host::new("pseudo-terminal");
+        let place = host.place("a");
+        let reach = sandbox_reach(
+            &place,
+            &sandbox(Some(Network::Denied), false),
+            &[],
+            &[],
+            &[],
+            Vec::new(),
+            None,
+        );
+        let profile = seatbelt(&reach, false);
+        assert!(profile.contains("(literal \"/dev/ptmx\")"), "{profile}");
+        assert!(profile.contains("(regex #\"^/dev/ttys\")"), "{profile}");
+    }
 
     /// A launcher that says which it is in `calls` at each call.
     struct Named(&'static str, std::rc::Rc<std::cell::RefCell<Vec<String>>>);
@@ -3076,6 +3400,73 @@ mod tests {
             network,
             docker,
         }
+    }
+
+    /// 31, 32, 34 (ADR 0016;
+    /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`):
+    /// two candidates' stacks side by side under the sandbox. Each run's
+    /// profile lets it reach the container engine's socket, listen and
+    /// connect on localhost, where its own server and the other's answer,
+    /// and start a browser, whose one socket is in the user's own
+    /// temporary directory. Each writes its own place and scratch and
+    /// never the other's, and both runs are given one grant.
+    #[test]
+    fn two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places() {
+        let host = Host::new("two-stacks");
+        let engine = host.dir("engine").join("docker.sock");
+        let user_tmp = std::fs::canonicalize(host.dir("user-tmp")).unwrap();
+        let profile = |place: &Place| {
+            sandbox_reach(
+                place,
+                &sandbox(Some(Network::Localhost), true),
+                &[],
+                &[],
+                &[],
+                vec![Endpoint::Unix(engine.clone())],
+                Some(user_tmp.clone()),
+            )
+            .profile()
+        };
+        let (a, b) = (host.place("a"), host.place("b"));
+        let (of_a, of_b) = (profile(&a), profile(&b));
+        let named = |p: &Path| [p.to_path_buf(), resolved(p)];
+        for (own, other, p) in [(&a, &b, &of_a), (&b, &a, &of_b)] {
+            let text = &p.text;
+            assert!(
+                text.contains(&format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{}\")))",
+                    engine.display()
+                )),
+                "the engine's socket: {text}"
+            );
+            assert!(
+                text.contains("(allow network-bind network-inbound (local ip \"localhost:*\"))")
+                    && text.contains("(allow network-outbound (remote ip \"localhost:*\"))"),
+                "localhost: {text}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "(regex #\"^{}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)",
+                    regex_quote(&user_tmp.to_string_lossy())
+                )),
+                "the browser's socket: {text}"
+            );
+            for dir in [&own.path, &own.tmp] {
+                let real = resolved(dir);
+                assert!(
+                    text.contains(&format!("(subpath \"{}\")", real.display())),
+                    "{text}"
+                );
+            }
+            for dir in [&other.path, &other.tmp].into_iter().flat_map(|d| named(d)) {
+                assert!(
+                    !text.contains(&*dir.to_string_lossy()),
+                    "{}: {text}",
+                    dir.display()
+                );
+            }
+        }
+        assert_eq!(of_a.grant, of_b.grant);
     }
 
     /// 83, 138, design D1 (the check-grant spec's "The grant is the
@@ -3353,6 +3744,7 @@ mod tests {
                 shared,
                 Vec::new(),
                 None,
+                None,
             )
             .text
             .split("(subpath \"")
@@ -3419,6 +3811,7 @@ mod tests {
                 &[],
                 store.as_slice(),
                 Vec::new(),
+                None,
                 None,
             )
             .text
@@ -3531,7 +3924,8 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let fake = crate::runs::fake::Host::new();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         e.runner = Moon::sequence(true);
         assert_eq!(
             walk(&mut e, Through::Reading, ""),
@@ -3550,7 +3944,8 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let fake = crate::runs::fake::Host::new();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         e.runner = Moon::sequence(false);
         assert_eq!(
             walk(&mut e, Through::Running, ""),
@@ -3564,11 +3959,12 @@ mod tests {
     fn the_command_runner_is_equipped_by_its_toolchain_alone() {
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
+        let fake = crate::runs::fake::Host::new();
         let request = run_request(equipped_by("command", true));
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         assert_eq!(walk(&mut e, Through::Running, ""), ["toolchain"]);
         let request = run_request(equipped_by("command", false));
-        let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+        let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
         assert!(walk(&mut e, Through::Running, "").is_empty());
     }
 
@@ -3580,8 +3976,9 @@ mod tests {
         let request = run_request(equipped_by("moon", true));
         let env = BTreeMap::new();
         let script = Path::new("/w-tmp/toolchain.sh");
+        let fake = crate::runs::fake::Host::new();
         let fresh = || {
-            let mut e = Equipping::new(&request, &env, 1, script).unwrap();
+            let mut e = Equipping::new(&request, &env, 1, script, &*fake).unwrap();
             e.runner = Moon::sequence(true);
             e
         };
@@ -3637,6 +4034,44 @@ mod tests {
         );
     }
 
+    /// ADR 0014, 35: a run's command is given the telemetry variables that
+    /// join its checks to the round, beside its place's own; under the
+    /// sandbox its temporary folder is its scratch, and in the open the
+    /// caller's.
+    #[test]
+    fn a_runs_environment_takes_its_telemetry_and_under_seatbelt_its_scratch() {
+        let request = run_request(equipped_by("command", false));
+        let caller = [("PATH", "/usr/bin"), ("TMPDIR", "/caller-tmp")]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let telemetry: BTreeMap<String, String> = [
+            (
+                "OTEL_RESOURCE_ATTRIBUTES",
+                "sluice.place=p,sluice.revision=c0ffee",
+            ),
+            (
+                "TRACEPARENT",
+                "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+            ),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into();
+        let env = |kind| {
+            with_run_env(caller.clone().into(), || {
+                run_environment(&request, 4, &[], kind, telemetry.clone())
+            })
+        };
+        for kind in [Kind::Open, Kind::Sandbox] {
+            let env = env(kind);
+            for (k, v) in &telemetry {
+                assert_eq!(env.get(k), Some(v), "{kind:?}: {k}");
+            }
+            assert_eq!(env["SLUICE_CHECKOUT"], "/w", "{kind:?}");
+            assert_eq!(env["SLUICE_PORT_WEB"], "20000", "{kind:?}");
+        }
+        assert_eq!(env(Kind::Sandbox)["TMPDIR"], "/w-tmp");
+        assert_eq!(env(Kind::Open)["TMPDIR"], "/caller-tmp");
+    }
+
     /// Session-runs-1 clause 95: a session's place's release, built now
     /// from the policy's `[tests]`, runs in the place with the environment
     /// its runs had, its ports and short name among it, under the open
@@ -3655,9 +4090,18 @@ mod tests {
             ]),
         };
         let tests = Settings::from([("release".into(), Setting::Text("scripts/down".into()))]);
-        let built = release_request(&place, &tests, &Limits::default(), 2, &[], &dir.join("r"))
-            .unwrap()
-            .expect("the policy names a release");
+        let host = crate::runs::fake::Host::new();
+        let built = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.join("r"),
+            host.as_ref(),
+        )
+        .unwrap()
+        .expect("the policy names a release");
         assert_eq!(built.cwd, place.path);
         assert_eq!(
             built.release.as_deref(),
@@ -3681,8 +4125,831 @@ mod tests {
             2,
             &[],
             &dir.join("r"),
+            host.as_ref(),
         );
         assert!(none.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 95: a release enters its toolchain alone, through the host's
+    /// processes: what the toolchain prints is the script the release runs
+    /// under, and a toolchain that fails refuses the release in its words.
+    #[test]
+    fn a_releases_toolchain_is_entered_through_the_hosts_processes() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let place = Place {
+            name: "session//w".into(),
+            path: dir.path().join("w"),
+            tmp: dir.path().join("tmp"),
+            env: BTreeMap::new(),
+        };
+        let tests = Settings::from([
+            ("release".into(), Setting::Text("scripts/down".into())),
+            (
+                "toolchain".into(),
+                Setting::List(vec!["devenv".into(), "print-dev-env".into()]),
+            ),
+        ]);
+        let host = crate::runs::fake::Host::new();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        host.running(move |c, _| {
+            let args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into()).collect();
+            seen.lock().unwrap().push(args);
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"export PATH=/tools\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        });
+        let built = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.path().join("r"),
+            host.as_ref(),
+        )
+        .unwrap()
+        .expect("the policy names a release");
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].iter().any(|a| a == "print-dev-env"), "{asked:?}");
+        let script = dir.path().join("r/toolchain.sh");
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            "export PATH=/tools\n"
+        );
+        let release = built.release.expect("a release command").join(" ");
+        assert!(release.contains(&*script.to_string_lossy()), "{release}");
+
+        host.running(|_, _| {
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(1 << 8),
+                stdout: Vec::new(),
+                stderr: b"devenv: no such shell\n".to_vec(),
+            })
+        });
+        let e = release_request(
+            &place,
+            &tests,
+            &Limits::default(),
+            2,
+            &[],
+            &dir.path().join("r"),
+            host.as_ref(),
+        )
+        .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.starts_with("toolchain: "), "{e}");
+        assert!(e.contains("devenv: no such shell"), "{e}");
+    }
+
+    /// A host of 8 cores whose bound is 2, declaring `caches`.
+    fn instance(caches: Vec<HostCache>) -> Instance {
+        Instance {
+            bound: 2,
+            reserved: 0,
+            processors: 8,
+            forge: None,
+            signing: None,
+            peers: Default::default(),
+            systems: None,
+            caches,
+            expire_after: sluice_core::EXPIRE_AFTER,
+            telemetry: None,
+            aws: Default::default(),
+            managed: false,
+        }
+    }
+
+    /// The check profile of `host`'s repository, on a host that declares
+    /// `caches`, holding its runs' parts of a room of its own, each run's
+    /// supervisor, release and group those of `fake`.
+    fn faked(
+        host: &Host,
+        caches: Vec<HostCache>,
+        fake: std::sync::Arc<crate::runs::fake::Host>,
+    ) -> Checks {
+        Checks::new(&host.dir("repo.git"), "sluice".into(), instance(caches))
+            .with_running(host.dir("running"))
+            .with_processes(fake)
+    }
+
+    /// `request` started by `checks` on a part of its room.
+    fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
+        let part = checks
+            .hold(RunKind::Queue, "main")
+            .unwrap()
+            .expect("a part of the room");
+        checks.start(request, part).unwrap()
+    }
+
+    /// The `command` runner's `[tests]` running `command`.
+    fn command_tests(command: &str) -> Settings {
+        Settings::from([
+            ("runner".into(), Setting::Text("command".into())),
+            ("command".into(), Setting::Text(command.into())),
+        ])
+    }
+
+    /// A run in the place `name` under `host` of `tests`, its checkout and
+    /// scratch made.
+    fn placed(host: &Host, name: &str, tests: Settings) -> RunRequest {
+        RunRequest {
+            place: Place {
+                name: name.into(),
+                ..host.place(name)
+            },
+            tests,
+            ..run_request(Settings::new())
+        }
+    }
+
+    /// 35: a command `[tests] cold` lists is given none of the host's
+    /// declared variables, nor is its release; a command it does not list
+    /// is given them.
+    #[test]
+    fn a_cold_command_gets_no_cache() {
+        let host = Host::new("cold-command");
+        let caches = vec![HostCache {
+            dir: "/caches/sccache".into(),
+            socket: None,
+            env: [("SCCACHE_DIR".to_string(), "/caches/sccache".to_string())].into(),
+        }];
+        let checks = faked(&host, caches, crate::runs::fake::Host::new());
+        let probe = "env > \"$SLUICE_TMP/env\"";
+        let given = |name: &str, cold: &str| {
+            let mut tests = command_tests(probe);
+            tests.insert("cold".into(), Setting::List(vec![cold.to_string()]));
+            let run = started(&checks, &placed(&host, name, tests));
+            checks.runs().request(&run.0).unwrap().env
+        };
+        assert!(
+            !given("p1", probe).contains_key("SCCACHE_DIR"),
+            "a cold command got the cache"
+        );
+        assert_eq!(
+            given("p2", "tests/bench")
+                .get("SCCACHE_DIR")
+                .map(String::as_str),
+            Some("/caches/sccache"),
+            "a warm command got no cache"
+        );
+    }
+
+    /// 66: a run over its time limit is held to it, ended at it, and
+    /// reported timed out with no outcome observed.
+    #[test]
+    fn a_command_over_its_limit_times_out() {
+        use crate::runs::fake::{Script, Supervises};
+        let host = Host::new("command-limit");
+        let fake = crate::runs::fake::Host::new();
+        fake.supervising(Supervises::Runs(vec![Script::runs()]));
+        let checks = faked(&host, Vec::new(), fake);
+        let mut request = placed(&host, "p1", command_tests("sleep 300"));
+        request.limit = Some(std::time::Duration::from_secs(1));
+        let run = started(&checks, &request);
+        assert_eq!(checks.runs().request(&run.0).unwrap().limit, Some(1));
+        match checks.progress(&run).unwrap() {
+            Progress::Finished(report) => {
+                assert!(report.timed_out, "{report:?}");
+                assert!(
+                    report.tasks.is_empty() && report.missing.is_empty(),
+                    "{report:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What `moon query tasks` answers: one task, `app:test`, run in CI.
+    const TASKS: &str =
+        r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
+
+    /// What a command a unit answers ran: its program and arguments, past
+    /// the toolchain's `bash -c 'source …'` before them.
+    fn said(command: &std::process::Command) -> String {
+        let mut argv: Vec<String> = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if argv.len() > 4 && argv[0] == "bash" && argv[1] == "-c" {
+            argv.drain(..4);
+        }
+        argv.join(" ")
+    }
+
+    /// The toolchain, proto, moon and git as a unit answers them, each
+    /// command it was asked noted in `asked`, the toolchain's by its
+    /// program: `devenv` prints its script, `moon --version` a version moon
+    /// is run at, `moon query tasks` [`TASKS`], none of them affected by a
+    /// change, and `git diff` the paths `changed`, each ended by a NUL.
+    fn moon_answers(
+        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        changed: &'static str,
+    ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
+           + Send
+           + 'static {
+        use std::os::unix::process::ExitStatusExt as _;
+        move |command, _input| {
+            let line = said(command);
+            asked.lock().unwrap().push(line.clone());
+            let stdout = match line.as_str() {
+                l if l.starts_with("devenv") => "export ENTERED=yes\n",
+                "moon --version" => "moon 2.6.1\n",
+                l if l.starts_with("moon query tasks --affected") => r#"{"tasks":{}}"#,
+                "moon query tasks" => TASKS,
+                l if l.starts_with("git diff") => changed,
+                _ => "",
+            };
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// A moon run of `app:test` in the place `name` under `host`, its
+    /// checkout pinning its tools, its toolchain `devenv print-dev-env`.
+    fn moon_run(host: &Host, name: &str) -> RunRequest {
+        let request = RunRequest {
+            required: vec!["app:test".into()],
+            revision: Rev::new("head"),
+            ..placed(host, name, equipped_by("moon", true))
+        };
+        std::fs::write(request.place.path.join(".prototools"), "moon = \"2.6.1\"\n").unwrap();
+        request
+    }
+
+    /// The commands `f` asked of `fake`, answered as [`moon_answers`]
+    /// answers them.
+    fn asked_by(
+        fake: &crate::runs::fake::Host,
+        changed: &'static str,
+        f: impl FnOnce(),
+    ) -> Vec<String> {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        fake.running(moon_answers(asked.clone(), changed));
+        f();
+        let asked = asked.lock().unwrap().clone();
+        asked
+    }
+
+    const TOOLCHAIN_AND_VERSION: [&str; 3] = [
+        "devenv print-dev-env",
+        "proto install --config-mode upwards",
+        "moon --version",
+    ];
+
+    /// 147; rule core.46: a run that affects a required check has its
+    /// working copy set up after moon's queries and before the check runs,
+    /// which runs the check.
+    #[test]
+    fn a_run_that_runs_a_check_is_set_up() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let host = Host::new("equip-run-set-up");
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
+        let request = moon_run(&host, "p1");
+        let run = checks.runs().dir("p1").join("request.json");
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut answer = moon_answers(asked.clone(), "");
+        let set_up_first = std::sync::Arc::new(AtomicBool::new(false));
+        let first = set_up_first.clone();
+        fake.running(move |c, input| {
+            if said(c) == "moon setup" {
+                first.store(!run.exists(), Ordering::SeqCst);
+            }
+            answer(c, input)
+        });
+        let handle = started(&checks, &request);
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.extend(["moon query tasks", "moon setup", "env -0"]);
+        assert_eq!(*asked.lock().unwrap(), want);
+        assert!(
+            set_up_first.load(Ordering::SeqCst),
+            "the run started before its setup"
+        );
+        let argv = checks.runs().request(&handle.0).unwrap().argv;
+        assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+    }
+
+    /// 147; rule core.46: a run that affects no required check passes
+    /// with nothing run, and its working copy is never set up: one whose
+    /// changed files moon reads as affecting none, and one that changes no
+    /// file, which asks moon nothing (36, 70; the change
+    /// `a-worktrees-checks-run-only-what-its-own-changes-affect`, design
+    /// D3).
+    #[test]
+    fn a_run_that_runs_nothing_is_never_set_up() {
+        let host = Host::new("equip-run-nothing");
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
+        let request = RunRequest {
+            since: Some(Rev::new("base")),
+            ..moon_run(&host, "p1")
+        };
+        let asked = asked_by(&fake, "docs/note\0", || {
+            started(&checks, &request);
+        });
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.extend([
+            "moon query tasks",
+            "git diff --name-only -z --no-renames base head",
+            "moon query tasks --affected --downstream deep",
+            "env -0",
+        ]);
+        assert_eq!(asked, want);
+        let argv = checks.runs().request("p1").unwrap().argv;
+        assert_eq!(argv, ["/usr/bin/true"]);
+
+        let request = RunRequest {
+            since: Some(Rev::new("head")),
+            ..moon_run(&host, "p2")
+        };
+        let asked = asked_by(&fake, "", || {
+            started(&checks, &request);
+        });
+        assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
+        assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+    }
+
+    /// 89, 98, 147, S72; rule core.46: a session's or a preview's command
+    /// runs in place of the runner's checks, in a working copy equipped
+    /// through the setup by the runner its branch's policy names, and moon
+    /// is asked nothing of its checks.
+    #[test]
+    fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
+        let host = Host::new("equip-command");
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
+        let command = "echo command";
+        let request = RunRequest {
+            command: Some(command.into()),
+            ..moon_run(&host, "p1")
+        };
+        let mut handle = None;
+        let asked = asked_by(&fake, "", || handle = Some(started(&checks, &request)));
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.push("moon setup");
+        assert_eq!(asked, want);
+        let run = checks.runs().request(&handle.unwrap().0).unwrap();
+        assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
+        assert_eq!(run.meta["targets"], serde_json::json!([command]));
+        assert_eq!(run.meta["runner"], "command");
+    }
+
+    /// 147, record 0050; rule core.46: a submitter's worktree, read for the
+    /// checks moon keeps out of CI, is equipped up to the version check and
+    /// never set up.
+    #[test]
+    fn the_submitters_read_is_never_set_up() {
+        let host = Host::new("equip-submitters-read");
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
+        let request = moon_run(&host, "p1");
+        let mut kept = None;
+        let asked = asked_by(&fake, "", || {
+            kept = Some(
+                checks
+                    .kept_out(&request.place.path, &request.tests, &["app:test".into()])
+                    .unwrap(),
+            );
+        });
+        assert!(kept.unwrap().is_empty());
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.push("moon query tasks");
+        assert_eq!(asked, want);
+    }
+
+    /// 147, 71; rule core.46: an equip keeps nothing once it answers: the
+    /// scratch directory its toolchain ran in, among the check seam's runs,
+    /// is gone, and nothing of its own is left there.
+    #[test]
+    fn equip_keeps_nothing() {
+        let host = Host::new("equip-keeps-nothing");
+        let fake = crate::runs::fake::Host::new();
+        let checks = faked(&host, Vec::new(), fake.clone());
+        let request = moon_run(&host, "p1");
+        let tmp = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = tmp.clone();
+        let mut answer = moon_answers(Default::default(), "");
+        fake.running(move |c, input| {
+            if said(c).starts_with("devenv") {
+                *seen.lock().unwrap() = c
+                    .get_envs()
+                    .find(|(k, _)| *k == "SLUICE_TMP")
+                    .and_then(|(_, v)| v.map(PathBuf::from));
+            }
+            answer(c, input)
+        });
+        let equipped = checks
+            .equip(&Equip {
+                working_copy: request.place.path.clone(),
+                tests: request.tests.clone(),
+                through: Through::Running,
+            })
+            .unwrap();
+        assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
+        let tmp = tmp
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the toolchain's SLUICE_TMP");
+        let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
+        assert!(tmp.starts_with(&runs), "{}", tmp.display());
+        assert!(!tmp.exists(), "{} is left", tmp.display());
+        let left: Vec<_> = std::fs::read_dir(&runs)
+            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Design D5: a run that may reach the container engine is given the
+    /// caller's settings of the engine's client, so it finds the engine as
+    /// the user's client does; a run that may not is given none.
+    #[test]
+    fn a_run_that_may_reach_the_engine_takes_the_callers_docker_settings() {
+        let caller = [
+            ("DOCKER_HOST", "tcp://127.0.0.1:2375"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = |docker: bool| {
+            let mut request = run_request(equipped_by("command", false));
+            request.limits.docker = docker;
+            with_run_env(caller.clone().into(), || environment(&request, 4, &[]))
+        };
+        assert_eq!(
+            env(true).get("DOCKER_HOST").map(String::as_str),
+            Some("tcp://127.0.0.1:2375")
+        );
+        assert!(!env(false).contains_key("DOCKER_HOST"));
+    }
+
+    /// 71, S60: a run is given its share of the host's cores, so the
+    /// host's bound of runs at once, of whatever repositories, uses what
+    /// sluice may use and no more; a command, which holds no share, is
+    /// recorded so.
+    #[test]
+    fn a_run_is_given_its_share_of_the_hosts_cores() {
+        let host = Host::new("share-of-cores");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let run = started(&checks, &placed(&host, "p1", command_tests("true")));
+        let request = checks.runs().request(&run.0).unwrap();
+        assert_eq!(checks.instance().jobs(), 4);
+        assert_eq!(
+            request.env.get("SLUICE_JOBS").map(String::as_str),
+            Some("4")
+        );
+        let meta: Meta = serde_json::from_value(request.meta).unwrap();
+        assert_eq!(meta.executor.processors, None);
+    }
+
+    /// Design D12; the change `sluice-host-runs-a-sessions-checks`, design
+    /// D3: a profile bound with no room, as in any process but `sluice
+    /// host`, holds no part of the host's bound for a queue's run or a
+    /// session's.
+    #[test]
+    fn a_profile_bound_with_no_room_holds_no_part() {
+        let checks = Checks::new(
+            Path::new("/r.git"),
+            PathBuf::from("sluice"),
+            instance(Vec::new()),
+        );
+        for kind in [RunKind::Queue, RunKind::Session] {
+            let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+            assert_eq!(
+                e, "a run's part of the host's bound is held only in sluice's host process",
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// Design D5, ADR 0016: an engine named by its host, not by an
+    /// address, is opened on its port alone, to any host, with the
+    /// resolver's socket that finds it; one at an address needs no
+    /// resolver.
+    #[test]
+    fn an_engine_named_by_its_host_is_opened_on_its_port_with_the_resolver() {
+        let host = Host::new("engine-named");
+        let place = host.place("a");
+        let profile = |engine: &str| {
+            let engines = vec![Endpoint::Tcp {
+                host: engine.into(),
+                port: 2376,
+                tls: None,
+            }];
+            let reach = sandbox_reach(
+                &place,
+                &sandbox(Some(Network::Denied), true),
+                &[],
+                &[],
+                &[],
+                engines,
+                None,
+            );
+            seatbelt(&reach, false)
+        };
+        let resolver = "/private/var/run/mDNSResponder";
+        let named = profile("build-engine");
+        assert!(
+            named.contains("(allow network-outbound (remote tcp \"*:2376\"))"),
+            "{named}"
+        );
+        assert!(named.contains(resolver), "{named}");
+        let local = profile("127.0.0.1");
+        assert!(
+            local.contains("(allow network-outbound (remote tcp \"localhost:2376\"))"),
+            "{local}"
+        );
+        assert!(!local.contains(resolver), "{local}");
+    }
+
+    /// The limits of a run that may reach the container engine.
+    fn docker() -> Limits {
+        Limits {
+            docker: true,
+            ..Limits::default()
+        }
+    }
+
+    /// The check profile of `host`'s repository, looking for the container
+    /// engine at `sockets` and reaching it through `engines`, the fake.
+    fn engine_faked(host: &Host, sockets: Vec<PathBuf>, engines: &engine::fake::Engines) -> Checks {
+        Checks::new(&host.dir("repo.git"), "sluice".into(), instance(Vec::new()))
+            .with_engine_sockets(sockets)
+            .with_engine_transport(Box::new(engines.clone()))
+    }
+
+    /// 84, record 0074 (design D2): an engine that answers `200` to `GET
+    /// /_ping` at a socket the run would reach meets a run that asks for
+    /// one; a path with no socket beside it is passed over, unasked.
+    #[test]
+    fn an_engine_that_answers_meets_a_run_that_asks_for_one() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("engine-answers");
+        let dir = host.dir("engine");
+        let socket = engine::fake::socket_at(dir.join("e.sock"));
+        let engines = engine::fake::Engines::default();
+        engines.serve(Endpoint::Unix(socket.clone()));
+        let checks = engine_faked(&host, vec![dir.join("none.sock"), socket.clone()], &engines);
+        assert_eq!(checks.unmet(&docker()).unwrap(), None);
+        assert_eq!(engines.asked(), [format!("{} ping", socket.display())]);
+    }
+
+    /// 84, 87 (design D2): a limit the executor cannot hold leaves a run
+    /// unmet in the words its start refuses it with, the open executor's
+    /// and the macOS sandbox's, before any socket is looked at, though an
+    /// engine answers there; limits the executor holds are met.
+    #[test]
+    fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
+        use sluice_seams::Tests as _;
+        let host = Host::new("limits-unmet");
+        let socket = engine::fake::socket_at(host.dir("engine").join("e.sock"));
+        let engines = engine::fake::Engines::default();
+        engines.serve(Endpoint::Unix(socket.clone()));
+        let c = engine_faked(&host, vec![socket], &engines);
+        let gig = Some(1 << 30);
+        let open = Limits {
+            memory: gig,
+            ..docker()
+        };
+        assert_eq!(
+            c.unmet(&open).unwrap().as_deref(),
+            Some("[executor] memory = 1073741824 bytes: the open executor cannot hold a memory limit")
+        );
+        let offline = Limits {
+            network: Some(Network::Denied),
+            ..docker()
+        };
+        assert_eq!(
+            c.unmet(&offline).unwrap().as_deref(),
+            Some("[executor] network = Denied: the open executor cannot hold a run's network")
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                c.unmet(&Limits {
+                    memory: gig,
+                    ..sandbox(None, true)
+                })
+                .unwrap()
+                .as_deref(),
+                Some(
+                    "[executor] memory = 1073741824 bytes: the sandbox executor on macOS cannot \
+                     hold a memory limit"
+                )
+            );
+            assert_eq!(
+                c.unmet(&sandbox(Some(Network::Denied), false)).unwrap(),
+                None
+            );
+        }
+        assert!(engines.asked().is_empty(), "{:?}", engines.asked());
+    }
+
+    /// 84, record 0074 (design D2, D3): a socket whose engine answers
+    /// anything but `200`, one nothing listens on, and none at all each
+    /// leave a run that asks for an engine unmet, saying where the look
+    /// found none and what it found there, each endpoint in turn; the
+    /// socket nothing listens on stays.
+    #[test]
+    fn a_host_whose_engine_does_not_answer_does_not_meet_it() {
+        let host = Host::new("engine-unanswered");
+        let dir = host.dir("engine");
+        let engines = engine::fake::Engines::default();
+        let failing = engine::fake::socket_at(dir.join("f.sock"));
+        engines
+            .serve(Endpoint::Unix(failing.clone()))
+            .failing_ping("answered HTTP/1.0 500 Internal Server Error");
+        let closed = engine::fake::socket_at(dir.join("c.sock"));
+        let none = dir.join("n.sock");
+        let unmet = |sockets: &[&PathBuf]| {
+            let endpoints: Vec<_> = sockets
+                .iter()
+                .map(|s| Endpoint::Unix(s.to_path_buf()))
+                .collect();
+            engine_unmet_over(&engines, &endpoints)
+        };
+        assert_eq!(
+            unmet(&[&failing, &closed]),
+            Some(format!(
+                "no container engine answers: {} answered HTTP/1.0 500 Internal Server Error; \
+                 {} refused the connection",
+                failing.display(),
+                closed.display()
+            ))
+        );
+        assert!(closed.exists(), "the socket nothing listens on stays");
+        assert_eq!(
+            unmet(&[&none]),
+            Some(format!(
+                "no container engine answers: no socket at {}",
+                none.display()
+            ))
+        );
+    }
+
+    /// Design D5; the host-requirements spec's "An engine at a TCP address"
+    /// and "Nothing answers at the TCP address": an engine answering `200`
+    /// at a TCP address meets a run that asks for one, with no file looked
+    /// for; an address nothing listens on, and one answering `500`, leave it
+    /// unmet, naming the address and what it did.
+    #[test]
+    fn an_engine_at_a_tcp_address_is_looked_for_there() {
+        let at = |port| Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            tls: None,
+        };
+        let engines = engine::fake::Engines::default();
+        engines.serve(at(2375));
+        engines
+            .serve(at(2377))
+            .failing_ping("answered 500 Internal Server Error");
+        assert_eq!(engine_unmet_over(&engines, &[at(2375)]), None);
+        assert_eq!(
+            engine_unmet_over(&engines, &[at(2376)]).as_deref(),
+            Some("no container engine answers: tcp://127.0.0.1:2376 refused the connection")
+        );
+        assert_eq!(
+            engine_unmet_over(&engines, &[at(2377)]).as_deref(),
+            Some("no container engine answers: tcp://127.0.0.1:2377 answered 500 Internal Server Error")
+        );
+    }
+
+    /// 84, record 0074 (design D2, D5): an engine's answer to `GET /_ping`
+    /// is read by its status, `200` alone answering; any other is told by
+    /// what it said, over a unix socket its status line, at a TCP address
+    /// its status; a connection closed before a status line is told so.
+    #[test]
+    fn a_ping_is_answered_by_its_status() {
+        use ureq::http::StatusCode;
+        assert_eq!(ping_said("HTTP/1.0 200 OK\r\n"), Ok(()));
+        assert_eq!(
+            ping_said("HTTP/1.0 500 Internal Server Error\r\n"),
+            Err("answered HTTP/1.0 500 Internal Server Error".into())
+        );
+        assert_eq!(
+            ping_said(""),
+            Err("closed the connection unanswered".into())
+        );
+        assert_eq!(ping_said("OK\r\n"), Err("answered \"OK\"".into()));
+        assert_eq!(ping_status(StatusCode::OK), Ok(()));
+        assert_eq!(
+            ping_status(StatusCode::INTERNAL_SERVER_ERROR),
+            Err("answered 500 Internal Server Error".into())
+        );
+    }
+
+    /// 84, record 0074 (design D2, D5; the host-requirements spec's
+    /// "Nothing answers at the TCP address"): a connection that fails is
+    /// told in words, a unix socket's and a TCP address's alike: refused,
+    /// refused this user, no connection taken or no answer within its
+    /// wait, a host that does not resolve, and a TLS failure in TLS's own
+    /// words.
+    #[test]
+    fn a_failed_connection_is_told_in_words() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::ConnectionRefused), "2s"),
+            "refused the connection"
+        );
+        assert_eq!(
+            io_words(&Error::from(ErrorKind::PermissionDenied), "2s"),
+            "refused this user"
+        );
+        for kind in [ErrorKind::WouldBlock, ErrorKind::TimedOut] {
+            assert_eq!(
+                io_words(&Error::from(kind), "4s"),
+                "gave no answer within 4s"
+            );
+        }
+        for refused in [
+            ureq::Error::Io(Error::from(ErrorKind::ConnectionRefused)),
+            ureq::Error::ConnectionFailed,
+        ] {
+            assert_eq!(tcp_words(refused, "6s"), "refused the connection");
+        }
+        assert_eq!(
+            tcp_words(ureq::Error::Timeout(ureq::Timeout::Connect), "6s"),
+            "took no connection within 2s"
+        );
+        assert_eq!(
+            tcp_words(ureq::Error::Timeout(ureq::Timeout::Global), "6s"),
+            "gave no answer within 6s"
+        );
+        assert_eq!(
+            tcp_words(ureq::Error::HostNotFound, "6s"),
+            "names no host that resolves"
+        );
+        let tls = Error::other("invalid peer certificate: UnknownIssuer");
+        assert_eq!(
+            tcp_words(ureq::Error::Io(tls), "6s"),
+            "invalid peer certificate: UnknownIssuer"
+        );
+    }
+
+    /// Design D5; the host-requirements spec's "An engine over TLS": the
+    /// engine's client speaks TLS with the certificate and key
+    /// `DOCKER_CERT_PATH` holds, where it holds both, and verifies the
+    /// engine against its `ca.pem` alone, so an engine another CA signed is
+    /// not trusted; under `DOCKER_TLS` without `DOCKER_TLS_VERIFY` it
+    /// verifies nothing, and a verify with no `ca.pem` is refused, naming
+    /// the file.
+    #[test]
+    fn the_engines_tls_is_the_clients_certificate_verified_by_its_ca() {
+        use ureq::tls::RootCerts;
+        let host = Host::new("engine-tls");
+        let certs = host.dir("certs");
+        let made = |name: &str| {
+            let made = rcgen::generate_simple_self_signed(vec![name.to_string()]).unwrap();
+            (made.cert, made.signing_key)
+        };
+        let (ca, _) = made("ca");
+        let (client, key) = made("client");
+        std::fs::write(certs.join("ca.pem"), ca.pem()).unwrap();
+        std::fs::write(certs.join("cert.pem"), client.pem()).unwrap();
+        std::fs::write(certs.join("key.pem"), key.serialize_pem()).unwrap();
+        let config = |verify, certs: &Path| {
+            engine_tls_config(&EngineTls {
+                verify,
+                certs: certs.to_path_buf(),
+            })
+        };
+        let ders = |certs: &[ureq::tls::Certificate<'static>]| -> Vec<Vec<u8>> {
+            certs.iter().map(|c| c.der().to_vec()).collect()
+        };
+
+        let verified = config(true, &certs).unwrap();
+        let presented = verified.client_cert().expect("the client's certificate");
+        assert_eq!(ders(presented.certs()), [client.der().to_vec()]);
+        match verified.root_certs() {
+            RootCerts::Specific(roots) => assert_eq!(ders(roots), [ca.der().to_vec()]),
+            other => panic!("{other:?}"),
+        }
+        assert!(!verified.disable_verification());
+
+        let unverified = config(false, &certs).unwrap();
+        assert!(unverified.disable_verification());
+        assert!(unverified.client_cert().is_some());
+
+        let bare = host.dir("bare");
+        std::fs::copy(certs.join("ca.pem"), bare.join("ca.pem")).unwrap();
+        assert!(config(true, &bare).unwrap().client_cert().is_none());
+
+        let none = host.dir("none");
+        let refused = config(true, &none).map(|_| ()).unwrap_err();
+        assert!(
+            refused.starts_with(&format!(
+                "could not read {}: ",
+                none.join("ca.pem").display()
+            )),
+            "{refused}"
+        );
     }
 }

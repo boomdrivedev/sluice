@@ -21,6 +21,10 @@ sluice-core = { path = "../sluice-core" }
 # The drive's store, which sluice host commits each write's events to (the
 # change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
 sluice-store = { path = "../sluice-store" }
+# What the pull request driver asks of GitHub, a crate of its own so that
+# the fake GitHub, which only tests take, is one crate for the units and
+# for the end-to-end set.
+sluice-forge = { path = "../sluice-forge" }
 anyhow.workspace = true
 clap.workspace = true
 serde_json.workspace = true
@@ -78,42 +82,20 @@ sigstore-trust-root.workspace = true
 # `a-pools-run-job-runs-the-repositorys-own-steps`).
 yaml-rust2.workspace = true
 
-# A profile's acceptance tests that name its tool live under a profile
-# directory (rule core.1).
+# Each test that starts a process, and no other
+# (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
 [[test]]
-name = "moon"
-path = "tests/profiles/moon.rs"
-
-# A binary of its own: telemetry, once on, is on for the whole process.
-[[test]]
-name = "moon_telemetry"
-path = "tests/profiles/moon_telemetry.rs"
-
-[[test]]
-name = "places"
-path = "tests/profiles/places.rs"
-
-[[test]]
-name = "worktrunk"
-path = "tests/profiles/worktrunk.rs"
-
-[[test]]
-name = "forge"
-path = "tests/profiles/forge.rs"
-
-[[test]]
-name = "pull_requests"
-path = "tests/profiles/pull_requests.rs"
-
-[[test]]
-name = "conformance"
-path = "tests/profiles/conformance.rs"
+name = "end_to_end"
+path = "tests/end_to_end/main.rs"
 
 [features]
 # The acceptance tests that need a real tool (git), the check-tools tier.
 tools = []
 
 [dev-dependencies]
+# The fake GitHub: the units give it each call an app makes in their own
+# process, and the end-to-end set serves it over HTTP.
+sluice-forge-fake = { path = "../sluice-forge-fake" }
 # A test of sluice host's edge pauses tokio's clock and moves it.
 tokio = { workspace = true, features = ["test-util"] }
 ssh-key.workspace = true

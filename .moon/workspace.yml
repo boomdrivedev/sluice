@@ -16,6 +16,8 @@ projects:
   seams: 'crates/sluice-seams'
   core: 'crates/sluice-core'
   fakes: 'crates/sluice-fakes'
+  forge: 'crates/sluice-forge'
+  forge-fake: 'crates/sluice-forge-fake'
   conformance: 'crates/sluice-conformance'
   store: 'crates/sluice-store'
   cli: 'crates/sluice'

@@ -75,7 +75,8 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -164,6 +165,111 @@ pub struct Runs {
     /// How long a supervisor has to take its run's lock once it is
     /// started.
     start_within: Duration,
+    /// What its supervisors, release commands, groups and waits are: the
+    /// system's.
+    processes: Arc<dyn Processes>,
+}
+
+/// What sluice does to processes and to time: [`Runs`] starts a run's
+/// supervisor, runs a release command, ends a process group, and waits
+/// between two looks at a run's lock; the check seam and the profiles run
+/// a command to its end. The system's own is [`System`]. A unit test
+/// gives a fake, so the decisions that run a process are proven with no
+/// process started.
+pub trait Processes: Send + Sync {
+    /// Start `command`, a run's supervisor, as a worker of this process's
+    /// owner: ended, its group is asked to end and given
+    /// [`crate::workers::STOP_GRACE`].
+    fn supervise(&self, command: Command) -> std::io::Result<Box<dyn Started>>;
+    /// `command`, a release command, run to its end, or to `limit` with
+    /// `grace` given its group, as [`crate::workers::output_within`] runs
+    /// it.
+    fn release(
+        &self,
+        command: Command,
+        limit: Duration,
+        grace: Duration,
+    ) -> std::io::Result<Option<Output>>;
+    /// End the process group `pgid`, no child of this process: it is asked
+    /// to end, given `grace`, then killed.
+    fn end_group(&self, pgid: i32, grace: Duration);
+    /// Now, on the clock the waits of this module are timed by.
+    fn now(&self) -> Instant;
+    /// Wait `pause` before the next look.
+    fn pause(&self, pause: Duration);
+    /// `command` run to its end, its standard output and error kept, with
+    /// `input` its standard input where it is given and none where not,
+    /// as [`crate::workers::output`] and [`crate::workers::output_with`]
+    /// run it.
+    fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output>;
+}
+
+impl std::fmt::Debug for dyn Processes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Processes")
+    }
+}
+
+/// A run's supervisor, as the step that started it holds it.
+pub trait Started {
+    /// How it ended, where it has.
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+    /// End it now, its group with it.
+    fn kill(&mut self);
+    /// Give it to its owner, which waits on it.
+    fn keep(self: Box<Self>);
+}
+
+/// The system's processes and clock.
+pub(crate) struct System;
+
+impl Processes for System {
+    fn supervise(&self, mut command: Command) -> std::io::Result<Box<dyn Started>> {
+        let worker = crate::workers::start(&mut command, crate::workers::STOP_GRACE)?;
+        Ok(Box::new(worker))
+    }
+
+    fn release(
+        &self,
+        mut command: Command,
+        limit: Duration,
+        grace: Duration,
+    ) -> std::io::Result<Option<Output>> {
+        crate::workers::output_within(&mut command, limit, grace)
+    }
+
+    fn end_group(&self, pgid: i32, grace: Duration) {
+        end_group(pgid, grace, &mut || false);
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+
+    fn output(&self, mut command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
+        match input {
+            None => crate::workers::output(&mut command),
+            Some(input) => crate::workers::output_with(&mut command, input),
+        }
+    }
+}
+
+impl Started for crate::workers::Worker {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        crate::workers::Worker::try_wait(self)
+    }
+
+    fn kill(&mut self) {
+        crate::workers::Worker::kill(self);
+    }
+
+    fn keep(self: Box<Self>) {
+        crate::workers::Worker::keep(*self);
+    }
 }
 
 impl Runs {
@@ -174,7 +280,28 @@ impl Runs {
             // Long, because a loaded host may hold a program for many
             // seconds before it runs a line of it.
             start_within: Duration::from_secs(60),
+            processes: Arc::new(System),
         }
+    }
+
+    /// What its supervisors, release commands, groups and waits are, and
+    /// what runs the check seam's commands to their end.
+    pub(crate) fn processes(&self) -> &dyn Processes {
+        &*self.processes
+    }
+
+    /// [`Runs::processes`], to be shared: what the binding gives the other
+    /// commands of its runs' places, a release's toolchain among them.
+    pub(crate) fn shared_processes(&self) -> Arc<dyn Processes> {
+        self.processes.clone()
+    }
+
+    /// The same runs, their supervisors, release commands, groups and
+    /// waits those of `processes`: a unit test's fake.
+    #[cfg(test)]
+    pub(crate) fn with_processes(mut self, processes: Arc<dyn Processes>) -> Self {
+        self.processes = processes;
+        self
     }
 
     /// The run directory of the place `name`, or of the session run
@@ -276,7 +403,7 @@ impl Runs {
         for (n, _) in &runs {
             self.end(&format!("{place}#{n}"))?;
         }
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = self.processes.now() + Duration::from_secs(30);
         for (_, dir) in &runs {
             self.let_go(dir, until)?;
         }
@@ -287,13 +414,13 @@ impl Runs {
     /// `until` has passed.
     fn let_go(&self, dir: &Path, until: Instant) -> Result<()> {
         while self.supervised(dir)? {
-            if Instant::now() >= until {
+            if self.processes.now() >= until {
                 bail!(
                     "the supervisor of {} still holds it 30 s after its run ended",
                     dir.display()
                 );
             }
-            std::thread::sleep(Duration::from_millis(20));
+            self.processes.pause(Duration::from_millis(20));
         }
         Ok(())
     }
@@ -329,9 +456,11 @@ impl Runs {
                 cmd.process_group(0);
             }
         }
-        let mut supervisor = crate::workers::start(&mut cmd, crate::workers::STOP_GRACE)
+        let mut supervisor = self
+            .processes
+            .supervise(cmd)
             .with_context(|| format!("starting {} supervise", self.program.display()))?;
-        let began = self.began(name, &dir, &mut supervisor);
+        let began = self.began(name, &dir, supervisor.as_mut());
         // Every supervisor is waited on, one that never started or whose
         // start could not be read among them, so none is left a zombie
         // (`nothing-detached@f807c7f5fcea`). In `sluice host` its owner
@@ -343,12 +472,12 @@ impl Runs {
 
     /// Wait until the supervisor of the run in `dir` holds it, or has
     /// ended it. One that does not start within its time is ended.
-    fn began(&self, name: &str, dir: &Path, supervisor: &mut crate::workers::Worker) -> Result<()> {
+    fn began(&self, name: &str, dir: &Path, supervisor: &mut dyn Started) -> Result<()> {
         // The run is under way once its supervisor holds the lock, so no
         // later read takes a supervisor still starting for a lost one. One
         // that fails exits and is caught at once; the deadline is for one
         // that never runs.
-        let until = Instant::now() + self.start_within;
+        let until = self.processes.now() + self.start_within;
         loop {
             if self.supervised(dir)? || read_ended(dir)?.is_some() {
                 return Ok(());
@@ -362,11 +491,11 @@ impl Runs {
                 }
                 bail!("the supervisor of {name} exited at once: {status}");
             }
-            if Instant::now() >= until {
+            if self.processes.now() >= until {
                 supervisor.kill();
                 bail!("the supervisor of {name} did not start");
             }
-            std::thread::sleep(Duration::from_millis(10));
+            self.processes.pause(Duration::from_millis(10));
         }
     }
 
@@ -493,11 +622,11 @@ impl Runs {
         let grace = || self.request(name).map(|r| r.grace).unwrap_or(10);
         if read_ended(&dir)?.is_none() {
             if let Some(pgid) = read_pgid_at(&dir.join("pgid"))? {
-                end_group(pgid, Duration::from_secs(grace()), &mut || false);
+                self.processes.end_group(pgid, Duration::from_secs(grace()));
             }
         }
         if let Some(pgid) = read_pgid_at(&dir.join("watch.pgid"))? {
-            end_group(pgid, Duration::from_secs(grace()), &mut || false);
+            self.processes.end_group(pgid, Duration::from_secs(grace()));
         }
         Ok(())
     }
@@ -512,7 +641,7 @@ impl Runs {
         }
         self.end(name)?;
         let dir = self.dir(name);
-        self.let_go(&dir, Instant::now() + Duration::from_secs(30))?;
+        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
         self.release(&dir)?;
         remove_dir(&dir)
     }
@@ -525,7 +654,7 @@ impl Runs {
     pub fn release_keeping(&self, name: &str) -> Result<()> {
         self.end(name)?;
         let dir = self.dir(name);
-        self.let_go(&dir, Instant::now() + Duration::from_secs(30))?;
+        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
         self.release(&dir)
     }
 
@@ -534,7 +663,10 @@ impl Runs {
     /// directory for the [`Runs::discard`] after it (record 0121).
     pub fn end_keeping(&self, name: &str) -> Result<()> {
         self.end(name)?;
-        self.let_go(&self.dir(name), Instant::now() + Duration::from_secs(30))
+        self.let_go(
+            &self.dir(name),
+            self.processes.now() + Duration::from_secs(30),
+        )
     }
 
     /// 123: end the run of the place `name` and remove its directory, as
@@ -547,7 +679,7 @@ impl Runs {
         }
         self.end(name)?;
         let dir = self.dir(name);
-        self.let_go(&dir, Instant::now() + Duration::from_secs(30))?;
+        self.let_go(&dir, self.processes.now() + Duration::from_secs(30))?;
         remove_dir(&dir)
     }
 
@@ -559,7 +691,7 @@ impl Runs {
     /// no run stored one, or its release finished already; an error says
     /// how it failed. The runs stay, for [`Runs::discard`].
     pub fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = self.processes.now() + Duration::from_secs(30);
         let dirs = if is_session(name) && session_run(name).is_none() {
             let runs = self.end_all(name)?;
             runs.into_iter().rev().map(|(_, d)| d).collect()
@@ -619,9 +751,10 @@ impl Runs {
             .process_group(0);
         crate::workers::take(&mut command, "release");
         let limit = Duration::from_secs(request.limit.unwrap_or(600));
-        let ran =
-            crate::workers::output_within(&mut command, limit, Duration::from_secs(request.grace))
-                .with_context(|| format!("starting the release command {program}"))?;
+        let ran = self
+            .processes
+            .release(command, limit, Duration::from_secs(request.grace))
+            .with_context(|| format!("starting the release command {program}"))?;
         let (said, status) = match &ran {
             Some(out) => (
                 [&out.stdout[..], &out.stderr[..]].concat(),
@@ -719,6 +852,77 @@ fn catch_stop() {
     }
 }
 
+/// What a supervisor does to processes and to time: it starts the run's
+/// command and its watch, ends a process group, reads the clock, waits
+/// between two looks, and asks whether its owner stopped. The system's
+/// own is [`System`]. A unit test gives a fake, so what a supervisor
+/// decides and records is proven with no process started.
+pub(crate) trait Supervising {
+    /// Start `command`, the run's command or its watch.
+    fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>>;
+    /// End the process group `pgid`, given `grace`, `reap` asked at each
+    /// look whether its leader was reaped.
+    fn end_group(&mut self, pgid: i32, grace: Duration, reap: &mut dyn FnMut() -> bool);
+    /// Now, on the clock the run's limit and its watch are timed by.
+    fn now(&self) -> Instant;
+    /// The time as a run's files note it.
+    fn noted(&self) -> String;
+    /// Wait `pause` before the next look.
+    fn pause(&mut self, pause: Duration);
+    /// Whether its owner, `sluice host`, asked it to stop.
+    fn stopped(&self) -> bool;
+}
+
+/// A process a supervisor started: the run's command or its watch.
+pub(crate) trait Spawned {
+    /// Its pid, which is also its process group.
+    fn id(&self) -> u32;
+    /// How it ended, where it has.
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
+    /// Wait until it ends.
+    fn wait(&mut self) -> std::io::Result<ExitStatus>;
+}
+
+impl Spawned for std::process::Child {
+    fn id(&self) -> u32 {
+        std::process::Child::id(self)
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        std::process::Child::try_wait(self)
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        std::process::Child::wait(self)
+    }
+}
+
+impl Supervising for System {
+    fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>> {
+        Ok(Box::new(command.spawn()?))
+    }
+
+    fn end_group(&mut self, pgid: i32, grace: Duration, reap: &mut dyn FnMut() -> bool) {
+        end_group(pgid, grace, reap);
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn noted(&self) -> String {
+        now()
+    }
+
+    fn pause(&mut self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+
+    fn stopped(&self) -> bool {
+        stop_was_asked()
+    }
+}
+
 /// `sluice supervise <dir>`: run the request in `dir` to its end.
 pub fn supervise(dir: &Path) -> Result<()> {
     // A worker of `sluice host` records its checks and its watch as the
@@ -726,13 +930,21 @@ pub fn supervise(dir: &Path) -> Result<()> {
     if crate::workers::own_from_env().is_some() {
         catch_stop();
     }
+    let ran = hold(dir, &mut System);
+    let_go_is_seen();
+    ran
+}
+
+/// Hold the run in `dir` by its lock, for the whole of its run, through
+/// `system`.
+pub(crate) fn hold(dir: &Path, system: &mut dyn Supervising) -> Result<()> {
     // Record 0122 (design D3): the run's own start, written before the
     // supervisor holds the run, so whoever finds the run held, its start
     // returned among them, finds when it began.
     let started = match std::fs::read_to_string(dir.join("started")) {
         Ok(at) if !at.trim().is_empty() => at.trim().to_string(),
         _ => {
-            let at = now();
+            let at = system.noted();
             write_atomic(&dir.join("started"), at.as_bytes())?;
             at
         }
@@ -744,9 +956,8 @@ pub fn supervise(dir: &Path) -> Result<()> {
         .open(dir.join("lock"))?;
     lock.lock()?;
     std::fs::write(dir.join("lock"), format!("{}\n", std::process::id()))?;
-    let ran = run_held(dir, started);
+    let ran = run_held(dir, started, system);
     drop(lock);
-    let_go_is_seen();
     ran
 }
 
@@ -771,7 +982,7 @@ fn let_go_is_seen() {
 }
 
 /// The run in `dir`, its supervisor holding its lock, to its end.
-fn run_held(dir: &Path, started: String) -> Result<()> {
+fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result<()> {
     if read_ended(dir)?.is_some() {
         return Ok(());
     }
@@ -786,12 +997,12 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
             timed_out: false,
             error: Some("the run names no command".into()),
             started,
-            ended: now(),
+            ended: system.noted(),
         });
     };
     // Design D5: the watch is ready, or said, before the command starts.
     let mut watch = match request.watch.as_deref() {
-        Some(argv) if !argv.is_empty() => start_watch(dir, &request, argv)?,
+        Some(argv) if !argv.is_empty() => start_watch(dir, &request, argv, system)?,
         _ => None,
     };
     let out = File::create(dir.join("out.log"))?;
@@ -806,11 +1017,11 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
         .stderr(out)
         .process_group(0);
     crate::workers::take(&mut command, "checks");
-    let mut child = match command.spawn() {
+    let mut child = match system.spawn(&mut command) {
         Ok(c) => c,
         Err(e) => {
             if let Some(w) = watch.as_mut() {
-                w.end(Duration::from_secs(request.grace));
+                w.end(system, Duration::from_secs(request.grace));
             }
             return finish(Ended {
                 exit: None,
@@ -818,7 +1029,7 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
                 timed_out: false,
                 error: Some(format!("starting {program}: {e}")),
                 started,
-                ended: now(),
+                ended: system.noted(),
             });
         }
     };
@@ -826,9 +1037,7 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
     write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
     let mut times = Times::new(dir);
 
-    let deadline = request
-        .limit
-        .map(|s| Instant::now() + Duration::from_secs(s));
+    let deadline = request.limit.map(|s| system.now() + Duration::from_secs(s));
     let mut status = None;
     let mut timed_out = false;
     loop {
@@ -836,20 +1045,20 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
             status = Some(s);
             break;
         }
-        if deadline.is_some_and(|d| Instant::now() >= d) {
+        if deadline.is_some_and(|d| system.now() >= d) {
             timed_out = true;
             break;
         }
-        if stop_was_asked() {
+        if system.stopped() {
             break;
         }
-        times.note(false);
+        times.note(false, system);
         // A watch ended from outside is reaped at once, so its group is
         // gone for whoever ended it (rule core.10).
         if let Some(w) = watch.as_mut() {
             w.reap();
         }
-        std::thread::sleep(Duration::from_millis(100));
+        system.pause(Duration::from_millis(100));
     }
     // Every run ends its group, so nothing it started outlives it (32).
     let mut reap = || {
@@ -858,7 +1067,7 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
         }
         status.is_some()
     };
-    end_group(pgid, Duration::from_secs(request.grace), &mut reap);
+    system.end_group(pgid, Duration::from_secs(request.grace), &mut reap);
     let status = match status {
         Some(s) => Some(s),
         None => Some(child.wait()?),
@@ -866,22 +1075,22 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
     crate::workers::forget(pgid);
     // A run that ended with its owner has no outcome: its supervisor
     // writes no result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-    if stop_was_asked() {
+    if system.stopped() {
         if let Some(w) = watch.as_mut() {
-            w.end(Duration::from_secs(request.grace));
+            w.end(system, Duration::from_secs(request.grace));
         }
         return Ok(());
     }
     // Design D5: a second for reports still on their way, then the watch
     // is ended.
     if let Some(w) = watch.as_mut() {
-        let until = Instant::now() + WATCH_AFTER;
-        while Instant::now() < until && !w.reap() {
-            std::thread::sleep(Duration::from_millis(50));
+        let until = system.now() + WATCH_AFTER;
+        while system.now() < until && !w.reap() {
+            system.pause(Duration::from_millis(50));
         }
-        w.end(Duration::from_secs(request.grace));
+        w.end(system, Duration::from_secs(request.grace));
     }
-    times.note(true);
+    times.note(true, system);
     use std::os::unix::process::ExitStatusExt;
     finish(Ended {
         exit: status.and_then(|s| s.code()),
@@ -889,13 +1098,13 @@ fn run_held(dir: &Path, started: String) -> Result<()> {
         timed_out,
         error: None,
         started,
-        ended: now(),
+        ended: system.noted(),
     })
 }
 
 /// A run's watch, as its supervisor holds it (design D5).
 struct Watch {
-    child: std::process::Child,
+    child: Box<dyn Spawned>,
     pgid: i32,
     exited: bool,
 }
@@ -909,10 +1118,10 @@ impl Watch {
         self.exited
     }
 
-    /// End the watch's group, giving it `grace`.
-    fn end(&mut self, grace: Duration) {
+    /// End the watch's group through `system`, giving it `grace`.
+    fn end(&mut self, system: &mut dyn Supervising, grace: Duration) {
         let pgid = self.pgid;
-        end_group(pgid, grace, &mut || self.reap());
+        system.end_group(pgid, grace, &mut || self.reap());
         let _ = self.child.wait();
         crate::workers::forget(pgid);
     }
@@ -923,7 +1132,12 @@ impl Watch {
 /// exits first, or writes none within [`WATCH_READY`] is ended and said in
 /// `watch-error` with what it wrote to `watch.err` and how it ended, and
 /// the run goes on without it (design D5).
-fn start_watch(dir: &Path, request: &Request, argv: &[String]) -> Result<Option<Watch>> {
+fn start_watch(
+    dir: &Path,
+    request: &Request,
+    argv: &[String],
+    system: &mut dyn Supervising,
+) -> Result<Option<Watch>> {
     let (program, args) = argv.split_first().expect("a watch names its command");
     let name = Path::new(program)
         .file_name()
@@ -952,7 +1166,7 @@ fn start_watch(dir: &Path, request: &Request, argv: &[String]) -> Result<Option<
         .stderr(err)
         .process_group(0);
     crate::workers::take(&mut command, "watch");
-    let child = match command.spawn() {
+    let child = match system.spawn(&mut command) {
         Ok(c) => c,
         Err(e) => {
             said(format!("could not start: {e}"))?;
@@ -966,7 +1180,7 @@ fn start_watch(dir: &Path, request: &Request, argv: &[String]) -> Result<Option<
         pgid,
         exited: false,
     };
-    let until = Instant::now() + WATCH_READY;
+    let until = system.now() + WATCH_READY;
     loop {
         let ready = std::fs::read(&out_path)
             .map(|b| b.contains(&b'\n'))
@@ -983,16 +1197,16 @@ fn start_watch(dir: &Path, request: &Request, argv: &[String]) -> Result<Option<
                 _ => "ended before it was ready".to_string(),
             };
             // Whatever of its group is left goes with it.
-            watch.end(Duration::from_secs(request.grace));
+            watch.end(system, Duration::from_secs(request.grace));
             said(how)?;
             return Ok(None);
         }
-        if Instant::now() >= until {
-            watch.end(Duration::from_secs(request.grace));
+        if system.now() >= until {
+            watch.end(system, Duration::from_secs(request.grace));
             said(format!("wrote no line in {} s", WATCH_READY.as_secs()))?;
             return Ok(None);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        system.pause(Duration::from_millis(20));
     }
 }
 
@@ -1165,18 +1379,20 @@ impl Times {
     }
 
     /// Note the output's length if it grew, unless a note was made less
-    /// than a second ago and the command has not `ended`.
-    fn note(&mut self, ended: bool) {
+    /// than a second ago and the command has not `ended`, at the time and
+    /// on the clock of `system`.
+    fn note(&mut self, ended: bool, system: &dyn Supervising) {
         let Ok(len) = std::fs::metadata(&self.log).map(|m| m.len()) else {
             return;
         };
         if len <= self.len {
             return;
         }
+        let at = system.now();
         if !ended
             && self
                 .at
-                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                .is_some_and(|last| at.saturating_duration_since(last) < Duration::from_secs(1))
         {
             return;
         }
@@ -1185,10 +1401,10 @@ impl Times {
             .create(true)
             .append(true)
             .open(&self.path)
-            .and_then(|mut f| writeln!(f, "{len} {}", now()));
+            .and_then(|mut f| writeln!(f, "{len} {}", system.noted()));
         if noted.is_ok() {
             self.len = len;
-            self.at = Some(Instant::now());
+            self.at = Some(at);
         }
     }
 }
@@ -1215,10 +1431,652 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// Fakes of this module's two seams, for the units here and in the check
+/// profile, neither of which starts a process: a supervisor's processes
+/// and clock ([`fake::Supervisor`]), and what [`Runs`] starts, releases
+/// and ends ([`fake::Host`]). Each clock moves only as its owner waits.
+#[cfg(test)]
+pub(crate) mod fake {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::os::unix::process::ExitStatusExt;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+
+    /// What a process does, once started: something to do, as it is
+    /// done to the world.
+    type Deed = Box<dyn FnOnce() + Send>;
+
+    /// What one process a [`Supervisor`] starts does.
+    pub(crate) struct Script {
+        /// When it exits of itself, after its start, and its exit code;
+        /// none where it runs until its group is ended.
+        exits: Option<(Duration, i32)>,
+        /// Its program cannot be started.
+        refused: bool,
+        /// What it does, each at a time after its start.
+        does: Vec<(Duration, Deed)>,
+    }
+
+    impl Script {
+        /// One that exits with `code` `after` its start.
+        pub(crate) fn exits(after: Duration, code: i32) -> Script {
+            Script {
+                exits: Some((after, code)),
+                refused: false,
+                does: Vec::new(),
+            }
+        }
+
+        /// One that runs until its group is ended.
+        pub(crate) fn runs() -> Script {
+            Script {
+                exits: None,
+                refused: false,
+                does: Vec::new(),
+            }
+        }
+
+        /// One whose program cannot be started.
+        pub(crate) fn refused() -> Script {
+            Script {
+                exits: None,
+                refused: true,
+                does: Vec::new(),
+            }
+        }
+
+        /// The same, doing `deed` `after` its start.
+        pub(crate) fn doing(
+            mut self,
+            after: Duration,
+            deed: impl FnOnce() + Send + 'static,
+        ) -> Script {
+            self.does.push((after, Box::new(deed)));
+            self
+        }
+    }
+
+    /// `text` added to the file at `path`, as a process writes it.
+    pub(crate) fn append(path: &Path, text: &str) -> impl FnOnce() + Send + 'static {
+        let (path, text) = (path.to_path_buf(), text.to_string());
+        move || {
+            use std::io::Write as _;
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .expect("a fake process's file");
+            file.write_all(text.as_bytes())
+                .expect("a fake process's write");
+        }
+    }
+
+    /// A process a [`Supervisor`] started.
+    struct Proc {
+        pid: u32,
+        /// When it exits of itself, on the supervisor's clock.
+        exits: Option<(Duration, i32)>,
+        ended: Option<ExitStatus>,
+    }
+
+    impl Proc {
+        /// Its end, once it exited of itself by `now`.
+        fn settle(&mut self, now: Duration) -> Option<ExitStatus> {
+            if self.ended.is_none() {
+                if let Some((_, code)) = self.exits.filter(|(at, _)| *at <= now) {
+                    self.ended = Some(ExitStatus::from_raw(code << 8));
+                }
+            }
+            self.ended
+        }
+    }
+
+    /// The handle a supervisor holds of a [`Proc`].
+    struct Child {
+        proc: Rc<RefCell<Proc>>,
+        at: Rc<Cell<Duration>>,
+    }
+
+    impl Spawned for Child {
+        fn id(&self) -> u32 {
+            self.proc.borrow().pid
+        }
+
+        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            Ok(self.proc.borrow_mut().settle(self.at.get()))
+        }
+
+        fn wait(&mut self) -> std::io::Result<ExitStatus> {
+            let ended = self.proc.borrow_mut().settle(self.at.get());
+            Ok(ended.expect("a supervisor waits on a process that never ends"))
+        }
+    }
+
+    /// A supervisor's processes, each a [`Script`], started in order, and
+    /// its clock, which moves only as the supervisor waits. A group it
+    /// ends ends with `SIGTERM`. It says what it did in its log, each
+    /// line with its time.
+    pub(crate) struct Supervisor {
+        base: Instant,
+        at: Rc<Cell<Duration>>,
+        scripts: VecDeque<Script>,
+        procs: Vec<Rc<RefCell<Proc>>>,
+        /// What its processes still have to do, each at its time.
+        pending: Vec<(Duration, Deed)>,
+        log: Vec<String>,
+        next: u32,
+    }
+
+    impl Supervisor {
+        pub(crate) fn new(scripts: impl IntoIterator<Item = Script>) -> Supervisor {
+            Supervisor {
+                base: Instant::now(),
+                at: Rc::new(Cell::new(Duration::ZERO)),
+                scripts: scripts.into_iter().collect(),
+                procs: Vec::new(),
+                pending: Vec::new(),
+                log: Vec::new(),
+                next: 100,
+            }
+        }
+
+        /// What it did, in order, each with its time.
+        pub(crate) fn log(&self) -> Vec<String> {
+            self.log.clone()
+        }
+
+        fn say(&mut self, what: String) {
+            let line = format!("{:?} {what}", self.at.get());
+            self.log.push(line);
+        }
+
+        /// Do what is due by now, in order.
+        fn due(&mut self) {
+            let now = self.at.get();
+            self.pending.sort_by_key(|(at, _)| *at);
+            while self.pending.first().is_some_and(|(at, _)| *at <= now) {
+                let (_, deed) = self.pending.remove(0);
+                deed();
+            }
+        }
+    }
+
+    impl Supervising for Supervisor {
+        fn spawn(&mut self, command: &mut Command) -> std::io::Result<Box<dyn Spawned>> {
+            let script = self
+                .scripts
+                .pop_front()
+                .expect("the supervisor started a process no script names");
+            let program = command.get_program().to_string_lossy().into_owned();
+            self.say(format!("spawn {program}"));
+            if script.refused {
+                return Err(std::io::Error::from(ErrorKind::NotFound));
+            }
+            let (pid, now) = (self.next, self.at.get());
+            self.next += 1;
+            self.pending.extend(
+                script
+                    .does
+                    .into_iter()
+                    .map(|(after, deed)| (now + after, deed)),
+            );
+            self.due();
+            let proc = Rc::new(RefCell::new(Proc {
+                pid,
+                exits: script.exits.map(|(after, code)| (now + after, code)),
+                ended: None,
+            }));
+            self.procs.push(proc.clone());
+            Ok(Box::new(Child {
+                proc,
+                at: self.at.clone(),
+            }))
+        }
+
+        fn end_group(&mut self, pgid: i32, _grace: Duration, reap: &mut dyn FnMut() -> bool) {
+            self.say(format!("end {pgid}"));
+            let now = self.at.get();
+            for proc in &self.procs {
+                let mut proc = proc.borrow_mut();
+                if proc.pid as i32 == pgid && proc.settle(now).is_none() {
+                    proc.ended = Some(ExitStatus::from_raw(libc::SIGTERM));
+                }
+            }
+            reap();
+        }
+
+        fn now(&self) -> Instant {
+            self.base + self.at.get()
+        }
+
+        fn noted(&self) -> String {
+            let base = chrono::DateTime::parse_from_rfc3339("2026-12-02T10:00:00.000Z")
+                .expect("a time")
+                .with_timezone(&chrono::Utc);
+            let at = chrono::Duration::from_std(self.at.get()).expect("a span");
+            (base + at).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        }
+
+        fn pause(&mut self, pause: Duration) {
+            self.at.set(self.at.get() + pause);
+            self.due();
+        }
+
+        fn stopped(&self) -> bool {
+            false
+        }
+    }
+
+    /// What a supervisor that [`Host`] starts does.
+    pub(crate) enum Supervises {
+        /// It holds the run, its command going, until the run's group is
+        /// ended, then writes that the command was ended and lets go.
+        Holds,
+        /// It runs the run in place to its end, its processes as the
+        /// scripts say, through [`hold`].
+        Runs(Vec<Script>),
+        /// It never takes the run.
+        NeverStarts,
+    }
+
+    /// A release command [`Host`] was given to run.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct Released {
+        pub argv: Vec<String>,
+        pub cwd: Option<PathBuf>,
+        pub env: BTreeMap<String, String>,
+    }
+
+    /// What [`Runs`] starts, releases and ends, none of it a process:
+    /// each supervisor does as the next [`Supervises`] says, one whose
+    /// command exits 0 at once where none is left; each release answers
+    /// the next answer given, a pass where none is left; each command run
+    /// to its end is answered by what [`Host::running`] gave. Its clock
+    /// moves only as [`Runs`] waits. It says what it did in its log.
+    pub(crate) struct Host {
+        state: Mutex<State>,
+        log: Arc<Mutex<Vec<String>>>,
+        runs: Mutex<Option<Run>>,
+    }
+
+    /// What answers a command run to its end, given its standard input
+    /// where it has one.
+    type Run = Box<dyn FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + Send>;
+
+    struct State {
+        base: Instant,
+        at: Duration,
+        supervises: VecDeque<Supervises>,
+        answers: VecDeque<Output>,
+        /// The runs a supervisor holds, by their group: its directory and
+        /// its lock.
+        held: BTreeMap<i32, (PathBuf, File)>,
+        released: Vec<Released>,
+        next: i32,
+    }
+
+    impl Host {
+        pub(crate) fn new() -> Arc<Host> {
+            Arc::new(Host {
+                state: Mutex::new(State {
+                    base: Instant::now(),
+                    at: Duration::ZERO,
+                    supervises: VecDeque::new(),
+                    answers: VecDeque::new(),
+                    held: BTreeMap::new(),
+                    released: Vec::new(),
+                    next: 4000,
+                }),
+                log: Arc::new(Mutex::new(Vec::new())),
+                runs: Mutex::new(None),
+            })
+        }
+
+        /// Each command run to its end from now is answered by `answer`,
+        /// and none is started.
+        pub(crate) fn running(
+            &self,
+            answer: impl FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + Send + 'static,
+        ) {
+            *self.runs.lock().expect("the fake's answer") = Some(Box::new(answer));
+        }
+
+        /// The next supervisor started does as `does` says.
+        pub(crate) fn supervising(&self, does: Supervises) {
+            self.state().supervises.push_back(does);
+        }
+
+        /// The next release command run exits with `code`, having
+        /// written `said` to its errors.
+        pub(crate) fn answering(&self, code: i32, said: &str) {
+            self.state().answers.push_back(Output {
+                status: ExitStatus::from_raw(code << 8),
+                stdout: Vec::new(),
+                stderr: said.as_bytes().to_vec(),
+            });
+        }
+
+        /// What it did, in order.
+        pub(crate) fn log(&self) -> Vec<String> {
+            self.log.lock().expect("the log").clone()
+        }
+
+        /// The release commands it was given to run, in order.
+        pub(crate) fn released(&self) -> Vec<Released> {
+            self.state().released.clone()
+        }
+
+        /// How long [`Runs`] has waited on it.
+        pub(crate) fn waited(&self) -> Duration {
+            self.state().at
+        }
+
+        fn state(&self) -> std::sync::MutexGuard<'_, State> {
+            self.state.lock().expect("the fake host")
+        }
+
+        fn say(&self, what: String) {
+            self.log.lock().expect("the log").push(what);
+        }
+    }
+
+    /// The handle [`Runs`] holds of a supervisor [`Host`] started.
+    struct Begun {
+        exited: Option<ExitStatus>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Started for Begun {
+        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+            Ok(self.exited)
+        }
+
+        fn kill(&mut self) {
+            self.log.lock().expect("the log").push("kill".into());
+        }
+
+        fn keep(self: Box<Self>) {}
+    }
+
+    impl Processes for Host {
+        fn supervise(&self, command: Command) -> std::io::Result<Box<dyn Started>> {
+            let dir = PathBuf::from(command.get_args().nth(1).expect("`sluice supervise <dir>`"));
+            self.say("supervise".into());
+            let begun = |exited| Begun {
+                exited,
+                log: self.log.clone(),
+            };
+            let mut state = self.state();
+            let does = state
+                .supervises
+                .pop_front()
+                .unwrap_or_else(|| Supervises::Runs(vec![Script::exits(Duration::ZERO, 0)]));
+            match does {
+                Supervises::Holds => {
+                    let lock = OpenOptions::new()
+                        .create(true)
+                        .truncate(false)
+                        .write(true)
+                        .open(dir.join("lock"))?;
+                    lock.lock()?;
+                    let pgid = state.next;
+                    state.next += 1;
+                    write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())
+                        .map_err(std::io::Error::other)?;
+                    state.held.insert(pgid, (dir, lock));
+                    Ok(Box::new(begun(None)))
+                }
+                Supervises::Runs(scripts) => {
+                    drop(state);
+                    hold(&dir, &mut Supervisor::new(scripts)).map_err(std::io::Error::other)?;
+                    Ok(Box::new(begun(Some(ExitStatus::from_raw(0)))))
+                }
+                Supervises::NeverStarts => Ok(Box::new(begun(None))),
+            }
+        }
+
+        fn release(
+            &self,
+            command: Command,
+            _limit: Duration,
+            _grace: Duration,
+        ) -> std::io::Result<Option<Output>> {
+            let argv: Vec<String> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            self.say(format!("release {}", argv.join(" ")));
+            let mut state = self.state();
+            state.released.push(Released {
+                argv,
+                cwd: command.get_current_dir().map(Path::to_path_buf),
+                env: command
+                    .get_envs()
+                    .filter_map(|(k, v)| {
+                        Some((
+                            k.to_string_lossy().into_owned(),
+                            v?.to_string_lossy().into_owned(),
+                        ))
+                    })
+                    .collect(),
+            });
+            Ok(Some(state.answers.pop_front().unwrap_or(Output {
+                status: ExitStatus::from_raw(0),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })))
+        }
+
+        fn end_group(&self, pgid: i32, _grace: Duration) {
+            self.say(format!("end {pgid}"));
+            if let Some((dir, lock)) = self.state().held.remove(&pgid) {
+                let ended = Ended {
+                    exit: None,
+                    signal: Some(libc::SIGTERM),
+                    timed_out: false,
+                    error: None,
+                    started: String::new(),
+                    ended: String::new(),
+                };
+                write_atomic(
+                    &dir.join("result.json"),
+                    &serde_json::to_vec(&ended).expect("a result"),
+                )
+                .expect("the fake supervisor's result");
+                drop(lock);
+            }
+        }
+
+        fn now(&self) -> Instant {
+            let state = self.state();
+            state.base + state.at
+        }
+
+        fn pause(&self, pause: Duration) {
+            self.state().at += pause;
+        }
+
+        /// The answer [`Host::running`] gave; a command a test gave no
+        /// answer for fails the test, naming it, as a unit starts none.
+        fn output(&self, command: Command, input: Option<Vec<u8>>) -> std::io::Result<Output> {
+            let mut runs = self.runs.lock().expect("the fake's answer");
+            let Some(answer) = runs.as_mut() else {
+                let argv: Vec<String> = std::iter::once(command.get_program())
+                    .chain(command.get_args())
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                panic!("a unit ran `{}` with no answer given", argv.join(" "));
+            };
+            answer(&command, input.as_deref())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{dir_name, flat_name, write_atomic, Request, Runs};
-    use std::path::Path;
+    use super::fake::{append, Host, Script, Supervises, Supervisor};
+    use super::{
+        dir_name, flat_name, hold, read_ended, write_atomic, Ended, ReleaseWith, Request, RunState,
+        Runs,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    /// A request to run `script` in `place` under `sh`, with `limit`.
+    fn request(place: &Path, script: &str, limit: Option<u64>) -> Request {
+        Request {
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            cwd: place.to_path_buf(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+            limit,
+            grace: 1,
+            meta: serde_json::Value::Null,
+            release: None,
+            watch: None,
+        }
+    }
+
+    /// `request` with the watch `script` run beside it.
+    fn watched(place: &Path, script: &str, watch: &str) -> Request {
+        Request {
+            watch: Some(vec!["/bin/sh".into(), "-c".into(), watch.into()]),
+            ..request(place, script, Some(60))
+        }
+    }
+
+    /// `request` with the release command `script`.
+    fn releasing(place: &Path, script: &str, release: &str) -> Request {
+        Request {
+            release: Some(vec!["/bin/sh".into(), "-c".into(), release.into()]),
+            ..request(place, script, None)
+        }
+    }
+
+    /// The run of the place `name` as [`Runs::start`] leaves it for its
+    /// supervisor: its directory, holding `request`.
+    fn laid(runs: &Runs, name: &str, request: &Request) -> PathBuf {
+        let dir = runs.dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_atomic(
+            &dir.join("request.json"),
+            &serde_json::to_vec(request).unwrap(),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// How the run in `dir` ended, as its supervisor wrote it.
+    fn ended(dir: &Path) -> Ended {
+        read_ended(dir)
+            .unwrap()
+            .expect("the supervisor wrote a result")
+    }
+
+    /// The milliseconds between two times a run's files note.
+    fn apart(from: &str, to: &str) -> i64 {
+        let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).unwrap();
+        (at(to) - at(from)).num_milliseconds()
+    }
+
+    /// The runs of `root`, all their processes those of a fake host.
+    fn faked(root: &Path) -> (Runs, Arc<Host>) {
+        let host = Host::new();
+        let runs = Runs::new(root, "sluice".into()).with_processes(host.clone());
+        (runs, host)
+    }
+
+    /// The group the run of `name` holds, as its supervisor wrote it.
+    fn pgid(runs: &Runs, name: &str) -> String {
+        std::fs::read_to_string(runs.dir(name).join("pgid"))
+            .unwrap()
+            .trim()
+            .to_string()
+    }
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// The run of the place `name` as its supervisor leaves its directory:
+    /// its request, and each of `files`.
+    fn left(runs: &Runs, name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let dir = runs.dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let request = Request {
+            argv: vec!["/usr/bin/true".into()],
+            cwd: dir.clone(),
+            env: Default::default(),
+            limit: Some(10),
+            grace: 1,
+            meta: serde_json::Value::Null,
+            release: None,
+            watch: None,
+        };
+        write_atomic(
+            &dir.join("request.json"),
+            &serde_json::to_vec(&request).unwrap(),
+        )
+        .unwrap();
+        for (file, text) in files {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    /// 60, 114, record 0122 (design D3, D8): a run's state and its start
+    /// are read from its supervisor's files, running nothing. A place with
+    /// no run has none, and reads as lost, as a run whose folder is gone
+    /// does. A run whose supervisor holds its lock goes, whatever its
+    /// directory holds, and is found with the start the supervisor noted;
+    /// once the supervisor lets go, its own result is read. A run whose
+    /// supervisor let go with no result is lost.
+    #[test]
+    fn a_runs_state_and_start_are_read_from_its_supervisors_files() {
+        let root = scratch("state");
+        let runs = Runs::new(&root, "sluice".into());
+        assert_eq!(runs.found("p1").unwrap(), None);
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+
+        let ended = r#"{"exit":3,"signal":null,"timed_out":false,"started":"2026-11-13T09:00:00.000Z","ended":"2026-11-13T09:00:01.500Z"}"#;
+        let dir = left(
+            &runs,
+            "p1",
+            &[
+                ("started", "2026-11-13T09:00:00.000Z\n"),
+                ("result.json", ended),
+            ],
+        );
+        let supervisor = std::fs::File::create(dir.join("lock")).unwrap();
+        supervisor.lock().unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Running);
+        assert_eq!(
+            runs.found("p1").unwrap().as_deref(),
+            Some("2026-11-13T09:00:00.000Z")
+        );
+        drop(supervisor);
+        match runs.state("p1").unwrap() {
+            RunState::Finished(e) => {
+                assert_eq!(e.exit, Some(3), "its own result: {e:?}");
+                assert!(!e.passed());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            runs.found("p1").unwrap().as_deref(),
+            Some("2026-11-13T09:00:00.000Z")
+        );
+
+        let dir = left(&runs, "p2", &[]);
+        std::fs::File::create(dir.join("lock")).unwrap();
+        assert_eq!(runs.state("p2").unwrap(), RunState::Lost);
+
+        std::fs::remove_dir_all(runs.dir("p1")).unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+        assert_eq!(runs.found("p1").unwrap(), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A run of the place `name` that has ended, its request carrying a
     /// release command that writes `marker`, in the working copy `cwd`.
@@ -1244,52 +2102,362 @@ mod tests {
         write_atomic(&dir.join("result.json"), ended.as_bytes()).unwrap();
     }
 
-    /// `nothing-detached@f807c7f5fcea`: a supervisor that does not start
-    /// in its time is killed and reaped, never left a zombie of the
-    /// process that started it.
+    /// `nothing-detached@f807c7f5fcea`: a supervisor that does not take
+    /// its run within its time is ended, and the start says so.
     #[test]
-    fn a_supervisor_that_never_starts_is_reaped() {
-        use std::os::unix::fs::PermissionsExt;
+    fn a_supervisor_that_never_starts_is_ended() {
         let root = scratch("never-starts");
-        let pid_file = root.join("pid");
-        let program = root.join("supervisor");
-        std::fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\necho $$ > {}\nexec sleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut runs = Runs::new(&root, program);
-        runs.start_within = std::time::Duration::from_secs(2);
-        let request = Request {
-            argv: vec!["/usr/bin/true".into()],
-            cwd: root.join("place"),
-            env: Default::default(),
-            limit: Some(10),
-            grace: 1,
-            meta: serde_json::Value::Null,
-            release: None,
-            watch: None,
-        };
-        let e = runs.start("sluice/try/main/1", &request).unwrap_err();
+        let (runs, host) = faked(&root);
+        host.supervising(Supervises::NeverStarts);
+        let e = runs
+            .start(
+                "sluice/try/main/1",
+                &request(&root.join("place"), "true", Some(10)),
+            )
+            .unwrap_err();
         assert!(format!("{e:#}").contains("did not start"), "{e:#}");
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let pid = nix::unistd::Pid::from_raw(pid);
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while nix::sys::signal::kill(pid, None) != Err(nix::errno::Errno::ESRCH) {
-            assert!(
-                std::time::Instant::now() < until,
-                "the supervisor {pid} is left a zombie"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(host.log(), ["supervise", "kill"]);
+        assert!(host.waited() >= runs.start_within, "{:?}", host.waited());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// ADR 0042: the supervisor notes when the output grew, as its length
+    /// and the time, at most once a second while the command runs and
+    /// once more as it ends; a run whose supervisor noted none has none.
+    #[test]
+    fn a_run_notes_when_its_output_grew() {
+        let root = scratch("times");
+        let runs = Runs::new(&root, "sluice".into());
+        let place = root.join("place");
+        let dir = laid(
+            &runs,
+            "p1",
+            &request(&place, "echo first; sleep 1.5; echo second", None),
+        );
+        let out = dir.join("out.log");
+        let mut supervisor = Supervisor::new([Script::exits(SECOND * 3 / 2, 0)
+            .doing(Duration::ZERO, append(&out, "first\n"))
+            .doing(SECOND * 3 / 2, append(&out, "second\n"))]);
+        hold(&dir, &mut supervisor).unwrap();
+        let times = runs.times("p1").unwrap();
+        let lens: Vec<u64> = times.iter().map(|(len, _)| *len).collect();
+        assert_eq!(lens, [6, 13], "{times:?}");
+        assert_eq!(apart(&times[0].1, &times[1].1), 1500, "{times:?}");
+        assert_eq!(runs.times("none").unwrap(), []);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 66: a run over its time limit has its group ended at the limit and
+    /// is recorded as timed out, which is no pass.
+    #[test]
+    fn a_run_over_its_limit_is_ended_and_timed_out() {
+        let root = scratch("limit");
+        let runs = Runs::new(&root, "sluice".into());
+        let dir = laid(
+            &runs,
+            "p1",
+            &request(&root.join("place"), "sleep 300", Some(1)),
+        );
+        let mut supervisor = Supervisor::new([Script::runs()]);
+        hold(&dir, &mut supervisor).unwrap();
+        let e = ended(&dir);
+        assert!(e.timed_out, "{e:?}");
+        assert!(!e.passed());
+        assert_eq!((e.exit, e.signal), (None, Some(libc::SIGTERM)), "{e:?}");
+        assert_eq!(supervisor.log(), ["0ns spawn /bin/sh", "1s end 100"]);
+        assert_eq!(apart(&e.started, &e.ended), 1000, "{e:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A command that cannot start ends the run with the reason, read as
+    /// no pass, and its watch is ended.
+    #[test]
+    fn a_command_that_cannot_start_fails_with_its_reason() {
+        let root = scratch("missing");
+        let runs = Runs::new(&root, "sluice".into());
+        let mut req = watched(&root.join("place"), "", "echo ready; exec sleep 300");
+        req.argv = vec!["/nonexistent/check".into()];
+        let dir = laid(&runs, "p1", &req);
+        let ready = append(&dir.join("watch.out"), "ready\n");
+        let mut supervisor = Supervisor::new([
+            Script::runs().doing(Duration::ZERO, ready),
+            Script::refused(),
+        ]);
+        hold(&dir, &mut supervisor).unwrap();
+        let e = ended(&dir);
+        assert!(!e.passed());
+        assert!(e.error.unwrap().contains("/nonexistent/check"));
+        assert_eq!(
+            supervisor.log(),
+            [
+                "0ns spawn /bin/sh",
+                "0ns spawn /nonexistent/check",
+                "0ns end 100"
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 139, design D5 (the run-outcome spec's "The command starts once the
+    /// reports are kept"): a watch that takes a second to write its first
+    /// line is ready before the command starts; the run passes, and the
+    /// watch, in a group of its own, is ended a second after the run's
+    /// group.
+    #[test]
+    fn a_watch_is_ready_before_the_command_starts_and_ends_after_it() {
+        let root = scratch("watch-ready");
+        let runs = Runs::new(&root, "sluice".into());
+        let dir = runs.dir("p1");
+        let out = dir.join("watch.out");
+        let dir = laid(
+            &runs,
+            "p1",
+            &watched(
+                &root.join("place"),
+                &format!("grep -q . '{}'", out.display()),
+                "sleep 1; echo ready; exec sleep 300",
+            ),
+        );
+        let seen = Arc::new(std::sync::Mutex::new(String::new()));
+        let saw = {
+            let (seen, out) = (seen.clone(), out.clone());
+            move || *seen.lock().unwrap() = std::fs::read_to_string(&out).unwrap()
+        };
+        let mut supervisor = Supervisor::new([
+            Script::runs().doing(SECOND, append(&out, "ready\n")),
+            Script::exits(SECOND / 2, 0).doing(Duration::ZERO, saw),
+        ]);
+        hold(&dir, &mut supervisor).unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            "ready\n",
+            "the command started first"
+        );
+        assert!(ended(&dir).passed());
+        assert!(!dir.join("watch-error").exists());
+        assert_eq!(
+            supervisor.log(),
+            [
+                "0ns spawn /bin/sh",
+                "1s spawn /bin/sh",
+                "1.5s end 101",
+                "2.5s end 100"
+            ]
+        );
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+        assert_eq!(
+            (read("watch.pgid"), read("pgid")),
+            ("100\n".into(), "101\n".into())
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 139, design D5 (the run-outcome spec's "A watch that never
+    /// starts"): a watch that exits before writing a line, or writes none
+    /// in ten seconds, is ended and said in `watch-error`, with what it
+    /// wrote to its errors and how it ended, and the command runs all the
+    /// same.
+    #[test]
+    fn a_watch_that_never_gets_ready_is_said_and_the_run_goes_on() {
+        let root = scratch("watch-never");
+        let runs = Runs::new(&root, "sluice".into());
+        let place = root.join("place");
+        let watch = "echo 'no log here' >&2; exit 1";
+        let dir = laid(&runs, "p1", &watched(&place, "echo ran > ran", watch));
+        let words = append(&dir.join("watch.err"), "no log here\n");
+        let mut supervisor = Supervisor::new([
+            Script::exits(Duration::ZERO, 1).doing(Duration::ZERO, words),
+            Script::exits(Duration::ZERO, 0),
+        ]);
+        hold(&dir, &mut supervisor).unwrap();
+        assert!(ended(&dir).passed());
+        let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
+        assert_eq!(said, "sh: exited 1 before it was ready: no log here");
+        assert_eq!(
+            supervisor.log(),
+            [
+                "0ns spawn /bin/sh",
+                "0ns end 100",
+                "0ns spawn /bin/sh",
+                "0ns end 101"
+            ]
+        );
+
+        let dir = laid(
+            &runs,
+            "p2",
+            &watched(&place, "echo ran > ran", "exec sleep 300"),
+        );
+        let mut supervisor = Supervisor::new([Script::runs(), Script::exits(Duration::ZERO, 0)]);
+        hold(&dir, &mut supervisor).unwrap();
+        assert!(ended(&dir).passed());
+        let said = std::fs::read_to_string(dir.join("watch-error")).unwrap();
+        assert_eq!(said, "sh: wrote no line in 10 s");
+        assert_eq!(
+            supervisor.log(),
+            [
+                "0ns spawn /bin/sh",
+                "10s end 100",
+                "10s spawn /bin/sh",
+                "10s end 101"
+            ]
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 60: a run whose supervisor stopped with no result is lost, and its
+    /// group and its watch's are ended.
+    #[test]
+    fn a_run_whose_supervisor_died_is_lost_and_ended() {
+        let root = scratch("lost");
+        let (runs, host) = faked(&root);
+        let dir = laid(
+            &runs,
+            "p1",
+            &request(&root.join("place"), "sleep 300", None),
+        );
+        std::fs::write(dir.join("lock"), "4100\n").unwrap();
+        std::fs::write(dir.join("pgid"), "4101\n").unwrap();
+        std::fs::write(dir.join("watch.pgid"), "4102\n").unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Lost);
+        assert_eq!(host.log(), ["end 4101", "end 4102"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// ADR 0016: removing a run runs its release command once, after its
+    /// group has ended, with the run's place and environment; a release
+    /// that fails is an error, and the next removal runs it again.
+    #[test]
+    fn removing_a_run_runs_its_release_once() {
+        let root = scratch("release");
+        let place = root.join("place");
+        let (runs, host) = faked(&root);
+        let req = releasing(&place, "true", "echo released >> log; test -f ok");
+        runs.start("p1", &req).unwrap();
+        assert!(matches!(runs.state("p1").unwrap(), RunState::Finished(_)));
+        host.answering(1, "no ok here");
+        let e = runs.remove("p1").unwrap_err();
+        assert!(format!("{e:#}").contains("no ok here"), "{e:#}");
+        assert!(runs.dir("p1").exists(), "a failed release removed its run");
+        runs.remove("p1").unwrap();
+        runs.remove("p1").unwrap();
+        assert!(!runs.dir("p1").exists());
+        let released = host.released();
+        assert_eq!(released.len(), 2, "{released:?}");
+        for r in released {
+            assert_eq!(Some(&r.argv[..]), req.release.as_deref());
+            assert_eq!(r.cwd.as_deref(), Some(place.as_path()));
+            assert_eq!(r.env, req.env);
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Session-runs-1 clauses 94, 95: a session's place keeps a directory
+    /// per run; a second run releases nothing of the first, and removing
+    /// them all ends any still running and runs the release command once.
+    #[test]
+    fn a_sessions_runs_are_released_once_and_only_together() {
+        let root = scratch("session");
+        let place = root.join("place");
+        let (runs, host) = faked(&root);
+        let name = "session//work/agent-a";
+        let first = runs.next_run(name).unwrap();
+        runs.start(&first, &releasing(&place, "echo one", "echo released"))
+            .unwrap();
+        let second = runs.next_run(name).unwrap();
+        assert_ne!(first, second);
+        host.supervising(Supervises::Holds);
+        runs.start(&second, &releasing(&place, "sleep 300", "echo released"))
+            .unwrap();
+        assert!(host.released().is_empty(), "a new run released the last");
+        assert!(matches!(runs.state(&first).unwrap(), RunState::Finished(_)));
+        assert_eq!(runs.state(&second).unwrap(), RunState::Running);
+        let going = pgid(&runs, &second);
+
+        runs.remove_all(name).unwrap();
+        assert!(
+            host.log().contains(&format!("end {going}")),
+            "{:?}",
+            host.log()
+        );
+        assert_eq!(host.released().len(), 1);
+        assert!(!runs.dir(&first).exists() && !runs.dir(&second).exists());
+        // Again, nothing: no run is left to release.
+        runs.remove_all(name).unwrap();
+        runs.remove(name).unwrap();
+        assert_eq!(host.released().len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Session-runs-1 clause 95: a session's place released with a release
+    /// command built now runs that command once, not the one its last run
+    /// carried; given none, it runs no command, and its runs go all the
+    /// same.
+    #[test]
+    fn a_sessions_runs_are_released_by_a_command_built_now() {
+        let root = scratch("session-fresh");
+        let place = root.join("place");
+        let (runs, host) = faked(&root);
+        let name = "session//work/agent-fresh";
+        let req = releasing(&place, "true", "echo old");
+        let first = runs.next_run(name).unwrap();
+        runs.start(&first, &req).unwrap();
+        let fresh = releasing(&place, "true", "echo new");
+        runs.remove_all_with(name, ReleaseWith::Fresh(Some(fresh.clone())))
+            .unwrap();
+        let released = host.released();
+        assert_eq!(released.len(), 1, "{released:?}");
+        assert_eq!(Some(&released[0].argv[..]), fresh.release.as_deref());
+        assert!(!runs.dir(&first).exists());
+
+        let second = runs.next_run(name).unwrap();
+        runs.start(&second, &req).unwrap();
+        runs.remove_all_with(name, ReleaseWith::Fresh(None))
+            .unwrap();
+        assert_eq!(host.released().len(), 1, "a release ran");
+        assert!(!runs.dir(&second).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Record 0121: a run ended keeping its directory has its release
+    /// command run once, as a preview's release asks, or none, as a
+    /// preview's free asks; a removal after the first runs that release no
+    /// second time, and a discard after the second runs none.
+    #[test]
+    fn a_run_ended_keeping_its_directory_releases_once_or_not_at_all() {
+        let root = scratch("keeping");
+        let place = root.join("place");
+        let (runs, host) = faked(&root);
+        let req = releasing(&place, "sleep 300", "echo released");
+
+        host.supervising(Supervises::Holds);
+        runs.start("p1", &req).unwrap();
+        let going = pgid(&runs, "p1");
+        runs.release_keeping("p1").unwrap();
+        assert!(
+            host.log().contains(&format!("end {going}")),
+            "{:?}",
+            host.log()
+        );
+        assert_eq!(host.released().len(), 1);
+        assert!(runs.dir("p1").exists(), "its directory went");
+        runs.remove("p1").unwrap();
+        assert_eq!(host.released().len(), 1, "its release ran again");
+        assert!(!runs.dir("p1").exists());
+
+        host.supervising(Supervises::Holds);
+        runs.start("p2", &req).unwrap();
+        let going = pgid(&runs, "p2");
+        runs.end_keeping("p2").unwrap();
+        assert!(
+            host.log().contains(&format!("end {going}")),
+            "{:?}",
+            host.log()
+        );
+        assert!(runs.dir("p2").exists(), "its directory went");
+        runs.discard("p2").unwrap();
+        assert_eq!(host.released().len(), 1, "a release ran");
+        assert!(!runs.dir("p2").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1305,12 +2473,11 @@ mod tests {
     #[test]
     fn a_discarded_run_runs_no_release() {
         let root = scratch("discard");
-        let runs = Runs::new(&root, "sluice".into());
+        let (runs, host) = faked(&root);
         let (cwd, marker) = (root.join("place"), root.join("released"));
         ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
         runs.discard("sluice/try/main/1").unwrap();
         assert!(!runs.dir("sluice/try/main/1").exists());
-        assert!(!marker.exists(), "the release command ran");
 
         ended_run(&runs, "sluice/try/main/2", &cwd, &marker);
         let release_log = runs.dir("sluice/try/main/2").join("release.log");
@@ -1322,12 +2489,12 @@ mod tests {
         ended_run(&runs, &format!("{session}#2"), &cwd, &marker);
         runs.discard(&session).unwrap();
         assert!(!runs.dir(&format!("{session}#1")).exists());
-        assert!(!marker.exists(), "a session's release command ran");
+        assert!(host.released().is_empty(), "a release command ran");
 
         // Removed, the same run's release command runs.
         ended_run(&runs, "sluice/try/main/3", &cwd, &marker);
         runs.remove("sluice/try/main/3").unwrap();
-        assert!(marker.exists());
+        assert_eq!(host.released().len(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1336,7 +2503,7 @@ mod tests {
     #[test]
     fn a_release_whose_working_copy_is_gone_is_refused() {
         let root = scratch("gone");
-        let runs = Runs::new(&root, "sluice".into());
+        let (runs, host) = faked(&root);
         let (cwd, marker) = (root.join("gone"), root.join("released"));
         ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
         let e = runs.remove("sluice/try/main/1").unwrap_err();
@@ -1344,7 +2511,7 @@ mod tests {
             format!("{e:#}").contains(&format!("{} was not run", cwd.display())),
             "{e:#}"
         );
-        assert!(!marker.exists());
+        assert!(host.released().is_empty());
         assert!(runs.dir("sluice/try/main/1").exists());
         runs.discard("sluice/try/main/1").unwrap();
         assert!(!runs.dir("sluice/try/main/1").exists());
@@ -1357,22 +2524,27 @@ mod tests {
     #[test]
     fn a_gone_places_stored_release_runs_once_where_it_is_told() {
         let root = scratch("release-gone");
-        let runs = Runs::new(&root, "sluice".into());
+        let (runs, host) = faked(&root);
         let (cwd, marker) = (root.join("gone"), root.join("released"));
         let tmp = root.join("place");
         ended_run(&runs, "sluice/try/main/1", &cwd, &marker);
         assert!(runs.release_gone("sluice/try/main/1", &tmp).unwrap());
-        assert!(marker.exists());
+        let released = host.released();
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].cwd.as_deref(), Some(tmp.as_path()));
+        assert_eq!(
+            released[0].argv,
+            ["/usr/bin/touch".to_string(), marker.display().to_string()]
+        );
         assert!(runs.dir("sluice/try/main/1").join("release.log").exists());
-        std::fs::remove_file(&marker).unwrap();
         assert!(!runs.release_gone("sluice/try/main/1", &tmp).unwrap());
-        assert!(!marker.exists(), "a finished release ran again");
+        assert_eq!(host.released().len(), 1, "a finished release ran again");
 
         let session = format!("session/{}", cwd.display());
         ended_run(&runs, &format!("{session}#1"), &cwd, &marker);
         std::fs::create_dir_all(runs.dir(&format!("{session}#2"))).unwrap();
         assert!(runs.release_gone(&session, &tmp).unwrap());
-        assert!(marker.exists());
+        assert_eq!(host.released().len(), 2);
 
         assert!(!runs.release_gone("sluice/try/main/9", &tmp).unwrap());
         std::fs::remove_dir_all(&root).unwrap();

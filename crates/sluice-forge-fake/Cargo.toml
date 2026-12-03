@@ -1,0 +1,20 @@
+[package]
+name = "sluice-forge-fake"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A fake GitHub for sluice's tests: a repository's pull requests kept in a file, and GitHub's API answered from it."
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sluice-forge = { path = "../sluice-forge" }
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true

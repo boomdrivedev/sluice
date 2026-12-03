@@ -321,13 +321,15 @@ impl Policy {
         self.try_for
     }
 
-    /// `self`, each try given `limit` in place of [`TRY_FOR`]: for tests.
+    /// `self`, each try given `limit` in place of [`TRY_FOR`].
+    #[cfg(test)]
     pub fn trying_for(mut self, limit: Duration) -> Policy {
         self.try_for = limit;
         self
     }
 
-    /// `self`, its jitter drawn from `seed`: for tests.
+    /// `self`, its jitter drawn from `seed`.
+    #[cfg(test)]
     pub fn seeded(mut self, seed: u64) -> Policy {
         self.seed = Some(seed);
         self

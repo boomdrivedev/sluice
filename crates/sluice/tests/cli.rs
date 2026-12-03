@@ -4627,9 +4627,12 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
     }
 
+    // An edit not committed is the worktree's own, read beyond its head
+    // (36; design D2), and its run records nothing (92).
     f.world.dirty("unit/a", &["notes.txt"]);
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.requests().pop().unwrap().beyond, ["notes.txt"]);
     assert!(
         out.contains("not recorded: worktree is not clean\n"),
         "{out}"
@@ -4669,6 +4672,124 @@ fn exec_json_is_one_document() {
     let (_, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["tasks"][0]["recorded"], false);
+}
+
+/// The exec-checks spec's "The branch moved on" and "Nothing of its own"
+/// (36; design D1, D6): a worktree's own changes are read from where its
+/// head left the branch, so what the branch landed since is none of its
+/// own, and the run opens saying where the branch is now; a worktree that
+/// holds nothing of its own runs no check, and exits 0.
+#[test]
+fn exec_reads_only_the_worktrees_own_changes() {
+    let f = setup();
+    work(
+        &f,
+        "unit/a",
+        "agent-a",
+        &[("plugin/lib/plan.py", Some("p2"))],
+    );
+    let since = f.world.tip(BRANCH);
+    let now = f
+        .world
+        .hand_commit(BRANCH, &[("tests/t_cards.py", Some("c2"))]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        out.lines().next(),
+        Some(
+            format!(
+                "running the checks the worktree's own changes affect since {} on {BRANCH}, \
+                 now at {}",
+                since.short(),
+                now.short()
+            )
+            .as_str()
+        ),
+        "{out}"
+    );
+    assert_eq!(f.world.observed().len(), 1, "its own change's check: {out}");
+
+    let ran = f.world.observed().len();
+    work(&f, "unit/b", "agent-b", &[]);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/b"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
+}
+
+/// The exec-checks spec's "The same files again", "After a fix", "A pass
+/// sluice never recorded" and "The document for scripts" (16, 92, 108;
+/// design D4, D5, D6): a clean worktree's second run on the files its
+/// first passed replays its checks and records nothing more; a change runs
+/// the check it affects and replays the rest, and `--json` gives `since`
+/// and each check's `replayed`; a replay that no recorded pass proves is
+/// said, run again and recorded.
+#[test]
+fn exec_replays_what_it_passed_and_runs_what_changed() {
+    let f = setup();
+    let both = |plan: &str| {
+        work(
+            &f,
+            "unit/a",
+            "agent-a",
+            &[
+                ("plugin/lib/plan.py", Some(plan)),
+                ("tests/t_cards.py", Some("c2")),
+            ],
+        )
+    };
+    both("p2");
+    let since = f.world.tip(BRANCH);
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("passed: 2 tasks\n"), "{out}");
+    let recorded = result_lines(&f).len();
+    assert_eq!(recorded, 2, "{out}");
+
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains("passed: 2 tasks (2 replayed)"), "{out}");
+    assert_eq!(result_lines(&f).len(), recorded, "a replay is no run");
+
+    both("p3");
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(doc["since"], since.0.as_str(), "{doc}");
+    let task = |name: &str| {
+        doc["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["task"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {doc}"))
+            .clone()
+    };
+    assert_eq!(
+        (
+            task("plugin:test")["replayed"].clone(),
+            task("plugin:test")["recorded"].clone()
+        ),
+        (false.into(), true.into()),
+        "{doc}"
+    );
+    assert_eq!(
+        (
+            task("tests:t-batch-cards")["replayed"].clone(),
+            task("tests:t-batch-cards")["recorded"].clone()
+        ),
+        (true.into(), false.into()),
+        "{doc}"
+    );
+
+    both("p4");
+    f.world.replays("plugin:test");
+    let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(
+        out.contains("replayed with no result sluice recorded: plugin:test; running them again\n"),
+        "{out}"
+    );
 }
 
 /// 149: the check a branch requires, a task that runs nothing of its own.
@@ -5123,8 +5244,10 @@ fn exec_release_releases_after_the_run() {
     );
 }
 
-/// 25, rule core.16: a submission from a worktree that ran `sluice exec`
-/// lands, and no round releases the worktree's place.
+/// 25, rule core.16; record 0065: a submission from a worktree that ran
+/// `sluice exec` lands, and no round releases the worktree's place; nor
+/// does `sluice wait`, which follows a submission made without waiting to
+/// its landing and leaves the worktree held, with its ports, unremoved.
 #[test]
 fn a_landing_leaves_a_sessions_place_alone() {
     let f = setup_releasing();
@@ -5139,6 +5262,38 @@ fn a_landing_leaves_a_sessions_place_alone() {
     assert_eq!(code, LANDED);
     assert_eq!(f.world.adopted_places(), ["session/unit/a"]);
     assert!(f.world.session_releases().is_empty());
+
+    work(
+        &f,
+        "unit/b",
+        "agent-b",
+        &[("plugin/lib/plan.py", Some("p3"))],
+    );
+    exec(&f, &[BRANCH, "--worktree", "unit/b"]);
+    let held = || {
+        let (_, out) = sluice(&f, &["status", "--json"]);
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        doc["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["worktree"] == "unit/b")
+            .cloned()
+            .unwrap_or_else(|| panic!("unit/b is not held: {doc}"))
+    };
+    let ports = held()["ports"].clone();
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/b", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["wait", "2"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(
+        f.world.adopted_places(),
+        ["session/unit/a", "session/unit/b"]
+    );
+    assert!(f.world.session_releases().is_empty());
+    let after = held();
+    assert_eq!(after["ports"], ports, "{after}");
+    assert_eq!(after["removed"], false, "{after}");
 }
 
 // ---------------------------------------------------------------------------
@@ -5794,22 +5949,20 @@ fn a_round_the_forge_could_not_answer_is_said_once_and_the_wait_goes_on() {
 /// 134: Ctrl-C while a wait's call to a remote is between tries ends the
 /// retry policy's pauses, and the call fails as its last try did; the wait
 /// stops at once, as a wait stopped by Ctrl-C does, never as one that
-/// could not read, and the submission stays queued. Alone in a process of
-/// its own, which Ctrl-C reaches whole.
+/// could not read, and the submission stays queued. cargo-nextest runs the
+/// test in a process of its own, which Ctrl-C reaches whole.
 #[test]
 fn a_wait_stopped_between_tries_is_a_stopped_wait() {
-    const TEST: &str = "a_wait_stopped_between_tries_is_a_stopped_wait";
-    if let Some(err) = stderr_of(TEST) {
-        assert!(!err.contains("could not read"), "{err}");
-        return;
-    }
     let f = setup();
     work(&f, "unit/a", "agent-a", &[("plugin/a", Some("a"))]);
     sluice(&f, &["submit", BRANCH, "--worktree", "unit/a", "--no-wait"]);
     f.world.unanswer_starts(1);
     sluice::stop_on_interrupt().unwrap();
     nix::sys::signal::raise(nix::sys::signal::Signal::SIGINT).unwrap();
-    let (code, out) = sluice_with(&f, &Unpaused, &["wait", "1"]);
+    let mut waited = None;
+    let err = stderr_said(|| waited = Some(sluice_with(&f, &Unpaused, &["wait", "1"])));
+    assert!(!err.contains("could not read"), "{err}");
+    let (code, out) = waited.unwrap();
     assert_eq!(
         f.world.unanswered_starts_left(),
         0,
@@ -6998,29 +7151,6 @@ fn stderr_said(body: impl FnOnce()) -> String {
     lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// What `test` says on stderr, which the harness keeps from the test
-/// itself: it runs alone in a child of this binary, which must pass.
-/// `None` in that child, which runs the test's body.
-fn stderr_of(test: &str) -> Option<String> {
-    if std::env::var("SLUICE_TEST_ALONE").as_deref() == Ok(test) {
-        return None;
-    }
-    let out = support::isolated(&mut std::process::Command::new(
-        std::env::current_exe().unwrap(),
-    ))
-    .args(["--exact", test, "--nocapture"])
-    .env("SLUICE_TEST_ALONE", test)
-    .output()
-    .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    let err = String::from_utf8_lossy(&out.stderr).into_owned();
-    assert!(
-        out.status.success() && said.contains(&format!("test {test} ... ok")),
-        "{test}, alone:\n{said}{err}"
-    );
-    Some(err)
-}
-
 /// The lines of `err` saying what failed after a landing (122).
 fn after_the_landing(err: &str) -> Vec<&str> {
     err.lines()
@@ -7333,7 +7463,6 @@ fn a_submit_keeps_its_drive() {
 fn a_drive_is_of_a_drives_form() {
     let f = setup();
     work(&f, "unit/a", "agent", &[("plugin/one", Some("1"))]);
-    let scratch = tempfile::tempdir().unwrap();
     for drive in ["a/b", "", "a b"] {
         let args = [
             "submit",
@@ -7350,16 +7479,6 @@ fn a_drive_is_of_a_drives_form() {
         };
         let named = format!("the drive `{drive}` is not a drive's id");
         assert!(words.contains(&named), "{named} in {words}");
-        let out = support::isolated(&mut std::process::Command::new(env!(
-            "CARGO_BIN_EXE_sluice"
-        )))
-        .current_dir(scratch.path())
-        .args(args)
-        .output()
-        .unwrap();
-        assert_eq!(out.status.code(), Some(sluice::USAGE), "{args:?}");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains(&named), "{named} in {err}");
     }
     assert!(queued(&f).is_empty());
 }
@@ -10410,7 +10529,7 @@ fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) ->
 #[test]
 fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
     use sluice_core::records::{CheckOutcome, RunState};
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = Fakes::new();
@@ -10540,7 +10659,7 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
 #[test]
 fn job_record_build_ends_the_run_with_what_the_key_signed() {
     use sluice_core::records::{CheckOutcome, RunState};
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = Fakes::new();
@@ -11502,7 +11621,7 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
 /// changes; a key of another spec refused, with nothing written
 #[test]
 fn init_codebuild_from_a_stack_appends_the_pool() {
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.point_here();
     let f = setup();
@@ -11628,7 +11747,7 @@ fn fleet_policy(public: &str, rules: &str) -> String {
 /// A fake AWS holding the stack `sluice` for `acme/widgets`, its fleet
 /// growing to ten, the tests' host pointed at it.
 fn fleet_deployed() -> (support::aws::FakeAws, p256::ecdsa::SigningKey) {
-    let aws = support::aws::FakeAws::start();
+    let aws = support::aws::FakeAws::new();
     let key = aws.with_key("alias/sluice-sign");
     aws.deploy("sluice", "acme/widgets", 10);
     aws.point_here();
@@ -11963,212 +12082,6 @@ fn the_home_view_beside_a_reader_counts_from_its_document() {
     drop(doc);
 }
 
-/// resident-workers, "A client starts no other tool" (the change
-/// `sluice-host-runs-a-sessions-checks`, design D1;
-/// `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`): `sluice exec`,
-/// `sluice equip`, `sluice preview` and a worktree's `sluice release`, each
-/// run with no toolchain and no task runner on its `PATH` and a git that
-/// records each call, once `sluice host` started with them, bind no
-/// repository: each git that the client runs is the branch protection's
-/// upkeep (`protect.rs`).
-#[test]
-fn a_sessions_command_binds_no_repository() {
-    const UPKEEP: [&str; 3] = [
-        "rev-parse --path-format=absolute --git-path hooks",
-        "rev-parse --path-format=absolute --git-common-dir",
-        "worktree list --porcelain",
-    ];
-    let d = support::OnDisk::new(
-        "cli-session-binds-nothing",
-        "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
-         [branches.main]\ntimeout = \"1m\"\n\n\
-         [preview]\ncommand = \"sleep 30\"\n",
-    );
-    let worktree = d.session("a");
-    let held = d
-        .client(&worktree)
-        .subscribe(Vec::new())
-        .expect("the host process starts");
-    let rev = d.repo.rev("main");
-    let mut preview = None;
-    for (dir, args) in [
-        (worktree.as_path(), vec!["exec", "main", "--", "true"]),
-        (worktree.as_path(), vec!["equip", "main"]),
-        (
-            d.repo.dir(),
-            vec!["preview", "main", rev.as_str(), "--json"],
-        ),
-        (worktree.as_path(), vec!["release"]),
-    ] {
-        let mut c = d.command(dir);
-        c.args(&args).env("PATH", "/usr/bin:/bin");
-        d.git.on(&mut c);
-        let client = c
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid = client.id();
-        let out = client.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        if args[0] == "preview" {
-            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-            preview = doc["name"].as_str().map(str::to_string);
-        }
-        for (_, call) in d.git.parented().into_iter().filter(|(p, _)| *p == pid) {
-            assert!(
-                UPKEEP.iter().any(|u| call.ends_with(u)),
-                "{args:?} ran git {call}"
-            );
-        }
-    }
-    let name = preview.expect("the preview's name");
-    let out = d.sluice(&["release", &name]);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    drop(held);
-}
-
-/// Each git that the process `pid` started after `before` that is no part
-/// of the branch protection's upkeep of its hook, `protect.rs`'s `git`.
-fn own_git(d: &support::OnDisk, pid: u32, before: usize) -> Vec<String> {
-    d.git.parented()[before..]
-        .iter()
-        .filter(|(p, args)| {
-            *p == pid
-                && !args.contains(" rev-parse --path-format=absolute ")
-                && !args.contains(" worktree list --porcelain")
-        })
-        .map(|(_, a)| a.clone())
-        .collect()
-}
-
-/// `sluice <args>` in `dir` through the binary, as a child: its output,
-/// and the git it ran that is no part of the hook's upkeep.
-fn run_on_disk(
-    d: &support::OnDisk,
-    dir: &std::path::Path,
-    args: &[&str],
-) -> (std::process::Output, Vec<String>) {
-    let before = d.git.count();
-    let child = d
-        .command(dir)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let pid = child.id();
-    let out = child.wait_with_output().unwrap();
-    (out, own_git(d, pid, before))
-}
-
-const ON_DISK: &str =
-    "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n\n[branches.\"bolt/*\"]\ntimeout = \"1m\"\n";
-
-/// resident-changes, "A group's wait" (the change
-/// `sluice-host-makes-each-change`, design D2): two worktrees submitted as
-/// one act print each outcome in their order, as the act printed them,
-/// exit with the first that did not land, and the command ran no git but
-/// the upkeep of the branch protection's hook.
-#[test]
-fn a_groups_wait_runs_no_git() {
-    let d = support::OnDisk::new("cli-group-no-git", ON_DISK);
-    let a = d.session("a");
-    let b = d.session("b");
-    let (out, own) = run_on_disk(
-        &d,
-        d.repo.dir(),
-        &[
-            "submit",
-            "main",
-            "--worktree",
-            a.to_str().unwrap(),
-            "--worktree",
-            b.to_str().unwrap(),
-        ],
-    );
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert_eq!(
-        out.status.code(),
-        Some(LANDED),
-        "{said}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let first = said
-        .find(&format!("submission 1 from {}:", a.display()))
-        .unwrap_or_else(|| panic!("{said}"));
-    let second = said
-        .find(&format!("submission 2 from {}:", b.display()))
-        .unwrap_or_else(|| panic!("{said}"));
-    assert!(first < second, "{said}");
-    assert_eq!(said.matches("passed · landed as").count(), 2, "{said}");
-    assert!(own.is_empty(), "the submit ran git: {own:?}");
-}
-
-/// resident-changes, "A change command runs no git and reads no forge"
-/// (design D1, D5): each change command of this change and each read,
-/// run through the binary with `sluice host` running, runs no git but the
-/// upkeep of the branch protection's hook, whatever it answers, and none
-/// says that sluice itself failed.
-#[test]
-fn a_change_command_binds_no_repository() {
-    let d = support::OnDisk::new("cli-binds-nothing", ON_DISK);
-    let a = d.session("a");
-    let out = d
-        .command(&a)
-        .env("SLUICE_ROUND_SLEEP", "record")
-        .args(["submit", "main", "--no-wait", "--json"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let b = d.session("b");
-    let commands: [(&std::path::Path, &[&str]); 16] = [
-        (&b, &["submit", "main", "--no-wait"]),
-        (&b, &["submit", "main", "--status"]),
-        (&b, &["submit", "main", "--check"]),
-        (d.repo.dir(), &["amend", "2", "--priority", "3"]),
-        (d.repo.dir(), &["withdraw", "2"]),
-        (&a, &["confirm", "1:landed"]),
-        (d.repo.dir(), &["release", "sluice/try/main/99"]),
-        (d.repo.dir(), &["release", "0000000"]),
-        (
-            d.repo.dir(),
-            &["branch", "create", "bolt/x", "--from", "main"],
-        ),
-        (
-            d.repo.dir(),
-            &["branch", "delete", "bolt/x", "--into", "main"],
-        ),
-        (d.repo.dir(), &["protect", "--json"]),
-        (d.repo.dir(), &["previews", "--json"]),
-        (d.repo.dir(), &["step", "main"]),
-        (d.repo.dir(), &["status", "main"]),
-        (d.repo.dir(), &["overview", "--json"]),
-        (&a, &["inbox"]),
-    ];
-    for (dir, args) in commands {
-        let (out, own) = run_on_disk(&d, dir, args);
-        assert_ne!(
-            out.status.code(),
-            Some(sluice::INTERNAL),
-            "{args:?}: {}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(own.is_empty(), "{args:?} ran git: {own:?}");
-    }
-}
-
 /// `main` and `bolt/*` gated, in this host's own files or, `remote`
 /// true, on origin, `main` at its first revision.
 fn bolts(remote: bool) -> Fakes {
@@ -12197,7 +12110,7 @@ fn bolts(remote: bool) -> Fakes {
 /// stay to answer its status, which says it is gone and where it last
 /// was, and the overview shows it with its landing, in this host's own
 /// files. A bolt made, landed on and removed on its remote is
-/// `tests/remote_branch.rs`'s.
+/// `tests/end_to_end/remote.rs`'s.
 #[test]
 fn a_bolt_is_made_landed_on_and_deleted() {
     {
@@ -12416,4 +12329,81 @@ fn push_and_set_aside_are_no_commands() {
             "{e}"
         );
     }
+}
+
+/// satisfies: record 0122, 26, rule core.48 (design D5, D6); the
+/// submission-wait spec's "The queue moves while a wait follows" and
+/// "Carried under another number": host b's own queue holds #1 while the
+/// branch's policy names no signers; a landing brings signers and
+/// `remote = "origin"`, and host a, with no records of its own, has #1 on
+/// origin. `sluice wait 1 --json` on b follows b's #1 as b's host process
+/// moves the queue, which carries it to origin under the next number: the
+/// wait follows it there, never origin's own #1, until it lands, exits as
+/// a landing, and its document is the record it has now, naming `was` 1
+/// and `carried_from` this host's own files.
+#[test]
+fn a_wait_follows_its_submission_to_its_queues_new_home() {
+    let f = setup();
+    f.world.be_host("b");
+    work(&f, "unit/y", "agent-y", &[("plugin/y", Some("y"))]);
+    f.world.from_host("unit/y", "b");
+    let (code, out) = sluice(&f, &["submit", BRANCH, "--worktree", "unit/y", "--no-wait"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(state_of(&f, 1), "queued");
+    let signed = POLICY.replace(
+        "trust = [\"open\", \"sandbox\", \"container\"]\n",
+        "trust = [\"box\"]\nremote = \"origin\"\n",
+    ) + "\n[signers.box]\nssh = \"box ssh-ed25519 AAAA\"\n";
+    f.world
+        .hand_commit(BRANCH, &[(POLICY_PATH, Some(signed.as_str()))]);
+    f.world.numbers_from(1);
+    f.world.be_host("a");
+    work(&f, "unit/x", "agent-x", &[("tests/x", Some("x"))]);
+    f.world.from_host("unit/x", "a");
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            "unit/x",
+            "--no-wait",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(json(&out)["id"], 1, "origin's own #1: {out}");
+
+    f.world.be_host("b");
+    f.world.signs_as("box");
+    let host = support::FakeHost {
+        peer: sluice_core::Peer {
+            signer: Some("box".into()),
+            ..sluice_core::Peer::default()
+        },
+        ..support::FakeHost::new(f.world.clone(), 0)
+    };
+    let cli =
+        Cli::try_parse_from(["sluice", "wait", "1", "--json", "--worktree", "unit/y"]).unwrap();
+    let mut out = Vec::new();
+    let code = run(
+        cli,
+        f.seams(),
+        &host,
+        &(),
+        &(),
+        &f.clock,
+        &Rounds(Cell::new(0)),
+        &mut out,
+    )
+    .unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, LANDED, "{out}");
+    let last = out.rfind("\n{").map_or(0, |at| at + 1);
+    let doc = json(&out[last..]);
+    assert_eq!(doc["state"], "landed", "{doc}");
+    assert_eq!(doc["was"], 1, "{doc}");
+    assert_eq!(doc["carried_from"], "here", "{doc}");
+    assert_ne!(doc["id"], 1, "never origin's own #1: {doc}");
+    assert_eq!(doc["from"]["worktree"], "unit/y", "{doc}");
 }

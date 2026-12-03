@@ -29,6 +29,8 @@ pub mod progress;
 pub mod protect;
 pub mod retry;
 pub mod runs;
+#[cfg(test)]
+pub(crate) mod scratch_repo;
 pub mod scrub;
 pub mod sessions;
 pub mod signing;
@@ -8143,6 +8145,83 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&kept.taken_in_by).unwrap(),
             serde_json::json!({"host": "b"})
+        );
+    }
+
+    /// 129 (design D16): `sluice status` on a branch whose remote is
+    /// GitHub's says who pushes it: with no `[forge]`, that sluice has no
+    /// identity of its own there; with one, the app. Neither asks GitHub
+    /// anything, so a status gets no token of its own.
+    #[test]
+    fn status_says_who_pushes_the_branch() {
+        use crate::profiles::github::fake::api::testing::{skipping, KEY};
+        use crate::profiles::github::fake::Answering;
+        let repo = crate::scratch_repo::ScratchRepo::new("status-pusher");
+        let policy = "[branches.main]\nremote = \"origin\"\n";
+        let main = repo.commit(&[], &[(sluice_core::policy::POLICY_PATH, policy)]);
+        repo.set_ref("refs/heads/main", &main);
+        repo.config("[remote \"origin\"]\n\turl = https://github.com/o/r.git\n");
+        let api = crate::profiles::github::fake::api::Api::start(|_| (500, vec![], String::new()));
+        let app = crate::profiles::github::App::new(
+            4242,
+            KEY,
+            api.url(),
+            Box::new(chrono::Utc::now),
+            skipping(),
+        )
+        .unwrap()
+        .answered_by(api.answerer());
+        let status = Status {
+            branch: "main".into(),
+            ..Status::default()
+        };
+        let said = |identity: Option<(std::rc::Rc<dyn crate::identity::Identity>, PathBuf)>| {
+            let branches =
+                crate::profiles::branches::Branches::open_as(repo.path(), identity, skipping())
+                    .unwrap();
+            let pusher = branches.pusher("main").unwrap();
+            let mut out = Vec::new();
+            let names = status_names(&status, &[]);
+            write_status(&status, pusher.as_ref(), &[], &[], &names, None, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let without = said(None);
+        assert!(
+            without.contains(
+                "pushed to origin with this host's own git credentials: \
+                 sluice has no identity of its own there"
+            ),
+            "{without}"
+        );
+        let with = said(Some((std::rc::Rc::new(app), PathBuf::from("/bin/sluice"))));
+        assert!(
+            with.contains("pushed to origin as GitHub app 4242"),
+            "{with}"
+        );
+        assert!(api.requests().is_empty(), "{:?}", api.requests());
+    }
+
+    /// branches-1 104: a branch whose revision cannot be read is refused,
+    /// saying how to make it on its remote where its policy names one, and
+    /// that there is no such branch where it names none.
+    #[test]
+    fn a_branch_not_on_its_remote_is_refused_saying_how_to_make_it() {
+        struct OnOrigin;
+        impl Pushers for OnOrigin {
+            fn pusher(&self, _: &str) -> Result<Option<Pusher>> {
+                Ok(Some(Pusher {
+                    remote: "origin".into(),
+                    identity: None,
+                }))
+            }
+        }
+        assert_eq!(
+            no_branch("bolt/x", &OnOrigin).unwrap(),
+            "refused: bolt/x is not on origin; make it with sluice branch create bolt/x --from main"
+        );
+        assert_eq!(
+            no_branch("bolt/x", &()).unwrap(),
+            "refused: no branch bolt/x"
         );
     }
 }

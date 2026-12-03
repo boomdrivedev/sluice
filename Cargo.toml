@@ -4,6 +4,8 @@ members = [
   "crates/sluice-seams",
   "crates/sluice-core",
   "crates/sluice-fakes",
+  "crates/sluice-forge",
+  "crates/sluice-forge-fake",
   "crates/sluice-conformance",
   "crates/sluice-store",
   "crates/sluice",

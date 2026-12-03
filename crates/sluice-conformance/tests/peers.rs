@@ -1392,3 +1392,138 @@ fn a_head_run_by_an_untrusted_signer_counts_for_nothing() {
         .any(|e| matches!(e, Event::Unproven { .. })));
     assert!(h.w().observed().len() > ran, "its checks ran again");
 }
+
+/// [`peers`], each sluice it makes the instance `name` signing as `box`,
+/// with the branch itself kept on origin, as a host binds a branch whose
+/// policy names `remote` and signers (C.6, C.7; 78).
+fn peer_host(name: &str) -> Harness {
+    let h = peers().as_peer(Peer {
+        name: name.into(),
+        signer: Some("box".into()),
+        ..Peer::default()
+    });
+    h.w().be_host(name);
+    h.w().on_remote(BRANCH);
+    h
+}
+
+/// satisfies: S1, C.6, 78, 109 (ADR 0037): the walkthrough's two heads
+/// pass and land in order with the branch and its records on its remote,
+/// every result signed by this host.
+#[test]
+fn s1_two_heads_pass_and_land_in_order_with_the_records_on_the_remote() {
+    sluice_conformance::shared::s1_two_heads_pass_and_land_in_order(&peer_host("box-host"));
+}
+
+/// satisfies: 111, 82, 78: a session's host submits, publishing its head,
+/// and goes away; another host, with no session of its own, keeps the
+/// branch, tests the submission and lands it, naming it; the first host
+/// reads it landed from the records. The head leaves the remote with the
+/// write of its finished record
+/// (`remote_refs::tests::a_finished_submissions_head_leaves_the_remote_with_its_write`).
+#[test]
+fn a_submission_one_host_made_lands_by_another() {
+    let h = peers();
+    h.w().be_host("a");
+    let head = h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
+    let id = h.submit("unit/x");
+    assert_eq!(h.w().published(), std::slice::from_ref(&head));
+    for _ in 0..8 {
+        if h.sub(id).state == State::Landed {
+            break;
+        }
+        on(&h, "b").step(BRANCH).unwrap();
+    }
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert_eq!(took(&h), [("b".to_string(), None)]);
+    assert_eq!(h.w().moves().len(), 1);
+    assert!(h.message(&h.tip()).contains(&format!("#{id}")));
+    h.w().be_host("a");
+    assert_eq!(h.sub(id).state, State::Landed, "read landed on a");
+}
+
+/// satisfies: rule core.14; 25, 34 (swb-1, 2026-11-12: every round of a
+/// branch on its remote refused at its tasks, so a host's tries stayed
+/// with their places): with the branch's records on its remote, the
+/// round after one of the host's runs ended, while another of its runs
+/// still tests and says what its tasks are, keeps those tasks under the
+/// lock it took, lands what passed and releases the ended run's try in
+/// that round.
+#[test]
+fn a_finished_try_is_released_while_another_run_tests() {
+    use sluice_core::records::RunState;
+    use sluice_seams::{State as Records, TaskProgress, TaskState};
+    let h = peer_host("box-host");
+    h.w().hold_runs(true);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    let b = h.submit("unit/b");
+    let a = h.submit("unit/a");
+    assert_eq!(h.step(), Step::Stepped);
+    assert_eq!(h.tested(), [vec![b], vec![b, a]]);
+    let of = |ids: &[u64]| {
+        let doc = h.doc();
+        let c = doc
+            .candidates
+            .iter()
+            .find(|c| c.submissions == ids)
+            .expect("the combination is formed")
+            .clone();
+        let place = c.runs[0].place.clone().expect("a place");
+        (c, place)
+    };
+    let (first, first_place) = of(&[b]);
+    let (both, second_place) = of(&[b, a]);
+    h.w().complete(&first.revision);
+    let running = TaskProgress {
+        target: "a:test".into(),
+        state: TaskState::Running,
+        started: None,
+        ended: None,
+        exit: None,
+    };
+    h.w()
+        .says_tasks(&both.revision, std::slice::from_ref(&running));
+
+    assert_eq!(h.step(), Step::Stepped);
+    assert_eq!(h.sub(b).state, State::Landed);
+    assert!(
+        !h.live_places().contains(&first_place),
+        "{first_place} is left"
+    );
+    assert_eq!(h.releases_of(&first_place), 1);
+    assert!(h.live_places().contains(&second_place));
+    let doc = h.doc();
+    let still = doc.candidates.iter().find(|c| c.id == both.id).unwrap();
+    assert_eq!(still.runs[0].state, RunState::Running);
+    let kept = Records::progress(&h.f.state, BRANCH).unwrap();
+    assert_eq!(kept.get(&both.id), Some(&vec![running]));
+
+    h.withdraw(a, sluice_core::Requester::Session("agent-a".into()));
+    h.step();
+    assert!(h.live_places().is_empty(), "{:?}", h.live_places());
+}
+
+/// satisfies: 80, 129, 133: with the branch's records on its remote, a
+/// read the remote refuses leaves the branch's view as last fetched,
+/// saying it is stale in the remote's words and naming no revision of it;
+/// once the remote answers, it names one again.
+#[test]
+fn a_branch_read_stale_is_shown_as_last_fetched_naming_no_revision() {
+    let h = peer_host("box-host");
+    h.w().hold_runs(true);
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.submit("unit/a");
+    h.step();
+    let said = "fatal: 'origin' does not appear to be a git repository";
+    h.w().refuse_state_reads(BRANCH, Some(said));
+    let view = h.sluice().branch_view_of(BRANCH).unwrap();
+    let stale = view.stale.clone().expect("stale");
+    assert!(stale.contains("origin") && stale.contains(said), "{stale}");
+    assert_eq!(view.revision, None);
+    assert_eq!(view.submissions.len(), 1, "the records last fetched");
+    h.w().refuse_state_reads(BRANCH, None);
+    let view = h.sluice().branch_view_of(BRANCH).unwrap();
+    assert_eq!(view.stale, None);
+    assert!(view.revision.is_some());
+}

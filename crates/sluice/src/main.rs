@@ -144,28 +144,12 @@ fn main() {
     // `the-git-hook-asks-sluice-host`, design D1). No command puts the
     // hook back: `sluice host` does, for each request (design D4).
     if let Some(Command::Hook { name, state }) = &cli.command {
-        let mut lines = String::new();
-        let read = std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut lines);
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-        let code = match (name.as_str(), state.as_str(), read) {
-            ("reference-transaction", "prepared", Ok(_)) => sluice::protect::ask(lines),
-            ("reference-transaction", "prepared", Err(e)) => {
-                eprintln!("{}", sluice::protect::no_answer(Some(&e.into())));
-                1
-            }
-            ("reference-transaction", _, _) => 0,
-            // A hook sluice runs none of passes, said once, as a
-            // transaction the protection cannot read does (124).
-            (other, "prepared", _) => {
-                eprintln!(
-                    "{}",
-                    sluice::protect::unread(&anyhow::anyhow!("sluice runs no {other} hook"))
-                );
-                0
-            }
-            (_, _, _) => 0,
-        };
-        std::process::exit(code);
+        std::process::exit(sluice::protect::hook(
+            name,
+            state,
+            &mut std::io::stdin().lock(),
+            sluice::protect::ask,
+        ));
     }
     // A read is answered by sluice's host process: the command sends its
     // folder and prints the answer, and binds no repository (the change
@@ -590,14 +574,12 @@ fn session(cli: &Cli) -> Option<i32> {
         },
         false => sluice::host_process::client::Client::host().and_then(|c| c.command(&request)),
     };
-    Some(match ran {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("sluice: {e:#}");
-            sluice::asks::tell_json(cli.json(), &e);
-            3
-        }
-    })
+    Some(sluice::asks::exit_of(
+        ran,
+        cli.json(),
+        &mut std::io::stdout(),
+        |line| eprintln!("{line}"),
+    ))
 }
 
 /// `sluice overview --json --watch`, with `--stdin` or without, as a
@@ -631,14 +613,12 @@ fn watch(cli: &Cli) -> Option<i32> {
                 &mut out,
             ),
         });
-    Some(match watched {
-        Ok(code) => code,
-        Err(e) => {
-            sluice::telemetry::error(&format!("sluice: {e:#}"));
-            sluice::asks::tell_json(true, &e);
-            3
-        }
-    })
+    Some(sluice::asks::exit_of(
+        watched,
+        true,
+        &mut out,
+        sluice::telemetry::error,
+    ))
 }
 
 /// `sluice wait` as a client of sluice's host process: its exit; `None` for

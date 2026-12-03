@@ -208,4 +208,29 @@ mod tests {
         assert_eq!(folder.read("version").unwrap(), b"1");
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// 135 (design D6): the folder held tells of its own move and of its
+    /// removal, each as it comes, so the host process looks at once
+    /// whether its folder is gone; where the system tells of neither, the
+    /// minute's backstop looks.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_folder_held_tells_of_its_move_and_its_removal() {
+        let base = std::env::temp_dir().join(format!(
+            "sluice-folder-moves-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        let (dir, aside) = (base.join("host"), base.join("aside"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = Folder::open(&dir).unwrap();
+        let Some(mut moves) = folder.moves().unwrap() else {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        };
+        std::fs::rename(&dir, &aside).unwrap();
+        moves.recv().await.expect("its move");
+        std::fs::remove_dir_all(&aside).unwrap();
+        moves.recv().await.expect("its removal");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

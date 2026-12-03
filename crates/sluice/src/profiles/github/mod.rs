@@ -8,18 +8,24 @@ pub mod actions;
 pub mod app;
 pub mod check;
 pub mod client;
+#[cfg(test)]
 pub mod fake;
-pub mod forge;
 pub mod kept;
 pub mod keyless;
 pub mod pulls;
 pub mod render;
 pub mod request_refs;
 mod rest;
+#[cfg(test)]
+mod tests;
 pub mod workflows;
 
 pub use app::{App, Bearer, Call, Repo};
-pub use forge::Forge;
+/// What the pull request driver asks of GitHub, and the pull requests,
+/// reviews and checks it reads: a crate of its own, which the fake GitHub
+/// of the tests takes too.
+pub use sluice_forge as forge;
+pub use sluice_forge::Forge;
 
 use anyhow::Result;
 

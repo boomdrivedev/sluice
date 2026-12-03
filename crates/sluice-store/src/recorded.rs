@@ -583,9 +583,15 @@ mod tests {
 
     /// Writes `changes` to `main` from the version read, holding its lock.
     fn write(h: &Harness, changes: Changes) -> Written {
-        let _lock = h.recorded.lock("main").unwrap().unwrap();
-        let read = h.recorded.read("main").unwrap();
-        h.recorded.write("main", read.version, changes).unwrap()
+        write_to(&h.recorded, changes)
+    }
+
+    /// Writes `changes` to `recorded`'s `main` from the version read,
+    /// holding its lock.
+    fn write_to(recorded: &Recorded<sluice_fakes::FakeState>, changes: Changes) -> Written {
+        let _lock = recorded.lock("main").unwrap().unwrap();
+        let read = recorded.read("main").unwrap();
+        recorded.write("main", read.version, changes).unwrap()
     }
 
     fn submissions(h: &Harness) -> Vec<i64> {
@@ -748,6 +754,61 @@ mod tests {
             let mut expected = vec![("v1.Submitted".to_string(), json!(own))];
             expected.extend(shared.iter().cloned());
             assert_eq!(held(&h, drive), expected, "{drive}");
+        }
+        h.runtime.block_on(h.stores.shut());
+    }
+
+    /// drive-store, "Two repositories, one store": two repositories of one
+    /// host, their writes taking turns, each submit to `main`, combine,
+    /// pass and land there. The host's one store of `local` holds each
+    /// one's submission, its combination, its result and its landing, in
+    /// that order, each event naming its own repository and its own
+    /// submission.
+    #[test]
+    fn two_repositories_landings_go_to_one_store_each_naming_its_own() {
+        let h = harness();
+        let other = Fakes::new();
+        let theirs = Recorded::new(
+            Fakes::of(other.world.clone()).state,
+            "o/b",
+            h.stores.clone(),
+        );
+        let both = [(&h.recorded, 4), (&theirs, 7)];
+        for (recorded, id) in both {
+            write_to(recorded, submit(id));
+        }
+        for (recorded, id) in both {
+            write_to(recorded, appended(&[testing(&[id])], &[branch(&[id])]));
+        }
+        for (recorded, _) in both {
+            write_to(recorded, appended(&[passed()], &[]));
+        }
+        for (recorded, id) in both {
+            let doc: serde_json::Value =
+                serde_json::from_slice(&submit(id).put[&submission_file(id)]).unwrap();
+            let landed = Line::Landed {
+                ids: vec![id],
+                to: Rev::new(TO),
+                beside: false,
+            };
+            write_to(recorded, appended(&[landed], &[(finished_file(id), doc)]));
+        }
+        let events = h.stores.events(&Drive::local()).unwrap();
+        assert_eq!(events.len(), 8, "{events:?}");
+        for (repository, id) in [("o/r", 4), ("o/b", 7)] {
+            let named: Vec<&(String, serde_json::Value)> = events
+                .iter()
+                .filter(|(_, args)| args["repository"] == repository)
+                .collect();
+            let names: Vec<&str> = named.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
+                "{repository}: {events:?}"
+            );
+            assert_eq!(named[0].1["submission"], json!(id), "{repository}");
+            assert_eq!(named[1].1["submissions"], json!([id]), "{repository}");
+            assert_eq!(named[3].1["submissions"], json!([id]), "{repository}");
         }
         h.runtime.block_on(h.stores.shut());
     }

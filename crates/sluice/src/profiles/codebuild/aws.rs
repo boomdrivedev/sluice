@@ -35,15 +35,6 @@ pub struct Build {
     pub artifact: Option<Artifact>,
 }
 
-impl Build {
-    /// Whether it ended in one of the states that start a sign build:
-    /// `SUCCEEDED`, `FAILED`, `FAULT` or `TIMED_OUT`, every end but a stop
-    /// (record 0119; design D2).
-    pub fn ended_unstopped(&self) -> bool {
-        self.complete && self.status != "STOPPED" && self.status != "IN_PROGRESS"
-    }
-}
-
 /// A build's artifact: where CodeBuild says it put it, an S3 ARN
 /// `arn:aws:s3:::<bucket>/<key>`, and the SHA-256 it recorded of it, hex,
 /// which it records for a `ZIP` (design D6).

@@ -4,23 +4,38 @@
 //! supervisors and release commands would be processes of their own. Its
 //! ports, scratch, records, releases and previews are proven here in the
 //! test's own process, starting no process and no git; git's own part,
-//! what a checkout holds and how git lists and locks one, is
-//! `tests/profiles/places.rs`'s.
-
-mod support;
+//! what a checkout holds and how git lists and locks one, is the contract
+//! test `tests/end_to_end/git.rs::the_git_worktree_places_against_real_git`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::profiles::places::{Listed, PlaceRuns, Places, Worktrees};
+use crate::runs::ReleaseWith;
 use anyhow::{bail, Result};
-use sluice::profiles::places::{Listed, PlaceRuns, Places, Worktrees};
-use sluice::runs::ReleaseWith;
 use sluice_seams::{CheckedOut, Checkout, Place, Rev, Setting, Settings};
-use support::Scratch;
 
 const NAME: &str = "sluice/try/bolt/x/1";
+
+/// A folder of the test's own, removed when it drops.
+struct Scratch(tempfile::TempDir);
+
+impl Scratch {
+    fn new(name: &str) -> Scratch {
+        Scratch(
+            tempfile::Builder::new()
+                .prefix(&format!("sluice-{name}-"))
+                .tempdir()
+                .unwrap(),
+        )
+    }
+
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
 
 /// A checkout as the fake keeps it.
 #[derive(Clone, Debug)]
@@ -206,7 +221,7 @@ impl PlaceRuns for FakeRuns {
         Ok(())
     }
     fn release_dir(&self, place: &str) -> PathBuf {
-        self.dir.join(sluice::runs::flat_name(place))
+        self.dir.join(crate::runs::flat_name(place))
     }
     fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
         self.noted(format!("release_gone {name} {}", cwd.display()))?;
@@ -235,13 +250,15 @@ impl PlaceRuns for FakeRuns {
 }
 
 /// A repository's places over the fakes: its common directory, the
-/// directory standing for the user's scratch, and the host's ports.
+/// directory standing for the user's scratch, the host's held ports, and
+/// the ports something else on the host listens on.
 struct Repo {
     common: PathBuf,
     worktrees: Rc<FakeWorktrees>,
     runs: Rc<FakeRuns>,
     user: Scratch,
     ports: Scratch,
+    listened: Rc<RefCell<std::collections::BTreeSet<u16>>>,
     _dir: Scratch,
 }
 
@@ -258,10 +275,16 @@ impl Repo {
             common,
             worktrees: Rc::default(),
             runs,
-            user: Scratch::short(),
+            user: Scratch::new("u"),
             ports: Scratch::new(&format!("{name}-ports")),
+            listened: Rc::default(),
             _dir: dir,
         }
+    }
+
+    /// Something else on the host listens on `port` from now.
+    fn listen(&self, port: u16) {
+        self.listened.borrow_mut().insert(port);
     }
 
     /// The directory standing for the user's scratch directory: a path
@@ -272,9 +295,11 @@ impl Repo {
     }
 
     fn places(&self) -> Places {
+        let listened = self.listened.clone();
         Places::new(&self.common, self.worktrees.clone(), self.runs.clone())
             .with_scratch_root(self.user_dir())
             .with_ports(self.ports.path().to_path_buf())
+            .probing_ports(move |port| !listened.borrow().contains(&port))
     }
 
     /// The ports the host holds, `held/<port>`, each naming the record of
@@ -348,34 +373,14 @@ fn given(place: &Place) -> Vec<u16> {
     ports
 }
 
-/// Whether nothing on the host holds `port`, asked as the place seam asks.
-fn free(port: u16) -> bool {
-    let local = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
-        && std::net::TcpStream::connect_timeout(&local, std::time::Duration::from_millis(100))
-            .is_err()
-}
-
 /// The first of `n` ports in a row for the test that asks: the next that
-/// no test of this process was given and that the host holds none of,
-/// from where the process's forty begin. Its id places them, so two runs
-/// of these tests on one host ask for different ports. All are from 25000
-/// to 32767: above the ports the host's own places take from 20000, and
-/// below 32768, where Linux starts the ports it gives a host's own
-/// connections for a moment, which would make a port look busy.
+/// no test of this process was given. The host's listeners are the
+/// repository's table ([`Repo::listen`]) and its held ports a folder of
+/// the test's own, so no port of the host is bound or asked.
 fn ports(n: u16) -> u16 {
     static NEXT: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
     let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
-    let mut from = next.unwrap_or(25000 + (std::process::id() % 194) as u16 * 40);
-    loop {
-        if from + n > 32768 {
-            from = 25000;
-        }
-        match (from..from + n).find(|p| !free(*p)) {
-            Some(held) => from = held + 1,
-            None => break,
-        }
-    }
+    let from = next.unwrap_or(25000);
     *next = Some(from + n);
     from
 }
@@ -383,10 +388,7 @@ fn ports(n: u16) -> u16 {
 /// 31, 32, record 0016 as amended 2026-11-13: two places alive at once
 /// hold their own ports, each its names' ports in a row, in the order
 /// written, no port shared, and a short name each; a place's ports are
-/// free again once it is released. A port something else on the host
-/// takes is passed over, so which ports are given is the host's to say:
-/// the test reads the ports each place was given, and the ports held,
-/// rather than expecting numbers.
+/// free again once it is released.
 #[test]
 fn places_alive_at_once_hold_their_own_ports() {
     let repo = Repo::new("checkouts-ports");
@@ -433,15 +435,14 @@ fn a_block_with_a_port_in_use_is_passed_over() {
     let repo = Repo::new("checkouts-busy");
     let p = repo.places();
     let from = ports(4);
-    let _held = std::net::TcpListener::bind(("127.0.0.1", from + 1)).unwrap();
+    repo.listen(from + 1);
     let a = p
         .materialize(NAME, &rev(), &ported(&["web", "api"], &from.to_string()))
         .unwrap();
-    // The run from `from` holds the busy port, so a later run is given:
-    // which one depends on what else the host holds at that moment.
-    let web = port(&a, "SLUICE_PORT_WEB");
-    assert!(web > from + 1, "a run with the busy port was given: {web}");
-    assert_eq!(port(&a, "SLUICE_PORT_API"), web + 1);
+    // The run from `from` holds the busy port, so the run after it is
+    // given.
+    assert_eq!(port(&a, "SLUICE_PORT_WEB"), from + 2);
+    assert_eq!(port(&a, "SLUICE_PORT_API"), from + 3);
     p.release(NAME).unwrap();
 }
 
@@ -666,9 +667,18 @@ fn a_sessions_place_is_released_under_the_policy_read_now() {
     use sluice_seams::{Limits, ReleasePolicy, Released};
     let repo = Repo::new("checkouts-release-now");
     let p = repo.places().with_release(
-        Box::new(sluice::profiles::checks::names_release),
+        Box::new(crate::profiles::checks::names_release),
         Box::new(|place, tests, limits, dir| {
-            sluice::profiles::checks::release_request(place, tests, limits, 2, &[], dir)
+            let host = crate::runs::fake::Host::new();
+            crate::profiles::checks::release_request(
+                place,
+                tests,
+                limits,
+                2,
+                &[],
+                dir,
+                host.as_ref(),
+            )
         }),
     );
     let session = repo.session("a");
@@ -733,15 +743,24 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
     use sluice_seams::{Limits, ReleasePolicy, Released};
     let repo = Repo::new("checkouts-release-unheld");
     let p = repo.places().with_release(
-        Box::new(sluice::profiles::checks::names_release),
+        Box::new(crate::profiles::checks::names_release),
         Box::new(|place, tests, limits, dir| {
-            sluice::profiles::checks::release_request(place, tests, limits, 2, &[], dir)
+            let host = crate::runs::fake::Host::new();
+            crate::profiles::checks::release_request(
+                place,
+                tests,
+                limits,
+                2,
+                &[],
+                dir,
+                host.as_ref(),
+            )
         }),
     );
     let session = repo.session("a");
     let name = format!(
         "{}{}",
-        sluice::runs::SESSION,
+        crate::runs::SESSION,
         std::fs::canonicalize(&session).unwrap().display()
     );
     let policy = ReleasePolicy {
@@ -878,8 +897,9 @@ fn left_behind(repo: &Repo, place: &Place) {
 /// `.places/`, holding its revision, its directories' names holding no
 /// `%`, which clang and other tools read as a random character in a
 /// temporary file's path; its release ends its run first (34), which the
-/// runs end as `tests/runs.rs`'s `removing_a_run_in_progress_ends_it`
-/// has it, and leaves nothing, and a release of one released or never
+/// runs end as the supervisor's contract test
+/// (`tests/end_to_end/processes.rs`) has a run in progress removed, and
+/// leaves nothing, and a release of one released or never
 /// made is nothing.
 #[test]
 fn a_place_is_its_candidate_and_leaves_nothing() {
@@ -1260,7 +1280,7 @@ type Seen = Rc<RefCell<Vec<(Place, bool, usize, Vec<String>)>>>;
 /// The place profile of `repo`, ending a preview's containers by noting
 /// what each end was handed (record 0121, design D1, D3), refusing while
 /// `refusing` counts down; which containers an end removes is the check
-/// profile's, `tests/checks.rs`'s.
+/// profile's, `src/profiles/checks/profile_tests.rs`'s.
 fn ending(repo: &Repo) -> (Places, Seen, Rc<std::cell::Cell<usize>>) {
     let seen: Seen = Rc::default();
     let refusing = Rc::new(std::cell::Cell::new(0));
@@ -1622,7 +1642,7 @@ fn a_checkout_git_no_longer_lists_is_freed() {
 fn record_path(repo: &Repo, name: &str) -> PathBuf {
     repo.common.join(format!(
         "sluice/.places/{}.json",
-        sluice::runs::flat_name(name)
+        crate::runs::flat_name(name)
     ))
 }
 
@@ -1634,7 +1654,7 @@ fn record_of(repo: &Repo, name: &str) -> serde_json::Value {
 /// The repository's directory under the one standing for the user's.
 fn repository_dir(repo: &Repo) -> PathBuf {
     repo.user_dir()
-        .join(sluice::profiles::places::repository_key(&repo.common))
+        .join(crate::profiles::places::repository_key(&repo.common))
 }
 
 /// Whether `path` is the repository's directory under the user's and 10
@@ -1876,7 +1896,7 @@ fn a_place_from_before_takes_the_short_scratch_at_its_next_run() {
     let former = repo
         .common
         .join("sluice/.tmp")
-        .join(sluice::runs::dir_name(&format!(
+        .join(crate::runs::dir_name(&format!(
             "session/{}",
             session.display()
         )));
@@ -1929,7 +1949,7 @@ fn a_place_in_the_repository_takes_the_short_scratch_at_its_next_run() {
     let checkout = repo
         .common
         .join("sluice/.places")
-        .join(sluice::runs::dir_name(NAME));
+        .join(crate::runs::dir_name(NAME));
     repo.worktrees.add(&checkout, &rev()).unwrap();
     let candidates = root.join("0123456789");
     let path = record_path(&repo, NAME);
@@ -1999,7 +2019,7 @@ fn a_former_scratch_that_cannot_be_moved_is_removed() {
     let standing = fresh.tmp.with_file_name(
         // The short path the worktree's place is given: the same
         // repository's directory, and the 10 hex digits of its name.
-        sluice::profiles::places::scratch_name(&name),
+        crate::profiles::places::scratch_name(&name),
     );
     std::fs::create_dir_all(&standing).unwrap();
     std::fs::write(standing.join("standing"), "").unwrap();
@@ -2100,7 +2120,7 @@ fn scratch_no_record_names_is_removed() {
         .to_string(),
     )
     .unwrap();
-    let former = root.join(sluice::runs::dir_name(&name));
+    let former = root.join(crate::runs::dir_name(&name));
     std::fs::create_dir_all(&former).unwrap();
     std::fs::write(former.join("kept"), "").unwrap();
 
@@ -2149,7 +2169,7 @@ fn an_unreadable_record_keeps_its_scratch() {
     let written = std::fs::read(&record).unwrap();
     std::fs::write(&record, "{\"kind\":").unwrap();
     let root = repo.common.join("sluice/.tmp");
-    let former = root.join(sluice::runs::dir_name(NAME));
+    let former = root.join(crate::runs::dir_name(NAME));
     std::fs::create_dir_all(&former).unwrap();
     let users_stray = repository_dir(&repo).join("abcdef0123");
     std::fs::create_dir_all(&users_stray).unwrap();
@@ -2211,7 +2231,7 @@ fn another_repositorys_scratch_is_left() {
     make_users(&user);
     let ones = repository_dir(&one).join("abcdef0123");
     let twos = user
-        .join(sluice::profiles::places::repository_key(&two.common))
+        .join(crate::profiles::places::repository_key(&two.common))
         .join("abcdef0123");
     let top = user.join("0123456789");
     for dir in [&ones, &twos, &top] {

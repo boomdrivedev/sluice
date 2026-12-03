@@ -37,23 +37,28 @@ pub fn https() -> SharedHttpClient {
         .build_https()
 }
 
-/// How a call finds its credentials: the host's `[aws]`, and, for a test,
-/// the AWS configuration files read in place of the host's.
-#[derive(Clone, Debug, Default)]
+/// How a call finds its credentials and reaches AWS: the host's `[aws]`,
+/// the AWS configuration files its profile is read from, and the client
+/// every call is made through.
+#[derive(Clone, Debug)]
 pub struct Chain {
     pub aws: instance::Aws,
-    pub files: Option<aws_runtime::env_config::file::EnvConfigFiles>,
-    /// For a test, the one address every service is reached at, as a fake
-    /// of AWS answers there, with credentials of no one and nothing of the
-    /// host's AWS files or environment read.
-    pub endpoint: Option<String>,
-    /// For a test, the client and credentials every call is made with,
-    /// reading nothing of the host's.
-    #[cfg(test)]
-    pub given: Option<(
-        SharedHttpClient,
-        aws_sdk_codebuild::config::SharedCredentialsProvider,
-    )>,
+    /// The AWS configuration files, the host's as the AWS tools find them.
+    /// A profile in them can name the address every service is reached
+    /// at, `endpoint_url`, as the AWS tools read it.
+    pub files: aws_runtime::env_config::file::EnvConfigFiles,
+    /// The client every call is made through, [`https`].
+    pub client: SharedHttpClient,
+}
+
+impl Default for Chain {
+    fn default() -> Chain {
+        Chain {
+            aws: instance::Aws::default(),
+            files: aws_runtime::env_config::file::EnvConfigFiles::default(),
+            client: https(),
+        }
+    }
 }
 
 impl Chain {
@@ -61,15 +66,6 @@ impl Chain {
     pub fn of(aws: &instance::Aws) -> Chain {
         Chain {
             aws: aws.clone(),
-            ..Chain::default()
-        }
-    }
-
-    /// For a test: every service reached at `url`, as [`Chain::endpoint`]
-    /// says.
-    pub fn reaching(url: &str) -> Chain {
-        Chain {
-            endpoint: Some(url.into()),
             ..Chain::default()
         }
     }
@@ -91,45 +87,21 @@ impl Chain {
         let region = Region::new(region.to_string());
         let mut loader = aws_config::defaults(BehaviorVersion::latest())
             .region(region.clone())
-            .http_client(https())
+            .http_client(self.client.clone())
             .retry_config(RetryConfig::disabled())
-            .timeout_config(timeouts.clone());
-        if let Some(files) = &self.files {
-            loader = loader.profile_files(files.clone());
-        }
-        if let Some(url) = &self.endpoint {
-            use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
-            let none = EnvConfigFiles::builder()
-                .with_file(EnvConfigFileKind::Config, "/dev/null")
-                .with_file(EnvConfigFileKind::Credentials, "/dev/null")
-                .build();
-            return loader
-                .profile_files(none)
-                .endpoint_url(url)
-                .credentials_provider(aws_sdk_codebuild::config::Credentials::new(
-                    "AKIATEST", "test", None, None, "a test",
-                ));
-        }
-        #[cfg(test)]
-        if let Some((http, credentials)) = &self.given {
-            return loader
-                .empty_test_environment()
-                .http_client(http.clone())
-                .credentials_provider(credentials.clone());
-        }
+            .timeout_config(timeouts.clone())
+            .profile_files(self.files.clone());
         if let Some(profile) = &self.aws.profile {
             let reach = ProviderConfig::default()
                 .with_region(Some(region))
                 .with_behavior_version(Some(BehaviorVersion::latest()))
-                .with_http_client(https())
+                .with_http_client(self.client.clone())
                 .with_retry_config(RetryConfig::disabled())
                 .with_timeout_config(timeouts);
-            let mut credentials = aws_config::profile::ProfileFileCredentialsProvider::builder()
+            let credentials = aws_config::profile::ProfileFileCredentialsProvider::builder()
                 .configure(&reach)
-                .profile_name(profile);
-            if let Some(files) = &self.files {
-                credentials = credentials.profile_files(files.clone());
-            }
+                .profile_name(profile)
+                .profile_files(self.files.clone());
             loader = loader
                 .profile_name(profile)
                 .credentials_provider(credentials.build());
@@ -571,7 +543,6 @@ impl Aws for Sdk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aws_sdk_codebuild::config::{Credentials, SharedCredentialsProvider};
     use aws_smithy_http_client::test_util::{ReplayEvent, StaticReplayClient};
     use aws_smithy_types::body::SdkBody;
 
@@ -598,17 +569,23 @@ mod tests {
         )
     }
 
-    /// The calls in us-east-1 through `replay`, with credentials of no one,
-    /// under a policy whose pauses are skipped.
+    /// The calls in us-east-1 through `replay`, as the profile `test`,
+    /// whose keys are no one's, under a policy whose pauses are skipped.
     fn sdk(replay: &StaticReplayClient) -> Sdk {
+        use aws_runtime::env_config::file::{EnvConfigFileKind, EnvConfigFiles};
+        let files = EnvConfigFiles::builder()
+            .with_contents(EnvConfigFileKind::Config, "[profile test]\n")
+            .with_contents(
+                EnvConfigFileKind::Credentials,
+                "[test]\naws_access_key_id = AKIATEST\naws_secret_access_key = test\n",
+            )
+            .build();
         let chain = Chain {
-            given: Some((
-                SharedHttpClient::new(replay.clone()),
-                SharedCredentialsProvider::new(Credentials::new(
-                    "AKIA", "secret", None, None, "test",
-                )),
-            )),
-            ..Chain::default()
+            aws: instance::Aws {
+                profile: Some("test".into()),
+            },
+            files,
+            client: SharedHttpClient::new(replay.clone()),
         };
         Sdk::new(
             chain,
