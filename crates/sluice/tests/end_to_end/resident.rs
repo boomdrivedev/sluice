@@ -299,6 +299,91 @@ fn a_followed_worktree_gets_its_line() {
     });
 }
 
+/// Each worktree line a subscription gets within `wait`.
+fn worktree_lines(
+    sub: &mut sluice::host_process::client::Connection,
+    wait: Duration,
+) -> Vec<WorktreeLine> {
+    let until = Instant::now() + wait;
+    let mut got = Vec::new();
+    while Instant::now() < until {
+        if let Ok(Some(SubscriptionLine::Worktree(w))) = sub.line(Some(Duration::from_millis(200)))
+        {
+            got.push(w);
+        }
+    }
+    got
+}
+
+/// `sluice host` reads a followed worktree's line again at each change
+/// and sends each change once (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
+/// follows a worktree"): a commit in the worktree sends its new head and
+/// count ahead; a landing from another worktree that takes the
+/// worktree's commits onto `main` sends its count ahead of `main`, none;
+/// an event that changes nothing of the line, a branch made, sends
+/// nothing.
+#[test]
+fn a_followed_worktree_gets_each_change_once() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "worktree-changes", POLICY);
+        d.land("b");
+        let a = d.session("a");
+        let mut sub = d
+            .client(d.repo.dir())
+            .subscribe(Vec::new())
+            .expect("the host process");
+        sub.say(&SubscriptionAsk::Worktree {
+            worktree: a.clone(),
+        })
+        .unwrap();
+        let first = worktree_line(&mut sub, |w| w.ahead.get("main") == Some(&1));
+        assert!(worktree_lines(&mut sub, Duration::from_secs(2)).is_empty());
+
+        // A commit in the worktree.
+        let at = a.to_str().unwrap();
+        std::fs::write(a.join("more.txt"), "more\n").unwrap();
+        d.repo.git(&["-C", at, "add", "-A"]);
+        d.repo.git(&["-C", at, "commit", "-q", "-m", "more"]);
+        let head = d.repo.rev("unit/a");
+        let committed = worktree_line(&mut sub, |w| w.head.as_deref() == Some(head.as_str()));
+        assert_eq!(committed.ahead.get("main"), Some(&2), "{committed:?}");
+        assert_ne!(committed, first);
+        let again = worktree_lines(&mut sub, Duration::from_secs(2));
+        assert!(again.is_empty(), "the commit's line came once: {again:#?}");
+
+        // A landing from another worktree, built on this one's commits.
+        let c = d.sessions.join("c");
+        d.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "unit/c",
+            c.to_str().unwrap(),
+            "unit/a",
+        ]);
+        std::fs::write(c.join("c.txt"), "c\n").unwrap();
+        d.repo.git(&["-C", c.to_str().unwrap(), "add", "-A"]);
+        d.repo
+            .git(&["-C", c.to_str().unwrap(), "commit", "-q", "-m", "c"]);
+        let id = queued_live(&d, &c);
+        lands(&d, &c, id);
+        let landed = worktree_line(&mut sub, |w| w.ahead.get("main") == Some(&0));
+        assert_eq!(landed.head.as_deref(), Some(head.as_str()));
+        let again = worktree_lines(&mut sub, Duration::from_secs(2));
+        assert!(again.is_empty(), "the landing's line came once: {again:#?}");
+
+        // An event that changes nothing of the line.
+        d.repo.git(&["branch", "nothing-changes", "main"]);
+        let none = worktree_lines(&mut sub, Duration::from_secs(3));
+        assert!(
+            none.is_empty(),
+            "a line that did not change came: {none:#?}"
+        );
+    });
+}
+
 /// A worktree of `repo` on `unit/<name>` off `main` under `d`'s sessions,
 /// with one commit of its own file: its directory.
 fn session_of(d: &OnDisk, repo: &support::Repo, name: &str) -> PathBuf {
