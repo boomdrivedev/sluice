@@ -229,6 +229,9 @@ pub trait Supervisors: Send + Sync {
     /// End the supervisor of the run in `dir` where this still holds it,
     /// its whole group with it.
     fn end(&self, dir: &Path);
+    /// The run in `dir` ended by itself: its supervisor, where this still
+    /// holds it, is let go once it exits, and its record with it.
+    fn ended(&self, dir: &Path);
 }
 
 /// The words of a supervisor that ended before it held its run.
@@ -331,6 +334,15 @@ impl Supervisors for DirectSupervisors {
         let child = self.held().remove(dir);
         if let Some(mut child) = child {
             let _ = child.end();
+        }
+    }
+
+    /// A pool's job reads its run's end, then exits with no drop: the
+    /// supervisor that wrote it is waited for here, so its record goes.
+    fn ended(&self, dir: &Path) {
+        let child = self.held().remove(dir);
+        if let Some(mut child) = child {
+            let _ = child.wait();
         }
     }
 }
@@ -621,6 +633,10 @@ impl<S: Starts> Supervisors for EdgeSupervisors<S> {
         end.cancel();
         let _ = self.runtime.block_on(task);
     }
+
+    /// The edge's task holds a supervisor until it ends, and the host's
+    /// children let its record go.
+    fn ended(&self, _: &Path) {}
 }
 
 /// The system's processes and clock.
@@ -877,6 +893,9 @@ impl Runs {
             return Ok(RunState::Starting);
         }
         if let Some(ended) = read_ended(&dir)? {
+            if let Ok(supervisors) = self.programs.supervisors() {
+                supervisors.ended(&dir);
+            }
             return Ok(RunState::Finished(ended));
         }
         self.end(name)?;
@@ -2171,6 +2190,8 @@ pub(crate) mod fake {
         }
 
         fn end(&self, _: &Path) {}
+
+        fn ended(&self, _: &Path) {}
     }
 
     impl Processes for Host {
@@ -2470,6 +2491,39 @@ mod tests {
         .unwrap();
         let ended = r#"{"exit":0,"signal":null,"timed_out":false,"started":"","ended":""}"#;
         write_atomic(&dir.join("result.json"), ended.as_bytes()).unwrap();
+    }
+
+    /// A pool's job reads its run's end and exits with no drop: the
+    /// supervisor that it started, which wrote the end, is waited for once
+    /// the run reads as finished, so its record leaves the folder of the
+    /// job's children.
+    #[test]
+    fn a_pool_supervisor_is_let_go_once_its_run_has_ended() {
+        crate::in_kit(|kit, programs| {
+            use std::os::unix::fs::PermissionsExt as _;
+            let program = kit.state().join("ends-its-run");
+            std::fs::write(
+                &program,
+                "#!/bin/sh\nprintf '%s' '{\"exit\":0,\"signal\":null,\"timed_out\":false,\
+                 \"started\":\"\",\"ended\":\"\"}' > \"$2/result.part\"\n\
+                 mv \"$2/result.part\" \"$2/result.json\"\nexec sleep 1\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let direct = weir_resident::children::Direct::new(kit.state()).unwrap();
+            let runs = Runs::new(
+                kit.state(),
+                program,
+                programs.starting(Arc::new(super::DirectSupervisors::new(direct.into()))),
+            );
+            runs.start("p1", &request(&kit.state().join("place"), "true", None))
+                .unwrap();
+            let records = kit.state().join(weir_resident::children::record::FOLDER);
+            let named = || std::fs::read_dir(&records).unwrap().count();
+            assert_eq!(named(), 1, "the supervisor runs, recorded");
+            assert!(matches!(runs.state("p1").unwrap(), RunState::Finished(_)));
+            assert_eq!(named(), 0, "the supervisor's record is left");
+        })
     }
 
     /// A run's release command goes to the child call that the runs are
@@ -2778,6 +2832,7 @@ mod tests {
                 self.0.load(std::sync::atomic::Ordering::SeqCst)
             }
             fn end(&self, _: &Path) {}
+            fn ended(&self, _: &Path) {}
         }
         crate::in_kit(|kit, programs| {
             let answering = Arc::new(Answering::default());

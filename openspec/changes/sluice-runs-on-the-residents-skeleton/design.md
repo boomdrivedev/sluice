@@ -242,8 +242,9 @@ outlives its call from a synchronous caller, so the seam is sluice's.
   of `Runs`, its `now` and its `pause`, so a unit times it on the kit's
   clock. It looks at the child with `DirectChild::try_wait`, and ends it
   with `DirectChild::end` where it never holds its run. It holds the
-  `DirectChild` until the run ends. The job no longer hands the
-  supervisor to the system's first process.
+  `DirectChild` until the run ends, and waits for it once the run reads as
+  finished, so its record goes before the job exits. The job no longer
+  hands the supervisor to the system's first process.
 
 ### sluice host's tasks run on the skeleton's Tasks
 
