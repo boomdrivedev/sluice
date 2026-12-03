@@ -885,3 +885,123 @@ mod previews {
         assert!(out.status.success(), "{}", text(&out));
     }
 }
+
+#[cfg(feature = "tools")]
+mod equip {
+    use std::fs::File;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use super::workers::ran_only_the_upkeep;
+    use crate::support::{child, OnDisk, Scratch};
+
+    /// What every working copy a command runs in is equipped by, in order.
+    const EQUIPPED: [&str; 4] = [
+        "toolchain",
+        "proto install --config-mode upwards",
+        "moon --version",
+        "moon setup",
+    ];
+
+    fn lines(path: &Path) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// `sluice equip`'s main path against the real `sluice host` (147, S72;
+    /// rule core.46; resident-workers, "sluice equip with no tools of its
+    /// own"): run in a folder below the top of a worktree sluice never ran
+    /// in, whose pins nothing has installed, with no toolchain and no task
+    /// runner on its own PATH, `sluice equip main` equips the top, says so
+    /// first, runs the check profile's one sequence there in order, each
+    /// step passing, exits 0, and runs no git but the branch protection's
+    /// upkeep. Stand-ins for proto and moon log each call; the policy's
+    /// toolchain, outside the repository, puts them on the path, and the
+    /// stand-in `moon` is there only once the stand-in `proto install` has
+    /// written it.
+    #[test]
+    fn sluice_equip_equips_a_worktree_in_sluice_host() {
+        let tools = Scratch::new("e2e-equip-tools");
+        let bin = tools.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = tools.path().join("log");
+        let at = tools.path().join("where");
+        let script = |path: &Path, body: String| {
+            std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let (log_s, at_s) = (log.display().to_string(), at.display().to_string());
+        script(
+            &tools.path().join("moon.in"),
+            format!(
+                "echo \"moon $*\" >> '{log_s}'\npwd -P >> '{at_s}'\n\
+                 if [ \"$1\" = --version ]; then echo 'moon 2.6.1'; fi\n"
+            ),
+        );
+        script(
+            &bin.join("proto"),
+            format!(
+                "echo \"proto $*\" >> '{log_s}'\npwd -P >> '{at_s}'\n\
+                 if [ \"$1\" = install ]; then cp '{tools}/moon.in' '{bin}/moon'; fi\n",
+                tools = tools.path().display(),
+                bin = bin.display(),
+            ),
+        );
+        script(
+            &tools.path().join("toolchain"),
+            format!(
+                "echo toolchain >> '{log_s}'\npwd -P >> '{at_s}'\n\
+                 echo 'export PATH=\"{bin}:$PATH\"'\n",
+                bin = bin.display(),
+            ),
+        );
+        let d = OnDisk::new(
+            "e2e-equip",
+            &format!(
+                "[tests]\nrunner = \"moon\"\ntoolchain = [\"/bin/sh\", \"{}\"]\n\n\
+                 [branches.main]\ntimeout = \"1m\"\n",
+                tools.path().join("toolchain").display()
+            ),
+        );
+        d.repo.write(".prototools", "moon = \"2.6.1\"\n");
+        d.repo.git(&["add", "-A"]);
+        d.repo.git(&["commit", "-q", "-m", "pins"]);
+        let w = std::fs::canonicalize(d.session("a")).unwrap();
+        let below = w.join("app/src");
+        std::fs::create_dir_all(&below).unwrap();
+
+        // `sluice host`, held with the test's own PATH, its tools on it.
+        let _held = d
+            .client(&w)
+            .subscribe(Vec::new())
+            .expect("the host process starts");
+        let mut c = d.command(&below);
+        c.args(["equip", "main"]).env("PATH", "/usr/bin:/bin");
+        d.git.on(&mut c);
+        let (said, errors) = (tools.path().join("stdout"), tools.path().join("stderr"));
+        c.stdout(File::create(&said).unwrap())
+            .stderr(File::create(&errors).unwrap());
+        let mut client = child::spawn(c).unwrap();
+        let pid = client.id();
+        let status = client.wait().unwrap();
+        let said = std::fs::read_to_string(&said).unwrap();
+        let errors = std::fs::read_to_string(&errors).unwrap();
+        assert_eq!(status.code(), Some(0), "{said}{errors}");
+        let rev = d.repo.rev("main");
+        assert_eq!(
+            said.lines().next().unwrap(),
+            format!("equipping {} for main at {}", w.display(), &rev[..7]),
+            "{said}"
+        );
+        for step in ["toolchain", "proto install", "moon --version", "moon setup"] {
+            assert!(said.contains(&format!("\n{step}: passed\n")), "{said}");
+        }
+        assert_eq!(lines(&log), EQUIPPED);
+        let top = w.display().to_string();
+        assert!(lines(&at).iter().all(|d| *d == top), "{:?}", lines(&at));
+        ran_only_the_upkeep(&d.git, pid);
+    }
+}

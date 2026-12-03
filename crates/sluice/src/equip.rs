@@ -121,3 +121,172 @@ fn write_text(e: &Equipment, working_copy: &str, out: &mut dyn Write) -> Result<
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sluice_fakes::Fakes;
+    use sluice_seams::{RunHandle, TaskProgress};
+    use std::any::Any;
+    use std::path::PathBuf;
+
+    /// A host as equip asks it: the worktree a folder is in, `None` where
+    /// it is in none, and the revisions it holds, by name. Nothing else
+    /// of it is asked.
+    struct Here {
+        working_copy: Option<String>,
+        revisions: Vec<(&'static str, String)>,
+    }
+
+    impl Host for Here {
+        fn reserved(&self) -> usize {
+            unreachable!("equip asks no reserve")
+        }
+        fn host_process(&self) -> &dyn crate::host_process::HostProcess {
+            unreachable!("equip asks no host process")
+        }
+        fn worktree(&self, _: &str) -> Result<String> {
+            unreachable!("equip asks the working copy")
+        }
+        fn working_copy(&self, _: &str) -> Result<Option<String>> {
+            Ok(self.working_copy.clone())
+        }
+        fn lock_sessions(&self) -> Result<Box<dyn Any>> {
+            unreachable!("equip runs no session")
+        }
+        fn begin_session(&self, _: &dyn Any, _: &crate::sessions::SessionRun) -> Result<()> {
+            unreachable!("equip runs no session")
+        }
+        fn end_session(&self, _: &str) -> Result<()> {
+            unreachable!("equip runs no session")
+        }
+        fn session_tasks(&self, _: &str, _: &[TaskProgress]) -> Result<()> {
+            unreachable!("equip runs no session")
+        }
+        fn run_dir(&self, _: &RunHandle) -> Option<PathBuf> {
+            unreachable!("equip starts no run")
+        }
+        fn end_run(&self, _: &RunHandle) -> Result<()> {
+            unreachable!("equip starts no run")
+        }
+        fn revision(&self, rev: &str) -> Result<Option<String>> {
+            Ok(self
+                .revisions
+                .iter()
+                .find(|(name, _)| *name == rev)
+                .map(|(_, full)| full.clone()))
+        }
+        fn name(&self) -> String {
+            unreachable!("equip records nothing")
+        }
+        fn repository(&self) -> Result<String> {
+            unreachable!("equip reads no repository")
+        }
+        fn repository_gone(&self, _: &str) -> bool {
+            unreachable!("equip watches nothing")
+        }
+        fn tips(&self) -> Result<Vec<Rev>> {
+            unreachable!("equip reads no tips")
+        }
+        fn holds_policy(&self, _: &[Rev]) -> Result<bool> {
+            unreachable!("equip reads no tips")
+        }
+        fn default_branch(&self) -> Result<Option<sluice_core::overview::OrderFrom>> {
+            unreachable!("equip orders nothing")
+        }
+    }
+
+    /// `sluice equip main` with `at` and `json` on `host`, over the fakes
+    /// of a repository whose `main` holds a policy naming a toolchain: its
+    /// exit and what it said.
+    fn equip(f: &Fakes, host: &Here, at: Option<&str>, json: bool) -> (i32, String) {
+        let s = Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        let code = Equip {
+            branch: "main".into(),
+            at: at.map(String::from),
+            json,
+            host,
+            pushers: &(),
+        }
+        .run(&s, &mut out)
+        .unwrap();
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    fn fakes() -> Fakes {
+        let f = Fakes::new();
+        f.world.init(
+            "main",
+            &[(
+                ".config/sluice.toml",
+                "[tests]\ntoolchain = \"devenv print-dev-env\"\n\n[branches.main]\n",
+            )],
+        );
+        f
+    }
+
+    /// 147, S72, the command: a revision that is no commit here is refused,
+    /// exiting 2, and nothing is equipped.
+    #[test]
+    fn equip_refuses_a_revision_it_cannot_read() {
+        let f = fakes();
+        let host = Here {
+            working_copy: Some("/w/a".into()),
+            revisions: Vec::new(),
+        };
+        let (code, out) = equip(&f, &host, Some("nosuch"), false);
+        assert_eq!(code, CONFLICT, "{out}");
+        assert_eq!(out, "refused: nosuch names no revision here\n");
+        assert!(f.tests.equips().is_empty());
+    }
+
+    /// 147, S72, the command: run in a folder that is in no worktree, a
+    /// repository's bare git directory among them, `sluice equip` refuses
+    /// the folder it was run in, with no steps, exiting 2, and nothing is
+    /// equipped.
+    #[test]
+    fn equip_refuses_a_folder_in_no_worktree() {
+        let f = fakes();
+        let host = Here {
+            working_copy: None,
+            revisions: Vec::new(),
+        };
+        let (code, out) = equip(&f, &host, None, true);
+        assert_eq!(code, CONFLICT, "{out}");
+        let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], "refused", "{doc}");
+        assert_eq!(
+            doc["error"]["message"],
+            format!(
+                "{} is in no worktree",
+                crate::caller::folder().unwrap().display()
+            ),
+            "{doc}"
+        );
+        assert!(doc.get("steps").is_none(), "{doc}");
+        assert!(f.tests.equips().is_empty());
+    }
+
+    /// 147, the command: the working copy equipped is the top of the
+    /// worktree the folder is in, which the host gives, wherever below it
+    /// the command was run; it is named first, and handed to the equip.
+    #[test]
+    fn equip_equips_the_top_of_the_worktree() {
+        let f = fakes();
+        let tip = f.world.tip("main");
+        let host = Here {
+            working_copy: Some("/w/a".into()),
+            revisions: Vec::new(),
+        };
+        let (code, out) = equip(&f, &host, None, false);
+        assert_eq!(code, crate::LANDED, "{out}");
+        assert_eq!(
+            out.lines().next(),
+            Some(format!("equipping /w/a for main at {}", tip.short()).as_str())
+        );
+        let equips = f.tests.equips();
+        assert_eq!(equips.len(), 1, "{equips:?}");
+        assert_eq!(equips[0].working_copy, std::path::Path::new("/w/a"));
+    }
+}
