@@ -14,6 +14,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+/// The programs of a test's own process, with no runtime: each started
+/// through one `Direct` on `folder`, a run's supervisor among them, as a
+/// pool's job starts it.
+pub fn direct_programs(folder: &Path) -> sluice::programs::Programs {
+    let direct = weir_resident::children::Direct::new(folder).expect("a child call on the folder");
+    let supervisors = std::sync::Arc::new(sluice::runs::DirectSupervisors::new(direct.clone()));
+    sluice::programs::Programs::new(std::sync::Arc::new(direct), None).starting(supervisors)
+}
+
 /// The setup of sluice's tests: the kit's, its pool for blocking work
 /// bounded as `sluice host` bounds its own (the change
 /// `sluice-runs-on-the-residents-skeleton`).
@@ -1586,13 +1595,7 @@ pub fn moon_checks(common: &Path) -> sluice::profiles::checks::Checks {
             aws: Default::default(),
             managed: false,
         },
-        sluice::programs::Programs::new(
-            std::sync::Arc::new(
-                weir_resident::children::Direct::new(common)
-                    .expect("a child call on the repository"),
-            ),
-            None,
-        ),
+        direct_programs(common),
     )
     .with_running(common.join("host-running"))
 }

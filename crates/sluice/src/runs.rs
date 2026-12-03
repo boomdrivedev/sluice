@@ -73,7 +73,6 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Arc;
@@ -150,6 +149,11 @@ impl Ended {
 /// A run, as a step finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunState {
+    /// Its supervisor was started and its start is not yet heard: it
+    /// reads as going, and its files are read only once it is (the change
+    /// `sluice-runs-on-the-residents-skeleton`, design "The core answers
+    /// that a run's supervisor starts").
+    Starting,
     Running,
     Finished(Ended),
     /// The supervisor stopped without a result, its group ended, or the
@@ -181,10 +185,6 @@ pub struct Runs {
 /// with no process started. A command run to its end goes through the
 /// skeleton's child call, [`crate::programs::Programs`].
 pub trait Processes: Send + Sync {
-    /// Start `command`, a run's supervisor, as a worker of this process's
-    /// owner: ended, its group is asked to end and given
-    /// [`crate::workers::STOP_GRACE`].
-    fn supervise(&self, command: Command) -> std::io::Result<Box<dyn Started>>;
     /// End the process group `pgid`, no child of this process: it is asked
     /// to end, given `grace`, then killed.
     fn end_group(&self, pgid: i32, grace: Duration);
@@ -200,25 +200,236 @@ impl std::fmt::Debug for dyn Processes {
     }
 }
 
-/// A run's supervisor, as the step that started it holds it.
-pub trait Started {
-    /// How it ended, where it has.
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>>;
-    /// End it now, its group with it.
-    fn kill(&mut self);
-    /// Give it to its owner, which waits on it.
-    fn keep(self: Box<Self>);
+/// How long a run's supervisor has between `SIGTERM` and `SIGKILL`, to
+/// end its checks with their own grace and let its run go.
+pub const STOP_GRACE: Duration = Duration::from_secs(15);
+
+/// What starts a run's supervisor (the change
+/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
+/// a run's supervisor starts"): the core never blocks on a start in
+/// `sluice host`, whose edge starts it and tells the run's scheduler how
+/// it went; a pool's job starts it through its `Direct` and waits until it
+/// holds the run. A unit test gives a fake.
+pub trait Supervisors: Send + Sync {
+    /// Start `call`, the supervisor of the run `name` in `dir`, which has
+    /// `within` to hold the run. Fails where the start fails, or, where it
+    /// waits, where the supervisor ends first or never holds the run, in
+    /// the words a run's start gives.
+    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()>;
+    /// Whether the supervisor of the run in `dir` is still starting: its
+    /// start not yet heard.
+    fn starting(&self, dir: &Path) -> bool;
+    /// End the supervisor of the run in `dir` where this still holds it,
+    /// its whole group with it.
+    fn end(&self, dir: &Path);
+}
+
+/// The words of a supervisor that ended before it held its run.
+fn ended_first(name: &str, status: ExitStatus) -> String {
+    format!("the supervisor of {name} exited at once: {status}")
+}
+
+/// The words of a supervisor that never held its run.
+fn never_held(name: &str) -> String {
+    format!("the supervisor of {name} did not start")
+}
+
+/// The run in `dir` ended, where nothing wrote its end, with `words`: the
+/// start of its supervisor failed.
+fn unstarted(dir: &Path, words: &str) -> Result<()> {
+    if read_ended(dir)?.is_some() {
+        return Ok(());
+    }
+    let at = now();
+    let ended = Ended {
+        exit: None,
+        signal: None,
+        timed_out: false,
+        error: Some(words.to_string()),
+        started: at.clone(),
+        ended: at,
+    };
+    write_atomic(&dir.join("result.json"), &serde_json::to_vec(&ended)?)
+}
+
+/// The supervisors of a process with no runtime, a command or a pool's
+/// job: each started through its `Direct`, waited on until it holds its
+/// run, and held until the run ends (no start that outlives its call
+/// otherwise; the pool's job hands no supervisor to the system's first
+/// process).
+pub struct DirectSupervisors {
+    direct: Direct,
+    held: std::sync::Mutex<BTreeMap<PathBuf, DirectChild>>,
+}
+
+impl DirectSupervisors {
+    /// The supervisors started through `direct`.
+    pub fn new(direct: Direct) -> DirectSupervisors {
+        DirectSupervisors {
+            direct,
+            held: std::sync::Mutex::default(),
+        }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, DirectChild>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Supervisors for DirectSupervisors {
+    /// Starts the supervisor and looks until it holds the run, or has
+    /// ended it: the run is under way once its supervisor holds the lock,
+    /// so no later read takes a supervisor still starting for a lost one.
+    /// One that ends first fails the start, as one that never holds the
+    /// run does once `within` passes, ended.
+    fn start(&self, name: &str, dir: &Path, call: Call, within: Duration) -> Result<()> {
+        let mut child = self.direct.start(call.with_grace(STOP_GRACE))?;
+        let until = Instant::now() + within;
+        loop {
+            if supervised(dir)? || read_ended(dir)?.is_some() {
+                self.held().insert(dir.to_path_buf(), child);
+                return Ok(());
+            }
+            if let Some(status) = child.try_wait()? {
+                // A run whose command could not start ends between the
+                // read above and this one: its supervisor wrote the end
+                // and exited, which is the run's end, not a lost start.
+                if read_ended(dir)?.is_some() {
+                    return Ok(());
+                }
+                bail!(ended_first(name, status));
+            }
+            if Instant::now() >= until {
+                let _ = child.end();
+                bail!(never_held(name));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn starting(&self, _: &Path) -> bool {
+        false
+    }
+
+    fn end(&self, dir: &Path) {
+        let child = self.held().remove(dir);
+        if let Some(mut child) = child {
+            let _ = child.end();
+        }
+    }
+}
+
+/// The supervisors of `sluice host` (the change
+/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
+/// a run's supervisor starts"): the core gives each call to the edge and
+/// returns at once. A task of the host's `runs` scope starts it through
+/// the host's children, as the host's own with its owner's variable and
+/// the grace [`STOP_GRACE`], and holds the child for its run: it waits for
+/// the child's end or for the run's time to start, reads once then
+/// whether the supervisor holds the run, ends the child where it does not,
+/// and tells the run's scheduler how the start went. A run whose start
+/// failed ends with the words of its start.
+pub struct EdgeSupervisors {
+    children: weir_resident::children::Children,
+    runs: weir_resident::tasks::Tasks,
+    told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
+    starting: Arc<std::sync::Mutex<BTreeMap<PathBuf, tokio::task::JoinHandle<()>>>>,
+}
+
+impl EdgeSupervisors {
+    /// The supervisors started through `children` as tasks of `runs`, each
+    /// start's outcome told through `told`, by the run's folder.
+    pub fn new(
+        children: weir_resident::children::Children,
+        runs: weir_resident::tasks::Tasks,
+        told: Arc<dyn Fn(&Path, std::result::Result<(), String>) + Send + Sync>,
+    ) -> EdgeSupervisors {
+        EdgeSupervisors {
+            children,
+            runs,
+            told,
+            starting: Arc::default(),
+        }
+    }
+}
+
+/// The table of what is held, though a thread panicked holding it.
+fn locked_table<T>(
+    m: &std::sync::Mutex<BTreeMap<PathBuf, T>>,
+) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, T>> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Supervisors for EdgeSupervisors {
+    fn start(&self, name: &str, dir: &Path, mut call: Call, within: Duration) -> Result<()> {
+        let (var, owner) = self.children.owner();
+        call.command_mut().env(var, owner);
+        let call = call.with_grace(STOP_GRACE);
+        let (children, told, starting) = (
+            self.children.clone(),
+            self.told.clone(),
+            self.starting.clone(),
+        );
+        let (name, folder) = (name.to_string(), dir.to_path_buf());
+        // The table holds the run as starting from before its task runs.
+        let mut table = locked_table(&self.starting);
+        let task = self.runs.spawn(move |_| async move {
+            let heard = |outcome: std::result::Result<(), String>| {
+                if let Err(words) = &outcome {
+                    let _ = unstarted(&folder, words);
+                }
+                locked_table(&starting).remove(&folder);
+                told(&folder, outcome);
+            };
+            let mut child = match children.start(call).await {
+                Ok(child) => child,
+                Err(e) => return heard(Err(format!("starting {name}'s supervisor: {e}"))),
+            };
+            tokio::select! {
+                exit = child.wait() => {
+                    let outcome = match exit {
+                        _ if read_ended(&folder).ok().flatten().is_some() => Ok(()),
+                        Ok(exit) => Err(ended_first(&name, exit.status)),
+                        Err(e) => Err(format!("the supervisor of {name}: {e}")),
+                    };
+                    heard(outcome);
+                }
+                () = tokio::time::sleep(within) => {
+                    let held = supervised(&folder).unwrap_or(false)
+                        || read_ended(&folder).ok().flatten().is_some();
+                    if !held {
+                        let _ = child.end().await;
+                        return heard(Err(never_held(&name)));
+                    }
+                    heard(Ok(()));
+                    // Held for its whole run: its end ends the supervisor.
+                    let _ = child.wait().await;
+                }
+            }
+        });
+        table.insert(dir.to_path_buf(), task);
+        Ok(())
+    }
+
+    fn starting(&self, dir: &Path) -> bool {
+        locked_table(&self.starting).contains_key(dir)
+    }
+
+    /// A supervisor still starting is dropped with its task: its whole
+    /// group is killed at once.
+    fn end(&self, dir: &Path) {
+        if let Some(task) = locked_table(&self.starting).remove(dir) {
+            task.abort();
+        }
+    }
 }
 
 /// The system's processes and clock.
 pub(crate) struct System;
 
 impl Processes for System {
-    fn supervise(&self, mut command: Command) -> std::io::Result<Box<dyn Started>> {
-        let worker = crate::workers::start(&mut command, crate::workers::STOP_GRACE)?;
-        Ok(Box::new(worker))
-    }
-
     fn end_group(&self, pgid: i32, grace: Duration) {
         end_group(pgid, grace, &mut || false);
     }
@@ -229,20 +440,6 @@ impl Processes for System {
 
     fn pause(&self, pause: Duration) {
         std::thread::sleep(pause);
-    }
-}
-
-impl Started for crate::workers::Worker {
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        crate::workers::Worker::try_wait(self)
-    }
-
-    fn kill(&mut self) {
-        crate::workers::Worker::kill(self);
-    }
-
-    fn keep(self: Box<Self>) {
-        crate::workers::Worker::keep(*self);
     }
 }
 
@@ -398,14 +595,14 @@ impl Runs {
     }
 
     /// Start `request` in a new run directory for the place `name`, under
-    /// a supervisor. In `sluice host`, the supervisor is a worker: a child
-    /// of the host process in a process group of its own, which ends with
-    /// its owner (`workers-end-with-their-owner@292e869158d6`). A pool's
-    /// job, which runs on a machine with no host process, and a test that
-    /// stands for one, start it as a child in a process group of its own,
-    /// and never in a session of its own (the change
+    /// a supervisor: the request written, the supervisor's call given to
+    /// the supervisors that the runs' programs carry, and returned. In
+    /// `sluice host`, the edge starts it, a child of the host process in a
+    /// process group of its own, which ends with its owner
+    /// (`workers-end-with-their-owner@292e869158d6`), and the run reads as
+    /// starting until its start is heard. A pool's job starts it through
+    /// its `Direct`, and never in a session of its own (the change
     /// `sluice-host-runs-a-sessions-checks`; `nothing-detached@f807c7f5fcea`).
-    /// Returns without waiting for it.
     pub fn start(&self, name: &str, request: &Request) -> Result<()> {
         let dir = self.dir(name);
         if session_run(name).is_none() && dir.join("request.json").exists() {
@@ -413,62 +610,16 @@ impl Runs {
         }
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         write_atomic(&dir.join("request.json"), &serde_json::to_vec(request)?)?;
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = self.programs.command(&self.program);
         cmd.arg("supervise")
             .arg(&dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        match crate::workers::owner() {
-            Some(owner) => {
-                cmd.env(crate::workers::VAR, crate::workers::var(owner));
-                crate::workers::take(&mut cmd, "run");
-            }
-            None => {
-                cmd.process_group(0);
-            }
-        }
-        let mut supervisor = self
-            .processes
-            .supervise(cmd)
-            .with_context(|| format!("starting {} supervise", self.program.display()))?;
-        let began = self.began(name, &dir, supervisor.as_mut());
-        // Every supervisor is waited on, one that never started or whose
-        // start could not be read among them, so none is left a zombie
-        // (`nothing-detached@f807c7f5fcea`). In `sluice host` its owner
-        // task waits on it, which a hand-over in place keeps; elsewhere a
-        // thread does.
-        supervisor.keep();
-        began
-    }
-
-    /// Wait until the supervisor of the run in `dir` holds it, or has
-    /// ended it. One that does not start within its time is ended.
-    fn began(&self, name: &str, dir: &Path, supervisor: &mut dyn Started) -> Result<()> {
-        // The run is under way once its supervisor holds the lock, so no
-        // later read takes a supervisor still starting for a lost one. One
-        // that fails exits and is caught at once; the deadline is for one
-        // that never runs.
-        let until = self.processes.now() + self.start_within;
-        loop {
-            if self.supervised(dir)? || read_ended(dir)?.is_some() {
-                return Ok(());
-            }
-            if let Some(status) = supervisor.try_wait()? {
-                // A run whose command could not start ends between the
-                // read above and this one: its supervisor wrote the end
-                // and exited, which is the run's end, not a lost start.
-                if read_ended(dir)?.is_some() {
-                    return Ok(());
-                }
-                bail!("the supervisor of {name} exited at once: {status}");
-            }
-            if self.processes.now() >= until {
-                supervisor.kill();
-                bail!("the supervisor of {name} did not start");
-            }
-            self.processes.pause(Duration::from_millis(10));
-        }
+        self.programs
+            .supervisors()?
+            .start(name, &dir, Call::new("supervisor", cmd), self.start_within)
+            .with_context(|| format!("starting {} supervise", self.program.display()))
     }
 
     /// A new run directory for the place `name`, for what its profile
@@ -517,6 +668,10 @@ impl Runs {
         }
         if self.supervised(&dir)? {
             return Ok(RunState::Running);
+        }
+        // A start not yet heard: the run's files are read once it is.
+        if self.programs.supervisors().is_ok_and(|s| s.starting(&dir)) {
+            return Ok(RunState::Starting);
         }
         if let Some(ended) = read_ended(&dir)? {
             return Ok(RunState::Finished(ended));
@@ -591,6 +746,11 @@ impl Runs {
     /// (design D5; rule core.10). Nothing when there is no run.
     pub fn end(&self, name: &str) -> Result<()> {
         let dir = self.dir(name);
+        // A supervisor still held, as one still starting, ends with its
+        // whole group.
+        if let Ok(supervisors) = self.programs.supervisors() {
+            supervisors.end(&dir);
+        }
         let grace = || self.request(name).map(|r| r.grace).unwrap_or(10);
         if read_ended(&dir)?.is_none() {
             if let Some(pgid) = read_pgid_at(&dir.join("pgid"))? {
@@ -1715,32 +1875,19 @@ pub(crate) mod fake {
         }
     }
 
-    /// The handle [`Runs`] holds of a supervisor [`Host`] started.
-    struct Begun {
-        exited: Option<ExitStatus>,
-        log: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl Started for Begun {
-        fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-            Ok(self.exited)
-        }
-
-        fn kill(&mut self) {
-            self.log.lock().expect("the log").push("kill".into());
-        }
-
-        fn keep(self: Box<Self>) {}
-    }
-
-    impl Processes for Host {
-        fn supervise(&self, command: Command) -> std::io::Result<Box<dyn Started>> {
-            let dir = PathBuf::from(command.get_args().nth(1).expect("`sluice supervise <dir>`"));
+    /// The supervisors this host starts, as a pool's job starts them: each
+    /// waited on until it holds its run, each doing as the next
+    /// [`Supervises`] says.
+    impl super::Supervisors for Host {
+        fn start(&self, name: &str, dir: &Path, call: Call, _within: Duration) -> Result<()> {
+            let command = call.command();
+            assert_eq!(
+                command.get_args().nth(1).map(Path::new),
+                Some(dir),
+                "`sluice supervise <dir>`"
+            );
+            let dir = dir.to_path_buf();
             self.say("supervise".into());
-            let begun = |exited| Begun {
-                exited,
-                log: self.log.clone(),
-            };
             let mut state = self.state();
             let does = state
                 .supervises
@@ -1756,20 +1903,30 @@ pub(crate) mod fake {
                     lock.lock()?;
                     let pgid = state.next;
                     state.next += 1;
-                    write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())
-                        .map_err(std::io::Error::other)?;
+                    write_atomic(&dir.join("pgid"), format!("{pgid}\n").as_bytes())?;
                     state.held.insert(pgid, (dir, lock));
-                    Ok(Box::new(begun(None)))
+                    Ok(())
                 }
                 Supervises::Runs(scripts) => {
                     drop(state);
-                    hold(&dir, &mut Supervisor::new(scripts)).map_err(std::io::Error::other)?;
-                    Ok(Box::new(begun(Some(ExitStatus::from_raw(0)))))
+                    hold(&dir, &mut Supervisor::new(scripts))
                 }
-                Supervises::NeverStarts => Ok(Box::new(begun(None))),
+                Supervises::NeverStarts => {
+                    drop(state);
+                    self.say("kill".into());
+                    bail!(super::never_held(name))
+                }
             }
         }
 
+        fn starting(&self, _: &Path) -> bool {
+            false
+        }
+
+        fn end(&self, _: &Path) {}
+    }
+
+    impl Processes for Host {
         fn end_group(&self, pgid: i32, _grace: Duration) {
             self.say(format!("end {pgid}"));
             if let Some((dir, lock)) = self.state().held.remove(&pgid) {
@@ -1805,7 +1962,7 @@ pub(crate) mod fake {
         /// answered as [`Host::running`] says, and each release command as
         /// [`Host::answering`] says.
         pub(crate) fn programs(self: &Arc<Self>) -> crate::programs::Programs {
-            crate::programs::Programs::new(self.clone(), None)
+            crate::programs::Programs::new(self.clone(), None).starting(self.clone())
         }
 
         /// A release command run: kept, and answered by the next answer
@@ -2271,6 +2428,52 @@ mod tests {
                 ["0ns spawn /bin/sh", "10s end 100", "10s spawn /bin/sh"]
             );
             std::fs::remove_dir_all(&root).unwrap();
+        })
+    }
+
+    /// The change `sluice-runs-on-the-residents-skeleton`, design "The core
+    /// answers that a run's supervisor starts": a run whose supervisor's
+    /// start is not yet heard reads as starting, never as lost, and once its
+    /// start is heard and its supervisor holds it, as going.
+    #[test]
+    fn a_run_reads_as_starting_until_its_outcome() {
+        /// Supervisors whose start is heard once the test says so.
+        #[derive(Default)]
+        struct Answering(std::sync::atomic::AtomicBool);
+        impl super::Supervisors for Answering {
+            fn start(
+                &self,
+                _: &str,
+                _: &Path,
+                _: weir_resident::children::Call,
+                _: Duration,
+            ) -> anyhow::Result<()> {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+            fn starting(&self, _: &Path) -> bool {
+                self.0.load(std::sync::atomic::Ordering::SeqCst)
+            }
+            fn end(&self, _: &Path) {}
+        }
+        crate::in_kit(|kit, programs| {
+            let answering = Arc::new(Answering::default());
+            let runs = Runs::new(
+                kit.state(),
+                "sluice".into(),
+                programs.starting(answering.clone()),
+            );
+            runs.start("p1", &request(&kit.state().join("place"), "true", None))
+                .unwrap();
+            assert_eq!(runs.state("p1").unwrap(), RunState::Starting);
+            assert_eq!(runs.state("p1").unwrap(), RunState::Starting, "never lost");
+            // The supervisor holds its run, and its start is heard.
+            let lock = std::fs::File::create(runs.dir("p1").join("lock")).unwrap();
+            lock.lock().unwrap();
+            answering
+                .0
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(runs.state("p1").unwrap(), RunState::Running);
         })
     }
 

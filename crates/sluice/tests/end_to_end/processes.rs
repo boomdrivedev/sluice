@@ -54,13 +54,7 @@ fn runs(common: &Path) -> Runs {
     Runs::new(
         common,
         PathBuf::from(env!("CARGO_BIN_EXE_sluice")),
-        sluice::programs::Programs::new(
-            std::sync::Arc::new(
-                weir_resident::children::Direct::new(common)
-                    .expect("a child call on the repository"),
-            ),
-            None,
-        ),
+        crate::support::direct_programs(common),
     )
 }
 
@@ -193,6 +187,126 @@ fn a_check_that_leaves_a_process_has_it_killed() {
             sluice::protect::started(sleep),
             None,
             "the sleep {sleep} is left"
+        );
+    });
+}
+
+/// A `sluice` of a test's own at `path`, whose `supervise <dir>` runs
+/// `script` with `$2` the run's folder.
+fn a_sluice(path: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_path_buf()
+}
+
+/// The runs of `common` in the kit, their supervisors `program`, started
+/// on the edge as `sluice host` starts them: through the kit's children,
+/// as tasks of a scope of the kit's tasks, each start's outcome sent on
+/// the channel given back.
+async fn edge_runs(
+    kit: &weir_resident::kit::Kit,
+    common: &Path,
+    program: PathBuf,
+) -> (
+    Runs,
+    tokio::sync::mpsc::UnboundedReceiver<(PathBuf, Result<(), String>)>,
+) {
+    let children = kit.children().await;
+    let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+    let supervisors = std::sync::Arc::new(sluice::runs::EdgeSupervisors::new(
+        children.clone(),
+        kit.tasks().scope(),
+        std::sync::Arc::new(move |dir: &Path, outcome| {
+            let _ = tell.send((dir.to_path_buf(), outcome));
+        }),
+    ));
+    let programs =
+        sluice::programs::Programs::new(std::sync::Arc::new(children), None).starting(supervisors);
+    (Runs::new(common, program, programs), told)
+}
+
+/// The change `sluice-runs-on-the-residents-skeleton`, design "The core
+/// answers that a run's supervisor starts": a supervisor that `sluice
+/// host`'s edge started and that never holds its run is ended once the
+/// run's time to start passes, and the run ends with the words of a
+/// supervisor that did not start.
+#[test]
+fn a_supervisor_that_never_holds_its_run_is_ended() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        let program = a_sluice(&kit.state().join("never-holds"), "exec sleep 600");
+        let (runs, mut told) = edge_runs(&kit, &common, program).await;
+        let starting = runs.clone();
+        let req = request(&place, "true", None);
+        kit.tasks()
+            .core(move || starting.start("p1", &req))
+            .await
+            .unwrap();
+        assert_eq!(runs.state("p1").unwrap(), RunState::Starting);
+        // The kit's clock stands still while the supervisor runs: moved
+        // past the run's time to start.
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        let (dir, outcome) = told.recv().await.expect("the start's outcome");
+        assert_eq!(dir, runs.dir("p1"));
+        assert_eq!(
+            outcome,
+            Err("the supervisor of p1 did not start".to_string())
+        );
+        match runs.state("p1").unwrap() {
+            RunState::Finished(e) => {
+                assert_eq!(
+                    e.error.as_deref(),
+                    Some("the supervisor of p1 did not start")
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+    });
+}
+
+/// spec resident-workers, "A dropped worker with a process of its own":
+/// a supervisor whose program started `sleep` in its group, held by its
+/// task of the runs' scope while it starts, ends with its whole group
+/// once the run is ended and the task is dropped.
+#[test]
+fn a_supervisor_dropped_with_its_task_ends_with_its_group() {
+    weir_resident::kit::run(crate::support::setup(), |kit| async move {
+        let (common, place) = (kit.state().join("repo.git"), kit.state().join("place"));
+        std::fs::create_dir_all(&common).unwrap();
+        std::fs::create_dir_all(&place).unwrap();
+        let program = a_sluice(
+            &kit.state().join("with-a-sleep"),
+            "sleep 600 & echo $! > \"$2/sleep.part\"; mv \"$2/sleep.part\" \"$2/sleep\"; \
+             echo $$ > \"$2/sh\"; wait",
+        );
+        let (runs, _told) = edge_runs(&kit, &common, program).await;
+        let ending = runs.clone();
+        let req = request(&place, "true", None);
+        let (sh, sleep) = kit
+            .tasks()
+            .core(move || {
+                ending.start("p1", &req).unwrap();
+                let dir = ending.dir("p1");
+                until_there(&dir.join("sleep"));
+                let pids = (number(&dir.join("sh")), number(&dir.join("sleep")));
+                ending.end("p1").unwrap();
+                pids
+            })
+            .await;
+        let mut count = kit.children().await.count();
+        count.wait_for(|n| *n == 0).await.unwrap();
+        assert_eq!(
+            sluice::protect::started(sh),
+            None,
+            "the supervisor {sh} is left"
+        );
+        assert_eq!(
+            sluice::protect::started(sleep),
+            None,
+            "its sleep {sleep} is left"
         );
     });
 }
@@ -786,12 +900,7 @@ fn the_container_engine_over_its_sockets() {
             &short.path().join("common"),
             PathBuf::from("sluice"),
             instance(),
-            sluice::programs::Programs::new(
-                std::sync::Arc::new(
-                    weir_resident::children::Direct::new(short.path()).expect("a child call"),
-                ),
-                None,
-            ),
+            crate::support::direct_programs(short.path()),
         );
         let docker = Limits {
             docker: true,

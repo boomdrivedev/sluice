@@ -65,10 +65,6 @@ use tokio_util::task::TaskTracker;
 /// The folder of the records, in `host/`.
 pub const DIR: &str = "workers";
 
-/// The variable that tells a run's supervisor where to record its checks,
-/// and for which owner: `<owner pid> <owner start> <folder>`.
-pub const VAR: &str = "SLUICE_WORKERS";
-
 /// How long a supervisor has to end its checks after a stop asks it to.
 /// A run's own grace is ten seconds unless its request says less.
 pub const STOP_GRACE: Duration = Duration::from_secs(15);
@@ -160,30 +156,9 @@ pub fn own(host: &Path, ended: impl Fn() + Send + Sync + 'static) -> std::io::Re
     Ok(owner)
 }
 
-/// Make the owner that [`VAR`] names the owner of the workers that this
-/// process starts, and take the variable out of the environment. A run's
-/// supervisor calls it first.
-pub fn own_from_env() -> Option<Owner> {
-    let text = std::env::var_os(VAR)?;
-    std::env::remove_var(VAR);
-    let text = text.to_str()?;
-    let mut parts = text.splitn(3, ' ');
-    let pid = parts.next()?.parse().ok()?;
-    let start = parts.next()?.parse().ok()?;
-    let dir = PathBuf::from(parts.next()?);
-    let owner = Owner { dir, pid, start };
-    let _ = OWNER.set(owner.clone());
-    Some(owner)
-}
-
 /// The owner of this process's workers, where it has one.
 pub fn owner() -> Option<&'static Owner> {
     OWNER.get()
-}
-
-/// The value of [`VAR`] for a supervisor of `owner`.
-pub fn var(owner: &Owner) -> String {
-    format!("{} {} {}", owner.pid, owner.start, owner.dir.display())
 }
 
 /// Make `command` a worker of this process's owner: it starts in a process

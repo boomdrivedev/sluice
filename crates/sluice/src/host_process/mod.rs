@@ -818,6 +818,15 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     )
 }
 
+/// The repository whose run's folder is `dir`, `<common>/sluice/.runs/...`:
+/// its common git directory.
+fn repository_of_run(dir: &Path) -> Option<PathBuf> {
+    let runs = dir
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == ".runs"))?;
+    Some(runs.parent()?.parent()?.to_path_buf())
+}
+
 /// The programs of the `sluice host` of `paths`: each run through a child
 /// call on its folder, `host/`, each git command naming this host, by its
 /// pid and its start time, to the git hook (the change
@@ -1212,6 +1221,33 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     })
     .context("taking the host's workers")?;
     let ending = runtime.block_on(async {
+        // Its children, owned on its folder before its first worker: the
+        // sweep of what an earlier image left, each child's record in
+        // `host/children/`, its end with its owner, and the limit, the
+        // bound of its pool for blocking work (design "sluice host owns its
+        // children through Children").
+        let children =
+            weir_resident::children::Children::own(&paths.dir, &resident, BLOCKING_THREADS)
+                .await
+                .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
+        // Each run's supervisor is started on its edge, as a task of the
+        // runs' scope, and the run's scheduler is told how its start went
+        // (design "The core answers that a run's supervisor starts").
+        let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
+        let telling = told_to.clone();
+        let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
+            children.clone(),
+            resident.scope(),
+            Arc::new(move |dir: &Path, outcome: Result<(), String>| {
+                if let Err(words) = &outcome {
+                    log(&format!("sluice host: {}: {words}", dir.display()));
+                }
+                if let (Some(tasks), Some(repository)) = (telling.get(), repository_of_run(dir)) {
+                    tasks.event(&repository);
+                }
+            }),
+        ));
+        let programs = programs.clone().starting(supervisors);
         let looked_with = settings.clone();
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
@@ -1247,6 +1283,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             true => tasks.passes_when_asked(),
             false => tasks,
         };
+        let _ = told_to.set(tasks.clone());
         // D13: a freed part has the repository it is owed to pass at once.
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));

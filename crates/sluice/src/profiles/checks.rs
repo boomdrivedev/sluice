@@ -2281,7 +2281,9 @@ impl Tests for Checks {
 
     fn progress(&self, run: &RunHandle) -> Result<Progress> {
         let ended = match self.runs.state(&run.0)? {
-            RunState::Running => return Ok(Progress::Running),
+            // A run whose supervisor's start is not yet heard reads as
+            // going.
+            RunState::Starting | RunState::Running => return Ok(Progress::Running),
             RunState::Lost => return Ok(Progress::Lost),
             RunState::Finished(e) => e,
         };

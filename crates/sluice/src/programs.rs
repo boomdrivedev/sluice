@@ -24,6 +24,8 @@ use weir_resident::children::{Call, Direct, Ended, Run};
 pub struct Programs {
     run: Arc<dyn Run>,
     host: Option<String>,
+    /// What starts a run's supervisor, where these programs start any.
+    supervisors: Option<Arc<dyn crate::runs::Supervisors>>,
 }
 
 impl std::fmt::Debug for Programs {
@@ -38,7 +40,25 @@ impl Programs {
     /// The programs run through `run`, in the `sluice host` that `host`
     /// names, where it is one.
     pub fn new(run: Arc<dyn Run>, host: Option<String>) -> Programs {
-        Programs { run, host }
+        Programs {
+            run,
+            host,
+            supervisors: None,
+        }
+    }
+
+    /// The same programs, each run's supervisor started by `supervisors`.
+    pub fn starting(mut self, supervisors: Arc<dyn crate::runs::Supervisors>) -> Programs {
+        self.supervisors = Some(supervisors);
+        self
+    }
+
+    /// What starts a run's supervisor; an error where these programs were
+    /// given none.
+    pub fn supervisors(&self) -> anyhow::Result<&Arc<dyn crate::runs::Supervisors>> {
+        self.supervisors
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("these programs start no run's supervisor"))
     }
 
     /// The programs of a process with no runtime, a command, a run's
@@ -47,7 +67,9 @@ impl Programs {
     /// `WEIR_RESIDENT_OWNER` names `sluice host`, the records go to its
     /// folder under its name.
     pub fn direct() -> anyhow::Result<Programs> {
-        Ok(Programs::new(Arc::new(direct()?), None))
+        let direct = direct()?;
+        let supervisors = Arc::new(crate::runs::DirectSupervisors::new(direct.clone()));
+        Ok(Programs::new(Arc::new(direct), None).starting(supervisors))
     }
 
     /// The child call that each program runs through.
