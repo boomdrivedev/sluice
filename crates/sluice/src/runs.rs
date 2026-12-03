@@ -1002,6 +1002,9 @@ pub(crate) trait Supervising {
     fn pause(&mut self, pause: Duration);
     /// Whether its owner, `sluice host`, asked it to stop.
     fn stopped(&self) -> bool;
+    /// Whether its owner, `sluice host`, has ended without asking, as a
+    /// host killed does.
+    fn owner_ended(&self) -> bool;
 }
 
 /// A process a supervisor started: the run's checks or its watch.
@@ -1048,6 +1051,17 @@ impl Supervising for Direct {
 
     fn stopped(&self) -> bool {
         stop_was_asked()
+    }
+
+    /// Its Direct's owner, where that is not itself, no longer runs with
+    /// the start time its records name.
+    fn owner_ended(&self) -> bool {
+        let owner = self.owner();
+        owner.pid != std::process::id()
+            && i32::try_from(owner.pid)
+                .ok()
+                .and_then(crate::protect::started)
+                != Some(owner.start)
     }
 }
 
@@ -1200,7 +1214,9 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
     };
     // A run that ended with its owner has no outcome: its supervisor
     // writes no result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
-    if system.stopped() {
+    // So too where its owner was killed and the next host's sweep ended
+    // its checks, whichever of the two it ended first.
+    if system.stopped() || system.owner_ended() {
         if let Some(w) = watch.as_mut() {
             let _ = w.end();
         }
@@ -1758,6 +1774,10 @@ pub(crate) mod fake {
         }
 
         fn stopped(&self) -> bool {
+            false
+        }
+
+        fn owner_ended(&self) -> bool {
             false
         }
     }
