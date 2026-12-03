@@ -388,6 +388,15 @@ impl CredentialCommand {
         }
     }
 
+    /// The process the command is started as for `operation`, as git
+    /// starts a credential helper: its program with no shell, its
+    /// arguments, then the operation.
+    fn command(&self, operation: &str) -> std::process::Command {
+        let mut command = crate::workers::command(&self.program, "credential");
+        command.args(&self.args).arg(operation);
+        command
+    }
+
     /// The command run for `operation` to its limit, in a process group of
     /// its own, `input` on its standard input and the first `kept` bytes of
     /// its standard output and error kept (record 0109 as amended
@@ -414,10 +423,7 @@ impl CredentialCommand {
                 .map_err(failed)?;
             drop(asking);
             let ran = output_kept(
-                crate::workers::command(&self.program, "credential")
-                    .args(&self.args)
-                    .arg(operation)
-                    .stdin(Stdio::from(asked)),
+                self.command(operation).stdin(Stdio::from(asked)),
                 self.limit,
                 kept,
                 &Halt::default(),
@@ -438,33 +444,6 @@ impl CredentialCommand {
 mod tests {
 
     use super::*;
-
-    /// A directory of the test's own, made afresh.
-    fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("sluice-credential-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    /// A credential command's script in `dir`, mode `0755`, written and
-    /// closed before anything runs it.
-    fn script(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = dir.join("helper");
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o755)
-            .open(&path)
-            .unwrap();
-        f.write_all(format!("#!/bin/sh\n{body}").as_bytes())
-            .unwrap();
-        f.sync_all().unwrap();
-        drop(f);
-        path
-    }
 
     fn asked() -> Asked {
         Asked {
@@ -618,30 +597,38 @@ mod tests {
     }
 
     /// The forge-identity spec's "The command asked as a credential helper"
-    /// (record 0108).
+    /// (record 0108): `get` writes what is asked on the command's standard
+    /// input as git writes it to a helper, and reads the password and its
+    /// end from what the command printed, passing every other key over;
+    /// the command is started as git starts a helper, its program with no
+    /// shell, its arguments, then the operation. That a real program so
+    /// started is asked so is the end-to-end set's
+    /// (`end_to_end::forge::tools::sluice_forge_check_starts_the_hosts_credential_command`).
     #[test]
     fn a_credential_command_is_asked_as_git_asks_a_helper() {
-        let dir = scratch("asked");
-        let program = script(
-            &dir,
-            &format!(
-                "echo \"$@\" > {d}/args\ncat > {d}/input\n\
-                 printf 'username=x-access-token\\npassword=tok-1\\npassword_expiry_utc=1790000000\\nquit=0\\n'\n",
-                d = dir.display()
-            ),
-        );
-        let command = CredentialCommand::new(&program, vec!["--app".into(), "sluice".into()]);
-        assert_eq!(
-            command.to_string(),
-            format!("{} --app sluice", program.display())
-        );
+        let answer = std::sync::Arc::new(Answer::exits(
+            0,
+            "username=x-access-token\npassword=tok-1\npassword_expiry_utc=1790000000\nquit=0\n",
+            "",
+        ));
+        let command = CredentialCommand::answered_by("/opt/helper", answer.clone());
         let given = command.get(&asked()).unwrap();
         assert_eq!(given.password, "tok-1");
         assert_eq!(given.ends, DateTime::from_timestamp(1_790_000_000, 0));
-        let args = std::fs::read_to_string(dir.join("args")).unwrap();
-        let input = std::fs::read_to_string(dir.join("input")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(args.trim_end(), "--app sluice get");
-        assert_eq!(input, "protocol=https\nhost=github.com\npath=o/r\n\n");
+        assert_eq!(
+            *answer.asked.lock().unwrap(),
+            [(
+                "get".to_string(),
+                "protocol=https\nhost=github.com\npath=o/r\n\n".to_string()
+            )]
+        );
+        let command = CredentialCommand::new("/opt/helper", vec!["--app".into(), "sluice".into()]);
+        assert_eq!(command.to_string(), "/opt/helper --app sluice");
+        let started = command.command("get");
+        assert_eq!(started.get_program(), "/opt/helper");
+        assert_eq!(
+            started.get_args().collect::<Vec<_>>(),
+            ["--app", "sluice", "get"]
+        );
     }
 }
