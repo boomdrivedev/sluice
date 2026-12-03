@@ -43,7 +43,7 @@ use crate::records::{
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
 use crate::text::{beside_message, landing_message};
-use crate::{proof, verdict, Sluice, OUTPUT};
+use crate::{proof, verdict, SignOfLife, Sluice, OUTPUT};
 
 /// Could-not-run-1 115: the deployment's bound on a candidate's runs in a
 /// row that leave a check not run and fail none on its own result.
@@ -235,7 +235,8 @@ impl Sluice<'_> {
     /// on the host whose worktree no longer exists (session-runs-1
     /// clause 97) and every preview nobody can use (previews-1 clause
     /// 101), before the branch's lock is taken: each release takes the
-    /// lock of its own place's branch.
+    /// lock of its own place's branch. A sluice that releases them apart
+    /// ([`Sluice::releasing_apart`]) releases none of them here.
     pub fn round(&self, branch: &str) -> Result<Round> {
         // 129 (design D16): a round reads afresh, never as the host holds
         // the branch since another process's ask.
@@ -252,9 +253,13 @@ impl Sluice<'_> {
             sluice.step = ""
         );
         let _round = round.enter();
-        let released = info_span!("sluice.abandoned").in_scope(|| self.release_abandoned())?;
-        let previews =
-            info_span!("sluice.previews").in_scope(|| self.release_unusable_previews())?;
+        let (released, previews) = match self.releases_apart {
+            true => (Vec::new(), Vec::new()),
+            false => (
+                info_span!("sluice.abandoned").in_scope(|| self.release_abandoned())?,
+                info_span!("sluice.previews").in_scope(|| self.release_unusable_previews())?,
+            ),
+        };
         let mut releases = Vec::new();
         let step = self.step_locked(branch, &round, &mut releases)?;
         let held = match step {
@@ -4947,8 +4952,31 @@ impl Sluice<'_> {
     }
 
     /// 77, 107, record 0122 (design D5): this host's sign of life, with the
-    /// room a lead reads, the host's, every repository's runs counted (71).
+    /// room a lead reads, the host's, every repository's runs counted (71),
+    /// shown by a round and kept where this sluice keeps it.
     fn show_alive(&self, home: Option<&str>) -> Result<()> {
+        if let Some(alive) = self.alive {
+            alive.shown(home);
+        }
+        self.beat(home)
+    }
+
+    /// 77 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`):
+    /// this host's sign of life shown again between its rounds, as the
+    /// last round showed it, its room and its time read afresh, so a long
+    /// round or release lapses none of its claims. Whether it showed one:
+    /// it shows nothing where no round of a sluice keeping the same
+    /// [`SignOfLife`] ([`Sluice::showing`]) has shown one.
+    pub fn show_alive_again(&self) -> Result<bool> {
+        let Some(home) = self.alive.and_then(SignOfLife::last) else {
+            return Ok(false);
+        };
+        self.beat(home.as_deref())?;
+        Ok(true)
+    }
+
+    /// This host's sign of life, naming `home`, written.
+    fn beat(&self, home: Option<&str>) -> Result<()> {
         let beat = serde_json::json!({
             "host": self.peer.name,
             "signer": self.peer.signer,
