@@ -327,3 +327,422 @@ mod moon {
         );
     }
 }
+
+/// What the end-to-end tests of the commands that run in `sluice host`
+/// read of its workers.
+#[cfg(feature = "tools")]
+mod workers {
+    use std::path::Path;
+    use std::process::Output;
+
+    use crate::support::CountingGit;
+
+    pub fn text(out: &Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    /// `pid` and its parents, nearest first.
+    pub fn ancestors(pid: u32) -> Vec<u32> {
+        let mut chain = Vec::new();
+        let mut at = pid as i32;
+        while at > 1 {
+            chain.push(at as u32);
+            at = sluice::workers::parent(at).unwrap_or(0);
+        }
+        chain
+    }
+
+    /// The pid of the host process of the state folder `state`, as its
+    /// state names it.
+    pub fn host_pid(state: &Path) -> u32 {
+        let named = std::fs::read(state.join("sluice/host/version")).unwrap();
+        let named: serde_json::Value = serde_json::from_slice(&named).unwrap();
+        named["pid"].as_u64().unwrap() as u32
+    }
+
+    /// That `pid` runs below the host process of `state` and not below
+    /// `client`, in a process group of its own that the host's state
+    /// records as its worker (`workers-end-with-their-owner@292e869158d6`).
+    pub fn a_worker_of_sluice_host(pid: u32, state: &Path, client: u32) {
+        let chain = ancestors(pid);
+        let host = host_pid(state);
+        let at = chain
+            .iter()
+            .position(|p| *p == host)
+            .unwrap_or_else(|| panic!("sluice host {host} is not above {pid}: {chain:?}"));
+        assert!(
+            !chain[..at].contains(&client),
+            "{pid} runs under its client: {chain:?}"
+        );
+        let group = |pid: u32| {
+            nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid as i32)))
+                .unwrap()
+                .as_raw()
+        };
+        assert_ne!(group(pid), group(host), "{pid} is in the host's own group");
+        let record = state
+            .join("sluice/host/workers")
+            .join(group(pid).to_string());
+        assert!(record.exists(), "no record of its group at {record:?}");
+    }
+
+    /// What the host process's own branch protection upkeep runs of git
+    /// in a client: `protect.rs`'s reads of where the hook goes (124).
+    const UPKEEP: [&str; 3] = [
+        "rev-parse --path-format=absolute --git-path hooks",
+        "rev-parse --path-format=absolute --git-common-dir",
+        "worktree list --porcelain",
+    ];
+
+    /// Each git the client `pid` ran is the branch protection's upkeep
+    /// (the change `sluice-host-runs-a-sessions-checks`, tasks).
+    pub fn ran_only_the_upkeep(git: &CountingGit, pid: u32) {
+        for (_, call) in git.parented().into_iter().filter(|(p, _)| *p == pid) {
+            assert!(
+                UPKEEP.iter().any(|u| call.ends_with(u)),
+                "the client ran git {call}"
+            );
+        }
+    }
+
+    /// A pipe at `path` in the file system: a read of it waits for its
+    /// writer, and a write for its reader.
+    pub fn fifo(path: &Path) {
+        nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    }
+}
+
+#[cfg(feature = "tools")]
+mod exec {
+    use std::io::{BufRead, BufReader, Read};
+    use std::path::Path;
+    use std::process::Stdio;
+
+    use super::workers::{a_worker_of_sluice_host, fifo, ran_only_the_upkeep};
+    use crate::support::{self, child, OnDisk, Scratch};
+
+    const POLICY: &str = "[tests]\nrunner = \"command\"\ncommand = \"sh check.sh\"\n\n\
+        [branches.main]\ntimeout = \"1m\"\n";
+
+    /// `sluice exec`'s main path against the real `sluice host`
+    /// (session-runs-1 89 to 92; resident-workers, "A session's checks",
+    /// "The output reaches the client as it comes" and "The caller's
+    /// PATH"; 135, record 0126; 153, design D1, D8): a session's checks
+    /// run as a worker of `sluice host`, which raised its limit on open
+    /// files as it started, with the caller's `PATH` and a `TRACEPARENT`
+    /// in the caller's trace beneath the exec's own span; what they print
+    /// reaches the client as it comes; the client runs no git but the
+    /// branch protection's upkeep; and their result is recorded under the
+    /// open executor's grant.
+    #[test]
+    fn sluice_exec_runs_a_sessions_checks_in_sluice_host() {
+        let d = OnDisk::new("e2e-exec", POLICY);
+        let marks = Scratch::new("e2e-exec-marks");
+        let at = |name: &str| marks.path().join(name);
+        fifo(&at("pid"));
+        fifo(&at("go"));
+        let check = format!(
+            "echo one\nenv > '{env}'\n\
+             printf '%s %s %s\\n' \"$(ulimit -S -n)\" \"$(ulimit -H -n)\" \
+             \"$(/usr/sbin/sysctl -n kern.maxfilesperproc 2>/dev/null)\" > '{limits}'\n\
+             echo $$ > '{pid}'\nread go < '{go}'\necho two\n",
+            env = at("env").display(),
+            limits = at("limits").display(),
+            pid = at("pid").display(),
+            go = at("go").display(),
+        );
+        let w = d.session_with("a", &[("check.sh", &check)]);
+
+        // The caller: no toolchain on its PATH, a caller's trace context,
+        // and telemetry on, sent where no collector answers.
+        let (trace, parent) = ("4142434445464748494a4b4c4d4e4f50", "6162636465666768");
+        let nobody = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", free.local_addr().unwrap())
+        };
+        let mut client = d.command(&w);
+        for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("OTEL_")) {
+            client.env_remove(k);
+        }
+        client
+            .args(["exec", "--otel", "main"])
+            .env("PATH", "/usr/bin:/bin")
+            .env("TRACEPARENT", format!("00-{trace}-{parent}-01"))
+            .env("OTEL_EXPORTER_OTLP_ENDPOINT", &nobody)
+            .env("OTEL_METRICS_EXPORTER", "none")
+            .env("OTEL_LOGS_EXPORTER", "none");
+        d.git.on(&mut client);
+        let env = support::env_of(&client);
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.to_string_lossy().into_owned())
+            .unwrap();
+
+        // `sluice host`, started with the caller's environment but a PATH of
+        // its own, under the low soft limit on open files a supervisor
+        // such as launchd gives.
+        let own = at("host-bin");
+        std::fs::create_dir_all(&own).unwrap();
+        let host_env: Vec<_> = env
+            .iter()
+            .map(|(k, v)| match k == "PATH" {
+                true => (k.clone(), format!("{}:{path}", own.display()).into()),
+                false => (k.clone(), v.clone()),
+            })
+            .collect();
+        let (soft, hard) = rlimit::getrlimit(rlimit::Resource::NOFILE).unwrap();
+        rlimit::setrlimit(rlimit::Resource::NOFILE, 256, hard).unwrap();
+        let held = sluice::host_process::client::Client::new(
+            Path::new(env!("CARGO_BIN_EXE_sluice")),
+            host_env,
+        )
+        .unwrap()
+        .subscribe(Vec::new());
+        rlimit::setrlimit(rlimit::Resource::NOFILE, soft, hard).unwrap();
+        let held = held.expect("the host process starts");
+
+        let errors = std::fs::File::create(at("stderr")).unwrap();
+        client.stdout(Stdio::piped()).stderr(errors);
+        let mut started = child::spawn(client).unwrap();
+        let pid = started.id();
+        let mut out = BufReader::new(started.stdout().take().unwrap());
+        let said = |out: &mut BufReader<_>, what: &str| {
+            let mut all = String::new();
+            loop {
+                let mut line = String::new();
+                if out.read_line(&mut line).unwrap() == 0 {
+                    panic!("no {what} in {all}");
+                }
+                all.push_str(&line);
+                if line == format!("{what}\n") {
+                    return;
+                }
+            }
+        };
+        said(&mut out, "one");
+
+        // The check waits on `go`: `one` reached the client while it runs.
+        let check: u32 = std::fs::read_to_string(at("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        a_worker_of_sluice_host(check, d.state.path(), pid);
+        let seen = std::fs::read_to_string(at("env")).unwrap();
+        let var = |k: &str| {
+            seen.lines()
+                .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                .unwrap_or_else(|| panic!("no {k} in {seen}"))
+                .to_string()
+        };
+        assert_eq!(var("PATH"), path, "the run's PATH is not its caller's");
+        let handed = var("TRACEPARENT");
+        let fields: Vec<&str> = handed.split('-').collect();
+        assert_eq!(fields.len(), 4, "{handed}");
+        assert_eq!(fields[1], trace, "{handed}");
+        assert_ne!(fields[2], parent, "{handed}");
+        let limits = std::fs::read_to_string(at("limits")).unwrap();
+        let words: Vec<&str> = limits.split_whitespace().collect();
+        let limit = |w: &str| (w != "unlimited").then(|| w.parse::<u64>().unwrap());
+        // The most one process may open: its hard limit, and on macOS no
+        // more than kern.maxfilesperproc.
+        let most = [limit(words[1]), words.get(2).and_then(|w| limit(w))]
+            .into_iter()
+            .flatten()
+            .min();
+        assert_eq!(limit(words[0]), most, "soft, hard, per process: {limits}");
+        assert_ne!(limit(words[0]), Some(256), "{limits}");
+
+        std::fs::write(at("go"), "go\n").unwrap();
+        said(&mut out, "two");
+        let mut rest = String::new();
+        out.read_to_string(&mut rest).unwrap();
+        let status = started.wait().unwrap();
+        let errors = std::fs::read_to_string(at("stderr")).unwrap();
+        assert!(status.success(), "{status}: {rest}{errors}");
+        ran_only_the_upkeep(&d.git, pid);
+
+        let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
+            .unwrap_or_default();
+        assert!(!results.is_empty(), "nothing recorded: {rest}{errors}");
+        for l in results.lines() {
+            let v: serde_json::Value = serde_json::from_str(l).unwrap();
+            assert_eq!(v["executor"]["kind"], "open", "{l}");
+            assert_eq!(v["executor"]["grant"], "open:1", "{l}");
+        }
+        drop(held);
+    }
+}
+
+#[cfg(feature = "tools")]
+mod release {
+    use std::path::Path;
+
+    use super::workers::{ran_only_the_upkeep, text};
+    use crate::support::{child, OnDisk, Scratch};
+
+    /// Every path kept under `dir`, walked whole, relative to it.
+    fn kept(dir: &Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in entries {
+                let path = e.unwrap().path();
+                out.push(path.strip_prefix(dir).unwrap().display().to_string());
+                if path.is_dir() {
+                    todo.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// `sluice release`'s main path against the real `sluice host`
+    /// (session-runs-1 95; rule core.10; record 0120 as amended
+    /// 2026-11-17; resident-workers, "A worktree's release"): in a worktree
+    /// sluice holds nothing for, under a policy that names no release
+    /// command, it says `nothing to release`, exits 0, and makes nothing,
+    /// neither the user's scratch directory nor a record, a lock or a
+    /// folder under the repository's `sluice/`, and starts no host
+    /// process. Once the policy names a release command, a list, and a run
+    /// of the checks holds the worktree's place, the command runs as a
+    /// worker of `sluice host`, and the client runs no git but the branch
+    /// protection's upkeep. The script's parent is read after the release
+    /// ended: only a parent that still runs, `sluice host`, has a parent to
+    /// read.
+    ///
+    /// 89, 26, rule core.11: the worktree's path, written as one file name,
+    /// is longer than any file name may be: its checks run and are
+    /// recorded, it is listed by its whole path, every file name sluice
+    /// keeps for it fits the file system, and its release finds it by its
+    /// record.
+    #[test]
+    fn a_worktrees_release_runs_in_sluice_host() {
+        let marks = Scratch::new("e2e-release-marks");
+        let parent = marks.path().join("parent");
+        let script = marks.path().join("release.sh");
+        std::fs::write(&script, format!("echo $PPID > '{}'\n", parent.display())).unwrap();
+        let policy = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+                      [branches.main]\ntimeout = \"1m\"\n";
+        let d = OnDisk::new("e2e-release", policy);
+        let w = d
+            .sessions
+            .path()
+            .join(["a-rather-long-directory-name"; 10].join("/"));
+        d.repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "unit/long",
+            w.to_str().unwrap(),
+            "main",
+        ]);
+        std::fs::write(w.join("a.txt"), "a").unwrap();
+        d.repo.git(&["-C", w.to_str().unwrap(), "add", "-A"]);
+        d.repo
+            .git(&["-C", w.to_str().unwrap(), "commit", "-q", "-m", "a"]);
+        let canon = std::fs::canonicalize(&w).unwrap();
+        assert!(canon.as_os_str().len() > 255, "{}", canon.display());
+        // What `sluice status` lists of the worktree, by its whole path.
+        let listed = || {
+            let mut c = d.command(&w);
+            c.args(["status", "--json"]);
+            let out = child::output(c).unwrap();
+            assert!(out.status.success(), "{}", text(&out));
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let all = doc["worktrees"].as_array().cloned().unwrap_or_default();
+            let ours: Vec<serde_json::Value> = all
+                .into_iter()
+                .filter(|t| t["worktree"] == canon.to_str().unwrap())
+                .collect();
+            ours
+        };
+
+        let scratch = marks.path().join("sluice-user");
+        let sluice = d.repo.dir().join(".git/sluice");
+        let (before, state) = (kept(&sluice), kept(d.state.path()));
+        let mut c = d.command(&w);
+        c.arg("release")
+            .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+        let out = child::output(c).unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "nothing to release\n");
+        assert!(!scratch.exists(), "{:?}", kept(&scratch));
+        assert_eq!(kept(&sluice), before);
+        assert_eq!(kept(d.state.path()), state, "a host process was started");
+
+        d.repo.write(
+            ".config/sluice.toml",
+            &policy.replace(
+                "[tests]\n",
+                &format!("[tests]\nrelease = [\"sh\", \"{}\"]\n", script.display()),
+            ),
+        );
+        d.repo.git(&["commit", "-q", "-am", "a release command"]);
+        let mut c = d.command(&w);
+        c.args(["exec", "main"]);
+        let out = child::output(c).unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let results = std::fs::read_to_string(d.repo.dir().join(".git/sluice/results.jsonl"))
+            .unwrap_or_default();
+        assert!(results.contains("\"outcome\":\"pass\""), "{results}");
+        let worktrees = listed();
+        assert_eq!(worktrees.len(), 1, "{worktrees:?}");
+        assert_eq!(worktrees[0]["removed"], false);
+        assert_eq!(worktrees[0]["last_result"]["outcome"], "pass");
+        let mut names = kept(&sluice);
+        names.extend(kept(d.state.path()));
+        let names: Vec<String> = names
+            .iter()
+            .flat_map(|p| p.split('/').map(String::from).collect::<Vec<_>>())
+            .collect();
+        assert!(names.iter().any(|n| n.contains("%~")), "{names:?}");
+        assert!(names.iter().all(|n| n.len() <= 255), "{names:?}");
+        // `sluice host`, held with the test's own PATH, its tools on it.
+        let _held = d
+            .client(&w)
+            .subscribe(Vec::new())
+            .expect("the host process starts");
+        let mut c = d.command(&w);
+        c.arg("release").env("PATH", "/usr/bin:/bin");
+        d.git.on(&mut c);
+        let (said, errors) = (marks.path().join("stdout"), marks.path().join("stderr"));
+        c.stdout(std::fs::File::create(&said).unwrap())
+            .stderr(std::fs::File::create(&errors).unwrap());
+        let mut client = child::spawn(c).unwrap();
+        let pid = client.id();
+        let status = client.wait().unwrap();
+        let said = std::fs::read_to_string(&said).unwrap();
+        let errors = std::fs::read_to_string(&errors).unwrap();
+        assert_eq!(status.code(), Some(0), "{said}{errors}");
+        assert!(said.starts_with("released "), "{said}{errors}");
+        let parent: u32 = std::fs::read_to_string(&parent)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let chain = super::workers::ancestors(parent);
+        let host = super::workers::host_pid(d.state.path());
+        assert!(
+            chain.contains(&host),
+            "the release command is not under sluice host {host}: {chain:?}"
+        );
+        let below = &chain[..chain.iter().position(|p| *p == host).unwrap()];
+        assert!(
+            !below.contains(&pid),
+            "the release command is under sluice release: {chain:?}"
+        );
+        ran_only_the_upkeep(&d.git, pid);
+        assert_eq!(listed(), Vec::<serde_json::Value>::new());
+    }
+}
