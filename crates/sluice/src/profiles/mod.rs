@@ -23,7 +23,6 @@ pub mod worktrunk;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -674,30 +673,23 @@ fn checked_out(dir: &Path) -> Result<String> {
     }
 }
 
-/// The operator's own GitHub token: `GH_TOKEN`, `GITHUB_TOKEN`, or the one
-/// `gh` holds, asked without a prompt.
+/// The operator's own GitHub token: the caller's `GH_TOKEN`, else its
+/// `GITHUB_TOKEN`, as the request names them in `sluice host`; no `gh` is
+/// asked (the change `sluices-clients-reach-sluice-host-alone`, design
+/// "The setup commands are asks of sluice host").
 fn operator_token() -> Option<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(t) = std::env::var(var) {
-            if !t.is_empty() {
-                return Some(t);
-            }
-        }
-    }
-    let out = Command::new("gh")
-        .args(["auth", "token"])
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !t.is_empty()).then_some(t)
+    ["GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .find_map(|var| crate::caller::var(var).filter(|t| !t.is_empty()))
 }
 
 impl crate::exec::Host for Bound {
     fn host_process(&self) -> &dyn crate::host_process::HostProcess {
         &*self.host_process
+    }
+
+    fn programs(&self) -> Result<crate::programs::Programs> {
+        Ok(self.tests.runs().programs().clone())
     }
 
     fn reserved(&self) -> usize {

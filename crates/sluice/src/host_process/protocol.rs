@@ -521,6 +521,37 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
+    /// `sluice forge check`, run in `sluice host` with the caller's
+    /// `GH_TOKEN` or `GITHUB_TOKEN` as the operator's token (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "The setup
+    /// commands are asks of sluice host").
+    ForgeCheck {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
+    },
+    /// `sluice init actions` or `sluice init codebuild`, run in `sluice
+    /// host` with the caller's `AWS_PROFILE` and `AWS_REGION`.
+    Init {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        init: crate::InitCommand,
+    },
+    /// `sluice pool check`, run in `sluice host` with the caller's
+    /// `AWS_PROFILE` and `AWS_REGION`.
+    PoolCheck {
+        folder: PathBuf,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     /// `sluice guard`: why the Claude Code guard refuses the Bash call
     /// `command`, run in `folder`, as `sluice host` judges it (the change
     /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code

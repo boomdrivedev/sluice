@@ -345,6 +345,152 @@ mod tools {
         });
     }
 
+    /// `sluice forge check` is a `forge-check` request (the change
+    /// `sluices-clients-reach-sluice-host-alone`, design "The setup
+    /// commands are asks of sluice host"): `sluice host` reads the branch,
+    /// starts the host's credential command and calls the forge, and takes
+    /// the operator's token from the command's `GH_TOKEN` alone. With a
+    /// recording git, gh and credential command on the command's path, the
+    /// command starts none of them, no `gh` starts at all, and the
+    /// credential command runs under `sluice host`. A check from a command
+    /// with no `GH_TOKEN` reads no token of the operator's, though the
+    /// host's own environment holds one, and says to set `GH_TOKEN`.
+    #[test]
+    fn forge_check_runs_in_sluice_host() {
+        support::in_kit(|kit| {
+            let repo = Repo::new(&kit, "forge-in-host");
+            repo.write(
+                ".config/sluice.toml",
+                "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\nremote = \"origin\"\n",
+            );
+            repo.git(&["add", "-A"]);
+            repo.git(&["commit", "-q", "-m", "sluice's policy"]);
+            let _bare = repo.bare_origin();
+            repo.git(&["remote", "set-url", "origin", "https://github.com/o/r.git"]);
+            let config = support::folder(&kit, "forge-in-host-config");
+            let dir = config.join("sluice");
+            let bin = config.join("bin");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            let log = config.join("started");
+            let real_git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                .map(|d| d.join("git"))
+                .find(|p| p.is_file())
+                .unwrap();
+            let script = |path: &Path, body: String| {
+                std::fs::write(path, body).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            script(
+                &bin.join("git"),
+                format!(
+                    "#!/bin/sh\nprintf 'git %s %s\\n' \"$PPID\" \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                    log.display(),
+                    real_git.display()
+                ),
+            );
+            script(
+                &bin.join("gh"),
+                format!(
+                    "#!/bin/sh\nprintf 'gh %s %s\\n' \"$PPID\" \"$*\" >> '{}'\nexit 1\n",
+                    log.display()
+                ),
+            );
+            let helper = dir.join("token-helper");
+            script(
+                &helper,
+                format!(
+                    "#!/bin/sh\nprintf 'credential %s %s\\n' \"$PPID\" \"$*\" >> '{}'\n\
+                     while IFS= read -r line && [ -n \"$line\" ]; do :; done\n\
+                     case \"$*\" in *get) echo password=token-1 ;; esac\nexit 0\n",
+                    log.display()
+                ),
+            );
+            std::fs::write(
+                dir.join("config.toml"),
+                format!(
+                    "[forge]\napp_id = {}\ncredential = [{:?}, \"--app\", \"sluice\"]\n",
+                    github::APP,
+                    helper.display().to_string()
+                ),
+            )
+            .unwrap();
+            let fake = reached_by_a_command();
+            let path = std::env::join_paths(
+                std::iter::once(bin.clone())
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap();
+            let check = |token: Option<&str>| {
+                let mut c = Command::new(env!("CARGO_BIN_EXE_sluice"));
+                support::isolated(&mut c, &kit)
+                    .current_dir(repo.dir())
+                    .args(["forge", "check", "main"])
+                    .env("PATH", &path)
+                    .env("XDG_CONFIG_HOME", &config)
+                    .env("XDG_STATE_HOME", &config)
+                    .env("SLUICE_FORGE_API", fake.url())
+                    .env_remove("GITHUB_TOKEN")
+                    .env_remove("GIT_DIR")
+                    .stdout(std::fs::File::create(config.join("said")).unwrap())
+                    .stderr(std::fs::File::create(config.join("errors")).unwrap());
+                match token {
+                    Some(t) => c.env("GH_TOKEN", t),
+                    None => c.env_remove("GH_TOKEN"),
+                };
+                support::stops_host(&kit, &support::env_of(&c));
+                let mut child = support::started(&kit, "sluice", c);
+                let pid = child.pid();
+                let status = support::ended(&mut child);
+                let said = std::fs::read_to_string(config.join("said")).unwrap()
+                    + &std::fs::read_to_string(config.join("errors")).unwrap();
+                (status, pid, said)
+            };
+
+            let (status, pid, said) = check(Some("operator"));
+            assert_eq!(status.code(), Some(0), "{said}");
+            assert!(said.contains("gives a token for o/r"), "{said}");
+            assert!(
+                said.contains(&format!("lets only app {} through", github::APP)),
+                "{said}"
+            );
+            let started = std::fs::read_to_string(&log).unwrap_or_default();
+            let starts: Vec<(&str, u32, &str)> = started
+                .lines()
+                .map(|l| {
+                    let mut f = l.splitn(3, ' ');
+                    (
+                        f.next().unwrap_or(""),
+                        f.next().and_then(|p| p.parse().ok()).unwrap_or(0),
+                        f.next().unwrap_or(""),
+                    )
+                })
+                .collect();
+            assert!(starts.iter().all(|(what, _, _)| *what != "gh"), "{started}");
+            assert!(
+                starts.iter().all(|(_, parent, _)| *parent != pid),
+                "the command started {started}"
+            );
+            assert!(
+                starts.iter().any(|(what, _, _)| *what == "credential"),
+                "the credential command ran: {started}"
+            );
+
+            let (status, _, said) = check(None);
+            assert_eq!(status.code(), Some(1), "{said}");
+            assert!(
+                said.contains("no token of yours to read main's rulesets with")
+                    && said.contains("set GH_TOKEN or GITHUB_TOKEN"),
+                "{said}"
+            );
+            assert!(
+                !std::fs::read_to_string(&log).unwrap().contains("gh "),
+                "gh started"
+            );
+        });
+    }
+
     /// `main` on GitHub, taking pull requests: a bare repository stands
     /// for GitHub's git, the fake GitHub on a port of its own for its API,
     /// and this host signs as `a`, one of the two signers the policy

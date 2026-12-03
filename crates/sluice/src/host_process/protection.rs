@@ -74,6 +74,9 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
             })
             .collect(),
         Request::Protect { .. }
+        | Request::ForgeCheck { .. }
+        | Request::Init { .. }
+        | Request::PoolCheck { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
         | Request::ReferenceTransaction { .. }

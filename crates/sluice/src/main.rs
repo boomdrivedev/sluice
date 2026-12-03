@@ -169,31 +169,6 @@ fn main() {
     // Each program this command runs, in its own process group with no
     // record, as on main (the change `sluice-runs-on-the-residents-skeleton`).
     let programs = sluice::programs::Programs::of_command();
-    // The forge check reads the host's config itself, and says what in it
-    // is wrong rather than failing on it.
-    if let Some(Command::Forge {
-        command: sluice::ForgeCommand::Check { branch, json },
-    }) = &cli.command
-    {
-        let code = std::env::current_dir()
-            .map_err(anyhow::Error::from)
-            .and_then(|dir| {
-                sluice::profiles::forge_check(
-                    &dir,
-                    branch.as_deref(),
-                    *json,
-                    &mut std::io::stdout(),
-                    retry.clone(),
-                    programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?,
-                )
-            })
-            .unwrap_or_else(|e| {
-                eprintln!("sluice: {e:#}");
-                sluice::asks::tell_json(*json, &e);
-                3
-            });
-        std::process::exit(code);
-    }
     // The host's own settings, read once: telemetry starts from them before
     // the bound opens on them and before the interrupt handler is set, so
     // no thread of sluice's runs while telemetry takes the caller's OTLP

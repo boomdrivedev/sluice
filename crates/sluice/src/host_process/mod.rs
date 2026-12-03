@@ -2551,6 +2551,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Protect { .. }
         | Request::Guard { .. }
         | Request::Protected { .. }
+        | Request::ForgeCheck { .. }
+        | Request::Init { .. }
+        | Request::PoolCheck { .. }
         | Request::ReferenceTransaction { .. } => Ok(()),
         Request::Wait {
             folder,

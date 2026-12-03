@@ -1457,7 +1457,8 @@ pub enum ForgeCommand {
     },
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "command", rename_all = "kebab-case")]
 pub enum InitCommand {
     /// Write the workflows a pool on GitHub Actions runs, append its signer
     /// and pool to the policy where it names no pool on GitHub, and say what
@@ -2286,9 +2287,11 @@ fn dispatch(
             json,
         } => confirm(&s, &keys, who.is_some(), &worktree, json, out),
         Command::Job { .. } => unreachable!("a job is run before the instance"),
+        // A setup command runs in `sluice host`, in its caller's folder
+        // (the change `sluices-clients-reach-sluice-host-alone`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
-        } => init::actions(&worktree, force, out),
+        } => init::actions(&caller::path(&worktree), force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2298,7 +2301,7 @@ fn dispatch(
                     stack: None,
                     ..
                 },
-        } => init::codebuild(&worktree, &systems, force, out),
+        } => init::codebuild(&caller::path(&worktree), &systems, force, out),
         Command::Init {
             command:
                 InitCommand::Codebuild {
@@ -2310,7 +2313,7 @@ fn dispatch(
                     ..
                 },
         } => init::codebuild_stack(
-            &worktree,
+            &caller::path(&worktree),
             &systems,
             &stack,
             region.as_deref(),
@@ -2940,12 +2943,12 @@ fn dispatch(
         Command::Forge {
             command: ForgeCommand::Check { branch, json },
         } => profiles::forge_check(
-            &std::env::current_dir()?,
+            &caller::folder()?,
             branch.as_deref(),
             json,
             out,
             std::sync::Arc::new(retry::Policy::command()),
-            &programs::Programs::of_command()?,
+            &host.programs()?,
         ),
         Command::Credential { operation } => {
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;

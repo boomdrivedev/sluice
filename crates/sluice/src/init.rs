@@ -129,20 +129,24 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
 /// The ref the signer's workflow runs from: the remote's default branch as
 /// the working copy holds it, else `main`'s, never the branch the working
 /// copy has checked out, which may be a feature branch's (design D14).
+///
+/// Read with gix in `sluice host`, with no git (the change
+/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
+/// are asks of sluice host").
 fn signer_ref(dir: &Path) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let name = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            match name.strip_prefix("refs/remotes/origin/") {
-                Some(b) => format!("refs/heads/{b}"),
-                None => "refs/heads/main".into(),
-            }
+    let named = crate::profiles::git_read::open(dir).ok().and_then(|repo| {
+        let found = repo.try_find_reference("refs/remotes/origin/HEAD").ok()??;
+        match found.target() {
+            gix::refs::TargetRef::Symbolic(name) => Some(name.as_bstr().to_string()),
+            gix::refs::TargetRef::Object(_) => None,
         }
-        _ => "refs/heads/main".into(),
+    });
+    match named
+        .as_deref()
+        .and_then(|n| n.strip_prefix("refs/remotes/origin/"))
+    {
+        Some(b) => format!("refs/heads/{b}"),
+        None => "refs/heads/main".into(),
     }
 }
 

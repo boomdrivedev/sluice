@@ -213,6 +213,27 @@ fn change_request_from(
             caller,
             branch: command.clone(),
         },
+        Some(Command::Forge {
+            command: crate::ForgeCommand::Check { branch, json },
+        }) => Request::ForgeCheck {
+            folder,
+            caller: crate::caller::set_up(),
+            branch: branch.clone(),
+            json: *json,
+        },
+        Some(Command::Init { command }) => Request::Init {
+            folder,
+            caller: crate::caller::set_up(),
+            init: command.clone(),
+        },
+        Some(Command::Pool {
+            command: crate::PoolCommand::Check { branch, profile },
+        }) => Request::PoolCheck {
+            folder,
+            caller: crate::caller::set_up(),
+            branch: branch.clone(),
+            profile: profile.clone(),
+        },
         Some(Command::Protect {
             remove,
             json,

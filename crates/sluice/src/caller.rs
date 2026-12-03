@@ -20,6 +20,13 @@ pub const SESSION: [&str; 3] = ["SLUICE_AGENT", "HERDR_PANE_ID", "HERDR_SOCKET_P
 /// (153; design D1).
 pub const TRACE: [&str; 2] = ["TRACEPARENT", "TRACESTATE"];
 
+/// The variables a setup command takes beside [`SESSION`] and [`TRACE`]:
+/// the operator's GitHub token and AWS profile and region, which `sluice
+/// host` reads from the request alone, never from its own environment
+/// (the change `sluices-clients-reach-sluice-host-alone`, design "The setup
+/// commands are asks of sluice host").
+pub const SETUP: [&str; 4] = ["GH_TOKEN", "GITHUB_TOKEN", "AWS_PROFILE", "AWS_REGION"];
+
 /// A request's caller, while its call runs on this thread.
 struct Asking {
     vars: BTreeMap<String, String>,
@@ -116,6 +123,14 @@ pub fn here() -> BTreeMap<String, String> {
 pub fn traced() -> BTreeMap<String, String> {
     let mut vars = here();
     vars.extend(vars_of(&TRACE));
+    vars
+}
+
+/// What a setup command sends of this process's environment: the
+/// session, the trace context and [`SETUP`], where set.
+pub fn set_up() -> BTreeMap<String, String> {
+    let mut vars = traced();
+    vars.extend(vars_of(&SETUP));
     vars
 }
 

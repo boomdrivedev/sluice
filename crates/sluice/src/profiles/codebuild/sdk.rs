@@ -43,6 +43,11 @@ pub fn https() -> SharedHttpClient {
 #[derive(Clone, Debug)]
 pub struct Chain {
     pub aws: instance::Aws,
+    /// The region its caller names, `AWS_REGION` of the request in `sluice
+    /// host`, which the chain's own reading of its process's environment
+    /// never replaces (the change `sluices-clients-reach-sluice-host-alone`,
+    /// design "The setup commands are asks of sluice host").
+    pub region: Option<String>,
     /// The AWS configuration files, the host's as the AWS tools find them.
     /// A profile in them can name the address every service is reached
     /// at, `endpoint_url`, as the AWS tools read it.
@@ -55,6 +60,7 @@ impl Default for Chain {
     fn default() -> Chain {
         Chain {
             aws: instance::Aws::default(),
+            region: None,
             files: aws_runtime::env_config::file::EnvConfigFiles::default(),
             client: https(),
         }
@@ -62,10 +68,17 @@ impl Default for Chain {
 }
 
 impl Chain {
-    /// The host's chain, as its settings name it.
+    /// The host's chain, as its settings name it, else as its caller's
+    /// environment does: a request's `AWS_PROFILE` and `AWS_REGION` in
+    /// `sluice host`, never set in its own environment, which its other
+    /// threads share (the change `sluices-clients-reach-sluice-host-alone`).
     pub fn of(aws: &instance::Aws) -> Chain {
+        let named = |var: &str| crate::caller::var(var).filter(|v| !v.is_empty());
         Chain {
-            aws: aws.clone(),
+            aws: instance::Aws {
+                profile: aws.profile.clone().or_else(|| named("AWS_PROFILE")),
+            },
+            region: named("AWS_REGION"),
             ..Chain::default()
         }
     }
@@ -114,6 +127,9 @@ impl Chain {
     /// The region the chain names, as the AWS tools find it: the
     /// environment's, else the profile's; `None` where it names none.
     pub fn region(&self) -> Option<String> {
+        if let Some(region) = &self.region {
+            return Some(region.clone());
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -584,6 +600,7 @@ mod tests {
             aws: instance::Aws {
                 profile: Some("test".into()),
             },
+            region: None,
             files,
             client: SharedHttpClient::new(replay.clone()),
         };
