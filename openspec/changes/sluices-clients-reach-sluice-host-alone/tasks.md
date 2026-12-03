@@ -52,7 +52,7 @@ from its line numbers. `<base>` below is `main`.
 - [x] 7.3 `guard.sh` reads its input with `read -d ''`, tests it with `[[ =~ ]]`, exits 0 for any other call, and on a match runs `exec sluice guard` with the input where `command -v sluice` finds one. Check: `plugins/sluice/tests/hooks.sh` states that a listing starts no program and that a push reaches a stub `sluice` with the input whole: `sluice exec main -- moon run plugin-sluice:hooks`.
 - [x] 7.4 `sluice protect --list` answers the patterns of the policy at the folder's head, one a line, or `{"protected", "pull_requests"}` under `--json`, through `sluice host`. Check: a new test `protect_lists_the_patterns_at_the_folders_head` in `end_to_end/commands.rs`: `sluice exec main -- cargo nextest run -p sluice --features tools --test end_to_end protect_lists_the_patterns_at_the_folders_head`.
 - [x] 7.5 `session-context.sh` finds a worktree with the shell's own tests, runs `sluice protect --list --json` once, says the sluice is older than the plugin where it refuses `--list`, and builds the note with the shell's own loops; `protected.sh` goes. Check: `plugins/sluice/tests/hooks.sh` states the note with a stub `sluice`, no note outside a worktree, and the older sluice's note: `sluice exec main -- moon run plugin-sluice:hooks`.
-- [ ] 7.6 The plugin's README, the site's command reference for `sluice protect --list`, and the using-sluice skill say how the guard and the session note read sluice host. Check: `sluice exec main -- moon run site:build`.
+- [x] 7.6 The plugin's README, the site's command reference for `sluice protect --list`, and the using-sluice skill say how the guard and the session note read sluice host. Check: `sluice exec main -- moon run site:build`.
 
 ## 8. The board
 

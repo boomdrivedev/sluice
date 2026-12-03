@@ -16,7 +16,9 @@ everything queued ahead of it and lands it only if that combination passes.
   branch sluice manages. Local updates are refused by sluice's git hook,
   which asks sluice's host process and refuses the update where it does
   not answer within ten seconds; pushes are refused by the forge's
-  ruleset. Submit instead.
+  ruleset. Under Claude Code, the plugin's guard refuses such a command
+  before it runs: it hands it to `sluice guard`, and sluice's host
+  process judges it. Submit instead.
 - Commit everything first. A worktree holding modified, staged or untracked
   files is refused (exit 2), naming each path.
 - Submit from your own worktree, on your own branch. A detached HEAD is
