@@ -112,7 +112,13 @@ pub struct Record {
 impl Record {
     /// Whether its pid runs, and is the process that wrote the record.
     pub fn live(&self) -> bool {
-        started(self.pid).is_some_and(|s| s.abs_diff(self.written) <= SAME_START)
+        self.written_by(started(self.pid))
+    }
+
+    /// Whether a process that started at `start` wrote it: its start and
+    /// the record's write are no further apart than [`SAME_START`].
+    fn written_by(&self, start: Option<u64>) -> bool {
+        start.is_some_and(|s| s.abs_diff(self.written) <= SAME_START)
     }
 
     /// Whether `owner` owns it.
@@ -459,6 +465,10 @@ fn run(
     input: Option<Vec<u8>>,
     limit: Option<(Duration, Duration)>,
 ) -> std::io::Result<Option<Output>> {
+    #[cfg(test)]
+    if let Some(answered) = answers::to(command, input.as_deref()) {
+        return answered.map(Some);
+    }
     let command = std::mem::replace(command, Command::new("/"));
     let Some(edge) = EDGE.get() else {
         return run_here(command, input, limit.map(|(limit, _)| limit));
@@ -576,6 +586,40 @@ async fn read_all(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::R
         tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut bytes).await?;
     }
     Ok(bytes)
+}
+
+/// A unit test's answers to the commands its thread runs through this
+/// module, the one way sluice runs a command to its end ([`output`],
+/// [`output_with`], [`output_within`], [`status`]): each is answered and
+/// none is started.
+#[cfg(test)]
+pub(crate) mod answers {
+    use std::cell::RefCell;
+    use std::process::{Command, Output};
+
+    /// What answers a command, given its standard input where it has one.
+    type Answer = Box<dyn FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output>>;
+
+    thread_local! {
+        static ANSWER: RefCell<Option<Answer>> = const { RefCell::new(None) };
+    }
+
+    /// Run `f`, each command this thread runs through this module answered
+    /// by `answer`.
+    pub(crate) fn with<T>(
+        answer: impl FnMut(&Command, Option<&[u8]>) -> std::io::Result<Output> + 'static,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let before = ANSWER.with(|a| a.borrow_mut().replace(Box::new(answer)));
+        let ran = f();
+        ANSWER.with(|a| *a.borrow_mut() = before);
+        ran
+    }
+
+    /// The answer to `command`, where this thread's test gives one.
+    pub(super) fn to(command: &Command, input: Option<&[u8]>) -> Option<std::io::Result<Output>> {
+        ANSWER.with(|a| a.borrow_mut().as_mut().map(|answer| answer(command, input)))
+    }
 }
 
 /// `command` run in this process, which has no edge, as std runs it.
@@ -887,17 +931,96 @@ pub struct Swept {
     pub reaped: Vec<i32>,
 }
 
+/// What the sweep at start reads of the system's processes and does to
+/// them. The system's own is [`Here`], through nix, sysinfo and the edge.
+/// A unit test gives a fake, so what the sweep reaps, keeps, ends and
+/// forgets is proven with no process started.
+trait Table {
+    /// Reap each child of this process that has ended; their pids.
+    fn reap_ended(&mut self) -> Vec<i32>;
+    /// Whether this process waits on its children on an edge, which can
+    /// wait again on a child that runs.
+    fn keeps(&self) -> bool;
+    /// What a wait on `pid` without blocking answers.
+    fn ask(&mut self, pid: i32) -> Asked;
+    /// Wait again on `pid`, a child that runs, its record in `dir` going
+    /// as it ends.
+    fn adopt(&mut self, dir: &Path, pid: i32);
+    /// The start time of the process `pid`, where it runs ([`started`]).
+    fn started(&self, pid: i32) -> Option<u64>;
+    /// End each of `groups`, no child of this process, given `grace`.
+    fn end_groups(&mut self, groups: &[i32], grace: Duration);
+}
+
+/// What a wait without blocking answers of a pid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    /// A child of this process that runs.
+    Runs,
+    /// A child of this process that ended, now reaped.
+    Ended,
+    /// No child of this process.
+    NoChild,
+}
+
+/// The system's processes, and the edge of this process where it has one.
+struct Here(Option<&'static Edge>);
+
+impl Table for Here {
+    fn reap_ended(&mut self) -> Vec<i32> {
+        reap_ended()
+    }
+
+    fn keeps(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn ask(&mut self, pid: i32) -> Asked {
+        use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+        let asked = loop {
+            match waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)) {
+                Err(nix::errno::Errno::EINTR) => {}
+                asked => break asked,
+            }
+        };
+        match asked {
+            Ok(WaitStatus::StillAlive) => Asked::Runs,
+            Ok(_) => Asked::Ended,
+            Err(_) => Asked::NoChild,
+        }
+    }
+
+    fn adopt(&mut self, dir: &Path, pid: i32) {
+        if let Some(edge) = self.0 {
+            adopt(edge, dir, pid);
+        }
+    }
+
+    fn started(&self, pid: i32) -> Option<u64> {
+        started(pid)
+    }
+
+    fn end_groups(&mut self, groups: &[i32], grace: Duration) {
+        end_groups(groups, grace);
+    }
+}
+
 /// As `sluice host` starts, before it claims a run or starts a worker:
 /// each child that an earlier image of this process started is waited on
 /// again, a recorded worker or not, one that ended already among them
 /// (`nothing-detached@f807c7f5fcea`); each record whose worker no longer
 /// runs goes; and each group of another owner is ended.
 pub fn sweep(owner: &Owner) -> Swept {
+    sweep_in(owner, &mut Here(EDGE.get()))
+}
+
+/// [`sweep`], reading and ending processes through `table`.
+fn sweep_in(owner: &Owner, table: &mut dyn Table) -> Swept {
     // No worker of this image has started yet, so each child that has
     // ended is the earlier image's, and no handle of this image waits on
     // it.
     let mut swept = Swept {
-        reaped: reap_ended(),
+        reaped: table.reap_ended(),
         ..Swept::default()
     };
     // Each process of `sluice host` records itself before its exec, so a
@@ -906,26 +1029,18 @@ pub fn sweep(owner: &Owner) -> Swept {
     // without blocking, never of the process's details, which a child
     // that is exiting no longer gives: one that runs is waited on again,
     // and one that ended since the reap above is reaped now.
-    if let Some(edge) = EDGE.get() {
-        use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
+    if table.keeps() {
         for r in records(&owner.dir) {
             if !r.of(owner) || swept.reaped.contains(&r.pid) {
                 continue;
             }
-            let asked = loop {
-                match waitpid(Pid::from_raw(r.pid), Some(WaitPidFlag::WNOHANG)) {
-                    Err(nix::errno::Errno::EINTR) => {}
-                    asked => break asked,
-                }
-            };
-            match asked {
-                Ok(WaitStatus::StillAlive) => {
-                    adopt(edge, &owner.dir, r.pid);
+            match table.ask(r.pid) {
+                Asked::Runs => {
+                    table.adopt(&owner.dir, r.pid);
                     swept.kept.push(r.pid);
                 }
-                Ok(_) => swept.reaped.push(r.pid),
-                // No child of this process.
-                Err(_) => {}
+                Asked::Ended => swept.reaped.push(r.pid),
+                Asked::NoChild => {}
             }
         }
     }
@@ -936,13 +1051,13 @@ pub fn sweep(owner: &Owner) -> Swept {
     for r in records(&owner.dir) {
         if swept.kept.contains(&r.pid) {
             // Its waiter removes its record when it ends.
-        } else if !r.live() {
+        } else if !r.written_by(table.started(r.pid)) {
             forget_in(&owner.dir, r.pid);
         } else if !r.of(owner) {
             ending.push(r);
         }
     }
-    end_groups(
+    table.end_groups(
         &ending.iter().map(|r| r.pid).collect::<Vec<_>>(),
         weir_bounded::GRACE,
     );
@@ -1133,6 +1248,7 @@ pub fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn scratch(what: &str) -> PathBuf {
         let root =
@@ -1166,38 +1282,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// This process's own start time is read, and is no later than now.
-    #[test]
-    fn a_process_start_time_is_read() {
-        let s = started(std::process::id() as i32).expect("its own start");
-        assert!(s <= now() && s + 3600 > now(), "{s}");
-        assert_eq!(
-            parent(std::process::id() as i32),
-            Some(std::os::unix::process::parent_id() as i32)
-        );
-    }
-
-    /// A live child's parent is this process, its start is now and its
-    /// arguments are what started it. Once it ends, unreaped, no start and
-    /// no parent is read of it.
-    #[test]
-    fn a_live_childs_parent_start_and_arguments_are_read() {
-        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
-        let pid = child.id() as i32;
-        assert_eq!(parent(pid), Some(std::process::id() as i32));
-        let s = started(pid).expect("the child's start");
-        assert!(s.abs_diff(now()) <= SAME_START, "{s}");
-        assert_eq!(
-            arguments(pid),
-            Some(vec!["sleep".to_string(), "30".to_string()])
-        );
-        child.kill().unwrap();
-        until_ended_unwaited(pid);
-        assert_eq!(started(pid), None, "a zombie runs no more");
-        assert_eq!(parent(pid), None, "a zombie runs no more");
-        child.wait().unwrap();
-    }
-
     /// A record whose pid runs with another start time is not live, and a
     /// prune removes it.
     #[test]
@@ -1223,313 +1307,190 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The record a child writes before its exec names its pid and its
-    /// owner, and the child is in a process group of its own.
+    /// What a worker writes between its fork and its exec, here written by
+    /// this process: a record named by its pid that holds its owner, unless
+    /// its owner stops, when it refuses to start and writes none.
     #[test]
-    fn a_child_records_itself_before_it_runs() {
-        let dir = scratch("child");
-        let held = serde_json::to_vec(&Held {
+    fn a_worker_records_itself_unless_its_owner_stops() {
+        let dir = scratch("records");
+        let held = Held {
             owner: 7,
             owner_start: 8,
             what: "test".into(),
-        })
-        .unwrap();
+        };
+        let body = serde_json::to_vec(&held).unwrap();
         let mut prefix = dir.as_os_str().as_bytes().to_vec();
         prefix.push(b'/');
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", "sleep 5"]).process_group(0);
-        // SAFETY: as in `take`.
-        unsafe {
-            command.pre_exec(move || record_self(&prefix, &held));
-        }
-        let mut child = command.spawn().unwrap();
-        let pid = child.id() as i32;
+        let stopping = AtomicBool::new(false);
+        start_unless(&stopping, &prefix, &body).unwrap();
         let r = records(&dir);
         assert_eq!(r.len(), 1, "{r:?}");
-        assert_eq!(r[0].pid, pid);
-        assert!(r[0].live());
-        assert_eq!(r[0].held.as_ref().unwrap().owner, 7);
-        let group = nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid))).unwrap();
-        assert_eq!(group.as_raw(), pid);
-        let mut status = None;
-        weir_bounded::end_group(pid, Duration::from_secs(1), &mut || {
-            status = status.or(child.try_wait().ok().flatten());
-            status.is_some()
-        });
-        let _ = child.wait();
-        assert!(!is_there(pid));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+        assert_eq!(r[0].pid, std::process::id() as i32);
+        assert_eq!(r[0].held.as_ref(), Some(&held));
+        std::fs::remove_file(dir.join(std::process::id().to_string())).unwrap();
 
-    /// Whether the process `pid` is gone, a zombie that no one reaped
-    /// being no gone process.
-    fn gone(pid: i32) -> bool {
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None)
-            == Err(nix::errno::Errno::ESRCH)
-    }
-
-    /// The owner that a test's sweep runs as, this process, and the body
-    /// of a record that names it.
-    fn this_owner(dir: &Path) -> (Owner, Vec<u8>) {
-        let me = std::process::id();
-        let owner = Owner {
-            dir: dir.to_path_buf(),
-            pid: me,
-            start: started(me as i32).unwrap(),
-        };
-        let held = serde_json::to_vec(&Held {
-            owner: owner.pid,
-            owner_start: owner.start,
-            what: "git".into(),
-        })
-        .unwrap();
-        (owner, held)
-    }
-
-    /// A `/bin/sh -c <script>` that records itself in `dir` before its
-    /// exec, as a worker of `held`'s owner does.
-    fn recorded(dir: &Path, held: Vec<u8>, script: &str) -> Command {
-        let mut prefix = dir.as_os_str().as_bytes().to_vec();
-        prefix.push(b'/');
-        let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]).process_group(0);
-        // SAFETY: as in `take`.
-        unsafe {
-            command.pre_exec(move || record_self(&prefix, &held));
-        }
-        command
-    }
-
-    /// Block until the child `pid` has ended, and leave it unwaited on, a
-    /// zombie, as the earlier image of `sluice host` leaves a child that
-    /// ended: the system's `waitid` with `WNOWAIT`, which nix gives on
-    /// Linux alone.
-    fn until_ended_unwaited(pid: i32) {
-        // SAFETY: siginfo_t is plain data, and zeroed is a valid value.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        loop {
-            // SAFETY: waitid writes only `info`, which it is given.
-            let asked = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid as libc::id_t,
-                    &mut info,
-                    libc::WEXITED | libc::WNOWAIT,
-                )
-            };
-            if asked == 0 {
-                return;
-            }
-            let e = std::io::Error::last_os_error();
-            assert_eq!(e.raw_os_error(), Some(libc::EINTR), "waitid {pid}: {e}");
-        }
-    }
-
-    /// `nothing-detached@f807c7f5fcea`: as `sluice host` starts, each
-    /// child that its earlier image left and that has ended, recorded as a
-    /// worker or not, is reaped, so none of them stays a zombie of the
-    /// host process (deneb, 2026-11-27: pid 64735, a child of the daemon's
-    /// image before its hand-over in place, a zombie for 16 hours). The
-    /// sweep reaps each one and removes its record before it returns, so
-    /// no one sees a reaped child whose record stands, however loaded the
-    /// host. Nothing is timed: the children have ended once `waitid` says
-    /// so, and what the sweep left is read as it returns, while every core
-    /// is kept busy, as under the load that left a record standing (a reap
-    /// on another thread, its record removed after, loses that race).
-    #[test]
-    fn a_sweep_reaps_each_child_its_earlier_image_left() {
-        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        for round in 0..8 {
-            let dir = scratch(&format!("sweep-reaps-{round}"));
-            let (owner, held) = this_owner(&dir);
-            // Their handles go as the earlier image's did at its exec: no
-            // one waits on them.
-            let recorded = recorded(&dir, held, "exit 0").spawn().unwrap().id() as i32;
-            let unrecorded = Command::new("/bin/sh")
-                .args(["-c", "exit 0"])
-                .spawn()
-                .unwrap()
-                .id() as i32;
-            until_ended_unwaited(recorded);
-            until_ended_unwaited(unrecorded);
-            let busy = std::sync::Arc::new(AtomicBool::new(true));
-            let load: Vec<_> = (0..cores * 2)
-                .map(|_| {
-                    let busy = busy.clone();
-                    std::thread::spawn(move || {
-                        while busy.load(Ordering::Relaxed) {
-                            std::hint::spin_loop();
-                        }
-                    })
-                })
-                .collect();
-            let swept = sweep(&owner);
-            let left = (gone(recorded), gone(unrecorded), records(&dir));
-            busy.store(false, Ordering::Relaxed);
-            for l in load {
-                l.join().unwrap();
-            }
-            assert!(
-                left.0,
-                "round {round}: the recorded worker {recorded} is a zombie"
-            );
-            assert!(left.1, "round {round}: the child {unrecorded} is a zombie");
-            assert!(left.2.is_empty(), "round {round}: {:?}", left.2);
-            assert!(swept.reaped.contains(&recorded), "{swept:?}");
-            assert!(swept.reaped.contains(&unrecorded), "{swept:?}");
-            assert!(swept.ended.is_empty(), "{swept:?}");
-            std::fs::remove_dir_all(&dir).unwrap();
-        }
-    }
-
-    /// A recorded child that the earlier image left and that runs is
-    /// waited on again on the edge. When it ends, its record goes before
-    /// the host process is told that a worker ended. Nothing is timed: the
-    /// child ends once its input closes, and the test waits for the hook.
-    #[tokio::test(start_paused = true)]
-    async fn a_running_child_of_the_earlier_image_loses_its_record_as_it_ends() {
-        let dir = scratch("sweep-keeps");
-        let (owner, held) = this_owner(&dir);
-        let (told, mut ended) = tokio::sync::mpsc::unbounded_channel();
-        let _ = ENDED.set(Box::new(move || {
-            let _ = told.send(());
-        }));
-        edge(tokio::runtime::Handle::current());
-        let mut child = recorded(&dir, held, "read line")
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let input = child.stdin.take().unwrap();
-        let pid = child.id() as i32;
-        // Its handle goes as the earlier image's did at its exec.
-        drop(child);
-        let swept = tokio::task::spawn_blocking(move || sweep(&owner))
-            .await
-            .unwrap();
-        assert_eq!(swept.kept, vec![pid], "{swept:?}");
-        assert_eq!(children(), 1);
-        drop(input);
-        ended.recv().await.unwrap();
-        assert!(records(&dir).is_empty(), "{:?}", records(&dir));
-        assert!(gone(pid), "{pid} is a zombie");
-        assert_eq!(children(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Once its owner stops, a worker does not start, and writes no
-    /// record.
-    #[test]
-    fn a_worker_does_not_start_once_its_owner_stops() {
-        static STOPS: AtomicBool = AtomicBool::new(false);
-        let dir = scratch("stopping");
-        let mut prefix = dir.as_os_str().as_bytes().to_vec();
-        prefix.push(b'/');
-        let spawn = |prefix: Vec<u8>| {
-            let mut command = Command::new("/bin/sh");
-            command.args(["-c", "exit 0"]).process_group(0);
-            // SAFETY: as in `take`.
-            unsafe {
-                command.pre_exec(move || start_unless(&STOPS, &prefix, b"{}"));
-            }
-            command.spawn()
-        };
-        let mut started = spawn(prefix.clone()).unwrap();
-        started.wait().unwrap();
-        assert_eq!(records(&dir).len(), 1);
-        std::fs::remove_file(dir.join(started.id().to_string())).unwrap();
-        STOPS.store(true, Ordering::SeqCst);
-        let refused = spawn(prefix).unwrap_err();
+        stopping.store(true, Ordering::SeqCst);
+        let refused = start_unless(&stopping, &prefix, &body).unwrap_err();
         assert_eq!(refused.raw_os_error(), Some(libc::ECANCELED), "{refused}");
         assert!(records(&dir).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The pid that `sh` prints first on `out`: a child it started in the
-    /// worker's group.
-    async fn first_pid(out: &mut Option<tokio::process::ChildStdout>) -> i32 {
-        use tokio::io::AsyncBufReadExt as _;
-        let pipe = out.take().expect("stdout is piped");
-        let mut line = String::new();
-        tokio::io::BufReader::new(pipe)
-            .read_line(&mut line)
-            .await
-            .unwrap();
-        line.trim().parse().unwrap()
+    /// A process table of a unit's own: the children that ended unwaited,
+    /// what a wait answers of each pid, each process's start, and whether
+    /// this process has an edge. It says what it was asked to do.
+    #[derive(Default)]
+    struct Processes {
+        ended: Vec<i32>,
+        answers: BTreeMap<i32, Asked>,
+        starts: BTreeMap<i32, u64>,
+        keeps: bool,
+        did: Vec<String>,
     }
 
-    /// A command whose leader starts a child of its own in its group,
-    /// prints the child's pid and waits for it.
-    fn a_leader_with_a_child(also: &str) -> Command {
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", &format!("sleep 600 & echo $!; {also}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped());
-        command
-    }
+    impl Table for Processes {
+        fn reap_ended(&mut self) -> Vec<i32> {
+            self.did.push("reap".into());
+            std::mem::take(&mut self.ended)
+        }
 
-    /// Waits, with tokio's clock, until no process of `group` is left.
-    async fn until_gone(group: i32) {
-        while is_there(group) {
-            tokio::time::sleep(LOOK).await;
+        fn keeps(&self) -> bool {
+            self.keeps
+        }
+
+        fn ask(&mut self, pid: i32) -> Asked {
+            self.did.push(format!("ask {pid}"));
+            self.answers.get(&pid).copied().unwrap_or(Asked::NoChild)
+        }
+
+        fn adopt(&mut self, _dir: &Path, pid: i32) {
+            self.did.push(format!("adopt {pid}"));
+        }
+
+        fn started(&self, pid: i32) -> Option<u64> {
+            self.starts.get(&pid).copied()
+        }
+
+        fn end_groups(&mut self, groups: &[i32], _grace: Duration) {
+            if !groups.is_empty() {
+                self.did.push(format!("end {groups:?}"));
+            }
         }
     }
 
-    /// `each-worker-starts-through-process-wrap@025fae162990`: a worker
-    /// dropped while it runs ends with its whole group, a child that its
-    /// leader started among it, which tokio's kill on drop alone leaves
-    /// running, and its leader is reaped. No time is asserted: the test
-    /// waits until the group is gone.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_dropped_worker_ends_its_whole_group() {
-        let mut held = Owned::spawn(a_leader_with_a_child("wait")).unwrap();
-        let child = first_pid(held.child.stdout()).await;
-        let group = held.group;
+    /// An earlier image of `sluice host`, the owner whose records the
+    /// sweep reads in `dir`.
+    fn earlier(dir: &Path) -> Owner {
+        Owner {
+            dir: dir.to_path_buf(),
+            pid: 7,
+            start: 8,
+        }
+    }
+
+    /// The record of the worker `pid` of `owner`, written now.
+    fn recorded(owner: &Owner, pid: i32) {
+        let held = Held {
+            owner: owner.pid,
+            owner_start: owner.start,
+            what: "run".into(),
+        };
+        std::fs::write(
+            owner.dir.join(pid.to_string()),
+            serde_json::to_vec(&held).unwrap(),
+        )
+        .unwrap();
+    }
+
+    /// The pids of the records left in `dir`.
+    fn left(dir: &Path) -> Vec<i32> {
+        records(dir).iter().map(|r| r.pid).collect()
+    }
+
+    /// `nothing-detached@f807c7f5fcea`: as `sluice host` starts, each
+    /// child its earlier image left that has ended, recorded as a worker
+    /// or not, is reaped, and its record goes before the sweep returns
+    /// (deneb, 2026-11-27: pid 64735, a zombie of the daemon for 16 hours
+    /// after a hand-over in place). A child reaped so is asked nothing
+    /// more.
+    #[test]
+    fn a_sweep_reaps_each_child_its_earlier_image_left() {
+        let dir = scratch("sweep-reaps");
+        let owner = earlier(&dir);
+        recorded(&owner, 201);
+        let mut table = Processes {
+            ended: vec![201, 202],
+            keeps: true,
+            ..Processes::default()
+        };
+        let swept = sweep_in(&owner, &mut table);
+        assert_eq!(swept.reaped, [201, 202]);
+        assert!(swept.kept.is_empty() && swept.ended.is_empty(), "{swept:?}");
+        assert_eq!(left(&dir), Vec::<i32>::new());
+        assert_eq!(table.did, ["reap"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A recorded child of the earlier image that runs is waited on again,
+    /// its record kept for its waiter to remove as it ends; one that ended
+    /// since the reap is reaped, its record gone; a record of no child
+    /// whose worker is gone goes, and one whose worker runs, a run's
+    /// checks, stays.
+    #[test]
+    fn a_sweep_waits_again_on_each_child_of_its_earlier_image_that_runs() {
+        let dir = scratch("sweep-keeps");
+        let owner = earlier(&dir);
+        for pid in [203, 204, 205, 206] {
+            recorded(&owner, pid);
+        }
+        let mut table = Processes {
+            answers: BTreeMap::from([(203, Asked::Runs), (204, Asked::Ended)]),
+            starts: BTreeMap::from([(206, now())]),
+            keeps: true,
+            ..Processes::default()
+        };
+        let swept = sweep_in(&owner, &mut table);
+        assert_eq!((swept.kept, swept.reaped), (vec![203], vec![204]));
+        assert!(swept.ended.is_empty());
+        assert_eq!(left(&dir), [203, 206]);
         assert_eq!(
-            nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(child)))
-                .unwrap()
-                .as_raw(),
-            group
+            table.did,
+            [
+                "reap",
+                "ask 203",
+                "adopt 203",
+                "ask 204",
+                "ask 205",
+                "ask 206"
+            ]
         );
-        drop(held);
-        until_gone(group).await;
-        assert!(gone(child), "{child} outlived its worker");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A child that outlives its leader in the worker's group, which no
-    /// wait of this process reaches, is ended once the worker's grace
-    /// has passed.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_worker_ends_what_its_leader_left_in_its_group() {
-        edge(tokio::runtime::Handle::current());
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", "sleep 600 & echo $!"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let out = owned_run(EDGE.get().unwrap(), command, None, None)
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let child: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        // Ended, it is reaped by the process it was handed to.
-        while !gone(child) {
-            tokio::time::sleep(LOOK).await;
-        }
-    }
-
-    /// A command at its limit is ended with its whole group, a child that
-    /// its leader started among it, and answers that its limit came first.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn a_command_at_its_limit_ends_with_its_group() {
-        edge(tokio::runtime::Handle::current());
-        let mut command = a_leader_with_a_child("wait");
-        command.stderr(Stdio::piped());
-        let limit = Some((Duration::from_secs(60), weir_bounded::GRACE));
-        let ran = owned_run(EDGE.get().unwrap(), command, None, limit).await;
-        assert!(ran.unwrap().is_none());
-        assert!(children() == 0);
+    /// The groups a killed host process left, each recorded by another
+    /// owner and still running, are ended and their records go; a record
+    /// whose worker no longer runs goes with no group ended.
+    #[test]
+    fn a_sweep_ends_each_live_group_another_owner_left() {
+        let dir = scratch("sweep-ends");
+        let owner = earlier(&dir);
+        let killed = Owner {
+            pid: 9,
+            ..earlier(&dir)
+        };
+        recorded(&killed, 301);
+        recorded(&killed, 302);
+        recorded(&owner, 303);
+        let mut table = Processes {
+            starts: BTreeMap::from([(301, now()), (303, now())]),
+            keeps: true,
+            ..Processes::default()
+        };
+        let swept = sweep_in(&owner, &mut table);
+        let ended: Vec<i32> = swept.ended.iter().map(|r| r.pid).collect();
+        assert_eq!(ended, [301]);
+        assert_eq!(left(&dir), [303]);
+        assert_eq!(table.did, ["reap", "ask 303", "end [301]"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

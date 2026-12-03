@@ -346,6 +346,17 @@ impl Checks {
         self
     }
 
+    /// The same profile, its runs' supervisors, release commands, groups
+    /// and waits those of `processes`: a unit test's fake.
+    #[cfg(test)]
+    pub(crate) fn with_processes(
+        mut self,
+        processes: std::sync::Arc<dyn crate::runs::Processes>,
+    ) -> Self {
+        self.runs = self.runs.with_processes(processes);
+        self
+    }
+
     /// The link the active system is read from: the one this profile was
     /// given, else the one [`SYSTEM_LINK_VAR`] names, else the host's
     /// [`SYSTEM_LINK`] (design D1, D8).
@@ -1552,7 +1563,11 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
 /// caches, whatever the network (35; design D4). The grant names each
 /// shared folder a `<cache>`, as a declared cache is (design D1). Each refusal
 /// rule carries `mark`, the run's (139; design D4 of the change
-/// `a-check-its-executor-refused-has-no-outcome`).
+/// `a-check-its-executor-refused-has-no-outcome`). `user_tmp` is the
+/// user's own temporary directory, as [`user_tmp`] reads it of the
+/// system: the caller reads it, so the profile renders from what it is
+/// given.
+#[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
     limits: &Limits,
@@ -1561,10 +1576,11 @@ fn sandbox_profile(
     shared: &[&Path],
     engines: Vec<Endpoint>,
     mark: Option<&str>,
+    user_tmp: Option<PathBuf>,
 ) -> Profile {
     Reach {
         mark: mark.map(str::to_string),
-        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp())
+        ..sandbox_reach(place, limits, stamps, caches, shared, engines, user_tmp)
     }
     .profile()
 }
@@ -1781,7 +1797,7 @@ pub fn release_request(
         std::fs::write(
             &profile,
             // A release runs no check whose proof sluice reads.
-            sandbox_profile(place, limits, &[], caches, &[], engines, None).text,
+            sandbox_profile(place, limits, &[], caches, &[], engines, None, user_tmp()).text,
         )?;
         argv.splice(
             0..0,
@@ -2066,6 +2082,7 @@ impl Tests for Checks {
                         false => Vec::new(),
                     },
                     mark.as_deref(),
+                    user_tmp(),
                 );
                 std::fs::write(&profile, &written.text)?;
                 let sandbox = [
@@ -3625,6 +3642,7 @@ mod tests {
                 shared,
                 Vec::new(),
                 None,
+                None,
             )
             .text
             .split("(subpath \"")
@@ -3691,6 +3709,7 @@ mod tests {
                 &[],
                 store.as_slice(),
                 Vec::new(),
+                None,
                 None,
             )
             .text
@@ -3956,5 +3975,450 @@ mod tests {
         );
         assert!(none.unwrap().is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host of 8 cores whose bound is 2, declaring `caches`.
+    fn instance(caches: Vec<HostCache>) -> Instance {
+        Instance {
+            bound: 2,
+            reserved: 0,
+            processors: 8,
+            forge: None,
+            signing: None,
+            peers: Default::default(),
+            systems: None,
+            caches,
+            expire_after: sluice_core::EXPIRE_AFTER,
+            telemetry: None,
+            aws: Default::default(),
+            managed: false,
+        }
+    }
+
+    /// The check profile of `host`'s repository, on a host that declares
+    /// `caches`, holding its runs' parts of a room of its own, each run's
+    /// supervisor, release and group those of `fake`.
+    fn faked(
+        host: &Host,
+        caches: Vec<HostCache>,
+        fake: std::sync::Arc<crate::runs::fake::Host>,
+    ) -> Checks {
+        Checks::new(&host.dir("repo.git"), "sluice".into(), instance(caches))
+            .with_running(host.dir("running"))
+            .with_processes(fake)
+    }
+
+    /// `request` started by `checks` on a part of its room.
+    fn started(checks: &Checks, request: &RunRequest) -> RunHandle {
+        let part = checks
+            .hold(RunKind::Queue, "main")
+            .unwrap()
+            .expect("a part of the room");
+        checks.start(request, part).unwrap()
+    }
+
+    /// The `command` runner's `[tests]` running `command`.
+    fn command_tests(command: &str) -> Settings {
+        Settings::from([
+            ("runner".into(), Setting::Text("command".into())),
+            ("command".into(), Setting::Text(command.into())),
+        ])
+    }
+
+    /// A run in the place `name` under `host` of `tests`, its checkout and
+    /// scratch made.
+    fn placed(host: &Host, name: &str, tests: Settings) -> RunRequest {
+        RunRequest {
+            place: Place {
+                name: name.into(),
+                ..host.place(name)
+            },
+            tests,
+            ..run_request(Settings::new())
+        }
+    }
+
+    /// 35: a command `[tests] cold` lists is given none of the host's
+    /// declared variables, nor is its release; a command it does not list
+    /// is given them.
+    #[test]
+    fn a_cold_command_gets_no_cache() {
+        let host = Host::new("cold-command");
+        let caches = vec![HostCache {
+            dir: "/caches/sccache".into(),
+            socket: None,
+            env: [("SCCACHE_DIR".to_string(), "/caches/sccache".to_string())].into(),
+        }];
+        let checks = faked(&host, caches, crate::runs::fake::Host::new());
+        let probe = "env > \"$SLUICE_TMP/env\"";
+        let given = |name: &str, cold: &str| {
+            let mut tests = command_tests(probe);
+            tests.insert("cold".into(), Setting::List(vec![cold.to_string()]));
+            let run = started(&checks, &placed(&host, name, tests));
+            checks.runs().request(&run.0).unwrap().env
+        };
+        assert!(
+            !given("p1", probe).contains_key("SCCACHE_DIR"),
+            "a cold command got the cache"
+        );
+        assert_eq!(
+            given("p2", "tests/bench")
+                .get("SCCACHE_DIR")
+                .map(String::as_str),
+            Some("/caches/sccache"),
+            "a warm command got no cache"
+        );
+    }
+
+    /// 66: a run over its time limit is held to it, ended at it, and
+    /// reported timed out with no outcome observed.
+    #[test]
+    fn a_command_over_its_limit_times_out() {
+        use crate::runs::fake::{Script, Supervises};
+        let host = Host::new("command-limit");
+        let fake = crate::runs::fake::Host::new();
+        fake.supervising(Supervises::Runs(vec![Script::runs()]));
+        let checks = faked(&host, Vec::new(), fake);
+        let mut request = placed(&host, "p1", command_tests("sleep 300"));
+        request.limit = Some(std::time::Duration::from_secs(1));
+        let run = started(&checks, &request);
+        assert_eq!(checks.runs().request(&run.0).unwrap().limit, Some(1));
+        match checks.progress(&run).unwrap() {
+            Progress::Finished(report) => {
+                assert!(report.timed_out, "{report:?}");
+                assert!(
+                    report.tasks.is_empty() && report.missing.is_empty(),
+                    "{report:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What `moon query tasks` answers: one task, `app:test`, run in CI.
+    const TASKS: &str =
+        r#"{"tasks":{"app":{"test":{"target":"app:test","tags":[],"options":{}}}}}"#;
+
+    /// What a command a unit answers ran: its program and arguments, past
+    /// the toolchain's `bash -c 'source …'` before them.
+    fn said(command: &std::process::Command) -> String {
+        let mut argv: Vec<String> = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if argv.len() > 4 && argv[0] == "bash" && argv[1] == "-c" {
+            argv.drain(..4);
+        }
+        argv.join(" ")
+    }
+
+    /// The toolchain, proto, moon and git as a unit answers them, each
+    /// command it was asked noted in `asked`, the toolchain's by its
+    /// program: `devenv` prints its script, `moon --version` a version moon
+    /// is run at, `moon query tasks` [`TASKS`], none of them affected by a
+    /// change, and `git diff` the paths `changed`, each ended by a NUL.
+    fn moon_answers(
+        asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        changed: &'static str,
+    ) -> impl FnMut(&std::process::Command, Option<&[u8]>) -> std::io::Result<std::process::Output>
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        move |command, _input| {
+            let line = said(command);
+            asked.borrow_mut().push(line.clone());
+            let stdout = match line.as_str() {
+                l if l.starts_with("devenv") => "export ENTERED=yes\n",
+                "moon --version" => "moon 2.6.1\n",
+                l if l.starts_with("moon query tasks --affected") => r#"{"tasks":{}}"#,
+                "moon query tasks" => TASKS,
+                l if l.starts_with("git diff") => changed,
+                _ => "",
+            };
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: stdout.as_bytes().to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    /// A moon run of `app:test` in the place `name` under `host`, its
+    /// checkout pinning its tools, its toolchain `devenv print-dev-env`.
+    fn moon_run(host: &Host, name: &str) -> RunRequest {
+        let request = RunRequest {
+            required: vec!["app:test".into()],
+            revision: Rev::new("head"),
+            ..placed(host, name, equipped_by("moon", true))
+        };
+        std::fs::write(request.place.path.join(".prototools"), "moon = \"2.6.1\"\n").unwrap();
+        request
+    }
+
+    /// The commands `f` asked, answered as [`moon_answers`] answers them.
+    fn asked_by(changed: &'static str, f: impl FnOnce()) -> Vec<String> {
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        crate::workers::answers::with(moon_answers(asked.clone(), changed), f);
+        let asked = asked.borrow().clone();
+        asked
+    }
+
+    const TOOLCHAIN_AND_VERSION: [&str; 3] = [
+        "devenv print-dev-env",
+        "proto install --config-mode upwards",
+        "moon --version",
+    ];
+
+    /// 147; rule core.46: a run that affects a required check has its
+    /// working copy set up after moon's queries and before the check runs,
+    /// which runs the check.
+    #[test]
+    fn a_run_that_runs_a_check_is_set_up() {
+        let host = Host::new("equip-run-set-up");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let request = moon_run(&host, "p1");
+        let run = checks.runs().dir("p1").join("request.json");
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut answer = moon_answers(asked.clone(), "");
+        let set_up_first = std::rc::Rc::new(std::cell::Cell::new(false));
+        let first = set_up_first.clone();
+        let watched = move |c: &std::process::Command, input: Option<&[u8]>| {
+            if said(c) == "moon setup" {
+                first.set(!run.exists());
+            }
+            answer(c, input)
+        };
+        let handle = crate::workers::answers::with(watched, || started(&checks, &request));
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.extend(["moon query tasks", "moon setup", "env -0"]);
+        assert_eq!(*asked.borrow(), want);
+        assert!(set_up_first.get(), "the run started before its setup");
+        let argv = checks.runs().request(&handle.0).unwrap().argv;
+        assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+    }
+
+    /// 147; rule core.46: a run that affects no required check passes
+    /// with nothing run, and its working copy is never set up: one whose
+    /// changed files moon reads as affecting none, and one that changes no
+    /// file, which asks moon nothing (36, 70; the change
+    /// `a-worktrees-checks-run-only-what-its-own-changes-affect`, design
+    /// D3).
+    #[test]
+    fn a_run_that_runs_nothing_is_never_set_up() {
+        let host = Host::new("equip-run-nothing");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let request = RunRequest {
+            since: Some(Rev::new("base")),
+            ..moon_run(&host, "p1")
+        };
+        let asked = asked_by("docs/note\0", || {
+            started(&checks, &request);
+        });
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.extend([
+            "moon query tasks",
+            "git diff --name-only -z --no-renames base head",
+            "moon query tasks --affected --downstream deep",
+            "env -0",
+        ]);
+        assert_eq!(asked, want);
+        let argv = checks.runs().request("p1").unwrap().argv;
+        assert_eq!(argv, ["/usr/bin/true"]);
+
+        let request = RunRequest {
+            since: Some(Rev::new("head")),
+            ..moon_run(&host, "p2")
+        };
+        let asked = asked_by("", || {
+            started(&checks, &request);
+        });
+        assert!(!asked.iter().any(|a| a.contains("--affected")), "{asked:?}");
+        assert!(!asked.iter().any(|a| a == "moon setup"), "{asked:?}");
+    }
+
+    /// 89, 98, 147, S72; rule core.46: a session's or a preview's command
+    /// runs in place of the runner's checks, in a working copy equipped
+    /// through the setup by the runner its branch's policy names, and moon
+    /// is asked nothing of its checks.
+    #[test]
+    fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
+        let host = Host::new("equip-command");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let command = "echo command";
+        let request = RunRequest {
+            command: Some(command.into()),
+            ..moon_run(&host, "p1")
+        };
+        let mut handle = None;
+        let asked = asked_by("", || handle = Some(started(&checks, &request)));
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.push("moon setup");
+        assert_eq!(asked, want);
+        let run = checks.runs().request(&handle.unwrap().0).unwrap();
+        assert_eq!(run.argv[run.argv.len() - 3..], ["/bin/sh", "-c", command]);
+        assert_eq!(run.meta["targets"], serde_json::json!([command]));
+        assert_eq!(run.meta["runner"], "command");
+    }
+
+    /// 147, record 0050; rule core.46: a submitter's worktree, read for the
+    /// checks moon keeps out of CI, is equipped up to the version check and
+    /// never set up.
+    #[test]
+    fn the_submitters_read_is_never_set_up() {
+        let host = Host::new("equip-submitters-read");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let request = moon_run(&host, "p1");
+        let mut kept = None;
+        let asked = asked_by("", || {
+            kept = Some(
+                checks
+                    .kept_out(&request.place.path, &request.tests, &["app:test".into()])
+                    .unwrap(),
+            );
+        });
+        assert!(kept.unwrap().is_empty());
+        let mut want = TOOLCHAIN_AND_VERSION.to_vec();
+        want.push("moon query tasks");
+        assert_eq!(asked, want);
+    }
+
+    /// 147, 71; rule core.46: an equip keeps nothing once it answers: the
+    /// scratch directory its toolchain ran in, among the check seam's runs,
+    /// is gone, and nothing of its own is left there.
+    #[test]
+    fn equip_keeps_nothing() {
+        let host = Host::new("equip-keeps-nothing");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let request = moon_run(&host, "p1");
+        let tmp = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let seen = tmp.clone();
+        let mut answer = moon_answers(Default::default(), "");
+        let watched = move |c: &std::process::Command, input: Option<&[u8]>| {
+            if said(c).starts_with("devenv") {
+                *seen.borrow_mut() = c
+                    .get_envs()
+                    .find(|(k, _)| *k == "SLUICE_TMP")
+                    .and_then(|(_, v)| v.map(PathBuf::from));
+            }
+            answer(c, input)
+        };
+        let equipped = crate::workers::answers::with(watched, || {
+            checks
+                .equip(&Equip {
+                    working_copy: request.place.path.clone(),
+                    tests: request.tests.clone(),
+                    through: Through::Running,
+                })
+                .unwrap()
+        });
+        assert!(equipped.steps.iter().all(|s| s.passed), "{equipped:?}");
+        let tmp = tmp.borrow().clone().expect("the toolchain's SLUICE_TMP");
+        let runs = checks.runs().dir("x").parent().unwrap().to_path_buf();
+        assert!(tmp.starts_with(&runs), "{}", tmp.display());
+        assert!(!tmp.exists(), "{} is left", tmp.display());
+        let left: Vec<_> = std::fs::read_dir(&runs)
+            .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name()).collect())
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    /// Design D5: a run that may reach the container engine is given the
+    /// caller's settings of the engine's client, so it finds the engine as
+    /// the user's client does; a run that may not is given none.
+    #[test]
+    fn a_run_that_may_reach_the_engine_takes_the_callers_docker_settings() {
+        let caller = [
+            ("DOCKER_HOST", "tcp://127.0.0.1:2375"),
+            ("PATH", "/usr/bin"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let env = |docker: bool| {
+            let mut request = run_request(equipped_by("command", false));
+            request.limits.docker = docker;
+            with_run_env(caller.clone().into(), || environment(&request, 4, &[]))
+        };
+        assert_eq!(
+            env(true).get("DOCKER_HOST").map(String::as_str),
+            Some("tcp://127.0.0.1:2375")
+        );
+        assert!(!env(false).contains_key("DOCKER_HOST"));
+    }
+
+    /// 71, S60: a run is given its share of the host's cores, so the
+    /// host's bound of runs at once, of whatever repositories, uses what
+    /// sluice may use and no more; a command, which holds no share, is
+    /// recorded so.
+    #[test]
+    fn a_run_is_given_its_share_of_the_hosts_cores() {
+        let host = Host::new("share-of-cores");
+        let checks = faked(&host, Vec::new(), crate::runs::fake::Host::new());
+        let run = started(&checks, &placed(&host, "p1", command_tests("true")));
+        let request = checks.runs().request(&run.0).unwrap();
+        assert_eq!(checks.instance().jobs(), 4);
+        assert_eq!(
+            request.env.get("SLUICE_JOBS").map(String::as_str),
+            Some("4")
+        );
+        let meta: Meta = serde_json::from_value(request.meta).unwrap();
+        assert_eq!(meta.executor.processors, None);
+    }
+
+    /// Design D12; the change `sluice-host-runs-a-sessions-checks`, design
+    /// D3: a profile bound with no room, as in any process but `sluice
+    /// host`, holds no part of the host's bound for a queue's run or a
+    /// session's.
+    #[test]
+    fn a_profile_bound_with_no_room_holds_no_part() {
+        let checks = Checks::new(
+            Path::new("/r.git"),
+            PathBuf::from("sluice"),
+            instance(Vec::new()),
+        );
+        for kind in [RunKind::Queue, RunKind::Session] {
+            let e = format!("{:#}", checks.hold(kind, "main").unwrap_err());
+            assert_eq!(
+                e, "a run's part of the host's bound is held only in sluice's host process",
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// Design D5, ADR 0016: an engine named by its host, not by an
+    /// address, is opened on its port alone, to any host, with the
+    /// resolver's socket that finds it; one at an address needs no
+    /// resolver.
+    #[test]
+    fn an_engine_named_by_its_host_is_opened_on_its_port_with_the_resolver() {
+        let host = Host::new("engine-named");
+        let place = host.place("a");
+        let profile = |engine: &str| {
+            let engines = vec![Endpoint::Tcp {
+                host: engine.into(),
+                port: 2376,
+                tls: None,
+            }];
+            let reach = sandbox_reach(
+                &place,
+                &sandbox(Some(Network::Denied), true),
+                &[],
+                &[],
+                &[],
+                engines,
+                None,
+            );
+            seatbelt(&reach, false)
+        };
+        let resolver = "/private/var/run/mDNSResponder";
+        let named = profile("build-engine");
+        assert!(
+            named.contains("(allow network-outbound (remote tcp \"*:2376\"))"),
+            "{named}"
+        );
+        assert!(named.contains(resolver), "{named}");
+        let local = profile("127.0.0.1");
+        assert!(
+            local.contains("(allow network-outbound (remote tcp \"localhost:2376\"))"),
+            "{local}"
+        );
+        assert!(!local.contains(resolver), "{local}");
     }
 }
