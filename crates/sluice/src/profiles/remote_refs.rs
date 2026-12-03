@@ -2537,4 +2537,64 @@ mod tests {
             );
         }
     }
+
+    /// Design D23: a mark an older sluice left on the remote under
+    /// `refs/sluice/intake/` is fetched by no ask and no read, and neither
+    /// pushed nor pruned: the remote keeps it as it was.
+    #[test]
+    fn an_older_intake_mark_is_fetched_and_moved_by_nothing() {
+        let (world, a, _b) = two_hosts("rr-intake-mark");
+        let h = host(&world, &a, None);
+        {
+            let _g = h.lock("main").unwrap().unwrap();
+            h.write("main", 0, put(&[("branch.json", "{}\n")])).unwrap();
+        }
+        let main = world.on_origin("refs/heads/main").unwrap();
+        world.origin.set_ref("refs/sluice/intake/main", &main);
+        let pushes = world.remotes.made("push");
+        h.refresh().unwrap();
+        h.read("main").unwrap();
+        sluice_seams::Branch::read(&world.pushed(&a), "main").unwrap();
+        let fetched = LocalRefs::open(a.path())
+            .unwrap()
+            .refs_under("refs/sluice-fetched/origin/intake/")
+            .unwrap();
+        assert!(fetched.is_empty(), "{fetched:?}");
+        assert!(world
+            .remotes
+            .calls()
+            .iter()
+            .flatten()
+            .all(|word| !word.contains("intake")));
+        assert_eq!(world.remotes.made("push"), pushes, "nothing pushed");
+        assert_eq!(world.on_origin("refs/sluice/intake/main"), Some(main));
+    }
+
+    /// Forecast, "A reader whose read lacks the branch" (the change
+    /// `sluice-host-answers-every-read`, design D3; 64, 129): a branch
+    /// another host pushed to the remote since this host's last ask is
+    /// held here, with no fetch of its own, once the next ask has run.
+    #[test]
+    fn a_branch_pushed_since_the_last_ask_is_held_after_the_next() {
+        let (world, a, _b) = two_hosts("rr-late-branch");
+        let h = host(&world, &a, None);
+        let reads = world.pushed(&a);
+        h.refresh().unwrap();
+        let main = world.on_origin("refs/heads/main").unwrap();
+        let late = world.origin.commit(&[&main], &[("late.txt", "late\n")]);
+        world.origin.set_ref("refs/heads/bolt/late", &late);
+        assert_eq!(
+            sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
+            None
+        );
+        h.refresh().unwrap();
+        let fetches = world.remotes.made("fetch");
+        assert_eq!(
+            sluice_seams::Branch::held(&reads, "bolt/late").unwrap(),
+            Some(late.clone())
+        );
+        assert_eq!(world.remotes.made("fetch"), fetches, "held with no fetch");
+        let holds = gix::ObjectId::from_hex(late.as_str().as_bytes()).unwrap();
+        assert!(a.repo.has_object(holds), "its commit is here");
+    }
 }

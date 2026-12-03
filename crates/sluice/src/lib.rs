@@ -8147,4 +8147,28 @@ mod tests {
             serde_json::json!({"host": "b"})
         );
     }
+
+    /// branches-1 104: a branch whose revision cannot be read is refused,
+    /// saying how to make it on its remote where its policy names one, and
+    /// that there is no such branch where it names none.
+    #[test]
+    fn a_branch_not_on_its_remote_is_refused_saying_how_to_make_it() {
+        struct OnOrigin;
+        impl Pushers for OnOrigin {
+            fn pusher(&self, _: &str) -> Result<Option<Pusher>> {
+                Ok(Some(Pusher {
+                    remote: "origin".into(),
+                    identity: None,
+                }))
+            }
+        }
+        assert_eq!(
+            no_branch("bolt/x", &OnOrigin).unwrap(),
+            "refused: bolt/x is not on origin; make it with sluice branch create bolt/x --from main"
+        );
+        assert_eq!(
+            no_branch("bolt/x", &()).unwrap(),
+            "refused: no branch bolt/x"
+        );
+    }
 }

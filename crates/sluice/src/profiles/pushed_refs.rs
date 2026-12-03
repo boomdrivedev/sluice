@@ -2372,4 +2372,27 @@ mod tests {
         assert_eq!(called.note.as_deref(), Some("git sent its own"));
         assert_eq!(fake.renewed.get(), 0, "no token bought afresh");
     }
+
+    /// branches-1 104, 105: a branch is made on its remote at the revision
+    /// asked for, leased on its absence, so a second making finds it there
+    /// and moves nothing; its removal, leased on the revision it holds,
+    /// takes it from the remote and its copy and tracking ref from here.
+    #[test]
+    fn a_branch_is_made_on_its_remote_and_removed_with_its_copies() {
+        let (world, repo, p, base) = cloned("pushed-make");
+        assert_eq!(p.make("bolt/x", &base).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+        let elsewhere = repo.commit(&[&base], &[("README", "scratch\n"), ("o", "1\n")]);
+        assert_eq!(
+            p.make("bolt/x", &elsewhere).unwrap(),
+            Moved::Elsewhere(Some(base.clone()))
+        );
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), Some(base.clone()));
+        assert_eq!(p.level("bolt/x", None, &base).unwrap(), Moved::Moved);
+        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), Some(base.clone()));
+        assert_eq!(p.remove("bolt/x", &base).unwrap(), Moved::Moved);
+        assert_eq!(world.on_origin("refs/heads/bolt/x"), None);
+        assert_eq!(at(&repo, "refs/heads/bolt/x"), None);
+        assert_eq!(at(&repo, "refs/remotes/origin/bolt/x"), None);
+    }
 }

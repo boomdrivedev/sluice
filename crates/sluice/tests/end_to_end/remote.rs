@@ -21,7 +21,7 @@ use sluice::retry;
 use sluice_seams::{Changes, Rev, State, Written};
 
 use crate::support::http::{is_push, takes, unavailable, Answer, Fake};
-use crate::support::{child, git_command, Repo};
+use crate::support::{child, git_command, OnDisk, Repo};
 
 /// One try of `call` from `repo` to `remote`, by real git, given `limit`.
 fn git_within(repo: &Repo, remote: &str, call: Call<'_>, limit: Duration) -> Tried {
@@ -677,4 +677,133 @@ fn sluices_credential_helper_against_real_git() {
         assert_eq!(given(&denies), [sent], "one push, on git's own credential");
         assert_eq!(identity.renewed.get(), 0, "no token bought afresh");
     }
+}
+
+/// The policy keeping `main` and every bolt on `origin`, each tested by
+/// `true`.
+const ON_ORIGIN: &str = "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n\
+     [branches.main]\ntimeout = \"1m\"\nremote = \"origin\"\n\n\
+     [branches.\"bolt/*\"]\ntimeout = \"1m\"\nremote = \"origin\"\n";
+
+fn text(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A session's worktree on `unit/<name>`, cut from `base`, with one commit
+/// of its own file: its directory.
+fn session_on(od: &OnDisk, name: &str, base: &str) -> PathBuf {
+    let dir = od.sessions.path().join(name);
+    let at = dir.to_str().unwrap();
+    od.repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &format!("unit/{name}"),
+        at,
+        base,
+    ]);
+    std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+    od.repo.git(&["-C", at, "add", "-A"]);
+    od.repo.git(&["-C", at, "commit", "-q", "-m", name]);
+    dir
+}
+
+/// `sluice submit <branch>` in the session at `dir`, waiting until the
+/// submission has landed.
+fn land(od: &OnDisk, dir: &Path, branch: &str) {
+    let mut c = od.command(dir);
+    c.env("SLUICE_ROUND_SLEEP", "record")
+        .args(["submit", branch, "--json"]);
+    let out = child::output(c).unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
+/// `sluice <args>` in the repository, which must exit 0.
+fn ran(od: &OnDisk, args: &[&str]) -> std::process::Output {
+    let out = od.sluice(args);
+    assert!(out.status.success(), "{}", text(&out));
+    out
+}
+
+/// Every ref of the bare remote, with its revision.
+fn refs_of(bare: &Path) -> Vec<String> {
+    let mut c = git_command();
+    c.arg("--git-dir")
+        .arg(bare)
+        .args(["for-each-ref", "--format=%(refname) %(objectname)"]);
+    let out = child::output(c).unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+/// The states of `branch`'s submissions, every one, as `sluice status`
+/// gives them.
+fn states(od: &OnDisk, branch: &str) -> Vec<String> {
+    let out = ran(od, &["status", branch, "--json", "--all"]);
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    doc["submissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["state"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// `sluice submit`'s main path, on a branch whose shared copy is on a
+/// remote (C.4): a session submits to `main` and waits, `sluice host`
+/// lands the submission on the remote's `main`, and nothing else reaches
+/// the remote.
+#[test]
+fn sluice_submit_lands_on_the_remote() {
+    let od = OnDisk::new("remote-submit", ON_ORIGIN);
+    let origin = od.repo.bare_origin();
+    let others = || -> Vec<String> {
+        refs_of(origin.path())
+            .into_iter()
+            .filter(|r| !r.starts_with("refs/heads/main "))
+            .collect()
+    };
+    let before = others();
+    land(&od, &od.session("a"), "main");
+    assert_eq!(states(&od, "main"), ["landed"]);
+    let main = on(origin.path(), "refs/heads/main").unwrap();
+    od.repo.git(&["cat-file", "-e", &format!("{main}:a.txt")]);
+    assert_eq!(others(), before);
+}
+
+/// `sluice branch create` and `sluice branch delete` on a remote
+/// (branches-1 104, 105): sluice makes a bolt on its remote at `main`'s
+/// revision and says so, a submission lands on it there, and once the
+/// bolt has landed on `main` sluice deletes it on the remote, with its
+/// copy and its tracking ref here.
+#[test]
+fn a_bolt_is_made_landed_on_and_deleted_on_its_remote() {
+    let od = OnDisk::new("remote-bolt-life", ON_ORIGIN);
+    let origin = od.repo.bare_origin();
+    od.repo.git(&["branch", "bolt/x", "main"]);
+    let main = on(origin.path(), "refs/heads/main").unwrap();
+    let out = ran(
+        &od,
+        &["branch", "create", "bolt/x", "--from", "main", "--json"],
+    );
+    let made: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(made["created"], main.as_str());
+    assert_eq!(on(origin.path(), "refs/heads/bolt/x"), Some(main));
+
+    land(&od, &session_on(&od, "a", "bolt/x"), "bolt/x");
+    let bolt = on(origin.path(), "refs/heads/bolt/x").unwrap();
+    od.repo.git(&["cat-file", "-e", &format!("{bolt}:a.txt")]);
+
+    land(&od, &session_on(&od, "land", "origin/bolt/x"), "main");
+    ran(&od, &["branch", "delete", "bolt/x"]);
+    assert_eq!(on(origin.path(), "refs/heads/bolt/x"), None);
+    assert_eq!(held(&od.repo, "refs/heads/bolt/x"), None);
+    assert_eq!(held(&od.repo, "refs/remotes/origin/bolt/x"), None);
 }

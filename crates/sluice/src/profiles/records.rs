@@ -2093,4 +2093,75 @@ mod tests {
         );
         assert!(!r.verifies_own("main", &at(&a, "refs/heads/main")).unwrap());
     }
+
+    /// 26, S64: the host's own `main`, the default branch, holds a policy
+    /// this sluice refuses where the routing reads it, its `remote` no
+    /// remote's name (record 0069), while its records are on origin and
+    /// this host has read them before. Every branch is listed all the
+    /// same; `main` is refused in the policy's words, alone, and `bolt/a`
+    /// reads from origin as before.
+    #[test]
+    fn a_refused_main_hides_no_branch_this_host_has_read() {
+        let k = key();
+        let policy = signers_policy(&[("box", &[&k])])
+            .replace("[branches.release]", "[branches.\"bolt/*\"]");
+        let world = under("records-refused-main", &policy);
+        let main = world.on_origin("refs/heads/main").unwrap();
+        world.origin.set_ref("refs/heads/bolt/a", &main);
+        let a = world.clone("a");
+        a.set_ref("refs/heads/bolt/a", &main);
+        let theirs = remote(&world, &a, None);
+        for branch in ["main", "bolt/a"] {
+            theirs
+                .write(branch, 0, put(&[("branch.json", "{}\n")]))
+                .unwrap();
+        }
+        records(&world, &a).refresh().unwrap();
+        let refused = policy.replacen("remote = \"origin\"", "remote = 1", 1);
+        let own = commit_over(&a, &main, &[(".config/sluice.toml", &refused)]);
+        a.set_ref("refs/heads/main", &own);
+
+        let r = records(&world, &a);
+        assert_eq!(r.branches().unwrap(), ["bolt/a", "main"]);
+        let said = format!("{:#}", r.read("main").unwrap_err());
+        assert!(
+            said.contains("remote must be the name of a git remote"),
+            "{said}"
+        );
+        assert!(r.route("bolt/a").unwrap().is_some(), "on origin");
+        assert_eq!(r.read("bolt/a").unwrap().version, 1);
+    }
+
+    /// 124, 27, record 0069: the host's own `main`, moved past the
+    /// protection, holds a policy sluice refuses whole, a
+    /// `[[checkout.cache]]` table, while origin's `main` names
+    /// `[signers.box]`. The host still reads `main`'s records from origin,
+    /// and its own runs, signing as box, count by the key origin's policy
+    /// names.
+    #[test]
+    fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
+        let kbox = key();
+        let policy = signers_policy(&[("box", &[&kbox])]);
+        let world = under("records-own-main-refused", &policy);
+        let a = world.clone("a");
+        let theirs = at(&a, "refs/remotes/origin/main");
+        let cache =
+            format!("{policy}\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n");
+        let own = commit_over(&a, &theirs, &[(".config/sluice.toml", &cache)]);
+        a.set_ref("refs/heads/main", &own);
+        sign(&world, &a, "box", &kbox, &[passed_on("a:test", "main")]);
+        let (_keys, path) = key_file(&kbox);
+        let r = records_signing(
+            &world,
+            &a,
+            Some(crate::instance::Signing {
+                signer: "box".into(),
+                key: path,
+            }),
+        );
+        assert!(r.route("main").unwrap().is_some(), "on origin");
+        assert_eq!(submit_through(&r, "main", 1), Written::Written(1));
+        assert!(r.verifies_own("main", &theirs).unwrap());
+        assert_eq!(signed(&r, "main"), ["a:test"]);
+    }
 }
