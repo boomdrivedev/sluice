@@ -100,6 +100,13 @@ impl GitRefs {
         }
     }
 
+    /// The same, over `local`, the repository its binding opened, so the
+    /// binding opens its object store once.
+    pub fn over(self, local: LocalRefs) -> GitRefs {
+        let _ = self.local.set(local);
+        self
+    }
+
     /// The repository, opened at its first reading.
     fn local(&self) -> Result<&LocalRefs> {
         if let Some(l) = self.local.get() {
@@ -128,8 +135,7 @@ impl RequestRefs for GitRefs {
     /// `sluices-clients-reach-sluice-host-alone`).
     fn messages(&self, tip: &Rev, head: &Rev) -> Result<Vec<String>> {
         use gix::bstr::ByteSlice as _;
-        let repo = gix::open(&self.dir)
-            .with_context(|| format!("opening the repository at {}", self.dir.display()))?;
+        let repo = self.local()?.repository().to_thread_local();
         let id = |rev: &Rev| {
             gix::ObjectId::from_hex(rev.as_str().as_bytes())
                 .with_context(|| format!("{rev} is not an object id"))
@@ -157,12 +163,12 @@ impl RequestRefs for GitRefs {
     }
 
     fn remote(&self, remote: &str) -> Result<Box<dyn RemoteRefs + '_>> {
-        Ok(Box::new(PushedRefs::open_as(
-            &self.dir,
+        Ok(Box::new(PushedRefs::over(
+            self.local()?.again().running(self.programs.clone()),
             remote,
             self.identity.clone(),
             self.retry.clone(),
-            self.programs.clone(),
+            Arc::new(crate::profiles::pushed_refs::Git(self.programs.clone())),
         )?))
     }
 }

@@ -120,6 +120,25 @@ impl LocalRefs {
         })
     }
 
+    /// The same repository, opened once: another handle on its refs and
+    /// its object store, its configuration as this one last read it, its
+    /// git run as this one's. The profiles of one binding share one
+    /// opening, so a pass opens the repository's object store once.
+    pub fn again(&self) -> Self {
+        LocalRefs {
+            shared: self.shared.clone(),
+            git_dir: self.git_dir.clone(),
+            config: Mutex::new(self.config.locked().clone()),
+            programs: self.programs.clone(),
+        }
+    }
+
+    /// The repository as gix holds it, shared with this handle: the same
+    /// object store.
+    pub fn repository(&self) -> gix::ThreadSafeRepository {
+        self.shared.clone()
+    }
+
     /// The same repository, its git run through `programs`, as a profile
     /// that forms a candidate or reads a landing holds it.
     pub fn running(self, programs: crate::programs::Programs) -> Self {
