@@ -965,8 +965,10 @@ for the user who runs sluice. Where it does, no sluice command starts
 the host process of its own. A command that finds no host process
 answering fails at once, and says that the service manager runs
 `sluice daemon`, naming the socket, this setting and the host
-process's log. Where it does not, the first command that needs the
-host process starts it.
+process's log. Where it does not, the first command that changes
+something starts the host process. A read, such as `sluice status`,
+starts none in either case: where none answers, it says so and exits
+`3`.
 
 sluice's own nix-darwin and NixOS modules set `managed = true` where
 the host sets `services.sluice.daemon.enable`. A host that keeps
