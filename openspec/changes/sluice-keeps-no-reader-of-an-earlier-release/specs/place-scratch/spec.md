@@ -50,7 +50,7 @@ remove nothing under the repository's `sluice/.tmp/` (35 as amended,
 - **THEN** the record is reported as one that cannot be read, the stray
   directory is removed and the checkout's scratch is kept
   (`a_record_that_names_no_scratch_does_not_read` in
-  `crates/sluice/src/profiles/places.rs`)
+  `crates/sluice/src/profiles/places/checkout_tests.rs`)
 
 ### Requirement: A user's scratch directory that is not the user's own is not swept
 

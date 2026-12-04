@@ -5,8 +5,7 @@
 //! The one method, a git worktree (ADR 0013): `git worktree add
 //! --detach` under `<common>/sluice/.places/`, with no hook run, since
 //! nothing of the candidate's may run outside the executor. `[checkout]`
-//! names no method; an older revision's `method = "git-worktree"` is read
-//! as before (core.15), and any other method is refused.
+//! names no method, and a policy that names one is refused.
 //!
 //! A place holds its candidate and nothing restored from another place:
 //! the caches its runs share are the host's, which the check seam gives
@@ -107,13 +106,7 @@
 //! user's or open to others is refused and left as it is. A place's record
 //! names its scratch before it is made, and every run, release and gone
 //! release reads it from there, making it again where the system emptied
-//! it (rule core.30). A candidate's or a preview's place made before keeps
-//! its scratch where its record names, under the repository's
-//! `<common>/sluice/.tmp/`, or, on a record an older sluice wrote, which
-//! names none, at `.tmp/` and the place's name as one directory name,
-//! until the place is released. A session's place so made takes the short
-//! path at its first run with none of its runs going, its former scratch
-//! moved there (record 0063 as amended 2026-11-05).
+//! it (rule core.30). A record that names no scratch does not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -158,8 +151,6 @@ pub type ContainerEnd = Box<dyn Fn(&Place) -> Result<()> + Send + Sync>;
 /// them: [`Runs`], whose supervisors and release commands are processes
 /// of their own (34, 95, 123; rule core.10).
 pub trait PlaceRuns: Send + Sync {
-    /// [`Runs::any_going`].
-    fn any_going(&self, place: &str) -> Result<bool>;
     /// [`Runs::discard`].
     fn discard(&self, name: &str) -> Result<()>;
     /// [`Runs::discard_all`].
@@ -179,9 +170,6 @@ pub trait PlaceRuns: Send + Sync {
 }
 
 impl PlaceRuns for Runs {
-    fn any_going(&self, place: &str) -> Result<bool> {
-        Runs::any_going(self, place)
-    }
     fn discard(&self, name: &str) -> Result<()> {
         Runs::discard(self, name)
     }
@@ -276,16 +264,12 @@ struct Made {
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
     /// where its checkout or the repository is (35 as amended, rule
-    /// core.30); under the repository's `sluice/.tmp/` for a place made
-    /// before; none on a record an older sluice wrote, whose scratch is
-    /// where that sluice put it. A session's place's former scratch is
-    /// replaced at its next run with none going ([`Places::adopt`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    scratch: Option<PathBuf>,
+    /// core.30).
+    scratch: PathBuf,
 }
 
 impl Made {
-    fn new(kind: Kind, method: &str) -> Made {
+    fn new(kind: Kind, method: &str, scratch: PathBuf) -> Made {
         Made {
             kind,
             method: method.into(),
@@ -302,16 +286,14 @@ impl Made {
             last_result: None,
             release_failed: None,
             gone_release: None,
-            scratch: None,
+            scratch,
         }
     }
 }
 
 /// 35, rule core.30: the name of the scratch directory of the place
 /// `name`, the first 10 hex digits of the SHA-1 of its name, so its path
-/// is the same length for every place of the repository. Never a former
-/// scratch's name: every place's name holds a `/`, which a `dir_name`
-/// writes `+2F`, or is shortened with `+~`.
+/// is the same length for every place of the repository.
 pub fn scratch_name(name: &str) -> String {
     let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
     hasher.update(name.as_bytes());
@@ -452,37 +434,23 @@ fn is_scratch_name(dir: &OsString) -> bool {
 }
 
 /// What the records under `.places/` and `.previews/` name of the
-/// repository's two scratch roots, so [`Places::remove_unnamed`] removes
-/// nothing a record may name (35 as amended, rule core.30). Names alone
-/// are compared, in either root: a record naming a scratch under the
-/// user's directory and one naming the same 10 hex digits under `.tmp/`
-/// are one checkout's name made at two times, so keeping both while
-/// either record stands keeps nothing another checkout needs, and the
-/// former goes once its name is free; whole paths would need every
-/// process to spell a record's path alike, which records older sluices
-/// wrote do not promise.
+/// repository's directory under the user's, so [`Places::remove_unnamed`]
+/// removes nothing a record may name (35 as amended, rule core.30). Names
+/// alone are compared: whole paths would need every process to spell a
+/// record's path alike.
 #[derive(Default)]
 struct Named {
     /// The file names of the scratch directories records name.
     dirs: BTreeSet<OsString>,
-    /// A record names no scratch, or cannot be read, and its place's name
-    /// cannot be read back, its file name cut short: it may name any
-    /// directory of the former form.
-    former: bool,
     /// A record cannot be read and its file name was cut short: it may
-    /// name any directory of the short form too.
+    /// name any scratch directory.
     short: bool,
 }
 
 impl Named {
     /// Whether a record may name the scratch directory `dir`.
     fn keeps(&self, dir: &OsString) -> bool {
-        self.dirs.contains(dir)
-            || if is_scratch_name(dir) {
-                self.short
-            } else {
-                self.former
-            }
+        self.dirs.contains(dir) || (self.short && is_scratch_name(dir))
     }
 }
 
@@ -844,7 +812,7 @@ impl Places {
                 .path
                 .clone()
                 .ok_or_else(|| anyhow!("place {name} names no worktree"))?,
-            tmp: self.scratch(name, made),
+            tmp: made.scratch.clone(),
             env,
         })
     }
@@ -895,7 +863,7 @@ impl Places {
                 .path
                 .clone()
                 .unwrap_or_else(|| self.worktree_path(name)),
-            tmp: self.scratch(name, made),
+            tmp: made.scratch.clone(),
             env,
         })
     }
@@ -970,7 +938,7 @@ impl Places {
     /// is [`Checkout::remove_unnamed_scratch`]'s (123, rule core.30).
     fn let_go(&self, name: &str, made: Option<&Made>) -> Result<()> {
         if let Some(made) = made {
-            let tmp = self.scratch(name, made);
+            let tmp = made.scratch.clone();
             if tmp.exists() {
                 std::fs::remove_dir_all(&tmp)?;
             }
@@ -1090,14 +1058,13 @@ impl Places {
             let made = Made {
                 branch: Some(policy.branch.clone()),
                 path: Some(path),
-                scratch: Some(self.new_scratch(name)?),
-                ..Made::new(Kind::Session, "session")
+                ..Made::new(Kind::Session, "session", self.new_scratch(name)?)
             };
             self.write_record(name, &made)?;
             made
         };
         let released = (|| {
-            self.make_scratch(&self.scratch(name, &made))?;
+            self.make_scratch(&made.scratch.clone())?;
             let place = self.session_place(name, &made)?;
             let Some(request) = self.build_release(&place, policy, name)? else {
                 return Ok(Released::Nothing);
@@ -1229,16 +1196,6 @@ impl Places {
         self.root().join(places_dir(name)).join(dir_name(name))
     }
 
-    /// 35, rule core.30: the scratch directory of the place `name`, as its
-    /// record `made` names it; a record an older sluice wrote names none,
-    /// and its scratch is where that sluice put it, the place's name as one
-    /// directory name.
-    fn scratch(&self, name: &str, made: &Made) -> PathBuf {
-        made.scratch
-            .clone()
-            .unwrap_or_else(|| self.root().join(".tmp").join(dir_name(name)))
-    }
-
     /// 35 as amended, rule core.30: where a place made now keeps its
     /// scratch, which its record names before the directory is made: the
     /// repository's directory under the user's, then [`scratch_name`].
@@ -1249,8 +1206,7 @@ impl Places {
     /// 35 as amended, rule core.30: make the scratch `path` its record
     /// names. Under the user's directory, that directory and each under it
     /// above the scratch, the repository's, are made the user's own first,
-    /// or refused; a scratch elsewhere, under the repository's
-    /// `sluice/.tmp/` for a place made before, is made as it was.
+    /// or refused.
     fn make_scratch(&self, path: &Path) -> Result<()> {
         self.make_parents(path)?;
         std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))
@@ -1275,57 +1231,14 @@ impl Places {
         Ok(())
     }
 
-    /// 35 as amended, rule core.30 (record 0063 as amended 2026-11-05):
-    /// the former scratch of the session's place `name`, whose record
-    /// `made` names one outside the user's directory or none, when none of
-    /// its runs is going; none otherwise. A run going was given the former
-    /// scratch, which its sandbox alone writes, and keeps it to its end.
-    fn former_scratch(&self, name: &str, made: &Made) -> Result<Option<PathBuf>> {
-        let tmp = self.scratch(name, made);
-        if tmp.starts_with(self.user_dir()?) || self.runs.any_going(name)? {
-            return Ok(None);
-        }
-        Ok(Some(tmp))
-    }
-
-    /// 35 as amended, rule core.30 (record 0063 as amended 2026-11-05):
-    /// give a session's place the scratch `to` its record now names, in
-    /// place of its former scratch `from`: `from` renamed to `to`, what
-    /// its checks keep between runs going with it, or, where `from` is
-    /// gone, `to` made. Where the system cannot rename it, from one file
-    /// system to another or onto a directory that is not empty, `to` is
-    /// made and `from` removed, since a check keeps nothing in its scratch
-    /// it cannot make again; one that cannot be removed is warned of and
-    /// left to [`Places::remove_unnamed`], since no record names it.
-    fn move_scratch(&self, from: &Path, to: &Path) -> Result<()> {
-        self.make_parents(to)?;
-        match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                tracing::warn!(
-                    "moving the scratch {} to {}: {e}; it is removed and {} made",
-                    from.display(),
-                    to.display(),
-                    to.display()
-                );
-                if let Err(e) = std::fs::remove_dir_all(from) {
-                    tracing::warn!("removing {}, which no checkout names: {e}", from.display());
-                }
-            }
-        }
-        std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))
-    }
-
     /// 35 as amended, 123, rule core.30: every directory in the
-    /// repository's two scratch roots as they are now, what
-    /// [`Places::remove_unnamed`] may remove: the repository's directory
-    /// under the user's, and the former `<common>/sluice/.tmp/`. The
-    /// user's directory is read before anything under it is listed, and
-    /// where it is not the user's own, closed to everyone else, it is
-    /// warned of in the words its making refuses it in and nothing under
-    /// it is listed. The user's directory itself is never listed, so no
-    /// other repository's scratch is weighed.
+    /// repository's directory under the user's as it is now, what
+    /// [`Places::remove_unnamed`] may remove. The user's directory is read
+    /// before anything under it is listed, and where it is not the user's
+    /// own, closed to everyone else, it is warned of in the words its
+    /// making refuses it in and nothing under it is listed. The user's
+    /// directory itself is never listed, so no other repository's scratch
+    /// is weighed.
     fn list_scratch(&self) -> Result<Vec<PathBuf>> {
         let mut out = Vec::new();
         let user = self.user_dir()?;
@@ -1337,18 +1250,16 @@ impl Places {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("reading {}", user.display())),
         }
-        list_dirs(&self.root().join(".tmp"), &mut out)?;
         Ok(out)
     }
 
     /// What every record under `.places/` or `.previews/` names of the
-    /// repository's scratch roots: its `scratch`, or, for a record naming none, its
-    /// former path, from the place's name as `session_places`,
-    /// `preview_records` and `made` read it back. A record that exists and
-    /// cannot be read names its scratch still (35, rule core.30): it is
-    /// warned of with the reader's words, and the place its file name
-    /// reads back as keeps its scratch of either form, or, for a file name
-    /// cut short, every directory is kept.
+    /// repository's directory under the user's: its `scratch`. A record
+    /// that exists and cannot be read, one that names no scratch among
+    /// them, names its scratch still (35, rule core.30): it is warned of
+    /// with the reader's words, and the place its file name reads back as
+    /// keeps its scratch, or, for a file name cut short, every scratch
+    /// directory is kept.
     fn named_scratch(&self) -> Result<Named> {
         let mut named = Named::default();
         for dir in [".places", ".previews"] {
@@ -1382,54 +1293,31 @@ impl Places {
                             path.display()
                         );
                         match read_name(stem) {
-                            Some(name) => named
-                                .dirs
-                                .extend([scratch_name(&name), dir_name(&name)].map(OsString::from)),
-                            None => {
-                                named.former = true;
-                                named.short = true;
+                            Some(name) => {
+                                named.dirs.insert(OsString::from(scratch_name(&name)));
                             }
+                            None => named.short = true,
                         }
-                        continue;
-                    }
-                };
-                let name = match made.kind {
-                    Kind::Session => made
-                        .path
-                        .as_ref()
-                        .and_then(|p| p.to_str())
-                        .map(|p| format!("{SESSION}{p}")),
-                    Kind::Preview => made.revision.as_ref().map(|rev| {
-                        format!("{PREVIEW}{}", &rev.as_str()[..rev.as_str().len().min(12)])
-                    }),
-                    Kind::Made => read_name(stem),
-                };
-                let scratch = match (&made.scratch, name) {
-                    (Some(scratch), _) => scratch.clone(),
-                    (None, Some(name)) => self.scratch(&name, &made),
-                    (None, None) => {
-                        named.former = true;
                         continue;
                     }
                 };
                 named
                     .dirs
-                    .extend(scratch.file_name().map(|n| n.to_os_string()));
+                    .extend(made.scratch.file_name().map(|n| n.to_os_string()));
             }
         }
         Ok(named)
     }
 
-    /// 123, rule core.30: remove each of `listed`, the scratch roots'
-    /// directories as [`Places::list_scratch`] found them, that no record
-    /// names now, and return those removed. Records are read after the
-    /// listing, and a place's record names its scratch before the
-    /// directory is made, so a listed directory's record, if it has one,
-    /// is read, and a directory made since is in no listing: no lock is
-    /// held against a place being made. While a record naming no scratch
-    /// cannot be named, only directories of the short form are removed,
-    /// and while one that cannot be read cannot be named, none. One that
-    /// cannot be removed is warned of and the rest go on.
+    /// 123, rule core.30: remove each of `listed`, the directories as
+    /// [`Places::list_scratch`] found them, that no record names now, and
+    /// return those removed. Records are read after the listing, and a
+    /// place's record names its scratch before the directory is made, so a
+    /// listed directory's record, if it has one, is read, and a directory
+    /// made since is in no listing: no lock is held against a place being
+    /// made. While a record that cannot be read cannot be named, no
+    /// scratch directory is removed. One that cannot be removed is warned
+    /// of and the rest go on.
     fn remove_unnamed(&self, listed: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         let named = self.named_scratch()?;
         let mut removed = Vec::new();
@@ -1492,7 +1380,7 @@ impl Places {
         if !self.worktrees.clean(&path)? {
             return Ok(None);
         }
-        let tmp = self.scratch(name, &made);
+        let tmp = made.scratch.clone();
         if !tmp.exists() {
             self.make_scratch(&tmp)?;
         }
@@ -1640,12 +1528,11 @@ const METHOD: &str = "git-worktree";
 /// with until it is done.
 const INITIALIZING: &str = "initializing";
 
-/// `[checkout] method`, which a policy need not name, is the one there is
-/// or is refused with the reason (ADR 0013).
+/// `[checkout] method`: a policy names none, and one that names any, the
+/// one there is among them, is refused with the reason (ADR 0013).
 fn one_method(checkout: &Settings) -> Result<()> {
     match checkout.get("method") {
         None => Ok(()),
-        Some(Setting::Text(m)) if m == METHOD => Ok(()),
         Some(Setting::Text(m)) => bail!(
             "[checkout] method = {m:?}: a place is a git worktree, and [checkout] names no method (ADR 0013)"
         ),
@@ -1676,10 +1563,7 @@ impl Checkout for Places {
             self.release(name)?;
         }
         let record = self.record(name);
-        let mut made = Made {
-            scratch: Some(self.new_scratch(name)?),
-            ..Made::new(Kind::Made, METHOD)
-        };
+        let mut made = Made::new(Kind::Made, METHOD, self.new_scratch(name)?);
         self.write_record(name, &made)?;
         let mut env = BTreeMap::from([(
             "SLUICE_PLACE".to_string(),
@@ -1690,7 +1574,7 @@ impl Checkout for Places {
             self.write_record(name, &made)?;
             env.extend(made.ports.clone());
         }
-        let tmp = self.scratch(name, &made);
+        let tmp = made.scratch.clone();
         if tmp.exists() {
             std::fs::remove_dir_all(&tmp)?;
         }
@@ -1819,7 +1703,7 @@ impl Checkout for Places {
                     made.gone_release =
                         Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
                     self.write_record(name, &made)?;
-                    Some(self.scratch(name, &made))
+                    Some(made.scratch.clone())
                 }
                 _ => None,
             }
@@ -1948,18 +1832,14 @@ impl Checkout for Places {
     fn adopt(&self, worktree: &str, branch: &str, checkout: &Settings, at: &str) -> Result<Place> {
         let (path, name) = Places::session_name(worktree)?;
         let record = self.record(&name);
-        let (mut made, former) = match self.read_record(&name)? {
-            Some(made) if made.kind == Kind::Session => {
-                let former = self.former_scratch(&name, &made)?;
-                (made, former)
-            }
+        let mut made = match self.read_record(&name)? {
+            Some(made) if made.kind == Kind::Session => made,
             Some(_) => bail!("place {name} is a candidate's, not a session's"),
             None => {
                 let mut made = Made {
                     branch: Some(branch.into()),
                     path: Some(path.clone()),
-                    scratch: Some(self.new_scratch(&name)?),
-                    ..Made::new(Kind::Session, "session")
+                    ..Made::new(Kind::Session, "session", self.new_scratch(&name)?)
                 };
                 // Written before its ports are held, so a hold names a
                 // record that exists, and a stop between leaves a record
@@ -1969,24 +1849,16 @@ impl Checkout for Places {
                     made.ports = hold_ports(&self.ports()?, &ports, &record, &*self.free)?;
                     self.write_record(&name, &made)?;
                 }
-                (made, None)
+                made
             }
         };
-        // 35 as amended, rule core.30: a place made before takes the short
-        // path, its record naming it before its former scratch is moved.
-        if former.is_some() {
-            made.scratch = Some(self.new_scratch(&name)?);
-        }
         made.last_run = Some(at.into());
         // 97: a run under way, or one whose starter was killed, has no
         // result; the one before is not this run's.
         made.last_result = None;
         self.write_record(&name, &made)?;
-        let tmp = self.scratch(&name, &made);
-        match &former {
-            Some(from) => self.move_scratch(from, &tmp)?,
-            None => self.make_scratch(&tmp)?,
-        }
+        let tmp = made.scratch.clone();
+        self.make_scratch(&tmp)?;
         let mut env = made.ports.clone();
         env.insert(
             "SLUICE_PLACE".to_string(),
@@ -2037,8 +1909,7 @@ impl Checkout for Places {
             branch: Some(branch.into()),
             last_run: Some(at.into()),
             revision: Some(rev.clone()),
-            scratch: Some(self.new_scratch(name)?),
-            ..Made::new(Kind::Preview, METHOD)
+            ..Made::new(Kind::Preview, METHOD, self.new_scratch(name)?)
         };
         // Written before its ports are held, so a hold names a record that
         // exists, and a stop part way leaves a record release reads.
@@ -2055,7 +1926,7 @@ impl Checkout for Places {
             );
         }
         self.write_record(name, &made)?;
-        let tmp = self.scratch(name, &made);
+        let tmp = made.scratch.clone();
         if tmp.exists() {
             std::fs::remove_dir_all(&tmp)?;
         }
@@ -2110,7 +1981,7 @@ impl Checkout for Places {
             return Err(e);
         }
         self.remove_worktree(&self.worktree_path(name))?;
-        let tmp = self.scratch(name, &made);
+        let tmp = made.scratch.clone();
         if tmp.exists() {
             std::fs::remove_dir_all(&tmp)?;
         }
@@ -2126,7 +1997,7 @@ impl Checkout for Places {
                     names: made.names.clone(),
                     addresses: made.addresses.clone(),
                     failed: Some(output.into()),
-                    ..Made::new(Kind::Preview, &made.method)
+                    ..Made::new(Kind::Preview, &made.method, made.scratch.clone())
                 },
             )?,
             _ => match std::fs::remove_file(self.record(name)) {
@@ -2144,7 +2015,7 @@ mod tests {
         fill, free_ports, hold_ports, label, own_dir, repository, repository_key, scratch_name,
         slug, user_scratch, GitWorktrees, Kind, Listed, Made, PlaceRuns, Places, Ports, Worktrees,
     };
-    use crate::runs::{dir_name, ReleaseWith, Runs};
+    use crate::runs::{ReleaseWith, Runs};
     use crate::Locked as _;
     use sluice_seams::{
         CheckedOut, Checkout, LastResult, Rev, RunOutcome, SessionRunKind, Settings,
@@ -2282,12 +2153,12 @@ mod tests {
             )
             .with_ports(root.join("not-a-dir/blocks"));
             let name = "try/main/90";
-            let made = Made::new(Kind::Made, "worktree");
+            let made = Made::new(Kind::Made, "worktree", root.join("tmp/a"));
             places.write_record(name, &made).unwrap();
             places.let_go(name, Some(&made)).unwrap();
             assert!(!places.record(name).exists());
             let session = format!("session/{}", root.join("wt").display());
-            let made = Made::new(Kind::Session, "session");
+            let made = Made::new(Kind::Session, "session", root.join("tmp/b"));
             places.write_record(&session, &made).unwrap();
             places.let_go(&session, Some(&made)).unwrap();
             assert!(!places.record(&session).exists());
@@ -2320,7 +2191,7 @@ mod tests {
 
             let made = Made {
                 path: Some(root.join("wt")),
-                ..Made::new(Kind::Session, "session")
+                ..Made::new(Kind::Session, "session", root.join("tmp"))
             };
             places.write_record(&name, &made).unwrap();
             let held = places.lock_records().unwrap();
@@ -2352,7 +2223,7 @@ mod tests {
     #[test]
     fn an_older_records_caches_are_read_and_dropped() {
         let made: Made = serde_json::from_str(
-            r#"{"kind":"made","method":"git-worktree","path":"/p",
+            r#"{"kind":"made","method":"git-worktree","path":"/p","scratch":"/s",
                 "caches":[{"paths":["target"],"bucket":"b","key":"k"}]}"#,
         )
         .unwrap();
@@ -2361,9 +2232,6 @@ mod tests {
         assert!(!text.contains("caches"), "{text}");
     }
 
-    /// 35, rule core.30: a scratch's name is 10 lower-case hex digits, one
-    /// name's always the same and two names' different, and never a
-    /// former scratch's name, which holds `+2F` or `+~`.
     /// A place's name is git's hash of its record's path, as `git
     /// hash-object --stdin` gives it, so names stay what they were.
     #[test]
@@ -2378,6 +2246,8 @@ mod tests {
         );
     }
 
+    /// 35, rule core.30: a scratch's name is 10 lower-case hex digits, one
+    /// name's always the same and two names' different.
     #[test]
     fn a_scratch_name_is_ten_hex_digits_of_the_name() {
         let names = [
@@ -2394,9 +2264,6 @@ mod tests {
                 "{short}"
             );
             assert_eq!(short, scratch_name(name), "one name, two scratch names");
-            let former = dir_name(name);
-            assert!(former.contains("+2F") || former.contains("+~"), "{former}");
-            assert_ne!(short, former);
         }
         assert_ne!(scratch_name(&names[0]), scratch_name(&names[1]));
     }
@@ -2492,19 +2359,9 @@ mod tests {
         })
     }
 
-    /// 35, rule core.30: a record an older sluice wrote names no scratch.
-    #[test]
-    fn an_older_record_names_no_scratch() {
-        let made: Made =
-            serde_json::from_str(r#"{"kind":"session","method":"session","path":"/w"}"#).unwrap();
-        assert_eq!(made.scratch, None);
-        let text = serde_json::to_string(&made).unwrap();
-        assert!(!text.contains("scratch"), "{text}");
-    }
-
     /// 35 as amended, 123, rule core.30: a place made after the scratch
-    /// roots were listed keeps its scratch, its record written first; a
-    /// directory either listing held that no record names is removed.
+    /// was listed keeps its scratch, its record written first; a directory
+    /// the listing held that no record names is removed.
     #[test]
     fn a_scratch_made_after_the_listing_is_kept() {
         crate::in_kit(|kit, programs| {
@@ -2518,26 +2375,22 @@ mod tests {
             .with_scratch_root(root.join("user"));
             let users = places.repository_dir().unwrap().join("abcdef0123");
             places.make_scratch(&users).unwrap();
-            let former = root.join("sluice/.tmp/0123456789");
-            std::fs::create_dir_all(&former).unwrap();
             let listed = places.list_scratch().unwrap();
-            assert_eq!(listed, vec![users.clone(), former.clone()]);
+            assert_eq!(listed, vec![users.clone()]);
 
             let name = "sluice/try/main/7";
-            let made = Made {
-                scratch: Some(places.new_scratch(name).unwrap()),
-                ..Made::new(Kind::Made, "git-worktree")
-            };
+            let made = Made::new(
+                Kind::Made,
+                "git-worktree",
+                places.new_scratch(name).unwrap(),
+            );
             places.write_record(name, &made).unwrap();
-            let tmp = places.scratch(name, &made);
+            let tmp = made.scratch.clone();
             places.make_scratch(&tmp).unwrap();
 
-            assert_eq!(
-                places.remove_unnamed(listed).unwrap(),
-                vec![users.clone(), former.clone()]
-            );
+            assert_eq!(places.remove_unnamed(listed).unwrap(), vec![users.clone()]);
             assert!(tmp.is_dir(), "a scratch made after the listing was removed");
-            assert!(!users.exists() && !former.exists());
+            assert!(!users.exists());
         })
     }
 
@@ -2688,9 +2541,6 @@ mod tests {
     struct NoRuns;
 
     impl PlaceRuns for NoRuns {
-        fn any_going(&self, _: &str) -> anyhow::Result<bool> {
-            Ok(false)
-        }
         fn discard(&self, _: &str) -> anyhow::Result<()> {
             Ok(())
         }
