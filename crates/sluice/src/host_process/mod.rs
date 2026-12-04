@@ -2087,6 +2087,7 @@ async fn serve(
                 }
                 take_up.look(hosting);
                 scan_with(hosting, watch.as_mut());
+                unwatched(hosting, watch.as_ref());
                 runs_changed(hosting, &registry, watch.as_mut());
                 send_room(hosting, telemetry, &mut sent, &mut names);
                 hosting.worktree_events.all();
@@ -2251,6 +2252,20 @@ fn watch_runs(registry: &crate::host_count::HostCount, watch: Option<&mut watch:
     };
     let dirs = registry.run_dirs().unwrap_or_default();
     w.runs(registry.dir(), &dirs);
+}
+
+/// The minute's backstop of each repository something follows whose
+/// files `watch` does not see, or of every one where the host process
+/// holds no watch: read as a file event has it read, so its followers get
+/// the change no event told of (design D6 of the change
+/// `sluice-host-answers-every-read`). A repository the watch sees is read
+/// at its own events alone.
+fn unwatched(hosting: &Hosting, watch: Option<&watch::Watch>) {
+    for repository in hosting.tasks.followed() {
+        if !watch.is_some_and(|w| w.sees(&repository)) {
+            hosting.tasks.event(&repository);
+        }
+    }
 }
 
 /// 135 (design D4): [`scan_with`], with no watch to keep.
