@@ -80,6 +80,15 @@
               # LiveStore's Rust client (the drive's store).
               outputHashes."livestore-0.0.0" = "sha256-xty8D/x79vKqFaaip14B9lIQFM25SILwKBTH+XaM90k=";
             };
+            # bindgen's libclang and C headers from nixpkgs, on Linux alone.
+            # LiveStore's crates turn on rusqlite's `session` feature, which
+            # turns on libsqlite3-sys's `buildtime_bindgen`, so bindgen runs
+            # at each build. In the sandbox on Linux it finds no libclang
+            # without the hook. On macOS the package builds as it did, and
+            # its derivation is the one it was.
+            nativeBuildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              platform.bindgenHook
+            ];
             cargoBuildFlags = [
               "-p"
               "sluice"
