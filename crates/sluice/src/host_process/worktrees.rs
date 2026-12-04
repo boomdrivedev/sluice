@@ -179,8 +179,12 @@ pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<Worktr
         // Watched and held as a watch's `add` of the folder holds it, so
         // its events and its documents come; where the host passes only
         // when asked, its first document is asked now, as an `add` asks
-        // it (D14).
-        super::note(&held, &repository);
+        // it (D14). A follow is a read: the repository is noted in no index,
+        // and one no change noted is looked at alone
+        // (`a-read-of-sluice-changes-nothing`; design D5 of the change
+        // `a-read-changes-nothing`).
+        held.tasks.watched(&repository);
+        super::watch_files(&held, &repository);
         let events = held.worktree_events.subscribe(&repository);
         let documents = held.tasks.documents(&repository);
         let _held = held
