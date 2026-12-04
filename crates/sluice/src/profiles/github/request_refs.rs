@@ -41,6 +41,10 @@ pub trait RemoteRefs {
     /// The remote's ref `src` fetched into the host's ref `dst`, `None`
     /// where the remote has no such ref.
     fn fetch_ref(&self, src: &str, dst: &str) -> Result<Option<Rev>>;
+    /// The commit `rev` fetched by its id into the host's ref `dst`,
+    /// whichever of the remote's refs holds it, `None` where the remote
+    /// serves no such commit.
+    fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>>;
     /// `rev` pushed to the remote's `branch`, whatever it held.
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()>;
 }
@@ -56,6 +60,10 @@ impl RemoteRefs for PushedRefs {
 
     fn fetch_ref(&self, src: &str, dst: &str) -> Result<Option<Rev>> {
         PushedRefs::fetch_ref(self, src, dst)
+    }
+
+    fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>> {
+        PushedRefs::fetch_commit(self, rev, dst)
     }
 
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {

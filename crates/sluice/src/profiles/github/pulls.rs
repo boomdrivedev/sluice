@@ -28,7 +28,8 @@
 //! follows its own requests by GitHub's word and sluice's check on their
 //! heads (records 0095, 0096; design D21, D25).
 //!
-//! The driver's `session("pull/<n>")` fetches `refs/pull/<n>/head`; its
+//! The driver's `session("pull/<n>")` fetches the head GitHub's API
+//! names for the request, never by GitHub's `refs/pull/<n>/head`; its
 //! `notify` posts the outcome and, when a pull request is sent back,
 //! comments once. Intake moves no branch (rule core.4): it fetches heads
 //! and asks the core to submit, forecast and withdraw, as any driver does.
@@ -1857,7 +1858,15 @@ impl Pulls {
         Ok(())
     }
 
-    /// The pull request's head on this host, fetched unless it is here.
+    /// The pull request's head on this host: the commit GitHub's API names
+    /// for it, fetched unless it is here. Its branch, one of this
+    /// repository's (`a-request-from-a-fork-is-never-submitted@5eb13c6cf7e1`),
+    /// is fetched first, and where it holds another commit, the commit is
+    /// fetched by its id. GitHub's `refs/pull/<n>/head` is never asked:
+    /// GitHub can leave it behind the head its API names for a long time,
+    /// through a base re-set, a close and a reopen, while the branch holds
+    /// that head. A head that moved is refused only where the commit the
+    /// API names cannot be fetched.
     fn fetch_head(&self, pushed: &dyn RemoteRefs, p: &Pull) -> Result<Rev> {
         let local = self.head_ref(pushed.name(), p.number);
         if let Some(r) = pushed.read_ref(&local)? {
@@ -1865,18 +1874,25 @@ impl Pulls {
                 return Ok(r);
             }
         }
-        let got = pushed
-            .fetch_ref(&format!("refs/pull/{}/head", p.number), &local)?
-            .ok_or_else(|| anyhow!("{} has no head on {}", place(p.number), pushed.name()))?;
-        if got.0 != p.head {
-            bail!(
+        let branch = match p.head_ref.is_empty() {
+            true => None,
+            false => pushed.fetch_ref(&format!("refs/heads/{}", p.head_ref), &local)?,
+        };
+        if let Some(b) = branch.as_ref().filter(|b| b.0 == p.head) {
+            return Ok(b.clone());
+        }
+        if let Some(got) = pushed.fetch_commit(&Rev::new(&p.head), &local)? {
+            return Ok(got);
+        }
+        match branch {
+            Some(moved) => bail!(
                 "{} moved to {} while sluice read it at {}; the next round takes its new head",
                 place(p.number),
-                got.short(),
+                moved.short(),
                 &p.head[..p.head.len().min(7)]
-            );
+            ),
+            None => bail!("{} has no head on {}", place(p.number), pushed.name()),
         }
-        Ok(got)
     }
 
     /// Where a pull request's head is kept on this host.
