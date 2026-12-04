@@ -23,8 +23,7 @@
 //! (71; rule core.49; record 0087): its entry is named for the admission
 //! and names, until the run begins, a run directory under the registry
 //! that never exists, and is written again with the run's own once it
-//! begins. An older sluice names its entries by their run directories;
-//! the names only keep entries apart.
+//! begins.
 //!
 //! An entry counts while its hold is locked or a supervisor holds its run
 //! directory (`crate::runs`). One that is neither, a run that ended or a
@@ -79,10 +78,9 @@ pub struct Entry {
     pub pid: u32,
     /// When it was admitted, RFC 3339.
     pub admitted: String,
-    /// 154: the branch its run is held for; `None` for an older sluice's,
-    /// which counts toward the bound under no branch (design D6 of
+    /// 154: the branch its run is held for; `None` for a run held for no
+    /// branch, which counts toward the bound under none (design D6 of
     /// `each-submission-shows-its-wait-and-its-test`).
-    #[serde(default)]
     pub branch: Option<String>,
 }
 
@@ -451,48 +449,6 @@ mod tests {
             assert!(!named(&count).contains(&b));
             let third = count.admit(&entry(Kind::Queue, &c), 2).unwrap();
             assert!(third.is_some());
-        })
-    }
-
-    /// 71 (record 0087; design D12): the host process's room counts an
-    /// older sluice's admission through the registry, and its own parts
-    /// are counted by an older sluice's.
-    #[test]
-    fn a_room_counts_an_older_sluices_admission() {
-        crate::in_kit(|kit, _| {
-            use crate::host_process::room::{Asked, Asker, Room};
-            let s = Scratch::new(kit.state(), "older");
-            let older = s.run_dir("older");
-            let repository = s.0.join("repo");
-            let now = tokio::time::Instant::now();
-            let mut room = Room::over(s.count(), 1, 0);
-            let admitted = s
-                .count()
-                .admit(&entry(Kind::Session, &older), 1)
-                .unwrap()
-                .expect("the older sluice's exec is admitted");
-            let asker = Asker::Queue(repository.clone());
-            assert!(matches!(
-                room.ask(&asker, &repository, None, now).unwrap(),
-                Asked::Refused(_)
-            ));
-            drop(admitted);
-            let Asked::Held(id) = room.ask(&asker, &repository, None, now).unwrap() else {
-                panic!("the room is free once the older run's start failed");
-            };
-            assert!(
-                s.count()
-                    .admit(&entry(Kind::Session, &older), 1)
-                    .unwrap()
-                    .is_none(),
-                "the room's part counts for the older sluice"
-            );
-            room.give_back(id);
-            assert!(s
-                .count()
-                .admit(&entry(Kind::Session, &older), 1)
-                .unwrap()
-                .is_some());
         })
     }
 

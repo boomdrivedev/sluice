@@ -13,7 +13,7 @@ Nothing takes the place of what each task removes.
 
 ## 2. The host's record of running checks
 
-- [ ] 2.1 Drop an older sluice from `host_count.rs` and `host_process/room.rs`: the module and field documentation, the comment on an admission the registry refused, and `a_room_counts_an_older_sluices_admission`. An entry with no branch is one admitted for no branch. True when `cargo test -p sluice --lib host_count host_process::room` passes.
+- [x] 2.1 Drop an older sluice from `host_count.rs` and `host_process/room.rs`: the module and field documentation, the comment on an admission the registry refused, and `a_room_counts_an_older_sluices_admission`. An entry with no branch is one admitted for no branch. True when `cargo test -p sluice --lib host_count host_process::room` passes.
 
 ## 3. A checkout's scratch and method
 
