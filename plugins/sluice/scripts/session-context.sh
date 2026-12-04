@@ -48,6 +48,17 @@ case $doc in
     # shellcheck disable=SC2016 # backticks are the text
     say 'This repository may land work through sluice, a merge queue, but the installed sluice is older than this plugin, which needs `sluice protect --list`: the setting-up-sluice skill upgrades it.'
   fi
+  # A read starts no sluice host (the change `a-read-changes-nothing`,
+  # design D7): with none running, the patterns cannot be read, and the
+  # session is still told how work lands.
+  case $doc in
+  *'no sluice host runs'*)
+    if [ "$code" -eq 3 ] && [ -f "$top/.config/sluice.toml" ]; then
+      # shellcheck disable=SC2016 # backticks are the text
+      say 'This repository lands work through sluice, a merge queue, but no sluice host runs on this host to read which branches it protects. Never merge or push onto a branch that sluice lands on: commit your work and land it with `sluice submit <branch> --no-wait --json` from your worktree, which starts sluice host. The using-sluice skill has the details.'
+    fi
+    ;;
+  esac
   exit 0
   ;;
 esac
