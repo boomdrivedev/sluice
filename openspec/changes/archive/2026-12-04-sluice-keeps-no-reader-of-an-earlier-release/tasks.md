@@ -30,4 +30,4 @@ Nothing takes the place of what each task removes.
 
 ## 6. The gate
 
-- [ ] 6.1 Validate with `openspec validate sluice-keeps-no-reader-of-an-earlier-release --strict`, and run `sluice exec bolt/sluice-reads-no-earlier-releases-state`. True when both pass.
+- [x] 6.1 Validate with `openspec validate sluice-keeps-no-reader-of-an-earlier-release --strict`, and run `sluice exec bolt/sluice-reads-no-earlier-releases-state`. True when both pass.

@@ -410,28 +410,6 @@ read by its exit alone (89, 92; rule core.16; record 0097).
 - **THEN** the command's fail is its own, and the system is not read
   after it (`a_session_run_failed_after_a_switch_records_no_fail`)
 
-### Requirement: A host whose system Nix doesn't manage is read as before
-
-On a host where `/run/current-system` is no link, sluice SHALL read
-nothing of the host's system, before a run or after one, and every run
-SHALL be read as before. A run started by a sluice that noted no system
-SHALL be read as before too (84; record 0097).
-
-#### Scenario: No Nix system
-
-- **WHEN** a host has no `/run/current-system`, and a test of `main`'s
-  combination fails
-- **THEN** the fail is recorded under its key and blamed as before
-  (`a_host_nix_does_not_manage_reads_nothing_and_blames_as_before`)
-
-#### Scenario: A run an older sluice started
-
-- **WHEN** a run started by a sluice that noted no system ends with a
-  failed test, on a host whose system was switched since
-- **THEN** the fail is recorded under its key and blamed as before
-  (`a_run_noted_with_no_system_reads_no_switch` in
-  `crates/sluice/src/profiles/checks.rs`)
-
 ### Requirement: Whether the host's system was switched is read only from the host
 
 Whether the host's system was switched during a run SHALL be read only
@@ -448,3 +426,25 @@ repository runs (84; rules core.37, core.38; record 0097).
 - **THEN** the fail is recorded under its key and blamed as any fail is
   (`a_check_that_says_the_system_was_switched_while_it_stood_is_recorded_as_failed`
   in `crates/sluice/tests/exec.rs`)
+
+### Requirement: A run with no system noted is read as before
+
+On a host where `/run/current-system` is no link, sluice SHALL read
+nothing of the host's system, before a run or after one, and every run
+SHALL be read as before. A run that noted no system as it began SHALL
+read no switch, whatever the link names after it (84; record 0097).
+
+#### Scenario: No Nix system
+
+- **WHEN** a host has no `/run/current-system`, and a test of `main`'s
+  combination fails
+- **THEN** the fail is recorded under its key and blamed as before
+  (`a_host_nix_does_not_manage_reads_nothing_and_blames_as_before`)
+
+#### Scenario: A run that noted no system
+
+- **WHEN** a run that noted no system as it began ends with a failed
+  test, and the link names a system after it
+- **THEN** no switch is read
+  (`a_run_noted_with_no_system_reads_no_switch` in
+  `crates/sluice/src/profiles/checks.rs`)
