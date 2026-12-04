@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 1,
+  "branch": "bolt/sluice-reads-no-earlier-releases-state",
+  "head": "0aacc76a666a4322786134236500986d59987000",
+  "from": {
+    "agent": "chore/sluice-keeps-no-reader-of-an-earlier-release",
+    "worktree": "chore/sluice-keeps-no-reader-of-an-earlier-release",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-keeps-no-reader-of-an-earlier-release",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-04T19:44:15Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "8ce2610e1694932328e7fa1275ad0a55b6137c55",
+    "on": "6c62311040b06706cd8c4334a6d564cefff65f2d",
+    "submissions": [
+      1
+    ]
+  },
+  "result": "passed",
+  "landed_as": "4985738a4ae8b744324e48e930ced9d15e8a1612",
+  "drive": "local",
+  "under_test_ms": 118000
+}
