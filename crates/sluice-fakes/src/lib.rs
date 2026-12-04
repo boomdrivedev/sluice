@@ -2267,6 +2267,18 @@ impl World {
             .insert(HOME_FILE.into(), sluice_core::records::to_document(doc));
     }
 
+    /// `branch`'s record file `path` as another host wrote it, `bytes`
+    /// whole, in the home this host's reads of it are routed to: a write
+    /// of its own, moving the version, as a host of another release writes
+    /// records this one may not read (26).
+    pub fn put_file(&self, branch: &str, path: &str, bytes: &[u8]) {
+        let mut inner = self.0.locked();
+        let home = World::route(&inner, branch).expect("the branch's records have one home");
+        let line = inner.lines.entry((home, branch.to_string())).or_default();
+        line.files.insert(path.into(), bytes.to_vec());
+        line.version += 1;
+    }
+
     /// Record 0122 (design D3): how many carries wrote anything.
     pub fn carries(&self) -> usize {
         self.0.locked().carries

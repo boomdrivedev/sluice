@@ -2317,11 +2317,8 @@ impl Task {
         .map_err(|e| format!("{e:#}"));
         match &report {
             Ok(r) => {
-                for line in &r.lines {
-                    log(&format!("{}: {line}", self.repository));
-                }
-                for (branch, words) in &r.failed {
-                    log(&format!("{}: {branch}: {words}", self.repository));
+                for line in r.logged(&self.repository) {
+                    log(&line);
                 }
                 self.in_play = r.in_play && !r.no_sluice;
             }

@@ -106,6 +106,21 @@ pub struct Report {
     pub stale: BTreeMap<String, sluice_seams::ReadRefused>,
 }
 
+impl Report {
+    /// What the host process's log takes of this pass of `repository`:
+    /// each line the pass said, and nothing more. A branch it passed by is
+    /// in the log only as the pass said it, once while its words stand,
+    /// never at each pass that passes it by
+    /// (`a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`).
+    /// `failed` names each branch of this pass for its followers alone.
+    pub fn logged(&self, repository: &str) -> Vec<String> {
+        self.lines
+            .iter()
+            .map(|line| format!("{repository}: {line}"))
+            .collect()
+    }
+}
+
 /// One pass of the repository `s` and `host` bind (64, 129). It asks
 /// each remote that keeps branches' records where `asks`, and otherwise
 /// reads them as the binding's last ask fetched them, which a binding that

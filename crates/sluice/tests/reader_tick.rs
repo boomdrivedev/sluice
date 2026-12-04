@@ -169,3 +169,107 @@ fn an_idle_pass_reads_no_branchs_view() {
         "an idle pass read a branch's revision past its intake's, or a file of it"
     );
 }
+
+/// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181` (26, rule
+/// core.14): a branch whose records this release cannot read is refused
+/// alone. On deneb on 2026-12-03, WilldanGroup/switchboard-kit's `main`
+/// held a run `testing`, as sluice 0.93.2 wrote it, and the host
+/// process's log named the branch at each pass, 2,073 lines that day.
+/// Each pass passes the branch by in the words it was refused with, the
+/// log says so once while those words stand, no pass writes to the
+/// branch, and the work of every other branch lands.
+#[test]
+fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
+    use sluice_core::ops::{SubmitHead, SubmitRequest};
+    use sluice_core::records::{BranchDoc, State};
+    const REFUSED: &str = "main";
+    const OTHER: &str = "bolt/x";
+    const REPOSITORY: &str = "/repositories/kit.git";
+    const POLICY: &str = "[branches.main]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n\n[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
+    let f = sluice_fakes::Fakes::new();
+    for branch in [REFUSED, OTHER] {
+        f.world.init(
+            branch,
+            &[(".config/sluice.toml", POLICY), ("lib/a.py", "a")],
+        );
+    }
+    f.world.task("lib:test", "lib/");
+    // `main`'s records as a host of sluice 0.93.2 wrote them: a
+    // combination under test whose run is `testing`, a state this release
+    // has no more.
+    let tip = f.world.tip(REFUSED);
+    let mut doc = serde_json::to_value(BranchDoc::new(REFUSED)).unwrap();
+    doc["candidates"] = serde_json::json!([{
+        "id": "c1",
+        "on": tip,
+        "submissions": [1],
+        "revision": tip,
+        "state": "testing",
+        "runs": [{ "checks": ["#gate"], "state": "testing" }],
+    }]);
+    f.world.put_file(
+        REFUSED,
+        "branch.json",
+        &serde_json::to_vec_pretty(&doc).unwrap(),
+    );
+    let records = (f.world.files(REFUSED), f.world.version(REFUSED));
+    let head = f
+        .world
+        .work(&f.world.tip(OTHER), &[("lib/a.py", Some("b"))]);
+    f.world.session("unit/a", "agent-a", &head);
+    let host = support::FakeHost::new(f.world.clone(), 0);
+    let s = sluice_core::Sluice::new(f.seams(), &f.clock).as_peer(sluice::exec::Host::peer(&host));
+    let id = s
+        .submit(&SubmitRequest {
+            head: SubmitHead::Worktree("unit/a".into()),
+            branch: OTHER.into(),
+            after: vec![],
+            priority: 0,
+            subject: None,
+            trace: None,
+            drive: None,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    let mut kept = sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
+    let mut logged: Vec<String> = Vec::new();
+    let mut words = None;
+    for _ in 0..20 {
+        let released = sluice::host_process::pass::release(&s);
+        let report =
+            sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
+                .unwrap();
+        assert_eq!(
+            report.failed.keys().collect::<Vec<_>>(),
+            [REFUSED],
+            "{report:?}"
+        );
+        assert!(report.in_play, "a branch that cannot be read is in play");
+        let said = &report.failed[REFUSED];
+        assert!(said.contains("unknown variant `testing`"), "{said}");
+        words = Some(said.clone());
+        logged.extend(report.logged(REPOSITORY));
+    }
+    let words = words.unwrap();
+    assert_eq!(
+        s.state(id).unwrap().map(|sub| sub.state),
+        Some(State::Landed),
+        "{OTHER}'s submission lands past {REFUSED}"
+    );
+    assert_eq!(
+        logged
+            .iter()
+            .filter(|l| l.contains(REFUSED) || l.contains(&words))
+            .collect::<Vec<_>>(),
+        [&format!(
+            "{REPOSITORY}: {REFUSED} could not be read, passed by: {words}"
+        )],
+        "said once in twenty passes"
+    );
+    assert_eq!(
+        (f.world.files(REFUSED), f.world.version(REFUSED)),
+        records,
+        "no pass wrote to {REFUSED}"
+    );
+}
