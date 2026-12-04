@@ -8,8 +8,8 @@ Nothing takes the place of what each task removes.
 
 ## 1. A pull request's check and a hand-over's withdrawal
 
-- [ ] 1.1 Read a check with no block as open in `told`, and drop `held_title`'s, `BLAMED`'s and `CONFLICTED`'s reading of a check's title; they stay the titles sluice writes. Rewrite `the_fields_decide_over_the_words` and `a_request_across_hosts_reads_as_its_check_says` for a check with no block read as open, and remove `an_older_sluices_check_reads_by_its_words` from `crates/sluice/tests/requests.rs`. True when `cargo test -p sluice --lib profiles::github::pulls` passes.
-- [ ] 1.2 Remove `named_no_host`, so a withdrawal is a hand-over only where its record names `handed_over_to`. Fold `an_older_hand_overs_withdrawal_reads_as_it_was` into `a_hand_overs_withdrawal_holds_no_request` as the request-intake-host spec's "A hand-over's words with no host named". True when `cargo test -p sluice --lib profiles::github::pulls::tests::a_hand_overs_withdrawal_holds_no_request` passes.
+- [x] 1.1 Read a check with no block as open in `told`, and drop `held_title`'s, `BLAMED`'s and `CONFLICTED`'s reading of a check's title; they stay the titles sluice writes. Rewrite `the_fields_decide_over_the_words` and `a_request_across_hosts_reads_as_its_check_says` for a check with no block read as open, and remove `an_older_sluices_check_reads_by_its_words` from `crates/sluice/tests/requests.rs`. True when `cargo test -p sluice --lib profiles::github::pulls` passes.
+- [x] 1.2 Remove `named_no_host`, so a withdrawal is a hand-over only where its record names `handed_over_to`. Fold `an_older_hand_overs_withdrawal_reads_as_it_was` into `a_hand_overs_withdrawal_holds_no_request` as the request-intake-host spec's "A hand-over's words with no host named". True when `cargo test -p sluice --lib profiles::github::pulls::tests::a_hand_overs_withdrawal_holds_no_request` passes.
 
 ## 2. The host's record of running checks
 
