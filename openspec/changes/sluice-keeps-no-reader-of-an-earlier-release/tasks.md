@@ -22,7 +22,7 @@ Nothing takes the place of what each task removes.
 
 ## 4. A run's request
 
-- [ ] 4.1 Make a run's `started_ms` a time its request must name, and a moon run's `store` a path its request must name, with no reading of a moon run's manifests in its place's `.moon/cache` alone for a request that names none. Drop an older sluice from the documentation of `deps`, `nix_system` and `mark`. Rewrite `a_run_noted_with_no_system_reads_no_switch` for a run on a host Nix doesn't manage, and `moon.rs`'s `a_run_with_no_map_reads_a_skipped_target_as_before` for a run its time limit ended. True when `cargo test -p sluice --lib profiles::checks profiles::moon` passes.
+- [x] 4.1 Make a run's `started_ms` a time its request must name, and a moon run's `store` a path its request must name, with no reading of a moon run's manifests in its place's `.moon/cache` alone for a request that names none. Drop an older sluice from the documentation of `deps`, `nix_system` and `mark`. Rewrite `a_run_noted_with_no_system_reads_no_switch` for a run on a host Nix doesn't manage, and `moon.rs`'s `a_run_with_no_map_reads_a_skipped_target_as_before` for a run its time limit ended. True when `cargo test -p sluice --lib profiles::checks profiles::moon` passes.
 
 ## 5. The site
 

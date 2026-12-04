@@ -1082,8 +1082,8 @@ impl<'a> Action<'a> {
 /// otherwise not run, naming the first that could not run; otherwise left
 /// without a result (15). A target the report does not name as skipped,
 /// one moon keeps out of its CI mode among them (ADR 0044), was skipped
-/// for nothing it depends on, and an empty `deps`, as a run an older
-/// sluice started has, reads nothing through a dependency.
+/// for nothing it depends on, and an empty `deps`, as a run its time
+/// limit ended is read with, reads nothing through a dependency (66).
 fn read_report(
     report: &Value,
     targets: &[String],
@@ -3051,10 +3051,10 @@ mod tests {
         );
     }
 
-    /// 15, 149: with no map, as a run an older sluice started has, a
+    /// 15, 66, 149: with no map, as a run its time limit ended is read, a
     /// skipped target is read through nothing and left without a result.
     #[test]
-    fn a_run_with_no_map_reads_a_skipped_target_as_before() {
+    fn a_run_read_with_no_map_reads_a_skipped_target_through_nothing() {
         let report = run_report(vec![
             failed("api:integration", "a1"),
             skipped("root:integration"),
@@ -3893,9 +3893,8 @@ mod tests {
         }
 
         impl Run {
-            /// The run, recorded with no store of its own, so moon keeps its
-            /// manifests in the place's `.moon/cache`, where moon's
-            /// manifests of both tasks are.
+            /// The run, recorded with the place's `.moon/cache` as its
+            /// store, where moon's manifests of both tasks are.
             fn new(kit: &weir_resident::kit::Kit, name: &str) -> Run {
                 let repo = ScratchRepo::new(kit.state(), name);
                 let revision = repo.commit(&[], &FILES);
@@ -3925,7 +3924,7 @@ mod tests {
                     alpha,
                     beta,
                 };
-                run.record(None);
+                run.record(&run.own());
                 run
             }
 
@@ -3939,21 +3938,20 @@ mod tests {
             }
 
             /// The run's request, as the profile writes it when the run
-            /// starts.
-            fn record(&self, store: Option<&Path>) {
+            /// starts, naming `store` as where moon keeps its manifests.
+            fn record(&self, store: &Path) {
                 let dir = self.checks.runs().dir("p1");
                 std::fs::create_dir_all(&dir).unwrap();
-                let mut meta = serde_json::json!({
+                let meta = serde_json::json!({
                     "runner": "moon",
                     "revision": self.revision.as_str(),
                     "place": self.place(),
                     "targets": ["alpha:test", "beta:test"],
                     "executor": {"kind": "open", "confined": false},
                     "host": "h",
+                    "started_ms": 1_780_000_000_000_i64,
+                    "store": store,
                 });
-                if let Some(store) = store {
-                    meta["store"] = serde_json::json!(store);
-                }
                 let request = crate::runs::Request {
                     argv: vec!["moon".into()],
                     cwd: self.place().to_path_buf(),
@@ -4222,7 +4220,7 @@ mod tests {
                 let shared = kit.state().join("unit-moon-shared");
                 std::fs::create_dir_all(shared.join("blobs")).unwrap();
                 let r = Run::new(&kit, "moon-checkout-store");
-                r.record(Some(&shared));
+                r.record(&shared);
                 let report = r.report();
                 let proof = r.checks.proven(&r.handle(), &report).unwrap();
                 assert_eq!(sorted(proof.proven), ["alpha:test", "beta:test"]);
