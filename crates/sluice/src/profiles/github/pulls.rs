@@ -2154,19 +2154,7 @@ fn handed_over(e: &Submission) -> bool {
     let Some(w) = e.withdrawn.as_ref().filter(|_| e.state == State::Withdrawn) else {
         return false;
     };
-    w.handed_over_to.is_some() || named_no_host(w, &e.branch)
-}
-
-/// A hand-over's withdrawal as a sluice that named no host in its record
-/// wrote it, 0.60.0 to 0.70.2: in the words it gave every hand-over and
-/// no other withdrawal, `<host> takes <branch>'s pull requests in`, or
-/// `another host takes ...` before 0.70.1, which are all such a record
-/// says of it. It is read as that sluice read it, holding no request,
-/// as 120 has every hand-over's withdrawal (design D2).
-fn named_no_host(w: &sluice_core::records::Withdrawal, branch: &str) -> bool {
-    w.handed_over_to.is_none()
-        && w.by
-            .ends_with(&format!(" takes {branch}'s pull requests in"))
+    w.handed_over_to.is_some()
 }
 
 /// Who a resubmission's withdrawal names: the core withdraws the earlier
@@ -2177,16 +2165,13 @@ const RESUBMISSION: &str = "resubmission";
 /// submission left the queue.
 const NEXT_SUBMIT: &str = "the next submit";
 
-/// The title of sluice's check on a pull request held for [`NEXT_SUBMIT`],
-/// which a host that does not take the requests in reads it by (record
-/// 0096).
+/// The title of sluice's check on a pull request held for [`NEXT_SUBMIT`].
 fn held_title() -> String {
     format!("waiting: {NEXT_SUBMIT}")
 }
 
 /// How the title of sluice's check on a pull request blamed begins, and on
-/// one in conflict, which a host that does not take the requests in reads
-/// it by (record 0096).
+/// one in conflict.
 const BLAMED: &str = "failed: ";
 const CONFLICTED: &str = "conflict: ";
 
@@ -2409,8 +2394,7 @@ fn queue_at(host: &str, at: Option<&Submission>, status: &sluice_core::Status) -
 }
 
 /// D1: the queue a check's summary carries in its last block; `None`
-/// where it carries none, as an older sluice posted it, or where that
-/// block does not read.
+/// where it carries none, or where that block does not read.
 pub fn queue_of(summary: &str) -> Option<Queue> {
     let rest = &summary[summary.rfind(QUEUE_BLOCK)? + QUEUE_BLOCK.len()..];
     serde_json::from_str(&rest[..rest.find(" -->")?]).ok()
@@ -2432,31 +2416,23 @@ enum Told {
     Held,
 }
 
-/// Design D6: the fields decide over the words. A check that carries its
-/// block is read from it alone: waiting for the next submit is held,
-/// taken in and `failed` or `conflict` is sent back, `landed` is landed,
-/// and anything else is open, whatever GitHub kept of a run it completed
-/// earlier. A check with no block, as an older sluice posted it, is read
-/// by its title, never its status, as record 0096 reads it: `failed: …`
-/// sent back, `conflict: …` sent back as a conflict, and `waiting: the
-/// next submit` held.
+/// Design D6: the fields decide over the words. A check is read from its
+/// block alone: waiting for the next submit is held, taken in and
+/// `failed` or `conflict` is sent back, `landed` is landed, and anything
+/// else is open, whatever GitHub kept of a run it completed earlier or
+/// the check's title says. A check with no block is open.
 fn told(posting: Option<&Posting>) -> Told {
-    let Some(posting) = posting else {
+    let Some(q) = posting.and_then(|p| queue_of(&p.summary)) else {
         return Told::Open;
     };
-    match queue_of(&posting.summary) {
-        Some(q) if q.waits_for.iter().any(|w| w == NEXT_SUBMIT) => Told::Held,
-        Some(q) if q.taken_in => match q.state.as_deref() {
-            Some("landed") => Told::Landed,
-            Some("failed") => Told::SentBack { conflict: false },
-            Some("conflict") => Told::SentBack { conflict: true },
-            _ => Told::Open,
-        },
-        Some(_) => Told::Open,
-        None if posting.title == held_title() => Told::Held,
-        None if posting.title.starts_with(BLAMED) => Told::SentBack { conflict: false },
-        None if posting.title.starts_with(CONFLICTED) => Told::SentBack { conflict: true },
-        None => Told::Open,
+    if q.waits_for.iter().any(|w| w == NEXT_SUBMIT) {
+        return Told::Held;
+    }
+    match q.state.as_deref().filter(|_| q.taken_in) {
+        Some("landed") => Told::Landed,
+        Some("failed") => Told::SentBack { conflict: false },
+        Some("conflict") => Told::SentBack { conflict: true },
+        _ => Told::Open,
     }
 }
 
@@ -5225,11 +5201,11 @@ mod tests {
     }
 
     /// D1: a reader takes the last block of a check's summary, and reads
-    /// none in a check an older sluice posted, or in one whose block does
-    /// not read; a `>` in a field never ends the comment; and the words a
-    /// wait prints leave the block out.
+    /// none in a check that carries none, or in one whose block does not
+    /// read; a `>` in a field never ends the comment; and the words a wait
+    /// prints leave the block out.
     #[test]
-    fn a_queue_block_reads_back_and_an_older_check_has_none() {
+    fn a_queue_block_reads_back_and_a_check_with_none_reads_none() {
         let mut q = queue_at("b", None, &status_of(&[]));
         q.waits_for = vec!["ci/a->b".into()];
         let summary = summed(&q, "Needs `ci/a->b` on this commit before sluice takes it.");
@@ -5242,9 +5218,9 @@ mod tests {
             "Waiting to be taken in on b.\n\nNeeds `ci/a->b` on this commit before sluice takes it."
         );
 
-        let older = "In main's queue; it lands once its combination passes.";
-        assert_eq!(queue_of(older), None);
-        assert_eq!(words(older), older);
+        let blockless = "In main's queue; it lands once its combination passes.";
+        assert_eq!(queue_of(blockless), None);
+        assert_eq!(words(blockless), blockless);
         assert_eq!(queue_of("<!-- sluice:queue {\"host\": -->"), None);
         assert_eq!(queue_of("<!-- sluice:queue {\"host\":\"b\"}"), None);
 
@@ -5255,11 +5231,12 @@ mod tests {
     }
 
     /// request-intake-host, "A pull request's state across hosts is read
-    /// from its check's fields": a run GitHub keeps completed as a failure
-    /// whose block reads `testing` is open, the block's `failed`,
+    /// from its check's fields alone": a run GitHub keeps completed as a
+    /// failure whose block reads `testing` is open, the block's `failed`,
     /// `conflict` and `landed` decide whatever the run's status, and its
     /// waiting for the next submit is held whatever its title; a check with
-    /// no block is read by its title, never its status (D6; record 0096).
+    /// no block is open whatever its title and status, the spec's "A check
+    /// with no fields" (D6; record 0096).
     #[test]
     fn the_fields_decide_over_the_words() {
         let posting = |status, title: &str, state: Option<&str>| {
@@ -5305,19 +5282,14 @@ mod tests {
         waiting.summary = summed(&held, "Held.");
         assert_eq!(told(Some(&waiting)), Told::Held);
 
-        assert_eq!(
-            read(Status::Failure, "failed: app:test", None),
-            Told::SentBack { conflict: false }
-        );
-        assert_eq!(
-            read(Status::Failure, "conflict: plan.py", None),
-            Told::SentBack { conflict: true }
-        );
-        assert_eq!(
-            read(Status::Success, "waiting: the next submit", None),
-            Told::Held
-        );
-        assert_eq!(read(Status::Failure, "conflict with #10", None), Told::Open);
+        for (status, title) in [
+            (Status::Failure, "failed: app:test"),
+            (Status::Failure, "conflict: plan.py"),
+            (Status::Success, "waiting: the next submit"),
+            (Status::Failure, "conflict with #10"),
+        ] {
+            assert_eq!(read(status, title, None), Told::Open, "{title}");
+        }
         assert_eq!(read(Status::Success, "landed as abc", None), Told::Open);
         assert_eq!(told(None), Told::Open);
     }
@@ -5370,8 +5342,7 @@ mod tests {
     /// request reads as sluice's check on its head says, whatever status
     /// GitHub keeps for it: each posting sluice makes, with its own status
     /// and with the `Failure` GitHub kept from an earlier one, draft and
-    /// not, read by its fields (D6) and, as an older sluice posted it with
-    /// no block, by its title, where a landed check is open as it says.
+    /// not, read by its fields (D6), and with no block, open.
     #[test]
     fn a_request_across_hosts_reads_as_its_check_says() {
         let names = BTreeMap::from([(12, "#12".to_string())]);
@@ -5527,12 +5498,8 @@ mod tests {
             }
             _ => panic!("neither sent back, landed nor open"),
         };
-        // As an older sluice posted it, with no block: read by its title,
-        // where landed is open as it says.
-        let older = |r: &Read| match r {
-            Read::Landed(t) => Read::Open(t.clone()),
-            r => r.clone(),
-        };
+        // With no block: open as its title says, whatever the title.
+        let open = |p: &Posting| Read::Open(p.title.clone());
         for (shown, as_draft, out_of_draft) in cases {
             let own = shown.posting.clone();
             assert!(queue_of(&own.summary).is_some(), "{}", own.title);
@@ -5542,7 +5509,7 @@ mod tests {
             };
             let forms = [
                 (own, as_draft.clone(), out_of_draft.clone()),
-                (unblocked, older(&as_draft), older(&out_of_draft)),
+                (unblocked.clone(), open(&unblocked), open(&unblocked)),
             ];
             for (form, as_draft, out_of_draft) in forms {
                 let sticky = Posting {
@@ -5895,9 +5862,17 @@ mod tests {
             ..p.clone()
         };
         assert!(!is_held(&draft, Some(&e), &[], || panic!("no timeline is read")).unwrap());
-        // Any other withdrawal holds it as before: the operator's, its
-        // agent's at a close, a resubmission's that a ready mark preceded.
-        for by in ["operator", "planner", "unit/a"] {
+        // Any other withdrawal holds it as before, whatever its words: the
+        // operator's, its agent's at a close, a resubmission's that a ready
+        // mark preceded, and one in a hand-over's words that names no host,
+        // the request-intake-host spec's "A hand-over's words with no host
+        // named".
+        for by in [
+            "operator",
+            "planner",
+            "unit/a",
+            "b takes main's pull requests in",
+        ] {
             let e = withdrawn(serde_json::json!({ "by": by, "at": "2026-11-06T21:17:42Z" }));
             assert!(!handed_over(&e), "{by}");
             assert!(left_unlanded(&e), "{by}");
@@ -5906,34 +5881,6 @@ mod tests {
                 "{by}"
             );
         }
-    }
-
-    /// 120, 137: a hand-over's withdrawal written by a sluice that named no
-    /// host in its record, 0.60.0 to 0.70.2, is read as that sluice read it,
-    /// by the words it gave every hand-over, and holds no request; any
-    /// other record with no host named reads as it was (design D2).
-    #[test]
-    fn an_older_hand_overs_withdrawal_reads_as_it_was() {
-        for by in [
-            "b takes main's pull requests in",
-            "another host takes main's pull requests in",
-        ] {
-            let e = withdrawn(serde_json::json!({ "by": by, "at": "2026-10-30T16:18:13Z" }));
-            assert_eq!(e.withdrawn.as_ref().unwrap().handed_over_to, None);
-            assert!(handed_over(&e), "{by}");
-            assert!(!left_unlanded(&e), "{by}");
-            assert_eq!(withdrawn_by_another(&e), None, "{by}");
-        }
-        // Another branch's words are no hand-over of this one's.
-        let e = withdrawn(serde_json::json!({
-            "by": "b takes bolt/x's pull requests in", "at": "2026-10-30T16:18:13Z",
-        }));
-        assert!(!handed_over(&e));
-        // The operator's, written then, holds as it did.
-        let e = withdrawn(serde_json::json!({ "by": "operator", "at": "2026-10-30T16:18:13Z" }));
-        assert!(!handed_over(&e));
-        assert!(left_unlanded(&e));
-        assert_eq!(withdrawn_by_another(&e), Some("operator"));
         // A submission blamed is no hand-over whatever it says.
         let mut blamed =
             withdrawn(serde_json::json!({ "by": "x", "at": "t", "handed_over_to": "b" }));

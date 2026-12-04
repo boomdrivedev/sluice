@@ -409,8 +409,8 @@ changes.
 sluice on another host reads where the pull request stands from this
 block, not from the check's title or whether GitHub shows the run
 failed. Taken in and `failed` or `conflict` is sent back, `landed` is
-landed, and anything else is still open. A check an older sluice
-posted has no block, so sluice reads its title and whether it failed.
+landed, and anything else is still open, a check with no block among
+them.
 
 The forecast runs no tests. It only checks whether the pull request
 would merge on top of `main` and the queue as they are now, so a

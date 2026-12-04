@@ -3643,29 +3643,6 @@ fn a_run_github_keeps_completed_reads_by_its_block() {
     });
 }
 
-/// request-intake-host, "An older sluice's check": host B's older sluice
-/// posted the check on the head of host A's pull request with no block,
-/// titled `failed: app:test`, and A's wait reads it sent back by its
-/// words, as it did before checks carried their fields (D6).
-#[test]
-fn an_older_sluices_check_reads_by_its_words() {
-    support::in_kit(|kit| {
-        let g = OnGitHub::unled(&kit, "", "");
-        let (w, pull) = g.opened_here_held_by_b("older");
-        let n = pull.number;
-        g.posted_elsewhere(
-            n,
-            &pull.head,
-            Status::Failure,
-            "failed: app:test",
-            "app:test failed. Push a fix and submit again.",
-        );
-        let (code, out) = g.sluice(&["wait", "main", "--worktree", &w, "--timeout", "1m"]);
-        assert_eq!(code, sluice::FAILED, "{out}");
-        assert!(out.contains("failed: app:test"), "{out}");
-    });
-}
-
 /// submission-wait, "Out of time, held on another host": host B holds host
 /// A's pull request as submission 1406, and A's `sluice wait main
 /// --timeout 2s --json` for its worktree exits 5, naming the request, the

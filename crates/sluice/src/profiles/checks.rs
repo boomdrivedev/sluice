@@ -192,32 +192,28 @@ struct Meta {
     host: String,
     /// When the run started, in milliseconds since the epoch: a task's run
     /// record from before it is no end of this run's (ADR 0028).
-    #[serde(default)]
-    started_ms: Option<i64>,
+    started_ms: i64,
     /// `[tests] not_run`: exits by which a check says it could not run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     not_run: Vec<i32>,
     /// `Plan::kept_out`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept_out: Vec<String>,
-    /// `Plan::deps`; a run an older sluice started has none, and reads no
-    /// target through a dependency (149).
+    /// `Plan::deps` (149).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
     /// Where moon keeps the run's manifests, found as the run started
-    /// (design D8); a run recorded without it keeps them in its place's
-    /// `.moon/cache`.
+    /// (design D8); none for another runner's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store: Option<PathBuf>,
     /// 84, record 0097 (design D1, D2): the store path the active
     /// system's link named as the run began, before its checkout was
-    /// equipped; none on a host Nix doesn't manage, and on a run an older
-    /// sluice started, each read as before (D4).
+    /// equipped; none on a host Nix doesn't manage, read as before (D4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nix_system: Option<PathBuf>,
     /// 139, design D4: the mark each refusal rule of a sandboxed run's
-    /// profile carries; none for an open run and for a run an older sluice
-    /// started, whose refusals are never read.
+    /// profile carries; none for an open run, whose refusals are never
+    /// read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
 }
@@ -2214,7 +2210,7 @@ impl Tests for Checks {
             targets: plan.targets,
             executor,
             host: hostname(),
-            started_ms: Some(started_ms),
+            started_ms,
             not_run,
             kept_out: plan.kept_out,
             deps: plan.deps,
@@ -2273,8 +2269,8 @@ impl Tests for Checks {
 
     /// 139, record 0072 (design D6): what the sandbox refused the run,
     /// read from the reports of the run's mark its watch kept, and from
-    /// nothing a check printed (rule core.35). An open run, and a run an
-    /// older sluice started, which carry no mark, answer `None`; a watch
+    /// nothing a check printed (rule core.35). An open run, which carries
+    /// no mark, answers `None`; a watch
     /// that was not ready, or a report that cannot be read, `Unread` with
     /// its words. It runs nothing, so reading a run again reads the same.
     fn refused(&self, run: &RunHandle) -> Result<Refusals> {
@@ -2355,8 +2351,9 @@ impl Tests for Checks {
             // Time-limit-1 66: what ended before the limit keeps its
             // outcome; a task the limit cut off has none, and is named as
             // left without one. One never started is not named.
-            match (meta.runner.as_str(), meta.started_ms, request.limit) {
-                ("moon", Some(started), Some(limit)) => {
+            match (meta.runner.as_str(), request.limit) {
+                ("moon", Some(limit)) => {
+                    let started = meta.started_ms;
                     let out =
                         std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
                     let judged: Vec<String> = meta
@@ -2499,7 +2496,7 @@ impl Tests for Checks {
             });
         }
         let own = meta.place.join(".moon/cache");
-        let store = meta.store.clone().unwrap_or_else(|| own.clone());
+        let store = moon_store(&meta, run)?;
         let blob = |k: &str| {
             super::moon::blob_in(&store, k).or_else(|| {
                 (store != own)
@@ -2587,7 +2584,7 @@ impl Tests for Checks {
             return Ok(());
         }
         let own = meta.place.join(".moon/cache");
-        let store = meta.store.clone().unwrap_or_else(|| own.clone());
+        let store = moon_store(&meta, run)?;
         let read = std::cell::RefCell::new(BTreeMap::new());
         let blob = |k: &str| {
             let bytes = super::moon::blob_in(&store, k).or_else(|| {
@@ -2873,15 +2870,24 @@ impl Tests for Checks {
     }
 }
 
+/// Design D8: where the moon run `run`, recorded as `meta`, keeps its
+/// manifests, which its request names.
+fn moon_store(meta: &Meta, run: &RunHandle) -> Result<PathBuf> {
+    meta.store
+        .clone()
+        .ok_or_else(|| anyhow!("run {} names no store of moon's", run.0))
+}
+
 impl Checks {
     /// ADR 0028: where each check of a moon run has got, from moon's
     /// records in the place and the run's output, as it goes or once it
     /// has ended; nothing for another runner's run, or one moon never
     /// started.
     fn moon_tasks(&self, run: &RunHandle, meta: &Meta) -> Vec<TaskProgress> {
-        let (Some(started), "moon") = (meta.started_ms, meta.runner.as_str()) else {
+        if meta.runner != "moon" {
             return Vec::new();
-        };
+        }
+        let started = meta.started_ms;
         let out = std::fs::read(self.runs.dir(&run.0).join("out.log")).unwrap_or_default();
         let times = self.runs.times(&run.0).unwrap_or_default();
         Moon.progress(&meta.place, &out, &times, &meta.targets, started)
@@ -2991,6 +2997,7 @@ mod tests {
             "targets": targets,
             "executor": {"kind": "open", "confined": false},
             "host": "host-a",
+            "started_ms": 1_780_000_000_000_i64,
             "not_run": not_run,
         }))
         .unwrap()
@@ -3392,11 +3399,12 @@ mod tests {
     }
 
     /// 84, record 0097 (design D2, D4), the host-requirements spec's "A
-    /// run an older sluice started": a run's request an older sluice wrote
-    /// noted no system, and reads no switch whatever the link names now.
+    /// run that noted no system": a run's request that noted no system, as
+    /// on a host Nix doesn't manage, reads no switch whatever the link
+    /// names now.
     #[test]
     fn a_run_noted_with_no_system_reads_no_switch() {
-        let older = serde_json::json!({
+        let noted = serde_json::json!({
             "runner": "moon",
             "revision": "0123456789abcdef0123456789abcdef01234567",
             "place": "/tmp/sluice/try/main/4",
@@ -3405,7 +3413,7 @@ mod tests {
             "host": "a-host",
             "started_ms": 1_780_000_000_000_i64,
         });
-        let meta: Meta = serde_json::from_value(older).unwrap();
+        let meta: Meta = serde_json::from_value(noted).unwrap();
         assert_eq!(meta.nix_system, None);
         for now in [
             Some(Path::new("/nix/store/bbb-darwin-system")),

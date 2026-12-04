@@ -1762,15 +1762,11 @@ hold = "5m"
                 "{e}"
             );
         }
-        let p = Policy::parse(
-            "[checkout]\nmethod = \"git-worktree\"\nports = [\"web\"]\nports_from = 20000\n",
-        )
-        .unwrap();
+        let p = Policy::parse("[checkout]\nports = [\"web\"]\nports_from = 20000\n").unwrap();
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
         assert_eq!(
             p.checkout,
             Settings::from([
-                ("method".into(), Setting::Text("git-worktree".into())),
                 ("ports".into(), Setting::List(vec!["web".into()])),
                 ("ports_from".into(), Setting::Text("20000".into())),
             ])

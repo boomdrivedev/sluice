@@ -4,9 +4,8 @@
 //! by every repository's task and every session's or preview's ask.
 //!
 //! It counts the runs going on the host and the parts held for runs about
-//! to start, through the host's registry where it is given one, so an
-//! older sluice's `sluice exec` counts against it and is counted, and a
-//! room made afresh counts the runs that outlived the process before it.
+//! to start, through the host's registry where it is given one, so a room
+//! made afresh counts the runs that outlived the process before it.
 //! It keeps the runs waiting for room, by kind and repository, and whose
 //! turn the next contested run is.
 //!
@@ -189,8 +188,8 @@ enum Count {
     /// Its own: each run started from a part, until it ends, with the
     /// repository and the branch it was held for.
     Own(BTreeMap<u64, (RunKind, PathBuf, Option<String>)>),
-    /// The host's registry of running checks: every live entry, an older
-    /// sluice's and the parts it holds among them.
+    /// The host's registry of running checks: every live entry, the parts
+    /// it holds among them.
     Registry(HostCount),
 }
 
@@ -237,8 +236,8 @@ impl Room {
 
     /// A room of `bound` runs, `reserved` of them kept for combinations,
     /// counting through the host's registry `registry`: every live entry,
-    /// an older sluice's and the runs that outlived an earlier room among
-    /// them, counts against it.
+    /// the runs that outlived an earlier room among them, counts against
+    /// it.
     pub fn over(registry: HostCount, bound: usize, reserved: usize) -> Room {
         Room {
             count: Count::Registry(registry),
@@ -526,8 +525,8 @@ impl Room {
                 };
                 match r.admit(&entry, limit)? {
                     Some(a) => Some(a),
-                    // An older sluice took the run between the count and
-                    // the admission.
+                    // Another room over the host's registry took the run
+                    // between the count and the admission.
                     None => {
                         if let Asker::Queue(repo) = asker {
                             self.queue_wait(repo, now);
@@ -1054,35 +1053,19 @@ mod tests {
 
     /// 154, design D6 of `each-submission-shows-its-wait-and-its-test`: a
     /// room over the host's registry holds two parts for `main` and one for
-    /// `bolt/x` of one repository, beside an older sluice's entry naming no
-    /// branch; each branch counts its own, and all four count against the
-    /// bound.
+    /// `bolt/x` of one repository, beside one held for no branch; each
+    /// branch counts its own, and all four count against the bound.
     #[test]
     fn the_host_s_running_checks_are_counted_by_branch() {
         crate::in_kit(|kit, _| {
             let dir = kit.state().join("room-by-branch");
             let registry = HostCount::new(dir.join("running"));
-            let older = registry
-                .admit(
-                    &host_count::Entry {
-                        kind: host_count::Kind::Session,
-                        repository: repo(),
-                        place: String::new(),
-                        run_dir: PathBuf::new(),
-                        pid: std::process::id(),
-                        admitted: "2026-11-18T12:00:00Z".into(),
-                        branch: None,
-                    },
-                    4,
-                )
-                .unwrap()
-                .expect("room for the older sluice's run");
             let now = Instant::now();
             let mut room = Room::over(registry, 4, 0);
-            for branch in ["main", "main", "bolt/x"] {
-                match room.ask(&queue(), &repo(), Some(branch), now).unwrap() {
+            for branch in [None, Some("main"), Some("main"), Some("bolt/x")] {
+                match room.ask(&queue(), &repo(), branch, now).unwrap() {
                     Asked::Held(_) => {}
-                    Asked::Refused(why) => panic!("{branch} refused: {why:?}"),
+                    Asked::Refused(why) => panic!("{branch:?} refused: {why:?}"),
                 }
             }
             assert_eq!(
@@ -1093,7 +1076,6 @@ mod tests {
                 ])
             );
             assert_eq!(room.running().unwrap().total(), 4);
-            drop(older);
         })
     }
 

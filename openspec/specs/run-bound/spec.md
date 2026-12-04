@@ -36,9 +36,9 @@ sluice's host process SHALL keep the host's count, each run started, each
 room held and each run waiting, and no other process of this sluice SHALL
 decide whether a run may start (71, 135). A running check SHALL also be
 recorded in the host's state, never in a branch's records, so the next
-host process counts runs that outlived the last, and an older sluice
-counts them and is counted. A record whose run ended, or whose room was
-given back unstarted, SHALL count for nothing (core.11, core.18).
+host process counts runs that outlived the last. A record whose run
+ended, or whose room was given back unstarted, SHALL count for nothing
+(core.11, core.18).
 
 #### Scenario: A killed run frees its part of the bound
 
