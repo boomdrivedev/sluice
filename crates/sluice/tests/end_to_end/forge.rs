@@ -337,6 +337,9 @@ mod tools {
                 .env_remove("GITHUB_TOKEN")
                 .env_remove("GIT_DIR");
             support::stops_host(&kit, &support::env_of(&c));
+            // A check is a read, which starts no host process (the change
+            // `a-read-changes-nothing`).
+            let _host = support::daemon_like(&kit, &c);
             let out = repo.programs().output("sluice", c).unwrap();
             let said = text(&out);
             assert_eq!(out.status.code(), Some(0), "{said}");
@@ -405,6 +408,7 @@ mod tools {
             )
             .unwrap();
             let fake = reached_by_a_command();
+            let host = std::cell::OnceCell::new();
             let check = |token: Option<&str>| {
                 let mut c = Command::new(env!("CARGO_BIN_EXE_sluice"));
                 support::isolated(&mut c, &kit)
@@ -422,6 +426,9 @@ mod tools {
                     None => c.env_remove("GH_TOKEN"),
                 };
                 support::stops_host(&kit, &support::env_of(&c));
+                // A check is a read, which starts no host process (the
+                // change `a-read-changes-nothing`): one daemon serves both.
+                host.get_or_init(|| support::daemon_like(&kit, &c));
                 let mut child = support::started(&kit, "sluice", c);
                 let status = support::ended(&mut child);
                 let said = std::fs::read_to_string(config.join("said")).unwrap()
@@ -609,22 +616,12 @@ mod tools {
         support::in_kit(|kit| {
             let g = OnGitHub::new(&kit, "pr-submit");
             let w = g.session("nf", "nf.txt", "main");
-            // `sluice host`, started on the test's forge and kept running by a
-            // watch's connection, so the commands meet it and start none of
-            // their own on the refusing address.
-            let mut watch = g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir());
-            let (said, given) = std::io::pipe().unwrap();
-            watch
-                .args(["overview", "--json", "--watch"])
-                .stdout(given)
-                .stderr(Stdio::null());
-            let watch = support::started(&kit, "sluice", watch);
-            // Held open with the watch: a watch whose reader is gone ends
-            // at its next line, and its host with it.
-            let mut said = std::io::BufReader::new(said);
-            let mut first = String::new();
-            std::io::BufRead::read_line(&mut said, &mut first).unwrap();
-            assert!(!first.is_empty(), "the watch saw no host process");
+            // `sluice host`, started on the test's forge and kept running as
+            // a daemon, so the commands meet it and start none of their own
+            // on the refusing address; a watch, a read, starts none (the
+            // change `a-read-changes-nothing`).
+            let host =
+                support::daemon_like(&kit, &g.command(env!("CARGO_BIN_EXE_sluice"), g.repo.dir()));
 
             let mut submit = g.command(env!("CARGO_BIN_EXE_sluice"), &w);
             submit
@@ -663,9 +660,8 @@ mod tools {
             let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
                 .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
             assert_eq!(doc["trace"], traceparent, "{doc}");
-            // Dropped, the watch's group is killed whole.
-            drop(watch);
-            drop(said);
+            // Dropped, the daemon's group is killed whole.
+            drop(host);
             let bought = format!("/app/installations/{}/access_tokens", github::INSTALLATION);
             assert_eq!(g.gh.calls("POST", &bought), 1, "{:?}", g.gh.api.requests());
         });

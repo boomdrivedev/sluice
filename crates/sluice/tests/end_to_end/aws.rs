@@ -111,6 +111,9 @@ fn pool_check_reads_aws_as_the_callers_profile() {
             .env("AWS_PROFILE", "caller")
             .env("AWS_REGION", "us-east-1")
             .args(["pool", "check", "main"]);
+        // A check is a read, which starts no host process (the change
+        // `a-read-changes-nothing`).
+        let _host = crate::support::daemon_like(&kit, &c);
         let out = d.output(c);
         let said = format!(
             "{}{}",
