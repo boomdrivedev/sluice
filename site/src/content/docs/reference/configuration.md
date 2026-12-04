@@ -151,9 +151,8 @@ moon, `proto install`, `moon --version` and `moon setup`, and then the
 tests. No git or worktrunk hooks run there. Whatever a test needs before
 it runs goes in the toolchain or in a task the test depends on.
 
-There is one way to make a checkout, so no key names it. An older
-`method = "git-worktree"` is still read; any other `method` is refused
-with the reason.
+There is one way to make a checkout, so no key names it. A `method`,
+`"git-worktree"` among them, is refused with the reason.
 
 A checkout holds its combination and nothing restored from another
 checkout, and saves nothing when it is released. What its tests build is

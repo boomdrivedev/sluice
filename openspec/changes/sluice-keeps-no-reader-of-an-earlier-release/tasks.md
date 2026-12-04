@@ -26,7 +26,7 @@ Nothing takes the place of what each task removes.
 
 ## 5. The site
 
-- [ ] 5.1 Drop from `site/src/content/docs` what the configuration page says of `method = "git-worktree"`, what the state page says of `.tmp/`, and what the pull-requests guide says of a check with no block. True when `vale` reports nothing on the three pages.
+- [x] 5.1 Drop from `site/src/content/docs` what the configuration page says of `method = "git-worktree"`, what the state page says of `.tmp/`, and what the pull-requests guide says of a check with no block. True when `vale` reports nothing on the three pages.
 
 ## 6. The gate
 
