@@ -356,15 +356,17 @@ impl PushedRefs {
 
     /// Fetch `refspec`, whose source is `asked`, pruning what a pattern's
     /// destination holds that the remote lost where `prune` says so.
-    /// `Ok(false)` when the remote has no such ref; a fetch that fails
-    /// otherwise is a [`ReadRefused`] (133).
+    /// `Ok(false)` when the remote has no such ref, or serves no such
+    /// commit where `asked` is a commit's id; a fetch that fails otherwise
+    /// is a [`ReadRefused`] (133).
     pub(crate) fn fetch_spec(&self, asked: &str, refspec: &str, prune: bool) -> Result<bool> {
         self.fetch_specs(asked, &[refspec], prune)
     }
 
     /// [`PushedRefs::fetch_spec`] of every one of `refspecs`, in one fetch
     /// under the retry policy (rule core.29): `Ok(false)` when the remote
-    /// has no ref one of them names exactly, which fetches none of them. A
+    /// has no ref one of them names exactly, or serves no commit one of
+    /// them names by its id, which fetches none of them. A
     /// fetch the forge would not give sluice's identity a credential for is
     /// a [`ReadRefused`] in the forge's words, as one git was refused is
     /// (133; rule core.28).
@@ -377,7 +379,7 @@ impl PushedRefs {
             return Ok(true);
         }
         let said = String::from_utf8_lossy(&out.stderr);
-        if said.contains(NO_SUCH_REF) {
+        if said.contains(NO_SUCH_REF) || NO_SUCH_COMMIT.iter().any(|w| said.contains(w)) {
             return Ok(false);
         }
         // A race lost to a fetch no lock held, a person's or an older
@@ -460,6 +462,14 @@ impl PushedRefs {
             return Ok(None);
         }
         self.local.read_ref(dst)
+    }
+
+    /// Fetch the commit `rev` by its id into the local ref `dst`, which it
+    /// replaces, whichever of the remote's refs holds it; `None` when the
+    /// remote serves no such commit, a [`ReadRefused`] when it cannot be
+    /// read. Writes no branch.
+    pub fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>> {
+        self.fetch_ref(rev.as_str(), dst)
     }
 
     /// A local ref's revision, `None` when there is none.
@@ -801,6 +811,13 @@ fn netrc_names(text: &str, host: &str) -> bool {
 /// What git prints when the remote has no ref a fetch asks for.
 const NO_SUCH_REF: &str = "couldn't find remote ref";
 
+/// What git prints when the remote serves no commit a fetch asks for by
+/// its id: one it does not hold, in upload-pack's words, or, from a remote
+/// that takes no request for an object its refs do not name, git's own.
+const NO_SUCH_COMMIT: &[&str] = &[NOT_OUR_REF, UNADVERTISED];
+const NOT_OUR_REF: &str = "upload-pack: not our ref";
+const UNADVERTISED: &str = "does not allow request for unadvertised object";
+
 /// The file in the repository's git directory whose lock one fetch holds
 /// at a time ([`PushedRefs::fetching`]).
 const FETCH_LOCK: &str = "sluice-fetch.lock";
@@ -837,9 +854,15 @@ fn lost_race(err: &str) -> bool {
 }
 
 /// What git prints for a call the remote answered with no line for a ref:
-/// a fetch's ref the remote lacks, and a removal of one it lacks, which
-/// git finds in the remote's listing.
-const ANSWERED: &[&str] = &[NO_SUCH_REF, "remote ref does not exist"];
+/// a fetch's ref the remote lacks, a fetch's commit by its id that the
+/// remote does not serve, and a removal of a ref it lacks, which git finds
+/// in the remote's listing.
+const ANSWERED: &[&str] = &[
+    NO_SUCH_REF,
+    NOT_OUR_REF,
+    UNADVERTISED,
+    "remote ref does not exist",
+];
 
 /// What git prints when a request it sent the remote over HTTP failed,
 /// git's `remote-curl.c`: after a push was sent, so its answer was lost.
@@ -2125,6 +2148,27 @@ mod tests {
             .unwrap()
             .read_ref(name)
             .unwrap()
+    }
+
+    /// A commit is fetched by its id into the ref asked for, whichever of
+    /// the remote's refs holds it, as the head a forge names for a pull
+    /// request is, whatever its own ref for the request holds. One the
+    /// remote does not hold is none, the remote's answer, asked once.
+    #[test]
+    fn a_commit_is_fetched_by_its_id_and_one_the_remote_lacks_is_none() {
+        crate::in_kit(|kit, _| {
+            let (world, repo, p, base) = cloned(&kit, "pushed-by-id");
+            let head = super::fake::commit_over(&world.origin, &base, &[("w", "1\n")]);
+            world.origin.set_ref("refs/heads/unit/w", &head);
+            let dst = "refs/sluice/origin/pull/1";
+            assert_eq!(p.fetch_commit(&head, dst).unwrap(), Some(head.clone()));
+            assert_eq!(at(&repo, dst), Some(head));
+            let none = Rev::new("0123456789abcdef0123456789abcdef01234567");
+            let other = "refs/sluice/origin/pull/2";
+            assert_eq!(p.fetch_commit(&none, other).unwrap(), None);
+            assert_eq!(at(&repo, other), None);
+            assert_eq!(world.remotes.made("fetch"), 2);
+        })
     }
 
     /// 42, rule core.4: a read fetches what another host pushed into the

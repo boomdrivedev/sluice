@@ -154,10 +154,12 @@ impl Silent {
 /// fetch brings each ref a refspec names, exact or a pattern, with its
 /// objects, prunes a pattern's destination of what the remote lost, and
 /// fetches nothing where an exact ref is not there, saying `couldn't find
-/// remote ref`. A leased push makes a ref and moves it; one whose lease is
-/// stale is `[rejected] (stale info)` at its ref; a removal is done
-/// whether the remote holds the ref or not; one a hook declines is
-/// `[remote rejected]` with the hook's words. A listing names each ref a
+/// remote ref`; it brings a commit asked for by its id, and fetches nothing
+/// where the remote does not hold it, saying `not our ref`. A leased push
+/// makes a ref and moves it; one whose lease is stale is `[rejected]
+/// (stale info)` at its ref; a removal is done whether the remote holds
+/// the ref or not; one a hook declines is `[remote rejected]` with the
+/// hook's words. A listing names each ref a
 /// pattern matches across `/`. A remote not there is git's words for
 /// every call. Over HTTP, a forge's 404, 503 and a credential asked for
 /// that the host cannot give are git's words the profile reads, with no
@@ -223,6 +225,37 @@ fn the_pushed_refs_against_real_git() {
             said(&t)
         );
         assert_eq!(held(&a, "refs/x/main"), None);
+
+        // A commit fetched by its id, which no ref the fetch names holds,
+        // is written to its ref with its objects; one the remote does not
+        // hold fetches nothing, in upload-pack's words.
+        let aside = b.branch("unit/aside", "main", &[("aside", Some("3\n"))]);
+        b.git(&["push", "-q", "origin", "unit/aside"]);
+        let by_id = |rev: &str, dst: &str| {
+            let refspec = format!("+{rev}:{dst}");
+            git(
+                &a,
+                Call::Fetch {
+                    refspecs: &[&refspec],
+                    prune: false,
+                },
+            )
+        };
+        let t = by_id(&aside, "refs/x/aside");
+        assert!(t.out.status.success(), "{:?}", said(&t));
+        assert_eq!(held(&a, "refs/x/aside"), Some(aside.clone()));
+        a.git(&["cat-file", "-e", &format!("{aside}^{{commit}}")]);
+        let none = "0123456789abcdef0123456789abcdef01234567";
+        let t = by_id(none, "refs/x/none");
+        assert!(!t.out.status.success());
+        assert!(
+            said(&t)
+                .1
+                .contains(&format!("upload-pack: not our ref {none}")),
+            "{:?}",
+            said(&t)
+        );
+        assert_eq!(held(&a, "refs/x/none"), None);
 
         // A leased push makes a ref the remote lacks, and moves it from what
         // it holds; a stale lease is refused at the ref, which stays.

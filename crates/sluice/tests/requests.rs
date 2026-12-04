@@ -73,8 +73,11 @@ struct Host {
 }
 
 /// The repository's git as the pull request driver reaches it, over the
-/// fakes' world: a pull request's head on GitHub is the head the file
-/// standing for GitHub holds for it, as GitHub's `refs/pull/<n>/head` is.
+/// fakes' world. GitHub's git holds each pull request's branch, and its
+/// `refs/pull/<n>/head`, at the head the file standing for GitHub holds
+/// for it, unless a test held one elsewhere, and serves by its id each
+/// commit it holds a ref at or is a pull request's head. It holds nothing
+/// of a pull request whose head it serves no longer.
 struct FakeRefs {
     world: World,
     forge: Arc<FileForge>,
@@ -84,6 +87,57 @@ struct FakeRefs {
     pushed: Mutex<Vec<(String, Rev)>>,
     /// The pull requests whose head GitHub serves no longer.
     headless: Mutex<BTreeSet<u64>>,
+    /// The pull requests whose `refs/pull/<n>/head` GitHub holds behind
+    /// the head its API names, with what it holds.
+    lagging: Mutex<BTreeMap<u64, Rev>>,
+    /// The branches GitHub holds at another commit than the head of the
+    /// pull request from them, with that commit.
+    moved: Mutex<BTreeMap<String, Rev>>,
+}
+
+impl FakeRefs {
+    /// What GitHub's git holds at `name`: a branch, or a pull request's
+    /// `refs/pull/<n>/head`.
+    fn on_github(&self, name: &str) -> Result<Option<Rev>> {
+        let pulls = self.forge.held()?.pulls;
+        let served = |p: &&Pull| !self.headless.locked().contains(&p.number);
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            if let Some(at) = self.moved.locked().get(branch) {
+                return Ok(Some(at.clone()));
+            }
+            return Ok(pulls
+                .iter()
+                .filter(served)
+                .find(|p| p.open && p.head_ref == branch && p.from_repo(&repo()))
+                .map(|p| Rev::new(&p.head)));
+        }
+        let n: u64 = name
+            .strip_prefix("refs/pull/")
+            .and_then(|s| s.strip_suffix("/head"))
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| anyhow!("GitHub holds no {name}"))?;
+        let Some(p) = pulls.iter().filter(served).find(|p| p.number == n) else {
+            return Ok(None);
+        };
+        Ok(Some(
+            self.lagging
+                .locked()
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(|| Rev::new(&p.head)),
+        ))
+    }
+
+    /// Whether GitHub's git serves the commit `rev` by its id.
+    fn serves(&self, rev: &Rev) -> Result<bool> {
+        let pulls = self.forge.held()?.pulls;
+        let headless = self.headless.locked();
+        let gone = |p: &Pull| headless.contains(&p.number) && p.head == rev.0;
+        Ok(!pulls.iter().any(gone)
+            && (pulls.iter().any(|p| p.head == rev.0)
+                || self.moved.locked().values().any(|m| m == rev)
+                || self.lagging.locked().values().any(|l| l == rev)))
+    }
 }
 
 impl RequestRefs for FakeRefs {
@@ -131,20 +185,19 @@ impl RemoteRefs for FakeRemote<'_> {
     }
 
     fn fetch_ref(&self, src: &str, dst: &str) -> Result<Option<Rev>> {
-        let n: u64 = src
-            .strip_prefix("refs/pull/")
-            .and_then(|s| s.strip_suffix("/head"))
-            .and_then(|n| n.parse().ok())
-            .ok_or_else(|| anyhow!("GitHub holds no {src}"))?;
-        if self.0.headless.locked().contains(&n) {
+        let got = self.0.on_github(src)?;
+        if let Some(rev) = &got {
+            self.0.own.locked().insert(dst.into(), rev.clone());
+        }
+        Ok(got)
+    }
+
+    fn fetch_commit(&self, rev: &Rev, dst: &str) -> Result<Option<Rev>> {
+        if !self.0.serves(rev)? {
             return Ok(None);
         }
-        let Some(pull) = self.0.forge.pull(&repo(), n)? else {
-            return Ok(None);
-        };
-        let head = Rev::new(pull.head);
-        self.0.own.locked().insert(dst.into(), head.clone());
-        Ok(Some(head))
+        self.0.own.locked().insert(dst.into(), rev.clone());
+        Ok(Some(rev.clone()))
     }
 
     fn push_branch(&self, rev: &Rev, branch: &str) -> Result<()> {
@@ -484,6 +537,8 @@ impl OnGitHub {
             own: Mutex::default(),
             pushed: Mutex::default(),
             headless: Mutex::default(),
+            lagging: Mutex::default(),
+            moved: Mutex::default(),
         });
         let pulls = Pulls::new(
             refs.clone(),
@@ -880,6 +935,22 @@ impl OnGitHub {
             true => headless.insert(n),
             false => headless.remove(&n),
         };
+    }
+
+    /// GitHub holds pull request `n`'s `refs/pull/<n>/head` at `at` from
+    /// now on, whatever head its API names.
+    fn lags(&self, n: u64, at: &Rev) {
+        self.host().refs.lagging.locked().insert(n, at.clone());
+    }
+
+    /// GitHub holds `branch` at `at`, whatever head its API names for the
+    /// pull request from it.
+    fn branch_moved(&self, branch: &str, at: &Rev) {
+        self.host()
+            .refs
+            .moved
+            .locked()
+            .insert(branch.into(), at.clone());
     }
 
     /// `main`'s submissions.
@@ -1397,6 +1468,52 @@ fn s63_a_request_sluice_cannot_fetch_holds_no_other() {
         g.gh().close(third).unwrap();
         g.step();
         assert!(g.of(third).is_empty(), "{:?}", g.subs());
+    });
+}
+
+/// Whether a round's warnings name pull request `n` at all.
+fn names(warned: &[String], n: u64) -> bool {
+    warned.iter().any(|w| w.contains(&format!("pull/{n}")))
+}
+
+/// GitHub can leave a pull request's `refs/pull/<n>/head` behind the head
+/// its API names for a long time, through a base re-set, a close and a
+/// reopen, while the request's branch holds that head: boomdrive-cloud's
+/// pull request 118, 2026-12-04, of which every round said it moved and
+/// took nothing. A round takes the request in at the head the API names,
+/// fetched from its branch, and names it in no warning.
+#[test]
+fn a_request_is_taken_in_at_its_apis_head_while_its_pull_ref_lags() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (n, first) = g.by_hand("unit/lagging", &[("lag.txt", Some("1\n"))], false);
+        g.lags(n, &first);
+        let head = g.push_more(n, "lag.txt");
+        let warned = g.round();
+        assert!(!names(&warned, n), "{warned:?}");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{:?}", g.subs());
+        assert_eq!(subs[0]["head"], head.0.as_str());
+    });
+}
+
+/// A pull request whose branch GitHub holds at another commit than the
+/// head its API names, as once the branch is pushed after GitHub was
+/// asked, is taken in at the head the API names, fetched by its id.
+#[test]
+fn a_request_whose_branch_moved_on_is_taken_in_at_its_apis_head() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "reviews = 0");
+        g.f.world.hold_runs(true);
+        let (n, head) = g.by_hand("unit/ahead", &[("a.txt", Some("1\n"))], false);
+        let later = g.f.world.work(&head, &[("a.txt", Some("2\n"))]);
+        g.branch_moved("unit/ahead", &later);
+        let warned = g.round();
+        assert!(!names(&warned, n), "{warned:?}");
+        let subs = g.of(n);
+        assert_eq!(subs.len(), 1, "{:?}", g.subs());
+        assert_eq!(subs[0]["head"], head.0.as_str());
     });
 }
 

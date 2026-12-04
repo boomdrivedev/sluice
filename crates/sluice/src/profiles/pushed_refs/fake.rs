@@ -6,7 +6,9 @@
 //! Each call answers as git answers it, its exit, its porcelain lines and
 //! its words, as the end-to-end set's contract test of the way checks
 //! against real git: a fetch of a ref the remote lacks fetches nothing
-//! and says `couldn't find remote ref`; a push whose lease the remote's
+//! and says `couldn't find remote ref`; one of a commit by its id brings
+//! the commit where the remote holds it, and otherwise fetches nothing
+//! and says `not our ref`, as upload-pack does; a push whose lease the remote's
 //! ref does not hold is `[rejected] (stale info)`; one the remote's hook
 //! declines is `[remote rejected]`, with the hook's words; a remote whose
 //! address holds no repository `does not appear to be a git repository`.
@@ -162,9 +164,19 @@ fn fetch(local: &LocalRefs, remote: &LocalRefs, refspecs: &[&str], prune: bool) 
                     }
                 }
             }
-            (None, None) => match theirs.get(src) {
-                Some(rev) => set.push((dst.into(), rev.clone())),
-                None => {
+            (None, None) => match (theirs.get(src), commit_id(src)) {
+                (Some(rev), _) => set.push((dst.into(), rev.clone())),
+                (None, Some(oid)) if open(remote)?.has_object(oid) => {
+                    set.push((dst.into(), Rev::new(src)))
+                }
+                (None, Some(_)) => {
+                    return Ok(exited(
+                        128,
+                        "",
+                        &format!("fatal: remote error: upload-pack: not our ref {src}\n"),
+                    ))
+                }
+                (None, None) => {
                     return Ok(exited(
                         128,
                         "",
@@ -288,6 +300,11 @@ fn matches(pattern: &str, name: &str) -> bool {
 
 fn open(refs: &LocalRefs) -> Result<gix::Repository> {
     gix::open(refs.git_dir()).map_err(|e| anyhow!("opening {}: {e}", refs.git_dir().display()))
+}
+
+/// The commit a fetch's source names by its id, where it is one.
+fn commit_id(src: &str) -> Option<ObjectId> {
+    ObjectId::from_hex(src.as_bytes()).ok()
 }
 
 fn id(rev: &Rev) -> Result<ObjectId> {
