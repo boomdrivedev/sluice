@@ -169,13 +169,12 @@ impl Worktrees for FakeWorktrees {
 }
 
 /// The runs of the repository's places as their supervisors would keep
-/// them: each call the profile makes is noted; a run is going while the
-/// test says so, and a release fails while the test gives it words.
+/// them: each call the profile makes is noted, and a release fails while
+/// the test gives it words.
 #[derive(Default)]
 struct FakeRuns {
     dir: PathBuf,
     calls: Mutex<Vec<String>>,
-    going: Mutex<BTreeSet<String>>,
     failing: Mutex<Option<String>>,
     /// The places whose runs stored a release command.
     stored: Mutex<BTreeSet<String>>,
@@ -204,9 +203,6 @@ impl FakeRuns {
 }
 
 impl PlaceRuns for FakeRuns {
-    fn any_going(&self, place: &str) -> Result<bool> {
-        Ok(self.going.locked().contains(place))
-    }
     fn discard(&self, name: &str) -> Result<()> {
         self.calls.locked().push(format!("discard {name}"));
         Ok(())
@@ -975,34 +971,33 @@ fn a_checkout_left_locked_initializing_is_made_again() {
     })
 }
 
-/// Section 5's acceptance test 8: a method other than `"git-worktree"` is
-/// refused before anything is made (ADR 0013).
+/// Section 5's acceptance test 8 (ADR 0013), the checkout spec's "A
+/// named method is refused": a policy that names a method, the one there
+/// is among them, is refused before anything is made, naming it.
 #[test]
 fn an_unknown_method_is_refused() {
     crate::in_kit(|kit, _| {
         let repo = Repo::new(kit.state(), "checkouts-method");
         let p = repo.places();
-        for m in [method("worktrunk"), method("archive"), method("rsync")] {
-            assert!(p.materialize(NAME, &rev(), &m).is_err());
+        for name in ["worktrunk", "archive", "rsync", "git-worktree"] {
+            let e = p.materialize(NAME, &rev(), &method(name)).unwrap_err();
+            assert!(format!("{e:#}").contains(name), "{e:#}");
         }
         assert!(!repo.common.join("sluice/.places").exists());
         assert!(listed(&repo).is_empty());
     })
 }
 
-/// ADR 0013, rule core.15: `[checkout]` names no method, and an older
-/// revision's policy that names the one there is still makes a place.
+/// ADR 0013: `[checkout]` names no method.
 #[test]
 fn a_policy_need_not_name_the_method() {
     crate::in_kit(|kit, _| {
         let repo = Repo::new(kit.state(), "checkouts-no-method");
         let p = repo.places();
-        for m in [Settings::new(), method("git-worktree")] {
-            let place = p.materialize(NAME, &rev(), &m).unwrap();
-            holds(&repo, &place, &rev());
-            p.release(NAME).unwrap();
-            assert!(!place.path.exists());
-        }
+        let place = p.materialize(NAME, &rev(), &Settings::new()).unwrap();
+        holds(&repo, &place, &rev());
+        p.release(NAME).unwrap();
+        assert!(!place.path.exists());
     })
 }
 
@@ -1050,11 +1045,12 @@ fn an_empty_scratch_root_reads_no_record() {
         let repo = Repo::new(kit.state(), "checkouts-empty-tmp");
         let p = repo.places();
         let root = repo.common.join("sluice");
-        std::fs::create_dir_all(root.join(".tmp")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
         // A file where the records' directory is: a read of it fails.
         std::fs::write(root.join(".places"), "not a directory\n").unwrap();
         assert!(p.remove_unnamed_scratch().unwrap().is_empty());
-        std::fs::create_dir_all(root.join(".tmp/0123456789")).unwrap();
+        p.make_scratch(&repository_dir(&repo).join("0123456789"))
+            .unwrap();
         assert!(p.remove_unnamed_scratch().is_err(), "a record read");
     })
 }
@@ -1926,194 +1922,6 @@ fn a_worktree_keeps_one_short_scratch() {
     })
 }
 
-/// A session's record for the worktree `session`, as an older sluice
-/// wrote it, `scratch` naming its scratch or none, and its scratch made
-/// at `tmp` holding a file `kept`: the place's name.
-fn session_from_before(
-    repo: &Repo,
-    session: &std::path::Path,
-    scratch: Option<&std::path::Path>,
-    tmp: &std::path::Path,
-) -> String {
-    let name = format!("session/{}", session.display());
-    let mut record = serde_json::json!({
-        "kind": "session",
-        "method": "session",
-        "branch": "bolt/x",
-        "path": session,
-    });
-    if let Some(s) = scratch {
-        record["scratch"] = serde_json::json!(s);
-    }
-    let path = record_path(repo, &name);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, record.to_string()).unwrap();
-    std::fs::create_dir_all(tmp).unwrap();
-    std::fs::write(tmp.join("kept"), "").unwrap();
-    name
-}
-
-/// 35 as amended, 34, rule core.30 (record 0063 as amended 2026-11-05):
-/// a worktree's checkout an older sluice adopted, whose record names no
-/// scratch, takes a scratch under the repository's directory in the
-/// user's at its next run, its record naming it and its former scratch,
-/// at the checkout's name as one directory name, moved there with what it
-/// held.
-#[test]
-fn a_place_from_before_takes_the_short_scratch_at_its_next_run() {
-    crate::in_kit(|kit, _| {
-        let repo = Repo::new(kit.state(), "checkouts-scratch-before");
-        let p = repo.places();
-        let session = std::fs::canonicalize(repo.session("a")).unwrap();
-        let former = repo
-            .common
-            .join("sluice/.tmp")
-            .join(crate::runs::dir_name(&format!(
-                "session/{}",
-                session.display()
-            )));
-        let name = session_from_before(&repo, &session, None, &former);
-
-        let place = adopted(&p, &session).unwrap();
-        assert_eq!(place.name, name);
-        assert!(short_scratch(&repo, &place.tmp), "{}", place.tmp.display());
-        assert_eq!(
-            record_of(&repo, &name)["scratch"].as_str(),
-            place.tmp.to_str()
-        );
-        assert!(place.tmp.join("kept").exists(), "its scratch was emptied");
-        assert!(!former.exists(), "{} left", former.display());
-        p.release(&name).unwrap();
-        assert!(!place.tmp.exists(), "{} left", place.tmp.display());
-    })
-}
-
-/// 35 as amended, 34, rule core.30 (record 0063 as amended 2026-11-05):
-/// a checkout whose record names a scratch under the repository's
-/// `sluice/.tmp/`, as a sluice before the user's directory made it. A
-/// worktree's next run is given a scratch under the user's directory,
-/// its record naming it and its former scratch moved there with what it
-/// held, and the run after is given the same. A candidate's release
-/// removes its scratch where its record names, its checkout and its
-/// record.
-#[test]
-fn a_place_in_the_repository_takes_the_short_scratch_at_its_next_run() {
-    crate::in_kit(|kit, _| {
-        let repo = Repo::new(kit.state(), "checkouts-scratch-in-repository");
-        let p = repo.places();
-        let root = repo.common.join("sluice/.tmp");
-
-        let session = std::fs::canonicalize(repo.session("a")).unwrap();
-        let kept = root.join("fedcba9876");
-        let name = session_from_before(&repo, &session, Some(&kept), &kept);
-        let place = adopted(&p, &session).unwrap();
-        assert_eq!(place.name, name);
-        assert!(short_scratch(&repo, &place.tmp), "{}", place.tmp.display());
-        assert!(users_own(&repository_dir(&repo)));
-        assert_eq!(
-            record_of(&repo, &name)["scratch"].as_str(),
-            place.tmp.to_str()
-        );
-        assert!(place.tmp.join("kept").exists(), "its scratch was emptied");
-        assert!(!kept.exists(), "{} left", kept.display());
-        assert_eq!(adopted(&p, &session).unwrap().tmp, place.tmp);
-        p.release(&name).unwrap();
-        assert!(!place.tmp.exists(), "{} left", place.tmp.display());
-
-        let checkout = repo
-            .common
-            .join("sluice/.places")
-            .join(crate::runs::dir_name(NAME));
-        repo.worktrees.add(&checkout, &rev()).unwrap();
-        let candidates = root.join("0123456789");
-        let path = record_path(&repo, NAME);
-        std::fs::write(
-            &path,
-            serde_json::json!({
-                "kind": "made",
-                "method": "git-worktree",
-                "path": checkout,
-                "scratch": candidates,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::create_dir_all(&candidates).unwrap();
-        let listed = |path: &std::path::Path| repo.worktrees.listed(path).unwrap();
-        assert!(listed(&checkout));
-        p.release(NAME).unwrap();
-        assert!(!candidates.exists(), "{} left", candidates.display());
-        assert!(!record_path(&repo, NAME).exists());
-        assert!(!checkout.exists(), "{} left", checkout.display());
-        assert!(!listed(&checkout));
-        assert!(p.made().unwrap().is_empty());
-    })
-}
-
-/// 35 as amended, rule core.30 (record 0063 as amended 2026-11-05): while
-/// a run of a worktree whose record names a scratch under the
-/// repository's `sluice/.tmp/` is going, a run beside it is given that
-/// scratch, which the going run's sandbox writes, and the record keeps
-/// naming it; the first run once it has ended takes the short scratch,
-/// with what the former held.
-#[test]
-fn a_place_with_a_run_going_keeps_its_former_scratch_for_it() {
-    crate::in_kit(|kit, _| {
-        let repo = Repo::new(kit.state(), "checkouts-scratch-going");
-        let p = repo.places();
-        let session = std::fs::canonicalize(repo.session("a")).unwrap();
-        let kept = repo.common.join("sluice/.tmp/fedcba9876");
-        let name = session_from_before(&repo, &session, Some(&kept), &kept);
-        // A run of it going, as its supervisor holds it.
-        repo.runs.going.locked().insert(name.clone());
-
-        let beside = adopted(&p, &session).unwrap();
-        assert_eq!(beside.tmp, kept);
-        assert_eq!(record_of(&repo, &name)["scratch"].as_str(), kept.to_str());
-        assert!(kept.join("kept").exists(), "its scratch was emptied");
-
-        repo.runs.going.locked().remove(&name);
-        let next = adopted(&p, &session).unwrap();
-        assert!(short_scratch(&repo, &next.tmp), "{}", next.tmp.display());
-        assert!(next.tmp.join("kept").exists(), "its scratch was emptied");
-        assert!(!kept.exists(), "{} left", kept.display());
-        p.release_session(&name, None).unwrap();
-    })
-}
-
-/// 35 as amended, rule core.30 (record 0063 as amended 2026-11-05): a
-/// worktree's former scratch that cannot be renamed to its short path,
-/// where a directory that is not empty stands, is removed, and the run is
-/// given the short path, its record naming it.
-#[test]
-fn a_former_scratch_that_cannot_be_moved_is_removed() {
-    crate::in_kit(|kit, _| {
-        let repo = Repo::new(kit.state(), "checkouts-scratch-unmoved");
-        let p = repo.places();
-        let session = std::fs::canonicalize(repo.session("a")).unwrap();
-        let kept = repo.common.join("sluice/.tmp/fedcba9876");
-        let name = session_from_before(&repo, &session, Some(&kept), &kept);
-        let fresh = adopted(&p, &repo.session("fresh")).unwrap();
-        let standing = fresh.tmp.with_file_name(
-            // The short path the worktree's place is given: the same
-            // repository's directory, and the 10 hex digits of its name.
-            crate::profiles::places::scratch_name(&name),
-        );
-        std::fs::create_dir_all(&standing).unwrap();
-        std::fs::write(standing.join("standing"), "").unwrap();
-
-        let place = adopted(&p, &session).unwrap();
-        assert_eq!(place.tmp, standing);
-        assert_eq!(
-            record_of(&repo, &name)["scratch"].as_str(),
-            standing.to_str()
-        );
-        assert!(!kept.exists(), "{} left", kept.display());
-        p.release(&name).unwrap();
-        p.release(&fresh.name).unwrap();
-    })
-}
-
 /// What `run` warned of, each warning's words, beside what it returned.
 fn warnings<T>(run: impl FnOnce() -> T) -> (T, Vec<String>) {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -2154,12 +1962,10 @@ fn make_users(dir: &std::path::Path) {
     std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
 }
 
-/// 35 as amended, 123, rule core.30: of the repository's scratch
-/// directories, under its directory in the user's and under its former
-/// `sluice/.tmp/`, only those no record names are removed; a held
-/// worktree's checkout's scratch, a scratch an older record names under
-/// `.tmp/`, and the former-name scratch of a checkout whose record names
-/// none are left as they were.
+/// 35 as amended, 123, rule core.30: of the repository's directory under
+/// the user's, only what no record names is removed, a held worktree's
+/// checkout's scratch left as it was; the repository's `sluice/.tmp/` is
+/// swept no more.
 #[test]
 fn scratch_no_record_names_is_removed() {
     crate::in_kit(|kit, _| {
@@ -2167,79 +1973,32 @@ fn scratch_no_record_names_is_removed() {
         let p = repo.places();
         let held = adopted(&p, &repo.session("a")).unwrap();
         std::fs::write(held.tmp.join("socket"), "").unwrap();
-        let root = repo.common.join("sluice/.tmp");
-
-        let older = std::fs::canonicalize(repo.session("older")).unwrap();
-        let older_name = format!("session/{}", older.display());
-        let older_tmp = root.join("fedcba9876");
-        std::fs::write(
-            record_path(&repo, &older_name),
-            serde_json::json!({
-                "kind": "session",
-                "method": "session",
-                "branch": "bolt/x",
-                "path": older,
-                "scratch": older_tmp,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::create_dir_all(&older_tmp).unwrap();
-        std::fs::write(older_tmp.join("kept"), "").unwrap();
-
-        let before = std::fs::canonicalize(repo.session("before")).unwrap();
-        let name = format!("session/{}", before.display());
-        std::fs::write(
-            record_path(&repo, &name),
-            serde_json::json!({
-                "kind": "session",
-                "method": "session",
-                "branch": "bolt/x",
-                "path": before,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let former = root.join(crate::runs::dir_name(&name));
-        std::fs::create_dir_all(&former).unwrap();
-        std::fs::write(former.join("kept"), "").unwrap();
-
         let users_stray = repository_dir(&repo).join("abcdef0123");
         std::fs::create_dir_all(users_stray.join("deep")).unwrap();
-        let stray = root.join("0123abcdef");
-        std::fs::create_dir_all(stray.join("deep")).unwrap();
+        let in_repository = repo.common.join("sluice/.tmp/0123abcdef");
+        std::fs::create_dir_all(in_repository.join("deep")).unwrap();
 
         assert_eq!(
             p.remove_unnamed_scratch().unwrap(),
-            vec![users_stray.clone(), stray.clone()]
+            vec![users_stray.clone()]
         );
-        assert!(!users_stray.exists() && !stray.exists());
+        assert!(!users_stray.exists());
         assert!(
             held.tmp.join("socket").exists(),
             "a held scratch was removed"
         );
-        assert!(
-            older_tmp.join("kept").exists(),
-            "an older record's scratch was removed"
-        );
-        assert!(former.join("kept").exists(), "a former scratch was removed");
+        assert!(in_repository.is_dir(), "sluice/.tmp/ was swept");
         assert_eq!(p.remove_unnamed_scratch().unwrap(), Vec::<PathBuf>::new());
-
         p.release(&held.name).unwrap();
-        p.release(&older_name).unwrap();
-        p.release(&name).unwrap();
-        assert!(!older_tmp.exists());
-        assert!(!former.exists());
     })
 }
 
 /// 35 as amended, 123, rule core.30: a checkout's record that exists and
 /// cannot be read names its scratch still: the scratch of the place its
-/// file name reads back as is kept, of either form, while a directory no
-/// record names, in either of the repository's scratch roots, is removed,
-/// and the record is warned of by its path; and while such a record's
-/// file name was cut short, so that it names no place, nothing is
-/// removed. The sweep succeeds both times.
+/// file name reads back as is kept, while a directory no record names is
+/// removed, and the record is warned of by its path; and while such a
+/// record's file name was cut short, so that it names no place, no
+/// scratch directory is removed. The sweep succeeds both times.
 #[test]
 fn an_unreadable_record_keeps_its_scratch() {
     crate::in_kit(|kit, _| {
@@ -2250,16 +2009,11 @@ fn an_unreadable_record_keeps_its_scratch() {
         let record = record_path(&repo, NAME);
         let written = std::fs::read(&record).unwrap();
         std::fs::write(&record, "{\"kind\":").unwrap();
-        let root = repo.common.join("sluice/.tmp");
-        let former = root.join(crate::runs::dir_name(NAME));
-        std::fs::create_dir_all(&former).unwrap();
         let users_stray = repository_dir(&repo).join("abcdef0123");
         std::fs::create_dir_all(&users_stray).unwrap();
-        let stray = root.join("0123abcdef");
-        std::fs::create_dir_all(&stray).unwrap();
 
         let (removed, warned) = warnings(|| p.remove_unnamed_scratch().unwrap());
-        assert_eq!(removed, vec![users_stray.clone(), stray.clone()]);
+        assert_eq!(removed, vec![users_stray.clone()]);
         let reading = format!(
             "reading {}, whose checkout's scratch is kept: ",
             record.display()
@@ -2269,33 +2023,54 @@ fn an_unreadable_record_keeps_its_scratch() {
             held.tmp.join("socket").exists(),
             "an unreadable record's scratch was removed"
         );
-        assert!(
-            former.is_dir(),
-            "an unreadable record's former scratch was removed"
-        );
 
         let cut = repo.common.join(format!(
             "sluice/.places/{}%~0123456789abcdef.json",
             "x".repeat(160)
         ));
         std::fs::write(&cut, "").unwrap();
-        let strays = [
-            repository_dir(&repo).join("fedcba9876"),
-            root.join("fedcba9876"),
-            root.join("session+2F+2Fgone"),
-        ];
-        for s in &strays {
-            std::fs::create_dir_all(s).unwrap();
-        }
+        let stray = repository_dir(&repo).join("fedcba9876");
+        std::fs::create_dir_all(&stray).unwrap();
         assert_eq!(p.remove_unnamed_scratch().unwrap(), Vec::<PathBuf>::new());
-        for s in &strays {
-            assert!(s.is_dir(), "{} was removed", s.display());
-        }
+        assert!(stray.is_dir(), "{} was removed", stray.display());
 
         std::fs::remove_file(&cut).unwrap();
         std::fs::write(&record, written).unwrap();
         p.release(NAME).unwrap();
         assert!(!held.tmp.exists());
+    })
+}
+
+/// 35, rule core.30, the place-scratch spec's "A record that names no
+/// scratch": a checkout's record that names no scratch does not read; the
+/// sweep warns of it by its path, keeps the scratch of the place its file
+/// name reads back as, and removes a directory no record names.
+#[test]
+fn a_record_that_names_no_scratch_does_not_read() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-scratch-unnamed");
+        let p = repo.places();
+        let held = p.materialize(NAME, &rev(), &Settings::new()).unwrap();
+        std::fs::write(held.tmp.join("socket"), "").unwrap();
+        let record = record_path(&repo, NAME);
+        let mut doc = record_of(&repo, NAME);
+        doc.as_object_mut().unwrap().remove("scratch");
+        std::fs::write(&record, doc.to_string()).unwrap();
+        assert!(p.made().is_err(), "a record that names no scratch read");
+        let users_stray = repository_dir(&repo).join("abcdef0123");
+        std::fs::create_dir_all(&users_stray).unwrap();
+
+        let (removed, warned) = warnings(|| p.remove_unnamed_scratch().unwrap());
+        assert_eq!(removed, vec![users_stray.clone()]);
+        let reading = format!(
+            "reading {}, whose checkout's scratch is kept: ",
+            record.display()
+        );
+        assert!(warned.iter().any(|w| w.starts_with(&reading)), "{warned:?}");
+        assert!(
+            held.tmp.join("socket").exists(),
+            "the scratch of a record that names none was removed"
+        );
     })
 }
 
@@ -2333,9 +2108,8 @@ fn another_repositorys_scratch_is_left() {
 
 /// 35 as amended, 123, rule core.30: where the user's scratch directory
 /// may be entered by others, the sweep removes nothing under it and warns
-/// naming it, as its making refuses it, and still removes what no record
-/// names under the repository's `sluice/.tmp/`; the directory is as it
-/// was, its mode included.
+/// naming it, as its making refuses it; the directory is as it was, its
+/// mode included.
 #[test]
 fn a_users_directory_not_its_own_is_not_swept() {
     crate::in_kit(|kit, _| {
@@ -2347,12 +2121,9 @@ fn a_users_directory_not_its_own_is_not_swept() {
         std::fs::set_permissions(&user, std::fs::Permissions::from_mode(0o755)).unwrap();
         let users_stray = repository_dir(&repo).join("abcdef0123");
         std::fs::create_dir_all(&users_stray).unwrap();
-        let stray = repo.common.join("sluice/.tmp/0123abcdef");
-        std::fs::create_dir_all(&stray).unwrap();
 
         let (removed, warned) = warnings(|| p.remove_unnamed_scratch().unwrap());
-        assert_eq!(removed, vec![stray.clone()]);
-        assert!(!stray.exists());
+        assert_eq!(removed, Vec::<PathBuf>::new());
         assert!(
             users_stray.is_dir(),
             "a directory others may enter was swept"

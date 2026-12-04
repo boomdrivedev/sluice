@@ -3,8 +3,8 @@
 Every combination is tested in a clean checkout of its own: `git worktree
 add --detach` at the combination, removed when its result is read. Nothing
 runs in it but the tests: no git or worktrunk hooks. There is one way to make
-a checkout, so no key names it (an older `method = "git-worktree"` is still
-read).
+a checkout, so no key names it: a policy that names a `method`,
+`"git-worktree"` among them, is refused.
 
 ## Ports
 
