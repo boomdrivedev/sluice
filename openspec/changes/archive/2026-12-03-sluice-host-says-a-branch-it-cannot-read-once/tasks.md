@@ -10,6 +10,6 @@ Each check runs through sluice: `sluice exec main -- <command>`.
 
 ## 2. The change
 
-- [ ] 2.1 Run `openspec validate sluice-host-says-a-branch-it-cannot-read-once --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
-- [ ] 2.2 Run the gate's checks: `sluice exec main`.
-- [ ] 2.3 Archive the change with `openspec archive sluice-host-says-a-branch-it-cannot-read-once`.
+- [x] 2.1 Run `openspec validate sluice-host-says-a-branch-it-cannot-read-once --strict`. Check: `sluice exec main -- moon run root:specs root:changes`.
+- [x] 2.2 Run the gate's checks: `sluice exec main`.
+- [x] 2.3 Archive the change with `openspec archive sluice-host-says-a-branch-it-cannot-read-once`.

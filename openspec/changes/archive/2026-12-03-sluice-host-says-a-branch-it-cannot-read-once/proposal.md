@@ -35,8 +35,8 @@ Out of scope:
   that this release cannot read cost nothing beyond itself, whatever
   wrote it.
 - sluice's client paths, `crates/sluice/src/main.rs` and `asks.rs`,
-  which the change `sluices-clients-reach-sluice-host-alone` rewrites.
-  This change needs neither.
+  which the change `sluices-clients-reach-sluice-host-alone` rewrote.
+  This change touches neither.
 
 ## Capabilities
 
