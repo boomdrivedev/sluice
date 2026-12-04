@@ -1695,13 +1695,18 @@ mod reads {
     }
 
     /// resident-reads, "A read beside a hook of another sluice" (the change
-    /// `a-read-changes-nothing`, design D4): with `sluice host` running, a
-    /// status, an overview, the home view, a forecast, an inbox and a
-    /// watch leave sluice's hook for another sluice as it was, the
-    /// repository's refs as they were, and the host's index as it was;
-    /// a change then puts the hook back for the host's own sluice.
+    /// `a-read-changes-nothing`, design D4, D5): with `sluice host` running
+    /// and the repository in no index of its, each read, a watch's
+    /// subscription and a worktree's follow leave sluice's hook for another
+    /// sluice as it was, the repository's refs as they were, and the host's
+    /// index as it was: a read adds no repository to the index. A change,
+    /// `sluice exec`, then puts the hook back for the host's own sluice and
+    /// adds the repository to the index.
     #[test]
     fn a_read_beside_a_host_changes_nothing() {
+        use sluice::host_process::protocol::{
+            Added, FollowKind, SubscriptionAsk, SubscriptionLine,
+        };
         crate::support::in_kit(|kit| {
             let d = OnDisk::new(&kit, "e2e-reads-host", POLICY);
             let w = d.session("a");
@@ -1710,20 +1715,53 @@ mod reads {
             let hooks = hooked(&d);
             let index = d.client(&w).paths().index();
             let (hooked, refs_before, listed) = (files(&hooks), refs(&d), index.list().unwrap());
-            assert!(listed.is_empty(), "{listed:?}");
-            for line in [
-                &["status"][..],
-                &["status", "main", "--json"],
-                &["overview", "--json"],
-                &[],
-                &["submit", "main", "--check"],
-                &["inbox"],
-            ] {
+            assert!(
+                listed.is_empty(),
+                "the repository is in the index: {listed:?}"
+            );
+            for line in READS {
+                if line.contains(&"--watch") {
+                    continue;
+                }
                 let mut c = d.command(&w);
                 c.args(line);
                 let out = d.output(c);
-                assert_ne!(out.status.code(), Some(3), "{line:?}: {}", text(&out));
+                assert!(
+                    !String::from_utf8_lossy(&out.stderr).contains("no sluice host runs"),
+                    "{line:?}: {}",
+                    text(&out)
+                );
             }
+            let folder = std::fs::canonicalize(&w).unwrap();
+            let mut sub = d
+                .client(&w)
+                .subscribe(vec![Added {
+                    folder: folder.clone(),
+                    kind: FollowKind::Watch,
+                }])
+                .expect("the daemon answers");
+            loop {
+                match sub.line(None) {
+                    Ok(Some(SubscriptionLine::Document(_))) => break,
+                    Ok(_) => {}
+                    Err(e) => panic!("the watch ended: {e:#}"),
+                }
+            }
+            sub.say(&SubscriptionAsk::Worktree {
+                worktree: folder.clone(),
+            })
+            .unwrap();
+            loop {
+                match sub.line(None) {
+                    Ok(Some(SubscriptionLine::Worktree(line))) => {
+                        assert!(line.set_up, "{line:?}");
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("the follow ended: {e:#}"),
+                }
+            }
+            drop(sub);
             assert_eq!(files(&hooks), hooked, "a read rewrote the hooks");
             assert_eq!(refs(&d), refs_before, "a read moved a ref");
             assert_eq!(index.list().unwrap(), listed, "a read noted the repository");
@@ -1734,6 +1772,11 @@ mod reads {
             assert_eq!(out.status.code(), Some(0), "{}", text(&out));
             let hook = std::fs::read_to_string(hooks.join("reference-transaction")).unwrap();
             assert!(!hook.contains("/elsewhere/bin/sluice"), "{hook}");
+            assert_eq!(
+                index.list().unwrap().len(),
+                1,
+                "a change noted no repository"
+            );
         });
     }
 }
