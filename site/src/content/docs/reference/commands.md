@@ -1933,39 +1933,59 @@ when one failed, and `2` on a refusal.
 ## One-shot reads
 
 `sluice status` in each form, `sluice overview` without `--watch`,
-`sluice` with no command, a forecast and `sluice inbox` are answered by
-sluice's host process. The command sends its folder and its arguments
-to the host process, starting it where none answers, and prints what
-the host process answers, with its exit code. It runs no git, and reads
-no record and no result. The host process answers once its reading of
-the repository is current: one that ended within its tick, three
-seconds, or one under way that began within a tick of the last one's
-end. Where it holds none, it reads the repository now and answers when
-that reading ends. It reads every branch, its state, the pull requests
-it follows and the results it needs as it holds them since. A status
-during a long round or a long step is answered at once. Many reads of
-one thing that come while one is in flight share it.
+`sluice` with no command, a forecast, `sluice submit --status` and
+`sluice inbox` are answered by sluice's host process. The command sends
+its folder and its arguments to the host process, and prints what the
+host process answers, with its exit code. It runs no git, and reads no
+record and no result. The host process answers from the reading of the
+repository that it keeps. Where a command of sluice's changed the
+repository and the reading that change started is under way, it waits
+for that reading and answers when it ends. It reads every branch, its
+state, the pull requests it follows and the results it needs as it
+holds them. A status during a long round or a long step is answered at
+once. Many reads of one thing that come while one is in flight share it.
+
+A read changes nothing. It starts no host process, and the host process
+puts back no branch protection hook for it, notes nothing in its index,
+starts no reading and asks no remote for it. `sluice inbox` records
+only that it handed each outcome over, so the round pushes no notice of
+an outcome its reader already got. `sluice overview --watch`, `sluice
+protect --list`, `sluice forge check` and `sluice pool check` are reads
+too.
 
 A reading asks the repository's remote at every pass while work is in
 play there. Where nothing is, the host process asks the remote once a
 minute at most, and reads every branch on it between as that ask
 fetched it, so a branch only another host moves is shown up to a
 minute late. A submit, or any other command of sluice's that changes a
-queue, and a watch's opening have the next reading ask at once.
+queue, has the next reading ask at once. A repository that only a watch
+follows, and that no command of sluice's has changed on this host, is
+read by looks that ask no remote and take no pass.
 
-The host process waits for a current reading for the bound a round's
-calls to a remote are tried for and a tick, about half a minute. Past
-that, it answers from the repository as it holds it all the same, and
-says on stderr when it last read it:
+The host process waits for the reading a change started for the bound a
+round's calls to a remote are tried for and a tick, about half a minute.
+Past that, or where the reading it keeps ended more than a minute ago,
+it answers from the repository as it holds it all the same, and says on
+stderr when it last read it:
 
 ```console
 sluice: warning: sluice's host process last read it at 2026-11-13T09:14:02Z; this reads the repository as the host holds it
 ```
 
-Where no host process answers, or it ends before it answers, the
-command says that sluice's host process did not answer, and exits `3`.
-A host process of another release that does not know the read answers
-with an error that names its version and the sluice to run.
+Where no host process answers, a read starts none. It says so on
+stderr, and exits `3`; with `--json`, its output is the error document,
+whose `next` names `sluice daemon`:
+
+```console
+sluice: no sluice host runs, and a read starts none: `sluice daemon` keeps one running, and a command that changes something starts one
+```
+
+Where a service manager keeps `sluice daemon`
+([`[daemon] managed`](/sluice/reference/configuration/#daemon)), it
+names the service manager instead. Where the host process ends before
+it answers, the command says that sluice's host process did not answer,
+and exits `3`. A host process of another release that does not know the
+read answers with an error that names its version and the sluice to run.
 
 ## Changes
 
@@ -2024,10 +2044,11 @@ branch.
   starts afresh in its own process instead, keeping its process ID, and
   keeps running. A waiting `sluice submit`,
   `wt submit` or `sluice wait` follows it and runs no round, and
-  `sluice step` asks it for one round of a branch. A command that finds
-  work in play and no host process answering starts it again, so a
-  crash or a sleeping laptop loses nothing, and a status, a one-shot
-  overview and a forecast start it to read the repository for them.
+  `sluice step` asks it for one round of a branch. A command that
+  changes something and finds no host process answering starts it
+  again, so a crash or a sleeping laptop loses nothing. A status, an
+  overview, a forecast and every other [read](#one-shot-reads) start
+  none.
   For a branch with pull requests, each round first reads its open pull
   requests on GitHub.
 - **On many hosts**, one host at a time keeps a branch whose state is on

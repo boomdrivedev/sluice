@@ -129,7 +129,7 @@ fi
 # sluice that answers `protect --list --json` as sluice host does, by the
 # folder it runs in, or as an older sluice refusing `--list`.
 notes=$scratch/notes
-for kind in current older none; do
+for kind in current older none hostless; do
   mkdir -p "$notes/$kind"
   ln -s "$(command -v jq)" "$notes/$kind/jq"
 done
@@ -145,7 +145,13 @@ cat >"$notes/older/sluice" <<EOF
 echo "error: unexpected argument '--list' found" >&2
 exit 64
 EOF
-chmod +x "$notes/current/sluice" "$notes/older/sluice"
+cat >"$notes/hostless/sluice" <<'EOF'
+#!/bin/sh
+echo '{"error":{"kind":"internal","message":"no sluice host runs, and a read starts none","next":["sluice daemon"]}}'
+echo 'sluice: no sluice host runs, and a read starts none' >&2
+exit 3
+EOF
+chmod +x "$notes/current/sluice" "$notes/older/sluice" "$notes/hostless/sluice"
 
 run_note() { # kind dir
   jq -n --arg d "$2" '{cwd: $d}' | PATH=$notes/$1 /bin/bash "$note"
@@ -179,6 +185,21 @@ if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/nu
   echo "ok    an older sluice is said to need an upgrade"
 else
   echo "FAIL  an older sluice's note: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note hostless "$wt")
+# shellcheck disable=SC2016 # backticks are the text
+if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null | grep -q 'lands work through sluice, a merge queue, but no sluice host runs on this host to read which branches it protects. Never merge or push onto a branch that sluice lands on.*`sluice submit <branch> --no-wait --json`'; then
+  echo "ok    with no sluice host, the note says so and has work land through sluice"
+else
+  echo "FAIL  the note with no sluice host: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note hostless "$plain")
+if [ -z "$out" ]; then
+  echo "ok    with no sluice host, no note where the repository has no policy"
+else
+  echo "FAIL  a no-host note in a repository with no policy: $out"
   failures=$((failures + 1))
 fi
 out=$(run_note none "$wt")

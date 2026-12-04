@@ -2276,10 +2276,19 @@ fn scan_with(hosting: &Hosting, watch: Option<&mut watch::Watch>) {
         Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
     }
     let repositories = index.list().unwrap_or_default();
+    // The files of each repository something follows stay watched beside
+    // the index's (design D5 of the change `a-read-changes-nothing`).
     if let Some(w) = watch {
-        w.repositories(&repositories);
+        let mut watched = repositories.clone();
+        for followed in hosting.tasks.followed() {
+            if !watched.contains(&followed) {
+                watched.push(followed);
+            }
+        }
+        w.repositories(&watched);
     }
     for repository in repositories {
+        hosting.tasks.served(&repository);
         hosting.tasks.look(&repository);
     }
 }
@@ -2513,7 +2522,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         return send(&mut writer, &Answer::Output(output)).await;
     }
     // Design D4: `sluice host` puts back the hook in each repository it
-    // binds for a request, by its own path.
+    // binds for a change, by its own path; a read has it put back none
+    // (design D4 of the change `a-read-changes-nothing`).
     protection::put(hosting, &request).await;
     if reads::is_read(&request) {
         let output = reads::answer(hosting, request).await;
@@ -2743,7 +2753,17 @@ impl subscription::Serves for Subscribed {
             doc
         };
         let repository = resolved.map_err(|words| gone(&words))?;
-        note(hosting, &repository);
+        // A watch is a read: it notes nothing, and a repository no change
+        // noted is read by looks alone (`a-read-of-sluice-changes-nothing`;
+        // design D5 of the change `a-read-changes-nothing`). A wait and
+        // `sluice run` note it as a change does.
+        match kind {
+            FollowKind::Watch => {
+                hosting.tasks.watched(&repository);
+                watch_files(hosting, &repository);
+            }
+            FollowKind::Wait | FollowKind::Run => note(hosting, &repository),
+        }
         // The channel first, so the first reading's document has a
         // receiver to go to.
         let documents = hosting
@@ -2865,19 +2885,29 @@ fn results_of(
     sluice_seams::State::results_for(&state, branch, ask)
 }
 
-/// Note `repository` in the index (design D4).
+/// Note `repository` in the index (design D4), for a change: the host
+/// serves it from now (design D5 of the change `a-read-changes-nothing`).
 pub(crate) fn note(hosting: &Hosting, repository: &Path) {
+    hosting.tasks.served(repository);
     // The edge watches it at once, where it does not yet: a change made
     // before the index's own event would come is read all the same.
-    let _ = hosting
-        .control
-        .send(Control::Noted(repository.to_path_buf()));
+    watch_files(hosting, repository);
     if let Err(e) = hosting.index().note(repository) {
         log(&format!(
             "sluice host: noting {} in the index: {e:#}",
             repository.display()
         ));
     }
+}
+
+/// Have the edge watch `repository`'s files at once, where it does not
+/// yet, noting nothing: a watch's repository, which the minute's scan keeps
+/// watched while something follows it (design D5 of the change
+/// `a-read-changes-nothing`).
+pub(crate) fn watch_files(hosting: &Hosting, repository: &Path) {
+    let _ = hosting
+        .control
+        .send(Control::Noted(repository.to_path_buf()));
 }
 
 /// `room` as a person reads it (150).

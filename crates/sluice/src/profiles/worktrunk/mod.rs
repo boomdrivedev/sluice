@@ -496,7 +496,15 @@ pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std:
 /// What stands of `worktree`'s last submission to `branch`, as sluice
 /// records it, at the revision a submit from the worktree would send now;
 /// or why it could not be read. It asks `sluice host` in this process.
+/// `wt submit` is a change, so it reaches `sluice host` first, starting
+/// one where none answers as a change does, and holds that connection
+/// while it reads, so the host does not end for being idle meanwhile: the
+/// read alone, `sluice submit --status`, starts none (the change
+/// `a-read-changes-nothing`, design D1).
 pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
+    let _held = crate::host_process::client::Client::host()
+        .and_then(|c| c.reach())
+        .ok();
     let args: Vec<OsString> = vec![
         "submit".into(),
         branch.into(),

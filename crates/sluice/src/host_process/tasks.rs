@@ -228,6 +228,11 @@ pub struct Marks {
     held: bool,
     /// A look is in flight.
     looking: bool,
+    /// A watch made the repository's task and no change noted it: its
+    /// readings are looks that ask no remote, and it binds no worker
+    /// (`a-read-of-sluice-changes-nothing`; design D5 of the change
+    /// `a-read-changes-nothing`).
+    unserved: bool,
     /// The number of the last pass whose report went to the followers,
     /// counted from one for each repository: a wait's step that ends the
     /// wait names it, so the wait says that report first (122, 123).
@@ -273,6 +278,24 @@ impl Marks {
     /// Whether the reading that last ended ended at or after `asked` and
     /// began after a command last told of a change, so it reads that
     /// change (D15, D16).
+    /// Whether the reading that last ended began after a command last told
+    /// of a change: no reading is owed to a read (design D4 of the change
+    /// `a-read-changes-nothing`).
+    fn covers_told(&self) -> bool {
+        self.told
+            .is_none_or(|t| self.ended_began.is_some_and(|b| b.n > t.n))
+    }
+
+    /// Whether the kept reading is current at `now` for a read that makes
+    /// none: it covers the last change, and ended `within` ago or later
+    /// (design D4 of the change `a-read-changes-nothing`).
+    fn kept_current(&self, now: Instant, within: Duration) -> bool {
+        self.covers_told()
+            && self
+                .ended
+                .is_some_and(|e| now.saturating_duration_since(e.at) < within)
+    }
+
     fn read_since(&self, asked: Stamp) -> bool {
         self.ended.is_some_and(|e| e.n > asked.n)
             && self
@@ -474,6 +497,12 @@ impl Tasks {
     /// `repository`'s scheduler, started where none runs; `None` while the
     /// tasks stop.
     fn repo(&self, repository: &Path) -> Option<Repo> {
+        self.repo_as(repository, false)
+    }
+
+    /// [`Tasks::repo`], a task it makes marked `unserved` where it says so
+    /// (design D5 of the change `a-read-changes-nothing`).
+    fn repo_as(&self, repository: &Path, unserved: bool) -> Option<Repo> {
         let mut repos = locked(&self.0.repos);
         if let Some(r) = repos.get(repository) {
             return Some(r.clone());
@@ -494,6 +523,7 @@ impl Tasks {
             // Busy until its scheduler first says what it holds.
             marks: Arc::new(watch::Sender::new(Marks {
                 busy: true,
+                unserved,
                 ..Marks::default()
             })),
             followers: Arc::default(),
@@ -586,7 +616,70 @@ impl Tasks {
     /// remote at once (129 as amended 2026-11-19).
     pub fn told(&self, repository: &Path) {
         if let Some(r) = self.repo(repository) {
-            r.marks.send_modify(|m| m.told = Some(Stamp::now()));
+            r.marks.send_modify(|m| {
+                m.told = Some(Stamp::now());
+                m.unserved = false;
+            });
+        }
+    }
+
+    /// `repository` as a watch follows it (`a-read-of-sluice-changes-nothing`;
+    /// design D5 of the change `a-read-changes-nothing`): its scheduler,
+    /// started where none runs, a task it makes marked unserved, so that it
+    /// binds no worker for the watch and its looks ask no remote, until a
+    /// change notes it.
+    pub fn watched(&self, repository: &Path) {
+        drop(self.repo_as(repository, true));
+    }
+
+    /// A change noted `repository`: its readings ask its remote, and a
+    /// follow or work in play binds its worker, as any repository's the
+    /// host serves (design D5 of the change `a-read-changes-nothing`).
+    pub fn served(&self, repository: &Path) {
+        let repo = locked(&self.0.repos).get(repository).cloned();
+        if let Some(r) = repo {
+            r.marks
+                .send_if_modified(|m| std::mem::replace(&mut m.unserved, false));
+        }
+    }
+
+    /// The repositories that something follows now, whose files the host
+    /// keeps watching (design D5 of the change `a-read-changes-nothing`).
+    pub fn followed(&self) -> Vec<PathBuf> {
+        locked(&self.0.repos)
+            .iter()
+            .filter(|(_, r)| !locked(&r.followers).is_empty())
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// `repository`'s reading as a one-shot read takes it
+    /// (`a-read-of-sluice-changes-nothing`; design D4 of the change
+    /// `a-read-changes-nothing`): it makes no task and sends no job, so no
+    /// reading begins for it. Where a command's change waits to be read,
+    /// it waits, up to `within`, for a reading that began after the change;
+    /// otherwise it answers the kept reading at once, current where it
+    /// ended within the minute's backstop and `tick`. Where the repository
+    /// has no task, it answers that the host has not read it.
+    pub async fn kept(&self, repository: &Path, tick: Duration, within: Duration) -> Reading {
+        let repo = locked(&self.0.repos).get(repository).cloned();
+        let Some(repo) = repo else {
+            return Marks::default().answer(false);
+        };
+        let fresh = self.0.idle_ask + tick;
+        let mut marks = repo.marks.subscribe();
+        let until = Instant::now() + within;
+        loop {
+            {
+                let m = marks.borrow_and_update();
+                if m.covers_told() {
+                    return m.answer(m.kept_current(Instant::now(), fresh));
+                }
+            }
+            match tokio::time::timeout_at(until, marks.changed()).await {
+                Ok(Ok(())) => {}
+                _ => return marks.borrow().answer(false),
+            }
         }
     }
 
@@ -803,9 +896,11 @@ impl Handle {
     /// of passes begun after it came. A wait's or a watch's follow asks a
     /// pass at once, so its first report is the host process's pass of
     /// the repository as it stands when it began to follow, whatever its
-    /// timeout (D9), and a watch's opening has that pass ask the remote at
-    /// once, whatever is in play (129 as amended 2026-11-19); `sluice run`
-    /// follows the passes as they come.
+    /// timeout (D9), and a wait's opening has that pass ask the remote at
+    /// once, whatever is in play (129 as amended 2026-11-19); a watch's
+    /// calls for no ask, and a watch of an unserved repository has it
+    /// looked at alone (the change `a-read-changes-nothing`, design D5);
+    /// `sluice run` follows the passes as they come.
     pub fn follow(&self, kind: FollowKind) -> Follower {
         self.following(kind, true)
     }
@@ -825,9 +920,10 @@ impl Handle {
                 jobs: None,
             };
         };
-        // A watch's or a wait's coming asks the remote at once (the change
-        // `sluice-host-answers-every-read`, design D6).
-        if matches!(kind, FollowKind::Watch | FollowKind::Wait) {
+        // A wait's coming asks the remote at once (the change
+        // `sluice-host-answers-every-read`, design D6); a watch's, a read's,
+        // calls for no ask (the change `a-read-changes-nothing`, design D5).
+        if kind == FollowKind::Wait {
             self.tasks.due(&self.repository);
         }
         locked(&repo.followers).push(Slot {
@@ -1132,6 +1228,12 @@ impl Scheduler {
         self.worker.is_some() || matches!(self.flight, Some(Flight::Bind(..)))
     }
 
+    /// Whether a watch made the repository's task and no change noted it
+    /// (design D5 of the change `a-read-changes-nothing`).
+    fn unserved(&self) -> bool {
+        self.marks.borrow().unserved
+    }
+
     fn watched(&self) -> bool {
         locked(&self.followers)
             .iter()
@@ -1143,13 +1245,20 @@ impl Scheduler {
     }
 
     /// When the next pass falls due while work is in play: at once where
-    /// none has passed, else a tick after the last.
+    /// none has passed, else a tick after the last; for an unserved
+    /// repository, the next look, a tick after the last reading's end.
     fn tick_at(&self) -> Option<Instant> {
         if self.asked_only() || !self.in_play || (self.worker.is_none() && self.refused()) {
             return None;
         }
         let every = tick(self.watched());
-        Some(self.last_pass.map_or_else(Instant::now, |at| at + every))
+        // An unserved repository takes no pass: its tick runs from its last
+        // look's end (design D5 of the change `a-read-changes-nothing`).
+        let last = match self.unserved() {
+            true => self.marks.borrow().ended.map(|e| e.at),
+            false => self.last_pass,
+        };
+        Some(last.map_or_else(Instant::now, |at| at + every))
     }
 
     /// The minute's backstop, where nothing is in play: a reading a minute
@@ -1210,7 +1319,12 @@ impl Scheduler {
             }
             Job::Hold => {
                 started(self);
-                self.wants_worker = true;
+                // A handle of an unserved repository, a watch's, binds no
+                // worker; a change notes the repository before it asks
+                // (design D5 of the change `a-read-changes-nothing`).
+                if !self.unserved() {
+                    self.wants_worker = true;
+                }
             }
             Job::Wake => {
                 started(self);
@@ -1254,7 +1368,12 @@ impl Scheduler {
                 }
             }
             Job::Follow(kind) => {
-                self.wants_worker = true;
+                // A watch of an unserved repository binds no worker: its
+                // readings are looks (design D5 of the change
+                // `a-read-changes-nothing`).
+                if !(kind == FollowKind::Watch && self.unserved()) {
+                    self.wants_worker = true;
+                }
                 if !self.asked_only() && matches!(kind, FollowKind::Wait | FollowKind::Watch) {
                     self.reading_due = true;
                 }
@@ -1356,7 +1475,12 @@ impl Scheduler {
                 }
                 self.reading_due = false;
                 self.pass(None, Vec::new());
-            } else if self.worker.is_none() && self.in_play && !asked_only && !self.refused() {
+            } else if self.worker.is_none()
+                && self.in_play
+                && !asked_only
+                && !self.refused()
+                && !self.unserved()
+            {
                 self.bind();
             } else if self.looking.is_none() {
                 self.reading_due = false;
@@ -1399,7 +1523,9 @@ impl Scheduler {
         self.marks.send_modify(|m| {
             let now = Stamp::now();
             m.began = Some(now);
-            asks = asked_only || m.asks(now, idle_ask);
+            // An unserved repository's reading asks no remote (design D5 of
+            // the change `a-read-changes-nothing`).
+            asks = !m.unserved && (asked_only || m.asks(now, idle_ask));
             if asks {
                 m.asked = Some(now);
             }
@@ -1601,7 +1727,10 @@ impl Scheduler {
                 self.document();
                 self.in_play = looked.in_play;
                 self.held = looked.held;
-                if looked.in_play && !self.refused() && !self.stopping {
+                // An unserved repository's work binds no worker: it is
+                // looked at again at its tick (design D5 of the change
+                // `a-read-changes-nothing`).
+                if looked.in_play && !self.refused() && !self.stopping && !self.unserved() {
                     self.wants_worker = true;
                 }
             }
@@ -3959,6 +4088,128 @@ mod tests {
             );
             let newest = serde_json::Value::from(before + 1);
             sent(&documents, |d| d.as_ref().is_some_and(|d| d["n"] == newest)).await;
+        });
+    }
+
+    /// resident-reads, "A read makes no reading of its own"
+    /// (`a-read-of-sluice-changes-nothing`; design D4 of the change
+    /// `a-read-changes-nothing`): a one-shot read of a repository the host
+    /// holds no task of makes none, and says the host has not read it; one
+    /// of a repository whose last reading covers every change is answered
+    /// from that reading at once, current, and no reading begins for it.
+    #[test]
+    fn a_kept_reading_makes_no_reading_and_no_task() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
+            let unheld = PathBuf::from("/host/unheld.git");
+            let read = tasks.kept(&unheld, tick, within).await;
+            assert!(!read.current && read.ended.is_none(), "{read:?}");
+            assert!(
+                !locked(&tasks.0.repos).contains_key(&unheld),
+                "a read made a task"
+            );
+            settled().await;
+            assert!(fakes.seen.looks(&unheld).is_empty(), "a read made a look");
+
+            let repo = PathBuf::from("/host/held.git");
+            tasks.look(&repo);
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.looks(&repo).len() == 1 && !reading(&tasks, &repo)
+            })
+            .await;
+            let read = tasks.kept(&repo, tick, within).await;
+            assert!(read.current && read.ended.is_some(), "{read:?}");
+            settle().await;
+            assert_eq!(fakes.seen.looks(&repo).len(), 1, "a read made a look");
+            assert!(!reading(&tasks, &repo), "a read began a reading");
+            assert_eq!(fakes.seen.binds(&repo), 0);
+        });
+    }
+
+    /// resident-reads, "A read after a change" (design D4 of the change
+    /// `a-read-changes-nothing`): a read that comes after a command told
+    /// of a change waits for a reading that began after the change, which
+    /// the read does not start, and is answered from it; with none within
+    /// its bound, it is answered as not current.
+    #[test]
+    fn a_kept_reading_waits_for_a_changes_reading() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let (tick, within) = (Duration::from_millis(300), Duration::from_secs(1));
+            let repo = PathBuf::from("/host/changed.git");
+            tasks.look(&repo);
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                fakes.seen.looks(&repo).len() == 1 && !reading(&tasks, &repo)
+            })
+            .await;
+            tasks.told(&repo);
+            let late = {
+                let (tasks, repo) = (tasks.clone(), repo.clone());
+                tokio::spawn(async move { tasks.kept(&repo, tick, within).await })
+            };
+            settle().await;
+            assert_eq!(fakes.seen.looks(&repo).len(), 1, "the read began a look");
+            tokio::time::advance(within).await;
+            let late = late.await.unwrap();
+            assert!(!late.current, "{late:?}");
+
+            let waiting = {
+                let (tasks, repo) = (tasks.clone(), repo.clone());
+                tokio::spawn(async move { tasks.kept(&repo, tick, within).await })
+            };
+            settle().await;
+            assert!(!waiting.is_finished(), "the read did not wait");
+            tasks.event(&repo);
+            let read = waiting.await.unwrap();
+            assert!(read.current, "{read:?}");
+            assert_eq!(fakes.seen.looks(&repo).len(), 2, "the change's look");
+        });
+    }
+
+    /// resident-subscriptions, "A watch of a repository no change noted"
+    /// (design D5 of the change `a-read-changes-nothing`): a watch of a
+    /// repository that a watch made the task of, with work in play, has
+    /// it looked at alone, each look asking no remote, and binds no worker;
+    /// once a change notes it, its work binds the worker and its readings
+    /// ask the remote.
+    #[test]
+    fn a_watch_of_an_unserved_repository_takes_looks_alone() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            fakes.work.store(true, Ordering::SeqCst);
+            let tasks = fakes.tasks(&kit);
+            let repo = PathBuf::from("/host/watched.git");
+            tasks.watched(&repo);
+            let _watch = tasks.handle(&repo).follow(FollowKind::Watch);
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                !fakes.seen.looks(&repo).is_empty() && !reading(&tasks, &repo)
+            })
+            .await;
+            for _ in 0..5 {
+                tokio::time::advance(tick(true)).await;
+                settled().await;
+            }
+            assert_eq!(fakes.seen.binds(&repo), 0, "a watch bound a worker");
+            assert!(fakes.seen.passes(&repo).is_empty(), "a watch took a pass");
+            let looks = fakes.seen.looks(&repo);
+            assert!(looks.len() >= 2, "{looks:?}");
+            assert!(looks.iter().all(|asks| !asks), "a look asked: {looks:?}");
+
+            tasks.served(&repo);
+            tokio::time::advance(tick(true)).await;
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                !fakes.seen.passes(&repo).is_empty()
+            })
+            .await;
+            assert_eq!(fakes.seen.binds(&repo), 1);
+            assert_eq!(
+                fakes.seen.passes(&repo).first(),
+                Some(&true),
+                "the remote asked"
+            );
         });
     }
 }

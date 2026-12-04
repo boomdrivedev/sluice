@@ -548,6 +548,49 @@ impl OnDisk {
 }
 
 #[cfg(feature = "tools")]
+/// `sluice daemon`, `like`'s program run in `like`'s folder with what a
+/// command of `like`'s environment gives the host process it starts, and
+/// kept running until the kit ends, once it answers: a read starts no
+/// host process, so a test that reads with none running starts one first,
+/// as a service manager would, on the environment the read's own start
+/// had (the change `a-read-changes-nothing`, design D2). The kit stops it
+/// with `sluice host --stop`.
+pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
+    let env = env_of(like);
+    let dir = like
+        .get_current_dir()
+        .map_or_else(|| std::env::current_dir().unwrap(), Path::to_path_buf);
+    let mut c = Command::new(like.get_program());
+    // What a command that starts the host process gives it of its own
+    // environment.
+    c.current_dir(&dir)
+        .env_clear()
+        .envs(sluice::host_process::environment::kept(env.clone()))
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let child = tokio::runtime::Handle::current()
+        .block_on(kit.serve(
+            Call::new("sluice", c),
+            sluice_call(&env, &["host", "--stop"]),
+        ))
+        .expect("the daemon starts");
+    let client =
+        sluice::host_process::client::Client::new(Path::new(env!("CARGO_BIN_EXE_sluice")), env)
+            .expect("the host process's paths");
+    // A host process that ends for being idle may still hold the socket
+    // as the daemon starts: the daemon answers once it names itself.
+    Watched::new(kit).until_holds(&client.paths().version(), "\"daemon\":true");
+    until_path(kit, &client.paths().socket, true);
+    client
+        .answering()
+        .expect("the daemon's socket")
+        .expect("the daemon answers");
+    child
+}
+
+#[cfg(feature = "tools")]
 /// The environment `c` runs with: the test's own, with what `c` sets and
 /// removes.
 pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
@@ -575,6 +618,16 @@ impl OnDisk {
             env_of(&self.command(dir)),
         )
         .expect("the host process's paths")
+    }
+
+    /// `sluice daemon`, started in `dir` with this setup's environment and
+    /// kept running until the kit ends, once it answers: a read starts no
+    /// host process, so a test that reads with none running starts one
+    /// first, as a service manager would (the change
+    /// `a-read-changes-nothing`, design D2). The kit stops it with `sluice
+    /// host --stop`.
+    pub fn daemon(&self, dir: &Path) -> Child {
+        daemon_like(self.kit(), &self.command(dir))
     }
 
     /// A second repository on this host, in the kit's folder `name`, its

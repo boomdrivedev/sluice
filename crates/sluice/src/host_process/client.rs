@@ -40,6 +40,39 @@ use super::{environment, Paths};
 /// D2).
 pub const START_WAIT: Duration = Duration::from_secs(10);
 
+/// [`Client::none_runs`] for a command that has no way to a host process,
+/// since none has run: the service manager's words where the host's
+/// settings say `[daemon] managed`, else [`NONE_RUNS`].
+pub fn none_runs_here() -> String {
+    let settings = crate::instance::config_path_in(|k| std::env::var_os(k));
+    match crate::instance::managed(settings.as_deref()) {
+        true => format!(
+            "no sluice host runs, and a read starts none: the host's service manager runs sluice daemon ([daemon] managed in {})",
+            settings.unwrap_or_default().display()
+        ),
+        false => NONE_RUNS.to_string(),
+    }
+}
+
+/// A read that no host process answers, which started none, in the words
+/// that say so (design D2, D3 of the change `a-read-changes-nothing`): a
+/// watch that meets it at its start ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoneRuns(pub String);
+
+impl std::fmt::Display for NoneRuns {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoneRuns {}
+
+/// What a read that no host process answers says, where no service
+/// manager keeps one: it starts none (`a-read-of-sluice-changes-nothing`;
+/// design D3 of the change `a-read-changes-nothing`).
+pub const NONE_RUNS: &str = "no sluice host runs, and a read starts none: `sluice daemon` keeps one running, and a command that changes something starts one";
+
 /// A host process that did not answer an ask within the ask's own read
 /// deadline (the change `sluices-clients-reach-sluice-host-alone`, design
 /// "Each client's ask has a read deadline of its own").
@@ -258,7 +291,43 @@ impl Client {
         }) {
             Reach::Start => self.start(),
             Reach::Use => answering.context("the host process that answers"),
-            Reach::HandOver => self.afresh(answering.context("the host process that answers")?),
+            Reach::HandOver => self
+                .afresh(answering.context("the host process that answers")?, true)?
+                .context("the host process that answers"),
+        }
+    }
+
+    /// A read's way to the host process (`a-read-of-sluice-changes-nothing`;
+    /// design D2 of the change `a-read-changes-nothing`): the process that
+    /// answers, an older one handed over once as [`Client::reach`] has it;
+    /// `None` where none answers, or where the older one ends instead of
+    /// handing over. It starts no host process.
+    pub fn reach_running(&self) -> Result<Option<Connection>> {
+        let answering = self.answering()?;
+        let named = answering.as_ref().map(|c| c.named.clone());
+        match reaching(named.as_ref(), &self.version, || {
+            self.paths.refused_start(&self.version).is_some()
+        }) {
+            Reach::Start => Ok(None),
+            Reach::Use => Ok(answering),
+            Reach::HandOver => {
+                self.afresh(answering.context("the host process that answers")?, false)
+            }
+        }
+    }
+
+    /// The words of a read that no host process answers, which starts
+    /// none: where the host's settings say `[daemon] managed`, the service
+    /// manager's, else the advice to keep one running (design D3 of the
+    /// change `a-read-changes-nothing`).
+    pub fn none_runs(&self) -> String {
+        let settings = self.settings();
+        match crate::instance::managed(settings.as_deref()) {
+            true => format!(
+                "no sluice host runs, and a read starts none: {}",
+                managed_refusal(&self.paths, settings.as_deref())
+            ),
+            false => NONE_RUNS.to_string(),
         }
     }
 
@@ -289,8 +358,10 @@ impl Client {
     /// asked still answers, or its pid still runs, at the end of the wait,
     /// it fails naming the log. Where the process refuses the hand-over,
     /// it fails at once with its words (design D3 of
-    /// `an-older-client-starts-no-older-host`).
-    fn afresh(&self, mut c: Connection) -> Result<Connection> {
+    /// `an-older-client-starts-no-older-host`). Where `starts` is false, a
+    /// read's, the command starts none where the older one ended, and
+    /// gives `None`.
+    fn afresh(&self, mut c: Connection, starts: bool) -> Result<Option<Connection>> {
         let asked = c.named.clone();
         send(&mut c.writer, &self.hand_over())?;
         refused(receive::<Answer>(&mut c.reader))?;
@@ -307,8 +378,9 @@ impl Client {
                 &self.program,
                 &self.paths.log(),
             ) {
-                Handing::Use => return answered.context("the host process that answers"),
-                Handing::Start => return self.start(),
+                Handing::Use => return answered.context("the host process that answers").map(Some),
+                Handing::Start if starts => return self.start().map(Some),
+                Handing::Start => return Ok(None),
                 Handing::Fail(words) => bail!(words),
                 Handing::Wait => {}
             }
@@ -678,23 +750,7 @@ impl Client {
     /// design D2): what it printed, and the wait it follows next, as
     /// `output` answers a read.
     pub fn submitted(&self, request: &Request) -> Result<super::protocol::Submitted> {
-        let mut c = self.reach()?;
-        let named = c.named.clone();
-        send(&mut c.writer, request)?;
-        match receive::<Answer>(&mut c.reader) {
-            Ok(Answer::Submitted(submitted)) => Ok(submitted),
-            Ok(Answer::Error(words)) => bail!(
-                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
-                named.version,
-                named.pid
-            ),
-            Ok(other) => Err(unexpected(other)),
-            Err(e) => bail!(
-                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
-                named.version,
-                named.pid
-            ),
-        }
+        self.reach()?.submitted(request)
     }
 
     /// A wait's step of `ask`, from `folder` (the change
@@ -788,14 +844,57 @@ impl Client {
     /// connection kept open for more `add` and `remove` lines and for the
     /// lines that the host process sends (the change
     /// `sluice-host-answers-every-read`, design D6).
+    /// A subscription whose every folder is a watch, `sluice overview
+    /// --json --watch --stdin`'s among them, is a read: it starts no host
+    /// process, and where none answers it fails with [`NoneRuns`]
+    /// (design D2 of the change `a-read-changes-nothing`). One that follows
+    /// a wait or `sluice run` reaches the host process as a change does.
     pub fn subscribe(&self, folders: Vec<super::protocol::Added>) -> Result<Connection> {
-        let mut c = self.reach()?;
+        let watches = folders
+            .iter()
+            .all(|a| a.kind == super::protocol::FollowKind::Watch);
+        let mut c = match watches {
+            true => match self.reach_running()? {
+                Some(c) => c,
+                None => return Err(NoneRuns(self.none_runs()).into()),
+            },
+            false => self.reach()?,
+        };
         send(&mut c.writer, &Request::Subscribe { folders })?;
         Ok(c)
     }
 }
 
 impl Connection {
+    /// A submit's answer on this connection, as [`Client::submitted`]
+    /// gives it: `sluice submit --status`, a read, asks it of a host that
+    /// answers (design D2 of the change `a-read-changes-nothing`).
+    pub fn submitted(mut self, request: &Request) -> Result<super::protocol::Submitted> {
+        let c = &mut self;
+        let named = c.named.clone();
+        send(&mut c.writer, request)?;
+        match receive::<Answer>(&mut c.reader) {
+            Ok(Answer::Submitted(submitted)) => Ok(submitted),
+            Ok(Answer::Error(words)) => bail!(
+                "sluice's host process, sluice {} (pid {}), did not answer: {words}",
+                named.version,
+                named.pid
+            ),
+            Ok(other) => Err(unexpected(other)),
+            Err(e) => bail!(
+                "sluice's host process, sluice {} (pid {}), ended before it answered: {e:#}",
+                named.version,
+                named.pid
+            ),
+        }
+    }
+
+    /// A read's output on this connection, waited for `within` at most
+    /// where given: what [`Client::output`] gives, of a host that answers.
+    pub fn read_output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
+        self.output(request, within)
+    }
+
     /// Ask `request` and read the one answer.
     pub fn ask(&mut self, request: &Request) -> Result<Answer> {
         send(&mut self.writer, request)?;
@@ -1210,6 +1309,46 @@ mod tests {
             ] {
                 assert!(words.contains(&said), "{said:?} not in {words}");
             }
+        })
+    }
+
+    /// host-clients, "A read starts no sluice host" (the change
+    /// `a-read-changes-nothing`, design D2, D3): a read's way to the host
+    /// process gives none where none answers, and starts none: it takes no
+    /// start lock and writes no log. What it says names `sluice daemon`, or
+    /// the service manager where the host's settings say `[daemon]
+    /// managed`. A read that a host answers is
+    /// `a_read_beside_a_host_changes_nothing` in `tests/end_to_end`.
+    #[test]
+    fn a_read_reaches_only_a_host_that_answers() {
+        crate::in_kit(|kit, _| {
+            let dir = Scratch::new(kit.state(), "read");
+            let config = dir.0.join("config");
+            let client = |config: &Path| Client {
+                program: dir.0.join("no-such-sluice"),
+                paths: paths_in(&dir.0),
+                version: crate::VERSION.to_string(),
+                env: vec![("XDG_CONFIG_HOME".into(), config.as_os_str().to_owned())],
+            };
+            let c = client(&config);
+            assert!(c.reach_running().unwrap().is_none(), "one answered");
+            assert!(!c.paths.start_lock().exists(), "a read took the start lock");
+            assert!(!c.paths.log().exists(), "a read started a host process");
+            assert_eq!(c.none_runs(), NONE_RUNS);
+            assert!(NONE_RUNS.contains("sluice daemon"), "{NONE_RUNS}");
+
+            std::fs::create_dir_all(config.join("sluice")).unwrap();
+            std::fs::write(
+                config.join("sluice/config.toml"),
+                "[daemon]\nmanaged = true\n",
+            )
+            .unwrap();
+            let words = client(&config).none_runs();
+            assert!(words.starts_with("no sluice host runs"), "{words}");
+            assert!(
+                words.contains("service manager runs sluice daemon"),
+                "{words}"
+            );
         })
     }
 

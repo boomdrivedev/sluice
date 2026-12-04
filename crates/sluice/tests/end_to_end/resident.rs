@@ -251,6 +251,9 @@ fn a_followed_worktree_gets_its_line() {
         // The overview lists `main` once it has records.
         d.land("b");
         let dir = d.session("a");
+        // A subscription is a read, which starts no host process (the
+        // change `a-read-changes-nothing`).
+        let _daemon = d.daemon(d.repo.dir());
         let mut sub = d
             .client(d.repo.dir())
             .subscribe(Vec::new())
@@ -342,6 +345,9 @@ fn a_followed_worktree_gets_each_change_once() {
         let d = OnDisk::new(&kit, "worktree-changes", POLICY);
         d.land("b");
         let a = d.session("a");
+        // A subscription is a read, which starts no host process (the
+        // change `a-read-changes-nothing`).
+        let _daemon = d.daemon(d.repo.dir());
         let mut sub = d
             .client(d.repo.dir())
             .subscribe(Vec::new())
@@ -1000,9 +1006,11 @@ fn the_drives_store_beside_the_host_process() {
 /// design D16; the change `sluice-host-answers-every-read`, design D1,
 /// D2): with no host process running and `main` on origin holding a
 /// submission another host queued, which this host has never fetched,
-/// `sluice status <id> --json` starts the host process and shows the
-/// submission as its first reading found it; the status itself reads no
-/// record and asks origin nothing. A client of another tool that speaks
+/// `sluice status <id> --json` starts no host process, says that none
+/// runs and exits 3 (the change `a-read-changes-nothing`, design D2). Once
+/// a wait holds the host process and its first reading settled, the
+/// status shows the submission as that reading found it; the status
+/// itself reads no record and asks origin nothing. A client of another tool that speaks
 /// the protocol, starting no sluice command, gets on the socket what
 /// `sluice status main` prints (`flume-has-a-resident@49876bc5c73c`). In a
 /// folder in no repository, a status says so and exits 3.
@@ -1023,8 +1031,20 @@ fn a_status_is_read_from_the_host_process() {
         .unwrap();
         let id = queued(&other, "theirs");
         assert_eq!(answering(&d), None, "this host's host process runs");
+        let out = sluice_in(&d, d.repo.dir(), &["status", &id.to_string(), "--json"]);
+        assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("no sluice host runs"),
+            "{}",
+            text(&out)
+        );
+        assert_eq!(answering(&d), None, "a read started a host process");
 
+        // The host process held, its first reading settled, while the
+        // status and the client ask.
         let before = d.git.count();
+        let mut held = subscribed(&d, FollowKind::Wait);
+        document(&mut held);
         let mut c = d.command(d.repo.dir());
         c.args(["status", &id.to_string(), "--json"]);
         let (status, out) = support::run(&kit, "sluice", c);
@@ -1051,9 +1071,6 @@ fn a_status_is_read_from_the_host_process() {
             "no host process read origin: {starts:?}"
         );
 
-        // The host process held, its reading settled, while the client asks.
-        let mut held = subscribed(&d, FollowKind::Wait);
-        document(&mut held);
         let socket = d.client(d.repo.dir()).paths().socket.clone();
         let stream = UnixStream::connect(&socket).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1345,6 +1362,9 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
         d.land("a");
         let dir = d.session("b");
         ends(&d);
+        // A watch is a read, which starts no host process (the change
+        // `a-read-changes-nothing`).
+        let _daemon = d.daemon(d.repo.dir());
         let mut watch = subscribed(&d, FollowKind::Watch);
         document(&mut watch);
         // Idle: the watch goes quiet, no new document in three seconds.

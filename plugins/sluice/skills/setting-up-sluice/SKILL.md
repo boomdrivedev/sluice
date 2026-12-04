@@ -539,6 +539,11 @@ For a branch on GitHub, do these in this order, or a step is refused:
 5. Put the app in the bypass list, then remove every other entry.
 6. `sluice forge check <branch>`.
 
+`sluice forge check` and `sluice pool check` are reads, and a read starts
+no sluice host. Where one says that no sluice host runs, and no service
+manager keeps one, start `sluice daemon` in a terminal of its own, then
+run the check again.
+
 For more than one host or system, follow [peers](references/profiles/peers.md)'s
 "Set it up, in order": a signing key per host, `[signing]` in each host's
 file (checked first on each host, as *The host's file* says), then one

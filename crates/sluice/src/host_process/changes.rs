@@ -46,6 +46,20 @@ pub fn is_change(request: &Request) -> bool {
     )
 }
 
+/// Whether `request`, which `sluice host` answers as it answers a change,
+/// is a read: `sluice submit --status`, `sluice forge check` and `sluice
+/// pool check`. For a read, it notes no repository in its index, tells its
+/// scheduler of no change and wakes no pass
+/// (`a-read-of-sluice-changes-nothing`; design D4 of the change
+/// `a-read-changes-nothing`).
+pub fn is_read(request: &Request) -> bool {
+    match request {
+        Request::Submit { submit, .. } => submit.status,
+        Request::ForgeCheck { .. } | Request::PoolCheck { .. } => true,
+        _ => false,
+    }
+}
+
 /// The folder a change names, its caller, and whether it asked for JSON.
 fn parts(request: &Request) -> (PathBuf, BTreeMap<String, String>, bool) {
     match request {
@@ -133,6 +147,7 @@ fn answered(submit: bool, output: Output) -> Answer {
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
+    let reads = is_read(&request);
     let repository = match resolved(hosting, &folder).await {
         Ok(r) => r,
         Err(words) => return answered(submit, failed(&words, json)),
@@ -162,6 +177,12 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
                 failed(&format!("the change ended: {panicked}"), json),
             )
         });
+    // A read changed nothing: the repository is noted nowhere and its
+    // scheduler is told nothing (design D4 of the change
+    // `a-read-changes-nothing`).
+    if reads {
+        return made;
+    }
     // In place of `serve`: the repository noted, once the change is made,
     // so the watch that takes it in reads it after the change; no reading
     // begun before the change is current; and the repository is passed at

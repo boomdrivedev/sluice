@@ -485,7 +485,7 @@ mod exec {
                 host_env,
             )
             .unwrap()
-            .subscribe(Vec::new());
+            .reach();
             rlimit::setrlimit(rlimit::Resource::NOFILE, soft, hard).unwrap();
             let held = held.expect("the host process starts");
 
@@ -700,10 +700,7 @@ mod release {
             let sluice = d.repo.dir().join(".git/sluice");
             // `sluice host` first: a worktree's release asks only one that
             // answers.
-            let serving = d
-                .client(&w)
-                .subscribe(Vec::new())
-                .expect("the host process starts");
+            let serving = d.client(&w).reach().expect("the host process starts");
             let host = super::workers::host_pid(&d.state);
             let before = kept(&sluice);
             let mut c = d.command(&w);
@@ -747,10 +744,7 @@ mod release {
             assert!(names.iter().any(|n| n.contains("%~")), "{names:?}");
             assert!(names.iter().all(|n| n.len() <= 255), "{names:?}");
             // `sluice host`, held with the test's own PATH, its tools on it.
-            let _held = d
-                .client(&w)
-                .subscribe(Vec::new())
-                .expect("the host process starts");
+            let _held = d.client(&w).reach().expect("the host process starts");
             let mut c = d.command(&w);
             c.arg("release").env("PATH", "/usr/bin:/bin");
             d.git.on(&mut c);
@@ -1016,10 +1010,7 @@ mod equip {
             std::fs::create_dir_all(&below).unwrap();
 
             // `sluice host`, held with the test's own PATH, its tools on it.
-            let _held = d
-                .client(&w)
-                .subscribe(Vec::new())
-                .expect("the host process starts");
+            let _held = d.client(&w).reach().expect("the host process starts");
             let mut c = d.command(&below);
             c.args(["equip", "main"]).env("PATH", "/usr/bin:/bin");
             d.git.on(&mut c);
@@ -1085,6 +1076,9 @@ mod overview {
             let at = work.join("w");
             d.repo
                 .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
+            // A watch is a read, which starts no host process (the change
+            // `a-read-changes-nothing`).
+            let _daemon = d.daemon(d.repo.dir());
             let errors = work.join("stderr");
             let (given, mut input) = std::io::pipe().unwrap();
             let (output, said) = std::io::pipe().unwrap();
@@ -1173,6 +1167,9 @@ mod overview {
             let at = work.join("w");
             d.repo
                 .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
+            // A watch is a read, which starts no host process (the change
+            // `a-read-changes-nothing`).
+            let _daemon = d.daemon(d.repo.dir());
             let errors = work.join("stderr");
             let (given, mut input) = std::io::pipe().unwrap();
             let (output, said) = std::io::pipe().unwrap();
@@ -1457,6 +1454,9 @@ mod protect_list {
             let d = OnDisk::new(&kit, "e2e-protect-list", POLICY);
             d.repo.bare_origin();
             let a = d.session("a");
+            // A list is a read, which starts no host process (the change
+            // `a-read-changes-nothing`).
+            let _daemon = d.daemon(&support::folder(&kit, "e2e-protect-list-daemon"));
             d.repo.write(
                 ".config/sluice.toml",
                 &format!("{POLICY}\n[branches.\"release/*\"]\n"),
@@ -1572,6 +1572,210 @@ mod clients {
             assert_eq!(
                 String::from_utf8_lossy(&out.stdout),
                 "sluice submit: --check takes one worktree; give --worktree once with it\n"
+            );
+        });
+    }
+}
+
+/// A read changes nothing (`a-read-of-sluice-changes-nothing`; the change
+/// `a-read-changes-nothing`).
+#[cfg(feature = "tools")]
+mod reads {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use super::workers::text;
+    use crate::support::{self, OnDisk};
+
+    const POLICY: &str =
+        "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
+
+    /// Each read of a person or a session, as its command line gives it.
+    const READS: [&[&str]; 13] = [
+        &[],
+        &["status"],
+        &["status", "main", "--json"],
+        &["overview"],
+        &["overview", "--json"],
+        &["overview", "--json", "--watch"],
+        &["overview", "--json", "--watch", "--stdin"],
+        &["submit", "main", "--check"],
+        &["submit", "main", "--status"],
+        &["inbox"],
+        &["protect", "--list", "--json"],
+        &["forge", "check", "main"],
+        &["pool", "check", "main"],
+    ];
+
+    /// Every file under `dir`, walked whole, by its path relative to `dir`,
+    /// with what it holds; a folder by its path alone.
+    fn files(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+        let mut out = BTreeMap::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            let Ok(entries) = std::fs::read_dir(&d) else {
+                continue;
+            };
+            for e in entries {
+                let path = e.unwrap().path();
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                if path.is_dir() {
+                    out.insert(name, None);
+                    todo.push(path);
+                } else {
+                    out.insert(name, std::fs::read(&path).ok());
+                }
+            }
+        }
+        out
+    }
+
+    /// The repository's refs as git lists them, each with its value.
+    fn refs(d: &OnDisk) -> String {
+        d.repo
+            .git(&["for-each-ref", "--format=%(refname) %(objectname)"])
+    }
+
+    /// The repository's hooks folder, holding sluice's hook for a sluice
+    /// at another path, as an older sluice's install leaves it.
+    fn hooked(d: &OnDisk) -> PathBuf {
+        let hooks = d.repo.dir().join(".git/hooks");
+        assert!(sluice::protect::install_at(&hooks, Path::new("/elsewhere/bin/sluice")).unwrap());
+        hooks
+    }
+
+    /// host-clients, "Each read with no host" (the change
+    /// `a-read-changes-nothing`, design D2, D3): with no `sluice host`
+    /// running, each read in a worktree says that no sluice host runs and
+    /// exits 3, a reader of JSON getting the error document. No read starts
+    /// a host process: the host's state folder and the user's scratch hold
+    /// what they held, the hook that names another sluice is as it was,
+    /// and so are the repository's refs.
+    #[test]
+    fn a_read_with_no_host_starts_none_and_changes_nothing() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-reads-no-host", POLICY);
+            let w = d.session("a");
+            let hooks = hooked(&d);
+            let scratch = support::folder(&kit, "e2e-reads-no-host-marks").join("scratch");
+            let (state, hooked, refs_before) = (files(&d.state), files(&hooks), refs(&d));
+            for line in READS {
+                let mut c = d.command(&w);
+                c.args(line)
+                    .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+                let out = d.output(c);
+                assert_eq!(out.status.code(), Some(3), "{line:?}: {}", text(&out));
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    err.contains("no sluice host runs, and a read starts none"),
+                    "{line:?}: {}",
+                    text(&out)
+                );
+                assert!(err.contains("sluice daemon"), "{line:?}: {}", text(&out));
+            }
+            let mut c = d.command(&w);
+            c.args(["status", "main", "--json"])
+                .env(sluice::profiles::places::USER_SCRATCH_VAR, &scratch);
+            let out = d.output(c);
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+            assert_eq!(doc["error"]["kind"], "internal", "{doc}");
+            assert!(
+                doc["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("no sluice host runs")),
+                "{doc}"
+            );
+            assert_eq!(doc["error"]["next"], serde_json::json!(["sluice daemon"]));
+            assert_eq!(files(&d.state), state, "a host process was started");
+            assert!(!scratch.exists(), "{:?}", files(&scratch));
+            assert_eq!(files(&hooks), hooked, "a read rewrote the hooks");
+            assert_eq!(refs(&d), refs_before, "a read moved a ref");
+        });
+    }
+
+    /// resident-reads, "A read beside a hook of another sluice" (the change
+    /// `a-read-changes-nothing`, design D4, D5): with `sluice host` running
+    /// and the repository in no index of its, each read, a watch's
+    /// subscription and a worktree's follow leave sluice's hook for another
+    /// sluice as it was, the repository's refs as they were, and the host's
+    /// index as it was: a read adds no repository to the index. A change,
+    /// `sluice exec`, then puts the hook back for the host's own sluice and
+    /// adds the repository to the index.
+    #[test]
+    fn a_read_beside_a_host_changes_nothing() {
+        use sluice::host_process::protocol::{
+            Added, FollowKind, SubscriptionAsk, SubscriptionLine,
+        };
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-reads-host", POLICY);
+            let w = d.session("a");
+            let plain = support::folder(&kit, "e2e-reads-host-plain");
+            let _daemon = d.daemon(&plain);
+            let hooks = hooked(&d);
+            let index = d.client(&w).paths().index();
+            let (hooked, refs_before, listed) = (files(&hooks), refs(&d), index.list().unwrap());
+            assert!(
+                listed.is_empty(),
+                "the repository is in the index: {listed:?}"
+            );
+            for line in READS {
+                if line.contains(&"--watch") {
+                    continue;
+                }
+                let mut c = d.command(&w);
+                c.args(line);
+                let out = d.output(c);
+                assert!(
+                    !String::from_utf8_lossy(&out.stderr).contains("no sluice host runs"),
+                    "{line:?}: {}",
+                    text(&out)
+                );
+            }
+            let folder = std::fs::canonicalize(&w).unwrap();
+            let mut sub = d
+                .client(&w)
+                .subscribe(vec![Added {
+                    folder: folder.clone(),
+                    kind: FollowKind::Watch,
+                }])
+                .expect("the daemon answers");
+            loop {
+                match sub.line(None) {
+                    Ok(Some(SubscriptionLine::Document(_))) => break,
+                    Ok(_) => {}
+                    Err(e) => panic!("the watch ended: {e:#}"),
+                }
+            }
+            sub.say(&SubscriptionAsk::Worktree {
+                worktree: folder.clone(),
+            })
+            .unwrap();
+            loop {
+                match sub.line(None) {
+                    Ok(Some(SubscriptionLine::Worktree(line))) => {
+                        assert!(line.set_up, "{line:?}");
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(e) => panic!("the follow ended: {e:#}"),
+                }
+            }
+            drop(sub);
+            assert_eq!(files(&hooks), hooked, "a read rewrote the hooks");
+            assert_eq!(refs(&d), refs_before, "a read moved a ref");
+            assert_eq!(index.list().unwrap(), listed, "a read noted the repository");
+
+            let mut c = d.command(&w);
+            c.args(["exec", "main", "--", "true"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let hook = std::fs::read_to_string(hooks.join("reference-transaction")).unwrap();
+            assert!(!hook.contains("/elsewhere/bin/sluice"), "{hook}");
+            assert_eq!(
+                index.list().unwrap().len(),
+                1,
+                "a change noted no repository"
             );
         });
     }

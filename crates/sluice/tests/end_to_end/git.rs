@@ -1311,7 +1311,7 @@ fn executable_at(from: &Path, to: &Path) {
 
 /// `sluice protect`'s main path and `sluice hook`'s (ADR 0024; the changes
 /// `sluice-host-makes-each-change` and `the-git-hook-asks-sluice-host`,
-/// design D1, D2): `sluice host`, started by a sluice at another path,
+/// design D1, D2): `sluice host`, kept by a sluice at another path,
 /// makes `sluice protect`, which installs the hook naming that sluice's
 /// path, says so and names a worktree that holds a protected branch;
 /// removes it, saying so; and installs it again under `--json`. Then a
@@ -1331,9 +1331,9 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         executable_at(sluice_bin(), &host);
         let real = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
 
-        // `sluice host`, started by a command of the sluice at `host`.
-        let out = sluice_in(&repo, &host, "host-state", &["status", "main"]);
-        assert!(out.status.success(), "{}", text(&out));
+        // `sluice host`, started by the sluice at `host` and kept running:
+        // a read starts none (the change `a-read-changes-nothing`).
+        let _host = support::daemon_like(&kit, &sluice_command(&repo, &host, "host-state", &[]));
         let out = sluice_in(&repo, sluice_bin(), "host-state", &["protect"]);
         assert!(out.status.success(), "{}", text(&out));
         assert!(
