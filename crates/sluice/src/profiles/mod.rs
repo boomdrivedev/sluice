@@ -266,12 +266,15 @@ impl Bound {
             expire_after: instance.expire_after,
         };
         let pulls = Arc::new(github::pulls::Pulls::new(
-            Arc::new(github::request_refs::GitRefs::new(
-                branch.git_dir(),
-                identity.clone(),
-                retry.clone(),
-                programs.clone(),
-            )),
+            Arc::new(
+                github::request_refs::GitRefs::new(
+                    branch.git_dir(),
+                    identity.clone(),
+                    retry.clone(),
+                    programs.clone(),
+                )
+                .over(branch.local().again()),
+            ),
             &common,
             forge,
             github::kept::Kept::new(&crate::instance::state_dir()?),
@@ -284,12 +287,8 @@ impl Bound {
         // C.6, record 0122: a branch's records are in the home its records
         // name, and, where none does, on its remote when its policy names
         // signers and this host's own files otherwise.
-        let state = records::Records::new(
-            &common,
-            branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?,
-            instance.signing.clone(),
-        )
-        .as_host(&host);
+        let state =
+            records::Records::new(&common, branch.again(), instance.signing.clone()).as_host(&host);
         let state = if guarding { state.guarding() } else { state };
         let state = match stores {
             Some(stores) => Recorded::new(state, &repository, stores.clone()),

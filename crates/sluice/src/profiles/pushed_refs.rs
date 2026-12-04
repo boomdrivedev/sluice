@@ -110,7 +110,24 @@ impl PushedRefs {
         transport: Arc<dyn Transport>,
         programs: crate::programs::Programs,
     ) -> Result<Self> {
-        let local = LocalRefs::open(path)?.running(programs);
+        PushedRefs::over(
+            LocalRefs::open(path)?.running(programs),
+            remote,
+            identity,
+            policy,
+            transport,
+        )
+    }
+
+    /// As [`PushedRefs::open_through`], over `local`, a repository already
+    /// opened, so its binding opens the object store once.
+    pub(crate) fn over(
+        local: LocalRefs,
+        remote: &str,
+        identity: Option<(Arc<dyn Identity>, PathBuf)>,
+        policy: Arc<Policy>,
+        transport: Arc<dyn Transport>,
+    ) -> Result<Self> {
         if !local.remotes()?.iter().any(|n| n == remote) {
             bail!("the policy names the remote {remote:?}, which this repository does not have");
         }

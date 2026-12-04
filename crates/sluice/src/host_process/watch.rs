@@ -617,6 +617,13 @@ impl Watch {
         new
     }
 
+    /// Whether the watch sees `common`'s refs and records: it watches the
+    /// repository, and the system refused none of its paths.
+    pub fn sees(&self, common: &Path) -> bool {
+        self.repositories.contains_key(common)
+            && !self.refused.iter().any(|p| p.starts_with(common))
+    }
+
     /// Watch `registry`, the host's registry of running checks, and each
     /// of `runs`, the run folders it counts now, and no other.
     pub fn runs(&mut self, registry: &Path, runs: &BTreeSet<PathBuf>) {

@@ -296,6 +296,18 @@ impl Marks {
                 .is_some_and(|e| now.saturating_duration_since(e.at) < within)
     }
 
+    /// What the minute's backstop of a repository with nothing in play
+    /// runs from: the last reading that asked its remote; for an unserved
+    /// repository, whose readings ask none, its last reading (design D5 of
+    /// the change `a-read-changes-nothing`). `None` where no such reading
+    /// began, which has the backstop fall at once.
+    fn backstop_from(&self) -> Option<Stamp> {
+        match self.unserved {
+            true => self.began,
+            false => self.asked,
+        }
+    }
+
     fn read_since(&self, asked: Stamp) -> bool {
         self.ended.is_some_and(|e| e.n > asked.n)
             && self
@@ -532,6 +544,9 @@ impl Tasks {
         let scheduler = Scheduler {
             documents: repo.documents.clone(),
             sent: Arc::default(),
+            documented: None,
+            changed: None,
+            began_in_play: false,
             tasks: self.clone(),
             repository: repository.to_path_buf(),
             id: repo.id,
@@ -1094,6 +1109,14 @@ struct Scheduler {
     /// When the read of the newest document sent began: a read that began
     /// before it sends nothing, whenever it ends.
     sent: Arc<Mutex<Option<Moment>>>,
+    /// When the scheduler last began a read of the document (design D6).
+    documented: Option<Moment>,
+    /// When something last told of a change that a document can show: a
+    /// file event, a command's pass or step, a follower's opening, a wake
+    /// or a binding. A command's change is in the marks, `told`.
+    changed: Option<Moment>,
+    /// Whether work was in play as the reading in flight began.
+    began_in_play: bool,
     tasks: Tasks,
     repository: PathBuf,
     id: u64,
@@ -1262,8 +1285,9 @@ impl Scheduler {
     }
 
     /// The minute's backstop, where nothing is in play: a reading a minute
-    /// after the last that asked the remote, for a change no event told
-    /// of; at once where none has asked yet.
+    /// after the last that asked the remote, or, for an unserved
+    /// repository, after its last reading, for a change no event told of;
+    /// at once where none has begun yet.
     fn backstop_at(&self) -> Option<Instant> {
         if self.in_play
             || (self.worker.is_none() && self.refused())
@@ -1271,8 +1295,8 @@ impl Scheduler {
         {
             return None;
         }
-        let asked = self.marks.borrow().asked;
-        Some(asked.map_or_else(Instant::now, |at| at.at + self.tasks.0.idle_ask))
+        let from = self.marks.borrow().backstop_from();
+        Some(from.map_or_else(Instant::now, |at| at.at + self.tasks.0.idle_ask))
     }
 
     /// Show what the scheduler holds and does in its marks, and move the
@@ -1308,6 +1332,14 @@ impl Scheduler {
         let started = |s: &Self| {
             locked(&s.tasks.0.refused).remove(&s.repository);
         };
+        // A job that can come of a change, or make one, has the document
+        // read after the next reading (design D6).
+        if matches!(
+            job,
+            Job::Pass(..) | Job::Step(..) | Job::Wake | Job::Event | Job::Follow(_)
+        ) {
+            self.changed = Some(Moment::now());
+        }
         match job {
             Job::Pass(reply, at) => {
                 started(self);
@@ -1388,12 +1420,37 @@ impl Scheduler {
         }
     }
 
-    /// Read the repository's document after a reading that ended now,
-    /// where a follower holds the repository, and send it where it changed
-    /// in a part other than its time (design D6). It names its tick (64,
-    /// 129).
-    fn document(&self) {
-        if !self.followed() {
+    /// Whether the reading that ended now, having found work in play where
+    /// `in_play` and having asked the repository's remote where `asked`,
+    /// can show the followers what their document does not (design D6):
+    /// none was read for this holding yet, work was in play as the reading
+    /// began or as it ended, it asked the remote, or something told of a
+    /// change since the last document's read began. A reading a timer
+    /// alone started with nothing in play reads the files a file event
+    /// tells of, and shows nothing new.
+    fn shows_change(&self, in_play: bool, asked: bool) -> bool {
+        let told = self.marks.borrow().told.map(|t| t.n);
+        let since =
+            |at: Option<Moment>| at.is_some_and(|at| self.documented.is_none_or(|d| at > d));
+        self.documents.borrow().is_none()
+            || in_play
+            || self.began_in_play
+            || asked
+            || since(self.changed)
+            || since(told)
+    }
+
+    /// Read the repository's document after a reading that ended now, once
+    /// for all of its followers, where a follower holds the repository, a
+    /// receiver takes its documents and the reading can show a change
+    /// ([`Scheduler::shows_change`]), and send
+    /// it where it changed in a part other than its time (design D6). It
+    /// names its tick (64, 129).
+    fn document(&mut self, in_play: bool, asked: bool) {
+        if !self.followed()
+            || self.documents.receiver_count() == 0
+            || !self.shows_change(in_play, asked)
+        {
             return;
         }
         let Some(read) = self.tasks.0.document.get().cloned() else {
@@ -1404,6 +1461,7 @@ impl Scheduler {
         let repository = self.repository.clone();
         let every = tick(self.watched());
         let after = Moment::now();
+        self.documented = Some(after);
         // A stop ends the read: no follower reads its document after it.
         self.scope.spawn(move |token| async move {
             let doc = tokio::select! {
@@ -1515,8 +1573,9 @@ impl Scheduler {
 
     /// Its reading begins now (D7, D16): whether it asks the repository's
     /// remote, decided and marked as it begins (129 as amended
-    /// 2026-11-19).
-    fn begin_reading(&self) -> bool {
+    /// 2026-11-19), and whether work is in play as it begins.
+    fn begin_reading(&mut self) -> bool {
+        self.began_in_play = self.in_play || self.held;
         let asked_only = self.asked_only();
         let idle_ask = self.tasks.0.idle_ask;
         let mut asks = false;
@@ -1625,6 +1684,7 @@ impl Scheduler {
                 // nothing lists the branches on a remote by asking it, so
                 // its first pass asks.
                 self.marks.send_modify(|m| m.due = Some(Stamp::now()));
+                self.changed = Some(Moment::now());
                 if self.asked_only() {
                     self.in_play = in_play;
                 } else {
@@ -1695,7 +1755,7 @@ impl Scheduler {
                 for reply in replies {
                     let _ = reply.send(report.clone());
                 }
-                self.document();
+                self.document(self.in_play || self.held, asks);
             }
             Landed::Stepped(stepped, reply) => match stepped {
                 Some((answer, in_play)) => {
@@ -1724,7 +1784,7 @@ impl Scheduler {
                     looked.in_play,
                     true,
                 );
-                self.document();
+                self.document(looked.in_play || looked.held, asks);
                 self.in_play = looked.in_play;
                 self.held = looked.held;
                 // An unserved repository's work binds no worker: it is
@@ -4210,6 +4270,74 @@ mod tests {
                 Some(&true),
                 "the remote asked"
             );
+        });
+    }
+
+    /// resident-subscriptions, "A watch's folder is read each second" holds
+    /// only while work is in play (`an-idle-tick-starts-no-process@a6aea1a5c1c6`,
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`):
+    /// a watch of a repository no change noted, with nothing in play, has
+    /// it looked at as the watch opens, then once at the minute's
+    /// backstop, and at each file event; its document is read at the
+    /// opening and after the event alone. On 2026-12-04, chuck-herdr-alpha's
+    /// `sluice host` looked at each of four repositories herdr's plugin
+    /// watched again the moment its last look ended, and read each one's
+    /// overview after each look: about seven cores, with nothing queued.
+    #[test]
+    fn a_watched_idle_repository_is_read_at_its_opening_and_its_events_alone() {
+        kit::run(crate::kit_setup(), |kit| async move {
+            let fakes = Fakes::default();
+            let tasks = fakes.tasks(&kit);
+            let read = Arc::new(AtomicUsize::new(0));
+            let (n, moved) = (read.clone(), fakes.seen.moved.clone());
+            tasks.documenting(Arc::new(move |_, _| {
+                let (i, began) = (n.fetch_add(1, Ordering::SeqCst) + 1, Moment::now());
+                moved.mark();
+                Box::pin(async move { Some((began, serde_json::json!({"at": i.to_string()}))) })
+            }));
+            let repo = PathBuf::from("/host/idle-watched.git");
+            tasks.watched(&repo);
+            let _documents = tasks.documents(&repo).expect("its channel");
+            let _watch = tasks.handle(&repo).follow(FollowKind::Watch);
+            until(&fakes.seen.moved, &[], || read.load(Ordering::SeqCst) > 0).await;
+            settled().await;
+            let looks = fakes.seen.looks(&repo).len();
+            let documents = read.load(Ordering::SeqCst);
+
+            for _ in 0..10 {
+                tokio::time::advance(tick(true)).await;
+                settled().await;
+            }
+            assert_eq!(
+                fakes.seen.looks(&repo).len(),
+                looks,
+                "looked at again within the minute, nothing in play"
+            );
+            assert_eq!(read.load(Ordering::SeqCst), documents);
+
+            tokio::time::advance(IDLE_ASK_TEST).await;
+            settled().await;
+            assert_eq!(
+                fakes.seen.looks(&repo).len(),
+                looks + 1,
+                "the minute's backstop"
+            );
+            assert_eq!(
+                read.load(Ordering::SeqCst),
+                documents,
+                "the backstop's look read the document"
+            );
+
+            tasks.event(&repo);
+            until(&fakes.seen.moved, &[(&tasks, &repo)], || {
+                read.load(Ordering::SeqCst) == documents + 1 && !reading(&tasks, &repo)
+            })
+            .await;
+            settled().await;
+            assert_eq!(fakes.seen.looks(&repo).len(), looks + 2, "the event's look");
+            assert_eq!(read.load(Ordering::SeqCst), documents + 1);
+            assert_eq!(fakes.seen.binds(&repo), 0);
+            assert!(fakes.seen.looks(&repo).iter().all(|asks| !asks));
         });
     }
 }

@@ -67,6 +67,24 @@ impl Branches {
         })
     }
 
+    /// Another binding of the same repository, as [`Branches::open_as`]
+    /// binds it with the same identity, retry policy and programs, over the
+    /// object store this one opened: its remotes' profiles and its reads of
+    /// policies are its own.
+    pub fn again(&self) -> Self {
+        Branches {
+            local: self.local.again(),
+            dir: self.dir.clone(),
+            identity: self.identity.clone(),
+            retry: self.retry.clone(),
+            transport: self.transport.clone(),
+            programs: self.programs.clone(),
+            pushed: Mutex::default(),
+            guarded: Mutex::default(),
+            used: Mutex::default(),
+        }
+    }
+
     /// The same binding, reaching every remote through `transport`.
     #[cfg(test)]
     pub(crate) fn through(self, transport: Arc<dyn Transport>) -> Self {
@@ -231,13 +249,12 @@ impl Branches {
             return Ok(p.clone());
         }
         let p = Arc::new(
-            PushedRefs::open_through(
-                &self.dir,
+            PushedRefs::over(
+                self.local.again(),
                 remote,
                 self.identity.clone(),
                 self.retry.clone(),
                 self.transport.clone(),
-                self.programs.clone(),
             )
             .with_context(|| format!("{branch}'s remote"))?,
         );
@@ -600,6 +617,38 @@ mod tests {
             err.contains("[branches.\"bolt/*\"] remote must be the name of a git remote"),
             "{err}"
         );
+    }
+
+    /// A binding opens its repository's object store once: another
+    /// binding of the repository made from it, as the records' is, and
+    /// each remote's profile read and write through the store it opened.
+    /// On 2026-12-04, each look and each overview read of a repository of
+    /// 270 packs on chuck-herdr-alpha opened its store five times.
+    #[test]
+    fn a_binding_opens_its_repositorys_object_store_once() {
+        crate::in_kit(|kit, programs| {
+            use crate::profiles::pushed_refs::fake::World;
+            let world = World::new(
+                &kit,
+                "branches-one-store",
+                &[(".config/sluice.toml", ORIGIN)],
+            );
+            let repo = world.clone("host");
+            let b = Branches::open_as(
+                repo.path(),
+                None,
+                Arc::new(retry::Policy::command().recording()),
+                programs.clone(),
+            )
+            .unwrap()
+            .through(world.remotes.clone());
+            let store = |l: &LocalRefs| l.repository().objects;
+            let again = b.again();
+            let pushed = b.pushed_refs("origin").unwrap();
+            assert!(Arc::ptr_eq(&store(b.local()), &store(again.local())));
+            assert!(Arc::ptr_eq(&store(b.local()), &store(pushed.local())));
+            assert_eq!(again.remote("main").unwrap().as_deref(), Some("origin"));
+        })
     }
 
     /// 124, rule core.27: a bolt another host made is on the remote and,

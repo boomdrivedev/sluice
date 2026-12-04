@@ -153,9 +153,6 @@ struct Read {
 
 pub struct RemoteRefs {
     pushed: Arc<PushedRefs>,
-    /// The repository as gix writes the records' objects to it, with no
-    /// process (129), opened at the first write.
-    objects: std::sync::OnceLock<gix::ThreadSafeRepository>,
     own: LocalFiles,
     /// The host's locks of the branches on its remotes, one each whatever
     /// remote holds it (rule core.14).
@@ -235,7 +232,6 @@ impl RemoteRefs {
         let locks = Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
         RemoteRefs {
             pushed,
-            objects: std::sync::OnceLock::new(),
             own,
             locks,
             signing,
@@ -439,20 +435,11 @@ impl RemoteRefs {
         Ok(read)
     }
 
-    /// The repository, as gix writes objects to it: opened once, and
-    /// taken into this thread at each call, as the bound core moves between
-    /// threads.
+    /// The repository, as gix writes the records' objects to it with no
+    /// process (129): the one its remote's profile opened, taken into this
+    /// thread at each call, as the bound core moves between threads.
     fn objects(&self) -> Result<gix::Repository> {
-        if let Some(repo) = self.objects.get() {
-            return Ok(repo.to_thread_local());
-        }
-        let dir = self.pushed.git_dir();
-        let repo = gix::open(dir)
-            .map_err(|e| anyhow!("opening the repository at {}: {e}", dir.display()))?;
-        Ok(self
-            .objects
-            .get_or_init(|| repo.into_sync())
-            .to_thread_local())
+        Ok(self.pushed.local().repository().to_thread_local())
     }
 
     /// A blob of `bytes` in the repository, written with no process (129).
