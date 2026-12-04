@@ -5,8 +5,12 @@
 //!
 //! A read names its client's folder and its command's arguments. The
 //! connection's task resolves the folder to its repository, joined by the
-//! host's map of folders, and waits for a current reading of the
-//! repository within the read's bound. Then the read is one call on the
+//! host's map of folders, and takes the reading the host keeps of the
+//! repository, waiting within the read's bound only for one that a
+//! command's change started. A read notes no repository, makes no task and
+//! no reading, and calls for no ask of a remote
+//! (`a-read-of-sluice-changes-nothing`; design D4 of the change
+//! `a-read-changes-nothing`). Then the read is one call on the
 //! pool for blocking work, joined by the repository's map of reads: the
 //! call binds the folder as the host holds it, runs the command's own code
 //! into a buffer, keeps what it says on standard error, and drops the
@@ -136,8 +140,9 @@ pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf
         .unwrap_or_else(|| Err("resolving the folder ended with no answer".to_string()))
 }
 
-/// Answer the read `request` (design D1 to D5). A panic of the read
-/// answers its words.
+/// Answer the read `request` (design D1 to D5), from the reading the host
+/// keeps, noting nothing and starting no reading (design D4 of the change
+/// `a-read-changes-nothing`). A panic of the read answers its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
     let (folder, json) = folder_of(&request);
     let tracker = hosting.connected.clone();
@@ -146,10 +151,9 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
         Ok(r) => r,
         Err(words) => return failed(&words, json),
     };
-    super::note(hosting, &repository);
     let reading = hosting
         .tasks
-        .read(&repository, super::READ_TICK, super::read_for(), false)
+        .kept(&repository, super::READ_TICK, super::read_for())
         .await;
     let key = serde_json::to_string(&request).unwrap_or_default();
     let changed = hosting.tasks.told_at(&repository);
@@ -608,8 +612,8 @@ fn past_its_time(
 }
 
 /// The host process as a read's call asks it (design D3): the reading the
-/// connection's task waited for, a reading afresh where a forecast asks
-/// one, and the room as it holds it.
+/// connection's task took, the reading kept now where a forecast asks one
+/// afresh, and the room as it holds it.
 struct Answering {
     room: Shared,
     named: Named,
@@ -644,18 +648,18 @@ impl HostProcess for Answering {
         Err(anyhow!("a read runs no pass"))
     }
 
-    /// The reading the read waited for; with `afresh`, a reading begun
-    /// after this ask, as a forecast's second ask has it (129 as amended
-    /// 2026-11-19).
+    /// The reading the read took; with `afresh`, a forecast's second ask,
+    /// the reading the host keeps now, since a read starts no reading and
+    /// calls for no ask of a remote (`a-read-of-sluice-changes-nothing`;
+    /// design D4 of the change `a-read-changes-nothing`).
     fn read(&self, _: &Here<'_, '_>, afresh: bool) -> Result<Reading> {
         if !afresh {
             return Ok(self.reading.clone());
         }
-        Ok(self.runtime.block_on(self.tasks.read(
+        Ok(self.runtime.block_on(self.tasks.kept(
             &self.repository,
             super::READ_TICK,
             super::read_for(),
-            true,
         )))
     }
 

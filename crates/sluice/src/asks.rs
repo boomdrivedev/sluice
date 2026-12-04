@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use crate::host_process::client::{Client, Unanswered};
+use crate::host_process::client::{Client, Connection, Unanswered};
 use crate::{Cli, Command};
 
 /// How long the Claude Code guard waits for `sluice host`'s judgment of a
@@ -107,11 +107,6 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
             json: *json,
             confirm: *confirm,
             new: *new,
-        },
-        Some(Command::Previews { json }) => Request::Previews {
-            folder: folder.to_path_buf(),
-            caller: crate::caller::here(),
-            json: *json,
         },
         _ => return None,
     })
@@ -225,6 +220,13 @@ fn change_request_from(
             folder,
             caller,
             branch: command.clone(),
+        },
+        // Listing the previews frees each one whose checkout is gone, so
+        // it is a change (the change `a-read-changes-nothing`, design D1).
+        Some(Command::Previews { json }) => Request::Previews {
+            folder,
+            caller,
+            json: *json,
         },
         Some(Command::Forge {
             command: crate::ForgeCommand::Check { branch, json },
@@ -508,6 +510,51 @@ fn failed(e: &anyhow::Error, json: bool, out: &mut dyn Write, err: &mut dyn Writ
     3
 }
 
+/// A read's connection to `sluice host`: the host process that answers,
+/// an older one handed over once; or, where none answers, the words that
+/// say so. It starts no host process and makes no folder of the host's
+/// state (`a-read-of-sluice-changes-nothing`; design D2, D3 of the change
+/// `a-read-changes-nothing`).
+fn running() -> Result<std::result::Result<Connection, String>> {
+    let Some(client) = Client::found()? else {
+        return Ok(Err(crate::host_process::client::none_runs_here()));
+    };
+    Ok(client.reach_running()?.ok_or_else(|| client.none_runs()))
+}
+
+/// What a read that no host process answered says, in `words`: on `err`
+/// as sluice's, and on `out` as the error document, naming `sluice
+/// daemon`, where the reader asked for JSON. Its exit, 3 (design D3 of the
+/// change `a-read-changes-nothing`).
+fn none_runs(words: &str, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let _ = writeln!(err, "sluice: {words}");
+    if json {
+        let d = crate::told::document(
+            crate::told::Kind::Internal,
+            words,
+            &["sluice daemon".to_string()],
+        );
+        let _ = writeln!(out, "{d}");
+        let _ = out.flush();
+    }
+    crate::INTERNAL
+}
+
+/// `output`, a read's answer, printed: its standard output on `out`, its
+/// lines of standard error on `err`; its exit code.
+fn printed(
+    output: &crate::host_process::protocol::Output,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let _ = out.write_all(output.stdout.as_bytes());
+    let _ = out.flush();
+    for line in &output.stderr {
+        let _ = writeln!(err, "{line}");
+    }
+    output.code
+}
+
 /// The folder the command runs in, or why it cannot be read.
 fn here(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> std::result::Result<PathBuf, i32> {
     std::env::current_dir().map_err(|e| failed(&anyhow::Error::from(e), cli.json(), out, err))
@@ -551,6 +598,27 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         let e = e.context("sluice's host process did not answer");
         Some(failed(&e, cli.json(), out, err))
     };
+    // `sluice submit --status`, `sluice forge check` and `sluice pool
+    // check` are reads: each asks only a `sluice host` that answers, and
+    // starts none (design D1, D2 of the change `a-read-changes-nothing`).
+    let reads = matches!(
+        &request,
+        Some(Request::ForgeCheck { .. } | Request::PoolCheck { .. })
+    ) || matches!(&request, Some(Request::Submit { submit, .. }) if submit.status);
+    if let (true, Some(request)) = (reads, &request) {
+        let answered = running().and_then(|r| match r {
+            Err(words) => Ok(Err(words)),
+            Ok(mut c) => match request {
+                Request::Submit { .. } => c.submitted(request).map(|s| Ok(s.output)),
+                _ => c.read_output(request, None).map(Ok),
+            },
+        });
+        return Some(match answered {
+            Ok(Ok(output)) => printed(&output, out, err),
+            Ok(Err(words)) => none_runs(&words, cli.json(), out, err),
+            Err(e) => return did_not(e, out, err),
+        });
+    }
     let client = match Client::host() {
         Ok(c) => c,
         Err(e) => return did_not(e, out, err),
@@ -565,20 +633,9 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         };
     }
     let request = request?;
-    let printed =
-        |o: &crate::host_process::protocol::Output, out: &mut dyn Write, err: &mut dyn Write| {
-            let _ = out.write_all(o.stdout.as_bytes());
-            let _ = out.flush();
-            for line in &o.stderr {
-                let _ = writeln!(err, "{line}");
-            }
-        };
     if !matches!(request, Request::Submit { .. }) {
         return match client.output(&request) {
-            Ok(output) => {
-                printed(&output, out, err);
-                Some(output.code)
-            }
+            Ok(output) => Some(printed(&output, out, err)),
             Err(e) => did_not(e, out, err),
         };
     }
@@ -628,11 +685,11 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
     Some(followed.unwrap_or_else(|e| failed(&e, cli.json(), out, err)))
 }
 
-/// A read, asked of sluice's host process, started where none answers: its
-/// output printed, and its exit code; `None` for a command that is no read.
-/// Where no host process answers, the command says so and exits 3, and
-/// reads nothing itself (the change `sluice-host-answers-every-read`,
-/// design D1, D2, D4).
+/// A read, asked of sluice's host process where one answers: its output
+/// printed, and its exit code; `None` for a command that is no read. Where
+/// no host process answers, the command starts none, says so and exits 3,
+/// and reads nothing itself (the change `sluice-host-answers-every-read`,
+/// design D1, D2, D4; the change `a-read-changes-nothing`, design D2, D3).
 fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     let folder = std::env::current_dir().ok();
     let request = read_request(cli, folder.as_deref().unwrap_or(Path::new(".")))?;
@@ -648,21 +705,16 @@ fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32
         crate::host_process::protocol::Request::Protected { .. }
     )
     .then_some(PROTECTED_WAIT);
-    let answered = Client::host()
-        .and_then(|c| match within {
-            Some(within) => c.output_within(&request, within),
-            None => c.output(&request),
-        })
-        .map(|output| {
-            let _ = out.write_all(output.stdout.as_bytes());
-            let _ = out.flush();
-            for line in &output.stderr {
-                let _ = writeln!(err, "{line}");
-            }
-            output.code
-        });
+    // A read asks only a `sluice host` that answers, and starts none
+    // (`a-read-of-sluice-changes-nothing`; design D2, D3 of the change
+    // `a-read-changes-nothing`).
+    let answered = running().and_then(|r| match r {
+        Err(words) => Ok(Err(words)),
+        Ok(mut c) => c.read_output(&request, within).map(Ok),
+    });
     Some(match answered {
-        Ok(code) => code,
+        Ok(Ok(output)) => printed(&output, out, err),
+        Ok(Err(words)) => none_runs(&words, cli.json(), out, err),
         Err(e) => failed(
             &e.context("sluice's host process did not answer"),
             cli.json(),
@@ -760,14 +812,23 @@ fn asked_watch(cli: &Cli, out: &mut dyn Write) -> Option<i32> {
         .and_then(|()| Ok(std::env::current_dir()?))
         .and_then(|folder| match stdin {
             true => crate::subscriber::watch_input(&folder, out),
-            false => crate::subscriber::watch(
-                &crate::host_process::Socketed::default(),
-                None,
-                folder,
-                clock,
-                pause,
-                out,
-            ),
+            // A watch is a read: it reaches only a `sluice host` that
+            // answers, through a way that makes no folder (design D2 of the
+            // change `a-read-changes-nothing`).
+            false => match Client::found()? {
+                Some(client) => crate::subscriber::watch(
+                    &crate::host_process::Socketed::over(client),
+                    None,
+                    folder,
+                    clock,
+                    pause,
+                    out,
+                ),
+                None => Err(crate::host_process::client::NoneRuns(
+                    crate::host_process::client::none_runs_here(),
+                )
+                .into()),
+            },
         });
     Some(exit_of(watched, true, out, crate::telemetry::error))
 }

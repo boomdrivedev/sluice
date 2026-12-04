@@ -2,11 +2,13 @@
 //! `the-git-hook-asks-sluice-host`, design D4;
 //! `residents-do-the-network-and-git-work@a2d68cf95ffe`).
 //!
-//! Each time it binds a repository for a request, it puts back sluice's
+//! Each time it binds a repository for a change, it puts back sluice's
 //! hook where the hook in place stands for another sluice, by its own
 //! executable's path; where a submit, a wait, a step or `sluice run` names
-//! the repository, it installs the hook where none stands (1, 124). No
-//! command puts back the hook in its own process. The hooks folder of a
+//! the repository, it installs the hook where none stands (1, 124). A read
+//! has it do neither (`a-read-of-sluice-changes-nothing`; design D4 of the
+//! change `a-read-changes-nothing`). No command puts back the hook in its
+//! own process. The hooks folder of a
 //! request's folder is found once, by git, and kept for the host
 //! process's life, so a request after the first runs no git for it, and
 //! a request that comes while it is found waits for that finding.
@@ -38,23 +40,27 @@ enum Put {
 }
 
 /// The folders `request` names and what it has done with their hooks: a
-/// submit, a wait, a step and `sluice run` install it; every other request
-/// that names a folder puts it back. `sluice protect` does its own, the
-/// hook's own request puts back nothing, a worktree's release writes
+/// submit, a wait, a step and `sluice run` install it; every other change
+/// that names a folder puts it back. A read, a status, an overview, the
+/// home view, a forecast, an inbox, `sluice submit --status` and a watch's
+/// folder, has nothing done (`a-read-of-sluice-changes-nothing`; design D4
+/// of the change `a-read-changes-nothing`). `sluice protect` does its own,
+/// the hook's own request puts back nothing, a worktree's release writes
 /// nothing (record 0120 as amended 2026-11-17), and a pass, which only a
-/// follower whose subscription put the hook back asks, waits on nothing
+/// follower whose subscription installed the hook asks, waits on nothing
 /// for it.
 fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
     match request {
+        Request::Submit { submit, .. } if submit.status => Vec::new(),
         Request::Submit { folder, .. }
         | Request::Wait { folder, .. }
         | Request::Step { folder, .. } => vec![(folder.clone(), Put::Install)],
-        Request::Status { folder, .. }
-        | Request::Overview { folder, .. }
-        | Request::Home { folder, .. }
-        | Request::Forecast { folder, .. }
-        | Request::Inbox { folder, .. }
-        | Request::Exec { folder, .. }
+        Request::Status { .. }
+        | Request::Overview { .. }
+        | Request::Home { .. }
+        | Request::Forecast { .. }
+        | Request::Inbox { .. } => Vec::new(),
+        Request::Exec { folder, .. }
         | Request::Preview { folder, .. }
         | Request::Equip { folder, .. }
         | Request::Previews { folder, .. }
@@ -65,13 +71,8 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Branch { folder, .. } => vec![(folder.clone(), Put::Back)],
         Request::Subscribe { folders } => folders
             .iter()
-            .map(|added| {
-                let put = match added.kind {
-                    FollowKind::Run | FollowKind::Wait => Put::Install,
-                    FollowKind::Watch => Put::Back,
-                };
-                (added.folder.clone(), put)
-            })
+            .filter(|added| added.kind != FollowKind::Watch)
+            .map(|added| (added.folder.clone(), Put::Install))
             .collect(),
         Request::Protect { .. }
         | Request::ForgeCheck { .. }
@@ -279,8 +280,10 @@ mod tests {
     }
 
     /// design D4: a submit, a wait, a step and `sluice run` install the
-    /// hook; a read puts it back; `sluice protect`, the hook's own request
-    /// and a worktree's release do neither.
+    /// hook, and every other change puts it back; a read, a watch's folder
+    /// and `sluice submit --status` among them, `sluice protect`, the
+    /// hook's own request and a worktree's release do neither (the change
+    /// `a-read-changes-nothing`, design D4).
     #[test]
     fn what_each_request_does_with_the_hook() {
         let folder = PathBuf::from("/w/x");
@@ -297,7 +300,60 @@ mod tests {
             json: false,
             branch: None,
         };
-        assert_eq!(asked(&status), vec![(folder.clone(), Put::Back)]);
+        assert!(asked(&status).is_empty(), "a status puts back no hook");
+        let read = |request: Request| asked(&request);
+        assert!(read(Request::Overview {
+            folder: folder.clone(),
+            caller: Default::default(),
+            json: true,
+        })
+        .is_empty());
+        assert!(read(Request::Home {
+            folder: folder.clone(),
+            caller: Default::default(),
+            worktree: folder.clone(),
+            json: false,
+        })
+        .is_empty());
+        assert!(read(Request::Forecast {
+            folder: folder.clone(),
+            caller: Default::default(),
+            branch: "main".into(),
+            worktree: folder.clone(),
+            head: None,
+            after: Vec::new(),
+            json: true,
+        })
+        .is_empty());
+        assert!(read(Request::Inbox {
+            folder: folder.clone(),
+            caller: Default::default(),
+            worktree: folder.clone(),
+            json: false,
+            confirm: false,
+            new: false,
+        })
+        .is_empty());
+        let submit = |status: bool| Request::Submit {
+            folder: folder.clone(),
+            caller: Default::default(),
+            submit: super::super::protocol::SubmitAsk {
+                branch: "main".into(),
+                status,
+                ..Default::default()
+            },
+        };
+        assert!(asked(&submit(true)).is_empty(), "submit --status is a read");
+        assert_eq!(asked(&submit(false)), vec![(folder.clone(), Put::Install)]);
+        let withdraw = Request::Withdraw {
+            folder: folder.clone(),
+            caller: Default::default(),
+            id: 1,
+            by: "operator".into(),
+            json: false,
+            branch: None,
+        };
+        assert_eq!(asked(&withdraw), vec![(folder.clone(), Put::Back)]);
         let protect = Request::Protect {
             folder: folder.clone(),
             caller: Default::default(),
@@ -324,9 +380,6 @@ mod tests {
                 },
             ],
         };
-        assert_eq!(
-            asked(&run),
-            vec![(folder, Put::Install), ("/w/y".into(), Put::Back)]
-        );
+        assert_eq!(asked(&run), vec![(folder, Put::Install)]);
     }
 }

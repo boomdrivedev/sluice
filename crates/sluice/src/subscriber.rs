@@ -6,9 +6,12 @@
 //! A client reads what `sluice host` sends and prints it. It reads no
 //! record and builds no runtime: on the socket it reads lines on std's
 //! `UnixStream`. Where `sluice host` passes only when asked, the client
-//! asks a pass at each of its ticks (D14). A client whose `sluice host`
-//! ended reaches it again at its next tick, starting one where none
-//! answers, and keeps the last document that it got meanwhile.
+//! asks a pass at each of its ticks (D14). A watch is a read: it starts
+//! no `sluice host`, and one that finds none answering at its start says
+//! so and fails (the change `a-read-changes-nothing`, design D2). A watch
+//! whose `sluice host` ended reaches one again at its next tick where one
+//! answers, said once, and keeps the last document that it got meanwhile;
+//! `sluice run` and a wait start one where none answers.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +21,7 @@ use std::time::Duration;
 use anyhow::Result;
 use sluice_core::Clock;
 
+use crate::host_process::client::NoneRuns;
 use crate::host_process::protocol::{Added, FollowKind, SubscriptionLine};
 use crate::host_process::{Here, HostProcess, Subscription};
 use crate::overview::{no_sluice, untimed};
@@ -33,6 +37,9 @@ struct Reached<'a> {
     here: Option<&'a Here<'a, 'a>>,
     folders: Vec<Added>,
     open: Option<Box<dyn Subscription + 'a>>,
+    /// Whether the host process's absence was said since the subscription
+    /// was last open: said once, not at each tick.
+    said: bool,
 }
 
 impl<'a> Reached<'a> {
@@ -46,18 +53,49 @@ impl<'a> Reached<'a> {
             here,
             folders,
             open: None,
+            said: false,
         }
     }
 
+    /// The subscription, opened now where a host process answers; where
+    /// none runs, why, which ends a watch at its start (the change
+    /// `a-read-changes-nothing`, design D2). A host process that could not
+    /// be reached for another reason is said, and asked again at the next
+    /// tick.
+    fn opened(&mut self) -> Result<()> {
+        if self.open.is_some() {
+            return Ok(());
+        }
+        match self.process.subscribe(self.here, self.folders.clone()) {
+            Ok(s) => self.open = Some(s),
+            Err(e) if e.downcast_ref::<NoneRuns>().is_some() => return Err(e),
+            Err(e) => {
+                self.said = true;
+                telemetry::warn(&format!(
+                    "sluice: warning: sluice's host process could not be reached; tried again at each tick: {e:#}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The subscription, opened again where it ended; `None` where the
-    /// host process could not be reached, said on stderr.
+    /// host process could not be reached, said on stderr once until it is
+    /// open again.
     fn open(&mut self) -> Option<&mut Box<dyn Subscription + 'a>> {
         if self.open.is_none() {
             match self.process.subscribe(self.here, self.folders.clone()) {
-                Ok(s) => self.open = Some(s),
-                Err(e) => telemetry::warn(&format!(
-                    "sluice: warning: sluice's host process could not be reached; tried again at the next tick: {e:#}"
-                )),
+                Ok(s) => {
+                    self.open = Some(s);
+                    self.said = false;
+                }
+                Err(e) if !self.said => {
+                    self.said = true;
+                    telemetry::warn(&format!(
+                        "sluice: warning: sluice's host process could not be reached; tried again at each tick: {e:#}"
+                    ));
+                }
+                Err(_) => {}
             }
         }
         self.open.as_mut()
@@ -99,6 +137,12 @@ impl<'a> Reached<'a> {
         let (true, Some(repository)) = (self.asked_only(), repository) else {
             return;
         };
+        // Asked only of a host process that answers on an open
+        // subscription, so no ask starts one (design D2 of the change
+        // `a-read-changes-nothing`).
+        if self.open.is_none() {
+            return;
+        }
         if let Err(e) = self.process.pass_of(self.here, repository, clock) {
             telemetry::warn(&format!("sluice: warning: {e:#}"));
         }
@@ -126,6 +170,9 @@ pub fn watch<'a>(
             kind: FollowKind::Watch,
         }],
     );
+    // A watch starts no host process: one that answers none at its start
+    // fails, saying so (design D2 of the change `a-read-changes-nothing`).
+    sub.opened()?;
     let mut last: Option<serde_json::Value> = None;
     // A pass is asked of the folder: `sluice host` resolves it.
     let asked = sub.folders[0].folder.clone();
@@ -199,7 +246,12 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
     use std::io::BufRead;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    let client = crate::host_process::client::Client::host()?;
+    // A watch is a read: it reaches only a `sluice host` that answers,
+    // through a way that makes no folder, and starts none (design D2 of
+    // the change `a-read-changes-nothing`).
+    let Some(client) = crate::host_process::client::Client::found()? else {
+        return Err(NoneRuns(crate::host_process::client::none_runs_here()).into());
+    };
     let sub = client.subscribe(Vec::new())?;
     let asked_only = sub.named.asked_only;
     let mut writer = sub.stream()?;
