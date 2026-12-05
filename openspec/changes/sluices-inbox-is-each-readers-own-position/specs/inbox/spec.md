@@ -4,14 +4,13 @@
 
 ### Requirement: sluice inbox collects a worktree's pending outcomes
 
-`sluice inbox`, run in a worktree, SHALL hand over every outcome on any
-branch, owed or expired, whose reader the worktree reads as and whose
-line is after that reader's position on the branch. A reader is its
-branch, for a submission it made whose recorded work is its branch and
-which names no `from.head`; or `pull/<n>`, for a pull request's opened
-from its branch, where that branch is one sluice lands on nowhere. A
-submission withdrawn, still queued or under test SHALL NOT be handed
-over (51).
+`sluice inbox`, run in a worktree, SHALL hand over every delivery on any
+branch, owed or expired, that names a reader the worktree reads as and
+lies past that reader's position: its branch, for a submission it made
+whose recorded work is its branch and which names no `from.head`; or
+`pull/<n>`, for a pull request's opened from its branch, where that
+branch is one sluice lands on nowhere. A submission withdrawn, still
+queued or under test SHALL NOT be handed over (51).
 
 #### Scenario: A restarted session collects a landing it missed
 
@@ -58,79 +57,18 @@ over (51).
   post failed, and `sluice inbox` runs in that worktree
 - **THEN** the command hands over submission 16's failure
 
-#### Scenario: An outcome before the reader's position is not delivered
+#### Scenario: A delivery at or before the reader's position is not delivered
 
 - **WHEN** `unit-a` confirmed `15:landed` on `main`, and submission 12's
-  landing on `main`, from `unit-a`, lies before it in `main`'s log
+  landing on `main`, from `unit-a`, lies before it in `main`'s feed
 - **THEN** `sluice inbox` in that worktree hands over nothing of 12
-
-### Requirement: With --json, the inbox prints one document of records
-
-With `--json`, `sluice inbox` SHALL print one document holding
-`outcomes`, a list, `[]` when nothing is owed, and `unread` only when a
-branch could not be read. Each element SHALL be the submission's record
-as `sluice wait <id> --json` prints it, with its `delivery` as this run
-leaves it, `notice`, the one line, and `position`, the outcome's branch,
-home and line.
-
-#### Scenario: Nothing pending
-
-- **WHEN** `sluice inbox --json` runs where nothing is owed
-- **THEN** it prints a document whose `outcomes` is `[]`, holds no
-  `unread`, and exits 0
-
-#### Scenario: An element gives its position
-
-- **WHEN** submission 12 from `unit-a` landed on `main` in this host's own
-  files by the 40th line of `main`'s log, and `sluice inbox --json` runs
-  in that worktree
-- **THEN** its element holds `position` with `branch` `main`, `home`
-  `here` and `line` 40
-
-### Requirement: The JSON document is a contract that only gains fields
-
-Each element of `outcomes` SHALL hold `id`, `branch`, `state`
-(`landed`, `failed`, `conflict` or `refused`), `notice`, `delivery`,
-`position` and `from`; a landed one `landed_as`; a failed one `result`
-(`failed`, or `timed out`) and `failed`, each with its `task` and, where
-kept, its `log`; a conflicting one `conflict` with its `paths` and its
-`with`; a refused one `refused` (152). A later sluice SHALL keep these
-names and meanings, and MAY add fields; `delivered` and `delivered_to`
-are gone.
-
-#### Scenario: The JSON document lists the records
-
-- **WHEN** `sluice inbox --json` hands over submission 12's landing on
-  `main` as `abc1234`
-- **THEN** it prints one document whose `outcomes` holds one element
-  with `id` 12, `branch` `main`, `state` `landed`, `landed_as`
-  `abc1234`, a `delivery` whose `key` is `12:landed` and whose `handed`
-  ends with a hand-over by `inbox`, a `notice` naming `#12` and
-  `landed`, a `position` naming `main`, and no `delivered`
-
-#### Scenario: A conflict names its paths
-
-- **WHEN** `sluice inbox --json` hands over submission 14's conflict
-  with submission 11 in `src/lib.rs`
-- **THEN** its element holds `state` `conflict`, `conflict.paths`
-  holding `src/lib.rs`, and `conflict.with` holding submission 11
-
-#### Scenario: A landing the forge refused gives its words
-
-- **WHEN** `sluice inbox --json` hands over the refusal of submission
-  1's landing on `main`
-- **THEN** its element holds `state` `refused`, `refused` with the
-  forge's `words` and its `at`, a `notice` naming `#1` and those words,
-  and a `delivery` whose `key` is `1:refused`
-  (`a_landing_the_forge_refused_is_told_with_its_words` in
-  `crates/sluice/tests/cli.rs`)
 
 ### Requirement: Each outcome collected is handed over and stays owed
 
 Each outcome the command prints SHALL be recorded as handed over by
-`inbox` to its reader, by one `handed` line of its branch's log, once
-its words are written, and SHALL stay owed: the command SHALL hand it
-over again each time it runs until its reader's position passes it (51).
+`inbox` to its reader, once its words are written, and SHALL stay owed:
+the hand-over SHALL move no position, and the command SHALL hand it over
+again each time it runs until its reader's position reaches it (51).
 
 #### Scenario: Collecting twice hands over twice
 
@@ -148,9 +86,9 @@ over again each time it runs until its reader's position passes it (51).
 ### Requirement: --confirm confirms what the command hands over
 
 `sluice inbox --confirm` SHALL move each reader's position on each
-branch to the last outcome it hands over there, in the same write as
-their hand-overs, and print no confirm line, for a caller that keeps
-what it is given for readers of its own.
+branch forward to the last delivery it hands over there, in the same
+write as their hand-overs, and print no confirm line, for a caller that
+keeps what it is given for readers of its own.
 
 #### Scenario: A caller that keeps its outcomes
 
@@ -161,11 +99,10 @@ what it is given for readers of its own.
 
 ### Requirement: --new hands over only what no way has handed over
 
-`sluice inbox --new` SHALL hand over only the outcomes after the
-positions of the worktree's readers that no `handed` line of their
-branch's log names, so a harness that collects on each new outcome hands
-over no notice the round pushed and no outcome an earlier collect handed
-over.
+`sluice inbox --new` SHALL hand over only the deliveries past the
+positions of the worktree's readers that no way has handed to their
+reader yet, so a harness that collects on each new outcome hands over no
+notice the round pushed and no outcome an earlier collect handed over.
 
 #### Scenario: A notice already pushed
 

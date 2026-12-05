@@ -4,216 +4,198 @@
 
 See proposal.md, Why. The claims this design rests on:
 
-- `a-reader-keeps-its-own-position@d51065348f25`, the rule it builds.
-- `a-log-line-never-changes-once-written@9b13cba4381b`: a branch's log is
-  only appended to, and a reader reads it whole and in order. Each
-  outcome is already one of its lines: `landed` and `found_landed`,
-  `blamed`, `conflict`, `forge_refused`.
+- `a-reader-keeps-its-own-position@d51065348f25`, accepted: the rule it
+  builds.
+- `flumes-and-sluices-inboxes-share-one-delivery-form-and-one-crate-in-weir`:
+  the user's choice of one shared inbox, accepted at `4a7559e71597`; its
+  new version `c0504f1551bb`, proposed, moves the form's rules to
+  positions.
+- `a-delivery-is-owed-to-a-reader-while-it-lies-past-the-readers-position@3e1f6cbd223e`,
+  proposed, superseding `a-delivery-is-owed-until-its-reader-confirms-it`:
+  one numbered feed per deliverer; a reader is owed each delivery naming
+  it past its position; a reader with storage keeps its own; a reader
+  with no storage confirms the last delivery it took, by key, and the
+  deliverer holds its position; forward only; a hand-over moves nothing.
+- `a-deliverys-expiry-is-fixed-when-recorded-and-an-expired-one-stays-shown`,
+  `an-answer-of-what-is-owed-says-whether-the-readers-name-is-known` and
+  `the-delivery-calls-are-functions-over-records-and-times`, which stand.
 - `a-branchs-entries-from-every-host-are-in-one-order@515a97c6f410`: one
   order per branch, none across branches.
-- `a-hand-over-confirms-nothing-by-itself@88aae81f24e9` and
-  `the-round-pushes-an-outcome-at-most-once@a0cf3c266a25`, which stand.
-- `a-starting-session-collects-its-owed-outcomes-first@2140815ad691`,
-  which stands: a session still collects with `sluice inbox`.
 
-Today, `crates/sluice-core/src/owed.rs` reads what each reader is owed
+weir's change `weirs-deliveries-are-owed-past-each-readers-position`
+builds the form in `weir-delivery` and `weir-pack`. Its record formats
+and calls are weir's; this design names what sluice asks of them, not
+how weir spells them.
+
+Today `crates/sluice-core/src/owed.rs` reads what each reader is owed
 from `deliveries.jsonl` with weir's `owed`, and records each hand-over and
-confirmation there through `weir-delivery`, beside a `handed` or
-`confirmed` line of the log. The log therefore already holds every
-hand-over and every confirmation since sluice took weir's form
-(2026-11-08); the deliveries file holds the same facts again, as a list
-kept for each reader.
-
-Readers of outcomes today:
+confirmation there through `weir-delivery`, at weir `fb6e9003`. Readers:
 
 | Reader | Storage of its own | Reads by |
 |---|---|---|
 | An agent's session in a worktree | none | `sluice inbox`, `sluice confirm <key>` |
 | The board plugin, in that session | none | `sluice inbox --new` |
 | flume host, for each place | its store | `sluice inbox --json` in the place, `sluice confirm <key>` |
-| A pull request | the forge keeps the post | the driver's post, confirmed on receipt |
+| A pull request | none; the forge keeps the post | the driver's post, confirmed on receipt |
 | A wait or a waiting submit | none | its report, `--confirm` |
 
-The other tool that does this is flume, whose deliveries become positions
-in its own change, `flumes-deliveries-are-each-readers-own-position`, on
-flume's `bolt/flumes-readers-keep-their-own-positions`. That change reads
-sluice's outcomes through the read this one adds. Both tools used weir's
-delivery form, and both leave it.
+flume's change `flumes-deliveries-are-each-readers-own-position` moves
+flume host to a reader with storage, through the read this change adds.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- A reader with storage of its own reads sluice's outcomes after its own
-  position, through sluice host, and sluice records nothing for it.
-- sluice keeps no record, for any reader, of the outcomes it still owes;
-  what is owed is read from the log.
+- sluice's deliveries take weir's form at the revision that moves it to
+  positions, with no form of sluice's own.
+- A reader with storage reads sluice's deliveries past its own position
+  through sluice host, and sluice holds nothing for it.
 - Every request, command and field a client uses today keeps its name
   and meaning.
 
 **Non-Goals:**
 
-- Changing flume's profile; flume's change does that.
-- A form of position that weir gives every tool.
-- Moving a branch's records into sluice's store.
+- weir's records, calls and pack: weir's change.
+- flume's profile: flume's change.
+- Moving the feed into sluice's store.
 
 ## Decisions
 
-### D1. An outcome's position is its line in its branch's log
+### D1. sluice takes weir's form at weir's new revision
 
-A position is a branch, the branch's home (`here` or the remote's name)
-and a line number of that home's log of the branch, counted from 1. An
-outcome's position is the line that decides it.
+Every weir crate moves together, as `Cargo.toml` keeps them, to the
+revision of weir's main that lands
+`weirs-deliveries-are-owed-past-each-readers-position`. sluice records,
+numbers, hands over and confirms through `weir-delivery`'s calls, and
+stores the records they return; it decides no rule of the form. The
+branch's store keeps passing `weir-pack`'s delivery cases at that
+revision.
 
-- *A sequence of sluice's drive store.* The store's events have no
-  conflict and no refusal (`each-event-of-sluices-store-is-one-kind-of-line-of-a-branchs-log@fea4cc0ec8c3`),
-  and a branch's records are not yet the store's events. Rejected for
-  now; the proposal's Out of scope names when it changes.
-- *A number written on each outcome line.* Lines already written carry
-  none, and the line's own place in the log already orders it. Rejected.
+- *A position of sluice's own, a line of the branch's log.* Two forms of
+  one thing in the family, against the user's choice of one shared
+  inbox. Rejected by the design agent's ruling.
 
-### D2. A reader's position is one line for each branch
+### D2. Each branch's deliveries are one feed
 
-A reader across a repository holds one line for each branch, as a
-consumer holds one offset for each partition. Each branch's log is its
-own order; no order spans branches, so one number for the repository
-would have to be made up. `position` in a document is a list of
-`{branch, home, line}`.
+The deliverer whose feed weir numbers is the branch's queue. Its
+deliveries are recorded under the branch's lock, its records may live on
+another home or host than another branch's, and its entries are in one
+order with no order across branches. A number is the next in the
+branch's feed and never taken again.
 
-### D3. A new command, `sluice outcomes`, reads every outcome after a position
+- *One feed for the repository.* It needs a counter that every branch's
+  write takes under one lock, which sluice does not have and which would
+  join the branches' writes. Rejected.
 
-`sluice outcomes --after <position> --json` gives every outcome of every
-branch of the repository after the position, each its submission's
-record with `key`, `reader` where it has one, `notice` and `position`,
-and the position at the end of what it read. It filters by no reader:
-flume host routes each outcome to its place, and a submission by name is
-given too, since flume follows a base place's branch that way. It holds
-no branch's lock and writes nothing, like a status. The reader keeps
-`position` as it was given, and gives it back as the JSON text of
-`--after`.
+### D3. `sluice outcomes` reads every delivery past a position
+
+`sluice outcomes --after <position> --json`, answered by sluice host's
+`outcomes` ask, gives every delivery of every branch past the position,
+in branch then number order, each its submission's record with its
+`notice` and `delivery`, and `position`, a list of `{branch, number}` at
+the end of what it read. It filters by no reader: flume host routes each
+to its place. It holds no branch's lock, records no hand-over and holds
+no position: the reader saves `position` with its act and gives it back
+whole as the JSON text of `--after`. A branch the position does not name
+is read from its first delivery; a reader that wants to start now reads
+once and keeps only the position.
 
 - *`sluice inbox --after`.* The inbox is a worktree's readers' and
   records hand-overs; this read is every reader's and records nothing.
-  One name for two reads would hide the difference. Rejected.
-- *A position written as `main:40`.* A list of branches with their homes
-  reads the same in a document and on a command line, and needs no rule
-  for branch names. Rejected.
-
-A branch the position does not name is read from its first line. A
-reader that wants to start now reads once and keeps only the position.
-
-### D4. sluice keeps a position for a reader with no storage, as its confirmations
-
-For a worktree's branch and a request's `pull/<n>`, the position on a
-branch is the furthest outcome that a `confirmed` line of that branch's
-log names for the reader. No file is added: the log already holds every
-confirmation, and a confirm keeps writing one `confirmed` line.
-
-- *A `positions.json` in the branch's live state.* It would say again
-  what the log says, and need a move of data at the switch. Rejected.
-- *Keeping weir's deliveries.* They are the list the rule forbids.
   Rejected.
 
-A confirmation moves the position to the outcome its key names, so it
-also passes each earlier outcome of that reader on that branch, as a
-consumer's commit covers every offset before it. On one branch a
-worktree's outcomes come in the order it submitted, and a new submit
-withdraws and confirms an earlier blame or conflict, so only an earlier
-landing left unconfirmed is newly covered.
+### D4. sluice holds the positions of readers with no storage
 
-### D5. A key still names what a confirm moves to
+A worktree's branch and a request's `pull/<n>` have no storage of their
+own, so sluice holds one position for each on each branch, kept with
+the branch's deliveries as weir's records spell it. Each way that
+confirms names the last delivery the reader took, by its key, and moves
+the position forward to that delivery's number: `sluice confirm`,
+`--as operator`, `sluice inbox --confirm`, a wait's `--confirm`, `wt
+submit` removing a landed worktree, a resubmission, and a request's
+post. A confirmation at or before the position adds nothing and says
+where it is. A confirmation passes the reader's earlier deliveries on
+its branch. On one branch a worktree's deliveries come in the order it
+submitted, and a new submit confirms an earlier blame or conflict, so
+only an earlier landing left unconfirmed is newly covered.
 
-`sluice confirm <key>` stays: a key names an outcome, and the outcome's
-line is the position. flume's profile, the board and the session note
-keep confirming by key. `--as operator`, a resubmission, `--confirm` and
-a request's post each write the `confirmed` line they write today.
+### D5. A delivery moves to the finished records with its submission
 
-- *`sluice confirm <position>`.* Every client would change. Rejected.
+A delivery is done only for a reader whose position sluice holds. A
+reader with storage, as flume host will be, never confirms in sluice, so
+its deliveries would never be done and would stay in the live records
+for good. A delivery therefore leaves the live state in the write that
+moves its submission to the finished records, whatever its reader's
+position, and is kept there in number order, where the inbox, `sluice
+outcomes` and a status read it. A blamed or conflicting submission stays
+live, and its delivery with it.
 
-### D6. Hand-overs stay lines of the log
+- *A delivery leaves once done, as today.* Grows the live records
+  without end once a reader keeps its own position. Rejected.
+- *A delivery leaves once expired.* An expiry moves nothing under weir's
+  form, and an expired delivery stays shown. Rejected.
 
-`handed` lines stay. `sluice inbox --new`, a delivery's `handed`, and
-the round's rule that it pushes no outcome already handed over read
-them. They are the writer's own history of what it did, not a list of
-what a reader owes; nothing is removed from them when a reader moves on.
+### D6. A carry takes the feed whole
 
-### D7. A delivery is read, not kept
+A move to another home writes there every delivery of the branch's feed,
+live or finished, under its number, the positions sluice holds and the
+feed's next number. Numbers survive the move, so a reader's own saved
+position means the same on the new home.
 
-Every field of a `delivery` is read from the log and the positions:
+### D7. What stays
 
-| Field | Read from |
-|---|---|
-| `key` | the submission's number and outcome |
-| `reader` | the submission's `from.worktree`, or `pull/<n>` |
-| `state` | `done` where the reader's position passed it; else `expired` past `expires_at`; else `owed` |
-| `recorded_at` | the time of the outcome's line |
-| `expires_at` | `recorded_at` plus the reading host's `[deliveries] expire_after` |
-| `handed` | the `handed` lines naming its key |
-| `confirmed` | the time of the `confirmed` line that moved the position past it, or `null` |
-| `known` | whether any branch's log holds a `confirmed` line for the reader |
+Hand-overs stay weir's records and move nothing. `sluice inbox --new`
+hands over only deliveries past the position that no way handed over.
+An expiry is fixed when the delivery is recorded, by the recording
+host's span, and an expired delivery stays shown. A reader's name is
+known once it confirmed under it. Every document's `delivery` keeps its
+fields and gains `number`; a finished one is given whole.
 
-A finished submission's delivery is given whole. The span is the reading
-host's, since nothing records the deciding host's span; the default is
-the same.
+### D8. Claims
 
-### D8. A carry takes the carried outcomes and their confirmations
-
-A move to another home writes, in the new home's log, the line deciding
-each carried submission's outcome and each `confirmed` line naming it,
-so positions read on the new home hand over what was owed and nothing
-that was confirmed. A position naming a home the branch has left reads
-the current home from its first line.
-
-### D9. sluice leaves weir's delivery form
-
-`weir-delivery` goes, with `weir-pack` where only the delivery cases use
-it, the conformance of deliveries in `crates/sluice-conformance`, and
-every read and write of `deliveries.jsonl`, the carry's included. A
-`deliveries.jsonl` left by an earlier release is read by nothing.
-
-### D10. Claims
-
-The change departs from three claims, whose new versions it proposes:
+The change departs from three accepted claims, whose new versions it
+proposes:
 
 - `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms@7aafe19c8a43`:
-  an outcome is no weir delivery; it is the line that decides it, owed
-  until its reader's position passes it.
-- the term `owed@d0879cde3698`: a submission's outcome while it lies
-  after its reader's position.
+  owed until the entry's work confirms the key becomes owed while it lies
+  past its reader's position, in its branch's feed.
+- the term `owed@d0879cde3698`: a submission's outcome, a weir delivery,
+  while it lies past its reader's position.
 - `an-expired-outcome-stays-shown-until-its-reader-confirms@536e6d77b895`:
-  its body reads expiry through weir's `owed`; sluice reads it from the
-  line's time and the reading host's span.
+  its body says sluice removes a delivery only once each reader confirmed
+  it; a delivery moves to the finished records with its submission (D5).
 
-D1, D3 and D4 are proposed as decisions.
+D2, D3 and D5 are proposed as decisions.
 
 ## Risks / Trade-offs
 
-- [A session confirms a later outcome before it acts on an earlier one
-  of the same branch, and the earlier is passed] → The inbox prints
-  outcomes in branch and line order, and the docs and the skill say that
-  a confirmation covers the earlier outcomes of its branch.
-- [An outcome decided before 2026-11-08 has no `confirmed` line, so its
-  reader is owed it again] → The migration's by-hand step below.
-- [Each inbox reads every branch's log whole to find positions] → It
-  reads them whole today; the host keeps its readings, and tables kept
-  at a position come with the store.
-- [A reader with storage whose position names a home its branch left may
-  take a carried outcome again] → A carry is an operator's rare move; the
-  outcome comes again under its key.
-- [flume's profile, which reads `delivery.key` and `delivery.state`,
-  sees a delivery read rather than kept] → The fields keep their names
-  and meanings (D7).
+- [The weir claims this design takes are proposed, not accepted] → The
+  code stage is held until weir's change lands on weir's main; a ruling
+  that changes them comes back to this change before it is built.
+- [weir's calls and records differ from what the tasks name] → Each
+  task names behaviour; the task that bumps weir adapts sluice to the
+  calls weir's change lands.
+- [A session confirms a later delivery before it acts on an earlier one
+  of the same branch] → The inbox gives deliveries in branch and number
+  order, and the docs and the skill say a confirmation covers the earlier
+  deliveries of its branch.
+- [A read past a position reads the finished deliveries too] → They are
+  kept in number order, so a read reads only those past the position.
 
 ## Migration Plan
 
-1. Land on `bolt/sluices-readers-keep-their-own-positions` and release
-   as every change does. No data moves: positions come from the
-   `confirmed` lines every confirmation since 2026-11-08 wrote.
-2. After the release is on deneb, an agent of ops runs `sluice status
-   <branch>` on each branch with an `OWED` section, and confirms with
-   `sluice confirm <key> --as operator` each outcome owed to a worktree
-   that no longer exists.
-3. `deliveries.jsonl` files are left; an operator may remove them.
-4. Rollback: install the earlier release. It reads `deliveries.jsonl`,
-   which this release stopped writing, so an outcome decided in between
-   has no delivery there; its session reads it with `sluice wait <id>`.
+1. weir's change lands on weir's main. This change's code stage starts
+   then, with the weir bump as its first code task.
+2. Deliveries and confirmations written under the earlier form are read
+   as weir's change reads records written before it: numbered in their
+   file's order, and each reader's position at the last delivery it
+   confirmed. Where weir's change leaves that to the tool, an agent of
+   ops writes it by hand on each host at the deploy; no code of this
+   change carries it.
+3. Release and deploy as every change does. flume's profile keeps
+   collecting each place with `sluice inbox` and `sluice confirm <key>`
+   until flume's change moves it to `sluice outcomes`.
+4. Rollback: install the earlier release with weir's earlier revision.
+   It reads the earlier form's records; deliveries recorded under this
+   release are read as weir's earlier crate reads them, or an agent of
+   ops restores the deliveries file from before the deploy.

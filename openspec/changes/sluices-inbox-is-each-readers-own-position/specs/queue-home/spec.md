@@ -2,22 +2,28 @@
 
 ## ADDED Requirements
 
-### Requirement: A carry takes each carried outcome and its confirmations
+### Requirement: A carry takes the branch's feed, its positions and its next number
 
-A carry SHALL write, in the new home's log of the branch, the line that
-decides each carried submission's outcome and each `confirmed` line
-naming it, so positions read on the new home hand over what was owed
-there and nothing that was confirmed. A carry SHALL carry no deliveries.
+A carry SHALL write in the new home every delivery of the branch's feed,
+live or finished, under its number, each position sluice holds on the
+branch, and the feed's next number, so a delivery, a position and a
+reader's own saved position mean in the new home what they meant in the
+old.
 
 #### Scenario: A carried blame stays owed
 
 - **WHEN** #53 from worktree branch `unit-c` was blamed on `bolt/x` in this host's own files, `unit-c` has not confirmed it, and the queue is carried to origin
-- **THEN** `sluice inbox` in `unit-c`'s worktree hands over #53's blame, its `position` naming `bolt/x` in `origin`
+- **THEN** `sluice inbox` in `unit-c`'s worktree hands over #53's blame under the number it had
 
 #### Scenario: A carried blame already confirmed stays confirmed
 
 - **WHEN** #53 from `unit-c` was blamed on `bolt/x`, `unit-c` confirmed `53:failed`, and the queue is carried to origin
-- **THEN** origin's log of `bolt/x` holds #53's `blamed` line and `unit-c`'s `confirmed` line for it, and `sluice inbox` in `unit-c`'s worktree hands over nothing of 53
+- **THEN** `sluice inbox` in `unit-c`'s worktree hands over nothing of 53
+
+#### Scenario: A reader's own position reads the new home
+
+- **WHEN** a reader saved a position naming `bolt/x` at 7 before the queue was carried to origin, and a delivery numbered 8 is recorded on origin after the carry
+- **THEN** `sluice outcomes --after '<position>' --json` gives delivery 8 alone of `bolt/x`
 
 ## MODIFIED Requirements
 
@@ -25,11 +31,11 @@ there and nothing that was confirmed. A carry SHALL carry no deliveries.
 
 Once no combination of a moving branch is under test and no landing is
 unsettled, the round SHALL carry every live submission to the new home,
-each with its number and its state, and write the new home's `home.json`
-open, naming the home it came from; then it SHALL close the old home
-with a pointer to the new one. A submission whose write meets a closed
-home SHALL be written in the home its pointer names (record 0122; 62,
-63).
+each with its number and its state, and the branch's feed, and write the
+new home's `home.json` open, naming the home it came from; then it SHALL
+close the old home with a pointer to the new one. A submission whose
+write meets a closed home SHALL be written in the home its pointer names
+(record 0122; 62, 63).
 
 #### Scenario: A host's queue moves to origin
 

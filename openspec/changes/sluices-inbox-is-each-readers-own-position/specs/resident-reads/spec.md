@@ -18,5 +18,5 @@
 
 #### Scenario: Outcomes after a position
 
-- **WHEN** `#4` landed on `main`, and `sluice outcomes --json` runs in the repository with no git on its `PATH`
+- **WHEN** `#4`, submitted from a worktree, landed on `main`, and `sluice outcomes --json` runs in the repository with no git on its `PATH`
 - **THEN** it prints a document whose `outcomes` holds `#4`'s landing, and exits 0
