@@ -1,0 +1,53 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: A branch's status shows what is owed
+
+`sluice status <branch>` SHALL show, after its queue, an `OWED` section
+listing each reader with an outcome on the branch after its position,
+owed or expired, the reader marked `never confirmed` where no branch's
+log holds a `confirmed` line for it, and under it each such outcome by
+key and submission, `owed` or `expired` with the time it expires or
+expired, and each hand-over's way and time. It SHALL show no such
+section where nothing is owed (51; S77).
+
+#### Scenario: An expired blame of a removed worktree
+
+- **WHEN** submission 13 from worktree branch `unit-b`, which never
+  confirmed an outcome, was blamed on `main` and handed over by
+  `notice`, its worktree was removed, and its span has passed
+- **THEN** `sluice status main` shows `unit-b` marked `never
+  confirmed`, and under it `13:failed` `expired` with its expiry and
+  the hand-over by `notice`
+
+#### Scenario: Nothing owed
+
+- **WHEN** every reader's position on `main` has passed each of its
+  outcomes there
+- **THEN** `sluice status main` shows no `OWED` section
+
+### Requirement: A decided submission's document gives its delivery
+
+`sluice status <n> --json`, `sluice wait --json`, a waiting `sluice
+submit --json`, and each element of `sluice inbox --json` SHALL give a
+landed, failed or conflicting submission's `delivery`: `key`, `reader`,
+`state` (`owed`, `expired`, or `done` once its reader's position passed
+it), `recorded_at`, `expires_at`, `handed` with each hand-over's `by` and
+`at`, `confirmed` (a time or `null`) and `known`, live or finished. None
+of them SHALL hold `delivered` or `delivered_to`.
+
+#### Scenario: A landing pushed and not confirmed
+
+- **WHEN** submission 12 landed on `main` and the round pushed its
+  notice into its pane, and `sluice status 12 --json` runs
+- **THEN** its `delivery` holds `key` `12:landed`, `reader` `unit-a`,
+  `state` `owed`, `handed` with `by` `notice`, and `confirmed` `null`,
+  and the document holds no `delivered`
+
+#### Scenario: A landing confirmed and let go of
+
+- **WHEN** `unit-a` confirmed `12:landed`, and 12 has moved to the
+  finished state
+- **THEN** `sluice status 12 --json` gives `delivery` with `key`
+  `12:landed`, `state` `done`, its `confirmed` time and its `handed`
