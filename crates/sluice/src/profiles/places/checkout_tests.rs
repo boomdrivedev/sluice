@@ -1618,24 +1618,26 @@ fn a_gone_checkout_is_freed_whatever_its_stored_release_did() {
     })
 }
 
-/// Makes `dir` its owner's to write again when dropped, so a test that
-/// fails with it read-only leaves nothing its scratch cannot remove.
-struct Unlock(PathBuf);
+/// Gives `dir` back its mode when dropped, so a test that fails with it
+/// read-only leaves nothing its scratch cannot remove.
+struct Unlock(PathBuf, u32);
 
 impl Drop for Unlock {
     fn drop(&mut self) {
-        let _ =
-            std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+        let _ = std::fs::set_permissions(
+            &self.0,
+            std::os::unix::fs::PermissionsExt::from_mode(self.1),
+        );
     }
 }
 
-/// A directory of `place` a check left read-only, holding a file.
-fn read_only(place: &Place) -> Unlock {
-    let dir = place.path.join("locked");
+/// A directory in `dir` a check left read-only, holding a file.
+fn read_only(dir: &Path) -> Unlock {
+    let dir = dir.join("locked");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("file"), "x").unwrap();
     std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o555)).unwrap();
-    Unlock(dir)
+    Unlock(dir, 0o755)
 }
 
 /// 123, record 0115: a combination's checkout whose folder git no longer
@@ -1660,7 +1662,7 @@ fn a_checkout_git_no_longer_lists_is_freed() {
         // Released once: its stored release runs, and what is left goes.
         let first = p.materialize(NAME, &rev(), &settings).unwrap();
         repo.runs.stored.locked().insert(NAME.into());
-        let _unlock = read_only(&first);
+        let _unlock = read_only(&first.path);
         repo.worktrees.forget(&first.path);
         assert!(p.gone(NAME).unwrap());
         let gone = p.release_gone(NAME).unwrap();
@@ -1676,7 +1678,7 @@ fn a_checkout_git_no_longer_lists_is_freed() {
             port(&first, "SLUICE_PORT_WEB"),
             "its port is free"
         );
-        let _unlock = read_only(&second);
+        let _unlock = read_only(&second.path);
         repo.worktrees.forget(&second.path);
         let gone = p.release_gone(second_name).unwrap();
         assert_eq!((gone.ran, gone.failed), (false, None));
@@ -1685,11 +1687,82 @@ fn a_checkout_git_no_longer_lists_is_freed() {
         // The operator's acceptance: nothing runs, and what is left goes.
         let third_name = "sluice/try/bolt/x/3";
         let third = p.materialize(third_name, &rev(), &settings).unwrap();
-        let _unlock = read_only(&third);
+        let _unlock = read_only(&third.path);
         repo.worktrees.forget(&third.path);
         p.free(third_name).unwrap();
         assert_eq!(repo.runs.of(third_name), ["discard"], "a release ran");
         freed(third_name, &third);
+    })
+}
+
+/// 34, 123, rule core.30: a place's scratch holding a directory a check
+/// left read-only, as bun's install cache leaves each package it keeps,
+/// is removed however the place goes: a session's release, the
+/// acceptance of its failure, and a combination's release (deneb,
+/// 2026-12-05: a worktree's release failed 589 times with `Permission
+/// denied (os error 13)`, `--accept-failure` with it, until the scratch
+/// was made writable by hand).
+#[test]
+fn a_scratch_holding_a_read_only_directory_is_removed() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-scratch-read-only");
+        let p = repo.places();
+
+        // A session's release.
+        let released = adopted(&p, &repo.session("a")).unwrap();
+        let _unlock = read_only(&released.tmp);
+        p.release(&released.name).unwrap();
+        assert!(!released.tmp.exists(), "{}", released.tmp.display());
+        assert!(p.session_places().unwrap().is_empty());
+
+        // Its failure accepted: nothing runs, and the scratch goes.
+        let freed = adopted(&p, &repo.session("b")).unwrap();
+        let _unlock = read_only(&freed.tmp);
+        p.free(&freed.name).unwrap();
+        assert!(!freed.tmp.exists(), "{}", freed.tmp.display());
+        assert!(p.session_places().unwrap().is_empty());
+
+        // A combination's release.
+        let made = p.materialize(NAME, &rev(), &Settings::new()).unwrap();
+        let _unlock = read_only(&made.tmp);
+        p.release(NAME).unwrap();
+        left_behind(&repo, &made);
+        assert!(p.made().unwrap().is_empty());
+    })
+}
+
+/// 123: a scratch sluice still cannot remove, its own entry refused, fails
+/// the session's release naming the path that refused it, and the place
+/// is held with it; once the path can go, a release removes the scratch.
+#[test]
+fn a_scratch_that_cannot_be_removed_is_named() {
+    crate::in_kit(|kit, _| {
+        if nix::unistd::geteuid().is_root() {
+            eprintln!("skipped: as root, no directory refuses a removal in it");
+            return;
+        }
+        let repo = Repo::new(kit.state(), "checkouts-scratch-refused");
+        let p = repo.places();
+        let place = adopted(&p, &repo.session("a")).unwrap();
+        let _unlock = read_only(&place.tmp);
+        let holder = repository_dir(&repo);
+        let _closed = Unlock(holder.clone(), 0o700);
+        std::fs::set_permissions(&holder, std::os::unix::fs::PermissionsExt::from_mode(0o500))
+            .unwrap();
+
+        let said = format!("{:#}", p.release(&place.name).unwrap_err());
+        let refused = format!("removing {}: ", place.tmp.display());
+        assert!(said.contains(&refused), "{said}");
+        let held = p.session_places().unwrap();
+        assert_eq!(held.len(), 1);
+        let failure = held[0].release_failed.clone().expect("what failed is kept");
+        assert!(failure.failed.contains(&refused), "{failure:?}");
+
+        std::fs::set_permissions(&holder, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        p.release(&place.name).unwrap();
+        assert!(!place.tmp.exists(), "{}", place.tmp.display());
+        assert!(p.session_places().unwrap().is_empty());
     })
 }
 
@@ -1963,9 +2036,9 @@ fn make_users(dir: &std::path::Path) {
 }
 
 /// 35 as amended, 123, rule core.30: of the repository's directory under
-/// the user's, only what no record names is removed, a held worktree's
-/// checkout's scratch left as it was; the repository's `sluice/.tmp/` is
-/// swept no more.
+/// the user's, only what no record names is removed, a directory a check
+/// left read-only in it with it, a held worktree's checkout's scratch
+/// left as it was; the repository's `sluice/.tmp/` is swept no more.
 #[test]
 fn scratch_no_record_names_is_removed() {
     crate::in_kit(|kit, _| {
@@ -1975,6 +2048,7 @@ fn scratch_no_record_names_is_removed() {
         std::fs::write(held.tmp.join("socket"), "").unwrap();
         let users_stray = repository_dir(&repo).join("abcdef0123");
         std::fs::create_dir_all(users_stray.join("deep")).unwrap();
+        let _unlock = read_only(&users_stray.join("deep"));
         let in_repository = repo.common.join("sluice/.tmp/0123abcdef");
         std::fs::create_dir_all(in_repository.join("deep")).unwrap();
 

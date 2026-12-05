@@ -107,6 +107,12 @@
 //! names its scratch before it is made, and every run, release and gone
 //! release reads it from there, making it again where the system emptied
 //! it (rule core.30). A record that names no scratch does not read.
+//!
+//! Every tree sluice removes of a place, what is left of its folder and
+//! its scratch, goes by [`remove_tree`]: each folder in it its owner
+//! cannot write is made so first, since a check can leave folders
+//! read-only (a copy out of the Nix store, bun's install cache), and a
+//! removal that still fails names the path that refused it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -938,10 +944,7 @@ impl Places {
     /// is [`Checkout::remove_unnamed_scratch`]'s (123, rule core.30).
     fn let_go(&self, name: &str, made: Option<&Made>) -> Result<()> {
         if let Some(made) = made {
-            let tmp = made.scratch.clone();
-            if tmp.exists() {
-                std::fs::remove_dir_all(&tmp)?;
-            }
+            remove_scratch(name, &made.scratch)?;
         }
         if let Some(made) = made.filter(|m| !m.ports.is_empty()) {
             free_ports(&self.ports()?, &made.ports, &self.record(name))?;
@@ -1328,12 +1331,14 @@ impl Places {
             if named.keeps(&own) {
                 continue;
             }
-            match std::fs::remove_dir_all(&dir) {
+            // Removed meanwhile, by its place's release.
+            if std::fs::symlink_metadata(&dir).is_err() {
+                continue;
+            }
+            match remove_tree(&dir) {
                 Ok(()) => removed.push(dir),
-                // Removed meanwhile, by its place's release.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
-                    tracing::warn!("removing {}, which no checkout names: {e}", dir.display())
+                    tracing::warn!("removing {}, which no checkout names: {e:#}", dir.display())
                 }
             }
         }
@@ -1425,11 +1430,11 @@ impl Places {
     /// core.20). A folder git lists goes by `git worktree remove --force`,
     /// whether or not it is still there. One git no longer lists, as git
     /// leaves a folder whose removal it stopped part way and then refuses,
-    /// goes by sluice's own removal ([`remove_leftover`]); nothing where it
+    /// goes by sluice's own removal ([`remove_tree`]); nothing where it
     /// is not there either.
     fn remove_worktree(&self, path: &Path) -> Result<()> {
         if !self.worktrees.listed(path)? {
-            return remove_leftover(path).with_context(|| {
+            return remove_tree(path).with_context(|| {
                 format!(
                     "removing what is left of {}, which git no longer lists as a worktree",
                     path.display()
@@ -1466,14 +1471,23 @@ impl Places {
     }
 }
 
-/// Record 0115: remove `path`, what is left of a folder git no longer
-/// lists, walked without following links: each directory its owner cannot
-/// write, read or search is made so first, since a check can leave a tree
-/// read-only (a copy out of the Nix store, a module cache) and git's
-/// removal and `remove_dir_all` both fail on it; then each entry is
-/// removed, and the folder. A failure names the entry and what refused it.
-/// Nothing where `path`, or an entry of it, is not there.
-fn remove_leftover(path: &Path) -> Result<()> {
+/// 35, 123, rule core.30: remove the scratch directory `tmp` of the place
+/// `name` by [`remove_tree`], a failure naming the scratch and, within
+/// it, the path that refused it; nothing where it is not there.
+fn remove_scratch(name: &str, tmp: &Path) -> Result<()> {
+    remove_tree(tmp)
+        .with_context(|| format!("removing the scratch directory {} of {name}", tmp.display()))
+}
+
+/// Record 0115: remove `path` and all it holds, what is left of a folder
+/// git no longer lists or a place's scratch, walked without following
+/// links: each directory its owner cannot write, read or search is made
+/// so first, since a check can leave a tree read-only (a copy out of the
+/// Nix store, a module cache, bun's install cache) and git's removal and
+/// `remove_dir_all` both fail on it; then each entry is removed, and the
+/// folder. A failure names the entry and what refused it. Nothing where
+/// `path`, or an entry of it, is not there.
+fn remove_tree(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let meta = match std::fs::symlink_metadata(path) {
@@ -1499,7 +1513,7 @@ fn remove_leftover(path: &Path) -> Result<()> {
     };
     for entry in entries {
         let entry = entry.with_context(|| format!("listing {}", path.display()))?;
-        remove_leftover(&entry.path())?;
+        remove_tree(&entry.path())?;
     }
     match std::fs::remove_dir(path) {
         Err(e) if !gone(&e) => Err(e).with_context(|| format!("removing {}", path.display())),
@@ -1575,9 +1589,7 @@ impl Checkout for Places {
             env.extend(made.ports.clone());
         }
         let tmp = made.scratch.clone();
-        if tmp.exists() {
-            std::fs::remove_dir_all(&tmp)?;
-        }
+        remove_scratch(name, &tmp)?;
         self.make_scratch(&tmp)?;
         let path = self.make_worktree(name, rev)?;
         made.path = Some(path.clone());
@@ -1927,9 +1939,7 @@ impl Checkout for Places {
         }
         self.write_record(name, &made)?;
         let tmp = made.scratch.clone();
-        if tmp.exists() {
-            std::fs::remove_dir_all(&tmp)?;
-        }
+        remove_scratch(name, &tmp)?;
         self.make_scratch(&tmp)?;
         let path = self.make_worktree(name, rev)?;
         made.path = Some(path);
@@ -1982,9 +1992,7 @@ impl Checkout for Places {
         }
         self.remove_worktree(&self.worktree_path(name))?;
         let tmp = made.scratch.clone();
-        if tmp.exists() {
-            std::fs::remove_dir_all(&tmp)?;
-        }
+        remove_scratch(name, &tmp)?;
         free_ports(&self.ports()?, &made.ports, &self.record(name))?;
         match failed {
             // 101: kept, holding nothing, with what its command printed.
