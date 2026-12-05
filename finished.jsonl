@@ -1,0 +1,4 @@
+{"id":1,"state":"landed","worktree":"pull/395","subject":"fix/main--a-host-reads-idle-repositories-only-on-change"}
+{"id":2,"state":"landed","worktree":"pull/396","subject":"bolt/sluice-reads-no-earlier-releases-state"}
+{"id":3,"state":"landed","worktree":"pull/397","subject":"chore/sluices-clients-change-is-measured-on-deneb"}
+{"id":4,"state":"landed","worktree":"pull/398","subject":"fix/main--release-removes-a-read-only-scratch"}
