@@ -895,10 +895,10 @@ impl Sluice<'_> {
 
     /// 50, 51: push each outcome's notice to its submission's session
     /// alone, at most once: only an outcome owed to its reader with no
-    /// hand-over and no confirmation, as `owed` reads them, is pushed, and
+    /// hand-over and no confirmation, as weir's `pending` reads them, is pushed, and
     /// its item goes whatever the carrier answered (design D10). A push the
     /// carrier took is recorded as a hand-over by its way with weir's
-    /// `hand`, confirming it only where the carrier says its reader
+    /// `deliver`, confirming it only where the carrier says its reader
     /// confirms on receipt, and logged `handed`, and `confirmed` where it
     /// confirms; one it refused stays owed, logged `pending`, and is pushed
     /// by no later round (weir 103, 109, 111; record 0102; design D5). A
@@ -907,7 +907,7 @@ impl Sluice<'_> {
     fn perform_outbox(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
         let now = self.now();
-        let owed = weir_delivery::owed(line.deliveries(), &now)
+        let owed = weir_delivery::pending(line.deliveries(), &now)
             .map_err(|refused| anyhow!("reading {branch}'s deliveries: {refused}"))?;
         for item in line.doc.outbox.clone() {
             let sub = line.sub(item.submission)?;
@@ -915,9 +915,7 @@ impl Sluice<'_> {
             // 51: no push of an outcome handed to its reader by any way, or
             // confirmed: owed with no hand-over alone, or one decided
             // before its delivery was recorded, which has none.
-            let recorded = line.deliveries().iter().any(
-                |r| matches!(r, weir_delivery::Record::Delivery(d) if d.key().as_str() == item.id),
-            );
+            let recorded = line.delivery(&item.id)?.is_some();
             let unhanded = owed
                 .readers
                 .iter()

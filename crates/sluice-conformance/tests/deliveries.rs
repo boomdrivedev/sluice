@@ -40,6 +40,8 @@ fn of(h: &Harness, id: u64) -> Vec<Record> {
                 Record::Handover(o) => o.key.as_str(),
                 Record::Confirmation(c) => c.key.as_str(),
                 Record::Known(_) => return false,
+                Record::Earlier(weir_delivery::Earlier::Delivery(d)) => d.key().as_str(),
+                Record::Earlier(weir_delivery::Earlier::Confirmation(c)) => c.key.as_str(),
             };
             key.starts_with(&prefix)
         })
@@ -164,12 +166,12 @@ fn by_hand(h: &Harness, call: impl FnOnce(&[Record]) -> Vec<Record>) {
 fn confirmed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
     match weir_delivery::confirm(records, key, reader, "2026-11-08T10:40:12Z").unwrap() {
         weir_delivery::Confirmed::Add(add) => add,
-        weir_delivery::Confirmed::Already(_) => Vec::new(),
+        weir_delivery::Confirmed::AlreadyConfirmed(_) => Vec::new(),
     }
 }
 
 fn handed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
-    match weir_delivery::hand(
+    match weir_delivery::deliver(
         records,
         key,
         reader,
@@ -179,8 +181,8 @@ fn handed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
     )
     .unwrap()
     {
-        weir_delivery::Handed::Add(add) => add,
-        weir_delivery::Handed::Confirmed(_) => Vec::new(),
+        weir_delivery::Delivered::Add(add) => add,
+        weir_delivery::Delivered::AlreadyConfirmed(_) => Vec::new(),
     }
 }
 
@@ -291,7 +293,7 @@ fn a_resubmission_confirms_the_outcome_it_withdraws() {
     assert_eq!(h.sub(blamed).state, State::Withdrawn);
     // Done, and withdrawn with nothing left to do, it leaves the records
     // whole in the same write, its confirmation with it.
-    let owed = weir_delivery::owed(&deliveries(&h), "2026-10-11T09:00:00Z").unwrap();
+    let owed = weir_delivery::pending(&deliveries(&h), "2026-10-11T09:00:00Z").unwrap();
     assert!(
         owed.readers
             .iter()

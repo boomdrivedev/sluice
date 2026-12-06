@@ -102,6 +102,22 @@ impl Line {
         self.deliveries.extend_from_slice(records);
     }
 
+    /// 51: every delivery of the branch's feed, the first under each key,
+    /// numbered and in number order, as weir's `read_after` reads them from
+    /// the start of the feed, records of weir's earlier majors among them
+    /// (a-reader-with-storage-reads-the-log-after-its-position-through-read-after).
+    pub fn feed(&self) -> Result<Vec<weir_delivery::Delivery>> {
+        weir_delivery::read_after(&self.deliveries, 0, None)
+            .map(|read| read.deliveries)
+            .map_err(|refused| anyhow!("reading {}'s deliveries: {refused}", self.branch))
+    }
+
+    /// 51: the delivery the branch's feed holds under `key`, as [`Line::feed`]
+    /// reads it.
+    pub fn delivery(&self, key: &str) -> Result<Option<weir_delivery::Delivery>> {
+        Ok(self.feed()?.into_iter().find(|d| d.key().as_str() == key))
+    }
+
     /// 154: each submission this write ends, in an end state it was read in
     /// none of, or not read at all, as one a submit writes ended (design D1
     /// of `each-submission-shows-its-wait-and-its-test`).
@@ -320,7 +336,7 @@ impl Line {
     }
 
     /// 51: record that submission `id`'s outcome under `key` was handed to
-    /// `reader` `by` a way at `now`, reaching `to`, with weir's `hand`, and
+    /// `reader` `by` a way at `now`, reaching `to`, with weir's `deliver`, and
     /// its reader's confirmation with it where `confirms`, and log a
     /// `handed` line, and a `confirmed` one where it confirms. An outcome
     /// its reader has confirmed is handed over no more and records nothing;
@@ -337,19 +353,18 @@ impl Line {
         confirms: bool,
         now: &str,
     ) -> Result<bool> {
-        let recorded = self
-            .deliveries
-            .iter()
-            .any(|r| matches!(r, weir_delivery::Record::Delivery(d) if d.key().as_str() == key));
+        let recorded = self.delivery(key)?.is_some();
         if recorded {
-            let handed = weir_delivery::hand(&self.deliveries, key, reader, by, now, confirms)
-                .map_err(|refused| {
-                    anyhow!(
-                        "handing #{id}'s outcome {key} to {reader} on {}: {refused}",
-                        self.branch
-                    )
-                })?;
-            let weir_delivery::Handed::Add(records) = handed else {
+            let delivered =
+                weir_delivery::deliver(&self.deliveries, key, reader, by, now, confirms).map_err(
+                    |refused| {
+                        anyhow!(
+                            "handing #{id}'s outcome {key} to {reader} on {}: {refused}",
+                            self.branch
+                        )
+                    },
+                )?;
+            let weir_delivery::Delivered::Add(records) = delivered else {
                 return Ok(false);
             };
             self.add_deliveries(&records);
@@ -622,13 +637,15 @@ impl Line {
             true => self.let_go(&moving),
             false => BTreeSet::new(),
         };
-        if !let_go.is_empty() {
-            let kept: Vec<weir_delivery::Record> = self
-                .deliveries
-                .iter()
-                .filter(|r| key_of(r).is_none_or(|key| !let_go.contains(key)))
-                .cloned()
-                .collect();
+        // weir's `prune` gives the records that stay, each reader's position
+        // and the feed's last number among them, in weir's current majors
+        // (a-prune-keeps-each-readers-position-and-the-logs-last-number).
+        let keys: Vec<&str> = let_go.iter().map(String::as_str).collect();
+        let kept = match keys.is_empty() {
+            true => None,
+            false => weir_delivery::prune(&self.deliveries, &keys).ok(),
+        };
+        if let Some(kept) = kept {
             changes.put.insert(
                 DELIVERIES_FILE.into(),
                 weir_delivery::json::write_lines(&kept).into_bytes(),
@@ -644,17 +661,17 @@ impl Line {
 
     /// 51: the keys of the deliveries a write that moves `moving` to the
     /// finished records lets go of: each done, every reader confirmed it
-    /// as `owed` reads them (weir 107, 111), whose submission this write
+    /// as `pending` reads them (weir 107, 111), whose submission this write
     /// moves, or that was done as read and whose submission has moved
     /// already. A delivery not done stays whatever becomes of its
     /// submission, and a key that names no submission is never let go of
     /// (I9; design D3).
     fn let_go(&self, moving: &BTreeSet<u64>) -> BTreeSet<String> {
-        // `owed` reads what is done from the records alone; the time it
+        // `pending` reads what is done from the records alone; the time it
         // asks for decides only what has expired.
         let done = |records: &[weir_delivery::Record]| -> BTreeSet<String> {
-            weir_delivery::owed(records, "1970-01-01T00:00:00Z")
-                .map(|owed| owed.done.iter().map(|k| k.to_string()).collect())
+            weir_delivery::pending(records, "1970-01-01T00:00:00Z")
+                .map(|pending| pending.done.iter().map(|k| k.to_string()).collect())
                 .unwrap_or_default()
         };
         let was_done = done(&self.deliveries[..self.deliveries_read]);
@@ -667,17 +684,6 @@ impl Line {
                 moving.contains(&id) || (was_done.contains(key) && !self.subs.contains_key(&id))
             })
             .collect()
-    }
-}
-
-/// The key a delivery's record names; `None` for a reader's known name,
-/// which names none and is never let go of (weir 106).
-fn key_of(record: &weir_delivery::Record) -> Option<&str> {
-    match record {
-        weir_delivery::Record::Delivery(d) => Some(d.key().as_str()),
-        weir_delivery::Record::Handover(h) => Some(h.key.as_str()),
-        weir_delivery::Record::Confirmation(c) => Some(c.key.as_str()),
-        weir_delivery::Record::Known(_) => None,
     }
 }
 

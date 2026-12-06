@@ -349,6 +349,12 @@ fn key_of(record: &weir_delivery::Record) -> Option<&str> {
         weir_delivery::Record::Handover(h) => Some(h.key.as_str()),
         weir_delivery::Record::Confirmation(c) => Some(c.key.as_str()),
         weir_delivery::Record::Known(_) => None,
+        weir_delivery::Record::Earlier(weir_delivery::Earlier::Delivery(d)) => {
+            Some(d.key().as_str())
+        }
+        weir_delivery::Record::Earlier(weir_delivery::Earlier::Confirmation(c)) => {
+            Some(c.key.as_str())
+        }
     }
 }
 

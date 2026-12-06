@@ -1,5 +1,5 @@
 //! 51: what a folder's readers are owed, read from the branches'
-//! deliveries with weir's `owed`, and each hand-over of it recorded, one
+//! deliveries with weir's `pending`, and each hand-over of it recorded, one
 //! write per branch under its lock (weir 103, 105, 109, 111; record 0102;
 //! design D6).
 
@@ -28,8 +28,8 @@ pub struct OwedOutcome {
     /// branch, or a request's `pull/<n>`.
     pub reader: String,
     /// Its delivery, owed or expired, with its hand-overs to the reader,
-    /// as weir's `owed` read it.
-    pub owed: weir_delivery::OwedDelivery,
+    /// as weir's `pending` read it.
+    pub owed: weir_delivery::PendingDelivery,
     /// Whether any branch's store knows the reader's name: whether a reader
     /// has ever confirmed under it (weir 106).
     pub known: bool,
@@ -65,7 +65,7 @@ pub struct Owed<'s, 'a> {
 
 impl Owed<'_, '_> {
     /// 51: record each outcome handed to its reader `by` a way, reaching
-    /// `to`, with weir's `hand`, and confirmed with it where `confirms`,
+    /// `to`, with weir's `deliver`, and confirmed with it where `confirms`,
     /// one write per branch, each logged `handed`, and `confirmed` where it
     /// confirms. One its reader confirmed since it was read, by another
     /// host, is left (weir 103; design D5, D6).
@@ -96,7 +96,7 @@ impl Owed<'_, '_> {
 
 impl<'a> Sluice<'a> {
     /// 51, 135: the outcomes `me`'s readers are owed on any branch, as
-    /// `collect` takes them: each delivery weir's `owed` reads as owed or
+    /// `collect` takes them: each delivery weir's `pending` reads as owed or
     /// expired at this time to a reader the folder reads as, its branch or
     /// a request's opened from it, by [`Here::made`]'s reading of the
     /// submission's work; never one by name (124), withdrawn or not
@@ -185,7 +185,7 @@ impl<'a> Sluice<'a> {
         known: &BTreeSet<String>,
     ) -> Result<Vec<OwedOutcome>> {
         let branch = line.branch.as_str();
-        let owed = weir_delivery::owed(line.deliveries(), at)
+        let owed = weir_delivery::pending(line.deliveries(), at)
             .map_err(|refused| anyhow!("reading {branch}'s deliveries: {refused}"))?;
         let mut found = Vec::new();
         for r in owed.readers {
@@ -335,7 +335,7 @@ impl Sluice<'_> {
             match self.read_line(b) {
                 Ok(line) => {
                     for key in keys {
-                        if !at_branch.contains_key(key.as_str()) && delivery_in(&line, key) {
+                        if !at_branch.contains_key(key.as_str()) && line.delivery(key)?.is_some() {
                             at_branch.insert(key, b.clone());
                         }
                     }
@@ -386,7 +386,7 @@ impl Sluice<'_> {
     ) -> Result<Confirmation> {
         let branch = l.branch.clone();
         let id = submission_of(key).unwrap_or_default();
-        let Some(readers) = readers_of(l, key) else {
+        let Some(readers) = readers_of(l, key)? else {
             return Ok(Confirmation::NotFound { key: key.into() });
         };
         let (mine, by): (Vec<String>, &str) = match who {
@@ -439,13 +439,13 @@ impl Sluice<'_> {
                         at: now.into(),
                     });
                 }
-                weir_delivery::Confirmed::Already(first) => {
+                weir_delivery::Confirmed::AlreadyConfirmed(position) => {
                     answer.get_or_insert(Confirmation::Before {
                         key: key.into(),
                         branch: branch.clone(),
                         id,
                         reader: reader.clone(),
-                        at: first.to_string(),
+                        at: position.at.to_string(),
                     });
                 }
             }
@@ -454,20 +454,12 @@ impl Sluice<'_> {
     }
 }
 
-/// Whether `line`'s deliveries hold one under `key`.
-fn delivery_in(line: &Line, key: &str) -> bool {
-    readers_of(line, key).is_some()
-}
-
 /// The readers of the delivery `line` holds under `key`, the first under
 /// it, which stands (weir 101).
-fn readers_of(line: &Line, key: &str) -> Option<Vec<String>> {
-    line.deliveries().iter().find_map(|r| match r {
-        weir_delivery::Record::Delivery(d) if d.key().as_str() == key => {
-            Some(d.readers().iter().map(|r| r.to_string()).collect())
-        }
-        _ => None,
-    })
+fn readers_of(line: &Line, key: &str) -> Result<Option<Vec<String>>> {
+    Ok(line
+        .delivery(key)?
+        .map(|d| d.readers().iter().map(|r| r.to_string()).collect()))
 }
 
 /// 51: where a decided submission's delivery stands, as a document gives
@@ -570,7 +562,7 @@ impl OwedOutcome {
     }
 }
 
-fn handovers(owed: &weir_delivery::OwedDelivery) -> Vec<(String, String)> {
+fn handovers(owed: &weir_delivery::PendingDelivery) -> Vec<(String, String)> {
     owed.handovers
         .iter()
         .map(|h| (h.by.to_string(), h.at.to_string()))
@@ -599,10 +591,7 @@ impl Sluice<'_> {
         };
         let line = self.read_line(&sub.branch)?;
         let records = line.deliveries();
-        let Some(delivery) = records.iter().find_map(|r| match r {
-            weir_delivery::Record::Delivery(d) if d.key().as_str() == key => Some(d),
-            _ => None,
-        }) else {
+        let Some(delivery) = line.delivery(&key)? else {
             return Ok((!line.subs.contains_key(&sub.id)).then_some(DeliveryView::LetGo { key }));
         };
         let reader = delivery
@@ -611,22 +600,21 @@ impl Sluice<'_> {
             .map(|r| r.to_string())
             .unwrap_or_default();
         let at = self.now();
-        let owed = weir_delivery::owed(records, &at)
+        let pending = weir_delivery::pending(records, &at)
             .map_err(|refused| anyhow!("reading {}'s deliveries: {refused}", sub.branch))?;
-        let mine = owed.readers.iter().find(|o| o.reader.as_str() == reader);
+        let mine = pending.readers.iter().find(|o| o.reader.as_str() == reader);
         let standing = mine.and_then(|o| {
             o.deliveries
                 .iter()
                 .find(|d| d.delivery.key().as_str() == key)
         });
-        let confirmed = records.iter().find_map(|r| match r {
-            weir_delivery::Record::Confirmation(c)
-                if c.key.as_str() == key && c.reader.as_str() == reader =>
-            {
-                Some(c.at.to_string())
-            }
-            _ => None,
-        });
+        // Confirmed once the reader's position reaches it, by this delivery's
+        // confirmation or a later one's (weir 102).
+        let confirmed = pending
+            .positions
+            .iter()
+            .find(|p| p.reader.as_str() == reader && p.number >= delivery.number())
+            .map(|p| p.at.to_string());
         let handed = records
             .iter()
             .filter_map(|r| match r {
@@ -659,11 +647,11 @@ impl Sluice<'_> {
 
     /// 51: each reader owed something on `branch` at this time, owed or
     /// expired, with its deliveries and their hand-overs, in the order
-    /// weir's `owed` gives them; a reader known where any branch's store
+    /// weir's `pending` gives them; a reader known where any branch's store
     /// knows its name (weir 104 to 106, 111; S77; design D13).
     pub fn owed_on_branch(&self, branch: &str) -> Result<Vec<ReaderView>> {
         let line = self.read_line(branch)?;
-        let owed = weir_delivery::owed(line.deliveries(), &self.now())
+        let owed = weir_delivery::pending(line.deliveries(), &self.now())
             .map_err(|refused| anyhow!("reading {branch}'s deliveries: {refused}"))?;
         if owed.readers.is_empty() {
             return Ok(Vec::new());
