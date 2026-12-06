@@ -15,6 +15,17 @@
 # this host, in any worktree, replays from .moon/cache/outputs (a link into
 # the git common dir, made by devenv.nix) instead of running again, so every
 # task's inputs name everything its tests read from the tree.
+# Each project's test task, and each of cli's tasks that runs another set
+# of its tests by cargo nextest, is a script, to which moon passes no
+# argument after `--` and whose key holds none, so it always runs its
+# whole suite and its replay stands for the whole suite. A run narrowed to
+# some tests is its project's test-files, a command never cached and in no
+# tier, whose state is its own; a project whose runner takes no narrowing
+# has none. moon 2.6.1, under the read-only cache each agent's login sets
+# (MOON_CACHE=read), still writes a run's logs into its task's state,
+# .moon/cache/states/, and leaves the task's last run as it was, and a
+# later run whose key is that last run's prints those logs as its own
+# cached output.
 $schema: 'https://moonrepo.dev/schemas/workspace.json'
 
 projects:

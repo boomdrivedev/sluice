@@ -25,7 +25,10 @@ fn targets() -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for (name, task) in tasks {
         let name = name.as_str().unwrap().to_string();
-        let command = task["command"].as_str().unwrap_or_default();
+        let command = task["command"]
+            .as_str()
+            .or(task["script"].as_str())
+            .unwrap_or_default();
         let builds =
             command.contains("cargo nextest run -p sluice ") || command.contains("e2e/check.sh");
         if !builds {

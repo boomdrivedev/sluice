@@ -3,8 +3,16 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 dependsOn: [seams]
 
 tasks:
+  # It is a script, so it takes no argument after `--` and always runs
+  # the whole suite (.moon/workspace.yml).
   test:
-    command: 'cargo nextest run -p sluice-core'
+    script: 'cargo nextest run -p sluice-core'
     inputs: ['/crates/sluice-core/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-fakes/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock', '/.config/sluice.toml', '/plugins/sluice/skills/setting-up-sluice/references/examples/*']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
+  # Never cached, in no tier and never run in CI: it runs the tests named
+  # after `--`, `moon run core:test-files -- policy::`, for a place at
+  # work, and is no check (.moon/workspace.yml).
+  test-files:
+    command: 'cargo nextest run -p sluice-core'
+    options: {cache: false, runInCI: false, runFromWorkspaceRoot: true}
