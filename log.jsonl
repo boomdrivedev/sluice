@@ -1,0 +1,32 @@
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:15Z","event":"carried","to":"origin","numbers":{"3":3}}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:23Z","event":"took","by":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:27Z","event":"opened","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":0}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:27Z","event":"claimed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:27Z","event":"testing","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","submissions":[3],"place":"sluice/try/bolt/sluices-spec-rules-check-the-archive/1"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:42Z","event":"running","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":0}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"models:typecheck","hash":"be99efec4596781afd50647399347a030ae8e6a3f94290cf4175b2910a24d6d4","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"nix:lint","hash":"c94e23ed8c3a2432d6a25b3719fce4af0ed6fbc1959bb101bfcbdafd1da9fdcf","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"nix:typecheck","hash":"d361189a920f03ee1366451b9e512f486a2f78d189c186882bb17588d79ffc69","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"plugin-board:typecheck","hash":"1f110bdf037a6a2826a747ba77a34f9b9a7f9459b5234ec4f36719d6f528e1b7","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"root:format","hash":"602129cf39764b179ae49bb7b354a28e353004134c890bb3b781fccf8ea18e38","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"replayed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"root:lint","hash":"f3f42f8cfa0d7f56b5e782fb9868d3511e5b17de2f69de423885315b87159dba","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"detail","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","detail":{"took_ms":73,"estimate_ms":1613,"changed":["openspec/config.yaml"]}}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"unproven","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","tasks":["root:format"],"keys":[{"task":"root:format","key":"602129cf39764b179ae49bb7b354a28e353004134c890bb3b781fccf8ea18e38","why":"no result of its key is signed by a signer the branch counts"}]}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"ended","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":0,"why":"a replay no counted pass proved"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"opened","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":1}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"claimed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:53Z","event":"testing","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","submissions":[3],"place":"sluice/try/bolt/sluices-spec-rules-check-the-archive/2"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:47:58Z","event":"released","place":"sluice/try/bolt/sluices-spec-rules-check-the-archive/1"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:00Z","event":"closed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":0}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:13Z","event":"running","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":1}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:19Z","event":"ran","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","task":"root:format","hash":"602129cf39764b179ae49bb7b354a28e353004134c890bb3b781fccf8ea18e38","outcome":"pass","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:19Z","event":"detail","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","detail":{"took_ms":4810,"estimate_ms":4087,"changed":["openspec/config.yaml"]}}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:19Z","event":"ended","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":1}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:19Z","event":"result","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","result":"passed"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:19Z","event":"landing","ids":[3],"from":"c81acb705a42ecff8f4e66a2dd399ea40575c073","to":"b6399677b6c126d78121c6c12575bf8bf50abd89"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:26Z","event":"released","place":"sluice/try/bolt/sluices-spec-rules-check-the-archive/2"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:28Z","event":"closed","combination":"d41c691d78fd777d6adf6f741e7c92e32fddc591","run":1}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:33Z","event":"landed","ids":[3],"to":"b6399677b6c126d78121c6c12575bf8bf50abd89"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:34Z","event":"pending","id":3,"notification":"3:landed","why":"no session recorded"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:44Z","event":"handed","id":3,"key":"3:landed","by":"inbox","to":"/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluice-openspec-rules-check-specs-as-they-would-archive"}
+{"schema":"sluice/log@1","at":"2026-12-06T02:48:50Z","event":"confirmed","id":3,"key":"3:landed","reader":"chore/sluice-openspec-rules-check-specs-as-they-would-archive","by":"confirm"}
