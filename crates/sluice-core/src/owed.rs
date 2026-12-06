@@ -220,9 +220,11 @@ impl<'a> Sluice<'a> {
                 if *collect == Collect::New && !d.handovers.is_empty() {
                     continue;
                 }
+                // A finished delivery a carry brought names a submission
+                // that finished in the home it came from.
                 let s = match line.subs.get(&id) {
                     Some(s) => s.clone(),
-                    None => match self.finished_sub(branch, id)? {
+                    None => match self.reach(branch, id)? {
                         Some(s) => s,
                         None => continue,
                     },

@@ -43,6 +43,9 @@ pub struct Line {
     /// Whether the finished deliveries were read: a delivery is recorded
     /// only once they were, so its number is the next in the whole feed.
     finished_read: bool,
+    /// The finished deliveries a carry brings, written among the finished
+    /// ones (each-branchs-deliveries-are-one-feed).
+    carried_finished: Vec<weir_delivery::Record>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
 }
@@ -95,6 +98,7 @@ impl Line {
             deliveries_read: deliveries.len(),
             deliveries,
             finished_read: false,
+            carried_finished: Vec::new(),
             original: snapshot.files,
             appended: Vec::new(),
         })
@@ -132,6 +136,13 @@ impl Line {
     /// nothing is let go of (weir 112, 113; design D3).
     pub fn add_deliveries(&mut self, records: &[weir_delivery::Record]) {
         self.deliveries.extend_from_slice(records);
+    }
+
+    /// 51: hold `records` among the branch's finished deliveries, after
+    /// the others, in number order, as a carry writes the finished part of
+    /// the feed it takes (each-branchs-deliveries-are-one-feed).
+    pub fn add_finished_deliveries(&mut self, records: &[weir_delivery::Record]) {
+        self.carried_finished.extend_from_slice(records);
     }
 
     /// 51: every delivery of the branch's feed, the first under each key,
@@ -647,6 +658,7 @@ impl Line {
         let changed = !changes.put.is_empty()
             || !self.appended.is_empty()
             || !added.is_empty()
+            || !self.carried_finished.is_empty()
             || self.subs.values().any(|s| {
                 self.done_with(s)
                     && self.original.get(&submission_file(s.id)) != Some(&to_document(s))
@@ -797,6 +809,7 @@ impl Line {
                 )
                 .cloned(),
         );
+        to_finished.extend(self.carried_finished.iter().cloned());
         let staying: Vec<Record> = live
             .iter()
             .filter(|r| match r {
@@ -832,7 +845,17 @@ impl Line {
                 _ => None,
             })
             .max();
-        let in_order = leaving.iter().all(|d| last.is_none_or(|n| d.number() > n));
+        let numbers: Vec<weir_delivery::Number> = to_finished
+            .iter()
+            .filter_map(|r| match r {
+                Record::Delivery(d) => Some(d.number()),
+                _ => None,
+            })
+            .collect();
+        let in_order = numbers.is_sorted()
+            && numbers
+                .first()
+                .is_none_or(|first| last.is_none_or(|n| *first > n));
         let finished = if to_finished.is_empty() {
             LiveWrite::Same
         } else if in_order || !self.finished_read {

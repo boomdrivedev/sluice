@@ -17,7 +17,7 @@ use crate::line::Line;
 use crate::policy::Rules;
 use crate::records::{
     finished_name, CameFrom, CarriedTo, Closed, Event, FinishedLine, HomeDoc, HomeState,
-    OutboxItem, Submission, HERE,
+    OutboxItem, Submission, FINISHED_DELIVERIES, HERE,
 };
 
 /// Design D3: the home the rules at a branch's head name for its queue: a
@@ -97,7 +97,9 @@ pub enum Owed {
 /// number otherwise, naming the one it had in `was` and the home it came
 /// from in `carried_from`; `to`'s count is raised past every number kept.
 /// Its owed deliveries and the outcomes still to tell go with it, under
-/// the number it has now (core.52). `to` is opened, with `came_from`, where
+/// the number it has now (core.52); a whole home's carry takes the whole
+/// feed, live and finished, each delivery under its number, with the
+/// positions sluice holds (each-branchs-deliveries-are-one-feed). `to` is opened, with `came_from`, where
 /// it holds no home or a closed one. Then `from`'s `home.json` is closed
 /// naming `to` and each submission carried, and their live documents leave
 /// it; its finished submissions, its index and its log stay (design D7).
@@ -124,6 +126,7 @@ pub fn carry(
     let from_name = from.name();
     let to_name = to.name();
     let mut source = Line::load(branch, from.read()?)
+        .and_then(|l| l.with_finished(from.read_finished(FINISHED_DELIVERIES)?.as_deref()))
         .with_context(|| format!("reading {branch}'s records in {}", describe(&from_name)))?;
     let already: BTreeSet<u64> = source
         .home
@@ -146,6 +149,7 @@ pub fn carry(
         return Ok(Carried::default());
     }
     let mut target = Line::load(branch, to.read()?)
+        .and_then(|l| l.with_finished(to.read_finished(FINISHED_DELIVERIES)?.as_deref()))
         .with_context(|| format!("reading {branch}'s records in {}", describe(&to_name)))?;
 
     // 1. What the target holds already, from a carry that stopped.
@@ -190,8 +194,9 @@ pub fn carry(
             .map(|(o, n)| (*o, *n))
             .collect();
         let moving: BTreeSet<u64> = fresh.iter().map(|s| s.id).collect();
-        let records = carried_deliveries(&source, &target, &moving, owed, &renumbered)?;
-        target.add_deliveries(&records);
+        let (live, finished) = carried_deliveries(&source, &target, &moving, owed, &renumbered)?;
+        target.add_deliveries(&live);
+        target.add_finished_deliveries(&finished);
         for item in source
             .doc
             .outbox
@@ -309,38 +314,62 @@ fn holds(target: &Line, s: &Submission, to: &dyn HomeStore) -> Result<Option<u64
     Ok(None)
 }
 
-/// The deliveries a carry takes to `target` (core.52): for a whole home,
-/// every record `source` holds; coming home, those of the submissions it
-/// carries and the readers' known names. Each record under the key of a
-/// submission carried under another number is carried under that number's
-/// key, and no record `target` holds already is taken twice.
+/// The deliveries a carry takes to `target` (core.52), live and finished
+/// apart (each-branchs-deliveries-are-one-feed): for a whole home, every
+/// record of `source`'s feed, live or finished; coming home, the
+/// deliveries of the submissions it carries with their handover records,
+/// and the readers' positions and known names. Each delivery keeps its
+/// number, as weir's `upgrade` reads it, so the feed's last number, each
+/// position and a reader's own saved position mean in `target` what they
+/// meant in `source`. A delivery whose submission `source` holds live goes
+/// among `target`'s live deliveries, with its handover records; one whose
+/// submission finished goes among its finished deliveries; a position and
+/// a known name go live. Each record under the key of a submission carried
+/// under another number is carried under that number's key, and no record
+/// `target` holds already is taken twice.
 fn carried_deliveries(
     source: &Line,
     target: &Line,
     moving: &BTreeSet<u64>,
     owed: Owed,
     renumbered: &BTreeMap<u64, u64>,
-) -> Result<Vec<weir_delivery::Record>> {
-    let mut out = Vec::new();
-    for record in source.deliveries() {
+) -> Result<(Vec<weir_delivery::Record>, Vec<weir_delivery::Record>)> {
+    use weir_delivery::Record;
+    let feed = weir_delivery::upgrade(source.deliveries())
+        .map_err(|refused| anyhow!("reading {}'s deliveries: {refused}", source.branch))?;
+    let (mut live, mut finished) = (Vec::new(), Vec::new());
+    for record in &feed {
         let of = key_of(record).and_then(crate::line::submission_of);
-        let takes = match (owed, of) {
+        let takes = match (owed, record) {
             (Owed::All, _) => true,
-            (Owed::Mine, None) => true,
-            (Owed::Mine, Some(id)) => moving.contains(&id),
+            (Owed::Mine, Record::Confirmation(_) | Record::Known(_)) => true,
+            (Owed::Mine, _) => of.is_some_and(|id| moving.contains(&id)),
         };
         if !takes {
             continue;
         }
+        let to_live = match record {
+            Record::Delivery(_) | Record::Handover(_) => {
+                of.is_some_and(|id| source.subs.contains_key(&id))
+            }
+            _ => true,
+        };
         let record = match of.and_then(|id| renumbered.get(&id)) {
             Some(n) => rekeyed(record, *n)?,
             None => record.clone(),
         };
-        if !target.deliveries().contains(&record) && !out.contains(&record) {
-            out.push(record);
+        if target.deliveries().contains(&record)
+            || live.contains(&record)
+            || finished.contains(&record)
+        {
+            continue;
+        }
+        match to_live {
+            true => live.push(record),
+            false => finished.push(record),
         }
     }
-    Ok(out)
+    Ok((live, finished))
 }
 
 fn key_of(record: &weir_delivery::Record) -> Option<&str> {
@@ -376,4 +405,269 @@ fn rekeyed(record: &weir_delivery::Record, n: u64) -> Result<weir_delivery::Reco
         .to_string();
     v["key"] = serde_json::Value::String(rekey(&key, n));
     weir_delivery::json::read(&serde_json::to_string(&v)?).map_err(|refused| anyhow!("{refused}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+    use crate::records::{
+        finished_file, submission_file, to_document, to_line, DELIVERIES_FILE, FINISHED_INDEX,
+    };
+
+    const BRANCH: &str = "bolt/x";
+    const AT: &str = "2026-11-08T10:00:00Z";
+
+    /// One home of `bolt/x` in memory, its finished records under
+    /// [`sluice_seams::FINISHED`] beside its live ones.
+    struct Memory {
+        name: String,
+        files: RefCell<BTreeMap<String, Vec<u8>>>,
+        version: Cell<u64>,
+        next: Cell<u64>,
+    }
+
+    impl Memory {
+        fn new(name: &str) -> Memory {
+            Memory {
+                name: name.into(),
+                files: RefCell::new(BTreeMap::new()),
+                version: Cell::new(0),
+                next: Cell::new(1),
+            }
+        }
+
+        fn put(&self, path: String, bytes: Vec<u8>) {
+            self.files.borrow_mut().insert(path, bytes);
+        }
+
+        fn records(&self, path: &str) -> Vec<weir_delivery::Record> {
+            let files = self.files.borrow();
+            let text = files
+                .get(path)
+                .map_or("", |b| std::str::from_utf8(b).unwrap());
+            weir_delivery::json::read_lines(text).unwrap()
+        }
+
+        fn feed(&self) -> Line {
+            let finished = self.read_finished(FINISHED_DELIVERIES).unwrap();
+            Line::load(BRANCH, self.read().unwrap())
+                .unwrap()
+                .with_finished(finished.as_deref())
+                .unwrap()
+        }
+    }
+
+    impl HomeStore for Memory {
+        fn name(&self) -> String {
+            self.name.clone()
+        }
+
+        fn read(&self) -> Result<Snapshot> {
+            let prefix = format!("{}/", sluice_seams::FINISHED);
+            Ok(Snapshot {
+                version: self.version.get(),
+                files: self
+                    .files
+                    .borrow()
+                    .iter()
+                    .filter(|(p, _)| !p.starts_with(&prefix))
+                    .map(|(p, b)| (p.clone(), b.clone()))
+                    .collect(),
+            })
+        }
+
+        fn read_finished(&self, name: &str) -> Result<Option<Vec<u8>>> {
+            let path = format!("{}/{name}", sluice_seams::FINISHED);
+            Ok(self.files.borrow().get(&path).cloned())
+        }
+
+        fn write(&self, read_at: u64, changes: sluice_seams::Changes) -> Result<Written> {
+            if read_at != self.version.get() {
+                return Ok(Written::Refused);
+            }
+            let mut files = self.files.borrow_mut();
+            files.extend(changes.put);
+            for (path, bytes) in changes.append {
+                files.entry(path).or_default().extend(bytes);
+            }
+            files.retain(|p, _| !changes.remove.contains(p));
+            self.version.set(read_at + 1);
+            Ok(Written::Written(read_at + 1))
+        }
+
+        fn raise_past(&self, number: u64) -> Result<()> {
+            self.next.set(self.next.get().max(number + 1));
+            Ok(())
+        }
+
+        fn next_number(&self) -> Result<u64> {
+            let n = self.next.get();
+            self.next.set(n + 1);
+            Ok(n)
+        }
+    }
+
+    fn submission(id: u64, worktree: &str, state: &str) -> Vec<u8> {
+        format!(
+            "{{\"schema\":\"sluice/submission@1\",\"id\":{id},\"branch\":\"{BRANCH}\",\
+             \"head\":\"h{id}\",\"from\":{{\"agent\":\"a\",\"worktree\":\"{worktree}\"}},\
+             \"submitted\":\"t\",\"after\":[],\"priority\":0,\"attempt\":1,\
+             \"state\":\"{state}\"}}"
+        )
+        .into_bytes()
+    }
+
+    fn added(
+        r: Result<weir_delivery::Recorded, weir_delivery::Refusal>,
+    ) -> Vec<weir_delivery::Record> {
+        match r.unwrap() {
+            weir_delivery::Recorded::Add(add) => add,
+            weir_delivery::Recorded::Held(_) => panic!("held"),
+        }
+    }
+
+    /// queue-home spec, "A carry takes the branch's feed, its positions and
+    /// its next number" (each-branchs-deliveries-are-one-feed;
+    /// a-reader-keeps-its-own-position@d51065348f25): a whole home's carry
+    /// writes in the new home each delivery of the feed under its number,
+    /// a finished one among the finished deliveries and a live one among
+    /// the live ones, with each position sluice holds, so a blame still owed
+    /// stays owed, a landing passed stays passed, and the next delivery
+    /// recorded there takes the number after the feed's last.
+    #[test]
+    fn a_carry_takes_the_feed_its_positions_and_its_next_number() {
+        let from = Memory::new(HERE);
+        let to = Memory::new("origin");
+        let span = 168 * 3600;
+        let mut feed = added(weir_delivery::record(
+            &[],
+            "50:landed",
+            "[sluice] #50 landed.",
+            &["unit-a"],
+            AT,
+            span,
+        ));
+        feed.extend(added(weir_delivery::record(
+            &feed,
+            "53:failed",
+            "[sluice] #53 failed.",
+            &["unit-c"],
+            AT,
+            span,
+        )));
+        let handed = match weir_delivery::deliver(&feed, "50:landed", "unit-a", "notice", AT, false)
+            .unwrap()
+        {
+            weir_delivery::Delivered::Add(add) => add,
+            weir_delivery::Delivered::AlreadyConfirmed(_) => panic!("confirmed"),
+        };
+        feed.extend(handed.clone());
+        let position = match weir_delivery::confirm(&feed, "50:landed", "unit-a", AT).unwrap() {
+            weir_delivery::Confirmed::Add(add) => add,
+            weir_delivery::Confirmed::AlreadyConfirmed(_) => panic!("confirmed"),
+        };
+        let finished: Vec<_> = vec![feed[0].clone(), handed[0].clone()];
+        let mut live = vec![feed[1].clone()];
+        live.extend(position);
+        from.put(
+            format!("{}/{FINISHED_DELIVERIES}", sluice_seams::FINISHED),
+            weir_delivery::json::write_lines(&finished).into_bytes(),
+        );
+        from.put(
+            DELIVERIES_FILE.into(),
+            weir_delivery::json::write_lines(&live).into_bytes(),
+        );
+        from.put(finished_file(50), submission(50, "unit-a", "landed"));
+        from.put(
+            FINISHED_INDEX.into(),
+            to_line(&FinishedLine {
+                id: 50,
+                state: crate::records::State::Landed,
+                worktree: "unit-a".into(),
+                subject: None,
+            }),
+        );
+        from.put(submission_file(52), submission(52, "unit-b", "queued"));
+        from.put(submission_file(53), submission(53, "unit-c", "failed"));
+        from.put(
+            crate::records::BRANCH_FILE.into(),
+            to_document(&crate::records::BranchDoc::new(BRANCH)),
+        );
+        let before = from.feed();
+
+        carry(
+            BRANCH,
+            &from,
+            &to,
+            "host-a",
+            Owed::All,
+            None,
+            AT,
+            &|| Ok(()),
+        )
+        .unwrap();
+
+        let carried = to.feed();
+        let numbers = |line: &Line| -> Vec<(String, u64)> {
+            line.feed()
+                .unwrap()
+                .iter()
+                .map(|d| (d.key().to_string(), d.number().get()))
+                .collect()
+        };
+        assert_eq!(numbers(&carried), numbers(&before), "each under its number");
+        let finished_keys: Vec<String> = to
+            .records(&format!("{}/{FINISHED_DELIVERIES}", sluice_seams::FINISHED))
+            .iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Delivery(d) => Some(d.key().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            finished_keys,
+            ["50:landed"],
+            "a finished one among the finished"
+        );
+        let pending = weir_delivery::pending(carried.deliveries(), AT).unwrap();
+        let owed: Vec<(String, String)> = pending
+            .readers
+            .iter()
+            .flat_map(|r| {
+                r.deliveries
+                    .iter()
+                    .map(|d| (r.reader.to_string(), d.delivery.key().to_string()))
+            })
+            .collect();
+        assert_eq!(owed, [("unit-c".to_string(), "53:failed".to_string())]);
+        assert_eq!(
+            pending
+                .positions
+                .iter()
+                .map(|p| (p.reader.to_string(), p.number.get()))
+                .collect::<Vec<_>>(),
+            [("unit-a".to_string(), 1)],
+            "the position sluice holds"
+        );
+        let next = added(weir_delivery::record(
+            carried.deliveries(),
+            "54:landed",
+            "[sluice] #54 landed.",
+            &["unit-b"],
+            AT,
+            span,
+        ));
+        let weir_delivery::Record::Delivery(d) = &next[0] else {
+            panic!("{next:?}")
+        };
+        assert_eq!(d.number().get(), 3, "the feed's next number");
+        let after = weir_delivery::read_after(carried.deliveries(), 2, None).unwrap();
+        assert!(
+            after.deliveries.is_empty(),
+            "a reader saved at 2 is owed none yet"
+        );
+        assert_eq!(after.last, 2);
+    }
 }

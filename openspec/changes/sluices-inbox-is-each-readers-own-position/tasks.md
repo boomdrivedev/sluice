@@ -36,7 +36,7 @@ does not stand yet is written by its task.
 
 ## 5. A carry takes the feed
 
-- [ ] 5.1 Make a move to another home write there every delivery of the branch's feed, live or finished, under its number, the positions sluice holds and the feed's next number (`crates/sluice-core/src/home.rs`). True when `cargo test -p sluice-core a_carry_takes_the_feed_its_positions_and_its_next_number` passes.
+- [x] 5.1 Make a move to another home write there every delivery of the branch's feed, live or finished, under its number, the positions sluice holds and the feed's next number (`crates/sluice-core/src/home.rs`). True when `cargo test -p sluice-core a_carry_takes_the_feed_its_positions_and_its_next_number` passes.
 
 ## 6. sluice outcomes
 
