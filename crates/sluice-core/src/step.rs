@@ -6523,6 +6523,36 @@ mod tests {
         assert!(finished_deliveries(&s).iter().any(|(_, k)| *k == blame));
     }
 
+    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
+    /// branch's history reads its finished submissions with the finished
+    /// deliveries beside them, and gives none of those deliveries as a
+    /// submission (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_branchs_history_skips_its_finished_deliveries() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let s = sluice(&f);
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let landed = submit(&s, "unit/a");
+        assert_eq!(settle(&s, landed), State::Landed);
+        s.step("main").unwrap();
+        s.step("main").unwrap();
+        let landing = format!("{landed}:landed");
+        assert_eq!(
+            finished_deliveries(&s),
+            [(number_of(&s, &landing), landing)],
+            "its delivery is among the finished records"
+        );
+
+        let history = s.history("main").unwrap();
+        let ids: Vec<(u64, State)> = history.iter().map(|h| (h.id, h.state)).collect();
+        assert_eq!(ids, [(landed, State::Landed)]);
+    }
+
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a
     /// submission's combination goes under test, the clock moves four
     /// minutes, and the round that reads its verdict keeps four minutes on

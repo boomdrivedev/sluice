@@ -75,6 +75,14 @@ pub fn finished_name(id: u64) -> String {
     format!("{id}.json")
 }
 
+/// The submission a name under the finished records holds, where it is
+/// a finished submission's: [`FINISHED_DELIVERIES`], beside them, is not
+/// one (a-delivery-moves-to-the-finished-records-with-its-submission).
+pub fn finished_id(name: &str) -> Option<u64> {
+    let id = name.strip_suffix(".json")?.parse().ok()?;
+    (finished_name(id) == name).then_some(id)
+}
+
 /// A finished submission's file, as a write puts it.
 pub fn finished_file(id: u64) -> String {
     format!("{}/{}", sluice_seams::FINISHED, finished_name(id))

@@ -1482,10 +1482,15 @@ impl Sluice<'_> {
     }
 
     /// Every submission the branch has had, live and finished, in order:
-    /// its history, for a reader that asks for it.
+    /// its history, for a reader that asks for it. The finished deliveries
+    /// beside the finished submissions are no part of it
+    /// (a-delivery-moves-to-the-finished-records-with-its-submission).
     pub fn history(&self, branch: &str) -> Result<Vec<Submission>> {
         let mut all = self.read_line(branch)?.subs;
         for (name, bytes) in self.seams.state.read_all_finished(branch)? {
+            if crate::records::finished_id(&name).is_none() {
+                continue;
+            }
             let s: Submission = serde_json::from_slice(&bytes)
                 .with_context(|| format!("reading {branch}'s finished {name}"))?;
             all.entry(s.id).or_insert(s);
