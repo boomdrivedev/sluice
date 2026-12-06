@@ -542,6 +542,55 @@ fn confirming_a_later_delivery_confirms_the_earlier() {
     assert!(passed["delivery"]["confirmed"].is_string(), "{passed}");
 }
 
+/// outcome-confirm spec, "Confirmed twice" and "A delivery a later
+/// confirmation passed": a `sluice confirm` at or before its reader's
+/// position writes nothing, says where the position stands, the key and
+/// number of its delivery, and exits 0
+/// (a-reader-keeps-its-own-position@d51065348f25).
+#[test]
+fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
+    use sluice_seams::State as _;
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let first = submit(&f, &a);
+    decide(&f, first);
+    again(&f, &a, "a2");
+    let second = submit(&f, &a);
+    decide(&f, second);
+    let (one, two) = (format!("{first}:landed"), format!("{second}:landed"));
+    let number = status(&f, second)["delivery"]["number"].as_u64().unwrap();
+    let (code, out) = confirm(&f, &a, &[&two]);
+    assert_eq!(code, 0, "{out}");
+    let at = status(&f, second)["delivery"]["confirmed"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let version = f.state.read(BRANCH).unwrap().version;
+
+    for key in [&two, &one] {
+        let (code, out) = confirm(&f, &a, &[key]);
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(
+            out.trim_end(),
+            format!(
+                "{key} adds nothing: unit/a's position on {BRANCH} stands at {two}, \
+                 number {number}, since {at}"
+            )
+        );
+        let (code, out) = confirm(&f, &a, &[key, "--json"]);
+        assert_eq!(code, 0, "{out}");
+        let v = json(&out);
+        assert_eq!(v["confirmed"][0]["first"], false, "{v}");
+        assert_eq!(v["confirmed"][0]["position"]["key"], two.as_str(), "{v}");
+        assert_eq!(v["confirmed"][0]["position"]["number"], number, "{v}");
+    }
+    assert_eq!(
+        f.state.read(BRANCH).unwrap().version,
+        version,
+        "nothing written"
+    );
+}
+
 /// 51, S77; outcome-confirm spec, "A landing confirmed", "Confirmed
 /// twice", "Another worktree's blame" and "A removed worktree's blame": a
 /// worktree confirms its landing by its key, and its inbox prints nothing
@@ -576,8 +625,12 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     assert_eq!(v["confirmed"][0]["key"], key.as_str(), "{v}");
     assert_eq!(v["confirmed"][0]["first"], false, "{v}");
     assert_eq!(v["confirmed"][0]["at"], at.as_str(), "{v}");
+    assert_eq!(v["confirmed"][0]["position"]["key"], key.as_str(), "{v}");
     let (_, out) = confirm(&f, &a, &[&key]);
-    assert_eq!(out.trim_end(), format!("{key} was confirmed at {at}"));
+    assert_eq!(
+        out.trim_end(),
+        format!("{key} adds nothing: unit/a's position on {BRANCH} stands at {key}, number 1, since {at}")
+    );
 
     // Another worktree's blame.
     let b = session(&f, "b", "broken");

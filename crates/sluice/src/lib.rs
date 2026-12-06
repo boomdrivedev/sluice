@@ -198,7 +198,7 @@ Examples:
   $ sluice confirm 13:failed --as operator   a removed worktree's
 
 Exit codes:
-  0    confirmed, or confirmed before
+  0    confirmed, or at or before its reader's position, which it names
   1    no outcome is owed under a key
   2    a key's outcome is owed to another worktree: --as operator confirms it
   3    a branch's records could not be read, so a key not found may be
@@ -5797,7 +5797,8 @@ fn inbox(
 
 /// 51: `sluice confirm <key>...`: confirm each key for the readers
 /// `worktree` reads as, or, `as_operator`, for each outcome's own reader,
-/// and say each: confirmed, confirmed before and when, not found, or owed
+/// and say each: confirmed, at or before its reader's position and where
+/// that position stands, not found, or owed
 /// to another reader, in the order given. The exit is the worst of the
 /// keys', 3 over 2 over 1: a branch it could not read where a key was not
 /// found is 3 (rule core.11). Under `--json`, one document of the keys
@@ -5846,23 +5847,36 @@ fn confirm(
                 id,
                 reader,
                 at,
-            }
-            | C::Before {
-                key,
-                branch,
-                id,
-                reader,
-                at,
             } => {
-                let first = matches!(answer, C::Confirmed { .. });
                 confirmed.push(serde_json::json!({
-                    "key": key, "branch": branch, "reader": reader, "at": at, "first": first,
+                    "key": key, "branch": branch, "reader": reader, "at": at, "first": true,
                 }));
                 if !json {
-                    match first {
-                        true => writeln!(out, "{}", words::confirmed(key, *id, branch))?,
-                        false => writeln!(out, "{key} was confirmed at {at}")?,
-                    }
+                    writeln!(out, "{}", words::confirmed(key, *id, branch))?;
+                }
+            }
+            // A key at or before the reader's position adds nothing, and
+            // says where the position stands
+            // (a-reader-keeps-its-own-position).
+            C::Before {
+                key,
+                branch,
+                reader,
+                at,
+                position,
+                number,
+                ..
+            } => {
+                confirmed.push(serde_json::json!({
+                    "key": key, "branch": branch, "reader": reader, "at": at, "first": false,
+                    "position": { "key": position, "number": number },
+                }));
+                if !json {
+                    writeln!(
+                        out,
+                        "{key} adds nothing: {reader}'s position on {branch} stands at \
+                         {position}, number {number}, since {at}"
+                    )?;
                 }
             }
             C::NotFound { key } if unread => {

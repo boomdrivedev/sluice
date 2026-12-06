@@ -291,13 +291,17 @@ pub enum Confirmation {
         reader: String,
         at: String,
     },
-    /// The reader had confirmed it, first at `at`; nothing written.
+    /// The reader's position on `branch` lies at or past it, at the
+    /// delivery under `position`, numbered `number`, to which it moved at
+    /// `at`; nothing written (a-reader-keeps-its-own-position).
     Before {
         key: String,
         branch: String,
         id: u64,
         reader: String,
         at: String,
+        position: String,
+        number: u64,
     },
     /// No branch read holds a delivery under it.
     NotFound { key: String },
@@ -327,8 +331,8 @@ impl Sluice<'_> {
     /// the operator, for each of the delivery's readers that has not
     /// confirmed it; each confirmation written under the branch's lock,
     /// one write per branch, and logged `confirmed`, `by` `confirm` or
-    /// `operator`. A key the reader confirmed already says when and writes
-    /// nothing; one owed to another reader is refused, naming it; one no
+    /// `operator`. A key at or before the reader's position says where the
+    /// position stands, its delivery's key and number, and writes nothing; one owed to another reader is refused, naming it; one no
     /// branch read holds is not found, and a branch it could not read is
     /// named (weir 102, 104, 106, 110; S77; rule core.11; design D7).
     pub fn confirm(&self, keys: &[String], who: &ConfirmAs) -> Result<Confirmations> {
@@ -452,6 +456,8 @@ impl Sluice<'_> {
                         id,
                         reader: reader.clone(),
                         at: position.at.to_string(),
+                        position: position.key.to_string(),
+                        number: position.number.get(),
                     });
                 }
             }
