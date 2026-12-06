@@ -469,6 +469,9 @@ pub enum DeliveryView {
     /// As the branch's deliveries hold it.
     Kept {
         key: String,
+        /// Its number in its branch's feed
+        /// (each-branchs-deliveries-are-one-feed).
+        number: u64,
         reader: String,
         /// `owed`, `expired` or `done`.
         state: &'static str,
@@ -481,7 +484,8 @@ pub enum DeliveryView {
         /// Whether any reader has confirmed under the reader's name.
         known: bool,
     },
-    /// Done and let go of: nothing else of it is kept (weir 107).
+    /// Done and let go of before deliveries moved to the finished records
+    /// with their submissions: nothing else of it is kept (weir 107).
     LetGo { key: String },
 }
 
@@ -492,6 +496,7 @@ impl DeliveryView {
             DeliveryView::LetGo { key } => serde_json::json!({ "key": key, "state": "done" }),
             DeliveryView::Kept {
                 key,
+                number,
                 reader,
                 state,
                 recorded_at,
@@ -501,6 +506,7 @@ impl DeliveryView {
                 known,
             } => serde_json::json!({
                 "key": key,
+                "number": number,
                 "reader": reader,
                 "state": state,
                 "recorded_at": recorded_at,
@@ -547,6 +553,7 @@ impl OwedOutcome {
         handed.push((by.into(), at.into()));
         DeliveryView::Kept {
             key: self.key.clone(),
+            number: d.number().get(),
             reader: self.reader.clone(),
             state: match (confirms, self.owed.expired) {
                 (true, _) => "done",
@@ -571,10 +578,12 @@ fn handovers(owed: &weir_delivery::PendingDelivery) -> Vec<(String, String)> {
 
 impl Sluice<'_> {
     /// 51: where `sub`'s delivery stands, read from its branch's records
-    /// at this time: none for a submission by name, a withdrawn one or one
-    /// not decided, nor for one decided before deliveries were recorded
-    /// that is live still; one finished whose delivery the records no
-    /// longer hold was done and let go of (124; weir 107; design D13). One
+    /// at this time, live or finished, with its number: none for a
+    /// submission by name, a withdrawn one or one not decided, nor for one
+    /// decided before deliveries were recorded that is live still; one
+    /// finished whose delivery the records no longer hold was done and let
+    /// go of before deliveries moved with their submissions (124; weir 107;
+    /// design D13; a-delivery-moves-to-the-finished-records-with-its-submission). One
     /// whose landing the forge refused gives the refusal's, which is owed
     /// though it decides nothing (152, record 0124).
     pub fn delivery_of(&self, sub: &Submission) -> Result<Option<DeliveryView>> {
@@ -637,6 +646,7 @@ impl Sluice<'_> {
             },
             recorded_at: delivery.recorded_at().to_string(),
             expires_at: delivery.expires_at().to_string(),
+            number: delivery.number().get(),
             key,
             reader,
             handed,

@@ -429,11 +429,13 @@ fn a_wait_that_runs_out_of_time_marks_nothing() {
 /// 51; owed-outcomes spec, "A landing pushed and not confirmed", "A
 /// landing confirmed and let go of" and "A queued submission": `sluice
 /// status <n> --json` gives a queued submission no `delivery`; landed and
-/// pushed into its pane, its `delivery` with its key, reader, `owed`,
-/// times, the hand-over by `notice`, `confirmed` null and its reader not
-/// known, and no `delivered`; confirmed, `done` with its time; let go of
-/// by the branch's next write, its key and `done` alone; and a withdrawn
-/// submission none (weir 107; record 0102, D3, D13; rule core.50).
+/// pushed into its pane, its `delivery` with its key, its number in the
+/// branch's feed, reader, `owed`, times, the hand-over by `notice`,
+/// `confirmed` null and its reader not known, and no `delivered`;
+/// confirmed, `done` with its time; moved to the finished records by the
+/// branch's next write, given whole; and a withdrawn submission none
+/// (weir 107; record 0102, D3, D13; rule core.50;
+/// a-delivery-moves-to-the-finished-records-with-its-submission).
 #[test]
 fn status_json_gives_a_decided_submissions_delivery_and_none_before() {
     let f = setup();
@@ -447,6 +449,7 @@ fn status_json_gives_a_decided_submissions_delivery_and_none_before() {
     let record = status(&f, n);
     let d = &record["delivery"];
     assert_eq!(d["key"], key.as_str(), "{record}");
+    assert_eq!(d["number"], 1, "{record}");
     assert_eq!(d["reader"], "unit/a", "{record}");
     assert_eq!(d["state"], "owed", "{record}");
     assert!(d["recorded_at"].is_string(), "{record}");
@@ -467,13 +470,14 @@ fn status_json_gives_a_decided_submissions_delivery_and_none_before() {
     assert!(done["delivery"]["confirmed"].is_string(), "{done}");
     assert_eq!(done["delivery"]["known"], true, "{done}");
 
-    // The branch's next write, a submit's, lets the done delivery go.
+    // The branch's next write, a submit's, moves the landing and its
+    // delivery to the finished records, where a status gives it whole.
     let c = session(&f, "c", "c");
     let w = submit(&f, &c);
-    assert_eq!(
-        status(&f, n)["delivery"],
-        serde_json::json!({ "key": key, "state": "done" })
-    );
+    let finished = status(&f, n);
+    assert_eq!(finished["delivery"], done["delivery"], "{finished}");
+    assert_eq!(finished["delivery"]["number"], 1, "{finished}");
+    assert_eq!(finished["delivery"]["handed"], d["handed"], "{finished}");
 
     // Withdrawn by its worktree's next submission while queued.
     let head = f.world.work(&f.world.tip(BRANCH), &[("src/c", Some("c2"))]);

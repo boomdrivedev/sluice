@@ -6,9 +6,11 @@
 //! - `submissions/<id>.json`: one document per submission;
 //! - `log.jsonl`: every submission, run, result, blame and landing, one
 //!   event per line, appended and never rewritten (16);
-//! - `deliveries.jsonl`: each decided outcome a reader is owed, as weir's
+//! - `deliveries.jsonl`: the deliveries of the live submissions, the
+//!   positions sluice holds and the readers' known names, as weir's
 //!   delivery records, one to a line in C.8's JSON, in the order added
-//!   (51; record 0102);
+//!   (51; record 0102); `.finished/deliveries.jsonl` holds each finished
+//!   submission's delivery with its handover records;
 //! - `home.json`: where the branch's queue lives, whether this home is
 //!   open, moving or closed, and where a move took it (record 0122; C.6;
 //!   design D1 of `a-queues-home-is-written-in-its-records`).
@@ -50,6 +52,16 @@ pub const HOME_FILE: &str = "home.json";
 /// 51: the branch's deliveries, weir's records in C.8's JSON (record 0102;
 /// design D3).
 pub const DELIVERIES_FILE: &str = "deliveries.jsonl";
+
+/// 51: the branch's finished deliveries, under the finished records: each
+/// delivery whose submission moved there, with its handover records, in
+/// number order (a-delivery-moves-to-the-finished-records-with-its-submission).
+pub const FINISHED_DELIVERIES: &str = "deliveries.jsonl";
+
+/// 51: the branch's finished deliveries' file, as a write appends it.
+pub fn finished_deliveries_file() -> String {
+    format!("{}/{FINISHED_DELIVERIES}", sluice_seams::FINISHED)
+}
 
 pub fn submission_file(id: u64) -> String {
     format!("submissions/{id}.json")

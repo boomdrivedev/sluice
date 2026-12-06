@@ -375,6 +375,10 @@ impl<R: State> State for Recorded<R> {
         self.records.read_finished(branch, name)
     }
 
+    fn read_finished_held(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        self.records.read_finished_held(branch, name)
+    }
+
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
         self.records.read_all_finished(branch)
     }

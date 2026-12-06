@@ -3,13 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use sluice_seams::{Changes, Rev, Snapshot};
 
 use crate::records::{
-    finished_file, parse_lines, submission_file, to_document, to_line, BranchDoc, Candidate, Ended,
-    Event, FinishedLine, HomeDoc, LogLine, OutboxItem, RefusedWrite, State, Submission,
-    BRANCH_FILE, DELIVERIES_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
+    finished_deliveries_file, finished_file, parse_lines, submission_file, to_document, to_line,
+    BranchDoc, Candidate, Ended, Event, FinishedLine, HomeDoc, LogLine, OutboxItem, RefusedWrite,
+    State, Submission, BRANCH_FILE, DELIVERIES_FILE, FINISHED_INDEX, HOME_FILE, LOG_FILE,
 };
 use crate::refused_writes::{command_of, ends, stands, STANDING};
 
@@ -30,11 +30,19 @@ pub struct Line {
     /// 154: each live submission's state as read, so a write knows which
     /// it ends (design D1 of `each-submission-shows-its-wait-and-its-test`).
     read_states: BTreeMap<u64, State>,
-    /// 51: the branch's deliveries, weir's records as read and then as
-    /// added, in the order added (record 0102; design D3).
+    /// 51: the branch's deliveries, weir's records: the finished ones, then
+    /// the live ones as read, then those this write adds, in the order
+    /// added (record 0102; design D3;
+    /// a-delivery-moves-to-the-finished-records-with-its-submission).
     deliveries: Vec<weir_delivery::Record>,
-    /// How many of `deliveries` were read: the rest this write adds.
+    /// How many of `deliveries` are the finished ones read.
+    finished_count: usize,
+    /// How many of `deliveries` were read, finished and live: the rest this
+    /// write adds.
     deliveries_read: usize,
+    /// Whether the finished deliveries were read: a delivery is recorded
+    /// only once they were, so its number is the next in the whole feed.
+    finished_read: bool,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
 }
@@ -83,15 +91,39 @@ impl Line {
             subs,
             finished,
             read_states,
+            finished_count: 0,
             deliveries_read: deliveries.len(),
             deliveries,
+            finished_read: false,
             original: snapshot.files,
             appended: Vec::new(),
         })
     }
 
-    /// 51: the branch's deliveries, in the order added, this write's
-    /// after those read (record 0102).
+    /// 51: `bytes`, the branch's finished deliveries as
+    /// `.finished/deliveries.jsonl` holds them, or none where it holds
+    /// none, read before its live ones, as weir's calls read the whole feed
+    /// (a-delivery-moves-to-the-finished-records-with-its-submission).
+    pub fn with_finished(mut self, bytes: Option<&[u8]>) -> Result<Line> {
+        let finished = match bytes {
+            Some(bytes) => read_deliveries(bytes).with_context(|| {
+                format!("reading {}'s {}", self.branch, finished_deliveries_file())
+            })?,
+            None => Vec::new(),
+        };
+        let live_read = self.deliveries_read - self.finished_count;
+        let live = self.deliveries.split_off(self.finished_count);
+        self.finished_count = finished.len();
+        self.deliveries_read = finished.len() + live_read;
+        self.deliveries = finished;
+        self.deliveries.extend(live);
+        self.finished_read = true;
+        Ok(self)
+    }
+
+    /// 51: the branch's deliveries, the finished ones read first, then the
+    /// live ones, in the order added, this write's after those read
+    /// (record 0102): the records every weir call reads.
     pub fn deliveries(&self) -> &[weir_delivery::Record] {
         &self.deliveries
     }
@@ -310,6 +342,14 @@ impl Line {
         };
         if s.from.by_name() {
             return Ok(());
+        }
+        if !self.finished_read {
+            bail!(
+                "recording #{}'s outcome {} on {} before its finished deliveries were read",
+                item.submission,
+                item.id,
+                self.branch
+            );
         }
         let notice = crate::notice(item.submission, &self.branch, &item.outcome.to_decided());
         let recorded = weir_delivery::record(
@@ -633,58 +673,166 @@ impl Line {
             .filter(|s| changed && self.done_with(s))
             .map(|s| s.id)
             .collect();
-        let let_go = match changed {
-            true => self.let_go(&moving),
-            false => BTreeSet::new(),
+        let deliveries = match changed {
+            true => self.delivery_writes(&moving),
+            false => None,
         };
-        // weir's `prune` gives the records that stay, each reader's position
-        // and the feed's last number among them, in weir's current majors
-        // (a-prune-keeps-each-readers-position-and-the-logs-last-number).
-        let keys: Vec<&str> = let_go.iter().map(String::as_str).collect();
-        let kept = match keys.is_empty() {
-            true => None,
-            false => weir_delivery::prune(&self.deliveries, &keys).ok(),
-        };
-        if let Some(kept) = kept {
-            changes.put.insert(
-                DELIVERIES_FILE.into(),
-                weir_delivery::json::write_lines(&kept).into_bytes(),
-            );
-        } else if !added.is_empty() {
-            changes.append.insert(
-                DELIVERIES_FILE.into(),
-                weir_delivery::json::write_lines(added).into_bytes(),
-            );
+        match deliveries {
+            Some(w) => {
+                match w.live {
+                    LiveWrite::Same => {}
+                    LiveWrite::Append(records) => {
+                        changes.append.insert(
+                            DELIVERIES_FILE.into(),
+                            weir_delivery::json::write_lines(&records).into_bytes(),
+                        );
+                    }
+                    LiveWrite::Put(records) => {
+                        changes.put.insert(
+                            DELIVERIES_FILE.into(),
+                            weir_delivery::json::write_lines(&records).into_bytes(),
+                        );
+                    }
+                }
+                if !w.finished.is_empty() {
+                    changes.append.insert(
+                        finished_deliveries_file(),
+                        weir_delivery::json::write_lines(&w.finished).into_bytes(),
+                    );
+                }
+            }
+            None if !added.is_empty() => {
+                changes.append.insert(
+                    DELIVERIES_FILE.into(),
+                    weir_delivery::json::write_lines(added).into_bytes(),
+                );
+            }
+            None => {}
         }
         changes
     }
 
-    /// 51: the keys of the deliveries a write that moves `moving` to the
-    /// finished records lets go of: each done, every reader confirmed it
-    /// as `pending` reads them (weir 107, 111), whose submission this write
-    /// moves, or that was done as read and whose submission has moved
-    /// already. A delivery not done stays whatever becomes of its
-    /// submission, and a key that names no submission is never let go of
-    /// (I9; design D3).
-    fn let_go(&self, moving: &BTreeSet<u64>) -> BTreeSet<String> {
-        // `pending` reads what is done from the records alone; the time it
-        // asks for decides only what has expired.
-        let done = |records: &[weir_delivery::Record]| -> BTreeSet<String> {
-            weir_delivery::pending(records, "1970-01-01T00:00:00Z")
-                .map(|pending| pending.done.iter().map(|k| k.to_string()).collect())
-                .unwrap_or_default()
-        };
-        let was_done = done(&self.deliveries[..self.deliveries_read]);
-        done(&self.deliveries)
-            .into_iter()
-            .filter(|key| {
-                let Some(id) = submission_of(key) else {
-                    return false;
-                };
-                moving.contains(&id) || (was_done.contains(key) && !self.subs.contains_key(&id))
+    /// 51: where this write puts the branch's deliveries
+    /// (a-delivery-moves-to-the-finished-records-with-its-submission). Each
+    /// delivery whose submission this write moves to the finished records,
+    /// or that the finished records hold already, leaves the live records
+    /// with its handover records, whatever its reader's position, and is
+    /// appended to the finished deliveries in number order; a handover
+    /// record this write adds of a delivery the finished records hold is
+    /// appended there too. The positions and the readers' known names stay
+    /// live. A write that moves a delivery writes the live records whole:
+    /// in weir's current majors, as weir's `upgrade` gives them over the
+    /// whole feed, where a record of an earlier major is among them, and
+    /// with each confirmation a later one of its reader passed dropped by
+    /// weir's `prune`
+    /// (a-prune-keeps-each-readers-position-and-the-logs-last-number). Any
+    /// other write appends what it added. `None` where weir refuses the records, a number
+    /// given twice: they are then appended as added, and every read of the
+    /// branch names weir's refusal.
+    fn delivery_writes(&self, moving: &BTreeSet<u64>) -> Option<DeliveryWrites> {
+        use weir_delivery::{Earlier, Record};
+        let finished_sub = |key: &str| {
+            submission_of(key).is_some_and(|id| {
+                moving.contains(&id)
+                    || (!self.subs.contains_key(&id) && self.finished.contains_key(&id))
             })
-            .collect()
+        };
+        let live = &self.deliveries[self.finished_count..];
+        let moves = live.iter().any(|r| match r {
+            Record::Delivery(d) => finished_sub(d.key().as_str()),
+            Record::Earlier(Earlier::Delivery(d)) => finished_sub(d.key().as_str()),
+            _ => false,
+        });
+        let earlier = live.iter().any(|r| matches!(r, Record::Earlier(_)));
+        // Only a write that moves a delivery rewrites the live records: a
+        // store drops no record by itself but those `prune` leaves out, and
+        // gives back each other one as it was given.
+        let all = match (moves, earlier) {
+            (true, true) => weir_delivery::upgrade(&self.deliveries).ok()?,
+            _ => self.deliveries.clone(),
+        };
+        // The finished deliveries hold the current majors alone, so `upgrade`
+        // gives each of them back as written, in its place.
+        let (finished, live) = all.split_at(self.finished_count.min(all.len()));
+        let finished_keys: BTreeSet<&str> = finished
+            .iter()
+            .filter_map(|r| match r {
+                Record::Delivery(d) => Some(d.key().as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut leaving: Vec<&weir_delivery::Delivery> = live
+            .iter()
+            .filter_map(|r| match r {
+                Record::Delivery(d) if finished_sub(d.key().as_str()) => Some(d),
+                _ => None,
+            })
+            .collect();
+        leaving.sort_by_key(|d| d.number());
+        let leaving_keys: BTreeSet<&str> = leaving.iter().map(|d| d.key().as_str()).collect();
+        let mut to_finished: Vec<Record> = Vec::new();
+        for d in &leaving {
+            to_finished.push(Record::Delivery((*d).clone()));
+            to_finished.extend(
+                live.iter()
+                    .filter(|r| matches!(r, Record::Handover(h) if h.key == *d.key()))
+                    .cloned(),
+            );
+        }
+        to_finished.extend(
+            live.iter()
+                .filter(
+                    |r| matches!(r, Record::Handover(h) if finished_keys.contains(h.key.as_str())),
+                )
+                .cloned(),
+        );
+        let staying: Vec<Record> = live
+            .iter()
+            .filter(|r| match r {
+                Record::Delivery(d) => !leaving_keys.contains(d.key().as_str()),
+                Record::Handover(h) => {
+                    !leaving_keys.contains(h.key.as_str())
+                        && !finished_keys.contains(h.key.as_str())
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        let staying = match moves {
+            true => weir_delivery::prune(&staying, &[]).ok()?,
+            false => staying,
+        };
+        let read = &self.deliveries[self.finished_count..self.deliveries_read];
+        let live = if staying.as_slice() == read {
+            LiveWrite::Same
+        } else if staying.starts_with(read) {
+            LiveWrite::Append(staying[read.len()..].to_vec())
+        } else {
+            LiveWrite::Put(staying)
+        };
+        Some(DeliveryWrites {
+            live,
+            finished: to_finished,
+        })
     }
+}
+
+/// 51: what a write does to the branch's live deliveries.
+enum LiveWrite {
+    /// Nothing: they stay as read.
+    Same,
+    /// These records appended after those read.
+    Append(Vec<weir_delivery::Record>),
+    /// The file written whole with these records.
+    Put(Vec<weir_delivery::Record>),
+}
+
+/// 51: what a write does to the branch's deliveries, live and finished
+/// (a-delivery-moves-to-the-finished-records-with-its-submission).
+struct DeliveryWrites {
+    live: LiveWrite,
+    /// The records appended to the finished deliveries.
+    finished: Vec<weir_delivery::Record>,
 }
 
 /// The milliseconds from `since` to `now`, each RFC 3339, never below
