@@ -411,7 +411,7 @@ combination is formed or started; those under test go on and land. Once
 none is under test, the round carries every live submission to the new
 home, with its number and its state. It carries the branch's outcomes
 too, live and finished, each under its number in the feed, with the
-positions sluice holds, so a tool's own saved position reads the new
+positions sluice holds. A tool's own saved position then reads the new
 home as it read the old. The
 new home's `home.json` names where it came from in `came_from`, with
 each number as it was and as it is. The old one is `closed`, its
