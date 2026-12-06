@@ -26,8 +26,8 @@ readable with plain tools whether or not sluice is running.
     finished.jsonl     one line for each submission in .finished/: its id,
                        state and worktree
     log.jsonl          every submission, test run, result, blame and landing, in order
-    deliveries.jsonl   each decided outcome owed to the work that submitted it,
-                       its hand-overs and confirmations, in the order added
+    deliveries.jsonl   each decided outcome, numbered in the branch's feed, its
+                       hand-overs, and each reader's position, in the order added
     lock               held by a round of this branch
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        what each failed test printed, for the last 20 failed combinations
@@ -636,23 +636,25 @@ when the round runs on the same host:
 The notice ends with the key the agent confirms the outcome by, once it
 has acted on it. The outcome itself is kept in the branch's
 [`deliveries.jsonl`](#outcomes-owed), owed to the work that submitted
-it until that work confirms it, and a submission's record holds no mark
-of it. `sluice status <id> --json`, a wait's `--json` and each element
+it while it lies past that work's position on the branch, and a
+submission's record holds no mark of it. `sluice status <id> --json`, a wait's `--json` and each element
 of `sluice inbox --json` give a decided submission's `delivery`, where
 it stands:
 
 ```json
-"delivery": { "key": "13:failed", "reader": "batch-review", "state": "owed",
+"delivery": { "key": "13:failed", "number": 7, "reader": "batch-review", "state": "owed",
               "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z",
               "handed": [ { "by": "notice", "at": "2026-10-11T09:21:55Z" } ],
               "confirmed": null, "known": true }
 ```
 
-`state` is `owed`, `expired` once it has gone unconfirmed past its
-expiry, or `done` once its reader has confirmed it, at `confirmed`.
-`handed` lists each time it was handed over and how; `known` says
-whether anything has been confirmed under the reader's name. One done
-and let go of gives its `key` and `state` alone. A submission by name,
+`number` is its place in the branch's feed. `state` is `owed`,
+`expired` once it has gone unconfirmed past its expiry, or `done` once
+its reader's position reaches it, by its own confirmation or a later
+one's, at `confirmed`. `handed` lists each time it was handed over and
+how; `known` says whether anything has been confirmed under the
+reader's name. One that an earlier sluice let go of gives its `key` and
+`state` alone. A submission by name,
 a withdrawn one and one not decided have none.
 
 A submission written by an older sluice may hold `delivered` and
@@ -801,18 +803,29 @@ they were written:
 `deliveries.jsonl` holds each decided outcome a worktree or a pull
 request is owed, one JSON record per row, in the order added. The round
 that decides a submission landed, blamed or in conflict records it
-once, under its key, `<id>:landed`, `<id>:failed` or `<id>:conflict`.
-It is owed to the submission's work, the worktree's branch or `pull/<n>`,
-with the notice as its message, and expires after the host's
+once, under its key, `<id>:landed`, `<id>:failed` or `<id>:conflict`,
+with the next number in the branch's feed. Each branch numbers its
+outcomes from 1, and no number is given twice or skipped. The outcome
+names the submission's work, the worktree's branch or `pull/<n>`, as
+its reader, with the notice as its message, and expires after the host's
 [`[deliveries] expire_after`](/sluice/reference/configuration/#deliveries),
-a week where unset. Each hand-over and each confirmation is a record of
-its own beside it, and so is a name the first time anything is confirmed
-under it:
+a week where unset. Each hand-over is a record of its own beside it,
+and so is a name the first time anything is confirmed under it.
+
+A worktree and a pull request keep no record of their own of what they
+took. So sluice holds a position for each on each branch: the number of
+the last outcome it confirmed there, held in its latest confirmation. A
+confirmation moves the position forward only, so it also covers the
+reader's earlier outcomes on that branch, and an outcome is owed while
+its number lies past its reader's position. A hand-over moves no
+position. A tool that keeps its own position, such as flume, reads
+every branch's outcomes past it with `sluice outcomes`, and sluice
+holds no position for it:
 
 ```json
-{"format": "weir-delivery/1", "key": "12:landed", "readers": ["batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
+{"format": "weir-delivery/2", "key": "12:landed", "number": 6, "readers": ["batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
 {"format": "weir-handover/1", "key": "12:landed", "reader": "batch-review", "by": "notice", "at": "2026-10-11T09:21:55Z"}
-{"format": "weir-confirmation/1", "key": "12:landed", "reader": "batch-review", "at": "2026-10-11T09:40:12Z"}
+{"format": "weir-confirmation/2", "key": "12:landed", "number": 6, "reader": "batch-review", "at": "2026-10-11T09:40:12Z"}
 {"format": "weir-known/1", "reader": "batch-review", "known_at": "2026-10-11T09:40:12Z"}
 ```
 
