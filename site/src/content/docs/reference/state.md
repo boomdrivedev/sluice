@@ -23,11 +23,15 @@ readable with plain tools whether or not sluice is running.
                        a submission still in the queue, or blamed or conflicting
     .finished/12.json  a submission landed or withdrawn, moved here unchanged
                        once nothing still waits on it
+    .finished/deliveries.jsonl
+                       each finished submission's outcome, moved here with its
+                       hand-overs, in number order
     finished.jsonl     one line for each submission in .finished/: its id,
                        state and worktree
     log.jsonl          every submission, test run, result, blame and landing, in order
-    deliveries.jsonl   each decided outcome, numbered in the branch's feed, its
-                       hand-overs, and each reader's position, in the order added
+    deliveries.jsonl   each live submission's outcome, numbered in the branch's
+                       feed, its hand-overs, and each reader's position, in the
+                       order added
     lock               held by a round of this branch
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        what each failed test printed, for the last 20 failed combinations
@@ -831,12 +835,20 @@ holds no position for it:
 
 An outcome nobody confirms stays, expired, and `sluice status <branch>`
 shows it under its reader until someone confirms it, the operator with
-`sluice confirm <key> --as operator` for a worktree that is gone. Once
-every reader has confirmed it, it is let go of whole, its hand-overs and
-confirmations with it, by the write that moves its submission out of
-the queue or the first write after; a name stays known. A line sluice
-cannot read stops the branch's reads, naming `deliveries.jsonl` and
-what was wrong with it.
+`sluice confirm <key> --as operator` for a worktree that is gone.
+
+The write that moves a submission to `.finished/` moves its outcome with
+it, whole, with its number and its hand-overs, whatever its reader's
+position. The outcome goes to `.finished/deliveries.jsonl`, which keeps
+the finished outcomes in number order. The positions and the known
+names stay in `deliveries.jsonl`, and the same write drops each
+confirmation that a later one of its reader passed. `sluice inbox`,
+`sluice outcomes` and `sluice status` read the finished outcomes with
+the live ones, so an outcome still owed after its submission finished
+is handed over as before. A blamed or conflicting submission stays in
+the queue, and its outcome stays in `deliveries.jsonl` with it. A line
+sluice cannot read in either file stops the branch's reads, naming the
+file and what was wrong with it.
 
 `held` is logged once for each revision a held branch is read at, with
 the landing it lacks, and `accepted` when the operator accepts that
