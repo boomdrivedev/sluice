@@ -1685,3 +1685,39 @@ fn outcomes_gives_every_delivery_past_a_position() {
         .unwrap_or_else(|e| panic!("{e}: {out}"));
     assert_eq!(position, next["position"], "{out}");
 }
+
+/// outcome-positions spec, "A read past a position moves nothing": two
+/// reads with no `--after` give the same landing, write nothing, record no
+/// hand-over and no confirmation, and leave it owed, so `sluice inbox` in
+/// its worktree then hands it over
+/// (sluice-outcomes-reads-every-delivery-after-a-position).
+#[test]
+fn a_read_past_a_position_moves_nothing() {
+    use sluice_seams::State as _;
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let n = submit(&f, &a);
+    assert_eq!(decide(&f, n)["state"], "landed");
+    let version = f.state.read(BRANCH).unwrap().version;
+
+    let (code, once) = sluice(&f, &["outcomes", "--json"]);
+    assert_eq!(code, 0, "{once}");
+    let (code, twice) = sluice(&f, &["outcomes", "--json"]);
+    assert_eq!(code, 0, "{twice}");
+    assert_eq!(
+        json(&once),
+        json(&twice),
+        "the same deliveries for the same position"
+    );
+    assert_eq!(read_ids(&json(&once)), [(n, BRANCH.to_string())]);
+    assert_eq!(
+        f.state.read(BRANCH).unwrap().version,
+        version,
+        "nothing written"
+    );
+    let d = &status(&f, n)["delivery"];
+    assert_eq!(d["state"], "owed", "{d}");
+    assert_eq!(d["handed"], serde_json::json!([]), "{d}");
+    assert_eq!(d["confirmed"], Value::Null, "{d}");
+    assert_eq!(inbox_keys(&f, &a), [format!("{n}:landed")]);
+}
