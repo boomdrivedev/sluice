@@ -2450,6 +2450,77 @@ mod tests {
         assert!(found(&h, "unit-a").is_empty());
     }
 
+    /// Add `records` to the branch's live deliveries, as a write does.
+    fn add_records(
+        h: &Host,
+        add: impl FnOnce(&[weir_delivery::Record]) -> Vec<weir_delivery::Record>,
+    ) {
+        let mut records = h.records.borrow_mut();
+        let file = records
+            .files
+            .entry(crate::records::DELIVERIES_FILE.into())
+            .or_default();
+        let held = weir_delivery::json::read_lines(std::str::from_utf8(file).unwrap()).unwrap();
+        let added = add(&held);
+        file.extend(weir_delivery::json::write_lines(&added).into_bytes());
+    }
+
+    /// `reader`'s confirmation of the delivery under `key`, moving its
+    /// position there.
+    fn position_at(h: &Host, key: &str, reader: &str) {
+        add_records(h, |held| {
+            match weir_delivery::confirm(held, key, reader, "2026-10-23T11:30:00Z").unwrap() {
+                weir_delivery::Confirmed::Add(add) => add,
+                weir_delivery::Confirmed::AlreadyConfirmed(_) => Vec::new(),
+            }
+        });
+    }
+
+    /// The delivery under `key` handed to `reader` by the round's notice.
+    fn handed_over(h: &Host, key: &str, reader: &str) {
+        add_records(h, |held| {
+            match weir_delivery::deliver(held, key, reader, "notice", "2026-10-23T11:01:00Z", false)
+                .unwrap()
+            {
+                weir_delivery::Delivered::Add(add) => add,
+                weir_delivery::Delivered::AlreadyConfirmed(_) => Vec::new(),
+            }
+        });
+    }
+
+    fn found_new(h: &Host, worktree: &str) -> Vec<u64> {
+        let s = h.sluice();
+        let owed = s.owed(&me(worktree), crate::owed::Collect::New).unwrap();
+        owed.outcomes.iter().map(|o| o.submission.id).collect()
+    }
+
+    /// `a-reader-keeps-its-own-position@d51065348f25`: a folder's reader is
+    /// owed each delivery naming it that lies past the position sluice
+    /// holds for it on the branch, a confirmation passing every earlier
+    /// delivery of that reader there, and every one where it holds none;
+    /// `--new` takes only those no way handed over.
+    #[test]
+    fn a_reader_is_owed_each_delivery_past_its_position() {
+        let h = Host::new();
+        keep_owed(&h, &decided(1, "unit-a", State::Landed));
+        keep_owed(&h, &decided(2, "unit-b", State::Failed));
+        keep_owed(&h, &decided(3, "unit-a", State::Landed));
+        keep_owed(&h, &decided(4, "unit-a", State::Failed));
+        assert_eq!(found(&h, "unit-a"), [1, 3, 4], "no position: every one");
+
+        position_at(&h, "3:landed", "unit-a");
+        assert_eq!(found(&h, "unit-a"), [4], "3's confirmation passed 1");
+        assert_eq!(found(&h, "unit-b"), [2], "unit-b holds no position");
+
+        keep_owed(&h, &decided(5, "unit-a", State::Landed));
+        handed_over(&h, "4:failed", "unit-a");
+        assert_eq!(found(&h, "unit-a"), [4, 5], "a hand-over moves nothing");
+        assert_eq!(found_new(&h, "unit-a"), [5], "--new: none handed over");
+
+        position_at(&h, "1:landed", "unit-a");
+        assert_eq!(found(&h, "unit-a"), [4, 5], "a position moves forward only");
+    }
+
     /// 51, 130, 131: a landing moved to the finished records and owed is
     /// found, and handed over in the branch's deliveries alone, its record
     /// and the index left as they were; it stays owed.

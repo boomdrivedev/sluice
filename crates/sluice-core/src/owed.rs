@@ -97,8 +97,11 @@ impl Owed<'_, '_> {
 impl<'a> Sluice<'a> {
     /// 51, 135: the outcomes `me`'s readers are owed on any branch, as
     /// `collect` takes them: each delivery weir's `pending` reads as owed or
-    /// expired at this time to a reader the folder reads as, its branch or
-    /// a request's opened from it, by [`Here::made`]'s reading of the
+    /// expired at this time, live or finished, to a reader the folder reads
+    /// as, its branch or a request's opened from it, that lies past the
+    /// position sluice holds for that reader on its branch, or every one
+    /// where it holds none (a-reader-keeps-its-own-position), by
+    /// [`Here::made`]'s reading of the
     /// submission's work; never one by name (124), withdrawn or not
     /// decided. Read first with no lock, then again under the lock of each
     /// branch holding one, taken in the branches' order so two collectors
