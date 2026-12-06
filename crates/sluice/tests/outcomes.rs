@@ -1721,3 +1721,39 @@ fn a_read_past_a_position_moves_nothing() {
     assert_eq!(d["confirmed"], Value::Null, "{d}");
     assert_eq!(inbox_keys(&f, &a), [format!("{n}:landed")]);
 }
+
+/// outcome-positions spec, "A position that does not read is refused": a
+/// `--after` that is not a list of branches, each with a delivery number,
+/// is refused naming `--after` and what it could not read, with the error
+/// document under `--json`, and exits 2
+/// (sluice-outcomes-reads-every-delivery-after-a-position).
+#[test]
+fn a_position_that_does_not_read_is_refused() {
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let n = submit(&f, &a);
+    decide(&f, n);
+    for after in [
+        "main:4",
+        "{\"branch\": \"bolt/x\", \"number\": 4}",
+        "[{\"branch\": \"bolt/x\"}]",
+        "[{\"branch\": \"bolt/x\", \"number\": -1}]",
+        "[{\"branch\": \"bolt/x\", \"number\": 4, \"reader\": \"unit/a\"}]",
+        "[{\"branch\": \"bolt/x\", \"number\": 1}, {\"branch\": \"bolt/x\", \"number\": 2}]",
+    ] {
+        let (code, out) = sluice(&f, &["outcomes", "--after", after, "--json"]);
+        assert_eq!(code, CONFLICT, "{after}: {out}");
+        let doc = json(&out);
+        assert_eq!(doc["error"]["kind"], "refused", "{after}: {doc}");
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("--after: "), "{after}: {doc}");
+        assert!(
+            doc.get("outcomes").is_none(),
+            "{after}: nothing read: {doc}"
+        );
+        let (code, out) = sluice(&f, &["outcomes", "--after", after]);
+        assert_eq!(code, CONFLICT, "{after}: {out}");
+        assert!(out.contains("--after: "), "{after}: {out}");
+        assert!(!out.contains("position:"), "{after}: nothing read: {out}");
+    }
+}
