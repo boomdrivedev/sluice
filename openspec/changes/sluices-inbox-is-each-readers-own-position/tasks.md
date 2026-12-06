@@ -31,7 +31,7 @@ does not stand yet is written by its task.
 
 ## 4. A delivery moves with its submission
 
-- [ ] 4.1 Move a delivery out of the live state in the write that moves its submission to the finished records, whole and whatever its reader's position, and keep it among the branch's finished records in number order, where the inbox, `sluice outcomes` and a status read it; a live submission's delivery stays live. True when `cargo test -p sluice-core a_delivery_moves_to_the_finished_records_with_its_submission` passes.
+- [x] 4.1 Move a delivery out of the live state in the write that moves its submission to the finished records, whole and whatever its reader's position, and keep it among the branch's finished records in number order, where the inbox, `sluice outcomes` and a status read it; a live submission's delivery stays live. True when `cargo test -p sluice-core a_delivery_moves_to_the_finished_records_with_its_submission` passes.
 - [ ] 4.2 Say in `site/src/content/docs/reference/state.md` where a finished submission's delivery is kept. True when `sluice exec bolt/sluices-readers-keep-their-own-positions -- vale site/src/content/docs/reference/state.md` reports nothing.
 
 ## 5. A carry takes the feed

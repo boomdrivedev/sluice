@@ -696,11 +696,20 @@ impl Line {
                         );
                     }
                 }
-                if !w.finished.is_empty() {
-                    changes.append.insert(
-                        finished_deliveries_file(),
-                        weir_delivery::json::write_lines(&w.finished).into_bytes(),
-                    );
+                match w.finished {
+                    LiveWrite::Same => {}
+                    LiveWrite::Append(records) => {
+                        changes.append.insert(
+                            finished_deliveries_file(),
+                            weir_delivery::json::write_lines(&records).into_bytes(),
+                        );
+                    }
+                    LiveWrite::Put(records) => {
+                        changes.put.insert(
+                            finished_deliveries_file(),
+                            weir_delivery::json::write_lines(&records).into_bytes(),
+                        );
+                    }
                 }
             }
             None if !added.is_empty() => {
@@ -719,7 +728,7 @@ impl Line {
     /// delivery whose submission this write moves to the finished records,
     /// or that the finished records hold already, leaves the live records
     /// with its handover records, whatever its reader's position, and is
-    /// appended to the finished deliveries in number order; a handover
+    /// kept among the finished deliveries in number order; a handover
     /// record this write adds of a delivery the finished records hold is
     /// appended there too. The positions and the readers' known names stay
     /// live. A write that moves a delivery writes the live records whole:
@@ -812,14 +821,70 @@ impl Line {
         } else {
             LiveWrite::Put(staying)
         };
-        Some(DeliveryWrites {
-            live,
-            finished: to_finished,
-        })
+        // The finished deliveries stay in number order: appended where each
+        // comes after every one there, and written whole in number order
+        // where one comes before, as a blame that finishes after a later
+        // landing does.
+        let last = finished
+            .iter()
+            .filter_map(|r| match r {
+                Record::Delivery(d) => Some(d.number()),
+                _ => None,
+            })
+            .max();
+        let in_order = leaving.iter().all(|d| last.is_none_or(|n| d.number() > n));
+        let finished = if to_finished.is_empty() {
+            LiveWrite::Same
+        } else if in_order || !self.finished_read {
+            LiveWrite::Append(to_finished)
+        } else {
+            let mut all = finished.to_vec();
+            all.extend(to_finished);
+            LiveWrite::Put(in_number_order(all))
+        };
+        Some(DeliveryWrites { live, finished })
     }
 }
 
-/// 51: what a write does to the branch's live deliveries.
+/// 51: `records`, deliveries and their handover records, each delivery in
+/// number order followed by its handover records in the order added; a
+/// record of no delivery among them keeps its place after them.
+fn in_number_order(records: Vec<weir_delivery::Record>) -> Vec<weir_delivery::Record> {
+    use weir_delivery::Record;
+    let mut deliveries: Vec<&weir_delivery::Delivery> = records
+        .iter()
+        .filter_map(|r| match r {
+            Record::Delivery(d) => Some(d),
+            _ => None,
+        })
+        .collect();
+    deliveries.sort_by_key(|d| d.number());
+    let keys: BTreeSet<&str> = deliveries.iter().map(|d| d.key().as_str()).collect();
+    let mut out: Vec<Record> = Vec::with_capacity(records.len());
+    for d in &deliveries {
+        out.push(Record::Delivery((*d).clone()));
+        out.extend(
+            records
+                .iter()
+                .filter(|r| matches!(r, Record::Handover(h) if h.key == *d.key()))
+                .cloned(),
+        );
+    }
+    out.extend(
+        records
+            .iter()
+            .filter(|r| match r {
+                Record::Delivery(_) => false,
+                Record::Handover(h) => !keys.contains(h.key.as_str()),
+                _ => true,
+            })
+            .cloned(),
+    );
+    out
+}
+
+/// 51: what a write does to a file of the branch's deliveries, live or
+/// finished.
 enum LiveWrite {
     /// Nothing: they stay as read.
     Same,
@@ -833,8 +898,8 @@ enum LiveWrite {
 /// (a-delivery-moves-to-the-finished-records-with-its-submission).
 struct DeliveryWrites {
     live: LiveWrite,
-    /// The records appended to the finished deliveries.
-    finished: Vec<weir_delivery::Record>,
+    /// What it does to the finished deliveries, kept in number order.
+    finished: LiveWrite,
 }
 
 /// The milliseconds from `since` to `now`, each RFC 3339, never below

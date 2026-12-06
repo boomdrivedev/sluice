@@ -6427,6 +6427,102 @@ mod tests {
         assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
     }
 
+    /// The numbers of the deliveries `main`'s finished deliveries hold, in
+    /// the order the file holds them, each with its key.
+    fn finished_deliveries(s: &Sluice<'_>) -> Vec<(u64, String)> {
+        let bytes = s
+            .seams
+            .state
+            .read_finished("main", crate::records::FINISHED_DELIVERIES)
+            .unwrap()
+            .unwrap_or_default();
+        weir_delivery::json::read_lines(std::str::from_utf8(&bytes).unwrap())
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Delivery(d) => Some((d.number().get(), d.key().to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
+    /// landing nobody confirmed leaves the live records whole, its
+    /// hand-over with it, in the write that moves its submission to the
+    /// finished records, and the inbox and a status still read it there; a
+    /// blame stays live while its submission does, and moves once a
+    /// resubmission withdraws it, before the later landing in number order
+    /// (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_delivery_moves_to_the_finished_records_with_its_submission() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let s = sluice(&f);
+
+        let blamed_head = f.world.work(&tip, &[("b/lib", Some("broken"))]);
+        f.world.session("unit/b", "agent-b", &blamed_head);
+        let blamed = submit(&s, "unit/b");
+        assert_eq!(settle(&s, blamed), State::Failed);
+
+        let a = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &a);
+        let landed = submit(&s, "unit/a");
+        assert_eq!(settle(&s, landed), State::Landed);
+        s.step("main").unwrap();
+        s.step("main").unwrap();
+        let (blame, landing) = (format!("{blamed}:failed"), format!("{landed}:landed"));
+        let line = s.read_line("main").unwrap();
+        assert!(!line.subs.contains_key(&landed), "#{landed} finished");
+        assert!(!live_keys(&s).contains(&landing), "{:?}", live_keys(&s));
+        assert!(live_keys(&s).contains(&blame), "a blame stays live");
+        assert_eq!(
+            finished_deliveries(&s),
+            [(number_of(&s, &landing), landing.clone())]
+        );
+        let owed = s
+            .owed(
+                &f.driver.session("unit/a").unwrap().from,
+                crate::owed::Collect::All,
+            )
+            .unwrap();
+        assert_eq!(owed.outcomes.len(), 1);
+        assert_eq!(owed.outcomes[0].key, landing);
+        assert_eq!(
+            owed.outcomes[0].owed.handovers.len(),
+            1,
+            "its hand-over moved with it"
+        );
+        drop(owed);
+        let record = s.state(landed).unwrap().unwrap();
+        match s.delivery_of(&record).unwrap() {
+            Some(crate::owed::DeliveryView::Kept { key, state, .. }) => {
+                assert_eq!((key.as_str(), state), (landing.as_str(), "owed"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let tip = f.branch.read("main").unwrap().unwrap();
+        let fixed = f.world.work(&tip, &[("b/lib", Some("2"))]);
+        f.world.session("unit/b", "agent-b", &fixed);
+        let again = submit(&s, "unit/b");
+        assert_eq!(s.state(blamed).unwrap().unwrap().state, State::Withdrawn);
+        assert_eq!(settle(&s, again), State::Landed);
+        s.step("main").unwrap();
+        assert!(!live_keys(&s).contains(&blame), "{:?}", live_keys(&s));
+        let numbers: Vec<u64> = finished_deliveries(&s).iter().map(|(n, _)| *n).collect();
+        let mut sorted = numbers.clone();
+        sorted.sort_unstable();
+        assert_eq!(numbers, sorted, "in number order");
+        assert!(finished_deliveries(&s).iter().any(|(_, k)| *k == blame));
+    }
+
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a
     /// submission's combination goes under test, the clock moves four
     /// minutes, and the round that reads its verdict keeps four minutes on
