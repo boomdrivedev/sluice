@@ -108,6 +108,12 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
             confirm: *confirm,
             new: *new,
         },
+        Some(Command::Outcomes { after, json }) => Request::Outcomes {
+            folder: folder.to_path_buf(),
+            caller: crate::caller::here(),
+            after: after.clone(),
+            json: *json,
+        },
         _ => return None,
     })
 }

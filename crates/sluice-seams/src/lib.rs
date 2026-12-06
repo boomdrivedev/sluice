@@ -2192,6 +2192,13 @@ pub trait State {
     /// under [`FINISHED`], as last written.
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>>;
 
+    /// 129, 131: one file of the branch's finished records, by its name
+    /// under [`FINISHED`], as the host holds it since its last ask of a
+    /// remote, with no fetch, as [`State::read_held`] reads the live ones.
+    fn read_finished_held(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        self.read_finished(branch, name)
+    }
+
     /// Every file of the branch's finished records, by its name under
     /// [`FINISHED`], for a reader that asks for the branch's history.
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>>;

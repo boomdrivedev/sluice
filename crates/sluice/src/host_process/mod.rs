@@ -2563,6 +2563,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::Home { .. }
         | Request::Forecast { .. }
         | Request::Inbox { .. }
+        | Request::Outcomes { .. }
         | Request::Exec { .. }
         | Request::Preview { .. }
         | Request::Equip { .. }

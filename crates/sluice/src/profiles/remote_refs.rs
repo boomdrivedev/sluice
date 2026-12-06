@@ -1351,6 +1351,16 @@ impl State for RemoteRefs {
         Ok(self.read_all_finished(branch)?.remove(name))
     }
 
+    /// As last fetched, with no fetch, as [`State::read_held`] reads.
+    fn read_finished_held(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        let path = format!("{FINISHED}/{name}");
+        Ok(self
+            .read_fetched(branch)?
+            .files
+            .remove(&path)
+            .map(|(_, bytes)| bytes))
+    }
+
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
         let r = self.read_remote(branch)?;
         let prefix = format!("{FINISHED}/");

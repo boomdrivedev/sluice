@@ -506,7 +506,7 @@ impl State for LocalFiles {
                     files.insert(name.clone(), t.clone().into_bytes());
                 }
             }
-            for (name, t) in &p.append {
+            for (name, t) in p.append.iter().filter(|(n, _)| finished_name(n).is_none()) {
                 let f = files.entry(name.clone()).or_default();
                 f.truncate(p.lengths.get(name).copied().unwrap_or(0) as usize);
                 f.extend_from_slice(t.as_bytes());
@@ -535,8 +535,31 @@ impl State for LocalFiles {
         self.read(branch)
     }
 
+    /// The one file, read at one version as [`LocalFiles::read`] reads,
+    /// a write a crash left part done read as whole (131).
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.read_all_finished(branch)?.remove(name))
+        let dir = self.dir(branch)?;
+        let path = dir.join(FINISHED).join(name);
+        let (_, mut bytes, pending) = whole(&dir, branch, || match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        })?;
+        if let Some(p) = pending {
+            let full = format!("{FINISHED}/{name}");
+            if let Some(t) = p.put.get(&full) {
+                bytes = Some(t.clone().into_bytes());
+            }
+            if let Some(t) = p.append.get(&full) {
+                let f = bytes.get_or_insert_with(Vec::new);
+                f.truncate(p.lengths.get(&full).copied().unwrap_or(0) as usize);
+                f.extend_from_slice(t.as_bytes());
+            }
+            if p.remove.contains(&full) {
+                bytes = None;
+            }
+        }
+        Ok(bytes)
     }
 
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
@@ -573,6 +596,13 @@ impl State for LocalFiles {
             for (name, t) in &p.put {
                 if let Some(n) = finished_name(name) {
                     files.insert(n.to_string(), t.clone().into_bytes());
+                }
+            }
+            for (name, t) in &p.append {
+                if let Some(n) = finished_name(name) {
+                    let f = files.entry(n.to_string()).or_default();
+                    f.truncate(p.lengths.get(name).copied().unwrap_or(0) as usize);
+                    f.extend_from_slice(t.as_bytes());
                 }
             }
         }

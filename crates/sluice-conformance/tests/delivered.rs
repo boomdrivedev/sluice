@@ -34,7 +34,7 @@ fn handed_lines(h: &Harness) -> Vec<(u64, String, String, String)> {
 
 /// Whether the outcome under `key` is owed to `reader`, as weir reads it.
 fn owed_to(h: &Harness, key: &str, reader: &str) -> bool {
-    weir_delivery::owed(&h.deliveries(), "2026-10-11T09:00:00Z")
+    weir_delivery::pending(&h.deliveries(), "2026-10-11T09:00:00Z")
         .unwrap()
         .readers
         .iter()
