@@ -1757,3 +1757,59 @@ fn a_position_that_does_not_read_is_refused() {
         assert!(!out.contains("position:"), "{after}: nothing read: {out}");
     }
 }
+
+/// outcome-positions spec, "A branch that cannot be read keeps its place"
+/// and "sluice outcomes with no sluice host reads nothing": with `bolt/y`'s
+/// records unreadable, a read past a position naming `bolt/y` at 4 gives
+/// `bolt/x`'s landing, names `bolt/y` under `unread`, keeps `bolt/y` at 4
+/// in its `position`, and exits 3; and `sluice outcomes` is a read that
+/// `sluice host` answers, so a client with no host running starts none,
+/// says so and exits 3, as every read does
+/// (sluice-outcomes-reads-every-delivery-after-a-position; rule core.11).
+#[test]
+fn an_unreadable_branch_keeps_its_place_in_the_position() {
+    let f = setup();
+    let (landed, _) = two_branches(&f);
+    f.world
+        .fail_state_reads("bolt/y", Some("remote: Repository not found."));
+    let after = r#"[{"branch": "bolt/x", "number": 0}, {"branch": "bolt/y", "number": 4}]"#;
+
+    let (code, out) = sluice(&f, &["outcomes", "--after", after, "--json"]);
+    assert_eq!(code, INTERNAL, "{out}");
+    let doc = json(&out);
+    assert_eq!(read_ids(&doc), [(landed, BRANCH.to_string())]);
+    assert_eq!(doc["unread"][0]["branch"], "bolt/y", "{doc}");
+    assert!(
+        doc["unread"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Repository not found"),
+        "{doc}"
+    );
+    assert_eq!(
+        doc["position"],
+        serde_json::json!([
+            { "branch": BRANCH, "number": 1 },
+            { "branch": "bolt/y", "number": 4 },
+        ])
+    );
+    let (code, out) = sluice(&f, &["outcomes", "--after", after]);
+    assert_eq!(code, INTERNAL, "{out}");
+    assert!(out.contains(r#"{"branch":"bolt/y","number":4}"#), "{out}");
+
+    let cli = Cli::try_parse_from(["sluice", "outcomes", "--json"]).unwrap();
+    let request = sluice::asks::read_request(&cli, std::path::Path::new("/w/a"))
+        .expect("sluice outcomes is a read");
+    assert!(
+        sluice::host_process::reads::is_read(&request),
+        "sluice host answers it as a read, which starts no host: {request:?}"
+    );
+    assert!(matches!(
+        request,
+        sluice::host_process::protocol::Request::Outcomes {
+            json: true,
+            after: None,
+            ..
+        }
+    ));
+}
