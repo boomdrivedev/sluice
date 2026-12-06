@@ -6117,6 +6117,99 @@ mod tests {
         }
     }
 
+    /// Step `main` until submission `id` is in an end state the round
+    /// leaves it in, or ten rounds have run.
+    fn settle(s: &Sluice<'_>, id: u64) -> State {
+        for _ in 0..10 {
+            s.step("main").unwrap();
+            let state = s.state(id).unwrap().unwrap().state;
+            if matches!(state, State::Landed | State::Failed | State::Conflict) {
+                return state;
+            }
+        }
+        panic!("#{id} was not decided in ten rounds")
+    }
+
+    /// The keys of the deliveries `main`'s live records hold, in the order
+    /// recorded.
+    fn live_keys(s: &Sluice<'_>) -> Vec<String> {
+        let line = Line::load("main", s.seams.state.read("main").unwrap()).unwrap();
+        line.deliveries()
+            .iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Delivery(d) => Some(d.key().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The number of the delivery `main`'s feed holds under `key`.
+    fn number_of(s: &Sluice<'_>, key: &str) -> u64 {
+        let line = s.read_line("main").unwrap();
+        let d = line.delivery(key).unwrap();
+        d.unwrap_or_else(|| panic!("no delivery under {key}"))
+            .number()
+            .get()
+    }
+
+    /// `each-branchs-deliveries-are-one-feed`: each decided outcome's
+    /// delivery takes the next number in its branch's feed, from 1, and a
+    /// delivery that left the live records leaves its number taken: none is
+    /// given twice and none is skipped, and a round that runs again records
+    /// nothing more (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_delivery_takes_the_next_number_in_its_branchs_feed() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let a = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &a);
+        let s = sluice(&f);
+
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        assert_eq!(number_of(&s, &format!("{one}:landed")), 1);
+        let me = f.driver.session("unit/a").unwrap().from;
+        s.confirm(
+            &[format!("{one}:landed")],
+            &crate::owed::ConfirmAs::Folder(me),
+        )
+        .unwrap();
+
+        let tip = f.branch.read("main").unwrap().unwrap();
+        let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
+        f.world.session("unit/b", "agent-b", &b);
+        let two = submit(&s, "unit/b");
+        assert_eq!(settle(&s, two), State::Failed);
+        s.step("main").unwrap();
+        assert!(
+            !live_keys(&s).contains(&format!("{one}:landed")),
+            "#{one}'s confirmed landing left the live records"
+        );
+        assert_eq!(number_of(&s, &format!("{two}:failed")), 2);
+
+        let a = f.world.work(&tip, &[("a/lib", Some("3"))]);
+        f.world.session("unit/c", "agent-c", &a);
+        let three = submit(&s, "unit/c");
+        assert_eq!(settle(&s, three), State::Landed);
+        assert_eq!(number_of(&s, &format!("{three}:landed")), 3);
+        s.step("main").unwrap();
+        let keys = live_keys(&s);
+        assert_eq!(
+            keys.iter()
+                .filter(|k| **k == format!("{two}:failed"))
+                .count(),
+            1,
+            "{keys:?}"
+        );
+    }
+
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a
     /// submission's combination goes under test, the clock moves four
     /// minutes, and the round that reads its verdict keeps four minutes on
