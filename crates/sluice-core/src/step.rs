@@ -895,10 +895,11 @@ impl Sluice<'_> {
 
     /// 50, 51: push each outcome's notice to its submission's session
     /// alone, at most once: only an outcome owed to its reader with no
-    /// hand-over and no confirmation, as `owed` reads them, is pushed, and
+    /// hand-over, past the reader's position, as weir's `pending` reads
+    /// them, is pushed (a-reader-keeps-its-own-position), and
     /// its item goes whatever the carrier answered (design D10). A push the
     /// carrier took is recorded as a hand-over by its way with weir's
-    /// `hand`, confirming it only where the carrier says its reader
+    /// `deliver`, confirming it only where the carrier says its reader
     /// confirms on receipt, and logged `handed`, and `confirmed` where it
     /// confirms; one it refused stays owed, logged `pending`, and is pushed
     /// by no later round (weir 103, 109, 111; record 0102; design D5). A
@@ -907,7 +908,7 @@ impl Sluice<'_> {
     fn perform_outbox(&self, branch: &str) -> Result<()> {
         let line = self.read_line(branch)?;
         let now = self.now();
-        let owed = weir_delivery::owed(line.deliveries(), &now)
+        let owed = weir_delivery::pending(line.deliveries(), &now)
             .map_err(|refused| anyhow!("reading {branch}'s deliveries: {refused}"))?;
         for item in line.doc.outbox.clone() {
             let sub = line.sub(item.submission)?;
@@ -915,9 +916,7 @@ impl Sluice<'_> {
             // 51: no push of an outcome handed to its reader by any way, or
             // confirmed: owed with no hand-over alone, or one decided
             // before its delivery was recorded, which has none.
-            let recorded = line.deliveries().iter().any(
-                |r| matches!(r, weir_delivery::Record::Delivery(d) if d.key().as_str() == item.id),
-            );
+            let recorded = line.delivery(&item.id)?.is_some();
             let unhanded = owed
                 .readers
                 .iter()
@@ -6117,6 +6116,441 @@ mod tests {
         fn now(&self) -> chrono::DateTime<Utc> {
             self.0.get()
         }
+    }
+
+    /// Step `main` until submission `id` is in an end state the round
+    /// leaves it in, or ten rounds have run.
+    fn settle(s: &Sluice<'_>, id: u64) -> State {
+        for _ in 0..10 {
+            s.step("main").unwrap();
+            let state = s.state(id).unwrap().unwrap().state;
+            if matches!(state, State::Landed | State::Failed | State::Conflict) {
+                return state;
+            }
+        }
+        panic!("#{id} was not decided in ten rounds")
+    }
+
+    /// The keys of the deliveries `main`'s live records hold, in the order
+    /// recorded.
+    fn live_keys(s: &Sluice<'_>) -> Vec<String> {
+        let line = Line::load("main", s.seams.state.read("main").unwrap()).unwrap();
+        line.deliveries()
+            .iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Delivery(d) => Some(d.key().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The number of the delivery `main`'s feed holds under `key`.
+    fn number_of(s: &Sluice<'_>, key: &str) -> u64 {
+        let line = s.read_line("main").unwrap();
+        let d = line.delivery(key).unwrap();
+        d.unwrap_or_else(|| panic!("no delivery under {key}"))
+            .number()
+            .get()
+    }
+
+    /// `each-branchs-deliveries-are-one-feed`: each decided outcome's
+    /// delivery takes the next number in its branch's feed, from 1, and a
+    /// delivery that left the live records leaves its number taken: none is
+    /// given twice and none is skipped, and a round that runs again records
+    /// nothing more (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_delivery_takes_the_next_number_in_its_branchs_feed() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let a = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &a);
+        let s = sluice(&f);
+
+        let one = submit(&s, "unit/a");
+        assert_eq!(settle(&s, one), State::Landed);
+        assert_eq!(number_of(&s, &format!("{one}:landed")), 1);
+        let me = f.driver.session("unit/a").unwrap().from;
+        s.confirm(
+            &[format!("{one}:landed")],
+            &crate::owed::ConfirmAs::Folder(me),
+        )
+        .unwrap();
+
+        let tip = f.branch.read("main").unwrap().unwrap();
+        let b = f.world.work(&tip, &[("b/lib", Some("broken"))]);
+        f.world.session("unit/b", "agent-b", &b);
+        let two = submit(&s, "unit/b");
+        assert_eq!(settle(&s, two), State::Failed);
+        s.step("main").unwrap();
+        assert!(
+            !live_keys(&s).contains(&format!("{one}:landed")),
+            "#{one}'s confirmed landing left the live records"
+        );
+        assert_eq!(number_of(&s, &format!("{two}:failed")), 2);
+
+        let a = f.world.work(&tip, &[("a/lib", Some("3"))]);
+        f.world.session("unit/c", "agent-c", &a);
+        let three = submit(&s, "unit/c");
+        assert_eq!(settle(&s, three), State::Landed);
+        assert_eq!(number_of(&s, &format!("{three}:landed")), 3);
+        s.step("main").unwrap();
+        let keys = live_keys(&s);
+        assert_eq!(
+            keys.iter()
+                .filter(|k| **k == format!("{two}:failed"))
+                .count(),
+            1,
+            "{keys:?}"
+        );
+    }
+
+    /// The number of `reader`'s position on `main`, as weir's `pending`
+    /// reads it; 0 where it holds none.
+    fn position_of(s: &Sluice<'_>, reader: &str) -> u64 {
+        let line = s.read_line("main").unwrap();
+        weir_delivery::pending(line.deliveries(), "2026-10-30T12:00:00Z")
+            .unwrap()
+            .positions
+            .iter()
+            .find(|p| p.reader.as_str() == reader)
+            .map_or(0, |p| p.number.get())
+    }
+
+    /// The ways `reader` was handed the delivery under `key`.
+    fn handed_by(s: &Sluice<'_>, key: &str, reader: &str) -> Vec<String> {
+        let line = s.read_line("main").unwrap();
+        line.deliveries()
+            .iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Handover(h)
+                    if h.key.as_str() == key && h.reader.as_str() == reader =>
+                {
+                    Some(h.by.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `a-reader-keeps-its-own-position@d51065348f25`: every way that
+    /// confirms moves its reader's position forward to the delivery it
+    /// names, in the write of its hand-over where it has one: `sluice inbox
+    /// --confirm` to the last delivery it hands over, a wait's `--confirm`
+    /// (as `wt submit` removing a landed worktree), a resubmission, the
+    /// operator's confirm, and a request's post, which confirms on receipt.
+    #[test]
+    fn every_way_that_confirms_moves_the_readers_position() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let s = sluice(&f);
+        let tip = std::cell::RefCell::new(tip);
+        let decided = |worktree: &str, file: &str, content: &str| {
+            let head = f.world.work(&tip.borrow(), &[(file, Some(content))]);
+            f.world.session(worktree, worktree, &head);
+            let id = submit(&s, worktree);
+            let state = settle(&s, id);
+            *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
+            (id, state)
+        };
+        let me = |worktree: &str| f.driver.session(worktree).unwrap().from;
+
+        // `sluice inbox --confirm`: each handed over, the position at the last.
+        let (one, _) = decided("unit/a", "a/lib", "2");
+        let (two, _) = decided("unit/a", "a/lib", "3");
+        let owed = s.owed(&me("unit/a"), crate::owed::Collect::All).unwrap();
+        assert_eq!(owed.outcomes.len(), 2);
+        owed.hand("inbox", "unit/a", true).unwrap();
+        let last = number_of(&s, &format!("{two}:landed"));
+        assert_eq!(position_of(&s, "unit/a"), last);
+        assert!(handed_by(&s, &format!("{one}:landed"), "unit/a").contains(&"inbox".into()));
+        assert!(handed_by(&s, &format!("{two}:landed"), "unit/a").contains(&"inbox".into()));
+
+        // A wait's `--confirm`, as `wt submit` removing a landed worktree.
+        let (three, state) = decided("unit/b", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        let one_of = crate::owed::Collect::One {
+            branch: "main".into(),
+            id: three,
+        };
+        s.owed(&me("unit/b"), one_of)
+            .unwrap()
+            .hand("wait", "unit/b", true)
+            .unwrap();
+        assert_eq!(
+            position_of(&s, "unit/b"),
+            number_of(&s, &format!("{three}:failed"))
+        );
+        assert!(handed_by(&s, &format!("{three}:failed"), "unit/b").contains(&"wait".into()));
+
+        // A resubmission of a blame.
+        let (four, state) = decided("unit/c", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        let head = f.world.work(&tip.borrow(), &[("a/lib", Some("4"))]);
+        f.world.session("unit/c", "unit/c", &head);
+        submit(&s, "unit/c");
+        assert_eq!(s.state(four).unwrap().unwrap().state, State::Withdrawn);
+        assert_eq!(
+            position_of(&s, "unit/c"),
+            number_of(&s, &format!("{four}:failed"))
+        );
+
+        // The operator's confirm.
+        let (five, state) = decided("unit/d", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        s.confirm(
+            &[format!("{five}:failed")],
+            &crate::owed::ConfirmAs::Operator,
+        )
+        .unwrap();
+        assert_eq!(
+            position_of(&s, "unit/d"),
+            number_of(&s, &format!("{five}:failed"))
+        );
+
+        // A request's post, which confirms on receipt, under the branch's
+        // lock as the round's.
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.update("main", |l| {
+            let recorded = weir_delivery::record(
+                l.deliveries(),
+                "90:landed",
+                "[sluice] #90 landed on main.",
+                &["pull/41"],
+                "2026-10-30T12:00:00Z",
+                3600,
+            )
+            .unwrap();
+            if let weir_delivery::Recorded::Add(add) = recorded {
+                l.add_deliveries(&add);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.update("main", |l| {
+            l.hand(
+                90,
+                "90:landed",
+                "pull/41",
+                "pull-request",
+                "pull/41",
+                true,
+                "2026-10-30T12:00:01Z",
+            )
+        })
+        .unwrap();
+        drop(lock);
+        assert_eq!(position_of(&s, "pull/41"), number_of(&s, "90:landed"));
+        assert_eq!(handed_by(&s, "90:landed", "pull/41"), ["pull-request"]);
+    }
+
+    /// outcome-delivery spec, "An outcome a confirmation passed is not
+    /// pushed": submission 1 from `unit/a` lands, its delivery recorded and
+    /// its notice still to push, and before the round pushes it `unit/a`
+    /// confirms a later delivery on `main`; the round pushes nothing, and
+    /// lets its item go (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn the_round_pushes_no_outcome_a_confirmation_passed() {
+        use sluice_seams::Driver as _;
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/a");
+        let now = "2026-10-30T12:00:00Z";
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.update("main", |l| {
+            let sub = l.sub_mut(one);
+            sub.state = State::Landed;
+            sub.landed_as = Some(head.clone());
+            l.push_outcome(
+                OutboxItem {
+                    id: format!("{one}:landed"),
+                    submission: one,
+                    outcome: DecidedRecord::Landed {
+                        landed_as: head.clone(),
+                        beside: false,
+                        covered_by: None,
+                    },
+                },
+                now,
+                std::time::Duration::from_secs(3600),
+            )?;
+            let later = weir_delivery::record(
+                l.deliveries(),
+                "90:landed",
+                "[sluice] #90 landed on main.",
+                &["unit/a"],
+                now,
+                3600,
+            )
+            .unwrap();
+            if let weir_delivery::Recorded::Add(add) = later {
+                l.add_deliveries(&add);
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(lock);
+        assert!(number_of(&s, "90:landed") > number_of(&s, &format!("{one}:landed")));
+        let me = f.driver.session("unit/a").unwrap().from;
+        s.confirm(&["90:landed".into()], &crate::owed::ConfirmAs::Folder(me))
+            .unwrap();
+
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.perform_outbox("main").unwrap();
+        drop(lock);
+        assert!(
+            f.world
+                .delivered()
+                .iter()
+                .all(|n| n.id != format!("{one}:landed")),
+            "no pane prompted for #{one}"
+        );
+        assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
+    }
+
+    /// The numbers of the deliveries `main`'s finished deliveries hold, in
+    /// the order the file holds them, each with its key.
+    fn finished_deliveries(s: &Sluice<'_>) -> Vec<(u64, String)> {
+        let bytes = s
+            .seams
+            .state
+            .read_finished("main", crate::records::FINISHED_DELIVERIES)
+            .unwrap()
+            .unwrap_or_default();
+        weir_delivery::json::read_lines(std::str::from_utf8(&bytes).unwrap())
+            .unwrap()
+            .into_iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Delivery(d) => Some((d.number().get(), d.key().to_string())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
+    /// landing nobody confirmed leaves the live records whole, its
+    /// hand-over with it, in the write that moves its submission to the
+    /// finished records, and the inbox and a status still read it there; a
+    /// blame stays live while its submission does, and moves once a
+    /// resubmission withdraws it, before the later landing in number order
+    /// (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_delivery_moves_to_the_finished_records_with_its_submission() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let s = sluice(&f);
+
+        let blamed_head = f.world.work(&tip, &[("b/lib", Some("broken"))]);
+        f.world.session("unit/b", "agent-b", &blamed_head);
+        let blamed = submit(&s, "unit/b");
+        assert_eq!(settle(&s, blamed), State::Failed);
+
+        let a = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &a);
+        let landed = submit(&s, "unit/a");
+        assert_eq!(settle(&s, landed), State::Landed);
+        s.step("main").unwrap();
+        s.step("main").unwrap();
+        let (blame, landing) = (format!("{blamed}:failed"), format!("{landed}:landed"));
+        let line = s.read_line("main").unwrap();
+        assert!(!line.subs.contains_key(&landed), "#{landed} finished");
+        assert!(!live_keys(&s).contains(&landing), "{:?}", live_keys(&s));
+        assert!(live_keys(&s).contains(&blame), "a blame stays live");
+        assert_eq!(
+            finished_deliveries(&s),
+            [(number_of(&s, &landing), landing.clone())]
+        );
+        let owed = s
+            .owed(
+                &f.driver.session("unit/a").unwrap().from,
+                crate::owed::Collect::All,
+            )
+            .unwrap();
+        assert_eq!(owed.outcomes.len(), 1);
+        assert_eq!(owed.outcomes[0].key, landing);
+        assert_eq!(
+            owed.outcomes[0].owed.handovers.len(),
+            1,
+            "its hand-over moved with it"
+        );
+        drop(owed);
+        let record = s.state(landed).unwrap().unwrap();
+        match s.delivery_of(&record).unwrap() {
+            Some(crate::owed::DeliveryView::Kept { key, state, .. }) => {
+                assert_eq!((key.as_str(), state), (landing.as_str(), "owed"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let tip = f.branch.read("main").unwrap().unwrap();
+        let fixed = f.world.work(&tip, &[("b/lib", Some("2"))]);
+        f.world.session("unit/b", "agent-b", &fixed);
+        let again = submit(&s, "unit/b");
+        assert_eq!(s.state(blamed).unwrap().unwrap().state, State::Withdrawn);
+        assert_eq!(settle(&s, again), State::Landed);
+        s.step("main").unwrap();
+        assert!(!live_keys(&s).contains(&blame), "{:?}", live_keys(&s));
+        let numbers: Vec<u64> = finished_deliveries(&s).iter().map(|(n, _)| *n).collect();
+        let mut sorted = numbers.clone();
+        sorted.sort_unstable();
+        assert_eq!(numbers, sorted, "in number order");
+        assert!(finished_deliveries(&s).iter().any(|(_, k)| *k == blame));
+    }
+
+    /// `a-delivery-moves-to-the-finished-records-with-its-submission`: a
+    /// branch's history reads its finished submissions with the finished
+    /// deliveries beside them, and gives none of those deliveries as a
+    /// submission (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn a_branchs_history_skips_its_finished_deliveries() {
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let s = sluice(&f);
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let landed = submit(&s, "unit/a");
+        assert_eq!(settle(&s, landed), State::Landed);
+        s.step("main").unwrap();
+        s.step("main").unwrap();
+        let landing = format!("{landed}:landed");
+        assert_eq!(
+            finished_deliveries(&s),
+            [(number_of(&s, &landing), landing)],
+            "its delivery is among the finished records"
+        );
+
+        let history = s.history("main").unwrap();
+        let ids: Vec<(u64, State)> = history.iter().map(|h| (h.id, h.state)).collect();
+        assert_eq!(ids, [(landed, State::Landed)]);
     }
 
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a

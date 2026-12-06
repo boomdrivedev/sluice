@@ -29,7 +29,7 @@ fn owed_keys(h: &Harness, worktree: &str) -> Vec<String> {
 /// Whether anything is owed under `key` on `BRANCH`, to any reader, as the
 /// branch's status shows it.
 fn owed_at_all(h: &Harness, key: &str) -> bool {
-    weir_delivery::owed(&h.deliveries(), "2030-01-01T00:00:00Z")
+    weir_delivery::pending(&h.deliveries(), "2030-01-01T00:00:00Z")
         .unwrap()
         .readers
         .iter()

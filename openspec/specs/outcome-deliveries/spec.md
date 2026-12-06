@@ -12,22 +12,22 @@ but a done delivery (51; weir 100 to 113; rule core.52).
 ### Requirement: A decided outcome is recorded once as a delivery
 
 When a round decides a submission landed, blamed or in conflict, it
-SHALL record in the branch's state one `weir-delivery/1` record by
-`weir-delivery`'s `record`: key `<id>:landed`, `<id>:failed` or
-`<id>:conflict`; one reader, the submission's `from.worktree`; the
-notice as its message; recorded at the round's time, expiring after
-the host's span (51; weir 100, 104, 108; record 0102). A round that
-runs again SHALL record nothing more under that key (weir 101).
+SHALL record in the branch's state one delivery of weir's form by
+`weir-delivery`'s `record`, taking the next number in the branch's feed:
+key `<id>:landed`, `<id>:failed` or `<id>:conflict`; one reader, the
+submission's `from.worktree`; the notice as its message; recorded at the
+round's time, expiring after the host's span. A round that runs again
+SHALL record nothing more under that key.
 
 #### Scenario: A landing from a worktree
 
 - **WHEN** submission 12, submitted from worktree branch `unit-a`,
   lands on `main` as `abc1234` on a host with no `[deliveries]`
   setting
-- **THEN** `main`'s deliveries hold one `weir-delivery/1` record with
-  key `12:landed`, readers `["unit-a"]`, message `[sluice] #12 landed
-  on main as abc1234.`, and `expires_at` 168 hours after its
-  `recorded_at`
+- **THEN** `main`'s deliveries hold one delivery with key `12:landed`,
+  readers `["unit-a"]`, message `[sluice] #12 landed on main as
+  abc1234.`, the next number in `main`'s feed, and `expires_at` 168
+  hours after its `recorded_at`
 
 #### Scenario: A round stopped after its write runs again
 
@@ -67,26 +67,29 @@ its outcome, and none for a withdrawal (124; rule core.50).
 ### Requirement: A resubmission confirms the outcome it withdraws
 
 When a submit from a worktree withdraws that worktree's earlier
-submission that was blamed or in conflict, it SHALL confirm that
-submission's outcome for its reader in the same write, since the reader
-has acted on it by submitting again (5, 67; weir 102). The branch's log
-SHALL hold a `confirmed` line for it whose `by` is `resubmission`.
+submission that was blamed or in conflict, it SHALL move that reader's
+position forward to the number of that submission's delivery, in the
+same write, since the reader has acted on it by submitting again (5,
+67). The branch's log SHALL hold a `confirmed` line for it whose `by` is
+`resubmission`.
 
 #### Scenario: A blame resubmitted
 
 - **WHEN** submission 14 from `unit-a` was blamed and is owed, and
   `unit-a` submits again, which withdraws 14
-- **THEN** 14's `delivery` holds `unit-a`'s confirmation, and `main`'s
-  log holds a `confirmed` line for 14 whose `by` is `resubmission`
+- **THEN** 14's `delivery` is `done` with its `confirmed` time, and
+  `main`'s log holds a `confirmed` line for 14 whose `by` is
+  `resubmission`
 
 ### Requirement: The deliveries are kept among the branch's live state
 
-A branch's deliveries SHALL be kept in `deliveries.jsonl` among its live
-state, each record one JSON object on its own line as weir's C.8 spells
-it, in the order added, read and written under the branch's lock with
-the rest of its state, so a host that reads the branch's state reads
-them (core.11). A line that does not read SHALL stop the branch's reads,
-naming `deliveries.jsonl` and weir's words.
+A branch's deliveries of its live submissions, the positions sluice
+holds on it and its feed's next number SHALL be kept in
+`deliveries.jsonl` among its live state, each record one JSON object on
+its own line as weir spells it, in the order added, read and written
+under the branch's lock with the rest of its state (core.11). A line
+that does not read SHALL stop the branch's reads, naming
+`deliveries.jsonl` and weir's words.
 
 #### Scenario: A branch whose state is on its remote
 
@@ -98,7 +101,7 @@ naming `deliveries.jsonl` and weir's words.
 #### Scenario: A line that does not read
 
 - **WHEN** `main`'s `deliveries.jsonl` holds a line whose `format` is
-  `weir-delivery/2`
+  `weir-delivery/99`
 - **THEN** `sluice status main` fails naming `deliveries.jsonl` and
   `format`
 
@@ -114,30 +117,6 @@ case (weir 112, 113; S25).
   delivery cases through a store over a fresh branch's state on the
   fakes' state seam
 - **THEN** every case passes
-
-### Requirement: Only a done delivery leaves the branch's state
-
-A delivery SHALL leave the branch's state only once every one of its
-readers has confirmed it, and then whole, with its hand-overs and its
-confirmations: in the write that moves its submission to the finished
-state, or in the first write after it is done where its submission has
-moved already (weir 107; I9; 130). A delivery not done SHALL stay
-whatever becomes of its submission, and a `weir-known/1` record SHALL
-never leave.
-
-#### Scenario: A landing confirmed
-
-- **WHEN** submission 12's landing is confirmed by `unit-a`, and a later
-  round moves 12 to the finished state
-- **THEN** `main`'s deliveries hold no record under `12:landed`, and
-  still hold `unit-a`'s `weir-known/1`
-
-#### Scenario: A landing nobody confirms
-
-- **WHEN** submission 12 landed, was handed over by `notice`, is
-  confirmed by nobody, and a later round moves 12 to the finished state
-- **THEN** `main`'s deliveries still hold its `weir-delivery/1` and its
-  hand-over
 
 ### Requirement: The host sets an outcome's span
 
@@ -159,3 +138,25 @@ second, SHALL be refused naming `[deliveries] expire_after` (weir 104).
 - **WHEN** the host's settings hold `expire_after = "a week"`
 - **THEN** sluice refuses its settings, naming `[deliveries]
   expire_after`
+
+### Requirement: A delivery moves to the finished records with its submission
+
+A delivery SHALL leave the branch's live state in the write that moves
+its submission to the finished records, whole, with its hand-overs and
+its number, whatever its reader's position, and SHALL be kept among the
+branch's finished records, where `sluice inbox`, `sluice outcomes` and a
+status read it. A delivery of a submission still live SHALL stay in the
+live state.
+
+#### Scenario: A landing nobody confirms
+
+- **WHEN** submission 12 landed, was handed over by `notice`, is
+  confirmed by nobody, and a later round moves 12 to the finished state
+- **THEN** `main`'s live deliveries hold no record under `12:landed`, and
+  `sluice inbox` in `unit-a`'s worktree hands 12's landing over
+
+#### Scenario: A blame stays live
+
+- **WHEN** submission 13 is blamed and not resubmitted, and later rounds
+  run on `main`
+- **THEN** `main`'s live deliveries still hold 13's delivery

@@ -70,12 +70,17 @@ fn handed_keys(h: &Harness, branch: &str, id: u64) -> Vec<String> {
 }
 
 /// `reader` confirms the outcome under `key` on `BRANCH`, as `sluice
-/// confirm` does.
+/// confirm` does, over the branch's whole feed.
 fn confirm(h: &Harness, key: &str, reader: &str) {
     let s = h.sluice();
     let state = s.seams().state;
     let _lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+    let finished = state
+        .read_finished(BRANCH, sluice_core::records::FINISHED_DELIVERIES)
+        .unwrap();
+    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap())
+        .and_then(|l| l.with_finished(finished.as_deref()))
+        .unwrap();
     if let weir_delivery::Confirmed::Add(add) =
         weir_delivery::confirm(line.deliveries(), key, reader, "2026-10-11T10:00:00Z").unwrap()
     {

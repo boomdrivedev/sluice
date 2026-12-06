@@ -329,12 +329,18 @@ pub trait Rig {
         parse_lines(&bytes).expect("the results log parses")
     }
 
-    /// 51: the branch's deliveries, weir's records, in the order added
-    /// (record 0102).
+    /// 51: the branch's deliveries, weir's records, the finished ones
+    /// first and then the live ones, each in the order added (record 0102;
+    /// a-delivery-moves-to-the-finished-records-with-its-submission).
     fn deliveries(&self) -> Vec<weir_delivery::Record> {
         let s = self.sluice();
-        let snap = s.seams().state.read(BRANCH).expect("records read");
+        let state = s.seams().state;
+        let snap = state.read(BRANCH).expect("records read");
+        let finished = state
+            .read_finished(BRANCH, sluice_core::records::FINISHED_DELIVERIES)
+            .expect("finished records read");
         Line::load(BRANCH, snap)
+            .and_then(|l| l.with_finished(finished.as_deref()))
             .expect("the records parse")
             .deliveries()
             .to_vec()

@@ -190,6 +190,23 @@ Exit codes:
        is handed over; or sluice itself failed
   64   a command line sluice cannot read";
 
+/// `sluice outcomes --help`'s examples and exits
+/// (`sluice-outcomes-reads-every-delivery-after-a-position`).
+const OUTCOMES_AFTER_HELP: &str = "\
+Examples:
+  $ sluice outcomes --json      every branch's outcomes, from each one's first
+  $ sluice outcomes --after '[{\"branch\":\"main\",\"number\":4}]' --json
+
+It records nothing and holds no position for its reader: save the position
+it gives with what you do with the outcomes, and give it back as --after.
+
+Exit codes:
+  0    read every branch
+  2    --after is not a position a read gave
+  3    a branch's records could not be read, its number kept in the position;
+       no sluice host runs; or sluice itself failed
+  64   a command line sluice cannot read";
+
 /// `sluice confirm --help`'s examples and exits (51).
 const CONFIRM_AFTER_HELP: &str = "\
 Examples:
@@ -198,7 +215,7 @@ Examples:
   $ sluice confirm 13:failed --as operator   a removed worktree's
 
 Exit codes:
-  0    confirmed, or confirmed before
+  0    confirmed, or at or before its reader's position, which it names
   1    no outcome is owed under a key
   2    a key's outcome is owed to another worktree: --as operator confirms it
   3    a branch's records could not be read, so a key not found may be
@@ -479,6 +496,22 @@ pub enum Command {
         /// no inbox or wait that printed them.
         #[arg(long)]
         new: bool,
+    },
+    /// Every outcome of every branch past a position, for a tool that keeps
+    /// its own position: each branch's outcomes in number order, and the
+    /// position to give back. It records nothing.
+    #[command(after_help = OUTCOMES_AFTER_HELP)]
+    Outcomes {
+        /// The position an earlier read gave, as the JSON text of its
+        /// `position`; without it, each branch is read from its first
+        /// outcome.
+        #[arg(long, value_name = "POSITION")]
+        after: Option<String>,
+        /// One JSON document on stdout: `{"outcomes":[...],"position":[...]}`,
+        /// each outcome the submission's record with its `notice` and
+        /// `delivery`.
+        #[arg(long)]
+        json: bool,
     },
     /// Confirm an outcome once it has been acted on, by the key its notice
     /// and `sluice inbox` give it, so it is handed over no more.
@@ -1799,6 +1832,7 @@ impl Cli {
                 Command::Submit { .. } => "submit",
                 Command::Wait { .. } => "wait",
                 Command::Inbox { .. } => "inbox",
+                Command::Outcomes { .. } => "outcomes",
                 Command::Confirm { .. } => "confirm",
                 Command::Step { .. } => "step",
                 Command::Run { .. } => "run",
@@ -1854,6 +1888,7 @@ impl Cli {
                 Command::Submit { json, .. }
                 | Command::Wait { json, .. }
                 | Command::Inbox { json, .. }
+                | Command::Outcomes { json, .. }
                 | Command::Confirm { json, .. }
                 | Command::Status { json, .. }
                 | Command::Overview { json, .. }
@@ -2280,6 +2315,7 @@ fn dispatch(
             confirm,
             new,
         } => inbox(&s, &worktree, json, confirm, new, out),
+        Command::Outcomes { after, json } => outcomes(&s, after.as_deref(), json, out),
         Command::Confirm {
             keys,
             who,
@@ -5795,9 +5831,115 @@ fn inbox(
     Ok(if unread { INTERNAL } else { 0 })
 }
 
+/// `sluice-outcomes-reads-every-delivery-after-a-position`: `sluice
+/// outcomes [--after <position>]`, every outcome of every branch past the
+/// position, in branch then number order, and the position at the end of
+/// what it read; each branch the position does not name is read from its
+/// first outcome. It takes no lock, records no hand-over and no
+/// confirmation, and holds no position (a-reader-keeps-its-own-position).
+/// Under `--json`, one document: `outcomes`, each the submission's record
+/// as `sluice wait <id> --json` prints it, with its `notice` and its
+/// `delivery`, and `position`, `[{"branch","number"}]`; otherwise each
+/// notice, then `position:` and the position's JSON text. A `--after` that
+/// does not read is refused, exit 2. A branch it could not read keeps its
+/// number in `position`, is named under `unread` and on stderr, and the
+/// command exits 3 (rule core.11).
+fn outcomes(s: &Sluice<'_>, after: Option<&str>, json: bool, out: &mut dyn Write) -> Result<i32> {
+    let given = match after.map(read_position).transpose() {
+        Ok(given) => given.unwrap_or_default(),
+        Err(why) => {
+            let text = format!(
+                "--after: {why}: it takes the position a read gave, as \
+                 [{{\"branch\": \"main\", \"number\": 4}}]"
+            );
+            told::tell(
+                out,
+                json,
+                Kind::Refused,
+                &text,
+                &["sluice outcomes --json".to_string()],
+            )?;
+            return Ok(CONFLICT);
+        }
+    };
+    let read = s.outcomes_after(&given)?;
+    for u in &read.unread {
+        telemetry::error(&format!(
+            "sluice: could not read {}'s records: {}",
+            u.branch, u.error
+        ));
+    }
+    let position = serde_json::Value::Array(
+        read.position
+            .iter()
+            .map(|(branch, number)| serde_json::json!({ "branch": branch, "number": number }))
+            .collect(),
+    );
+    if json {
+        let outcomes = read
+            .outcomes
+            .iter()
+            .map(|o| {
+                let mut doc = decided_document(s, &o.submission, o.decided.as_ref())?;
+                doc["notice"] = o.notice.clone().into();
+                doc["delivery"] = o.delivery.to_json();
+                Ok(doc)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut doc = serde_json::json!({ "outcomes": outcomes, "position": position });
+        if !read.unread.is_empty() {
+            let unread: Vec<_> = read
+                .unread
+                .iter()
+                .map(|u| serde_json::json!({ "branch": u.branch, "error": u.error }))
+                .collect();
+            doc["unread"] = serde_json::Value::Array(unread);
+        }
+        writeln!(out, "{}", crate::json::pretty(&doc)?)?;
+    } else {
+        for o in &read.outcomes {
+            writeln!(out, "{}", o.notice)?;
+        }
+        writeln!(out, "position: {}", crate::json::line(&position))?;
+    }
+    out.flush()?;
+    Ok(if read.unread.is_empty() { 0 } else { INTERNAL })
+}
+
+/// A position as `sluice outcomes` gives it and `--after` takes it: a JSON
+/// list of `{"branch", "number"}`, each branch once, each number a whole
+/// number; or why it is none.
+fn read_position(text: &str) -> std::result::Result<BTreeMap<String, u64>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("`{text}` is not JSON ({e})"))?;
+    let items = value
+        .as_array()
+        .ok_or_else(|| format!("`{text}` is not a list of branches"))?;
+    let mut position = BTreeMap::new();
+    for item in items {
+        let fields = item
+            .as_object()
+            .filter(|o| o.len() == 2)
+            .ok_or_else(|| format!("`{item}` is not a branch with a number"))?;
+        let branch = fields
+            .get("branch")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("`{item}` names no branch"))?;
+        let number = fields
+            .get("number")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("`{item}` gives {branch} no whole number"))?;
+        if position.insert(branch.to_string(), number).is_some() {
+            return Err(format!("{branch} is named twice"));
+        }
+    }
+    Ok(position)
+}
+
 /// 51: `sluice confirm <key>...`: confirm each key for the readers
 /// `worktree` reads as, or, `as_operator`, for each outcome's own reader,
-/// and say each: confirmed, confirmed before and when, not found, or owed
+/// and say each: confirmed, at or before its reader's position and where
+/// that position stands, not found, or owed
 /// to another reader, in the order given. The exit is the worst of the
 /// keys', 3 over 2 over 1: a branch it could not read where a key was not
 /// found is 3 (rule core.11). Under `--json`, one document of the keys
@@ -5846,23 +5988,36 @@ fn confirm(
                 id,
                 reader,
                 at,
-            }
-            | C::Before {
-                key,
-                branch,
-                id,
-                reader,
-                at,
             } => {
-                let first = matches!(answer, C::Confirmed { .. });
                 confirmed.push(serde_json::json!({
-                    "key": key, "branch": branch, "reader": reader, "at": at, "first": first,
+                    "key": key, "branch": branch, "reader": reader, "at": at, "first": true,
                 }));
                 if !json {
-                    match first {
-                        true => writeln!(out, "{}", words::confirmed(key, *id, branch))?,
-                        false => writeln!(out, "{key} was confirmed at {at}")?,
-                    }
+                    writeln!(out, "{}", words::confirmed(key, *id, branch))?;
+                }
+            }
+            // A key at or before the reader's position adds nothing, and
+            // says where the position stands
+            // (a-reader-keeps-its-own-position).
+            C::Before {
+                key,
+                branch,
+                reader,
+                at,
+                position,
+                number,
+                ..
+            } => {
+                confirmed.push(serde_json::json!({
+                    "key": key, "branch": branch, "reader": reader, "at": at, "first": false,
+                    "position": { "key": position, "number": number },
+                }));
+                if !json {
+                    writeln!(
+                        out,
+                        "{key} adds nothing: {reader}'s position on {branch} stands at \
+                         {position}, number {number}, since {at}"
+                    )?;
                 }
             }
             C::NotFound { key } if unread => {

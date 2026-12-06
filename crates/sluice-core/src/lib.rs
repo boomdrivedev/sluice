@@ -46,8 +46,8 @@ pub use ops::{
     SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
-    Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, Owed, OwedOutcome, OwedView,
-    ReaderView,
+    Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
+    OwedView, ReadOutcome, ReaderView,
 };
 pub use step::{Round, SignedResult, Started, Step};
 
@@ -397,7 +397,19 @@ impl<'a> Sluice<'a> {
     }
 
     fn read_line(&self, branch: &str) -> Result<Line> {
-        Line::load(branch, self.state_read(branch)?)
+        let line = Line::load(branch, self.state_read(branch)?)?;
+        let finished = self.finished_read(branch, records::FINISHED_DELIVERIES)?;
+        line.with_finished(finished.as_deref())
+    }
+
+    /// One file of the branch's finished records, by its name: as the host
+    /// holds it since the last ask where this sluice reads held, and read
+    /// as a round reads it otherwise (129, 131; design D16).
+    fn finished_read(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        match self.held {
+            true => self.seams.state.read_finished_held(branch, name),
+            false => self.seams.state.read_finished(branch, name),
+        }
     }
 
     /// The branch's live records: as the host holds them since the last

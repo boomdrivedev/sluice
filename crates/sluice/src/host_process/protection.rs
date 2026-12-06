@@ -59,7 +59,8 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::Overview { .. }
         | Request::Home { .. }
         | Request::Forecast { .. }
-        | Request::Inbox { .. } => Vec::new(),
+        | Request::Inbox { .. }
+        | Request::Outcomes { .. } => Vec::new(),
         Request::Exec { folder, .. }
         | Request::Preview { folder, .. }
         | Request::Equip { folder, .. }

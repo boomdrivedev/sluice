@@ -5,16 +5,52 @@
 use chrono::DateTime;
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::line::Line;
+use sluice_core::records::FINISHED_DELIVERIES;
 use weir_delivery::Record;
 
-/// The branch's deliveries, in the order added.
+/// The branch's deliveries, the finished ones first and then the live
+/// ones, in the order added.
 fn deliveries(h: &Harness) -> Vec<Record> {
+    h.deliveries()
+}
+
+/// The branch's live deliveries alone, in the order added.
+fn live(h: &Harness) -> Vec<Record> {
     let s = h.sluice();
     let snapshot = s.seams().state.read(BRANCH).expect("records read");
     Line::load(BRANCH, snapshot)
         .expect("the records parse")
         .deliveries()
         .to_vec()
+}
+
+/// The branch's finished deliveries alone, in the order the file holds
+/// them.
+fn finished(h: &Harness) -> Vec<Record> {
+    let s = h.sluice();
+    let bytes = s
+        .seams()
+        .state
+        .read_finished(BRANCH, FINISHED_DELIVERIES)
+        .expect("finished records read")
+        .unwrap_or_default();
+    weir_delivery::json::read_lines(std::str::from_utf8(&bytes).expect("UTF-8"))
+        .expect("the finished deliveries read")
+}
+
+/// How many deliveries of `records` are under `key`.
+fn count(records: &[Record], key: &str) -> usize {
+    records
+        .iter()
+        .filter(|r| matches!(r, Record::Delivery(d) if d.key().as_str() == key))
+        .count()
+}
+
+/// Whether `records` hold `reader`'s confirmation under `key`.
+fn confirms(records: &[Record], key: &str, reader: &str) -> bool {
+    records.iter().any(|r| {
+        matches!(r, Record::Confirmation(c) if c.key.as_str() == key && c.reader.as_str() == reader)
+    })
 }
 
 /// The deliveries recorded under `key`.
@@ -31,8 +67,14 @@ fn under(h: &Harness, key: &str) -> Vec<weir_delivery::Delivery> {
 /// Every record of the branch's deliveries that names submission `id`'s
 /// outcome, of any of its kinds.
 fn of(h: &Harness, id: u64) -> Vec<Record> {
+    naming(deliveries(h), id)
+}
+
+/// Every record of `records` that names submission `id`'s outcome, of any
+/// of its kinds.
+fn naming(records: Vec<Record>, id: u64) -> Vec<Record> {
     let prefix = format!("{id}:");
-    deliveries(h)
+    records
         .into_iter()
         .filter(|r| {
             let key = match r {
@@ -40,6 +82,8 @@ fn of(h: &Harness, id: u64) -> Vec<Record> {
                 Record::Handover(o) => o.key.as_str(),
                 Record::Confirmation(c) => c.key.as_str(),
                 Record::Known(_) => return false,
+                Record::Earlier(weir_delivery::Earlier::Delivery(d)) => d.key().as_str(),
+                Record::Earlier(weir_delivery::Earlier::Confirmation(c)) => c.key.as_str(),
             };
             key.starts_with(&prefix)
         })
@@ -147,14 +191,17 @@ fn a_withdrawal_records_no_delivery() {
     assert_eq!(under(&h, &format!("{second}:landed")).len(), 1);
 }
 
-/// Add to the branch's deliveries what `call` gives over them, under the
-/// branch's lock, as a carrier or a reader would.
+/// Add to the branch's deliveries what `call` gives over the whole feed,
+/// under the branch's lock, as a carrier or a reader would.
 fn by_hand(h: &Harness, call: impl FnOnce(&[Record]) -> Vec<Record>) {
     use sluice_seams::Written;
     let s = h.sluice();
     let state = s.seams().state;
     let _lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
+    let finished = state.read_finished(BRANCH, FINISHED_DELIVERIES).unwrap();
+    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap())
+        .and_then(|l| l.with_finished(finished.as_deref()))
+        .unwrap();
     let records = call(line.deliveries());
     line.add_deliveries(&records);
     let written = state.write(BRANCH, line.version, line.changes()).unwrap();
@@ -164,12 +211,12 @@ fn by_hand(h: &Harness, call: impl FnOnce(&[Record]) -> Vec<Record>) {
 fn confirmed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
     match weir_delivery::confirm(records, key, reader, "2026-11-08T10:40:12Z").unwrap() {
         weir_delivery::Confirmed::Add(add) => add,
-        weir_delivery::Confirmed::Already(_) => Vec::new(),
+        weir_delivery::Confirmed::AlreadyConfirmed(_) => Vec::new(),
     }
 }
 
 fn handed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
-    match weir_delivery::hand(
+    match weir_delivery::deliver(
         records,
         key,
         reader,
@@ -179,8 +226,8 @@ fn handed(records: &[Record], key: &str, reader: &str) -> Vec<Record> {
     )
     .unwrap()
     {
-        weir_delivery::Handed::Add(add) => add,
-        weir_delivery::Handed::Confirmed(_) => Vec::new(),
+        weir_delivery::Delivered::Add(add) => add,
+        weir_delivery::Delivered::AlreadyConfirmed(_) => Vec::new(),
     }
 }
 
@@ -207,27 +254,33 @@ fn landed_and_held(h: &Harness) -> u64 {
     one
 }
 
-/// weir 107, I9: a delivery leaves the branch's records only once every
-/// reader has confirmed it, and then whole, in the write that moves its
-/// submission to the finished records or the first write after; a known
-/// name stays, and a delivery nobody confirmed stays with its hand-over.
+/// a-delivery-moves-to-the-finished-records-with-its-submission: a
+/// delivery leaves the branch's live deliveries in the write that moves
+/// its submission to the finished records, whole, with its hand-overs,
+/// whatever its reader's position, and stays among the finished records;
+/// the position sluice holds for its reader and a known name stay live.
 ///
 /// satisfies: 51, 130, core.41
 #[test]
-fn only_a_done_delivery_leaves() {
-    // A landing confirmed.
+fn a_delivery_moves_to_the_finished_records_whole() {
+    // A landing confirmed while its submission is live.
     let h = Harness::bolt();
     let one = landed_and_held(&h);
     let key = format!("{one}:landed");
     by_hand(&h, |r| confirmed(r, &key, "unit/a"));
     assert_eq!(
-        under(&h, &key).len(),
+        count(&live(&h), &key),
         1,
-        "kept while its submission is live"
+        "kept live while its submission is"
     );
     h.settle();
     assert!(h.doc().outbox.is_empty());
-    assert!(of(&h, one).is_empty(), "let go of whole: {:?}", of(&h, one));
+    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
+    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
+    assert!(
+        confirms(&live(&h), &key, "unit/a"),
+        "the position stays live"
+    );
     assert!(known(&h, "unit/a"), "the reader's name stays known");
 
     // A landing nobody confirms.
@@ -237,34 +290,35 @@ fn only_a_done_delivery_leaves() {
     by_hand(&h, |r| handed(r, &key, "unit/a"));
     h.settle();
     assert!(h.doc().outbox.is_empty());
-    let left = of(&h, one);
+    assert!(naming(live(&h), one).is_empty(), "{:?}", live(&h));
+    let moved = naming(finished(&h), one);
     assert!(
-        left.iter().any(|r| matches!(r, Record::Delivery(_))),
-        "{left:?}"
+        moved.iter().any(|r| matches!(r, Record::Delivery(_))),
+        "{moved:?}"
     );
     assert!(
-        left.iter()
+        moved
+            .iter()
             .any(|r| matches!(r, Record::Handover(o) if o.by.as_str() == "notice")),
-        "{left:?}"
+        "its hand-over moved with it: {moved:?}"
     );
 
-    // A landing confirmed once its submission has moved: let go of by the
-    // first write after.
+    // A landing confirmed once its submission has moved: the confirmation
+    // moves its reader's position, and the delivery stays finished
+    // through a later round.
     let h = Harness::bolt();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.settle();
     let key = format!("{one}:landed");
+    assert_eq!(count(&finished(&h), &key), 1, "moved, confirmed by nobody");
     by_hand(&h, |r| confirmed(r, &key, "unit/a"));
-    assert_eq!(
-        under(&h, &key).len(),
-        1,
-        "kept by the write that confirms it"
-    );
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     h.submit("unit/b");
     h.settle();
-    assert!(of(&h, one).is_empty(), "{:?}", of(&h, one));
+    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
+    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
+    assert!(confirms(&live(&h), &key, "unit/a"));
     assert!(known(&h, "unit/a"));
 }
 
@@ -289,9 +343,9 @@ fn a_resubmission_confirms_the_outcome_it_withdraws() {
     h.work_on("unit/a", &first, &[("a/lib", Some("fixed"))]);
     let again = h.submit("unit/a");
     assert_eq!(h.sub(blamed).state, State::Withdrawn);
-    // Done, and withdrawn with nothing left to do, it leaves the records
-    // whole in the same write, its confirmation with it.
-    let owed = weir_delivery::owed(&deliveries(&h), "2026-10-11T09:00:00Z").unwrap();
+    // Withdrawn, it moves to the finished records whole in the same write,
+    // and its reader's position moves to its delivery there.
+    let owed = weir_delivery::pending(&deliveries(&h), "2026-10-11T09:00:00Z").unwrap();
     assert!(
         owed.readers
             .iter()
@@ -299,7 +353,9 @@ fn a_resubmission_confirms_the_outcome_it_withdraws() {
             .all(|d| d.delivery.key().as_str() != key),
         "owed no more"
     );
-    assert!(of(&h, blamed).is_empty(), "{:?}", of(&h, blamed));
+    assert_eq!(count(&live(&h), &key), 0, "{:?}", live(&h));
+    assert_eq!(count(&finished(&h), &key), 1, "{:?}", finished(&h));
+    assert!(confirms(&live(&h), &key, "unit/a"), "{:?}", live(&h));
     assert!(h.events().iter().any(|e| matches!(
         e,
         Event::Confirmed { id, key: k, reader, by }

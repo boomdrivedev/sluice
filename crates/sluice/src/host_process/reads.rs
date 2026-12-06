@@ -67,6 +67,7 @@ pub fn is_read(request: &Request) -> bool {
             | Request::Home { .. }
             | Request::Forecast { .. }
             | Request::Inbox { .. }
+            | Request::Outcomes { .. }
     )
 }
 
@@ -77,7 +78,8 @@ fn folder_of(request: &Request) -> (PathBuf, bool) {
         | Request::Overview { folder, json, .. }
         | Request::Home { folder, json, .. }
         | Request::Forecast { folder, json, .. }
-        | Request::Inbox { folder, json, .. } => (folder.clone(), *json),
+        | Request::Inbox { folder, json, .. }
+        | Request::Outcomes { folder, json, .. } => (folder.clone(), *json),
         _ => (PathBuf::new(), false),
     }
 }
@@ -89,7 +91,8 @@ fn caller_of(request: &Request) -> std::collections::BTreeMap<String, String> {
         | Request::Overview { caller, .. }
         | Request::Home { caller, .. }
         | Request::Forecast { caller, .. }
-        | Request::Inbox { caller, .. } => caller.clone(),
+        | Request::Inbox { caller, .. }
+        | Request::Outcomes { caller, .. } => caller.clone(),
         _ => Default::default(),
     }
 }
@@ -293,6 +296,11 @@ fn cli_of(request: Request) -> Option<Cli> {
                 confirm,
                 new,
             }),
+            false,
+            ".".to_string(),
+        ),
+        Request::Outcomes { after, json, .. } => (
+            Some(Command::Outcomes { after, json }),
             false,
             ".".to_string(),
         ),

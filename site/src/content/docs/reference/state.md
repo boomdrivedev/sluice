@@ -23,11 +23,15 @@ readable with plain tools whether or not sluice is running.
                        a submission still in the queue, or blamed or conflicting
     .finished/12.json  a submission landed or withdrawn, moved here unchanged
                        once nothing still waits on it
+    .finished/deliveries.jsonl
+                       each finished submission's outcome, moved here with its
+                       hand-overs, in number order
     finished.jsonl     one line for each submission in .finished/: its id,
                        state and worktree
     log.jsonl          every submission, test run, result, blame and landing, in order
-    deliveries.jsonl   each decided outcome owed to the work that submitted it,
-                       its hand-overs and confirmations, in the order added
+    deliveries.jsonl   each live submission's outcome, numbered in the branch's
+                       feed, its hand-overs, and each reader's position, in the
+                       order added
     lock               held by a round of this branch
   .logs/feature/concurrent-units/<candidate>/<task>.log
                        what each failed test printed, for the last 20 failed combinations
@@ -405,7 +409,10 @@ writes the move: `state` becomes `moving`, with `moving` saying where
 to, the revision whose policy named it and since when. From then on no
 combination is formed or started; those under test go on and land. Once
 none is under test, the round carries every live submission to the new
-home, with its number and its state, and the outcomes still owed. The
+home, with its number and its state. It carries the branch's outcomes
+too, live and finished, each under its number in the feed, with the
+positions sluice holds. A tool's own saved position then reads the new
+home as it read the old. The
 new home's `home.json` names where it came from in `came_from`, with
 each number as it was and as it is. The old one is `closed`, its
 `closed` naming the home that took the queue and each submission it
@@ -636,23 +643,25 @@ when the round runs on the same host:
 The notice ends with the key the agent confirms the outcome by, once it
 has acted on it. The outcome itself is kept in the branch's
 [`deliveries.jsonl`](#outcomes-owed), owed to the work that submitted
-it until that work confirms it, and a submission's record holds no mark
-of it. `sluice status <id> --json`, a wait's `--json` and each element
+it while it lies past that work's position on the branch, and a
+submission's record holds no mark of it. `sluice status <id> --json`, a wait's `--json` and each element
 of `sluice inbox --json` give a decided submission's `delivery`, where
 it stands:
 
 ```json
-"delivery": { "key": "13:failed", "reader": "batch-review", "state": "owed",
+"delivery": { "key": "13:failed", "number": 7, "reader": "batch-review", "state": "owed",
               "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z",
               "handed": [ { "by": "notice", "at": "2026-10-11T09:21:55Z" } ],
               "confirmed": null, "known": true }
 ```
 
-`state` is `owed`, `expired` once it has gone unconfirmed past its
-expiry, or `done` once its reader has confirmed it, at `confirmed`.
-`handed` lists each time it was handed over and how; `known` says
-whether anything has been confirmed under the reader's name. One done
-and let go of gives its `key` and `state` alone. A submission by name,
+`number` is its place in the branch's feed. `state` is `owed`,
+`expired` once it has gone unconfirmed past its expiry, or `done` once
+its reader's position reaches it, by its own confirmation or a later
+one's, at `confirmed`. `handed` lists each time it was handed over and
+how; `known` says whether anything has been confirmed under the
+reader's name. One that an earlier sluice let go of gives its `key` and
+`state` alone. A submission by name,
 a withdrawn one and one not decided have none.
 
 A submission written by an older sluice may hold `delivered` and
@@ -801,29 +810,48 @@ they were written:
 `deliveries.jsonl` holds each decided outcome a worktree or a pull
 request is owed, one JSON record per row, in the order added. The round
 that decides a submission landed, blamed or in conflict records it
-once, under its key, `<id>:landed`, `<id>:failed` or `<id>:conflict`.
-It is owed to the submission's work, the worktree's branch or `pull/<n>`,
-with the notice as its message, and expires after the host's
+once, under its key, `<id>:landed`, `<id>:failed` or `<id>:conflict`,
+with the next number in the branch's feed. Each branch numbers its
+outcomes from 1, and no number is given twice or skipped. The outcome
+names the submission's work, the worktree's branch or `pull/<n>`, as
+its reader, with the notice as its message, and expires after the host's
 [`[deliveries] expire_after`](/sluice/reference/configuration/#deliveries),
-a week where unset. Each hand-over and each confirmation is a record of
-its own beside it, and so is a name the first time anything is confirmed
-under it:
+a week where unset. Each hand-over is a record of its own beside it,
+and so is a name the first time anything is confirmed under it.
+
+A worktree and a pull request keep no record of their own of what they
+took. So sluice holds a position for each on each branch: the number of
+the last outcome it confirmed there, held in its latest confirmation. A
+confirmation moves the position forward only, so it also covers the
+reader's earlier outcomes on that branch, and an outcome is owed while
+its number lies past its reader's position. A hand-over moves no
+position. A tool that keeps its own position, such as flume, reads
+every branch's outcomes past it with `sluice outcomes`, and sluice
+holds no position for it:
 
 ```json
-{"format": "weir-delivery/1", "key": "12:landed", "readers": ["batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
+{"format": "weir-delivery/2", "key": "12:landed", "number": 6, "readers": ["batch-review"], "message": "[sluice] #12 landed on feature/concurrent-units as b7d2e94.", "recorded_at": "2026-10-11T09:21:50Z", "expires_at": "2026-10-18T09:21:50Z"}
 {"format": "weir-handover/1", "key": "12:landed", "reader": "batch-review", "by": "notice", "at": "2026-10-11T09:21:55Z"}
-{"format": "weir-confirmation/1", "key": "12:landed", "reader": "batch-review", "at": "2026-10-11T09:40:12Z"}
+{"format": "weir-confirmation/2", "key": "12:landed", "number": 6, "reader": "batch-review", "at": "2026-10-11T09:40:12Z"}
 {"format": "weir-known/1", "reader": "batch-review", "known_at": "2026-10-11T09:40:12Z"}
 ```
 
 An outcome nobody confirms stays, expired, and `sluice status <branch>`
 shows it under its reader until someone confirms it, the operator with
-`sluice confirm <key> --as operator` for a worktree that is gone. Once
-every reader has confirmed it, it is let go of whole, its hand-overs and
-confirmations with it, by the write that moves its submission out of
-the queue or the first write after; a name stays known. A line sluice
-cannot read stops the branch's reads, naming `deliveries.jsonl` and
-what was wrong with it.
+`sluice confirm <key> --as operator` for a worktree that is gone.
+
+The write that moves a submission to `.finished/` moves its outcome with
+it, whole, with its number and its hand-overs, whatever its reader's
+position. The outcome goes to `.finished/deliveries.jsonl`, which keeps
+the finished outcomes in number order. The positions and the known
+names stay in `deliveries.jsonl`, and the same write drops each
+confirmation that a later one of its reader passed. `sluice inbox`,
+`sluice outcomes` and `sluice status` read the finished outcomes with
+the live ones, so an outcome still owed after its submission finished
+is handed over as before. A blamed or conflicting submission stays in
+the queue, and its outcome stays in `deliveries.jsonl` with it. A line
+sluice cannot read in either file stops the branch's reads, naming the
+file and what was wrong with it.
 
 `held` is logged once for each revision a held branch is read at, with
 the landing it lacks, and `accepted` when the operator accepts that

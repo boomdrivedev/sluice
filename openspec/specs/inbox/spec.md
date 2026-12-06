@@ -11,13 +11,13 @@ delivered so it is delivered once (51, 135; rule core.31; ADRs 0068,
 
 ### Requirement: sluice inbox collects a worktree's pending outcomes
 
-`sluice inbox`, run in a worktree, SHALL hand over every outcome on any
-branch owed or expired to a reader the worktree reads as: its branch,
-for a submission it made, whose recorded work is its branch and which
-names no `from.head`; or `pull/<n>`, for a pull request's opened from
-its branch, where that branch is one sluice lands on nowhere. An
-outcome its reader has confirmed, and a submission withdrawn, still
-queued or under test, SHALL NOT be handed over (51; weir 105).
+`sluice inbox`, run in a worktree, SHALL hand over every delivery on any
+branch, owed or expired, that names a reader the worktree reads as and
+lies past that reader's position: its branch, for a submission it made
+whose recorded work is its branch and which names no `from.head`; or
+`pull/<n>`, for a pull request's opened from its branch, where that
+branch is one sluice lands on nowhere. A submission withdrawn, still
+queued or under test SHALL NOT be handed over (51).
 
 #### Scenario: A restarted session collects a landing it missed
 
@@ -63,6 +63,12 @@ queued or under test, SHALL NOT be handed over (51; weir 105).
   submission 16 is blamed and still owed to the request because its
   post failed, and `sluice inbox` runs in that worktree
 - **THEN** the command hands over submission 16's failure
+
+#### Scenario: A delivery at or before the reader's position is not delivered
+
+- **WHEN** `unit-a` confirmed `15:landed` on `main`, and submission 12's
+  landing on `main`, from `unit-a`, lies before it in `main`'s feed
+- **THEN** `sluice inbox` in that worktree hands over nothing of 12
 
 ### Requirement: An outcome is delivered in a wait's words
 
@@ -284,8 +290,8 @@ nothing (2, 3, 51; record 0099).
 
 Each outcome the command prints SHALL be recorded as handed over by
 `inbox` to its reader, once its words are written, and SHALL stay owed:
-the command SHALL hand it over again each time it runs until its reader
-confirms it (51; weir 102, 103, 105).
+the hand-over SHALL move no position, and the command SHALL hand it over
+again each time it runs until its reader's position reaches it (51).
 
 #### Scenario: Collecting twice hands over twice
 
@@ -302,10 +308,10 @@ confirms it (51; weir 102, 103, 105).
 
 ### Requirement: --confirm confirms what the command hands over
 
-`sluice inbox --confirm` SHALL confirm each outcome it hands over, for
-its reader, in the same write as its hand-over, and print no confirm
-line, for a caller that keeps what it is given for readers of its own
-(weir 103).
+`sluice inbox --confirm` SHALL move each reader's position on each
+branch forward to the last delivery it hands over there, in the same
+write as their hand-overs, and print no confirm line, for a caller that
+keeps what it is given for readers of its own.
 
 #### Scenario: A caller that keeps its outcomes
 
@@ -316,10 +322,10 @@ line, for a caller that keeps what it is given for readers of its own
 
 ### Requirement: --new hands over only what no way has handed over
 
-`sluice inbox --new` SHALL hand over only the outcomes owed to the
-worktree's readers that no way has handed to their reader yet, so a
-harness that collects on each new outcome hands over no notice the round
-pushed and no outcome an earlier collect handed over.
+`sluice inbox --new` SHALL hand over only the deliveries past the
+positions of the worktree's readers that no way has handed to their
+reader yet, so a harness that collects on each new outcome hands over no
+notice the round pushed and no outcome an earlier collect handed over.
 
 #### Scenario: A notice already pushed
 

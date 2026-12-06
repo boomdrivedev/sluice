@@ -363,8 +363,8 @@ pub enum WaitStep {
 
 /// A request, after `hello`.
 ///
-/// The reads (`status`, `overview`, `home`, `forecast`, `inbox` and
-/// `previews`) each name the client's folder, an absolute path, and the
+/// The reads (`status`, `overview`, `home`, `forecast`, `inbox`,
+/// `outcomes` and `previews`) each name the client's folder, an absolute path, and the
 /// command's own arguments; `sluice host` answers each with `output` (the
 /// change `sluice-host-answers-every-read`, design D1, D2). So does each
 /// change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
@@ -442,6 +442,19 @@ pub enum Request {
         confirm: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new: bool,
+    },
+    /// `sluice outcomes`, past the position `after` gives, as its JSON
+    /// text (`sluice-outcomes-reads-every-delivery-after-a-position`).
+    Outcomes {
+        folder: PathBuf,
+        /// The caller's session variables (the change
+        /// `sluice-host-answers-every-read`, design D1).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        caller: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        json: bool,
     },
     /// A wait's step: where its submission stands, as `wait` (design D8).
     Wait {
@@ -927,6 +940,12 @@ mod tests {
                 json: false,
                 confirm: true,
                 new: false,
+            },
+            Request::Outcomes {
+                folder: "/w/feat".into(),
+                caller: BTreeMap::new(),
+                after: Some(r#"[{"branch":"main","number":4}]"#.into()),
+                json: true,
             },
         ];
         for read in reads {
