@@ -174,6 +174,14 @@ sluice confirm 12:landed                  # once you have acted on #12's landing
 sluice inbox --json                       # {"outcomes":[...]}, each the submission's record and its delivery
 ```
 
+A tool that keeps its own position in a store of its own, such as flume
+host, reads the outcomes with `sluice outcomes --after <position> --json`
+in place of the inbox. It gives every outcome of every branch past that
+position, in branch then number order, and `position`, which the tool
+saves with what it does with them and gives back as `--after` next time.
+It records nothing and holds no position for its reader, so a session
+in a worktree uses `sluice inbox` and `sluice confirm`.
+
 Several worktrees whose heads must go in together, such as a set of
 approved feature branches, are submitted as one act: `sluice submit main --worktree
 ../a --worktree ../b`, with one `--subject` per `--worktree`, in their
