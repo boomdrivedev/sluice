@@ -10,7 +10,7 @@ does not stand yet is written by its task.
 
 ## 1. Claims
 
-- [ ] 1.1 Propose to Boom, by the proposing-claims skill, with this change's design as provenance: new versions of `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms@7aafe19c8a43` (owed while it lies past its reader's position in its branch's feed), of the term `owed@d0879cde3698` (a submission's outcome, a weir delivery, while it lies past its reader's position), and of `an-expired-outcome-stays-shown-until-its-reader-confirms@536e6d77b895` (a delivery moves to the finished records with its submission); and decisions D2, D3 and D5 of design.md. True when `boom show an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms` lists the new version as proposed.
+- [x] 1.1 Propose to Boom, by the proposing-claims skill, with this change's design as provenance: new versions of `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms@7aafe19c8a43` (owed while it lies past its reader's position in its branch's feed), of the term `owed@d0879cde3698` (a submission's outcome, a weir delivery, while it lies past its reader's position), and of `an-expired-outcome-stays-shown-until-its-reader-confirms@536e6d77b895` (a delivery moves to the finished records with its submission); and decisions D2, D3 and D5 of design.md. True when `boom show an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms` lists the new version as proposed.
 
 ## 2. weir's form at its new revision
 
