@@ -56,7 +56,7 @@ pub struct Owed<'s, 'a> {
     sluice: &'s Sluice<'a>,
     /// When they are handed over: what [`Owed::hand`] records.
     pub at: String,
-    /// In branch, then submission, order.
+    /// In branch, then number, order: the order of each branch's feed.
     pub outcomes: Vec<OwedOutcome>,
     /// The branches it could not read; every other was read (rule core.11).
     pub unread: Vec<Unread>,
@@ -65,25 +65,35 @@ pub struct Owed<'s, 'a> {
 
 impl Owed<'_, '_> {
     /// 51: record each outcome handed to its reader `by` a way, reaching
-    /// `to`, with weir's `deliver`, and confirmed with it where `confirms`,
-    /// one write per branch, each logged `handed`, and `confirmed` where it
-    /// confirms. One its reader confirmed since it was read, by another
-    /// host, is left (weir 103; design D5, D6).
+    /// `to`, with weir's `deliver`, one write per branch, each logged
+    /// `handed`. Where `confirms`, each reader's position on each branch
+    /// moves forward to the last delivery handed to it there, in the same
+    /// write as the hand-overs, which passes the earlier ones, logged
+    /// `confirmed` (a-reader-keeps-its-own-position). One its reader's
+    /// position passed since it was read, by another host, is left (weir
+    /// 103; design D5, D6).
     pub fn hand(self, by: &str, to: &str, confirms: bool) -> Result<()> {
         let mut by_branch: BTreeMap<&str, Vec<&OwedOutcome>> = BTreeMap::new();
         for o in &self.outcomes {
             by_branch.entry(&o.branch).or_default().push(o);
         }
-        for (branch, outcomes) in by_branch {
+        for (branch, mut outcomes) in by_branch {
+            outcomes.sort_by_key(|o| o.owed.delivery.number());
+            let last: BTreeMap<&str, weir_delivery::Number> = outcomes
+                .iter()
+                .map(|o| (o.reader.as_str(), o.owed.delivery.number()))
+                .collect();
             self.sluice.update(branch, |l| {
                 for o in &outcomes {
+                    let confirming =
+                        confirms && last.get(o.reader.as_str()) == Some(&o.owed.delivery.number());
                     l.hand(
                         o.submission.id,
                         &o.key,
                         &o.reader,
                         by,
                         to,
-                        confirms,
+                        confirming,
                         &self.at,
                     )?;
                 }
@@ -178,7 +188,7 @@ impl<'a> Sluice<'a> {
     }
 
     /// The outcomes on `line`'s branch owed to the folder `here`'s readers
-    /// at `at`, as `collect` takes them, in submission order.
+    /// at `at`, as `collect` takes them, in the order of the branch's feed.
     fn owed_on(
         &self,
         line: &Line,
@@ -253,7 +263,7 @@ impl<'a> Sluice<'a> {
                 });
             }
         }
-        found.sort_by_key(|o| o.submission.id);
+        found.sort_by_key(|o| o.owed.delivery.number());
         Ok(found)
     }
 }

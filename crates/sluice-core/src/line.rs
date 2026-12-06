@@ -434,9 +434,11 @@ impl Line {
 
     /// 51, 67: confirm for `reader`, at `now`, submission `id`'s outcome
     /// under `key`, which the worktree that submits again has acted on,
-    /// with weir's `confirm`, logged `confirmed` `by` `resubmission`; an
-    /// outcome with no delivery, or confirmed already, records nothing
-    /// (weir 102; record 0102; design D16).
+    /// with weir's `confirm`, which moves the reader's position forward to
+    /// that delivery, logged `confirmed` `by` `resubmission`; an outcome
+    /// with no delivery, or at or before the reader's position, records
+    /// nothing (weir 102; record 0102; design D16;
+    /// a-reader-keeps-its-own-position).
     pub fn confirm_resubmitted(&mut self, id: u64, key: &str, reader: &str, now: &str) {
         let Ok(weir_delivery::Confirmed::Add(add)) =
             weir_delivery::confirm(&self.deliveries, key, reader, now)

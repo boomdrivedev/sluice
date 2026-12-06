@@ -6210,6 +6210,152 @@ mod tests {
         );
     }
 
+    /// The number of `reader`'s position on `main`, as weir's `pending`
+    /// reads it; 0 where it holds none.
+    fn position_of(s: &Sluice<'_>, reader: &str) -> u64 {
+        let line = s.read_line("main").unwrap();
+        weir_delivery::pending(line.deliveries(), "2026-10-30T12:00:00Z")
+            .unwrap()
+            .positions
+            .iter()
+            .find(|p| p.reader.as_str() == reader)
+            .map_or(0, |p| p.number.get())
+    }
+
+    /// The ways `reader` was handed the delivery under `key`.
+    fn handed_by(s: &Sluice<'_>, key: &str, reader: &str) -> Vec<String> {
+        let line = s.read_line("main").unwrap();
+        line.deliveries()
+            .iter()
+            .filter_map(|r| match r {
+                weir_delivery::Record::Handover(h)
+                    if h.key.as_str() == key && h.reader.as_str() == reader =>
+                {
+                    Some(h.by.to_string())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `a-reader-keeps-its-own-position@d51065348f25`: every way that
+    /// confirms moves its reader's position forward to the delivery it
+    /// names, in the write of its hand-over where it has one: `sluice inbox
+    /// --confirm` to the last delivery it hands over, a wait's `--confirm`
+    /// (as `wt submit` removing a landed worktree), a resubmission, the
+    /// operator's confirm, and a request's post, which confirms on receipt.
+    #[test]
+    fn every_way_that_confirms_moves_the_readers_position() {
+        use sluice_seams::{Branch as _, Driver as _};
+        let f = Fakes::new();
+        let tip = f.world.init(
+            "main",
+            &[(POLICY_PATH, POLICY), ("a/lib", "1"), ("b/lib", "1")],
+        );
+        f.world.task("a:test", "a/");
+        f.world.task("b:test", "b/");
+        f.world.fails_with("b:test", "b/lib", "broken");
+        let s = sluice(&f);
+        let tip = std::cell::RefCell::new(tip);
+        let decided = |worktree: &str, file: &str, content: &str| {
+            let head = f.world.work(&tip.borrow(), &[(file, Some(content))]);
+            f.world.session(worktree, worktree, &head);
+            let id = submit(&s, worktree);
+            let state = settle(&s, id);
+            *tip.borrow_mut() = f.branch.read("main").unwrap().unwrap();
+            (id, state)
+        };
+        let me = |worktree: &str| f.driver.session(worktree).unwrap().from;
+
+        // `sluice inbox --confirm`: each handed over, the position at the last.
+        let (one, _) = decided("unit/a", "a/lib", "2");
+        let (two, _) = decided("unit/a", "a/lib", "3");
+        let owed = s.owed(&me("unit/a"), crate::owed::Collect::All).unwrap();
+        assert_eq!(owed.outcomes.len(), 2);
+        owed.hand("inbox", "unit/a", true).unwrap();
+        let last = number_of(&s, &format!("{two}:landed"));
+        assert_eq!(position_of(&s, "unit/a"), last);
+        assert!(handed_by(&s, &format!("{one}:landed"), "unit/a").contains(&"inbox".into()));
+        assert!(handed_by(&s, &format!("{two}:landed"), "unit/a").contains(&"inbox".into()));
+
+        // A wait's `--confirm`, as `wt submit` removing a landed worktree.
+        let (three, state) = decided("unit/b", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        let one_of = crate::owed::Collect::One {
+            branch: "main".into(),
+            id: three,
+        };
+        s.owed(&me("unit/b"), one_of)
+            .unwrap()
+            .hand("wait", "unit/b", true)
+            .unwrap();
+        assert_eq!(
+            position_of(&s, "unit/b"),
+            number_of(&s, &format!("{three}:failed"))
+        );
+        assert!(handed_by(&s, &format!("{three}:failed"), "unit/b").contains(&"wait".into()));
+
+        // A resubmission of a blame.
+        let (four, state) = decided("unit/c", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        let head = f.world.work(&tip.borrow(), &[("a/lib", Some("4"))]);
+        f.world.session("unit/c", "unit/c", &head);
+        submit(&s, "unit/c");
+        assert_eq!(s.state(four).unwrap().unwrap().state, State::Withdrawn);
+        assert_eq!(
+            position_of(&s, "unit/c"),
+            number_of(&s, &format!("{four}:failed"))
+        );
+
+        // The operator's confirm.
+        let (five, state) = decided("unit/d", "b/lib", "broken");
+        assert_eq!(state, State::Failed);
+        s.confirm(
+            &[format!("{five}:failed")],
+            &crate::owed::ConfirmAs::Operator,
+        )
+        .unwrap();
+        assert_eq!(
+            position_of(&s, "unit/d"),
+            number_of(&s, &format!("{five}:failed"))
+        );
+
+        // A request's post, which confirms on receipt, under the branch's
+        // lock as the round's.
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.update("main", |l| {
+            let recorded = weir_delivery::record(
+                l.deliveries(),
+                "90:landed",
+                "[sluice] #90 landed on main.",
+                &["pull/41"],
+                "2026-10-30T12:00:00Z",
+                3600,
+            )
+            .unwrap();
+            if let weir_delivery::Recorded::Add(add) = recorded {
+                l.add_deliveries(&add);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.update("main", |l| {
+            l.hand(
+                90,
+                "90:landed",
+                "pull/41",
+                "pull-request",
+                "pull/41",
+                true,
+                "2026-10-30T12:00:01Z",
+            )
+        })
+        .unwrap();
+        drop(lock);
+        assert_eq!(position_of(&s, "pull/41"), number_of(&s, "90:landed"));
+        assert_eq!(handed_by(&s, "90:landed", "pull/41"), ["pull-request"]);
+    }
+
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a
     /// submission's combination goes under test, the clock moves four
     /// minutes, and the round that reads its verdict keeps four minutes on
