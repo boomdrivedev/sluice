@@ -84,9 +84,9 @@ the outcome's key (51; record 0102).
 
 A round SHALL push an outcome at most once: one its carrier refused
 SHALL NOT be pushed again by a later round, and none SHALL be pushed for
-an outcome already handed to its reader by any way, or confirmed. A
-round that stopped between a push and its record MAY push it again
-under the same key.
+an outcome already handed to its reader by any way, or whose delivery
+its reader's position has reached. A round that stopped between a push
+and its record MAY push it again under the same key.
 
 #### Scenario: A pending outcome is not pushed again
 
@@ -102,12 +102,18 @@ under the same key.
 - **THEN** the round prompts no pane for 17, and 17's `delivery` holds
   the one hand-over by `inbox`
 
+#### Scenario: An outcome a confirmation passed is not pushed
+
+- **WHEN** submission 18 from `unit-a` lands on `main`, and before the
+  round that would push it `unit-a` confirms a later delivery on `main`
+- **THEN** the round prompts no pane for 18
+
 ### Requirement: A wait marks nothing that is not its own to deliver
 
-A wait that reports an outcome its reader has confirmed SHALL report it
-as it stands and record nothing. A wait on another worktree's
-submission, or one that ends undecided, SHALL record no hand-over and
-no confirmation.
+A wait that reports an outcome whose delivery its reader's position has
+reached SHALL report it as it stands and record nothing. A wait on
+another worktree's submission, or one that ends undecided, SHALL record
+no hand-over and move no position.
 
 #### Scenario: A wait on another's submission marks nothing
 
@@ -223,9 +229,10 @@ line naming the submission, the key, the reader and who confirmed it.
 ### Requirement: A pull request's post confirms on receipt
 
 The pull request driver's post of an outcome on its request SHALL be a
-hand-over by `pull-request` that confirms on receipt, recorded with the
-request's confirmation in the same write, since the request keeps the
-post for whoever reads it (51, C.5; weir 103).
+hand-over by `pull-request` that confirms on receipt: the request's
+position moves forward to the delivery's number in the same write as
+the hand-over, since the request keeps the post for whoever reads it
+(51, C.5).
 
 #### Scenario: A request's landing is posted
 
@@ -247,9 +254,9 @@ When `sluice wait`, a waiting `sluice submit` or `wt submit` reports an
 owed landed, failed or conflicting submission whose reader the waiting
 worktree reads as (its branch, or the request opened from it), it SHALL
 record a hand-over by `wait` once its report is written, and leave the
-outcome owed. With `--confirm`, the reader SHALL confirm it on receipt
-in the same call. `wt submit` SHALL confirm on receipt a landing whose
-worktree it removes, since the reader's worktree goes with it.
+outcome owed. With `--confirm`, the call SHALL move the reader's position
+to the delivery in the same write. `wt submit` SHALL do so for a landing
+whose worktree it removes, since the worktree goes with it.
 
 #### Scenario: A waiting submit hands over its landing
 
