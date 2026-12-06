@@ -489,6 +489,59 @@ fn status_json_gives_a_decided_submissions_delivery_and_none_before() {
     assert!(withdrawn.get("delivery").is_none(), "{withdrawn}");
 }
 
+/// A second session of `worktree`, its head one more commit on the branch's
+/// tip writing `src/<file>`, as its agent takes notices or not as before.
+fn again(f: &Fakes, worktree: &str, file: &str) {
+    let head = f.world.work(
+        &f.world.tip(BRANCH),
+        &[(&format!("src/{file}"), Some(file))],
+    );
+    f.world.session(worktree, worktree, &head);
+}
+
+/// The keys `sluice inbox --json` in `worktree` hands over.
+fn inbox_keys(f: &Fakes, worktree: &str) -> Vec<String> {
+    let (code, out) = inbox(f, worktree, &["--json"]);
+    assert!(code == 0 || code == 3, "{out}");
+    json(&out)["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["delivery"]["key"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// outcome-confirm spec, "Confirming a later delivery confirms the
+/// earlier"; outcome-positions spec, "A later confirmation passes an
+/// earlier delivery": `sluice confirm` moves its reader's position on the
+/// key's branch to that delivery, so it passes the reader's earlier
+/// deliveries there (a-reader-keeps-its-own-position@d51065348f25).
+#[test]
+fn confirming_a_later_delivery_confirms_the_earlier() {
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let first = submit(&f, &a);
+    assert_eq!(decide(&f, first)["state"], "landed");
+    again(&f, &a, "a2");
+    let second = submit(&f, &a);
+    assert_eq!(decide(&f, second)["state"], "landed");
+    let (one, two) = (format!("{first}:landed"), format!("{second}:landed"));
+    assert_eq!(inbox_keys(&f, &a), [one.clone(), two.clone()]);
+    let d = status(&f, second)["delivery"].clone();
+    assert!(
+        d["number"].as_u64() > status(&f, first)["delivery"]["number"].as_u64(),
+        "{d}"
+    );
+
+    let (code, out) = confirm(&f, &a, &[&two]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains(&format!("confirmed {two}")), "{out}");
+    assert!(inbox_keys(&f, &a).is_empty());
+    let passed = status(&f, first);
+    assert_eq!(passed["delivery"]["state"], "done", "{passed}");
+    assert!(passed["delivery"]["confirmed"].is_string(), "{passed}");
+}
+
 /// 51, S77; outcome-confirm spec, "A landing confirmed", "Confirmed
 /// twice", "Another worktree's blame" and "A removed worktree's blame": a
 /// worktree confirms its landing by its key, and its inbox prints nothing

@@ -319,7 +319,10 @@ pub struct Confirmations {
 
 impl Sluice<'_> {
     /// 51: confirm each of `keys` on whichever branch holds a delivery
-    /// under it, with weir's `confirm`: for the reader the folder reads
+    /// under it, live or finished, with weir's `confirm`, which moves the
+    /// reader's position on that branch forward to the delivery's number,
+    /// passing the reader's earlier deliveries there
+    /// (a-reader-keeps-its-own-position): for the reader the folder reads
     /// as, by [`Here::made`]'s reading of the submission's work, or, as
     /// the operator, for each of the delivery's readers that has not
     /// confirmed it; each confirmation written under the branch's lock,
