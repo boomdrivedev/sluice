@@ -895,7 +895,8 @@ impl Sluice<'_> {
 
     /// 50, 51: push each outcome's notice to its submission's session
     /// alone, at most once: only an outcome owed to its reader with no
-    /// hand-over and no confirmation, as weir's `pending` reads them, is pushed, and
+    /// hand-over, past the reader's position, as weir's `pending` reads
+    /// them, is pushed (a-reader-keeps-its-own-position), and
     /// its item goes whatever the carrier answered (design D10). A push the
     /// carrier took is recorded as a hand-over by its way with weir's
     /// `deliver`, confirming it only where the carrier says its reader
@@ -6354,6 +6355,76 @@ mod tests {
         drop(lock);
         assert_eq!(position_of(&s, "pull/41"), number_of(&s, "90:landed"));
         assert_eq!(handed_by(&s, "90:landed", "pull/41"), ["pull-request"]);
+    }
+
+    /// outcome-delivery spec, "An outcome a confirmation passed is not
+    /// pushed": submission 1 from `unit/a` lands, its delivery recorded and
+    /// its notice still to push, and before the round pushes it `unit/a`
+    /// confirms a later delivery on `main`; the round pushes nothing, and
+    /// lets its item go (a-reader-keeps-its-own-position@d51065348f25).
+    #[test]
+    fn the_round_pushes_no_outcome_a_confirmation_passed() {
+        use sluice_seams::Driver as _;
+        let f = Fakes::new();
+        let tip = f
+            .world
+            .init("main", &[(POLICY_PATH, POLICY), ("a/lib", "1")]);
+        f.world.task("a:test", "a/");
+        let head = f.world.work(&tip, &[("a/lib", Some("2"))]);
+        f.world.session("unit/a", "agent-a", &head);
+        let s = sluice(&f);
+        let one = submit(&s, "unit/a");
+        let now = "2026-10-30T12:00:00Z";
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.update("main", |l| {
+            let sub = l.sub_mut(one);
+            sub.state = State::Landed;
+            sub.landed_as = Some(head.clone());
+            l.push_outcome(
+                OutboxItem {
+                    id: format!("{one}:landed"),
+                    submission: one,
+                    outcome: DecidedRecord::Landed {
+                        landed_as: head.clone(),
+                        beside: false,
+                        covered_by: None,
+                    },
+                },
+                now,
+                std::time::Duration::from_secs(3600),
+            )?;
+            let later = weir_delivery::record(
+                l.deliveries(),
+                "90:landed",
+                "[sluice] #90 landed on main.",
+                &["unit/a"],
+                now,
+                3600,
+            )
+            .unwrap();
+            if let weir_delivery::Recorded::Add(add) = later {
+                l.add_deliveries(&add);
+            }
+            Ok(())
+        })
+        .unwrap();
+        drop(lock);
+        assert!(number_of(&s, "90:landed") > number_of(&s, &format!("{one}:landed")));
+        let me = f.driver.session("unit/a").unwrap().from;
+        s.confirm(&["90:landed".into()], &crate::owed::ConfirmAs::Folder(me))
+            .unwrap();
+
+        let lock = s.seams.state.wait_lock("main").unwrap();
+        s.perform_outbox("main").unwrap();
+        drop(lock);
+        assert!(
+            f.world
+                .delivered()
+                .iter()
+                .all(|n| n.id != format!("{one}:landed")),
+            "no pane prompted for #{one}"
+        );
+        assert!(s.read_line("main").unwrap().doc.outbox.is_empty());
     }
 
     /// 154, design D2 of `each-submission-shows-its-wait-and-its-test`: a
