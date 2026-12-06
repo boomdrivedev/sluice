@@ -1218,11 +1218,11 @@ mod tests {
     /// file and the field in weir's words (design D3).
     #[test]
     fn deliveries_that_do_not_read_name_the_file() {
-        let wrong = DELIVERY.replace("weir-delivery/1", "weir-delivery/2");
+        let wrong = DELIVERY.replace("weir-delivery/1", "weir-delivery/99");
         let why = format!("{:#}", with_deliveries(&wrong).unwrap_err());
         assert!(why.contains("main's deliveries.jsonl"), "{why}");
         assert!(why.contains("`format`"), "{why}");
-        assert!(why.contains("weir-delivery/2"), "{why}");
+        assert!(why.contains("weir-delivery/99"), "{why}");
     }
 
     /// A branch's line on the fakes' records seam as a store: each add one
