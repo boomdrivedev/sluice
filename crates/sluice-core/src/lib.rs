@@ -46,8 +46,8 @@ pub use ops::{
     SubmittedHead, Unread, WithdrawRefusal, Withdrew,
 };
 pub use owed::{
-    Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, Owed, OwedOutcome, OwedView,
-    ReaderView,
+    Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
+    OwedView, ReadOutcome, ReaderView,
 };
 pub use step::{Round, SignedResult, Started, Step};
 

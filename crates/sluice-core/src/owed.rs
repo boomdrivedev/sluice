@@ -239,19 +239,7 @@ impl<'a> Sluice<'a> {
                 {
                     continue;
                 }
-                let item = line.doc.outbox.iter().find(|o| o.id == key);
-                // A refusal the round has pushed is read from the landing
-                // that holds it, as its outbox item named it.
-                let refused = || {
-                    line.refusal_of(id).map(|r| Decided::Refused {
-                        words: r.words.clone(),
-                    })
-                };
-                let Some(decided) = item
-                    .map(|o| o.outcome.to_decided())
-                    .or_else(|| s.decided())
-                    .or_else(refused)
-                else {
+                let Some(decided) = decided_of(line, &s, key) else {
                     continue;
                 };
                 found.push(OwedOutcome {
@@ -268,6 +256,22 @@ impl<'a> Sluice<'a> {
         found.sort_by_key(|o| o.owed.delivery.number());
         Ok(found)
     }
+}
+
+/// What submission `s`'s outcome under `key` decided, as `line` holds it:
+/// its outbox item's while the round has it to push, else its record's,
+/// else a refusal the round has pushed, read from the landing that holds
+/// it, as its outbox item named it (152, record 0124).
+fn decided_of(line: &Line, s: &Submission, key: &str) -> Option<Decided> {
+    let item = line.doc.outbox.iter().find(|o| o.id == key);
+    let refused = || {
+        line.refusal_of(s.id).map(|r| Decided::Refused {
+            words: r.words.clone(),
+        })
+    };
+    item.map(|o| o.outcome.to_decided())
+        .or_else(|| s.decided())
+        .or_else(refused)
 }
 
 /// The readers' names `line`'s deliveries know.
@@ -627,56 +631,80 @@ impl Sluice<'_> {
         let Some(delivery) = line.delivery(&key)? else {
             return Ok((!line.subs.contains_key(&sub.id)).then_some(DeliveryView::LetGo { key }));
         };
-        let reader = delivery
-            .readers()
-            .first()
-            .map(|r| r.to_string())
-            .unwrap_or_default();
-        let at = self.now();
-        let pending = weir_delivery::pending(records, &at)
+        let pending = weir_delivery::pending(records, &self.now())
             .map_err(|refused| anyhow!("reading {}'s deliveries: {refused}", sub.branch))?;
-        let mine = pending.readers.iter().find(|o| o.reader.as_str() == reader);
-        let standing = mine.and_then(|o| {
-            o.deliveries
-                .iter()
-                .find(|d| d.delivery.key().as_str() == key)
-        });
-        // Confirmed once the reader's position reaches it, by this delivery's
-        // confirmation or a later one's (weir 102).
-        let confirmed = pending
-            .positions
-            .iter()
-            .find(|p| p.reader.as_str() == reader && p.number >= delivery.number())
-            .map(|p| p.at.to_string());
-        let handed = records
-            .iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Handover(h)
-                    if h.key.as_str() == key && h.reader.as_str() == reader =>
-                {
-                    Some((h.by.to_string(), h.at.to_string()))
+        Ok(Some(kept(
+            records,
+            &pending,
+            &delivery,
+            &self.known_readers(),
+        )))
+    }
+
+    /// `each-branchs-deliveries-are-one-feed`,
+    /// `sluice-outcomes-reads-every-delivery-after-a-position`: every
+    /// delivery of every branch numbered after `after`'s number for that
+    /// branch, or from the first where it names none, each with its
+    /// submission and where it stands, in branch then number order, read
+    /// through weir's `read_after` from the records as this sluice reads
+    /// them, live and finished. It takes no lock, records nothing and holds
+    /// no position. `position` gives each branch with the number of the last
+    /// delivery read, never before the number `after` gave it, and keeps
+    /// the number `after` gave a branch it could not read, or no longer
+    /// finds; a branch it could not read is among the `unread`
+    /// (a-reader-keeps-its-own-position; rule core.11).
+    pub fn outcomes_after(&self, after: &BTreeMap<String, u64>) -> Result<OutcomesRead> {
+        let mut branches = self.seams.state.branches()?;
+        branches.sort();
+        branches.dedup();
+        let known = self.known_readers();
+        let now = self.now();
+        let mut read = OutcomesRead {
+            outcomes: Vec::new(),
+            position: after.clone(),
+            unread: Vec::new(),
+        };
+        for b in &branches {
+            let from = after.get(b).copied().unwrap_or(0);
+            let found = self.read_line(b).and_then(|line| {
+                let past = weir_delivery::read_after(line.deliveries(), from, None)
+                    .map_err(|refused| anyhow!("reading {b}'s deliveries: {refused}"))?;
+                let pending = weir_delivery::pending(line.deliveries(), &now)
+                    .map_err(|refused| anyhow!("reading {b}'s deliveries: {refused}"))?;
+                let mut outcomes = Vec::new();
+                for d in &past.deliveries {
+                    let Some(id) = submission_of(d.key().as_str()) else {
+                        continue;
+                    };
+                    let sub = match line.subs.get(&id) {
+                        Some(s) => s.clone(),
+                        None => match self.reach(b, id)? {
+                            Some(s) => s,
+                            None => continue,
+                        },
+                    };
+                    outcomes.push(ReadOutcome {
+                        branch: b.clone(),
+                        decided: decided_of(&line, &sub, d.key().as_str()),
+                        notice: d.message().to_string(),
+                        delivery: kept(line.deliveries(), &pending, d, &known),
+                        submission: sub,
+                    });
                 }
-                _ => None,
-            })
-            .collect();
-        let known = confirmed.is_some()
-            || mine.is_some_and(|o| o.known)
-            || self.known_readers().contains(&reader);
-        Ok(Some(DeliveryView::Kept {
-            state: match standing {
-                None => "done",
-                Some(d) if d.expired => "expired",
-                Some(_) => "owed",
-            },
-            recorded_at: delivery.recorded_at().to_string(),
-            expires_at: delivery.expires_at().to_string(),
-            number: delivery.number().get(),
-            key,
-            reader,
-            handed,
-            confirmed,
-            known,
-        }))
+                Ok((outcomes, past.last))
+            });
+            match found {
+                Ok((outcomes, last)) => {
+                    read.outcomes.extend(outcomes);
+                    let number = last.max(from);
+                    if number > 0 {
+                        read.position.insert(b.clone(), number);
+                    }
+                }
+                Err(e) => read.unread.push(Unread::of(b, &e)),
+            }
+        }
+        Ok(read)
     }
 
     /// 51: each reader owed something on `branch` at this time, owed or
@@ -710,5 +738,90 @@ impl Sluice<'_> {
                     .collect(),
             })
             .collect())
+    }
+}
+
+/// One delivery read after a position, as `sluice outcomes` gives it
+/// (`sluice-outcomes-reads-every-delivery-after-a-position`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadOutcome {
+    pub branch: String,
+    /// Its submission's record as read, live or finished.
+    pub submission: Submission,
+    /// What the outcome decided, where its submission's record still says.
+    pub decided: Option<Decided>,
+    /// Its notice, the delivery's message, as the round recorded it.
+    pub notice: String,
+    /// Where its delivery stands, with its number.
+    pub delivery: DeliveryView,
+}
+
+/// What [`Sluice::outcomes_after`] read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutcomesRead {
+    /// In branch, then number, order.
+    pub outcomes: Vec<ReadOutcome>,
+    /// Each branch with the number of the last delivery read.
+    pub position: BTreeMap<String, u64>,
+    /// The branches it could not read; every other was read.
+    pub unread: Vec<Unread>,
+}
+
+/// 51: where `delivery` stands among `records`, as `pending` reads them:
+/// `owed`, `expired`, or `done` once its reader's position reaches it, at
+/// the time that position moved there, with its hand-overs to the reader
+/// and whether the reader's name is known, here or in `known`
+/// (a-reader-keeps-its-own-position; weir 104 to 107; design D13).
+fn kept(
+    records: &[weir_delivery::Record],
+    pending: &weir_delivery::Pending,
+    delivery: &weir_delivery::Delivery,
+    known: &BTreeSet<String>,
+) -> DeliveryView {
+    let key = delivery.key().to_string();
+    let reader = delivery
+        .readers()
+        .first()
+        .map(|r| r.to_string())
+        .unwrap_or_default();
+    let mine = pending.readers.iter().find(|o| o.reader.as_str() == reader);
+    let standing = mine.and_then(|o| {
+        o.deliveries
+            .iter()
+            .find(|d| d.delivery.key().as_str() == key)
+    });
+    // Confirmed once the reader's position reaches it, by this delivery's
+    // confirmation or a later one's (weir 102).
+    let confirmed = pending
+        .positions
+        .iter()
+        .find(|p| p.reader.as_str() == reader && p.number >= delivery.number())
+        .map(|p| p.at.to_string());
+    let handed = records
+        .iter()
+        .filter_map(|r| match r {
+            weir_delivery::Record::Handover(h)
+                if h.key.as_str() == key && h.reader.as_str() == reader =>
+            {
+                Some((h.by.to_string(), h.at.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    let known = confirmed.is_some() || mine.is_some_and(|o| o.known) || known.contains(&reader);
+    DeliveryView::Kept {
+        state: match standing {
+            None => "done",
+            Some(d) if d.expired => "expired",
+            Some(_) => "owed",
+        },
+        recorded_at: delivery.recorded_at().to_string(),
+        expires_at: delivery.expires_at().to_string(),
+        number: delivery.number().get(),
+        key,
+        reader,
+        handed,
+        confirmed,
+        known,
     }
 }

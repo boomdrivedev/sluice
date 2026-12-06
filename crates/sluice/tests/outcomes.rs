@@ -1537,3 +1537,151 @@ fn a_failure_by_name_is_told_by_status_and_owed_to_no_one() {
         );
     }
 }
+
+/// A `--no-wait` submit from `worktree` to `branch`: its number.
+fn submit_on(f: &Fakes, branch: &str, worktree: &str) -> u64 {
+    let (code, out) = sluice(
+        f,
+        &[
+            "submit",
+            branch,
+            "--worktree",
+            worktree,
+            "--no-wait",
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    json(&out)["id"].as_u64().unwrap()
+}
+
+/// Rounds of `branch` until submission `id` is decided, and one more.
+fn decide_on(f: &Fakes, branch: &str, id: u64) -> Value {
+    for _ in 0..20 {
+        sluice(f, &["step", branch]);
+        let state = status(f, id)["state"].as_str().unwrap_or("").to_string();
+        if ["landed", "failed", "conflict"].contains(&state.as_str()) {
+            sluice(f, &["step", branch]);
+            return status(f, id);
+        }
+    }
+    panic!("never decided: {}", status(f, id));
+}
+
+/// `bolt/x` with a landing from `unit/a`, and `bolt/y`, made at `bolt/x`'s
+/// first revision, with a blame from `unit/b`: each submission's number.
+fn two_branches(f: &Fakes) -> (u64, u64) {
+    f.world.set_branch("bolt/y", &f.world.tip(BRANCH));
+    let a = session(f, "a", "a");
+    let landed = submit(f, &a);
+    assert_eq!(decide(f, landed)["state"], "landed");
+    let b = session(f, "b", "broken");
+    let blamed = submit_on(f, "bolt/y", &b);
+    assert_eq!(decide_on(f, "bolt/y", blamed)["state"], "failed");
+    (landed, blamed)
+}
+
+/// Each element of `sluice outcomes --json`'s `outcomes`, by its
+/// submission's number and branch.
+fn read_ids(doc: &Value) -> Vec<(u64, String)> {
+    doc["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| {
+            (
+                o["id"].as_u64().unwrap(),
+                o["branch"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// outcome-positions spec, "sluice outcomes gives every delivery past a
+/// position", "Each delivery read past a position is its submission's
+/// record", "Without --json, sluice outcomes prints notices and the
+/// position" and "Each branch's deliveries are one numbered feed": a read
+/// with no `--after` gives every delivery of every branch, in branch then
+/// number order, each its submission's record with its notice and its
+/// delivery, and the position at the end of what it read; a read past that
+/// position gives only what was decided since
+/// (sluice-outcomes-reads-every-delivery-after-a-position).
+#[test]
+fn outcomes_gives_every_delivery_past_a_position() {
+    let f = setup();
+    let (landed, blamed) = two_branches(&f);
+
+    let (code, out) = sluice(&f, &["outcomes", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let first = json(&out);
+    assert_eq!(
+        read_ids(&first),
+        [(landed, BRANCH.to_string()), (blamed, "bolt/y".to_string())]
+    );
+    let l = &first["outcomes"][0];
+    assert_eq!(l["state"], "landed", "{l}");
+    assert!(
+        l["notice"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("#{landed}")),
+        "{l}"
+    );
+    assert_eq!(l["delivery"]["key"], format!("{landed}:landed"), "{l}");
+    assert_eq!(l["delivery"]["reader"], "unit/a", "{l}");
+    assert_eq!(l["delivery"]["number"], 1, "{l}");
+    let b = &first["outcomes"][1];
+    assert_eq!(b["state"], "failed", "{b}");
+    assert!(b["failed"].to_string().contains("src:test"), "{b}");
+    assert_eq!(b["delivery"]["key"], format!("{blamed}:failed"), "{b}");
+    assert_eq!(b["delivery"]["reader"], "unit/b", "{b}");
+    assert_eq!(b["delivery"]["number"], 1, "feeds are numbered apart: {b}");
+    assert_eq!(
+        first["position"],
+        serde_json::json!([
+            { "branch": BRANCH, "number": 1 },
+            { "branch": "bolt/y", "number": 1 },
+        ])
+    );
+
+    let c = session(&f, "c", "broken");
+    let third = submit(&f, &c);
+    assert_eq!(decide(&f, third)["state"], "failed");
+    let saved = first["position"].to_string();
+    let (code, out) = sluice(&f, &["outcomes", "--after", &saved, "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let next = json(&out);
+    assert_eq!(read_ids(&next), [(third, BRANCH.to_string())]);
+    assert_eq!(next["outcomes"][0]["delivery"]["number"], 2, "{next}");
+    assert_eq!(
+        next["position"],
+        serde_json::json!([
+            { "branch": BRANCH, "number": 2 },
+            { "branch": "bolt/y", "number": 1 },
+        ])
+    );
+    let (code, out) = sluice(
+        &f,
+        &[
+            "outcomes",
+            "--after",
+            &next["position"].to_string(),
+            "--json",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let none = json(&out);
+    assert_eq!(none["outcomes"], serde_json::json!([]), "{none}");
+    assert_eq!(none["position"], next["position"], "{none}");
+
+    let (code, out) = sluice(&f, &["outcomes"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    for (line, id) in lines.iter().zip([landed, third, blamed]) {
+        assert!(line.starts_with(&format!("[sluice] #{id} ")), "{out}");
+    }
+    let position: Value = serde_json::from_str(lines[3].strip_prefix("position: ").unwrap())
+        .unwrap_or_else(|e| panic!("{e}: {out}"));
+    assert_eq!(position, next["position"], "{out}");
+}
