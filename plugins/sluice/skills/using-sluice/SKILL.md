@@ -158,7 +158,11 @@ pane, then what `sluice wait <id>` prints, then the line naming its key,
 confirm it with `sluice confirm <key>`. An outcome stays owed until it
 is confirmed: the notice typed into the pane, a wait that reported it
 and every `sluice inbox` hand it over and confirm nothing, so the next
-`sluice inbox` hands over again whatever was not confirmed. With nothing
+`sluice inbox` hands over again whatever was not confirmed. Confirming
+an outcome also confirms this worktree's earlier outcomes on its branch,
+since it moves the worktree's position there. So confirm each one after
+you act on it, in the order the inbox gives them, never a later one
+first. With nothing
 owed it prints nothing and exits `0` (`{"outcomes":[]}` under `--json`).
 It exits `3` when a branch's records could not be read, after handing
 over the rest. An outcome nobody confirms expires after a week, and is
