@@ -1,38 +1,41 @@
-//! The pull request driver (C.5 pull request; `docs/adr/0021`): a branch
-//! whose policy names `pull_requests` takes its work as pull requests on
-//! GitHub. A pull request waits until it is out of draft and its
-//! conditions hold on its head (C.7), and is then submitted through the
-//! same `submit` as any session's work, from the place `pull/<n>`. Nothing
-//! of a waiting pull request decides anything from the host's state: what
-//! it keeps of each ([`Reading`]) only spares reading again what has not
-//! moved (136).
+//! The pull request driver: a branch whose policy names `pull_requests`
+//! takes its work as pull requests on GitHub. A pull request waits until it
+//! is out of draft and its conditions hold on its head, and is then
+//! submitted through the same `submit` as any session's work, from the place
+//! `pull/<n>` (`a-ready-pull-request-is-its-persons-standing-offer`).
+//! Nothing of a waiting pull request decides anything from the host's state:
+//! what it keeps of each ([`Reading`]) only spares reading again what has
+//! not moved (`a-pull-request-is-read-again-only-once-it-moved`).
 //!
 //! Intake runs before each round of such a branch, and asks GitHub for the
 //! branch's open pull requests once the host's `[forge] discovery` has
-//! passed since any process on the host asked, or at once after a submit
-//! on the host moved one, the branch moved or its records did; otherwise
-//! it asks nothing (136). When it asks, it submits each ready pull
-//! request, withdraws the entry of one closed, back in draft or on a new
-//! head, forecasts every waiting one, and posts each one's state as the
-//! `sluice` check run on its head, only where what it says changed. A
-//! pull request's reviews, checks and timeline are read again only once
-//! its head, its last change on GitHub, its draft mark or its entry moved,
-//! or, out of draft and still short of its conditions, at each asking.
+//! passed since any process on the host asked, or at once after a submit on
+//! the host moved one, the branch moved or its records did; otherwise it
+//! asks nothing
+//! (`open-requests-are-asked-at-the-hosts-interval-or-after-a-move`). When
+//! it asks, it submits each ready pull request, withdraws the entry of one
+//! closed, back in draft or on a new head, forecasts every waiting one, and
+//! posts each one's state as the `sluice` check run on its head, only where
+//! what it says changed. A pull request's reviews, checks and timeline are
+//! read again only once its head, its last change on GitHub, its draft mark
+//! or its entry moved, or, out of draft and still short of its conditions,
+//! at each asking.
 //!
-//! One host at a time takes a branch's pull requests in (137; rule
-//! core.33; record 0093 as amended 2026-11-08): the instance that keeps
-//! the branch on its remote, the lead its records name, any process of
+//! One host at a time takes a branch's pull requests in: the instance that
+//! keeps the branch on its remote, the lead its records name, any process of
 //! that host taking them in under intake's lock, a pass, a step and a
-//! submit's own first intake alike. A host that does not keep the branch
-//! asks GitHub nothing about its open requests, withdraws nothing, and
-//! follows its own requests by GitHub's word and sluice's check on their
-//! heads (records 0095, 0096; design D21, D25).
+//! submit's own first intake alike
+//! (`a-branchs-requests-are-taken-in-only-by-the-instance-that-keeps-it`). A
+//! host that does not keep the branch asks GitHub nothing about its open
+//! requests, withdraws nothing, and follows its own requests by GitHub's word
+//! and sluice's check on their heads
+//! (`a-host-follows-a-request-by-sluices-check-on-its-head`).
 //!
-//! The driver's `session("pull/<n>")` fetches the head GitHub's API
-//! names for the request, never by GitHub's `refs/pull/<n>/head`; its
-//! `notify` posts the outcome and, when a pull request is sent back,
-//! comments once. Intake moves no branch (rule core.4): it fetches heads
-//! and asks the core to submit, forecast and withdraw, as any driver does.
+//! The driver's `session("pull/<n>")` fetches the head GitHub's API names
+//! for the request, never by GitHub's `refs/pull/<n>/head`; its `notify`
+//! posts the outcome and, when a pull request is sent back, comments once.
+//! Intake moves no branch: it fetches heads and asks the core to submit,
+//! forecast and withdraw, as any driver does.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -131,13 +134,13 @@ fn compare_address(repo: &Repo, branch: &str, head_ref: &str) -> String {
     )
 }
 
-/// C.5 pull request: a request's description from its commits' messages,
-/// oldest first, each whole, a blank line between them, then the marks,
-/// when that fits [`DESCRIPTION_LIMIT`]. Otherwise the first messages, as
-/// many as fit with every other commit named; then a line counting the
-/// rest and linking `compare`, and each one's subject; then the marks.
-/// When even every subject cannot be named, no message is whole, and the
-/// subjects are named in order as many as fit, the others counted.
+/// A request's description from its commits' messages, oldest first, each
+/// whole, a blank line between them, then the marks, when that fits
+/// [`DESCRIPTION_LIMIT`]. Otherwise the first messages, as many as fit with
+/// every other commit named; then a line counting the rest and linking
+/// `compare`, and each one's subject; then the marks. When even every
+/// subject cannot be named, no message is whole, and the subjects are named
+/// in order as many as fit, the others counted.
 fn description(messages: &[String], agent: &str, group: Option<&Group>, compare: &str) -> String {
     let len = |s: &str| s.chars().count();
     let messages: Vec<String> = messages
@@ -196,8 +199,8 @@ fn description(messages: &[String], agent: &str, group: Option<&Group>, compare:
 
 const GROUP_MARK: &str = "<!-- sluice: group=";
 
-/// 125: a pull request opened by a group submit, as its body marks it:
-/// the act's token, its place `k` of `n`, and the head it was opened at.
+/// A pull request opened by a group submit, as its body marks it: the act's
+/// token, its place `k` of `n`, and the head it was opened at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Group {
     token: String,
@@ -234,8 +237,8 @@ fn group_token(at: DateTime<Utc>, first: &Rev) -> String {
     format!("{}-{}", at.format("%Y%m%dT%H%M%SZ"), first.short())
 }
 
-/// 125: a pull request bound to a group intake has not taken: the group's
-/// size, what of the group it waits for, and what it lacks itself.
+/// A pull request bound to a group intake has not taken: the group's size,
+/// what of the group it waits for, and what it lacks itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Bound {
     n: usize,
@@ -243,18 +246,18 @@ struct Bound {
     missing: Vec<String>,
 }
 
-/// 125: what intake's pass over a branch's groups did: whether it took
-/// any, what each bound request of a group not taken waits for, and what
-/// failed for each it could not read (128).
+/// What intake's pass over a branch's groups did: whether it took any, what
+/// each bound request of a group not taken waits for, and what failed for
+/// each it could not read.
 struct Groups {
     taken: bool,
     bound: BTreeMap<u64, Bound>,
     unread: BTreeMap<u64, anyhow::Error>,
 }
 
-/// The line written into a comment, naming the notification it delivers,
-/// so a repeat is known as one (51). Its key stays `told`, which the
-/// comments on a forge already carry and a repeat is read by.
+/// The line written into a comment, naming the notification it delivers, so
+/// a repeat is known as one. Its key stays `told`, which the comments on a
+/// forge already carry and a repeat is read by.
 fn delivered_marker(id: &str) -> String {
     format!("<!-- sluice: told={id} -->")
 }
@@ -276,8 +279,8 @@ struct Entry {
 
 pub struct Pulls {
     /// The repository: its default branch, its branches and its remotes'
-    /// addresses, read with no process (129), and its remotes, reached
-    /// under the retry policy every call to a remote runs under (134).
+    /// addresses, read with no process, and its remotes, reached under the
+    /// retry policy every call to a remote runs under.
     refs: Arc<dyn RequestRefs>,
     /// Where intake's lock files are kept.
     locks: PathBuf,
@@ -291,37 +294,37 @@ pub struct Pulls {
     /// Each branch's `pull_requests.log_lines`, as intake last read it.
     log_lines: Mutex<BTreeMap<String, Option<usize>>>,
     /// What the host keeps of its calls to GitHub, each branch's readings
-    /// among them (136).
+    /// among them.
     kept: Kept,
-    /// How often a branch's open pull requests are asked for while
-    /// nothing on the host moves (136).
+    /// How often a branch's open pull requests are asked for while nothing
+    /// on the host moves.
     discovery: chrono::TimeDelta,
     /// What GitHub last said of each pull request a wait on the host that
     /// takes it in follows, by number, and when, with its timeline once
-    /// read (136); one another host takes in is read through the host's
-    /// kept follows instead (137, design D4).
+    /// read; one another host takes in is read through the host's kept
+    /// follows instead.
     seen: Mutex<BTreeMap<u64, Seen>>,
-    /// 129: the policies intake read, by revision, kept across its passes.
+    /// The policies intake read, by revision, kept across its passes.
     policies: sluice_core::Policies,
-    /// 129: the default branch's policy as read at a revision, and that
-    /// revision: the policy, no policy file, or the words it was refused
-    /// with.
+    /// The default branch's policy as read at a revision, and that
+    /// revision: the policy, no policy file, or the words it was
+    /// refused with.
     default_policy: Mutex<Option<(Rev, std::result::Result<Option<Policy>, String>)>>,
-    /// This host as its peers name it, and its lease (72, 73, 137).
+    /// This host as its peers name it, and its lease.
     peer: sluice_core::Peer,
-    /// 128 (design D26): each cause the intake pass under way met, handed
-    /// back by [`crate::PullRequests::intake`], printed by none of it, and
-    /// whether it asked the forge for the branch's pull requests.
+    /// Each cause the intake pass under way met, handed back by
+    /// [`crate::PullRequests::intake`], printed by none of it, and whether
+    /// it asked the forge for the branch's pull requests.
     causes: Mutex<Vec<crate::IntakeCause>>,
     asked: std::sync::atomic::AtomicBool,
     /// Each branch another host keeps on its remote and takes the pull
     /// requests of in, with that host where its records name one, as this
-    /// process last found it, by its intake or by following a request into
-    /// it (137; design D25).
+    /// process last found it, by its intake or by following a request
+    /// into it.
     away: Mutex<BTreeMap<String, Option<String>>>,
-    /// 137, design D5: what this process's reader's documents last carried
-    /// of the pull requests into each branch the host follows, by branch,
-    /// read again only once the kept file or the mark moved.
+    /// What this process's reader's documents last carried of the pull
+    /// requests into each branch the host follows, by branch, read again
+    /// only once the kept file or the mark moved.
     kept_across: Mutex<BTreeMap<String, KeptAcross>>,
     /// The repository's open pull requests as this process last listed
     /// them, by repository: one list that every branch reads its own from
@@ -366,22 +369,21 @@ impl Listing {
     }
 }
 
-/// 137, design D5: a branch's followed pull requests as a reader's
-/// document carries them, and the kept file's modified time and the
-/// mark's commit they were read at.
+/// A branch's followed pull requests as a reader's document carries
+/// them, and the kept file's modified time and the mark's commit they
+/// were read at.
 struct KeptAcross {
     modified: std::time::SystemTime,
-    /// The host the branch's records named as keeping it (design D25).
+    /// The host the branch's records named as keeping it.
     lead: Option<String>,
     across: Option<Across>,
 }
 
 /// What a binding of the pull request driver remembers of the requests it
 /// follows: what GitHub last said of each and when, and what each state
-/// reads as last shown. `sluice host` keeps it for each repository from
-/// one wait's step to the next, so a wait asks GitHub of its request once
-/// in a quarter of the interval, as one process's follow did (136; the
-/// change `sluice-host-makes-each-change`, design D2).
+/// reads as last shown. `sluice host` keeps it for each repository from one
+/// wait's step to the next, so a wait asks GitHub of its request once in a
+/// quarter of the interval, as one process's follow did.
 #[derive(Clone, Debug, Default)]
 pub struct Remembered {
     seen: BTreeMap<u64, Seen>,
@@ -453,22 +455,22 @@ struct Target {
     repo: Repo,
     conditions: Conditions,
     tip: Rev,
-    /// Whether its records are on its remote (C.6).
+    /// Whether its records are on its remote.
     signed: bool,
 }
 
-/// 137: whether this host takes a branch's pull requests in this pass.
+/// Whether this host takes a branch's pull requests in this pass.
 enum Taking {
     /// It keeps the branch, and asks GitHub at once: a pass decides it only
-    /// once it is due or the branch moved (129, 136).
+    /// once it is due or the branch moved.
     Here,
-    /// Another host keeps it, by its name, or none does yet (design D21).
+    /// Another host keeps it, by its name, or none does yet.
     Elsewhere(Option<String>),
 }
 
 impl Pulls {
-    /// 128 (design D26): note a cause this intake pass met: what it asked
-    /// and the words it was refused with.
+    /// Note a cause this intake pass met: what it asked and the words it
+    /// was refused with.
     fn met(&self, asked: &str, said: String) {
         self.causes.locked().push(crate::IntakeCause {
             asked: asked.to_string(),
@@ -476,13 +478,13 @@ impl Pulls {
         });
     }
 
-    /// The pull requests of the repository whose git directory is `dir`
-    /// and whose common directory is `common`, read and posted on
-    /// `forge`, and fetched as `identity` where it has one, each fetch and
-    /// push under `retry`; each branch's open pull requests asked for
-    /// every `discovery` while nothing on the host moves, and what was read
-    /// of them kept in `kept` (136); `peer` is this host as its peers name
-    /// it, with its lease (137).
+    /// The pull requests of the repository whose git directory is `dir` and
+    /// whose common directory is `common`, read and posted on `forge`, and
+    /// fetched as `identity` where it has one, each fetch and push under
+    /// `retry`; each branch's open pull requests asked for every
+    /// `discovery` while nothing on the host moves, and what was read of
+    /// them kept in `kept`; `peer` is this host as its peers name it, with
+    /// its lease.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         refs: Arc<dyn RequestRefs>,
@@ -516,8 +518,8 @@ impl Pulls {
         }
     }
 
-    /// 129: start a pass: the policies intake read and the last pass did
-    /// not use are forgotten.
+    /// Start a pass: the policies intake read and the last pass did not use
+    /// are forgotten.
     pub fn next_pass(&self) {
         self.policies.next_pass();
         self.listed_this_pass.locked().clear();
@@ -538,9 +540,8 @@ impl Pulls {
         self.refs.remote(remote)
     }
 
-    /// `branch`'s pull requests and where they are, at its revision as
-    /// the host holds it, with no fetch (129); `None` for a branch that
-    /// takes none.
+    /// `branch`'s pull requests and where they are, at its revision as the
+    /// host holds it, with no fetch; `None` for a branch that takes none.
     fn target(&self, s: &Sluice<'_>, branch: &str) -> Result<Option<Target>> {
         let Some(tip) = s.seams().branch.held(branch)? else {
             return Ok(None);
@@ -573,11 +574,11 @@ impl Pulls {
         }))
     }
 
-    /// 137 (design D21): whether this host takes `t`'s pull requests in
-    /// this pass: where the branch's records are on its remote and this
-    /// instance keeps it, it does (72); otherwise the host its records name
-    /// as their lead does, or none yet. A branch whose records each host
-    /// keeps is taken in by none: its policy is refused (design D22).
+    /// Whether this host takes `t`'s pull requests in this pass: where the
+    /// branch's records are on its remote and this instance keeps it, it
+    /// does; otherwise the host its records name as their lead does, or
+    /// none yet. A branch whose records each host keeps is taken in by
+    /// none: its policy is refused.
     fn takes(&self, s: &Sluice<'_>, t: &Target, branch: &str) -> Result<Taking> {
         if t.signed && s.keeps(branch)? {
             return Ok(Taking::Here);
@@ -591,7 +592,7 @@ impl Pulls {
 
     /// Each open pull request's latest submission among `open`, past one
     /// this host handed over to the host that took the branch's pull
-    /// requests in, which stands for no act on the pull request (137).
+    /// requests in, which stands for no act on the pull request.
     fn latest_of(
         &self,
         s: &Sluice<'_>,
@@ -653,7 +654,7 @@ impl Pulls {
     }
 
     /// Post `shown` on `head`, unless sluice's check there already reads
-    /// it, as `r` keeps what it last posted or read there (136).
+    /// it, as `r` keeps what it last posted or read there.
     fn show(
         &self,
         forge: &dyn Forge,
@@ -670,7 +671,7 @@ impl Pulls {
 
     /// Comment `body` on pull request `number` unless a comment tells
     /// notification `id` already: one `r` keeps as said, or one its
-    /// comments hold (136).
+    /// comments hold.
     fn comment_once(
         &self,
         forge: &dyn Forge,
@@ -689,7 +690,7 @@ impl Pulls {
             r.said.push(id.to_string());
             return Ok(());
         }
-        // ADR 0044: a pull request sent back is pointed at its report.
+        // A pull request sent back is pointed at its report.
         let report = comments
             .iter()
             .find(|c| c.body.starts_with("<!-- sluice-report: "))
@@ -739,15 +740,15 @@ impl Pulls {
     /// asked of GitHub unless the host's interval has passed since any
     /// process on the host asked, a submit on the host moved one of its
     /// pull requests, or the branch as the host holds it or its records
-    /// moved since (136). Whether any did is read with no fetch; the
-    /// branch is fetched only once one did (129).
+    /// moved since. Whether any did is read with no fetch; the branch is
+    /// fetched only once one did.
     fn take_in(&self, s: &Sluice<'_>, clock: &dyn Clock, branch: &str) -> Result<bool> {
         let Some(held) = self.target(s, branch)? else {
             return Ok(false);
         };
         let forge = self.forge(branch)?;
-        // 137 (design D21): another process of the host takes this pass;
-        // intake's one lock and the records' one lead make one taker.
+        // Another process of the host takes this pass; intake's one lock
+        // and the records' one lead make one taker.
         let Some(_lock) = self.lock(branch)? else {
             return Ok(true);
         };
@@ -796,8 +797,8 @@ impl Pulls {
             self.register(&held.repo, &subs);
             return Ok(true);
         }
-        // 136: the branch where it is kept, fetched, and its pull requests
-        // as its revision there names them.
+        // The branch where it is kept, fetched, and its pull requests as
+        // its revision there names them.
         let Some(tip) = s.seams().branch.read(branch)? else {
             return Ok(false);
         };
@@ -809,10 +810,9 @@ impl Pulls {
             },
         };
         let pushed = self.pushed(&t.remote)?;
-        // 137 (design D21): whether this host keeps the branch, before
-        // anything is asked of GitHub; one that does not asks nothing and
-        // withdraws nothing. One that does asks at once, the pass being due
-        // or the branch moved.
+        // Whether this host keeps the branch, before anything is asked of
+        // GitHub; one that does not asks nothing and withdraws nothing. One
+        // that does asks at once, the pass being due or the branch moved.
         match self.takes(s, &t, branch)? {
             Taking::Here => {}
             Taking::Elsewhere(host) => {
@@ -838,11 +838,11 @@ impl Pulls {
         self.register(&t.repo, &status.submissions);
         let mut names = names(&status.submissions);
 
-        // A submitted pull request closed, back in draft or on another
-        // head leaves the queue. One that left the open list because the
-        // branch as fetched holds its head, as another queue's landing
-        // leaves it and GitHub reads as merged, has landed (122, 5): it is
-        // never withdrawn, and the round finds it landed.
+        // A submitted pull request closed, back in draft or on another head
+        // leaves the queue. One that left the open list because the branch
+        // as fetched holds its head, as another queue's landing leaves it
+        // and GitHub reads as merged, has landed: it is never withdrawn,
+        // and the round finds it landed.
         let mut withdrew = false;
         for sub in &status.submissions {
             let Some(n) = number(&sub.from.worktree) else {
@@ -870,7 +870,7 @@ impl Pulls {
         }
         let log = Line::read_log(&s.seams().state.read(branch)?)?;
         // Each open pull request's latest submission, finished or not: a
-        // head that landed is never submitted again (131).
+        // head that landed is never submitted again.
         let open: Vec<String> = pulls
             .iter()
             .filter(|p| p.from_repo(&t.repo))
@@ -887,8 +887,8 @@ impl Pulls {
                 },
             );
         }
-        // 136: what was read of each while it stands, else what is read
-        // of it this pass.
+        // What was read of each while it stands, else what is read of it
+        // this pass.
         let work: std::cell::RefCell<BTreeMap<u64, Reading>> = std::cell::RefCell::new(
             ours.iter()
                 .map(|p| {
@@ -897,9 +897,9 @@ impl Pulls {
                 })
                 .collect(),
         );
-        // 136: one query reads every open pull request whole, when their
-        // list changed, while one out of draft waits on its conditions, or
-        // when one has nothing kept; a draft is read by the list alone.
+        // One query reads every open pull request whole, when their list
+        // changed, while one out of draft waits on its conditions, or when
+        // one has nothing kept; a draft is read by the list alone.
         let asks = ours.iter().any(|p| {
             !p.draft
                 && (changed
@@ -917,7 +917,7 @@ impl Pulls {
                     }
                 }
                 // GraphQL's allowance spent: the round passes the forge's
-                // part by, and the next discovery asks again (134).
+                // part by, and the next discovery asks again.
                 Err(e) if retry::limited(&e).is_some() => {
                     self.keep_readings(s, &t, branch, asked, &open, work.into_inner())?;
                     return Err(e);
@@ -932,7 +932,7 @@ impl Pulls {
                 ),
             }
         }
-        // 125: a group is taken whole, before any of it is considered alone.
+        // A group is taken whole, before any of it is considered alone.
         let groups = self.take_groups(s, forge, &t, &*pushed, branch, &ours, &latest, &log, &work);
         let Groups {
             taken,
@@ -952,9 +952,8 @@ impl Pulls {
             latest = self.latest_of(s, branch, &open)?;
         }
         for p in ours {
-            // 128: what sluice reads of one pull request, or cannot,
-            // decides that pull request alone; the next round reads it
-            // again.
+            // What sluice reads of one pull request, or cannot, decides
+            // that pull request alone; the next round reads it again.
             let step = || -> Result<Option<anyhow::Error>> {
                 let mut work = work.borrow_mut();
                 let r = work
@@ -1008,21 +1007,20 @@ impl Pulls {
         Ok(true)
     }
 
-    /// 120, 136 (design D5): after a round of `branch`, each pull request
-    /// a submit opened whose submission the round sent back, failed or in
-    /// conflict, marked a draft and shown held for the next submit, as the
-    /// next intake would show it, before any follower reads the pass. What
-    /// the round sent back is told by the entry the host keeps of each
-    /// request, which this pass's intake wrote, against its submission now;
-    /// the request is the one intake last listed, at that submission's
-    /// head. Nothing is asked of GitHub: no list, no query and no read of
-    /// one request, its timeline but where the host keeps none, so a round
-    /// that sent nothing back costs nothing (rule core.32). Its outcome
-    /// and comment are the round's delivery's (50, 51), and a request
-    /// opened by hand, which no submit holds, keeps them as they are
-    /// posted. When the request was last asked for, at which revision and
-    /// which version of the records, stands, so the next intake asks as it
-    /// would have.
+    /// After a round of `branch`, each pull request a submit opened whose
+    /// submission the round sent back, failed or in conflict, marked a
+    /// draft and shown held for the next submit, as the next intake would
+    /// show it, before any follower reads the pass. What the round sent
+    /// back is told by the entry the host keeps of each request, which this
+    /// pass's intake wrote, against its submission now; the request is the
+    /// one intake last listed, at that submission's head. Nothing is asked
+    /// of GitHub: no list, no query and no read of one request, its
+    /// timeline but where the host keeps none, so a round that sent nothing
+    /// back costs nothing. Its outcome and comment are the round's
+    /// delivery's, and a request opened by hand, which no submit holds,
+    /// keeps them as they are posted. When the request was last asked for,
+    /// at which revision and which version of the records, stands, so the
+    /// next intake asks as it would have.
     fn settle_in(&self, s: &Sluice<'_>, branch: &str) -> Result<()> {
         if self.away.locked().contains_key(branch) {
             return Ok(());
@@ -1131,13 +1129,12 @@ impl Pulls {
         })
     }
 
-    /// 136: keep what this pass asked and read of `branch`'s pull
-    /// requests: when it asked, at the branch's revision and its records'
-    /// version as they stand once intake wrote, so its own submissions and
-    /// withdrawals are no move; each open request's reading, with its
-    /// entry as it stands now; and nothing of a request no longer open. A
-    /// request this host's records hold at its head is followed no longer
-    /// (137, design D3).
+    /// Keep what this pass asked and read of `branch`'s pull requests: when
+    /// it asked, at the branch's revision and its records' version as they
+    /// stand once intake wrote, so its own submissions and withdrawals are
+    /// no move; each open request's reading, with its entry as it stands
+    /// now; and nothing of a request no longer open. A request this host's
+    /// records hold at its head is followed no longer.
     fn keep_readings(
         &self,
         s: &Sluice<'_>,
@@ -1166,10 +1163,10 @@ impl Pulls {
         })
     }
 
-    /// ADR 0044: post what pull request `p` shows of its submission: its
-    /// `sluice` check, with the report as its text once a result touches
-    /// it; the report as one comment in its conversation, edited in place;
-    /// and a check per required check per system.
+    /// Post what pull request `p` shows of its submission: its `sluice`
+    /// check, with the report as its text once a result touches it; the
+    /// report as one comment in its conversation, edited in place; and a
+    /// check per required check per system.
     #[allow(clippy::too_many_arguments)]
     fn show_report(
         &self,
@@ -1201,7 +1198,7 @@ impl Pulls {
 
         // The comment: by the id the host keeps, else found by its marker,
         // created at the first result, edited after, never posted twice,
-        // and edited only when what it says changed (136).
+        // and edited only when what it says changed.
         let said = digest(&text);
         let mine = match r.report {
             Some(id) => Some((id, r.report_said.clone())),
@@ -1233,15 +1230,14 @@ impl Pulls {
             None => {}
         }
 
-        // 118, 140: a landing beside had no check run or replayed on its
-        // head, so no check per required check says one was.
+        // A landing beside had no check run or replayed on its head, so no
+        // check per required check says one was.
         if matches!(view.standing, Stands::Landed { beside: true, .. }) {
             return Ok(());
         }
 
-        // A check per required check per system (many-hosts-3's C.5
-        // addition), posted only where it differs from what was last
-        // posted or read back.
+        // A check per required check per system, posted only where it differs
+        // from what was last posted or read back.
         let mut named = Vec::new();
         for row in &view.rows {
             let (name, posting) = render::row_check(row, &cx);
@@ -1256,8 +1252,8 @@ impl Pulls {
                 post_check(forge, repo, head, &name, &posting, r)?;
             }
         }
-        // 20: one this pull request's combination left shows no outcome
-        // of it; a check no longer among the rows waits again.
+        // One this pull request's combination left shows no outcome of it;
+        // a check no longer among the rows waits again.
         let waits = if view.standing == Stands::FormedAgain {
             "formed again"
         } else {
@@ -1306,14 +1302,14 @@ impl Pulls {
         r: &mut Reading,
     ) -> Result<Considered> {
         let here = place(p.number);
-        // D1: its queue on this host, as sluice's check on its head
-        // carries it, from its submission at that head, if any.
+        // Its queue on this host, as sluice's check on its head carries it,
+        // from its submission at that head, if any.
         let at = latest.filter(|e| e.head.0 == p.head);
         let queue = || queue_at(&self.peer.name, at, status);
         // A submit's pull request whose submission left the queue without
         // landing waits for its submitter's act, a submit or a person's
-        // ready mark, at or after the second it left: whatever its head,
-        // no round submits it in its agent's name before then (120, S56).
+        // ready mark, at or after the second it left: whatever its head, no
+        // round submits it in its agent's name before then.
         let from = submits(p);
         let held = is_held(p, latest, log, || timeline(forge, &t.repo, p.number, r))?;
         // Its draft shows the hold, and is not the hold: one GitHub
@@ -1328,10 +1324,9 @@ impl Pulls {
                 );
             }
         }
-        // Who withdrew a hand-opened pull request, when it was someone
-        // other than its own agent: it rests as one sent back does, and only
-        // its person's act, a new head or a ready mark, offers it again
-        // (120, C.5).
+        // Who withdrew a hand-opened pull request, when it was someone other
+        // than its own agent: it rests as one sent back does, and only its
+        // person's act, a new head or a ready mark, offers it again.
         let mut rests = None;
         if let Some(e) = at {
             match e.state {
@@ -1383,9 +1378,9 @@ impl Pulls {
         } else {
             self.conditions(forge, t, p, r)?
         };
-        // 128: a waiting pull request needs its head only for its
-        // forecast, and is shown waiting without one; one missing nothing
-        // is not submitted, and nothing new is posted on it.
+        // A waiting pull request needs its head only for its forecast, and
+        // is shown waiting without one; one missing nothing is not
+        // submitted, and nothing new is posted on it.
         if let Err(e) = self.fetch_head(pushed, p) {
             return Ok(Considered {
                 shown: (p.draft || !missing.is_empty() || group.is_some()).then(|| match group {
@@ -1396,8 +1391,7 @@ impl Pulls {
             });
         }
         if missing.is_empty() && group.is_none() {
-            // 23, 118, 120: its landing names the request's work by its
-            // title.
+            // Its landing names the request's work by its title.
             let accepted = s.submit(&SubmitRequest {
                 head: SubmitHead::Worktree(place(p.number)),
                 branch: branch.into(),
@@ -1464,8 +1458,8 @@ impl Pulls {
                 ),
             }));
         }
-        // 136: what was forecast stands while the branch, its records and
-        // the request do.
+        // What was forecast stands while the branch, its records and the
+        // request do.
         if let Some(forecast) = r.forecast.clone() {
             return Ok(match group {
                 Some(g) => waiting_in_group(branch, from, &missing, g, Some(forecast), queue()),
@@ -1512,9 +1506,9 @@ impl Pulls {
         .into())
     }
 
-    /// 136: what pull request `p` lacks before sluice takes it, as `r`
-    /// keeps it while it stands and lacks nothing; read again otherwise,
-    /// since another system's check moves nothing GitHub lists.
+    /// What pull request `p` lacks before sluice takes it, as `r` keeps it
+    /// while it stands and lacks nothing; read again otherwise, since
+    /// another system's check moves nothing GitHub lists.
     fn conditions(
         &self,
         forge: &dyn Forge,
@@ -1531,7 +1525,7 @@ impl Pulls {
     }
 
     /// What pull request `p` lacks before sluice takes it: out of draft,
-    /// and its reviews and checks on its head (C.7).
+    /// and its reviews and checks on its head.
     fn missing(&self, forge: &dyn Forge, t: &Target, p: &Pull) -> Result<Vec<String>> {
         let here = place(p.number);
         if p.draft {
@@ -1550,14 +1544,13 @@ impl Pulls {
         Ok(lacks(&t.conditions, p, &reviews, &checks))
     }
 
-    /// 125: each group of bound pull requests submitted whole, through one
-    /// group submit in its order, once every one of it is open, out of
-    /// draft, at its marked head and meeting its conditions; whether any
-    /// was, what each request of a group not taken waits for, and what
-    /// failed for each sluice could not read, which its group waits on
-    /// (128). A request is bound to the group its body marks it one of
-    /// while its head is the marked head and it has had no submission at
-    /// that head.
+    /// Each group of bound pull requests submitted whole, through one group
+    /// submit in its order, once every one of it is open, out of draft, at
+    /// its marked head and meeting its conditions; whether any was, what
+    /// each request of a group not taken waits for, and what failed for
+    /// each sluice could not read, which its group waits on. A request is
+    /// bound to the group its body marks it one of while its head is the
+    /// marked head and it has had no submission at that head.
     #[allow(clippy::too_many_arguments)]
     fn take_groups(
         &self,
@@ -1593,8 +1586,8 @@ impl Pulls {
             for (g, p) in members {
                 agree &= g.n == n && by_k.insert(g.k, p).is_none();
             }
-            // What each lacks: its submitter's act while it is held (120),
-            // else its conditions.
+            // What each lacks: its submitter's act while it is held, else
+            // its conditions.
             let mut missing = BTreeMap::new();
             for p in by_k.values() {
                 let mut work = work.borrow_mut();
@@ -1713,16 +1706,15 @@ impl Pulls {
         })
     }
 
-    /// 125: the act's pull requests, `acted`, each at the head the act
-    /// pushed and with when its last submission left the queue. When every
-    /// one meets its conditions there, the reviews and checks the branch
-    /// names, each is marked ready as one submit marks it and all are
-    /// queued in one write in the act's order, while the act holds intake's
-    /// lock, so no pass takes one of them alone (rules core.6, core.14).
-    /// Out of draft is the act's to give, so each is read as out of draft.
-    /// Otherwise none is marked ready, each ready one is marked a draft,
-    /// and none is queued: the refusal names each short of its conditions
-    /// (120).
+    /// The act's pull requests, `acted`, each at the head the act pushed
+    /// and with when its last submission left the queue. When every one
+    /// meets its conditions there, the reviews and checks the branch names,
+    /// each is marked ready as one submit marks it and all are queued in
+    /// one write in the act's order, while the act holds intake's lock, so
+    /// no pass takes one of them alone. Out of draft is the act's to give,
+    /// so each is read as out of draft. Otherwise none is marked ready,
+    /// each ready one is marked a draft, and none is queued: the refusal
+    /// names each short of its conditions.
     #[allow(clippy::too_many_arguments)]
     fn take_act(
         &self,
@@ -1837,9 +1829,9 @@ impl Pulls {
         Ok(Ok(opened))
     }
 
-    /// 125: each of a refused act's pull requests left a draft at its
-    /// head, so no round takes one of it alone, by its conditions or by its
-    /// group's marks, in its submitter's name (120).
+    /// Each of a refused act's pull requests left a draft at its head, so
+    /// no round takes one of it alone, by its conditions or by its group's
+    /// marks, in its submitter's name.
     fn leave_drafts(
         &self,
         forge: &dyn Forge,
@@ -1901,9 +1893,9 @@ impl Pulls {
     }
 }
 
-/// 136: sluice's check run `name` on `head` posted as `posting`, unless
-/// it reads so already: as `r` keeps what was last posted or read on that
-/// head, and as GitHub holds it where `r` keeps nothing of that head.
+/// Sluice's check run `name` on `head` posted as `posting`, unless it reads
+/// so already: as `r` keeps what was last posted or read on that head, and
+/// as GitHub holds it where `r` keeps nothing of that head.
 fn post_check(
     forge: &dyn Forge,
     repo: &Repo,
@@ -1937,7 +1929,7 @@ fn post_check(
 
 /// What pull request `p` lacks of `conditions` before sluice takes it, by
 /// `reviews` and the `checks` on its head: out of draft, and its reviews
-/// and checks (C.7).
+/// and checks.
 fn lacks(conditions: &Conditions, p: &Pull, reviews: &[Review], checks: &[Check]) -> Vec<String> {
     let mut missing = Vec::new();
     if p.draft {
@@ -1960,18 +1952,18 @@ fn lacks(conditions: &Conditions, p: &Pull, reviews: &[Review], checks: &[Check]
     missing
 }
 
-/// 136: whether pull request `p` waits on its conditions, as `r` read
-/// them: it has no submission at its head, and lacked something when last
-/// read, or was not read. Another system's check moves nothing GitHub
-/// lists, so such a request is read again at each discovery.
+/// Whether pull request `p` waits on its conditions, as `r` read them: it
+/// has no submission at its head, and lacked something when last read, or
+/// was not read. Another system's check moves nothing GitHub lists, so such
+/// a request is read again at each discovery.
 fn waits(p: &Pull, latest: Option<&Submission>, r: &Reading) -> bool {
     latest.is_none_or(|e| e.head.0 != p.head) && r.missing.as_ref().is_none_or(|m| !m.is_empty())
 }
 
-/// 136: fill `r` from `q`, the pull request as the one query read it
-/// whole, when it is at the head the list gave: what it lacks of
-/// `conditions`, its ready marks, and sluice's check runs on its head, so
-/// nothing of it is read alone this pass.
+/// Fill `r` from `q`, the pull request as the one query read it whole, when
+/// it is at the head the list gave: what it lacks of `conditions`, its
+/// ready marks, and sluice's check runs on its head, so nothing of it is
+/// read alone this pass.
 fn read_whole(r: &mut Reading, q: &Request, conditions: &Conditions) {
     if r.head != q.pull.head || r.draft != q.pull.draft {
         return;
@@ -2004,13 +1996,13 @@ fn entry(latest: Option<&Submission>) -> Option<(u64, String)> {
     latest.map(|e| (e.id, e.state.word().to_string()))
 }
 
-/// 136: what is known of `p` this pass. While its head, last change,
-/// draft mark and latest submission are as last read, the reading kept
-/// stands: what it lacked while the branch stands at the revision it was
-/// read at (`at_tip`), whose policy names the conditions, and its forecast
-/// while the branch's records stand too (`still`). Otherwise only what
-/// sluice posted on it and commented is carried on, and everything else is
-/// read again.
+/// What is known of `p` this pass. While its head, last change, draft
+/// mark and latest submission are as last read, the reading kept
+/// stands: what it lacked while the branch stands at the revision it
+/// was read at (`at_tip`), whose policy names the conditions, and its
+/// forecast while the branch's records stand too (`still`). Otherwise
+/// only what sluice posted on it and commented is carried on, and
+/// everything else is read again.
 fn standing(
     kept: &Readings,
     p: &Pull,
@@ -2054,9 +2046,9 @@ fn standing(
     }
 }
 
-/// 137, design D3: an open pull request at `head` as this host's own act
-/// on it knows it, `draft` or not, titled `title` and opened from `from`,
-/// with nothing yet read of it.
+/// An open pull request at `head` as this host's own act on it knows it,
+/// `draft` or not, titled `title` and opened from `from`, with nothing yet
+/// read of it.
 fn known(head: &str, draft: bool, title: &str, from: &str) -> Follow {
     Follow {
         read_at: None,
@@ -2128,7 +2120,7 @@ fn refusal_word(r: &SubmitRefusal) -> String {
 /// written by the act that submitted its pull request again, after the
 /// submit's ready mark; read as its leaving, it would hold the request
 /// that mark brought back, and intake would mark it a draft and withdraw
-/// the new submission (120, S56).
+/// the new submission.
 fn removal(log: &[sluice_core::records::LogLine], id: u64) -> Option<DateTime<Utc>> {
     let leaving = |l: &&sluice_core::records::LogLine| match &l.event {
         Event::Withdrawn { id: i, .. }
@@ -2146,10 +2138,9 @@ fn removal(log: &[sluice_core::records::LogLine], id: u64) -> Option<DateTime<Ut
         .map(|t| t.with_timezone(&Utc))
 }
 
-/// 120, 137: whether `e` was withdrawn by its host's hand-over of its
-/// branch's pull requests to another host, which holds no request: its
-/// withdrawal's record names the host it handed over to (record 0088 as
-/// amended, design D1).
+/// Whether `e` was withdrawn by its host's hand-over of its branch's pull
+/// requests to another host, which holds no request: its withdrawal's
+/// record names the host it handed over to.
 fn handed_over(e: &Submission) -> bool {
     let Some(w) = e.withdrawn.as_ref().filter(|_| e.state == State::Withdrawn) else {
         return false;
@@ -2158,7 +2149,7 @@ fn handed_over(e: &Submission) -> bool {
 }
 
 /// Who a resubmission's withdrawal names: the core withdraws the earlier
-/// submissions from a place as it queues its new one (47, 67).
+/// submissions from a place as it queues its new one.
 const RESUBMISSION: &str = "resubmission";
 
 /// What a pull request a submit opened or updated waits for once its
@@ -2186,10 +2177,9 @@ fn submits(p: &Pull) -> Option<&str> {
 /// its own agent withdrew it, before who that was.
 const WITHDRAWN_BY: &str = "withdrawn by ";
 
-/// Who withdrew `e`, when it was not its own agent: the operator, a
-/// planner or another agent, never intake, which withdraws a pull
-/// request's submission as its agent, and never a hand-over, which holds
-/// no request (120).
+/// Who withdrew `e`, when it was not its own agent: the operator, a planner
+/// or another agent, never intake, which withdraws a pull request's
+/// submission as its agent, and never a hand-over, which holds no request.
 fn withdrawn_by_another(e: &Submission) -> Option<&str> {
     e.withdrawn
         .as_ref()
@@ -2208,18 +2198,17 @@ fn withdrawer(by: &str) -> String {
 
 /// Out of the queue without landing: withdrawn, blamed or conflicting;
 /// never withdrawn for a hand-over of intake, which is none of these and
-/// holds no request: whichever host holds the mark takes it in again as
-/// its conditions hold, the host that withdrew it included (120, 137).
+/// holds no request: whichever host holds the mark takes it in again as its
+/// conditions hold, the host that withdrew it included.
 fn left_unlanded(e: &Submission) -> bool {
     matches!(e.state, State::Withdrawn | State::Failed | State::Conflict) && !handed_over(e)
 }
 
 /// Whether a submit's pull request `p` waits for its submitter's act: its
 /// latest submission, `latest`, left the queue without landing, and no
-/// ready mark has followed since (120, S56).
-/// `readied` reads when it was marked ready for review; a draft is held
-/// with no read, since only a ready mark, which ends its draft, lets it go
-/// (136).
+/// ready mark has followed since. `readied` reads when it was marked ready
+/// for review; a draft is held with no read, since only a ready mark, which
+/// ends its draft, lets it go.
 fn is_held(
     p: &Pull,
     latest: Option<&Submission>,
@@ -2237,8 +2226,8 @@ fn is_held(
     }
 }
 
-/// 136: when pull request `number` was marked ready for review, as `r`
-/// keeps its timeline while it stands, else read.
+/// When pull request `number` was marked ready for review, as `r` keeps its
+/// timeline while it stands, else read.
 fn timeline(
     forge: &dyn Forge,
     repo: &Repo,
@@ -2353,12 +2342,12 @@ fn next_submit(branch: &str, from: &str) -> String {
     )
 }
 
-/// D1: where the block that carries a request's queue opens in sluice's
-/// check's summary, an HTML comment GitHub's Markdown hides.
+/// Where the block that carries a request's queue opens in sluice's check's
+/// summary, an HTML comment GitHub's Markdown hides.
 const QUEUE_BLOCK: &str = "<!-- sluice:queue ";
 
-/// 6, 7: the submissions ahead of `e` in its branch's queue as `status`
-/// reads it, in the order a round takes them (D1).
+/// The submissions ahead of `e` in its branch's queue as `status` reads it,
+/// in the order a round takes them.
 fn ahead_in<'a>(e: &Submission, status: &'a sluice_core::Status) -> Vec<&'a Submission> {
     status
         .ahead_of(e.id)
@@ -2367,11 +2356,11 @@ fn ahead_in<'a>(e: &Submission, status: &'a sluice_core::Status) -> Vec<&'a Subm
         .collect()
 }
 
-/// D1: a pull request's queue on `host`, as sluice's check on its head
-/// carries it: `at` is the submission of the request at that head that
-/// `host`'s records hold, if any, and `status` the branch's queue there,
-/// which gives those ahead of it, in queue order, while it is in the
-/// queue. It waits for nothing until a waiting check names what.
+/// A pull request's queue on `host`, as sluice's check on its head carries
+/// it: `at` is the submission of the request at that head that `host`'s
+/// records hold, if any, and `status` the branch's queue there, which gives
+/// those ahead of it, in queue order, while it is in the queue. It waits
+/// for nothing until a waiting check names what.
 fn queue_at(host: &str, at: Option<&Submission>, status: &sluice_core::Status) -> Queue {
     let ahead = match at {
         Some(e) if !e.state.is_out() => ahead_in(e, status)
@@ -2393,15 +2382,15 @@ fn queue_at(host: &str, at: Option<&Submission>, status: &sluice_core::Status) -
     }
 }
 
-/// D1: the queue a check's summary carries in its last block; `None`
-/// where it carries none, or where that block does not read.
+/// The queue a check's summary carries in its last block; `None` where it
+/// carries none, or where that block does not read.
 pub fn queue_of(summary: &str) -> Option<Queue> {
     let rest = &summary[summary.rfind(QUEUE_BLOCK)? + QUEUE_BLOCK.len()..];
     serde_json::from_str(&rest[..rest.find(" -->")?]).ok()
 }
 
-/// What sluice's check on a pull request's head says of it, for a host
-/// that follows it across hosts (137, C.5).
+/// What sluice's check on a pull request's head says of it, for a host that
+/// follows it across hosts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Told {
     /// Not decided, or not taken in.
@@ -2411,16 +2400,15 @@ enum Told {
     SentBack {
         conflict: bool,
     },
-    /// Held for [`NEXT_SUBMIT`], its submission having left the queue
-    /// (120; record 0096).
+    /// Held for [`NEXT_SUBMIT`], its submission having left the queue.
     Held,
 }
 
-/// Design D6: the fields decide over the words. A check is read from its
-/// block alone: waiting for the next submit is held, taken in and
-/// `failed` or `conflict` is sent back, `landed` is landed, and anything
-/// else is open, whatever GitHub kept of a run it completed earlier or
-/// the check's title says. A check with no block is open.
+/// The fields decide over the words. A check is read from its block alone:
+/// waiting for the next submit is held, taken in and `failed` or `conflict`
+/// is sent back, `landed` is landed, and anything else is open, whatever
+/// GitHub kept of a run it completed earlier or the check's title says. A
+/// check with no block is open.
 fn told(posting: Option<&Posting>) -> Told {
     let Some(q) = posting.and_then(|p| queue_of(&p.summary)) else {
         return Told::Open;
@@ -2436,7 +2424,7 @@ fn told(posting: Option<&Posting>) -> Told {
     }
 }
 
-/// D1: a check's summary as a person reads it, its block left out.
+/// A check's summary as a person reads it, its block left out.
 fn words(summary: &str) -> String {
     summary
         .lines()
@@ -2447,10 +2435,10 @@ fn words(summary: &str) -> String {
         .to_string()
 }
 
-/// D1: a check's summary: a first line naming the request's submission
-/// on the posting host, or that it waits to be taken in there; `words`;
-/// and the block that carries `queue`, its `>` escaped so that no field
-/// ends the comment.
+/// A check's summary: a first line naming the request's submission on
+/// the posting host, or that it waits to be taken in there; `words`; and
+/// the block that carries `queue`, its `>` escaped so that no field ends
+/// the comment.
 fn summed(queue: &Queue, words: &str) -> String {
     let first = first_line(queue);
     let fields = serde_json::to_string(queue)
@@ -2459,8 +2447,8 @@ fn summed(queue: &Queue, words: &str) -> String {
     format!("{first}\n\n{words}\n\n{QUEUE_BLOCK}{fields} -->")
 }
 
-/// D1: a check's first line: the request's submission on the posting
-/// host, or that it waits to be taken in there.
+/// A check's first line: the request's submission on the posting host, or
+/// that it waits to be taken in there.
 fn first_line(queue: &Queue) -> String {
     match queue.submission.filter(|_| queue.taken_in) {
         Some(n) => format!("Submission {n} on {}.", queue.host),
@@ -2523,9 +2511,9 @@ fn waiting_words(
     (title, vec![words], waits_for)
 }
 
-/// What a waiting pull request into `branch` shows: `from` is the branch
-/// a submit's pull request is submitted from, and `queue` its queue on
-/// the host that posts it (D1).
+/// What a waiting pull request into `branch` shows: `from` is the branch a
+/// submit's pull request is submitted from, and `queue` its queue on the
+/// host that posts it.
 fn waiting(
     branch: &str,
     from: Option<&str>,
@@ -2551,10 +2539,9 @@ fn waiting(
     }
 }
 
-/// 125: one of a group intake has not taken, which waits for what it
-/// lacks itself, or else for the rest of its group: `from` is the branch
-/// it is submitted from, and `queue` its queue on the host that posts it
-/// (D1).
+/// One of a group intake has not taken, which waits for what it lacks
+/// itself, or else for the rest of its group: `from` is the branch it is
+/// submitted from, and `queue` its queue on the host that posts it.
 fn waiting_in_group(
     branch: &str,
     from: Option<&str>,
@@ -2597,8 +2584,8 @@ fn waiting_in_group(
     }
 }
 
-/// A pull request queued on `branch` behind `ahead`, as each is named on
-/// a pull request: `queue` is its queue on the host that posts it (D1).
+/// A pull request queued on `branch` behind `ahead`, as each is named on a
+/// pull request: `queue` is its queue on the host that posts it.
 fn queued(branch: &str, ahead: &[String], queue: Queue) -> Shown {
     let title = if ahead.is_empty() {
         format!("queued: next on {branch}")
@@ -2620,8 +2607,8 @@ fn queued(branch: &str, ahead: &[String], queue: Queue) -> Shown {
 }
 
 /// A submitted pull request's state in the queue, `status` the branch's
-/// queue, whose order names what it is queued behind: `queue` is its
-/// queue on the host that posts it (D1).
+/// queue, whose order names what it is queued behind: `queue` is its queue
+/// on the host that posts it.
 fn queue_shown(
     branch: &str,
     e: &Submission,
@@ -2662,11 +2649,10 @@ fn queue_shown(
 enum Outcome {
     Landed {
         landed_as: Rev,
-        /// 140: beside the queue, with no check run.
+        /// Beside the queue, with no check run.
         beside: bool,
-        /// 140: beside the queue, the result that covers the revision it
-        /// landed on; `None` otherwise, and in outcomes recorded before it
-        /// (record 0083).
+        /// Beside the queue, the result that covers the revision it landed
+        /// on; `None` otherwise, and in outcomes recorded before it.
         covered_by: Option<CoveringVerdict>,
     },
     Failed {
@@ -2680,7 +2666,7 @@ enum Outcome {
         paths: Vec<String>,
         with: Vec<String>,
     },
-    /// 152, record 0124 (design D10): the forge refused its landing.
+    /// The forge refused its landing.
     Refused { words: String },
 }
 
@@ -2766,8 +2752,8 @@ impl Outcome {
     }
 }
 
-/// What became of a submission, on its pull request: `queue` is its
-/// queue on the host that posts it (D1).
+/// What became of a submission, on its pull request: `queue` is its queue
+/// on the host that posts it.
 fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue: Queue) -> Shown {
     let (status, title, summary) = match o {
         Outcome::Landed {
@@ -2779,9 +2765,9 @@ fn outcome_shown(branch: &str, o: &Outcome, names: &BTreeMap<u64, String>, queue
             format!("landed as {}", landed_as.short()),
             format!("Landed on {branch} as `{}`.", landed_as.short()),
         ),
-        // 140: no required check reads its changes; the result that
-        // covers it named as its landing commit names it (23; record
-        // 0083), where the outcome carries it.
+        // No required check reads its changes; the result that covers it
+        // named as its landing commit names it, where the outcome
+        // carries it.
         Outcome::Landed {
             landed_as,
             beside: true,
@@ -2930,7 +2916,7 @@ fn comment(
 
 /// The branch seam, each branch read once: an intake pass reads the branch
 /// for each pull request it forecasts and submits, and one fetch serves
-/// them all. Built for one pass, so no revision outlives it (rule core.14).
+/// them all. Built for one pass, so no revision outlives it.
 struct ReadOnce<'a> {
     branch: &'a dyn Branch,
     read: Mutex<BTreeMap<String, Option<Rev>>>,
@@ -3003,8 +2989,8 @@ fn once<'a>(seams: Seams<'a>, memo: &'a ReadOnce<'a>) -> Seams<'a> {
     }
 }
 
-/// 137 (design D25): `rows` with `lead`, the host that keeps their
-/// branch; `None` where there are none.
+/// `rows` with `lead`, the host that keeps their branch; `None` where there
+/// are none.
 fn across_of(lead: Option<String>, rows: Vec<AcrossRow>) -> Option<Across> {
     (!rows.is_empty()).then(|| Across {
         taken_in_by: lead.map(|host| TakenInBy { host }),
@@ -3023,7 +3009,7 @@ impl crate::PullRequests for Pulls {
 
     fn across(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<Option<Across>> {
         let s = Sluice::new(seams, clock);
-        // Design D25: a branch on its remote that this host does not keep.
+        // A branch on its remote that this host does not keep.
         let Some((t, lead)) = self.away_from(&s, branch)? else {
             return Ok(None);
         };
@@ -3052,8 +3038,8 @@ impl crate::PullRequests for Pulls {
                 None => kept,
             }
         };
-        // 137: one read merged or closed is kept until a status or a wait
-        // has said so, which lets it go; one the queue holds at its head
+        // One read merged or closed is kept until a status or a wait has
+        // said so, which lets it go; one the queue holds at its head
         // goes now.
         let (rows, _) = self.across_rows(&s, branch, follows, read)?;
         let held: Vec<u64> = self
@@ -3074,13 +3060,12 @@ impl crate::PullRequests for Pulls {
         clock: &dyn Clock,
         branch: &str,
     ) -> Result<Option<Across>> {
-        // 129: the branch's policy read from git once while its revision
-        // stands, across the reader's ticks.
+        // The branch's policy read from git once while its revision stands,
+        // across the reader's ticks.
         let s = Sluice::new(seams, clock).keeping(&self.policies);
-        // Design D25: a branch on its remote that this host does not keep,
-        // and the lead its records name, read with no process: the rows are
-        // read again only once the kept follows or the lead moved (rule
-        // core.31).
+        // A branch on its remote that this host does not keep, and the lead
+        // its records name, read with no process: the rows are read again
+        // only once the kept follows or the lead moved.
         let away = self.away_from(&s, branch)?;
         let Some(((t, lead), modified)) = away.and_then(|(t, lead)| {
             let modified = self.kept.follows_modified(&t.repo, branch)?;
@@ -3096,9 +3081,8 @@ impl crate::PullRequests for Pulls {
         }
         let follows = self.kept.follows(&t.repo, branch).requests;
         let (rows, gone) = self.across_rows(&s, branch, follows, |_, kept| kept)?;
-        // 137 (design D3): what a status shows of one read merged or closed
-        // says so once: it is followed no longer, and the next status shows
-        // no row for it.
+        // What a status shows of one read merged or closed says so once: it
+        // is followed no longer, and the next status shows no row for it.
         self.unfollow(&t.repo, branch, &gone);
         let across = across_of(lead.clone(), rows);
         self.kept_across.locked().insert(
@@ -3116,9 +3100,9 @@ impl crate::PullRequests for Pulls {
         let Some(default) = self.refs.default_branch()? else {
             return Ok(Vec::new());
         };
-        // 129: at its revision as the host holds it, with no fetch, and
-        // read from git once while that revision stands, its refusal in
-        // the same words; a read that failed is made again.
+        // At its revision as the host holds it, with no fetch, and read
+        // from git once while that revision stands, its refusal in the same
+        // words; a read that failed is made again.
         let Some(rev) = seams.branch.held(&default)? else {
             return Ok(Vec::new());
         };
@@ -3156,7 +3140,7 @@ impl crate::PullRequests for Pulls {
         names.dedup();
         // A branch refused alone, one taking pull requests on records each
         // host keeps among them, is passed by: its round and its status say
-        // its refusal (137; design D22).
+        // its refusal.
         let mut out = Vec::new();
         for n in names {
             if let Ok(Some(r)) = policy.rules_for(&n) {
@@ -3237,7 +3221,7 @@ impl crate::PullRequests for Pulls {
         subjects: &[String],
         branch: &str,
     ) -> Result<Result<Vec<Opened>, GroupRefused>> {
-        // 125: one subject per worktree, in their order, or none.
+        // One subject per worktree, in their order, or none.
         let subjects: Vec<Option<&str>> = if subjects.is_empty() {
             vec![None; worktrees.len()]
         } else if subjects.len() == worktrees.len() {
@@ -3287,8 +3271,8 @@ impl crate::PullRequests for Pulls {
             .find_map(|x| number(&x.from.worktree)))
     }
 
-    /// Record 0130 D3: one read of the pull request, conditional as every
-    /// read is and kept for the follows after it (136; rule core.32).
+    /// One read of the pull request, conditional as every read is and kept
+    /// for the follows after it.
     fn holds(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str, n: u64) -> Result<bool> {
         let s = Sluice::new(seams, clock);
         let Some(t) = self.target(&s, branch)? else {
@@ -3320,13 +3304,13 @@ impl crate::PullRequests for Pulls {
             bail!("{branch} takes no pull requests");
         };
         let forge = self.forge(branch)?;
-        // 136: GitHub is asked about the request no more often than once
-        // in a quarter of the host's interval; between, what it last said.
+        // GitHub is asked about the request no more often than once in a
+        // quarter of the host's interval; between, what it last said.
         let now = clock.now();
-        // 137 (design D25): a branch another host keeps on its remote, as
-        // its records name their lead, is followed by GitHub's word and
-        // sluice's check on the request's head at the host's one pace,
-        // naming that host; a wait runs no intake to find it so.
+        // A branch another host keeps on its remote, as its records name
+        // their lead, is followed by GitHub's word and sluice's check on
+        // the request's head at the host's one pace, naming that host; a
+        // wait runs no intake to find it so.
         match self.kept_elsewhere(&s, &t, branch)? {
             Some(keeper) => {
                 self.away
@@ -3339,9 +3323,9 @@ impl crate::PullRequests for Pulls {
             }
         }
         // What GitHub last said stands only while the request's entry here
-        // stands as it was then: once its entry moved, as a closing read
-        // at a discovery withdraws it, the request is read again (rule
-        // core.32), so no wait decides on what GitHub said before it.
+        // stands as it was then: once its entry moved, as a closing read at
+        // a discovery withdraws it, the request is read again, so no wait
+        // decides on what GitHub said before it.
         let latest = self.latest_of(&s, branch, &[place(n)])?.remove(&place(n));
         let entry = entry_of(latest.as_ref());
         let fresh = self
@@ -3396,12 +3380,12 @@ impl crate::PullRequests for Pulls {
             }
         }
         if !pull.as_ref().is_some_and(|p| p.open) {
-            // 122: closed as the branch took its head, whichever landing
-            // took it: landed, as the commit that landed it. The branch is
-            // read as a round reads it, from its remote, never from the
-            // host's copy alone, which no fetch may have moved since another
-            // queue's landing closed it; a read that fails is the follow's
-            // error, never a closing (record 0100 D5; rule core.48).
+            // Closed as the branch took its head, whichever landing took it:
+            // landed, as the commit that landed it. The branch is read as a
+            // round reads it, from its remote, never from the host's copy
+            // alone, which no fetch may have moved since another queue's
+            // landing closed it; a read that fails is the follow's error,
+            // never a closing.
             if let Some(e) = latest.filter(|e| e.state != State::Landed) {
                 let branches = s.seams().branch;
                 let to = match branches.read(branch)? {
@@ -3425,8 +3409,7 @@ impl crate::PullRequests for Pulls {
         let submission = latest
             .filter(|e| !e.state.is_out() && pull.as_ref().is_some_and(|p| p.head == e.head.0));
         let names = names(&status.submissions);
-        // As this process last showed it, else as the host last posted it
-        // (136).
+        // As this process last showed it, else as the host last posted it.
         let shown = (self.shown.locked().get(&n))
             .map(|shown| (shown.posting.title.clone(), shown.lines.clone()));
         let (title, lines) = match shown {
@@ -3458,21 +3441,21 @@ impl crate::PullRequests for Pulls {
     }
 }
 
-/// 137: where a pull request at `head` stands, read on a host that does
-/// not take its branch's pull requests in, from `posting`, sluice's check
-/// on its head, as [`told`] reads it, and its draft mark, never from the
-/// check's status: GitHub keeps a check run completed once it was, and
-/// takes only the words of a queued or in-progress posting after
-/// (switchboard-kit #268; record 0096). Landed is landed, and failed or in
-/// conflict sent back. Held for the next submit is sent back while the
-/// pull request is a draft, which only a ready mark ends, the next
-/// submit's or a person's; once one has, the request has had its
-/// submitter's act and waits for `host`, which the branch's intake mark
-/// names, to take it in again (120, C.5). Anything else is open as the
-/// check says, with the queue it carries and its words beneath, the first
-/// line, which says the same as the queue, left out (design D2, D5); no
-/// check is open and `waiting`. Its `taken_in_by` is left for the caller,
-/// which reads the branch's records for the host that keeps it.
+/// Where a pull request at `head` stands, read on a host that does not take
+/// its branch's pull requests in, from `posting`, sluice's check on its
+/// head, as [`told`] reads it, and its draft mark, never from the check's
+/// status (`a-host-follows-a-request-by-sluices-check-on-its-head`): GitHub
+/// keeps a check run completed once it was, and takes only the words of a
+/// queued or in-progress posting after (switchboard-kit #268). Landed is
+/// landed, and failed or in conflict sent back. Held for the next submit is
+/// sent back while the pull request is a draft, which only a ready mark
+/// ends, the next submit's or a person's; once one has, the request has had
+/// its submitter's act and waits for `host`, which the branch's intake mark
+/// names, to take it in again. Anything else is open as the check says,
+/// with the queue it carries and its words beneath, the first line, which
+/// says the same as the queue, left out; no check is open and `waiting`.
+/// Its `taken_in_by` is left for the caller, which reads the branch's
+/// records for the host that keeps it.
 fn as_its_check_says(
     posting: Option<Posting>,
     head: &str,
@@ -3526,10 +3509,10 @@ fn as_its_check_says(
     }
 }
 
-/// 137: a pull request at `head` landed, while another host takes its
-/// branch's pull requests in: titled and summed up as `posting`, sluice's
-/// check on its head, says, where it says it landed, and `landed` with no
-/// summary otherwise (124; record 0096).
+/// A pull request at `head` landed, while another host takes its
+/// branch's pull requests in: titled and summed up as `posting`,
+/// sluice's check on its head, says, where it says it landed, and
+/// `landed` with no summary otherwise.
 fn landed_as_it_says(posting: Option<Posting>, head: &str, draft: bool) -> Followed {
     let (title, summary) = posting
         .filter(|p| p.title.starts_with("landed"))
@@ -3548,8 +3531,7 @@ fn landed_as_it_says(posting: Option<Posting>, head: &str, draft: bool) -> Follo
 /// Whether `posting`, sluice's check on an open pull request at `head`,
 /// says it was sent back, blamed or in conflict, or held for the next
 /// submit, draft or not: [`as_its_check_says`] read as of a draft, whose
-/// held row is sent back, so the reading names no host (120, C.5; record
-/// 0096).
+/// held row is sent back, so the reading names no host.
 fn sent_back_or_held(posting: Option<Posting>, head: &str) -> bool {
     matches!(
         as_its_check_says(posting, head, true, None),
@@ -3558,16 +3540,15 @@ fn sent_back_or_held(posting: Option<Posting>, head: &str) -> bool {
 }
 
 impl Pulls {
-    /// 137: where pull request `n` into `branch` stands while `host`
-    /// takes its pull requests in: by GitHub's word and sluice's check on
-    /// its head, which that host posts, as the host's kept follows hold
-    /// them, read again only once a quarter of the host's interval has
-    /// passed since any process of the host read them (136; design D4).
-    /// Merged is landed, and closed and not merged is closed; otherwise it
-    /// is as [`as_its_check_says`] reads the check, never as the conclusion
-    /// GitHub keeps for it (record 0096). A request said to be landed or
-    /// closed is followed no longer (design D3). One still open names
-    /// `host`, the host that keeps the branch (design D25).
+    /// Where pull request `n` into `branch` stands while `host` takes its
+    /// pull requests in: by GitHub's word and sluice's check on its head,
+    /// which that host posts, as the host's kept follows hold them, read
+    /// again only once a quarter of the host's interval has passed since
+    /// any process of the host read them. Merged is landed, and closed and
+    /// not merged is closed; otherwise it is as [`as_its_check_says`] reads
+    /// the check, never as the conclusion GitHub keeps for it. A request
+    /// said to be landed or closed is followed no longer. One still open
+    /// names `host`, the host that keeps the branch.
     fn follow_across(
         &self,
         forge: &dyn Forge,
@@ -3603,15 +3584,14 @@ impl Pulls {
         Ok(followed)
     }
 
-    /// 136, 137, design D4: pull request `n` into `branch` and sluice's
-    /// check on its head as the host's kept follows hold them, where a
-    /// process of the host read them within a quarter of its interval;
-    /// otherwise read from GitHub, each read conditional on the answer the
-    /// host keeps for its address, and kept for every process of the host.
-    /// The process that finds the read due claims it under the follows'
-    /// lock, so no two read it in one quarter, and gives the claim back
-    /// where its read failed. `None`: GitHub has no such pull request, and
-    /// it is followed no longer.
+    /// Pull request `n` into `branch` and sluice's check on its head as the
+    /// host's kept follows hold them, where a process of the host read them
+    /// within a quarter of its interval; otherwise read from GitHub, each
+    /// read conditional on the answer the host keeps for its address, and
+    /// kept for every process of the host. The process that finds the read
+    /// due claims it under the follows' lock, so no two read it in one
+    /// quarter, and gives the claim back where its read failed. `None`:
+    /// GitHub has no such pull request, and it is followed no longer.
     fn read_followed(
         &self,
         forge: &dyn Forge,
@@ -3666,10 +3646,10 @@ impl Pulls {
                 return Err(e);
             }
         };
-        // 137 (design D3): what was read is kept only into the follow this
-        // read claimed. A status or a wait that let the request go while
-        // it was read has said its end, so it stays let go; a process that
-        // followed it again or read it since keeps what it wrote.
+        // What was read is kept only into the follow this read claimed. A
+        // status or a wait that let the request go while it was read has
+        // said its end, so it stays let go; a process that followed it
+        // again or read it since keeps what it wrote.
         self.kept.change_follows(repo, branch, |follows| {
             match (&read, follows.requests.get_mut(&n)) {
                 (Some(f), Some(kept)) if kept.read_at == Some(now) => *kept = f.clone(),
@@ -3682,10 +3662,10 @@ impl Pulls {
         Ok(read)
     }
 
-    /// 137, design D3: follow each of `known` into `branch`, by number, as
-    /// this host's own act on it left it: what was read of one at the same
-    /// head stands, and the next process to follow one at a new head reads
-    /// it. A follow that could not be kept is warned of, and the act stands.
+    /// Follow each of `known` into `branch`, by number, as this host's own
+    /// act on it left it: what was read of one at the same head stands, and
+    /// the next process to follow one at a new head reads it. A follow that
+    /// could not be kept is warned of, and the act stands.
     fn follow_known(&self, repo: &Repo, branch: &str, known: Vec<(u64, Follow)>) {
         let kept = self.kept.change_follows(repo, branch, |follows| {
             for (n, k) in known {
@@ -3711,13 +3691,13 @@ impl Pulls {
         }
     }
 
-    /// 137, design D5: a row for each of `follows` into `branch` whose
-    /// submission this host's queue does not hold at its head, as `read`
-    /// gives it from what was kept of it, and the numbers to follow no
-    /// longer: those the queue holds at their head, and those found merged
-    /// or closed, which are shown `landed` or `closed without landing`.
-    /// "Held" is the request's latest submission here at its
-    /// head, in any state, past one this host handed over.
+    /// A row for each of `follows` into `branch` whose submission this
+    /// host's queue does not hold at its head, as `read` gives it from what
+    /// was kept of it, and the numbers to follow no longer: those the queue
+    /// holds at their head, and those found merged or closed, which are
+    /// shown `landed` or `closed without landing`. "Held" is the request's
+    /// latest submission here at its head, in any state, past one this host
+    /// handed over.
     fn across_rows(
         &self,
         s: &Sluice<'_>,
@@ -3730,7 +3710,7 @@ impl Pulls {
         let held = |n: u64, head: &str| latest.get(&place(n)).is_some_and(|e| e.head.0 == head);
         let (mut rows, mut gone) = (Vec::new(), Vec::new());
         for (n, kept) in follows {
-            // 137: one the branch's queue holds at its head is followed no
+            // One the branch's queue holds at its head is followed no
             // longer; the queue shows it.
             if held(n, &kept.head) {
                 gone.push(n);
@@ -3741,7 +3721,7 @@ impl Pulls {
                 gone.push(n);
                 continue;
             }
-            // Design D6: the check's fields decide over its words.
+            // The check's fields decide over its words.
             let posting = f.check.as_ref().map(|p| &p.posting);
             let state = if f.merged || told(posting) == Told::Landed {
                 gone.push(n);
@@ -3766,11 +3746,11 @@ impl Pulls {
         Ok((rows, gone))
     }
 
-    /// 72, 137 (design D25): `branch`'s pull requests and where they are,
-    /// where its records are on its remote and this host does not keep it,
-    /// with the host its records name as keeping it, `None` where none
-    /// does yet; `None` where the branch takes none, its records are each
-    /// host's own, or this host keeps it.
+    /// `branch`'s pull requests and where they are, where its records are
+    /// on its remote and this host does not keep it, with the host its
+    /// records name as keeping it, `None` where none does yet; `None` where
+    /// the branch takes none, its records are each host's own, or this host
+    /// keeps it.
     fn away_from(&self, s: &Sluice<'_>, branch: &str) -> Result<Option<(Target, Option<String>)>> {
         let Some(t) = self.target(s, branch)? else {
             return Ok(None);
@@ -3778,11 +3758,11 @@ impl Pulls {
         Ok(self.kept_elsewhere(s, &t, branch)?.map(|lead| (t, lead)))
     }
 
-    /// 137 (design D25): where `t`'s branch's records are on its remote
-    /// and this host does not keep it, the host those records name as
-    /// keeping it, as this host last fetched them, `None` where none does
-    /// yet; `None` (the outer) where this host keeps it or each host keeps
-    /// its own. Read with nothing written, so a wait may ask it.
+    /// Where `t`'s branch's records are on its remote and this host does
+    /// not keep it, the host those records name as keeping it, as this host
+    /// last fetched them, `None` where none does yet; `None` (the outer)
+    /// where this host keeps it or each host keeps its own. Read with
+    /// nothing written, so a wait may ask it.
     fn kept_elsewhere(
         &self,
         s: &Sluice<'_>,
@@ -3796,9 +3776,9 @@ impl Pulls {
         Ok((lead.as_deref() != Some(self.peer.name.as_str())).then_some(lead))
     }
 
-    /// 137, design D3: follow `numbers` into `branch` no longer, writing
-    /// the kept follows only where they hold one of them; one that could
-    /// not be let go is warned of.
+    /// Follow `numbers` into `branch` no longer, writing the kept follows
+    /// only where they hold one of them; one that could not be let go is
+    /// warned of.
     fn unfollow(&self, repo: &Repo, branch: &str, numbers: &[u64]) {
         let follows = self.kept.follows(repo, branch);
         if !numbers.iter().any(|n| follows.requests.contains_key(n)) {
@@ -3814,18 +3794,17 @@ impl Pulls {
         }
     }
 
-    /// 125: every head read before anything is pushed, and a refusal for
-    /// each refused; then, in order, each request marked one of the group
-    /// before its head reaches it: an open request's description written
-    /// for its head before its branch is pushed, a new one opened a draft
-    /// with it once its branch is. Then the group is taken whole or left
-    /// drafts ([`Pulls::take_act`]). One head is marked one of no group and
-    /// marked ready, for intake to take on its conditions. Each head's of
+    /// Every head read before anything is pushed, and a refusal for each
+    /// refused; then, in order, each request marked one of the group before
+    /// its head reaches it: an open request's description written for its
+    /// head before its branch is pushed, a new one opened a draft with it
+    /// once its branch is. Then the group is taken whole or left drafts
+    /// ([`Pulls::take_act`]). One head is marked one of no group and marked
+    /// ready, for intake to take on its conditions. Each head's of
     /// `subjects`, one per head, titles its request where given. A worktree
-    /// is read through the driver's session; a branch named (124), through
-    /// the core's, the branch as its remote holds it, so nothing of the
-    /// folder the command runs in is read and nothing is pushed (record
-    /// 0090; rule core.50).
+    /// is read through the driver's session; a branch named, through the
+    /// core's, the branch as its remote holds it, so nothing of the folder
+    /// the command runs in is read and nothing is pushed.
     fn opening(
         &self,
         seams: Seams<'_>,
@@ -3878,9 +3857,9 @@ impl Pulls {
         let (Some(t), true) = (target, refused.is_empty()) else {
             return Ok(Err(GroupRefused::Worktrees(refused)));
         };
-        // ADR 0050: refused before anything is pushed or opened, each place
-        // its runner keeps a required check out of CI in; a branch named
-        // has no place to ask, and is taken with nothing asked.
+        // Refused before anything is pushed or opened, each place its
+        // runner keeps a required check out of CI in; a branch named has no
+        // place to ask, and is taken with nothing asked.
         let mut warnings = Vec::new();
         for (name, session, _) in &read {
             match s.check_kept_out(session, branch, &t.tip)? {
@@ -3893,9 +3872,9 @@ impl Pulls {
         }
         let forge = self.forge(branch)?;
         let _lock = self.wait_lock(branch)?;
-        // 124, 1: a branch sluice lands on is asked for as its remote holds
-        // it, and nothing is pushed; only a branch it lands on nowhere is.
-        // A branch named was read so already.
+        // A branch sluice lands on is asked for as its remote holds it, and
+        // nothing is pushed; only a branch it lands on nowhere is. A branch
+        // named was read so already.
         let submitted = read
             .iter()
             .map(|(_, session, named)| match named {
@@ -3931,17 +3910,16 @@ impl Pulls {
             let existing = open
                 .iter()
                 .find(|p| p.head_ref == head_ref && p.from_repo(&t.repo));
-            // C.5: the description of the head submitted, its commits'
-            // messages as many as GitHub holds; the head is in the
-            // repository's objects before it is pushed.
+            // The description of the head submitted, its commits' messages
+            // as many as GitHub holds; the head is in the repository's
+            // objects before it is pushed.
             let messages = self.refs.messages(&t.tip, head)?;
             let compare = compare_address(&t.repo, branch, &head_ref);
             let body = description(&messages, agent, group.as_ref(), &compare);
             let (pull, word) = match existing {
                 Some(p) => {
-                    // C.5 pull request, 120: a subject retitles a request
-                    // sluice opened, never one a person opened; none leaves
-                    // the title as it is.
+                    // A subject retitles a request sluice opened, never one
+                    // a person opened; none leaves the title as it is.
                     let title = match subject {
                         Some(s) if s != p.title && p.author == forge.login(&t.repo)? => Some(s),
                         _ => None,
@@ -3962,11 +3940,12 @@ impl Pulls {
                 }
                 None => {
                     push()?;
-                    // C.5 pull request: titled by what lands, the subject
-                    // or the branch's name, never a commit's message.
+                    // Titled by what lands, the subject or the branch's name,
+                    // never a commit's message
+                    // (`a-request-sluice-opens-is-titled-by-what-lands`).
                     let title = subject.unwrap_or(&head_ref);
                     // A group's request is opened a draft, which the act
-                    // marks ready only once it takes the group (125).
+                    // marks ready only once it takes the group.
                     let p = forge.open(&t.repo, branch, &head_ref, title, &body, n > 1)?;
                     (p, "opened")
                 }
@@ -3976,10 +3955,10 @@ impl Pulls {
             if !submitted.from_remote {
                 said = format!("pushed {head_ref} · {said}");
             }
-            // The submit is its submitter's act (120). The submission on an
-            // older head leaves the queue, withdrawn by the submit itself
-            // (67), and a ready mark follows the latest leaving, so intake
-            // reads the act as given.
+            // The submit is its submitter's act. The submission on an older
+            // head leaves the queue, withdrawn by the submit itself, and a
+            // ready mark follows the latest leaving, so intake reads the
+            // act as given.
             let here = place(number);
             let latest = s.latest_of(branch, std::slice::from_ref(&here))?;
             if let Some(e) = latest
@@ -3998,18 +3977,18 @@ impl Pulls {
                 .remove(&here);
             let log = Line::read_log(&s.seams().state.read(branch)?)?;
             let left = latest.filter(left_unlanded).map(|e| acts_from(&log, &e));
-            // 120, C.5: a submit takes again a request sent back or held for
-            // it, draft or not, whichever host takes the branch's requests
-            // in; where another does, this host's records hold no submission
-            // of it that left the queue, and a request out of draft is held
-            // there all the same (a request opened by hand, or one sent back
+            // A submit takes again a request sent back or held for it, draft
+            // or not, whichever host takes the branch's requests in; where
+            // another does, this host's records hold no submission of it
+            // that left the queue, and a request out of draft is held there
+            // all the same (a request opened by hand, or one sent back
             // before that host's pass marked it a draft). So sluice's check
             // on the head it held before the push says, read once on the
             // submitter's own act; a new request, a draft or one whose
-            // leaving this host's records give reads nothing (rule core.32;
-            // record 0096). A check that says anything else leaves the
-            // request as it is, never a draft even for a moment, since a
-            // draft mark withdraws what the other host queued (C.5).
+            // leaving this host's records give reads nothing. A check that
+            // says anything else leaves the request as it is, never a draft
+            // even for a moment, since a draft mark withdraws what the other
+            // host queued.
             let sent_back = match existing {
                 Some(p) if n == 1 && !p.draft && left.is_none() => {
                     let posted = forge.posted(&t.repo, &p.head)?;
@@ -4035,9 +4014,9 @@ impl Pulls {
                 left,
             ));
         }
-        // 137 (design D25): where another host keeps the branch, as its
-        // records name their lead, this host follows each request the act
-        // opened, updated or marked ready.
+        // Where another host keeps the branch, as its records name their
+        // lead, this host follows each request the act opened, updated or
+        // marked ready.
         let away = match t.signed {
             true => s.lead_of(branch)?.is_some_and(|h| h != self.peer.name),
             false => false,
@@ -4060,13 +4039,13 @@ impl Pulls {
         } else {
             Ok(opened)
         };
-        // 136: the host's next pass asks for the branch's pull requests at
-        // once, the ones this act opened, updated or marked ready among them.
+        // The host's next pass asks for the branch's pull requests at once,
+        // the ones this act opened, updated or marked ready among them.
         if let Err(e) = self.kept.moved(&t.repo, branch, clock.now()) {
             crate::telemetry::warn(&format!("sluice: warning: {e:#}"));
         }
-        // 124: how the host's copy differs, and ADR 0050: why the runner
-        // could not be asked, beneath what the act did.
+        // How the host's copy differs, and why the runner could not be asked,
+        // beneath what the act did.
         let beneath = |mut opened: Vec<Opened>| {
             for (o, warnings) in opened.iter_mut().zip(&warnings) {
                 if let Some(copy) = &o.copy {
@@ -4089,10 +4068,10 @@ impl Pulls {
         })
     }
 
-    /// 2, 47: the head of pull request `worktree`, `pull/<n>`, as intake
-    /// read it this round, fetched from its remote; never dirty, never
-    /// detached; its agent the one its body names, or its author; and the
-    /// branch it was opened from, for a reader to find its worktree.
+    /// The head of pull request `worktree`, `pull/<n>`, as intake read it
+    /// this round, fetched from its remote; never dirty, never detached;
+    /// its agent the one its body names, or its author; and the branch it
+    /// was opened from, for a reader to find its worktree.
     pub fn session(&self, worktree: &str) -> Result<Session> {
         let k = self.known.locked().get(worktree).cloned().ok_or_else(|| {
             anyhow!(
@@ -4116,10 +4095,10 @@ impl Pulls {
         })
     }
 
-    /// 50, 51: post the outcome on the pull request's head and, when it is
-    /// sent back, comment once: delivered to the request once posted. An
-    /// entry intake has not read this round holds no request here, and is
-    /// not delivered; the next intake shows it, from its record.
+    /// Post the outcome on the pull request's head and, when it is sent
+    /// back, comment once: delivered to the request once posted. An entry
+    /// intake has not read this round holds no request here, and is not
+    /// delivered; the next intake shows it, from its record.
     pub fn notify(&self, n: &Notification) -> Result<Delivery> {
         let Some(e) = self.entries.locked().get(&n.submission).cloned() else {
             return Ok(Delivery::Undelivered {
@@ -4135,7 +4114,7 @@ impl Pulls {
             .map(|(id, e)| (*id, format!("#{}", e.number)))
             .collect();
         let outcome = Outcome::decided(&n.decided);
-        // D1: decided, so out of the queue, with nothing ahead of it.
+        // Decided, so out of the queue, with nothing ahead of it.
         let queue = Queue {
             host: self.peer.name.clone(),
             taken_in: true,
@@ -4145,9 +4124,9 @@ impl Pulls {
             waits_for: Vec::new(),
         };
         let shown = outcome_shown(&n.branch, &outcome, &names, queue);
-        // ADR 0044: a pull request that landed is closed, so no intake
-        // reads it again: its report is posted with the outcome. What the
-        // host keeps of the request says what is posted already (136).
+        // A pull request that landed is closed, so no intake reads it
+        // again: its report is posted with the outcome. What the host keeps
+        // of the request says what is posted already.
         let log_lines = self.log_lines.locked().get(&n.branch).copied().flatten();
         let reading = |f: &mut dyn FnMut(&mut Reading) -> Result<()>| -> Result<()> {
             self.kept.change_readings(&e.repo, &n.branch, |kept| {
@@ -4229,10 +4208,9 @@ mod tests {
         }
     }
 
-    /// forge-reads, "Another branch's request moves": the repository's
-    /// list, sent afresh because a bolt's request got a new head, changes
-    /// main's list only where main's own requests moved; a list GitHub
-    /// answered unchanged changes none.
+    /// The repository's list, sent afresh because a bolt's request got a
+    /// new head, changes main's list only where main's own requests moved;
+    /// a list GitHub answered unchanged changes none.
     #[test]
     fn a_branchs_list_changed_only_where_its_requests_moved() {
         crate::in_kit(|kit, _| {
@@ -4300,8 +4278,8 @@ mod tests {
         }
     }
 
-    /// pull-request-status, a build on three systems and a result read by
-    /// key (many-hosts-3's C.5 addition; ADR 0044).
+    /// A check per required check per system, for a build on three systems
+    /// and a result read by key.
     #[test]
     fn a_check_per_required_check_per_system() {
         crate::in_kit(|kit, programs| {
@@ -4377,7 +4355,7 @@ mod tests {
             let posts = held.posts.len();
             post(&view);
             assert_eq!(forge.held().unwrap().posts.len(), posts);
-            // Formed again: every check waits, none shows an outcome (20).
+            // Formed again: every check waits, none shows an outcome.
             let formed = VerdictView {
                 standing: Stands::FormedAgain,
                 rows: Vec::new(),
@@ -4385,9 +4363,9 @@ mod tests {
                 ..view
             };
             post(&formed);
-            // Record 0096 (D3): GitHub keeps a completed run completed, so a
-            // check that waits again is read by its title, as any host reads
-            // it now; what sluice sent for each is queued.
+            // GitHub keeps a completed run completed, so a check that waits
+            // again is read by its title, as any host reads it now; what
+            // sluice sent for each is queued.
             let held = forge.held().unwrap();
             let per_check: Vec<&Posted> = held.posted["head"]
                 .iter()
@@ -4403,12 +4381,11 @@ mod tests {
         })
     }
 
-    /// 140, "A request's earlier report is brought up to date": a request
-    /// whose earlier head was blamed, and whose new head lands beside the
-    /// queue, has its one report comment edited to the landing beside's,
-    /// which is also its `sluice` check's text, and no check per required
-    /// check on its new head, since none was run or replayed there (118;
-    /// record 0083).
+    /// A request's earlier report is brought up to date: a request whose
+    /// earlier head was blamed, and whose new head lands beside the queue,
+    /// has its one report comment edited to the landing beside's, which is
+    /// also its `sluice` check's text, and no check per required check on
+    /// its new head, since none was run or replayed there.
     #[test]
     fn a_landing_beside_edits_the_requests_report() {
         crate::in_kit(|kit, programs| {
@@ -4550,11 +4527,10 @@ mod tests {
         })
     }
 
-    /// reader-tick, "A refused policy stays refused at its revision", of
-    /// the branches intake takes in: the default branch's policy sluice
+    /// Of the branches intake takes in: the default branch's policy sluice
     /// refuses is read from git once while its revision stands, each pass
     /// refused in the first's words, and read again once the branch moves;
-    /// no policy file is kept the same way (129).
+    /// no policy file is kept the same way.
     #[test]
     fn a_refused_policy_is_kept_with_its_words() {
         crate::in_kit(|kit, programs| {
@@ -4667,12 +4643,11 @@ mod tests {
         }
     }
 
-    /// 137 (design D3), request-intake-host, "Merged": host A's reading
-    /// reads pull request 7, which it follows into main, from GitHub, and
-    /// finds it merged. While it reads, a status on A says it landed and
-    /// lets it go, as a status does once it has said so. A's reading gives
-    /// what it read, and keeps it into no follow: the request stays let
-    /// go, so the next status shows no row for it.
+    /// Host A's reading reads pull request 7, which it follows into main,
+    /// from GitHub, and finds it merged. While it reads, a status on A says
+    /// it landed and lets it go, as a status does once it has said so. A's
+    /// reading gives what it read, and keeps it into no follow: the request
+    /// stays let go, so the next status shows no row for it.
     #[test]
     fn a_follow_let_go_while_it_is_read_stays_let_go() {
         crate::in_kit(|kit, programs| {
@@ -4764,8 +4739,8 @@ mod tests {
         assert_eq!(marked_agent("by hand"), None);
     }
 
-    /// 125: a group mark sits beside the agent mark, reads back as
-    /// written, and a body written with no group drops it.
+    /// A group mark sits beside the agent mark, reads back as written, and
+    /// a body written with no group drops it.
     #[test]
     fn a_group_mark_reads_back_and_is_dropped() {
         let g = Group {
@@ -4829,8 +4804,8 @@ mod tests {
         assert_eq!(compare_address(&repo, "main", "unit/x"), COMPARE);
     }
 
-    /// C.5 pull request: every message fits, so the description is each
-    /// message whole, oldest first, then the marks.
+    /// Every message fits, so the description is each message whole, oldest
+    /// first, then the marks.
     #[test]
     fn a_description_holds_every_message_that_fits() {
         let ms = vec![
@@ -4845,8 +4820,8 @@ mod tests {
         }
     }
 
-    /// C.5: three messages of 30,000 characters: two whole, the third
-    /// named by its subject after the line counting it.
+    /// Three messages of 30,000 characters: two whole, the third named by
+    /// its subject after the line counting it.
     #[test]
     fn a_description_too_long_names_the_rest_by_subject() {
         let ms: Vec<String> = (1..=3)
@@ -4864,8 +4839,8 @@ mod tests {
         }
     }
 
-    /// C.5: a message longer than the limit is never cut: its subject is
-    /// named, and no part of its body is in the description.
+    /// A message longer than the limit is never cut: its subject is named,
+    /// and no part of its body is in the description.
     #[test]
     fn a_message_longer_than_the_limit_is_named_by_its_subject() {
         let ms = vec![message("One long commit", 70_000)];
@@ -4881,9 +4856,9 @@ mod tests {
         }
     }
 
-    /// C.5: 70 subjects of 1,000 characters cannot all be named: none of
-    /// the messages is whole, the subjects are named in order as many as
-    /// fit, each whole, and the others counted.
+    /// 70 subjects of 1,000 characters cannot all be named: none of the
+    /// messages is whole, the subjects are named in order as many as fit,
+    /// each whole, and the others counted.
     #[test]
     fn more_subjects_than_the_limit_holds_are_counted() {
         let ms: Vec<String> = (0..70)
@@ -4912,8 +4887,8 @@ mod tests {
         }
     }
 
-    /// C.5: the limit is counted in characters: a message of 39,000
-    /// two-byte characters is held whole, though its bytes pass it.
+    /// The limit is counted in characters: a message of 39,000 two-byte
+    /// characters is held whole, though its bytes pass it.
     #[test]
     fn a_description_is_measured_in_characters() {
         let long = |k: usize| format!("Écrit le fichier {k}\n\n{}", "é".repeat(39_000));
@@ -4933,9 +4908,9 @@ mod tests {
         }
     }
 
-    /// A submission into `main` from `worktree`, in `state`.
-    /// A branch's queue holding `subs`, its chain as a round orders it
-    /// (6, 7), with no combination formed.
+    /// A submission into `main` from `worktree`, in `state`. A branch's
+    /// queue holding `subs`, its chain as a round orders it, with no
+    /// combination formed.
     fn status_of(subs: &[Submission]) -> sluice_core::Status {
         let landed = subs
             .iter()
@@ -4959,9 +4934,9 @@ mod tests {
         .unwrap()
     }
 
-    /// pull-request-status, waiting for a review: the check names the
-    /// host that posts it and that the request waits to be taken in there,
-    /// and its block what it waits for, in its title's words (D1).
+    /// Waiting for a review: the check names the host that posts it and
+    /// that the request waits to be taken in there, and its block what it
+    /// waits for, in its title's words.
     #[test]
     fn what_a_waiting_pull_request_shows() {
         let w = waiting(
@@ -5033,11 +5008,10 @@ mod tests {
         assert_eq!(queue_of(s).unwrap().waits_for, ["its group: #14"]);
     }
 
-    /// pull-request-status, queued behind another: the check names its
-    /// submission on the host that posts it, and its block the
-    /// submissions ahead of it there with their pull requests; testing and
-    /// sent back name the same submission, with nothing ahead once it is
-    /// out of the queue (D1).
+    /// Queued behind another: the check names its submission on the host
+    /// that posts it, and its block the submissions ahead of it there with
+    /// their pull requests; testing and sent back name the same submission,
+    /// with nothing ahead once it is out of the queue.
     #[test]
     fn what_a_queued_pull_request_carries_its_queue() {
         let subs = vec![
@@ -5129,12 +5103,11 @@ mod tests {
         );
     }
 
-    /// pull-request-status, "each submission ahead of it": the block's
-    /// `ahead` and the title's `queued behind` follow the queue's order,
-    /// not the order of submission. A worktree's submission at priority 5
-    /// is ahead of `#12`, submitted before it at 0; `#14`, at priority 9
-    /// but after `#12`, is behind both; and a worktree's at priority -1,
-    /// submitted first, is behind all three (6, 7; D1).
+    /// The block's `ahead` and the title's `queued behind` follow the
+    /// queue's order, not the order of submission. A worktree's submission
+    /// at priority 5 is ahead of `#12`, submitted before it at 0; `#14`, at
+    /// priority 9 but after `#12`, is behind both; and a worktree's at
+    /// priority -1, submitted first, is behind all three.
     #[test]
     fn the_check_names_whats_ahead_in_queue_order() {
         let mut subs = vec![
@@ -5180,8 +5153,8 @@ mod tests {
             [(1407, None), (1406, Some(12)), (1408, Some(14))]
         );
 
-        // 7: one whose `after` is in the queue but not yet in the chain
-        // has the chain ahead of it, then what it waits on.
+        // One whose `after` is in the queue but not yet in the chain has
+        // the chain ahead of it, then what it waits on.
         let mut waits = subs.clone();
         waits[3].after = vec![1409];
         waits.push(submitted(1409, "pull/15", "queued"));
@@ -5200,10 +5173,10 @@ mod tests {
         );
     }
 
-    /// D1: a reader takes the last block of a check's summary, and reads
-    /// none in a check that carries none, or in one whose block does not
-    /// read; a `>` in a field never ends the comment; and the words a wait
-    /// prints leave the block out.
+    /// A reader takes the last block of a check's summary, and reads none
+    /// in a check that carries none, or in one whose block does not read; a
+    /// `>` in a field never ends the comment; and the words a wait prints
+    /// leave the block out.
     #[test]
     fn a_queue_block_reads_back_and_a_check_with_none_reads_none() {
         let mut q = queue_at("b", None, &status_of(&[]));
@@ -5230,13 +5203,11 @@ mod tests {
         assert_eq!(queue_of(&twice), Some(later));
     }
 
-    /// request-intake-host, "A pull request's state across hosts is read
-    /// from its check's fields alone": a run GitHub keeps completed as a
-    /// failure whose block reads `testing` is open, the block's `failed`,
-    /// `conflict` and `landed` decide whatever the run's status, and its
-    /// waiting for the next submit is held whatever its title; a check with
-    /// no block is open whatever its title and status, the spec's "A check
-    /// with no fields" (D6; record 0096).
+    /// A run GitHub keeps completed as a failure whose block reads
+    /// `testing` is open, the block's `failed`, `conflict` and `landed`
+    /// decide whatever the run's status, and its waiting for the next
+    /// submit is held whatever its title; a check with no block is open
+    /// whatever its title and status.
     #[test]
     fn the_fields_decide_over_the_words() {
         let posting = |status, title: &str, state: Option<&str>| {
@@ -5294,8 +5265,7 @@ mod tests {
         assert_eq!(told(None), Told::Open);
     }
 
-    /// pull-request-status, a draft with no head: shown as a draft, with
-    /// no forecast (128).
+    /// A draft with no head: shown as a draft, with no forecast.
     #[test]
     fn a_draft_with_no_head_shows_no_forecast() {
         let w = waiting(
@@ -5314,9 +5284,8 @@ mod tests {
         assert!(w.lines.is_empty(), "{:?}", w.lines);
     }
 
-    /// pull-request-status: a submit's pull request held for its
-    /// submitter is queued, and names the next submit from its branch and
-    /// the ready mark.
+    /// A submit's pull request held for its submitter is queued, and names
+    /// the next submit from its branch and the ready mark.
     #[test]
     fn what_a_held_pull_request_shows() {
         let w = waiting(
@@ -5338,11 +5307,11 @@ mod tests {
         assert!(s.contains("Forecast: merges onto main"), "{s}");
     }
 
-    /// request-intake-host, records 0095 and 0096: across hosts a pull
-    /// request reads as sluice's check on its head says, whatever status
-    /// GitHub keeps for it: each posting sluice makes, with its own status
-    /// and with the `Failure` GitHub kept from an earlier one, draft and
-    /// not, read by its fields (D6), and with no block, open.
+    /// Across hosts a pull request reads as sluice's check on its head says,
+    /// whatever status GitHub keeps for it: each posting sluice makes, with
+    /// its own status and with the `Failure` GitHub kept from an earlier one,
+    /// draft and not, read by its fields, and with no block, open
+    /// (`a-host-follows-a-request-by-sluices-check-on-its-head`).
     #[test]
     fn a_request_across_hosts_reads_as_its_check_says() {
         let names = BTreeMap::from([(12, "#12".to_string())]);
@@ -5519,7 +5488,7 @@ mod tests {
                 for posting in [form, sticky] {
                     let status = posting.status;
                     let block = queue_of(&posting.summary).is_some();
-                    // D4: a submit marks ready what reads sent back as a draft.
+                    // A submit marks ready what reads sent back as a draft.
                     assert_eq!(
                         sent_back_or_held(Some(posting.clone()), "h"),
                         matches!(as_draft, Read::SentBack(..)),
@@ -5563,10 +5532,10 @@ mod tests {
         }
     }
 
-    /// pull-request-status, withdrawn by the operator: a hand-opened pull
-    /// request someone other than its agent withdrew is queued, names who
-    /// withdrew it, and says new commits or a ready mark after draft submit
-    /// it again; intake's own withdrawal, as its agent, is no one else's.
+    /// Withdrawn by the operator: a hand-opened pull request someone other
+    /// than its agent withdrew is queued, names who withdrew it, and says
+    /// new commits or a ready mark after draft submit it again; intake's
+    /// own withdrawal, as its agent, is no one else's.
     #[test]
     fn what_a_withdrawn_pull_request_shows() {
         let w = waiting(
@@ -5604,9 +5573,8 @@ mod tests {
         assert_eq!(withdrawn_by_another(&sub("person")), None);
     }
 
-    /// pull-request-status, blamed: a submit's pull request is told it is
-    /// a draft until the next submit or a ready mark; one opened by hand
-    /// keeps today's words.
+    /// Blamed: a submit's pull request is told it is a draft until the next
+    /// submit or a ready mark; one opened by hand keeps today's words.
     #[test]
     fn the_comment_on_a_pull_request_sent_back() {
         let names = BTreeMap::from([(4, "#4".to_string())]);
@@ -5654,10 +5622,10 @@ mod tests {
         .is_none());
     }
 
-    /// 140: the `sluice` check of a request landed beside the queue says
+    /// The `sluice` check of a request landed beside the queue says
     /// so, that no check ran, and the result that covers it, as its
-    /// landing commit names it (23; record 0083); an outcome recorded
-    /// with none says what it said before.
+    /// landing commit names it; an outcome recorded with none says
+    /// what it said before.
     #[test]
     fn a_landing_beside_the_queue_says_no_check_ran() {
         let on_b = || {
@@ -5824,11 +5792,10 @@ mod tests {
         .unwrap()
     }
 
-    /// 120, 137: a withdrawal for a hand-over of intake is told by the host
-    /// its record names, whatever its words, and holds no request: it is
-    /// no leaving, no one else's withdrawal, and a submit's pull request
-    /// whose latest submission it is waits for no act and reads no timeline
-    /// (record 0088 as amended, design D1).
+    /// A withdrawal for a hand-over of intake is told by the host its
+    /// record names, whatever its words, and holds no request: it is no
+    /// leaving, no one else's withdrawal, and a submit's pull request whose
+    /// latest submission it is waits for no act and reads no timeline.
     #[test]
     fn a_hand_overs_withdrawal_holds_no_request() {
         let e = withdrawn(serde_json::json!({
@@ -5864,9 +5831,7 @@ mod tests {
         assert!(!is_held(&draft, Some(&e), &[], || panic!("no timeline is read")).unwrap());
         // Any other withdrawal holds it as before, whatever its words: the
         // operator's, its agent's at a close, a resubmission's that a ready
-        // mark preceded, and one in a hand-over's words that names no host,
-        // the request-intake-host spec's "A hand-over's words with no host
-        // named".
+        // mark preceded, and one in a hand-over's words that names no host.
         for by in [
             "operator",
             "planner",
@@ -5889,11 +5854,11 @@ mod tests {
         assert!(left_unlanded(&blamed));
     }
 
-    /// 120, S56, on GitHub's fake: blamed, then submitted again by a submit
-    /// whose ready mark came before the core withdrew the blamed submission
-    /// as it queued the new one. The resubmission's withdrawal is no leaving:
-    /// the request is not held, so no pass marks it a draft and withdraws
-    /// what the submit queued (#285 and #287, 2026-10-29).
+    /// On GitHub's fake: blamed, then submitted again by a submit whose ready
+    /// mark came before the core withdrew the blamed submission as it queued
+    /// the new one. The resubmission's withdrawal is no leaving: the request
+    /// is not held, so no pass marks it a draft and withdraws what the submit
+    /// queued (#285 and #287, 2026-10-29).
     #[test]
     fn a_resubmissions_withdrawal_holds_no_ready_mark_back() {
         crate::in_kit(|kit, _| {

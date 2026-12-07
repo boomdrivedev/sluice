@@ -1,14 +1,13 @@
 //! The repositories the host process holds, found again when it starts
-//! (135; design D4; "Index, on any sluice use", the user's choice): a JSON
-//! list of common git directories in `host/repositories`, written whole
-//! under `host/start.lock`. A command of sluice's that finds its
-//! repository has sluice, records or a policy at a revision the host
-//! holds, notes it where it is not listed yet; one listed costs nothing to
-//! note. The host process drops a listed repository whose directory is
-//! gone, or which has no sluice, read as an idle tick reads it (129).
-//! The host process's index is of the folder it holds (design D6;
-//! [`super::folder`]), a command's of the folder its path names when it
-//! asks.
+//! ("Index, on any sluice use", the user's choice): a JSON list of common
+//! git directories in `host/repositories`, written whole under
+//! `host/start.lock`. A command of sluice's that finds its repository has
+//! sluice, records or a policy at a revision the host holds, notes it where
+//! it is not listed yet; one listed costs nothing to note. The host process
+//! drops a listed repository whose directory is gone, or which has no
+//! sluice, read as an idle tick reads it. The host process's index is of
+//! the folder it holds ([`super::folder`]), a command's of the folder its
+//! path names when it asks.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -54,7 +53,7 @@ impl Index {
 
     /// The folder its calls read and write. The folder is never made
     /// here: a command's [`super::Paths`] makes it, and a host process
-    /// whose folder is gone writes nothing there again (135; design D6).
+    /// whose folder is gone writes nothing there again.
     fn folder(&self) -> std::io::Result<Arc<Folder>> {
         match &self.held {
             Some(f) => Ok(f.clone()),
@@ -129,9 +128,8 @@ impl Index {
 /// Whether the repository at the common git directory `repository` still
 /// has sluice: it is not gone, and its records list a branch, or a
 /// revision the host holds, its own branches' or a remote's tracking
-/// branches' as last fetched, has the policy (129). Nothing is fetched and
-/// no remote asked: a remote's branches are listed as last fetched (129 as
-/// amended 2026-11-19).
+/// branches' as last fetched, has the policy. Nothing is fetched and no
+/// remote asked: a remote's branches are listed as last fetched.
 pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Result<bool> {
     if crate::profiles::repository_gone(repository) {
         return Ok(false);
@@ -152,15 +150,15 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
 }
 
 /// Whether the repository at the common git directory `repository` has
-/// work in play, read as an idle tick reads it (129, 135; design D4): where
-/// it `asks`, each remote that keeps branches' records asked once, so work
-/// another host wrote there is found, and otherwise each read as the last
-/// ask fetched it (129 as amended 2026-11-19); then its branches' records
-/// and its previews, with no other process started. Records in the host's
-/// own files cost no process at all, and a remote that refuses leaves its
-/// branches read as last fetched. A repository that is gone has none, and
-/// the look says it is gone. The ask is a round's, which passes a spent allowance by rather
-/// than waiting it out (rule core.29).
+/// work in play, read as an idle tick reads it: where it `asks`, each
+/// remote that keeps branches' records asked once, so work another host
+/// wrote there is found, and otherwise each read as the last ask fetched
+/// it; then its branches' records and its previews, with no other process
+/// started. Records in the host's own files cost no process at all, and a
+/// remote that refuses leaves its branches read as last fetched. A
+/// repository that is gone has none, and the look says it is gone. The ask
+/// is a round's, which passes a spent allowance by rather than waiting
+/// it out.
 pub fn in_play(
     repository: &Path,
     instance: crate::instance::Instance,
@@ -185,7 +183,7 @@ pub fn in_play(
         programs,
     )?;
     // A refusal leaves the branches as last fetched, as a pass's ask does,
-    // and is the reading's words (D16). A look that asks nothing reads
+    // and is the reading's words. A look that asks nothing reads
     // every remote as the last ask fetched it, and lists no branch by
     // asking it.
     let refused = match asks {
@@ -198,11 +196,10 @@ pub fn in_play(
         }
     };
     let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock);
-    // 137 (design D16, D25): the reading reads each pull request this host
-    // follows into a branch it does not keep, as each falls due at the
-    // host's one bound, so a status and the overview show it as fresh as
-    // that bound allows. A read that fails is warned of, and the request
-    // shown as last read.
+    // The reading reads each pull request this host follows into a branch
+    // it does not keep, as each falls due at the host's one bound, so a
+    // status and the overview show it as fresh as that bound allows. A
+    // read that fails is warned of, and the request shown as last read.
     if let Ok(branches) = crate::PullRequests::branches(&*bound.pulls, bound.seams()) {
         for branch in branches {
             let _ = crate::PullRequests::across(
@@ -213,9 +210,8 @@ pub fn in_play(
             );
         }
     }
-    // 152, record 0124 as amended 2026-11-23 (the change
-    // `sluice-host-makes-each-change`, design D3): a held landing is pushed
-    // again at the look that asks the remote, once a minute.
+    // A held landing is pushed again at the look that asks the remote, once
+    // a minute (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
     if asks && super::pass::held(&s) {
         let s = sluice_core::Sluice::new(bound.seams(), &sluice_core::SystemClock)
             .as_peer(crate::exec::Host::peer(&bound));
@@ -265,8 +261,7 @@ mod tests {
         std::fs::canonicalize(repo.git_dir()).unwrap()
     }
 
-    /// 135 (design D4): a repository is listed once, and noting one
-    /// listed writes nothing.
+    /// A repository is listed once, and noting one listed writes nothing.
     #[test]
     fn a_repository_is_listed_once() {
         crate::in_kit(|kit, _| {
@@ -294,8 +289,7 @@ mod tests {
         })
     }
 
-    /// 135 (design D4): a listed repository whose directory is gone
-    /// leaves the index.
+    /// A listed repository whose directory is gone leaves the index.
     #[test]
     fn a_gone_repository_leaves_the_index() {
         crate::in_kit(|kit, programs| {
@@ -314,8 +308,8 @@ mod tests {
         })
     }
 
-    /// 135, 129 (design D4): a listed repository with no records and no
-    /// policy at any revision the host holds leaves the index.
+    /// A listed repository with no records and no policy at any revision
+    /// the host holds leaves the index.
     #[test]
     fn a_repository_with_no_sluice_leaves_the_index() {
         crate::in_kit(|kit, programs| {
@@ -335,8 +329,8 @@ mod tests {
         })
     }
 
-    /// 135 (design D6): an index whose folder is gone is written nowhere,
-    /// and the folder is not made again.
+    /// An index whose folder is gone is written nowhere, and the folder is
+    /// not made again.
     #[test]
     fn a_gone_folder_is_not_made_again() {
         crate::in_kit(|kit, _| {
@@ -350,11 +344,11 @@ mod tests {
         })
     }
 
-    /// 135 (design D6): the host process's index, of the folder it holds,
-    /// notes into that folder once it is moved and another is made at its
-    /// path, and the other is written nothing: an answer that notes a
-    /// repository as the folder goes (bolt bbc6a183's verify, where
-    /// `start.lock` and `repositories` were written into the new folder).
+    /// The host process's index, of the folder it holds, notes into that
+    /// folder once it is moved and another is made at its path, and the
+    /// other is written nothing: an answer that notes a repository as the
+    /// folder goes, as a fault once wrote `start.lock` and `repositories`
+    /// into the new folder.
     #[test]
     fn a_held_index_writes_nothing_into_a_folder_made_again() {
         crate::in_kit(|kit, _| {

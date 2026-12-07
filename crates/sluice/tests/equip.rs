@@ -1,4 +1,5 @@
-//! `sluice equip` over the fakes (147, the command): the policy it reads,
+//! `sluice equip` over the fakes
+//! (`every-working-copy-is-equipped-by-one-sequence`): the policy it reads,
 //! its refusals and exits, both forms of its answer, and what the check
 //! seam was asked.
 
@@ -73,8 +74,8 @@ fn json(out: &str) -> serde_json::Value {
     serde_json::from_str(out).unwrap_or_else(|e| panic!("{e}: {out}"))
 }
 
-/// 147, the command: every step passed under `--json` is one document
-/// naming each step passed, and exits 0.
+/// Every step passed under `--json` is one document naming each step
+/// passed, and exits 0.
 #[test]
 fn every_step_passed_exits_0() {
     let f = setup();
@@ -96,8 +97,8 @@ fn every_step_passed_exits_0() {
     assert_eq!(steps[1]["words"], "moon 2.6.1");
 }
 
-/// 147, the command: a step that failed is the last of the document,
-/// with its words, and the command exits 1.
+/// A step that failed is the last of the document, with its words, and the
+/// command exits 1.
 #[test]
 fn a_failed_step_exits_1() {
     let f = setup();
@@ -116,8 +117,8 @@ fn a_failed_step_exits_1() {
     );
 }
 
-/// 147, the command: for a person, what is equipped, each step and its
-/// outcome, and a failed step's words indented beneath it.
+/// For a person, what is equipped, each step and its outcome, and a failed
+/// step's words indented beneath it.
 #[test]
 fn a_failed_step_is_printed_with_its_words() {
     let f = setup();
@@ -138,8 +139,8 @@ fn a_failed_step_is_printed_with_its_words() {
     );
 }
 
-/// 147, 56, the command: `--at` reads the policy at the revision named,
-/// not at the branch's, and the document names that revision in full.
+/// `--at` reads the policy at the revision named, not at the branch's, and
+/// the document names that revision in full.
 #[test]
 fn equip_reads_the_policy_at_the_revision_named() {
     let f = setup();
@@ -160,8 +161,8 @@ fn equip_reads_the_policy_at_the_revision_named() {
     );
 }
 
-/// 147, the command: under `--at`, a revision whose policy names no
-/// `[branches]` table is equipped by its `[tests]` all the same.
+/// Under `--at`, a revision whose policy names no `[branches]` table is
+/// equipped by its `[tests]` all the same.
 #[test]
 fn equip_at_a_revision_equips_whatever_its_branches_name() {
     let f = setup();
@@ -180,8 +181,7 @@ fn equip_at_a_revision_equips_whatever_its_branches_name() {
     );
 }
 
-/// 147, 56, the command: with no `--at`, the policy at the branch's
-/// current revision.
+/// With no `--at`, the policy at the branch's current revision.
 #[test]
 fn equip_reads_the_branchs_policy() {
     let f = setup();
@@ -201,8 +201,8 @@ fn equip_reads_the_branchs_policy() {
     );
 }
 
-/// 147, the command: a branch it cannot read is refused with no steps,
-/// nothing asked, exiting 2.
+/// A branch it cannot read is refused with no steps, nothing
+/// asked, exiting 2.
 #[test]
 fn equip_refuses_a_branch_it_cannot_read() {
     let f = setup();
@@ -218,9 +218,8 @@ fn equip_refuses_a_branch_it_cannot_read() {
     assert!(f.tests.equips().is_empty());
 }
 
-/// 147, the command: with no `--at`, a branch whose policy names no
-/// `[branches]` table for it is refused, naming the policy, the revision
-/// and the branch.
+/// With no `--at`, a branch whose policy names no `[branches]` table for it
+/// is refused, naming the policy, the revision and the branch.
 #[test]
 fn equip_refuses_a_branch_its_policy_does_not_manage() {
     let f = setup();
@@ -243,8 +242,8 @@ fn equip_refuses_a_branch_its_policy_does_not_manage() {
     assert!(f.tests.equips().is_empty());
 }
 
-/// 147, the command: a revision with no policy is refused, naming the
-/// policy and the revision, nothing asked.
+/// A revision with no policy is refused, naming the policy and the
+/// revision, nothing asked.
 #[test]
 fn equip_refuses_a_revision_with_no_policy() {
     let f = setup();
@@ -263,9 +262,8 @@ fn equip_refuses_a_revision_with_no_policy() {
     assert!(f.tests.equips().is_empty());
 }
 
-/// 147, 71, the command: with the host's bound full, an equip runs at
-/// once and the count of running checks is unchanged by it; it makes and
-/// adopts no place.
+/// With the host's bound full, an equip runs at once and the count of
+/// running checks is unchanged by it; it makes and adopts no place.
 #[test]
 fn equip_takes_no_part_of_the_bound() {
     let f = setup();

@@ -1,9 +1,9 @@
-//! The store's tables, sluice's own (design D7 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`): one for each
-//! event, each keyed by what names its record, and a materializer for each
-//! event that writes its row by its key, replacing the row it finds, so an
-//! event read twice leaves one row. Only the events are shared; no command
-//! reads these tables yet.
+//! The store's tables, sluice's own: one for each event, each keyed by
+//! what names its record, and a materializer for each event that writes
+//! its row by its key, replacing the row it finds, so an event read twice
+//! leaves one row. Only the events are shared, and each side keeps its own
+//! tables (`each-stores-events-have-one-schema-and-one-generator`); no
+//! command reads these tables yet.
 
 use std::sync::{Arc, LazyLock};
 

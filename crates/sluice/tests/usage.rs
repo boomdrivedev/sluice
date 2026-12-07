@@ -88,8 +88,8 @@ fn submit_help_lists_the_exits_and_not_the_telemetry_flags() {
     assert!(!text.contains("--otel"), "{text}");
 }
 
-/// ADR 0041: `wait`'s help lists its exits, still waiting among them,
-/// and a timeout it cannot read is a usage error.
+/// `wait`'s help lists its exits, still waiting among them, and a timeout
+/// it cannot read is a usage error.
 #[test]
 fn wait_help_lists_the_exits_and_a_bad_timeout_is_refused() {
     let text = help(&["wait", "--help"]);
@@ -107,8 +107,8 @@ fn wait_help_lists_the_exits_and_a_bad_timeout_is_refused() {
     assert!(refused(&["wait", "3", "--timeout", "soon"]).contains("--timeout"));
 }
 
-/// C.5 branch: accepting a held branch's revision is a `sluice branch`
-/// command, with an example.
+/// Accepting a held branch's revision is a `sluice branch` command,
+/// with an example.
 #[test]
 fn branch_accept_help_has_an_example() {
     let text = help(&["branch", "accept", "--help"]);
@@ -130,8 +130,8 @@ fn only_the_root_help_names_the_telemetry_flags() {
     }
 }
 
-/// Record 0014: the root help names OpenTelemetry's own settings, which
-/// turn telemetry, or one signal of it, off.
+/// The root help names OpenTelemetry's own settings, which turn telemetry,
+/// or one signal of it, off.
 #[test]
 fn the_root_help_names_opentelemetrys_off_switches() {
     let text = help(&["--help"]);
@@ -145,8 +145,9 @@ fn the_root_help_names_opentelemetrys_off_switches() {
     }
 }
 
-/// 151: the root help names the host's own settings, where telemetry is
-/// set up, and the file that holds them (record 0106; design D8).
+/// The root help names the host's own settings, where telemetry is set up,
+/// and the file that holds them
+/// (`sluices-telemetry-is-the-hosts-own-setting`).
 #[test]
 fn the_root_help_names_the_hosts_telemetry_table() {
     let text = help(&["--help"]);
@@ -155,19 +156,19 @@ fn the_root_help_names_the_hosts_telemetry_table() {
     }
 }
 
-/// A command still takes the telemetry flags the root help names: the
-/// line reads, never refused as one with a flag it cannot read (64).
+/// A command still takes the telemetry flags the root help names: the line
+/// reads, never refused as one with a flag it cannot read.
 #[test]
 fn a_command_still_takes_the_telemetry_flags() {
     parsed(&["submit", "main", "--check", "--otel-logs", "tail"]).expect("read");
 }
 
-/// 151 (record 0106; design D2): a command chooses of telemetry only what
-/// its flags give it, each `None` where it was given none, so the host's
-/// `[telemetry]` holds; each flag is read from its `SLUICE_OTEL*`
-/// variable where the line gives none, and `SLUICE_OTEL` takes each word
-/// `--otel=` takes. What a run gets while telemetry is off is
-/// `telemetry::tests::a_run_gets_nothing_while_telemetry_is_off`.
+/// A command chooses of telemetry only what its flags give it, each `None`
+/// where it was given none, so the host's `[telemetry]` holds
+/// (`sluices-telemetry-is-the-hosts-own-setting`); each flag is read from
+/// its `SLUICE_OTEL*` variable where the line gives none, and `SLUICE_OTEL`
+/// takes each word `--otel=` takes. What a run gets while telemetry is off
+/// is `telemetry::tests::a_run_gets_nothing_while_telemetry_is_off`.
 #[test]
 fn the_telemetry_flags_and_variables_choose_for_the_command_alone() {
     use clap::CommandFactory as _;

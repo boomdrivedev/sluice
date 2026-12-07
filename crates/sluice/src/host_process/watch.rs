@@ -1,5 +1,5 @@
-//! The file events of the host process (the change
-//! `sluice-host-runs-on-a-tokio-edge`, design D4;
+//! The file events of the host process
+//! (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`;
 //! `tokio-streams-before-rxrust@0b9fc11cda8b`).
 //!
 //! One debouncer of notify-debouncer-full watches:
@@ -94,7 +94,7 @@ pub struct Seen {
     pub repositories: BTreeSet<PathBuf>,
     /// The repositories whose refs, `packed-refs`, `config`, own `HEAD`
     /// or a linked worktree's `HEAD` changed: what a followed worktree's
-    /// line reads (the change `sluices-clients-reach-sluice-host-alone`).
+    /// line reads.
     pub worktrees: BTreeSet<PathBuf>,
     /// A run ended or began, or the registry changed.
     pub runs: bool,
@@ -772,11 +772,12 @@ mod tests {
         })
     }
 
-    /// host-events, "Another process writes the records" (D4): a write to
-    /// a repository's records that another process makes, with no command
-    /// telling the host process, comes as a burst of the system's file
-    /// events that the watch reads as that repository's change. The wait
-    /// is on the burst, on the paused clock, with no bound of its own.
+    /// A write to a repository's records that another process makes, with
+    /// no command telling the host process, comes as a burst of the
+    /// system's file events that the watch reads as that repository's
+    /// change. The wait is on the burst, on the paused clock, with no bound
+    /// of its own. The host process learns of change from such events
+    /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`).
     #[test]
     fn a_write_to_a_repositorys_records_is_read_as_its_change() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -807,8 +808,8 @@ mod tests {
         });
     }
 
-    /// D4: an event tells of a change to a repository's refs and records,
-    /// and not of a lock, a run's file or another file of git's.
+    /// An event tells of a change to a repository's refs and records, and
+    /// not of a lock, a run's file or another file of git's.
     #[test]
     fn an_event_tells_of_refs_and_records_alone() {
         let common = Path::new("/r/repo.git");

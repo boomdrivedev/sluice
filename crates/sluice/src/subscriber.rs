@@ -1,15 +1,14 @@
 //! The clients of a subscription to `sluice host`: a watch of one folder,
-//! a watch of the folders on its input, and `sluice run` (the change
-//! `sluice-host-answers-every-read`, design D6, D7, D8;
-//! `reads-go-through-the-resident@69134e5825d7`).
+//! a watch of the folders on its input, and `sluice run`
+//! (`reads-go-through-the-resident@69134e5825d7`).
 //!
 //! A client reads what `sluice host` sends and prints it. It reads no
 //! record and builds no runtime: on the socket it reads lines on std's
 //! `UnixStream`. Where `sluice host` passes only when asked, the client
-//! asks a pass at each of its ticks (D14). A watch is a read: it starts
-//! no `sluice host`, and one that finds none answering at its start says
-//! so and fails (the change `a-read-changes-nothing`, design D2). A watch
-//! whose `sluice host` ended reaches one again at its next tick where one
+//! asks a pass at each of its ticks. A watch is a read: it starts no
+//! `sluice host`, and one that finds none answering at its start says so
+//! and fails (`a-read-of-sluice-changes-nothing`). A watch whose
+//! `sluice host` ended reaches one again at its next tick where one
 //! answers, said once, and keeps the last document that it got meanwhile;
 //! `sluice run` and a wait start one where none answers.
 
@@ -58,8 +57,8 @@ impl<'a> Reached<'a> {
     }
 
     /// The subscription, opened now where a host process answers; where
-    /// none runs, why, which ends a watch at its start (the change
-    /// `a-read-changes-nothing`, design D2). A host process that could not
+    /// none runs, why, which ends a watch at its start
+    /// (`a-read-of-sluice-changes-nothing`). A host process that could not
     /// be reached for another reason is said, and asked again at the next
     /// tick.
     fn opened(&mut self) -> Result<()> {
@@ -132,14 +131,14 @@ impl<'a> Reached<'a> {
     }
 
     /// Ask a pass of `repository` where the host process passes only when
-    /// asked (D14).
+    /// asked.
     fn ask_pass(&mut self, repository: Option<&Path>, clock: &dyn Clock) {
         let (true, Some(repository)) = (self.asked_only(), repository) else {
             return;
         };
         // Asked only of a host process that answers on an open
-        // subscription, so no ask starts one (design D2 of the change
-        // `a-read-changes-nothing`).
+        // subscription, so no ask starts one
+        // (`a-read-of-sluice-changes-nothing`).
         if self.open.is_none() {
             return;
         }
@@ -149,7 +148,7 @@ impl<'a> Reached<'a> {
     }
 }
 
-/// `sluice overview --json --watch` of `folder` (design D7): the overview
+/// `sluice overview --json --watch` of `folder`: the overview
 /// at the start and at each change in a part other than its time, one
 /// line each, as `sluice host` sends it. It ends where the repository has
 /// no sluice, after that overview, with 0; where the repository is gone,
@@ -171,7 +170,7 @@ pub fn watch<'a>(
         }],
     );
     // A watch starts no host process: one that answers none at its start
-    // fails, saying so (design D2 of the change `a-read-changes-nothing`).
+    // fails, saying so (`a-read-of-sluice-changes-nothing`).
     sub.opened()?;
     let mut last: Option<serde_json::Value> = None;
     // A pass is asked of the folder: `sluice host` resolves it.
@@ -233,7 +232,7 @@ fn input_line(line: &str, cwd: &Path) -> Option<crate::host_process::protocol::S
     }
 }
 
-/// `sluice overview --json --watch --stdin` (design D7): one subscription,
+/// `sluice overview --json --watch --stdin`: one subscription,
 /// whose folders the lines of standard input add and remove, each
 /// document printed as one line with `folder` in it. The main thread reads
 /// the socket; the input thread reads standard input and writes each line
@@ -247,8 +246,8 @@ pub fn watch_input(cwd: &Path, out: &mut dyn Write) -> Result<i32> {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     // A watch is a read: it reaches only a `sluice host` that answers,
-    // through a way that makes no folder, and starts none (design D2 of
-    // the change `a-read-changes-nothing`).
+    // through a way that makes no folder, and starts none
+    // (`a-read-of-sluice-changes-nothing`).
     let Some(client) = crate::host_process::client::Client::found()? else {
         return Err(NoneRuns(crate::host_process::client::none_runs_here()).into());
     };
@@ -342,7 +341,7 @@ impl Lines for Subscribed<'_> {
 /// Each line `lines` gives printed as one line of JSON: a document with
 /// its `folder`, a forecast with its `folder` and `branch`. Where passes
 /// are taken only when asked, `asked_only`, a pass of each repository a
-/// document named at each tick (D14). Stopped by Ctrl-C at a tick, exit
+/// document named at each tick. Stopped by Ctrl-C at a tick, exit
 /// 130. Where the lines end, exit 0 where `ended` marks that the input
 /// ended; otherwise `sluice host` ended, and the watch fails.
 fn printed(
@@ -374,8 +373,7 @@ fn printed(
                 writeln!(out, "{}", crate::json::line(&line))?;
                 out.flush()?;
             }
-            // A followed worktree's line, as `sluice host` sends it (the
-            // change `sluices-clients-reach-sluice-host-alone`).
+            // A followed worktree's line, as `sluice host` sends it.
             Ok(Some(SubscriptionLine::Worktree(w))) => {
                 let line = serde_json::json!({ "worktree": w });
                 writeln!(out, "{}", crate::json::line(&line))?;
@@ -386,8 +384,8 @@ fn printed(
                 if INTERRUPTED.load(Ordering::SeqCst) {
                     return Ok(STOPPED);
                 }
-                // D14: where passes are taken only when asked, a pass of
-                // each repository at each tick.
+                // Where passes are taken only when asked, a pass of each
+                // repository at each tick.
                 if asked_only {
                     for r in &repositories {
                         lines.pass(r);
@@ -404,11 +402,11 @@ fn printed(
     }
 }
 
-/// `sluice run`'s part in following `sluice host` (design D8): a
-/// subscription of its folder as `run`, each pass's report as it comes,
-/// and a pass asked at a tick that brought none, so each of its rounds is
-/// a pass; where `sluice host` passes only when asked, a pass asked at
-/// each of its ticks, whose report is the pass's (D14).
+/// `sluice run`'s part in following `sluice host`: a subscription of its
+/// folder as `run`, each pass's report as it comes, and a pass asked at a
+/// tick that brought none, so each of its rounds is a pass; where
+/// `sluice host` passes only when asked, a pass asked at each of its ticks,
+/// whose report is the pass's.
 pub struct Runner<'a> {
     reached: Reached<'a>,
     folder: PathBuf,
@@ -495,17 +493,17 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// A wait's part in following `sluice host` (design D8): a subscription
-/// of its folder as `wait`, from whose documents it reads its submission,
-/// its combination and its branch's hold, and whose pass reports say what
-/// each pass released and where a round failed; where `sluice host`
-/// passes only when asked, a pass asked at each of its ticks (D14).
+/// A wait's part in following `sluice host`: a subscription of its folder
+/// as `wait`, from whose documents it reads its submission, its
+/// combination and its branch's hold, and whose pass reports say what each
+/// pass released and where a round failed; where `sluice host` passes only
+/// when asked, a pass asked at each of its ticks.
 pub struct Waiter<'a> {
     reached: Reached<'a>,
     folder: PathBuf,
     document: Option<serde_json::Value>,
     /// The reports that came and no look or tick has handed on yet, so no
-    /// report a wait got is lost (122, 123).
+    /// report a wait got is lost.
     reports: Vec<crate::host_process::pass::Report>,
     /// The highest number of a pass whose report came.
     seen: u64,
@@ -545,7 +543,7 @@ impl<'a> Waiter<'a> {
     /// each pass it begins reports to this wait. A waiting submit opens it
     /// so before it submits, so the pass that its submission starts, and
     /// what that pass released, is never one that began before the wait
-    /// followed (122, 123). The reports of passes before the submit are
+    /// followed. The reports of passes before the submit are
     /// no wait's: they are passed over. No pass is asked.
     pub fn served(&mut self, wait: Duration) {
         let until = std::time::Instant::now() + wait;
@@ -563,7 +561,7 @@ impl<'a> Waiter<'a> {
     /// of pass `pass` came, waiting up to `wait` for it where `sluice host`
     /// held this wait before its submission; otherwise as they stand, with
     /// no wait, since a follower that came during a pass gets no report of
-    /// it (122, 123).
+    /// it.
     pub fn through(&mut self, pass: u64, wait: Duration) -> Vec<crate::host_process::pass::Report> {
         let until = std::time::Instant::now() + wait;
         if self.reached.open.is_some() {
@@ -581,7 +579,7 @@ impl<'a> Waiter<'a> {
     /// Where the subscription is open, each report that came on it since
     /// the last look or tick; it opens none. A waiting submit, whose
     /// subscription opened before it submitted, says them before its
-    /// first step, which may end the wait (122, 123).
+    /// first step, which may end the wait.
     pub fn came(&mut self) -> Vec<crate::host_process::pass::Report> {
         if self.reached.open.is_some() {
             self.take_lines(Duration::from_millis(1));
@@ -730,10 +728,10 @@ mod tests {
         (code, printed)
     }
 
-    /// design D7: each line of the input is sent as its ask, a relative
-    /// folder read from the folder the watch runs in, and a line that is
-    /// none passed over. Where a folder stays at the end of the input, the
-    /// watch goes on: its stream is not shut down; where none stays, it is.
+    /// Each line of the input is sent as its ask, a relative folder read
+    /// from the folder the watch runs in, and a line that is none passed
+    /// over. Where a folder stays at the end of the input, the watch goes
+    /// on: its stream is not shut down; where none stays, it is.
     #[test]
     fn input_that_ends_with_a_folder_kept_keeps_the_watch() {
         let cwd = Path::new("/w");
@@ -779,7 +777,7 @@ mod tests {
         assert!(ticks.lines.is_empty(), "every tick was read");
     }
 
-    /// design D7: where the stream ends with no mark that the input ended,
+    /// Where the stream ends with no mark that the input ended,
     /// `sluice host` ended, and the watch fails in those words (exit 3);
     /// with the mark, it exits 0.
     #[test]
@@ -794,8 +792,8 @@ mod tests {
         assert_eq!(code.unwrap(), 0);
     }
 
-    /// design D7: a forecast is printed as one line naming its folder and
-    /// branch beside the forecast.
+    /// A forecast is printed as one line naming its folder and branch
+    /// beside the forecast.
     #[test]
     fn a_forecast_line_names_its_folder_and_branch() {
         let forecast = SubscriptionLine::Forecast(Forecast {
@@ -813,9 +811,9 @@ mod tests {
         );
     }
 
-    /// design D7, D14: each document is printed as one line holding its
-    /// folder beside the overview; where passes are taken only when asked,
-    /// a tick asks a pass of each repository a document named.
+    /// Each document is printed as one line holding its folder beside the
+    /// overview; where passes are taken only when asked, a tick asks a pass
+    /// of each repository a document named.
     #[test]
     fn each_document_line_carries_its_folder() {
         let document = |folder: &str| {

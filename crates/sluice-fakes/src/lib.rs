@@ -3,10 +3,10 @@
 //! One [`World`] holds everything a host would: a repository of commits
 //! and refs, the places made on it and the runs started in them, the
 //! sessions' places, and the records. Each seam's fake is a view of the
-//! world implementing that seam's trait and nothing else (rule core.2).
+//! world implementing that seam's trait and nothing else.
 //!
-//! The records fake stores the real bytes the core writes (53), so a
-//! file store need only put them on disk.
+//! The records fake stores the real bytes the core writes, so a file
+//! store need only put them on disk.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -54,23 +54,22 @@ pub enum Crash {
     BeforeMove,
     /// The process stops after the branch moved, before it is recorded.
     AfterMove,
-    /// Record 0122 (design D3): the step stops once, after the next
-    /// checkout is made, before anything is written of it.
+    /// The step stops once, after the next checkout is made, before
+    /// anything is written of it.
     AfterCheckout,
-    /// Record 0122 (design D3): the step stops once, after the next run's
-    /// checks are started, before its `running` is written.
+    /// The step stops once, after the next run's checks are started,
+    /// before its `running` is written.
     AfterStart,
-    /// Record 0122 (design D3): the step stops once, after the next run's
-    /// results are recorded, before its end is written.
+    /// The step stops once, after the next run's results are recorded,
+    /// before its end is written.
     AfterResults,
-    /// Record 0122 (design D3): the step stops once, after the next
-    /// checkout is released, before its run is written closed.
+    /// The step stops once, after the next checkout is released,
+    /// before its run is written closed.
     AfterRelease,
-    /// Record 0122 (design D3, D12): the step stops once, before the next
-    /// dispatch of a pool's job is sent.
+    /// The step stops once, before the next dispatch of a pool's job is sent.
     BeforeDispatch,
-    /// Record 0122 (design D3, D12): the step stops once, after the next
-    /// dispatch of a pool's job is sent, before it is written.
+    /// The step stops once, after the next dispatch of a pool's job is
+    /// sent, before it is written.
     AfterDispatch,
 }
 
@@ -91,12 +90,12 @@ pub struct MoveRecord {
 
 type Predicate = Arc<dyn Fn(&Tree) -> bool + Send + Sync>;
 
-/// 149: what a run made of one task, as a check or as a task a check
+/// What a run made of one task, as a check or as a task a check
 /// depends on.
 #[derive(Clone)]
 enum Seen {
     Ran(TaskResult),
-    /// It could not run, with why (114).
+    /// It could not run, with why.
     NotRun(String),
     /// A task it depends on did not pass, so the runner skipped it.
     Skipped,
@@ -113,16 +112,15 @@ struct TaskDef {
 #[derive(Clone, Debug)]
 struct RunState {
     request: RunRequest,
-    /// The host that started it, whose count it is in (71).
+    /// The host that started it, whose count it is in.
     host: String,
-    /// The system its host ran as it started, where Nix manages the host
-    /// (84, record 0097).
+    /// The system its host ran as it started, where Nix manages the host.
     nix_system: Option<String>,
     complete: bool,
     lost: bool,
     killed: bool,
     report: Option<RunReport>,
-    /// Record 0122 (design D3): its own start, by the world's clock.
+    /// Its own start, by the world's clock.
     started: String,
 }
 
@@ -146,8 +144,8 @@ struct Line {
     files: BTreeMap<String, Vec<u8>>,
 }
 
-/// Record 0122 (design D2): the name a host's own files go by among the
-/// fakes' homes; a remote's home goes by the remote's name.
+/// The name a host's own files go by among the fakes' homes; a remote's
+/// home goes by the remote's name.
 fn own_home(host: &str) -> String {
     format!("here@{host}")
 }
@@ -161,8 +159,8 @@ struct Inner {
     head: Option<String>,
     moves: Vec<MoveRecord>,
     /// Each branch kept on a remote, and the value every host's copy of it
-    /// starts at (124). A branch absent here is kept in the host's own
-    /// refs, which are the branch.
+    /// starts at. A branch absent here is kept in the host's own refs,
+    /// which are the branch.
     remote: BTreeMap<String, Option<Rev>>,
     /// Each host's copy of a branch kept on a remote, by host and branch,
     /// once it differs from where it started: its value, `None` when the
@@ -175,51 +173,47 @@ struct Inner {
     /// How many merges were formed.
     forms: usize,
     /// Revisions whose objects the host lacks, as one another host made
-    /// and none fetched here (64, 124): [`Branch::holds`] reads it.
+    /// and none fetched here: [`Branch::holds`] reads it.
     lacking: BTreeSet<Rev>,
     /// Each host's revision of a branch kept on a remote as last fetched,
     /// by host and branch, once a read fetched it: until then, the value
-    /// its copy starts at (129).
+    /// its copy starts at.
     fetched: BTreeMap<(String, String), Option<Rev>>,
-    /// How many reads fetched a branch kept on a remote (129).
+    /// How many reads fetched a branch kept on a remote.
     fetches: usize,
-    /// How many times a branch's revision was read, fetched or as held
-    /// (129).
+    /// How many times a branch's revision was read, fetched or as held.
     revision_reads: usize,
-    /// How many times each file of a revision was read, by path (129).
+    /// How many times each file of a revision was read, by path.
     file_reads: BTreeMap<String, usize>,
     /// The words the remote refuses each host's reads of a branch with, by
-    /// host and branch (133).
+    /// host and branch.
     refused_branch: BTreeMap<(String, String), String>,
     /// The words the remote refuses each host's reads of a branch's records
     /// with, by host and branch: a read answers what is held, stale, and a
-    /// write fails (80, 133).
+    /// write fails.
     refused_state: BTreeMap<(String, String), String>,
     /// The words each branch's records fail to be read with, by branch: no
-    /// answer at all, as when git cannot read them on a loaded host (129).
+    /// answer at all, as when git cannot read them on a loaded host.
     failed_state: BTreeMap<String, String>,
     /// The words the list of the repository's records fails with: no
-    /// answer at all, as when git cannot read them on a loaded host (26,
-    /// 129).
+    /// answer at all, as when git cannot read them on a loaded host.
     failed_list: Option<String>,
-    /// The repository's git directory is gone from the host (129).
+    /// The repository's git directory is gone from the host.
     repository_gone: bool,
     /// Each remote's tracking branch the host holds, by name as
-    /// `origin/main`, as last fetched: read only by [`World::holds_path`]
-    /// (129).
+    /// `origin/main`, as last fetched: read only by [`World::holds_path`].
     tracking: BTreeMap<String, Rev>,
-    /// The words the list of the repository's refs fails with (129).
+    /// The words the list of the repository's refs fails with.
     failed_refs: Option<String>,
-    /// Each host's refusal document of a branch, by host and branch (133).
+    /// Each host's refusal document of a branch, by host and branch.
     refusals: BTreeMap<(String, String), Vec<u8>>,
-    /// This host's refusal of each branch's intake (design D27).
+    /// This host's refusal of each branch's intake.
     intake_refusals: BTreeMap<(String, String), Vec<u8>>,
-    /// Each host's refusal of a branch's pools' reads (design D5 of the
-    /// change `a-codebuild-fleet-runs-a-queues-checks`).
+    /// Each host's refusal of a branch's pools' reads.
     pool_refusals: BTreeMap<(String, String), Vec<u8>>,
     crash: Option<Crash>,
-    /// 152, record 0124 (design D10): each branch whose every move the forge
-    /// refuses, with its words, until cleared.
+    /// Each branch whose every move the forge refuses, with its words,
+    /// until cleared.
     forge_refuses: BTreeMap<String, String>,
     /// Each move the forge refused, by branch, in order.
     refusals_of_moves: Vec<String>,
@@ -231,58 +225,55 @@ struct Inner {
     skip: BTreeSet<String>,
     kept_out: BTreeSet<String>,
     /// Asking the runner which required checks it keeps out of CI fails,
-    /// with why (ADR 0050).
+    /// with why.
     kept_out_fails: Option<String>,
-    /// Every worktree the runner was asked in, in order (ADR 0050).
+    /// Every worktree the runner was asked in, in order.
     asked_kept_out: Vec<PathBuf>,
-    /// 140: the runner reads every check as affected, as the command
+    /// The runner reads every check as affected, as the command
     /// runner does.
     reads_every: bool,
-    /// 140: asking the runner's affected reading fails, with why.
+    /// Asking the runner's affected reading fails, with why.
     reads_fail: Option<String>,
-    /// 140: every change the runner's affected reading was asked of.
+    /// Every change the runner's affected reading was asked of.
     read_pairs: Vec<(Rev, Rev)>,
-    /// 147: every working copy the check seam was asked to equip, in
-    /// order.
+    /// Every working copy the check seam was asked to equip, in order.
     equips: Vec<Equip>,
-    /// 147: the steps an equip answers.
+    /// The steps an equip answers.
     equip_steps: Vec<EquipStep>,
-    /// Every head published for its submission, in order (82).
+    /// Every head published for its submission, in order.
     published: Vec<Rev>,
     /// The candidates open to claims on the remote, by branch and id,
-    /// each at its revision (82, C.6).
+    /// each at its revision.
     candidates: BTreeMap<(String, String), Rev>,
     /// Every fetch of one candidate by its own ref, by the host that
-    /// fetched it, its branch and its id, in order (record 0118).
+    /// fetched it, its branch and its id, in order.
     candidate_fetches: Vec<(String, String, String)>,
     took: BTreeMap<String, (u64, u32)>,
-    /// Tasks the runner answers from an earlier run, whatever the request
-    /// asks (38).
+    /// Tasks the runner answers from an earlier run, whatever the request asks.
     replays: BTreeSet<String>,
-    /// Checks a run leaves not run, with why (could-not-run-1 114).
+    /// Checks a run leaves not run, with why.
     cannot_run: BTreeMap<String, String>,
-    /// 149: the tasks each task depends on, which a run runs first.
+    /// The tasks each task depends on, which a run runs first.
     depends: BTreeMap<String, Vec<String>>,
     /// What each host lacks of what a run asks of it, by host, as the
-    /// check seam's look at the host says it (84; record 0074).
+    /// check seam's look at the host says it.
     unmet: BTreeMap<String, String>,
     /// Every look at what a host lacks, by the host that looked, in order.
     looks: Vec<String>,
     /// The system each host runs, by host, as the link Nix keeps for the
-    /// active system names it; a host with none is one Nix doesn't manage
-    /// (84; record 0097).
+    /// active system names it; a host with none is one Nix doesn't manage.
     nix_systems: BTreeMap<String, String>,
     /// Every ask whether a host's system was switched during a run, by the
     /// host that asked, in order.
     system_looks: Vec<String>,
     /// The grant each host's executor records with its runs, by host; a
-    /// host with none records none (138; design D9).
+    /// host with none records none.
     grants: BTreeMap<String, String>,
     /// What each host's executor reports refusing a finished run, by host,
-    /// in the profile's words (139; design D9).
+    /// in the profile's words.
     refuses: BTreeMap<String, String>,
     /// Why each host's executor cannot read its report of what it refused
-    /// a run, by host (139; design D8, D9).
+    /// a run, by host.
     refusals_unread: BTreeMap<String, String>,
     /// Every ask of what a host's executor refused a run, by the host that
     /// asked, in order.
@@ -290,7 +281,7 @@ struct Inner {
     /// Each start's place, with the places live as it started, in order.
     live_at_start: Vec<(String, Vec<String>)>,
     /// Why each host's executor cannot hold a run's memory limit, by host,
-    /// as the check seam's look says it (84, 87).
+    /// as the check seam's look says it.
     memory_unmet: BTreeMap<String, String>,
     /// The hosts whose executor holds a run's memory limit, which the
     /// fake's open executor does not.
@@ -299,29 +290,28 @@ struct Inner {
     runs: Vec<RunState>,
     /// What each run says of its tasks while it goes, by run.
     run_tasks: BTreeMap<usize, Vec<TaskProgress>>,
-    /// 153: when the runner starts and ends each run of a task, by its
-    /// name.
+    /// When the runner starts and ends each run of a task, by its name.
     times: BTreeMap<String, (String, String)>,
     /// Asking after a run's tasks fails from now.
     tasks_fail: bool,
     hold: bool,
     crash_start: bool,
     /// Starts from now fail after the host's count admits them, as a
-    /// toolchain that fails to enter does, with these words (114).
+    /// toolchain that fails to enter does, with these words.
     start_fails: Option<String>,
     /// Checkouts from now cannot be made, with these words.
     checkout_fails: Option<String>,
     /// How many starts from now the forge a pool starts runs on answers
     /// 5xx.
     unanswered_starts: usize,
-    /// The next start finds the host at its bound (71).
+    /// The next start finds the host at its bound.
     refuse_start: bool,
-    /// How many times the records were read afresh (design D16).
+    /// How many times the records were read afresh.
     state_reads: Cell<usize>,
     /// The next hold finds the host at its bound, as when another
-    /// repository's run took the last one (71).
+    /// repository's run took the last one.
     refuse_hold: bool,
-    /// Every part held, by kind, in order (record 0087).
+    /// Every part held, by kind, in order.
     holds: Vec<RunKind>,
     /// Whether each release of a place and each outcome pushed asks, as an
     /// agent's `sluice exec` asks meanwhile, for a session's room.
@@ -329,57 +319,52 @@ struct Inner {
     /// What each such ask was answered: whether the room was there.
     probed: Vec<bool>,
     host_limit: Option<usize>,
-    /// The hosts with no room for a run of their own, whatever the limit
-    /// (design D8 of `a-queues-home-is-written-in-its-records`).
+    /// The hosts with no room for a run of their own, whatever the limit.
     full: BTreeSet<String>,
-    /// Other repositories' runs going on each host, by host (71).
+    /// Other repositories' runs going on each host, by host.
     other_runs: BTreeMap<String, usize>,
-    /// Parts of each host's bound held and not yet started, by host and
-    /// kind (71; record 0087).
+    /// Parts of each host's bound held and not yet started, by host and kind.
     parts: BTreeMap<(String, RunKind), usize>,
-    /// The system the host's executor is, as `(os, arch)` (87).
+    /// The system the host's executor is, as `(os, arch)`.
     platform: (String, String),
-    /// Tasks whose reported keys the candidate's tree does not bear out
-    /// (design D9).
+    /// Tasks whose reported keys the candidate's tree does not bear out.
     forged: BTreeSet<String>,
     /// Tasks whose keys name a file, by task: refused, naming the file,
     /// in a run whose tree does not hold it (the decision
     /// `a-key-the-tree-does-not-bear-out-holds-the-branch`).
     lacks: BTreeMap<String, String>,
     /// Where the run's record of a pass is looked for and not found:
-    /// while set, every ran pass is unkept (114; record 0105).
+    /// while set, every ran pass is unkept.
     no_proof: Option<String>,
-    /// What each host last saw of each branch, by host and branch (73).
+    /// What each host last saw of each branch, by host and branch.
     seen: BTreeMap<(String, String), (u64, String)>,
-    /// The host that made each candidate's place (81).
+    /// The host that made each candidate's place.
     place_host: BTreeMap<String, String>,
     /// Each host's last sign of life: a count of its beats, and the beat.
     beats: BTreeMap<String, (u64, Vec<u8>)>,
-    /// Each host's view of every other host's beats (77).
+    /// Each host's view of every other host's beats.
     seen_beats: BTreeMap<(String, String), (String, String)>,
-    /// Every run started on a pool, in order (88).
+    /// Every run started on a pool, in order.
     launches: Vec<sluice_seams::Launch>,
     /// How the next start on a pool fails: `true` as a dispatch whose
-    /// answer was not read (134), `false` as one the forge refused.
+    /// answer was not read, `false` as one the forge refused.
     launch_fails: Option<bool>,
-    /// The pool jobs that ended, by claim (77, 88).
+    /// The pool jobs that ended, by claim.
     jobs_ended: BTreeSet<String>,
     /// Where set, every read of a pool's job fails with these words, as a
-    /// pool refusing it (77, 133; design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`).
+    /// pool refusing it.
     jobs_refused: Option<String>,
-    /// Record 0122 (design D12): each pool job's state as a test moved it,
-    /// by its claim.
+    /// Each pool job's state as a test moved it, by its claim.
     jobs: BTreeMap<String, sluice_seams::Job>,
-    /// Every branch a pool was woken for, in order (111).
+    /// Every branch a pool was woken for, in order.
     wakes: Vec<String>,
-    /// The signer the host's results are recorded as signed by (78).
+    /// The signer the host's results are recorded as signed by.
     signer: Option<String>,
     /// The hosts whose signing key no branch's policy lists for the signer
-    /// they sign as: what they sign verifies for no gate (78, 87).
+    /// they sign as: what they sign verifies for no gate.
     unlisted: BTreeSet<String>,
     /// Session runs on the host, by worktree: whether each still runs, and
-    /// what its `sluice exec` kept of it (ADR 0035).
+    /// what its `sluice exec` kept of it.
     sessions: BTreeMap<String, (bool, HostRun)>,
     observed: Vec<(String, String, Outcome)>,
     host: String,
@@ -393,7 +378,7 @@ struct Inner {
     adopted_for: BTreeMap<String, String>,
     /// When each session place's last run started.
     adopted_at: BTreeMap<String, String>,
-    /// How each session place's last run ended (97).
+    /// How each session place's last run ended.
     last_results: BTreeMap<String, LastResult>,
     /// How long the results log was when each session place's last result
     /// was kept.
@@ -411,17 +396,17 @@ struct Inner {
     preview_releases: Vec<(String, bool)>,
     /// Preview commands started from now fail.
     preview_fails: bool,
-    /// Every release from now fails, with this (123).
+    /// Every release from now fails, with this.
     release_fails: Option<String>,
     /// The release of these places fails, each with what it says.
     place_release_fails: BTreeMap<String, String>,
     /// Every release asked of the place seam, by place, in order: what
     /// would run a release command.
     release_attempts: Vec<String>,
-    /// Places freed with nothing run (123).
+    /// Places freed with nothing run.
     freed: Vec<String>,
     /// Each place whose working copy was gone and whose stored release
-    /// ran, in order (123).
+    /// ran, in order.
     gone_releases: Vec<String>,
     /// Places whose runs stored no release command.
     stored_none: BTreeSet<String>,
@@ -438,34 +423,32 @@ struct Inner {
     logs: BTreeMap<String, String>,
     // the driver
     worktrees: BTreeMap<String, Session>,
-    /// The agent the session's harness names for a submit by name (124),
+    /// The agent the session's harness names for a submit by name,
     /// `SLUICE_AGENT` to the worktrunk driver; `None` names the branch.
     harness_agent: Option<String>,
     /// Worktrees with a branch checked out: the branch and the revision.
     checked_out: BTreeMap<String, (String, Rev)>,
     delivered: Vec<Notification>,
-    /// Agents whose sessions take no outcome (51), and every notification
+    /// Agents whose sessions take no outcome, and every notification
     /// pushed to them, kept apart from those delivered.
     undelivering: BTreeSet<String>,
     undelivered: Vec<Notification>,
     crash_notify: bool,
     // the records
     /// Each branch's records in each of its homes, by home and branch: a
-    /// host's own files as [`own_home`] names them, a remote's by its name
-    /// (record 0122; design D1).
+    /// host's own files as [`own_home`] names them, a remote's by its name.
     lines: BTreeMap<(String, String), Line>,
-    /// The branches whose lock is held, one lock a branch on the host
-    /// (rule core.14), whichever home its records are in.
+    /// The branches whose lock is held, one lock a branch on the
+    /// host, whichever home its records are in.
     locks: BTreeSet<String>,
-    /// How many carries wrote anything (record 0122; design D3).
+    /// How many carries wrote anything.
     carries: usize,
     /// The next carry stops after its target's write, before it closes
-    /// the home it carried from (59).
+    /// the home it carried from.
     stop_carry: bool,
     /// Each branch's candidates' tasks, kept beside its records.
     progress: BTreeMap<String, BTreeMap<String, Vec<TaskProgress>>>,
-    /// Record 0119 (design D11): each record a pool's sign job added, by
-    /// its signer and path.
+    /// Each record a pool's sign job added, by its signer and path.
     signed_adds: Vec<(String, String, Vec<u8>)>,
     results: Vec<u8>,
     next_id: u64,
@@ -748,30 +731,28 @@ impl World {
         self.0.locked().forms
     }
 
-    /// How many reads fetched a branch kept on a remote (129).
+    /// How many reads fetched a branch kept on a remote.
     pub fn fetches(&self) -> usize {
         self.0.locked().fetches
     }
 
     /// How many times a branch's records were read afresh, as a round
-    /// reads them, rather than as the host holds them (129; design D16).
+    /// reads them, rather than as the host holds them.
     pub fn state_reads(&self) -> usize {
         self.0.locked().state_reads.get()
     }
 
-    /// How many times a branch's revision was read, fetched or as held
-    /// (129).
+    /// How many times a branch's revision was read, fetched or as held.
     pub fn revision_reads(&self) -> usize {
         self.0.locked().revision_reads
     }
 
-    /// How many times a file of a revision was read, a policy among them
-    /// (129).
+    /// How many times a file of a revision was read, a policy among them.
     pub fn file_reads(&self) -> usize {
         self.0.locked().file_reads.values().sum()
     }
 
-    /// How many times the file `path` of a revision was read (129).
+    /// How many times the file `path` of a revision was read.
     pub fn reads_of(&self, path: &str) -> usize {
         self.0.locked().file_reads.get(path).copied().unwrap_or(0)
     }
@@ -782,7 +763,7 @@ impl World {
     }
 
     /// `branch` is kept on a remote, `refs` holding the remote's revision;
-    /// every host's copy of it starts at that revision (124).
+    /// every host's copy of it starts at that revision.
     pub fn on_remote(&self, branch: &str) {
         let mut inner = self.0.locked();
         let at = inner.refs.get(branch).cloned();
@@ -827,8 +808,8 @@ impl World {
         self.0.locked().levels
     }
 
-    /// 152, record 0124 (design D10): from now the forge refuses each move
-    /// of `branch` with `words`, or, with `None`, takes them again.
+    /// From now the forge refuses each move of `branch` with `words`, or,
+    /// with `None`, takes them again.
     pub fn forge_refuses(&self, branch: &str, words: Option<&str>) {
         let mut inner = self.0.locked();
         match words {
@@ -886,7 +867,7 @@ impl World {
     }
 
     /// `task` runs past any time limit, which cuts it off: it has no
-    /// result and is named missing (time-limit-1 66).
+    /// result and is named missing.
     pub fn hangs(&self, task: &str) {
         self.0.locked().hang.insert(task.into());
     }
@@ -908,8 +889,7 @@ impl World {
     }
 
     /// The runner keeps `task` out of its CI mode: never run, missing, and
-    /// named kept out (ADR 0044); and a submission whose gate requires it
-    /// is refused (ADR 0050).
+    /// named kept out; and a submission whose gate requires it is refused.
     pub fn keeps_out(&self, task: &str) {
         self.0.locked().kept_out.insert(task.into());
     }
@@ -921,7 +901,7 @@ impl World {
     }
 
     /// Asking the runner which required checks it keeps out of CI fails
-    /// from now, for `why`; `None` lets it answer again (ADR 0050).
+    /// from now, for `why`; `None` lets it answer again.
     pub fn kept_out_fails(&self, why: Option<&str>) {
         self.0.locked().kept_out_fails = why.map(String::from);
     }
@@ -932,49 +912,47 @@ impl World {
         self.0.locked().asked_kept_out.clone()
     }
 
-    /// 140: the runner reads every check as affected from now, as the
+    /// The runner reads every check as affected from now, as the
     /// command runner does; `false` lets it narrow again.
     pub fn reads_every(&self, every: bool) {
         self.0.locked().reads_every = every;
     }
 
-    /// 140: asking the runner's affected reading fails from now, for
+    /// Asking the runner's affected reading fails from now, for
     /// `why`; `None` lets it answer again.
     pub fn reads_fail(&self, why: Option<&str>) {
         self.0.locked().reads_fail = why.map(String::from);
     }
 
-    /// 140: every change the runner's affected reading was asked of, in
-    /// order.
+    /// Every change the runner's affected reading was asked of, in order.
     pub fn read_pairs(&self) -> Vec<(Rev, Rev)> {
         self.0.locked().read_pairs.clone()
     }
 
-    /// Every head published for its submission, in order (82).
+    /// Every head published for its submission, in order.
     pub fn published(&self) -> Vec<Rev> {
         self.0.locked().published.clone()
     }
 
     /// Every fetch of one candidate by its own ref, by the host that
-    /// fetched it, its branch and its id, in order (record 0118).
+    /// fetched it, its branch and its id, in order.
     pub fn candidate_fetches(&self) -> Vec<(String, String, String)> {
         self.0.locked().candidate_fetches.clone()
     }
 
     /// The runner says `task` took `ms` in `attempts` tries, and the run
-    /// took the sum against an estimate of twice it (119).
+    /// took the sum against an estimate of twice it.
     pub fn takes(&self, task: &str, ms: u64, attempts: u32) {
         self.0.locked().took.insert(task.into(), (ms, attempts));
     }
 
     /// The runner answers `task` from an earlier run, a pass, whatever the
-    /// request asks of replays, as a runner's own cache may (38).
+    /// request asks of replays, as a runner's own cache may.
     pub fn replays(&self, task: &str) {
         self.0.locked().replays.insert(task.into());
     }
 
-    /// Runs leave `task` not run, for `reason` (could-not-run-1 114);
-    /// `None` lets it run again.
+    /// Runs leave `task` not run, for `reason`; `None` lets it run again.
     pub fn cannot_run(&self, task: &str, reason: Option<&str>) {
         let mut inner = self.0.locked();
         match reason {
@@ -985,7 +963,7 @@ impl World {
 
     /// From now, this world's host lacks what a run asks of it for `why`,
     /// a container engine that answers, as its look says; with `None`, it
-    /// meets it again (84; record 0074).
+    /// meets it again.
     pub fn engine_unmet(&self, why: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -997,7 +975,7 @@ impl World {
 
     /// From now, this world's host's executor cannot hold a run's memory
     /// limit, for `why`, as its look says of a policy that states one; with
-    /// `None`, it holds one again (84, 87; design D2).
+    /// `None`, it holds one again.
     pub fn memory_unmet(&self, why: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1021,10 +999,9 @@ impl World {
         self.0.locked().looks.clone()
     }
 
-    /// From now, this world's host runs the system Nix names `system`, a
-    /// store path; with `None`, it is a host Nix doesn't manage, as every
-    /// host is until this is asked (84; record 0097, design D8). A run
-    /// notes its host's system as it starts.
+    /// From now, this world's host runs the system Nix names `system`, a store
+    /// path; with `None`, it is a host Nix doesn't manage, as every host is
+    /// until this is asked. A run notes its host's system as it starts.
     pub fn nix_system(&self, system: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1034,9 +1011,8 @@ impl World {
         };
     }
 
-    /// From now, this world's host's executor records `grant` with every
-    /// run it reports; with `None`, none, as every host does until this is
-    /// asked (138; design D9).
+    /// From now, this world's host's executor records `grant` with every run
+    /// it reports; with `None`, none, as every host does until this is asked.
     pub fn grant(&self, grant: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1047,7 +1023,7 @@ impl World {
     }
 
     /// From now, this world's host's executor reports refusing every run
-    /// it is asked of `words`; with `None`, nothing (139; design D9).
+    /// it is asked of `words`; with `None`, nothing.
     pub fn refuses(&self, words: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1058,9 +1034,8 @@ impl World {
     }
 
     /// From now, this world's host's executor cannot read its report of
-    /// what it refused a run, for `words`; with `None`, it reads it again
-    /// (139; design D8, D9). A report it cannot read outweighs what it
-    /// would report.
+    /// what it refused a run, for `words`; with `None`, it reads it
+    /// again. A report it cannot read outweighs what it would report.
     pub fn refusals_unread(&self, words: Option<&str>) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1095,7 +1070,7 @@ impl World {
 
     /// Starts from now fail with `words` once the host's count admits
     /// them, before any check runs, as a `[tests] toolchain` that fails to
-    /// enter does (114); `None` lets them start again.
+    /// enter does; `None` lets them start again.
     pub fn start_fails(&self, words: Option<&str>) {
         self.0.locked().start_fails = words.map(str::to_string);
     }
@@ -1118,13 +1093,13 @@ impl World {
     }
 
     /// The next start is refused at the host's bound, as when another
-    /// repository's run took the last one after the round counted (71).
+    /// repository's run took the last one after the round counted.
     pub fn refuse_next_start(&self) {
         self.0.locked().refuse_start = true;
     }
 
     /// The next hold of a part finds the host at its bound, as when
-    /// another repository's run took the last one (71).
+    /// another repository's run took the last one.
     pub fn refuse_next_hold(&self) {
         self.0.locked().refuse_hold = true;
     }
@@ -1132,7 +1107,7 @@ impl World {
     /// From now, each release of a place and each outcome pushed asks for
     /// a session's room as an agent's `sluice exec` would meanwhile, and
     /// gives it back at once: what a round holds between its decision and
-    /// its starts (rule core.49).
+    /// its starts.
     pub fn probe_holds(&self, probe: bool) {
         self.0.locked().probe_holds = probe;
     }
@@ -1151,14 +1126,12 @@ impl World {
         }
     }
 
-    /// Every part of the host's bound held so far, by kind, in order
-    /// (record 0087).
+    /// Every part of the host's bound held so far, by kind, in order.
     pub fn holds(&self) -> Vec<RunKind> {
         self.0.locked().holds.clone()
     }
 
-    /// The parts of this world's host's bound held and not yet started
-    /// (record 0087).
+    /// The parts of this world's host's bound held and not yet started.
     pub fn parts_held(&self) -> usize {
         let inner = self.0.locked();
         inner
@@ -1188,7 +1161,7 @@ impl World {
     }
 
     /// The runner times each run of `task` from `started` to `ended`, RFC
-    /// 3339, as the check seam's times of a finished run say (153).
+    /// 3339, as the check seam's times of a finished run say.
     pub fn times(&self, task: &str, started: &str, ended: &str) {
         self.0
             .locked()
@@ -1249,7 +1222,7 @@ impl World {
     }
 
     /// From now, `n` runs of other repositories go on this world's host,
-    /// counted with its own against its bound (71).
+    /// counted with its own against its bound.
     pub fn other_runs(&self, n: usize) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1257,7 +1230,7 @@ impl World {
     }
 
     /// From now, the host's results are recorded signed by `signer`, as
-    /// on a branch whose records are on its remote (78).
+    /// on a branch whose records are on its remote.
     pub fn signs_as(&self, signer: &str) {
         self.0.locked().signer = Some(signer.into());
     }
@@ -1265,7 +1238,7 @@ impl World {
     /// From now, this world's host signs with a key no branch's policy
     /// lists for its signer, or, with `false`, with one they list: the
     /// results it records are never read back, and its records answer that
-    /// its runs count for no branch (78, 87).
+    /// its runs count for no branch.
     pub fn key_unlisted(&self, unlisted: bool) {
         let mut inner = self.0.locked();
         let host = inner.host.clone();
@@ -1276,14 +1249,13 @@ impl World {
         }
     }
 
-    /// From now, this world's host is `host`: what it observes is its own
-    /// (73).
+    /// From now, this world's host is `host`: what it observes is its own.
     pub fn be_host(&self, host: &str) {
         self.0.locked().host = host.into();
     }
 
     /// From now, the host lacks `rev`'s objects, or, with `false`, holds
-    /// them again (64, 124).
+    /// them again.
     pub fn lack(&self, rev: &Rev, lacking: bool) {
         let mut inner = self.0.locked();
         match lacking {
@@ -1293,7 +1265,7 @@ impl World {
     }
 
     /// From now, `origin` refuses this host's reads of `branch` with
-    /// `said`; with `None`, it answers them again (133).
+    /// `said`; with `None`, it answers them again.
     pub fn refuse_reads(&self, branch: &str, said: Option<&str>) {
         let mut inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
@@ -1305,7 +1277,7 @@ impl World {
 
     /// From now, `origin` refuses this host's reads of `branch`'s records
     /// with `said`: a read answers the records as last read, stale, and a
-    /// write fails; with `None`, it answers them again (80, 133).
+    /// write fails; with `None`, it answers them again.
     pub fn refuse_state_reads(&self, branch: &str, said: Option<&str>) {
         let mut inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
@@ -1317,7 +1289,7 @@ impl World {
 
     /// From now, every read of `branch`'s records fails with `said`, with
     /// nothing answered from what was last read; with `None`, they are
-    /// read again (129).
+    /// read again.
     pub fn fail_state_reads(&self, branch: &str, said: Option<&str>) {
         let mut inner = self.0.locked();
         match said {
@@ -1327,13 +1299,13 @@ impl World {
     }
 
     /// From now, every list of the repository's records fails with `said`;
-    /// with `None`, they are listed again (26, 129).
+    /// with `None`, they are listed again.
     pub fn fail_state_list(&self, said: Option<&str>) {
         self.0.locked().failed_list = said.map(Into::into);
     }
 
     /// From now, the repository's git directory is gone from the host, or
-    /// with `false` is there again (129).
+    /// with `false` is there again.
     pub fn repository_gone(&self, gone: bool) {
         self.0.locked().repository_gone = gone;
     }
@@ -1344,7 +1316,7 @@ impl World {
     }
 
     /// `name`, a remote's tracking branch such as `origin/main`, as last
-    /// fetched to the host: at `at`, or with `None` held no more (129).
+    /// fetched to the host: at `at`, or with `None` held no more.
     pub fn set_tracking(&self, name: &str, at: Option<&Rev>) {
         let mut inner = self.0.locked();
         match at {
@@ -1354,14 +1326,14 @@ impl World {
     }
 
     /// From now, every list of the repository's refs fails with `said`;
-    /// with `None`, they are listed again (129).
+    /// with `None`, they are listed again.
     pub fn fail_ref_list(&self, said: Option<&str>) {
         self.0.locked().failed_refs = said.map(Into::into);
     }
 
     /// Every revision a ref the host holds names, a branch, its copy of a
     /// branch kept on a remote, or a remote's tracking branch, each once,
-    /// with nothing fetched (129).
+    /// with nothing fetched.
     pub fn tips(&self) -> Result<Vec<Rev>> {
         let inner = self.0.locked();
         if let Some(said) = &inner.failed_refs {
@@ -1389,7 +1361,7 @@ impl World {
 
     /// Whether any ref the host holds, a branch, its copy of a branch kept
     /// on a remote, or a remote's tracking branch, has `path` in its tree,
-    /// with nothing fetched (129).
+    /// with nothing fetched.
     pub fn holds_path(&self, path: &str) -> Result<bool> {
         let inner = self.0.locked();
         if let Some(said) = &inner.failed_refs {
@@ -1409,7 +1381,7 @@ impl World {
             .any(|rev| inner.commits[rev].tree.contains_key(path)))
     }
 
-    /// This host's refusal document of `branch`, as kept (133).
+    /// This host's refusal document of `branch`, as kept.
     pub fn refusal(&self, branch: &str) -> Option<String> {
         let inner = self.0.locked();
         let key = (inner.host.clone(), branch.to_string());
@@ -1441,14 +1413,14 @@ impl World {
 
     /// The next start on a pool fails: `unanswered`, as a dispatch whose
     /// answer was not read, which the forge may have taken and which is
-    /// kept among the launches (134); otherwise as one the forge refused,
-    /// which starts nothing.
+    /// kept among the launches; otherwise as one the forge refused, which
+    /// starts nothing.
     pub fn fail_next_launch(&self, unanswered: bool) {
         self.0.locked().launch_fails = Some(unanswered);
     }
 
     /// The pool's job under `claim` has ended: lost, cancelled, or done.
-    /// Record 0122 (design D12): the pool's job of `claim` stands as `job`.
+    /// The pool's job of `claim` stands as `job`.
     pub fn move_job(&self, claim: &str, job: sluice_seams::Job) {
         self.0.locked().jobs.insert(claim.into(), job);
     }
@@ -1458,7 +1430,7 @@ impl World {
     }
 
     /// Every read of a pool's job fails with `words` from now, or, with
-    /// `None`, is answered again (77, 133).
+    /// `None`, is answered again.
     pub fn refuse_jobs(&self, words: Option<&str>) {
         self.0.locked().jobs_refused = words.map(String::from);
     }
@@ -1471,8 +1443,7 @@ impl World {
     /// From now, `task`'s reported key is one the candidate's tree does
     /// not bear out, as a check that lies about its key reports it: the
     /// profile answers it refused, saying `<task>: the manifest under its
-    /// key does not hash to it`, naming no file (C.6, 20; design D6 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`).
+    /// key does not hash to it`, naming no file.
     pub fn forges(&self, task: &str) {
         self.0.locked().forged.insert(task.into());
     }
@@ -1515,16 +1486,12 @@ impl World {
         })
     }
 
-    /// Design D8 of the change `a-pass-nothing-proves-blames-no-one` (114;
-    /// record 0105): with `Some(store)`, from now on each ran pass of a run
-    /// is unkept, its record not in `store`, naming its own key as the
-    /// missing record's (design D6 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`), and no longer
-    /// proven; fails,
-    /// the tasks a check was failed by and replays are proven as before.
-    /// A run that keeps no proof keeps no pass to replay either, as a
-    /// store a run could not write holds neither. `None` keeps proof
-    /// again.
+    /// With `Some(store)`, from now on each ran pass of a run is unkept,
+    /// its record not in `store`, naming its own key as the missing
+    /// record's, and no longer proven; fails, the tasks a check was failed
+    /// by and replays are proven as before. A run that keeps no proof keeps
+    /// no pass to replay either, as a store a run could not write holds
+    /// neither. `None` keeps proof again.
     pub fn keeps_no_proof(&self, store: Option<&str>) {
         self.0.locked().no_proof = store.map(str::to_string);
     }
@@ -1545,9 +1512,8 @@ impl World {
             .collect()
     }
 
-    /// The revisions runs were started on, in order of starting.
-    /// Record 0122 (design D3): each run's own start, by the world's clock,
-    /// in the order they started.
+    /// The revisions runs were started on, in order of starting. Each run's
+    /// own start, by the world's clock, in the order they started.
     pub fn run_starts(&self) -> Vec<String> {
         self.0
             .locked()
@@ -1581,10 +1547,10 @@ impl World {
     }
 
     fn evaluate(inner: &mut Inner, request: &RunRequest) -> RunReport {
-        // Design D9: the grant of the host the run reports as its own.
+        // The grant of the host the run reports as its own.
         let grant = inner.grants.get(&inner.host).cloned();
         if request.place.name.starts_with("preview/") {
-            // A preview's command: one exit, never a check (103).
+            // A preview's command: one exit, never a check.
             return RunReport {
                 detail: None,
                 kept_out: Vec::new(),
@@ -1621,9 +1587,8 @@ impl World {
             };
         }
         let tree = inner.commits[&request.revision].tree.clone();
-        // A session's or a preview's command (session-runs-1 clause 89,
-        // previews-1 clause 98): its one check is the command, which fails
-        // where a rule names it.
+        // A session's or a preview's command: its one check is the
+        // command, which fails where a rule names it.
         if let Some(command) = request.command.clone() {
             let outcome = match inner
                 .fail_rules
@@ -1684,7 +1649,7 @@ impl World {
             kept_out: Vec::new(),
             tasks: Vec::new(),
             // What the run was held to: the request's container engine, as
-            // an executor that holds it reports it (83, 84).
+            // an executor that holds it reports it.
             executor: Enforced {
                 kind: "open".into(),
                 confined: false,
@@ -1738,9 +1703,9 @@ impl World {
                 report.timed_out = true;
                 break;
             }
-            // 149: what it depends on runs first, and a failure among
-            // them skips it: failed by those that ran and failed, or else
-            // not run where one could not run.
+            // What it depends on runs first, and a failure among them
+            // skips it: failed by those that ran and failed, or else not
+            // run where one could not run.
             let mut by = Vec::new();
             let mut could = None;
             for d in Self::depends_closure(inner, &t.name) {
@@ -1793,8 +1758,7 @@ impl World {
         report
     }
 
-    /// 149: every task `task` depends on, at any depth, each once,
-    /// sorted.
+    /// Every task `task` depends on, at any depth, each once, sorted.
     fn depends_closure(inner: &Inner, task: &str) -> Vec<String> {
         let mut out = BTreeSet::new();
         let mut next = vec![task.to_string()];
@@ -1808,7 +1772,7 @@ impl World {
         out.into_iter().collect()
     }
 
-    /// 149: the paths a check reads: its own and those of every task it
+    /// The paths a check reads: its own and those of every task it
     /// depends on.
     fn read_prefixes(inner: &Inner, t: &TaskDef) -> Vec<String> {
         let deps = Self::depends_closure(inner, &t.name);
@@ -1823,7 +1787,7 @@ impl World {
             .collect()
     }
 
-    /// 149: what a run makes of the task `name`, once a run however many
+    /// What a run makes of the task `name`, once a run however many
     /// checks depend on it: skipped where a task it depends on did not
     /// pass, not run where it cannot run, and otherwise run, or replayed
     /// where the run may and a pass of its key is kept.
@@ -1905,8 +1869,7 @@ impl World {
             None => Outcome::Pass,
         };
         // Like a content-keyed cache: only a pass is kept, and nothing by
-        // a run that keeps no proof, whose store holds neither (record
-        // 0105).
+        // a run that keeps no proof, whose store holds neither.
         if outcome == Outcome::Pass && inner.no_proof.is_none() {
             let at = inner.now.to_rfc3339();
             inner.cache.insert(key, at);
@@ -1956,7 +1919,7 @@ impl World {
         self.0.locked().fail_release = true;
     }
 
-    /// A kept log's text, by where the records seam said it is (20).
+    /// A kept log's text, by where the records seam said it is.
     pub fn kept_log(&self, at: &str) -> Option<String> {
         self.0.locked().logs.get(at).cloned()
     }
@@ -2028,7 +1991,7 @@ impl World {
     }
 
     /// Each place whose working copy was gone and whose stored release
-    /// ran, in order: a release command run from what sluice held (123).
+    /// ran, in order: a release command run from what sluice held.
     pub fn gone_releases(&self) -> Vec<String> {
         self.0.locked().gone_releases.clone()
     }
@@ -2060,7 +2023,7 @@ impl World {
         );
     }
 
-    /// 3: `worktree`'s session is on no branch, as a detached worktree's
+    /// `worktree`'s session is on no branch, as a detached worktree's
     /// is: it names no session's work.
     pub fn detach(&self, worktree: &str) {
         if let Some(s) = self.0.locked().worktrees.get_mut(worktree) {
@@ -2068,7 +2031,7 @@ impl World {
         }
     }
 
-    /// 124: from now, a submit by name runs in a session whose harness
+    /// From now, a submit by name runs in a session whose harness
     /// names `agent`, as `SLUICE_AGENT` does; `None` names the branch.
     pub fn harness_names(&self, agent: Option<&str>) {
         self.0.locked().harness_agent = agent.map(str::to_string);
@@ -2140,7 +2103,7 @@ impl World {
     }
 
     /// The session's place records `session`, the name its driver gives
-    /// the session that submits from it (51).
+    /// the session that submits from it.
     pub fn in_session(&self, worktree: &str, session: &str) {
         self.0
             .locked()
@@ -2151,7 +2114,7 @@ impl World {
             .session = Some(session.into());
     }
 
-    /// 51: `agent`'s sessions take no outcome from now: each notify is
+    /// `agent`'s sessions take no outcome from now: each notify is
     /// answered undelivered, and kept with [`World::undelivered`].
     pub fn not_delivering(&self, agent: &str) {
         self.0.locked().undelivering.insert(agent.into());
@@ -2202,14 +2165,13 @@ impl World {
 
     /// The next number the records give is `n`: a branch whose records are
     /// on its remote numbers from the remote's count and one in the host's
-    /// own files from the host's, so two branches may hold one number (26;
-    /// record 0114).
+    /// own files from the host's, so two branches may hold one number.
     pub fn numbers_from(&self, n: u64) {
         self.0.locked().next_id = n;
     }
 
     /// A branch's record file as written, in the home this host's reads
-    /// of it are routed to (record 0122; design D2).
+    /// of it are routed to.
     pub fn file(&self, branch: &str, path: &str) -> Option<String> {
         self.files(branch)
             .remove(path)
@@ -2238,8 +2200,8 @@ impl World {
             .map_or(0, |l| l.version)
     }
 
-    /// Record 0122 (design D1): a branch's record file as written in the
-    /// home `home`, `here` for this host's own files or a remote's name.
+    /// A branch's record file as written in the home `home`, `here` for
+    /// this host's own files or a remote's name.
     pub fn file_in(&self, home: &str, branch: &str, path: &str) -> Option<String> {
         let inner = self.0.locked();
         let key = (World::home_key(&inner, home), branch.to_string());
@@ -2250,15 +2212,15 @@ impl World {
             .map(|b| String::from_utf8(b.clone()).expect("records are text"))
     }
 
-    /// Record 0122 (design D1): `branch`'s home document in `home`, as
-    /// written; `None` where that home holds none.
+    /// `branch`'s home document in `home`, as written; `None` where
+    /// that home holds none.
     pub fn home_in(&self, home: &str, branch: &str) -> Option<HomeDoc> {
         let text = self.file_in(home, branch, HOME_FILE)?;
         Some(serde_json::from_str(&text).expect("a home document reads"))
     }
 
-    /// Record 0122 (design D1): put `doc` as `branch`'s home document in
-    /// `home`, as a host that wrote it would have, moving no version.
+    /// Put `doc` as `branch`'s home document in `home`, as a host that
+    /// wrote it would have, moving no version.
     pub fn put_home(&self, home: &str, branch: &str, doc: &HomeDoc) {
         let mut inner = self.0.locked();
         let key = (World::home_key(&inner, home), branch.to_string());
@@ -2270,7 +2232,7 @@ impl World {
     /// `branch`'s record file `path` as another host wrote it, `bytes`
     /// whole, in the home this host's reads of it are routed to: a write
     /// of its own, moving the version, as a host of another release writes
-    /// records this one may not read (26).
+    /// records this one may not read.
     pub fn put_file(&self, branch: &str, path: &str, bytes: &[u8]) {
         let mut inner = self.0.locked();
         let home = World::route(&inner, branch).expect("the branch's records have one home");
@@ -2279,20 +2241,19 @@ impl World {
         line.version += 1;
     }
 
-    /// Record 0122 (design D3): how many carries wrote anything.
+    /// How many carries wrote anything.
     pub fn carries(&self) -> usize {
         self.0.locked().carries
     }
 
-    /// Record 0122 (59): the next carry stops after its target's write,
-    /// before it closes the home it carried from, as a process stopped
-    /// there would.
+    /// The next carry stops after its target's write, before it closes
+    /// the home it carried from, as a process stopped there would.
     pub fn stop_next_carry(&self) {
         self.0.locked().stop_carry = true;
     }
 
-    /// 51, record 0122 (design D4): the session in `worktree` submits as
-    /// made on `host`, as a session's driver names the host it ran on.
+    /// The session in `worktree` submits as made on `host`, as a
+    /// session's driver names the host it ran on.
     pub fn from_host(&self, worktree: &str, host: &str) {
         let mut inner = self.0.locked();
         let session = inner
@@ -2302,8 +2263,8 @@ impl World {
         session.from.host = Some(host.into());
     }
 
-    /// Design D2: the home document the first write into the home keyed
-    /// `key` writes, where it holds none and the write puts none: open,
+    /// The home document the first write into the home keyed `key`
+    /// writes, where it holds none and the write puts none: open,
     /// naming the home and the branch's head, whose policy chose it.
     fn opened_home(inner: &Inner, key: &str, branch: &str, changes: &Changes) -> Option<Vec<u8>> {
         let holds = inner
@@ -2339,15 +2300,14 @@ impl World {
         serde_json::from_slice(bytes).ok()
     }
 
-    /// Record 0122 (design D2): the home `branch`'s records are read and
-    /// written in, by this host: its own `home.json`, open or moving, then
-    /// closed to the home its pointer names; where it has none, a remote's
-    /// that is open or moving; where none holds a home, the policy at the
-    /// branch's head, a remote it names with signers, its own files
-    /// otherwise. A remote home closed toward the hosts' own files routes
-    /// to this host's own. This host's own home open while a remote's that
-    /// came from this host's own files is live refuses the branch, naming
-    /// both (26).
+    /// The home `branch`'s records are read and written in, by this host:
+    /// its own `home.json`, open or moving, then closed to the home its
+    /// pointer names; where it has none, a remote's that is open or
+    /// moving; where none holds a home, the policy at the branch's head, a
+    /// remote it names with signers, its own files otherwise. A remote
+    /// home closed toward the hosts' own files routes to this host's own.
+    /// This host's own home open while a remote's that came from this
+    /// host's own files is live refuses the branch, naming both.
     fn route(inner: &Inner, branch: &str) -> Result<String> {
         let own = own_home(&inner.host);
         let remotes: BTreeSet<String> = inner
@@ -2395,9 +2355,9 @@ impl World {
         Ok(World::named_at_head(inner, branch).unwrap_or(own))
     }
 
-    /// Design D2: the remote the policy at `branch`'s head keeps its
-    /// records on, signers and a `remote` named for it; `None` for the
-    /// host's own files, or where no policy there reads.
+    /// The remote the policy at `branch`'s head keeps its records on,
+    /// signers and a `remote` named for it; `None` for the host's own
+    /// files, or where no policy there reads.
     fn named_at_head(inner: &Inner, branch: &str) -> Option<String> {
         let tip = inner.refs.get(branch)?;
         let text = inner.commits.get(tip)?.tree.get(POLICY_PATH)?;
@@ -2408,8 +2368,7 @@ impl World {
         policy.remote_of(branch).ok().flatten()
     }
 
-    /// Record 0119 (design D11): each record a pool's sign job added, by
-    /// its signer and path.
+    /// Each record a pool's sign job added, by its signer and path.
     pub fn signed_adds(&self) -> Vec<(String, String, Vec<u8>)> {
         self.0.locked().signed_adds.clone()
     }
@@ -2478,7 +2437,7 @@ pub struct FakeClock(World);
 
 impl Branch for FakeBranch {
     /// A branch kept on a remote is fetched: this host holds it as read
-    /// from then (129).
+    /// from then.
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
@@ -2497,8 +2456,8 @@ impl Branch for FakeBranch {
         Ok(at)
     }
 
-    /// 129: a branch kept on a remote as this host last fetched it, with
-    /// no fetch; any other as [`FakeBranch::read`] reads it.
+    /// A branch kept on a remote as this host last fetched it, with no
+    /// fetch; any other as [`FakeBranch::read`] reads it.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         let mut inner = self.0 .0.locked();
         inner.revision_reads += 1;
@@ -2618,7 +2577,7 @@ impl Branch for FakeBranch {
         Ok(World::merge_base(&self.0 .0.locked(), a, b))
     }
 
-    /// 122: down `tip`'s first parents to the oldest that holds `rev`.
+    /// Down `tip`'s first parents to the oldest that holds `rev`.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         let inner = self.0 .0.locked();
         if !World::ancestors(&inner, tip).contains(rev) {
@@ -2644,8 +2603,7 @@ impl Branch for FakeBranch {
         if found.as_ref() != Some(expected) {
             return Ok(Moved::Elsewhere(found));
         }
-        // 152, record 0124 (design D10): the forge refuses the move, the
-        // branch where it was expected.
+        // The forge refuses the move, the branch where it was expected.
         if let Some(words) = inner.forge_refuses.get(branch).cloned() {
             inner.refusals_of_moves.push(branch.to_string());
             return Ok(Moved::Refused(words));
@@ -2684,14 +2642,14 @@ impl Branch for FakeBranch {
 }
 
 impl FakeTests {
-    /// 149: `task` depends on `dependency`, a task the world defines
+    /// `task` depends on `dependency`, a task the world defines
     /// (`World::task`), which a run runs first, as moon does: under its own
     /// key, fail rules, `flaky` script and `cannot_run`. Where it ran and
     /// failed, the run skips `task`, which is failed by it, and reports the
-    /// dependency's result in `dependencies` unless it is itself a check
-    /// of the run; where it could not run, `task` is not run, saying so in
-    /// the dependency's words. Its log is its own, as any task's is. A
-    /// check reads the paths of the tasks it depends on as its own.
+    /// dependency's result in `dependencies` unless it is itself a check of
+    /// the run; where it could not run, `task` is not run, saying so in the
+    /// dependency's words. Its log is its own, as any task's is. A check
+    /// reads the paths of the tasks it depends on as its own.
     pub fn depends_on(&self, task: &str, dependency: &str) {
         let mut inner = self.0 .0.locked();
         let deps = inner.depends.entry(task.into()).or_default();
@@ -2700,13 +2658,12 @@ impl FakeTests {
         }
     }
 
-    /// 147: every equip the check seam was asked, in order.
+    /// Every equip the check seam was asked, in order.
     pub fn equips(&self) -> Vec<Equip> {
         self.0 .0.locked().equips.clone()
     }
 
-    /// 147: each equip from now answers `steps`, as they ran; none by
-    /// default.
+    /// Each equip from now answers `steps`, as they ran; none by default.
     pub fn equip_answers(&self, steps: &[EquipStep]) {
         self.0 .0.locked().equip_steps = steps.to_vec();
     }
@@ -2735,9 +2692,9 @@ impl FakeTests {
     }
 }
 
-/// A part of the fakes' host's bound (71; record 0087): counted while it
-/// is held, and given back when it is dropped unstarted. A start that
-/// takes it moves its room to the run it starts.
+/// A part of the fakes' host's bound: counted while it is held, and
+/// given back when it is dropped unstarted. A start that takes it moves
+/// its room to the run it starts.
 struct FakePart {
     world: std::sync::Weak<Mutex<Inner>>,
     host: String,
@@ -2781,7 +2738,7 @@ impl Tests for FakeTests {
             .places
             .get(&request.place.name)
             .ok_or_else(|| anyhow!("no place {}", request.place.name))?;
-        // 35: the place holds exactly the revision the run is for.
+        // The place holds exactly the revision the run is for.
         if *held != request.revision {
             bail!(
                 "place {} holds {held} not {}",
@@ -2789,7 +2746,7 @@ impl Tests for FakeTests {
                 request.revision
             );
         }
-        // 84: the fake is an open executor, which holds no memory or
+        // The fake is an open executor, which holds no memory or
         // network limit.
         if let Some(k) = request.limits.executor.as_deref().filter(|k| *k != "open") {
             bail!("the fake executor is open, not {k}");
@@ -2803,7 +2760,7 @@ impl Tests for FakeTests {
         ) {
             bail!("the open executor cannot keep a run off the network");
         }
-        // 71: its room was held by its part; a part the host no longer
+        // Its room was held by its part; a part the host no longer
         // honours is refused before anything of the run runs.
         if std::mem::take(&mut inner.refuse_start) {
             return Err(AtBound.into());
@@ -2850,8 +2807,8 @@ impl Tests for FakeTests {
         Ok(run)
     }
 
-    /// Record 0122 (design D3): the last run this host started in the
-    /// checkout, as the supervisor's files would say, and its own start.
+    /// The last run this host started in the checkout, as the
+    /// supervisor's files would say, and its own start.
     fn found(&self, place: &str) -> Result<Option<sluice_seams::Found>> {
         let inner = self.0 .0.locked();
         Ok(inner
@@ -2881,8 +2838,8 @@ impl Tests for FakeTests {
         if r.lost || r.killed {
             return Ok(Progress::Lost);
         }
-        // 60, 114, record 0122 (design D8): a run still going is never
-        // finished, whatever of it there is to read.
+        // A run still going is never finished, whatever of it there is
+        // to read.
         if !r.complete {
             return Ok(Progress::Running);
         }
@@ -2897,7 +2854,7 @@ impl Tests for FakeTests {
     fn unmet(&self, limits: &sluice_seams::Limits) -> Result<Option<String>> {
         let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
-        // Design D2: a limit the executor cannot hold, before any engine.
+        // A limit the executor cannot hold, before any engine.
         if limits.memory.is_some() {
             if let Some(why) = inner.memory_unmet.get(&host) {
                 return Ok(Some(why.clone()));
@@ -2910,9 +2867,9 @@ impl Tests for FakeTests {
         Ok(inner.unmet.get(&host).cloned())
     }
 
-    /// 84, 114, record 0097 (design D4, D5): as the check profile reads
-    /// the link Nix keeps, the system the run noted as it started against
-    /// the one its host runs now, in the profile's words.
+    /// As the check profile reads the link Nix keeps, the system the run
+    /// noted as it started against the one its host runs now, in the
+    /// profile's words.
     fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
         let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
@@ -2933,8 +2890,8 @@ impl Tests for FakeTests {
         })
     }
 
-    /// 139 (design D9): what the host's executor reports refusing the run,
-    /// as the world says, each ask counted.
+    /// What the host's executor reports refusing the run, as the world
+    /// says, each ask counted.
     fn refused(&self, _: &RunHandle) -> Result<sluice_seams::Refusals> {
         let mut inner = self.0 .0.locked();
         let host = inner.host.clone();
@@ -2956,9 +2913,8 @@ impl Tests for FakeTests {
         Ok(inner.host_limit.unwrap_or(usize::MAX))
     }
 
-    /// 71 (record 0087): a part while the parts held and the runs going
-    /// on the host, other repositories' and sessions' among them, are
-    /// under its bound.
+    /// A part while the parts held and the runs going on the host, other
+    /// repositories' and sessions' among them, are under its bound.
     fn hold(&self, kind: RunKind, _branch: &str) -> Result<Option<Part>> {
         let mut inner = self.0 .0.locked();
         if std::mem::take(&mut inner.refuse_hold) {
@@ -3011,9 +2967,8 @@ impl Tests for FakeTests {
         }
     }
 
-    /// Record 0122 (design D12): the job's state as a test moved it; one
-    /// launched and not moved is queued, one ended with no record, and a
-    /// claim never launched has none.
+    /// The job's state as a test moved it; one launched and not moved is
+    /// queued, one ended with no record, and a claim never launched has none.
     fn job(
         &self,
         _kind: &(String, sluice_seams::Setting),
@@ -3089,8 +3044,7 @@ impl Tests for FakeTests {
                 .as_ref()
                 .filter(|_| matches!(t.source, Source::Ran { .. }) && t.outcome == Outcome::Pass)
         };
-        // Design D6 of `a-signed-run-without-a-sandbox-proves-its-passes`
-        // (C.6, 20): a forged key is refused with the profile's words.
+        // A forged key is refused with the profile's words.
         let refuse = |t: &TaskResult| World::key_refusal(&inner, t, &revision);
         let mut proof = Proof::default();
         for t in &report.tasks {
@@ -3120,9 +3074,8 @@ impl Tests for FakeTests {
         Ok(proof)
     }
 
-    /// Record 0119 (design D11): the fake's proof of a key is a line of
-    /// `keys`, `<task> <key>`; a ran pass whose proof the world keeps none
-    /// of has no line.
+    /// The fake's proof of a key is a line of `keys`, `<task> <key>`; a
+    /// ran pass whose proof the world keeps none of has no line.
     fn keep_proof(
         &self,
         _run: &RunHandle,
@@ -3146,9 +3099,8 @@ impl Tests for FakeTests {
         Ok(())
     }
 
-    /// Record 0119 (design D11): a key is borne out where its run job kept
-    /// its line in `keys` and the world forged nothing of its task; a ran
-    /// pass with no line is unkept.
+    /// A key is borne out where its run job kept its line in `keys` and the
+    /// world forged nothing of its task; a ran pass with no line is unkept.
     fn proven_from(
         &self,
         dir: &std::path::Path,
@@ -3199,9 +3151,9 @@ impl Tests for FakeTests {
         Ok(inner.run_tasks.get(&n).cloned().unwrap_or_default())
     }
 
-    /// 153 (design D6): what the run said of its tasks, where it said
-    /// anything; else, once it has ended, each check of its report, timed
-    /// as the world's runner times it ([`World::times`]).
+    /// What the run said of its tasks, where it said anything; else, once
+    /// it has ended, each check of its report, timed as the world's
+    /// runner times it ([`World::times`]).
     fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
         let inner = self.0 .0.locked();
         let n: usize = run
@@ -3265,8 +3217,8 @@ impl Tests for FakeTests {
             .collect())
     }
 
-    /// 147: the steps [`FakeTests::equip_answers`] set, the equip kept
-    /// for [`FakeTests::equips`]; it takes no place and counts nothing.
+    /// The steps [`FakeTests::equip_answers`] set, the equip kept for
+    /// [`FakeTests::equips`]; it takes no place and counts nothing.
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
         let mut inner = self.0 .0.locked();
         inner.equips.push(equip.clone());
@@ -3275,7 +3227,7 @@ impl Tests for FakeTests {
         })
     }
 
-    /// 140: each pair's required checks whose prefix holds a path the
+    /// Each pair's required checks whose prefix holds a path the
     /// change alters, as a run's narrowing reads them.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         let mut inner = self.0 .0.locked();
@@ -3311,8 +3263,7 @@ impl Tests for FakeTests {
                         // A project's `reads` file, one prefix a line, names
                         // more paths its check reads in that tree, as a
                         // submission that widens a check's inputs does; and
-                        // a check reads what the tasks it depends on read
-                        // (149).
+                        // a check reads what the tasks it depends on read.
                         let more = new
                             .get(&format!("{}reads", t.prefix))
                             .map(|r| r.lines().map(String::from).collect::<Vec<_>>())
@@ -3356,7 +3307,7 @@ impl FakeCheckout {
             } else {
                 inner.released.push(name.into());
             }
-            // 34: everything started in it is ended.
+            // Everything started in it is ended.
             for r in inner.runs.iter_mut() {
                 if r.request.place.name == name && r.report.is_none() {
                     r.killed = true;
@@ -3438,8 +3389,8 @@ impl Checkout for FakeCheckout {
         if let Some(words) = &inner.checkout_fails {
             bail!("{words}");
         }
-        // Record 0122 (design D3): a checkout this host made at `rev`, by a
-        // step that stopped before its run started, is the place.
+        // A checkout this host made at `rev`, by a step that stopped before
+        // its run started, is the place.
         if inner.places.get(name) == Some(rev) && inner.place_host.get(name) == Some(&inner.host) {
             return Ok(Place {
                 name: name.into(),
@@ -3448,7 +3399,7 @@ impl Checkout for FakeCheckout {
                 env: Default::default(),
             });
         }
-        // 32: two places on one host never collide.
+        // Two places on one host never collide.
         if inner.places.contains_key(name) || inner.worktrees.contains_key(name) {
             bail!("place {name} already exists");
         }
@@ -3491,7 +3442,7 @@ impl Checkout for FakeCheckout {
             inner.adopted_for.insert(name.clone(), branch.into());
         }
         inner.adopted_at.insert(name.clone(), at.into());
-        // 97: a run under way has no result.
+        // A run under way has no result.
         inner.last_results.remove(&name);
         Ok(Place {
             name: name.clone(),
@@ -3516,9 +3467,9 @@ impl Checkout for FakeCheckout {
             _ => None,
         });
         if !self.0 .0.locked().adopted.iter().any(|a| a == name) {
-            // Record 0120: a worktree of the world's it holds nothing for
-            // is released by the policy's release command all the same,
-            // and nothing is kept for it, passed or failed.
+            // A worktree of the world's it holds nothing for is released
+            // by the policy's release command all the same, and nothing
+            // is kept for it, passed or failed.
             let worktree = name.strip_prefix("session/").unwrap_or(name);
             let Some(release) =
                 release.filter(|_| self.0 .0.locked().worktrees.contains_key(worktree))
@@ -3534,7 +3485,7 @@ impl Checkout for FakeCheckout {
             return Ok(Released::Policy);
         }
         if let Err(e) = self.attempt(name) {
-            // 123: kept, held: no round releases a session's place.
+            // Kept, held: no round releases a session's place.
             let at = self.now();
             let mut inner = self.0 .0.locked();
             let failure = failed_again(inner.session_release_failed.get(name), &e, at, |_| true);
@@ -3584,7 +3535,7 @@ impl Checkout for FakeCheckout {
             if inner.places.contains_key(name) {
                 bail!("place {name} is no session's");
             }
-            // Released meanwhile: nothing to keep it on (95).
+            // Released meanwhile: nothing to keep it on.
             return Ok(());
         }
         inner.last_results.insert(name.into(), last.clone());
@@ -3617,8 +3568,9 @@ impl Checkout for FakeCheckout {
     }
 
     fn release(&self, name: &str) -> Result<()> {
-        // Rule core.16: the core releases only places it made, never a
-        // session's; a session's place goes only through `release_session`.
+        // The core releases only places it made, never a session's; a
+        // session's place goes only through `release_session`
+        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
         assert!(
             !self.0 .0.locked().worktrees.contains_key(name) && !name.starts_with("session/"),
             "sluice released a session's place {name}"
@@ -3661,7 +3613,7 @@ impl Checkout for FakeCheckout {
     }
 
     fn free(&self, name: &str) -> Result<()> {
-        // Rule core.16: the worktree of a session's place is left as it is.
+        // The worktree of a session's place is left as it is.
         self.drop_place_as(name, true);
         let mut inner = self.0 .0.locked();
         inner.previews.remove(name);
@@ -3677,7 +3629,7 @@ impl Checkout for FakeCheckout {
                 || inner.adopted.iter().any(|a| a == name)
                 || inner.previews.contains_key(name);
             if held && !inner.stored_none.contains(name) {
-                // 123: the release its runs stored, once, failing as the
+                // The release its runs stored, once, failing as the
                 // world says its release fails.
                 inner.gone_releases.push(name.into());
                 gone.ran = true;
@@ -3785,7 +3737,7 @@ impl Checkout for FakeCheckout {
             return Ok(false);
         };
         if let Err(e) = self.attempt(name) {
-            // 123: kept with what failed, held once its tries are spent.
+            // Kept with what failed, held once its tries are spent.
             let failure = failed_again(p.release_failed.as_ref(), &e, self.now(), |t| t > retries);
             if let Some(q) = self.0 .0.locked().previews.get_mut(name) {
                 q.release_failed = Some(failure);
@@ -3828,9 +3780,9 @@ impl Driver for FakeDriver {
             .ok_or_else(|| anyhow!("no place {worktree}"))
     }
 
-    /// 124: the agent the harness names, else the branch; the branch as
-    /// its work and its head; this world's host; no path and no session,
-    /// whatever places the world holds (record 0090).
+    /// The agent the harness names, else the branch; the branch as its
+    /// work and its head; this world's host; no path and no session,
+    /// whatever places the world holds.
     fn named(&self, branch: &str) -> Result<Submitter> {
         let inner = self.0 .0.locked();
         Ok(Submitter {
@@ -3846,9 +3798,8 @@ impl Driver for FakeDriver {
         })
     }
 
-    /// 51: delivered to the session its submitter recorded, or to its
-    /// agent where it recorded none, unless the agent's sessions take
-    /// nothing.
+    /// Delivered to the session its submitter recorded, or to its agent
+    /// where it recorded none, unless the agent's sessions take nothing.
     fn notify(&self, notification: &Notification) -> Result<Delivery> {
         let mut inner = self.0 .0.locked();
         World::probe(&mut inner);
@@ -3884,8 +3835,8 @@ impl Drop for FakeGuard<'_> {
     }
 }
 
-/// Record 0122 (design D3): one home of a branch in the fakes' records,
-/// keyed as [`World::route`] keys it, for the core's carry.
+/// One home of a branch in the fakes' records, keyed as
+/// [`World::route`] keys it, for the core's carry.
 struct FakeHome<'a> {
     world: &'a World,
     key: String,
@@ -4047,7 +3998,7 @@ impl State for FakeState {
         Ok(())
     }
 
-    /// As the host holds them: no read afresh is counted (design D16).
+    /// As the host holds them: no read afresh is counted.
     fn read_held(&self, branch: &str) -> Result<Snapshot> {
         let read = self.read(branch);
         let inner = self.0 .0.locked();
@@ -4065,7 +4016,7 @@ impl State for FakeState {
         }
         let key = (World::route(&inner, branch)?, branch.to_string());
         if let Some(said) = World::state_refused(&inner, branch) {
-            // 80: answered from what was last read, when there is any.
+            // Answered from what was last read, when there is any.
             if !inner.lines.get(&key).is_some_and(|l| l.version > 0) {
                 return Err(World::refused(format!("refs/sluice/state/{branch}"), &said));
             }
@@ -4132,9 +4083,8 @@ impl State for FakeState {
         if line.version != read_at {
             return Ok(Written::Refused);
         }
-        // Design D2: the first write into a home that holds no home
-        // document writes it, open, naming the home and the revision whose
-        // policy chose it.
+        // The first write into a home that holds no home document writes
+        // it, open, naming the home and the revision whose policy chose it.
         if let Some(doc) = opened {
             line.files.insert(HOME_FILE.into(), doc);
         }
@@ -4301,8 +4251,8 @@ impl State for FakeState {
         Ok(())
     }
 
-    /// Record 0122 (design D3, D4): as the records binding carries, by the
-    /// core's one carry, between this host's own home and the remote's.
+    /// As the records binding carries, by the core's one carry, between
+    /// this host's own home and the remote's.
     fn carry(&self, branch: &str) -> Result<Carried> {
         let inner = self.0 .0.locked();
         if !inner.locks.contains(branch) {
@@ -4415,7 +4365,7 @@ impl State for FakeState {
         Ok(id)
     }
 
-    /// From their own log, the lines `ask` names (design D17).
+    /// From their own log, the lines `ask` names.
     fn results_for(&self, _: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         Ok(ask.answer(&self.0 .0.locked().results))
     }
@@ -4451,7 +4401,7 @@ impl State for FakeState {
             return Ok(());
         }
         // As the remote refs profile reads a run back: signed by the host's
-        // signer, a replay as a replay (core.9).
+        // signer, a replay as a replay.
         for mut l in sluice_core::records::parse_lines::<sluice_core::records::ResultLine>(lines)? {
             l.signer = Some(signer.clone());
             inner.results.extend(sluice_core::records::to_line(&l));
@@ -4496,7 +4446,7 @@ impl State for FakeState {
         tasks: Option<&[TaskProgress]>,
     ) -> Result<()> {
         let mut inner = self.0 .0.locked();
-        // As a round's: kept under the branch's lock (rule core.14).
+        // As a round's: kept under the branch's lock.
         if !inner.locks.contains(branch) {
             bail!("keeping {branch}'s tasks without holding its lock");
         }
@@ -4558,13 +4508,12 @@ mod tests {
         sluice_core::line::Line::load("bolt/x", f.state.read("bolt/x").unwrap()).unwrap()
     }
 
-    /// Record 0122 (design D1, D2): a branch with no home anywhere is
-    /// routed by the policy at its head, and its first write writes the
-    /// home that policy chose; once it has a home, the records are read
-    /// where its `home.json` says, this host's own first, a closed one by
-    /// its pointer, whatever the policy at the head names; and this host's
-    /// own home open beside a remote's that came from it refuses the branch,
-    /// naming both.
+    /// A branch with no home anywhere is routed by the policy at its head,
+    /// and its first write writes the home that policy chose; once it has a
+    /// home, the records are read where its `home.json` says, this host's
+    /// own first, a closed one by its pointer, whatever the policy at the
+    /// head names; and this host's own home open beside a remote's that came
+    /// from it refuses the branch, naming both.
     #[test]
     fn a_fake_branch_is_read_in_the_home_its_records_name() {
         let f = Fakes::new();
@@ -4672,12 +4621,12 @@ mod tests {
         assert!(f.world.home_in(HERE, "bolt/x").is_none());
     }
 
-    /// Record 0122 (design D3 to D5): a carry moves a moving home's live
-    /// submissions to the home it names under their numbers, the next where
-    /// the target holds one, opens it naming where it came from and closes
-    /// the old one with its pointer; a carry stopped after its first write
-    /// is closed by the next, which carries nothing twice; and a branch
-    /// coming home carries only this host's own.
+    /// A carry moves a moving home's live submissions to the home it names
+    /// under their numbers, the next where the target holds one, opens it
+    /// naming where it came from and closes the old one with its pointer; a
+    /// carry stopped after its first write is closed by the next, which
+    /// carries nothing twice; and a branch coming home carries only this
+    /// host's own.
     #[test]
     fn a_fake_carry_moves_the_live_records_once() {
         let f = Fakes::new();
@@ -4795,8 +4744,8 @@ mod tests {
         assert_eq!(f.world.carries(), 4);
     }
 
-    /// Record 0114: the records give the number `numbers_from` sets next,
-    /// and count on from it, so a test can make two branches hold one.
+    /// The records give the number `numbers_from` sets next, and count on
+    /// from it, so a test can make two branches hold one.
     #[test]
     fn numbers_from_gives_the_next_number() {
         let f = Fakes::new();
@@ -4809,9 +4758,10 @@ mod tests {
         assert_eq!(f.state.allocate_id("main").unwrap(), 26);
     }
 
-    /// 51: the driver fake delivers to the session its submitter recorded,
-    /// or its agent where it recorded none, and an agent whose sessions
-    /// take nothing is answered undelivered, kept apart from those delivered.
+    /// The driver fake delivers to the session its submitter recorded, or
+    /// its agent where it recorded none, and an agent whose sessions take
+    /// nothing is answered undelivered, kept apart from those delivered
+    /// (`a-notice-goes-to-the-submitting-session-alone`).
     #[test]
     fn the_driver_delivers_to_the_session_or_answers_undelivered() {
         let f = Fakes::new();
@@ -4850,9 +4800,9 @@ mod tests {
         assert_eq!(f.world.undelivered(), [to("unit/b")]);
     }
 
-    /// 138, design D9: a host's grant is on the executor of every report
-    /// its runs make, a check's run, a command's and a preview's; another
-    /// host's, and a host's once it records none, carry none.
+    /// A host's grant is on the executor of every report its runs make, a
+    /// check's run, a command's and a preview's; another host's, and a
+    /// host's once it records none, carry none.
     #[test]
     fn a_hosts_grant_is_on_its_reports() {
         let f = Fakes::new();
@@ -4902,9 +4852,9 @@ mod tests {
         assert_eq!(grant("sluice/try/main", None), None);
     }
 
-    /// 139, design D9: a host's executor answers what the world says it
-    /// refused or could not read, nothing for another host, and counts
-    /// each ask by the host that asked.
+    /// A host's executor answers what the world says it refused or
+    /// could not read, nothing for another host, and counts each ask by
+    /// the host that asked.
     #[test]
     fn a_hosts_refusals_are_answered_and_counted() {
         use sluice_seams::Refusals;
@@ -4949,11 +4899,11 @@ mod tests {
         assert_eq!(f.tests.running().unwrap().queue, 0);
     }
 
-    /// 149: a task a check depends on runs first, under its own key; where
-    /// it fails, the check is failed by it, its result reported unless it
-    /// is itself a check of the run, and its log is its own; where it
-    /// cannot run, the check is not run in its words; a check two steps up
-    /// is failed by the task that ran.
+    /// A task a check depends on runs first, under its own key; where it
+    /// fails, the check is failed by it, its result reported unless it is
+    /// itself a check of the run, and its log is its own; where it cannot
+    /// run, the check is not run in its words; a check two steps up is
+    /// failed by the task that ran.
     #[test]
     fn a_check_is_failed_by_the_task_it_depends_on() {
         let f = Fakes::new();
@@ -5073,9 +5023,9 @@ mod tests {
         assert_eq!(r.tasks[0].outcome, Outcome::Pass);
     }
 
-    /// Design D8 (114; record 0105): a world that keeps no proof answers
-    /// each ran pass unkept, with why, and a fail proven as before; once
-    /// it keeps proof again, both are proven.
+    /// A world that keeps no proof answers each ran pass unkept, with
+    /// why, and a fail proven as before; once it keeps proof again, both
+    /// are proven.
     #[test]
     fn a_world_that_keeps_no_proof_answers_each_ran_pass_unkept() {
         let f = Fakes::new();
@@ -5140,10 +5090,9 @@ mod tests {
         assert!(f.tests.proven(&h, &r).unwrap().unkept.is_empty());
     }
 
-    /// Design D6 of `a-signed-run-without-a-sandbox-proves-its-passes`
-    /// (C.6, 20): a task the world forges is neither proven nor unkept,
-    /// and is answered refused with its key and the profile's words; the
-    /// rest are proven as before.
+    /// A task the world forges is neither proven nor unkept, and is
+    /// answered refused with its key and the profile's words; the rest
+    /// are proven as before.
     #[test]
     fn a_forged_key_is_refused_with_why() {
         let f = Fakes::new();
@@ -5257,9 +5206,9 @@ mod tests {
         }
     }
 
-    /// 71 (record 0087): a part is held while the parts held and the runs
-    /// going are under the bound, other repositories' and sessions' among
-    /// them, and none past it.
+    /// A part is held while the parts held and the runs going are under
+    /// the bound, other repositories' and sessions' among them, and none
+    /// past it.
     #[test]
     fn a_part_is_refused_at_the_bound() {
         let f = Fakes::new();
@@ -5292,8 +5241,8 @@ mod tests {
         assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_some());
     }
 
-    /// 71 (record 0087): a part dropped unstarted, or one whose start
-    /// failed, gives its room back at once.
+    /// A part dropped unstarted, or one whose start failed, gives its
+    /// room back at once.
     #[test]
     fn a_dropped_part_frees_its_room() {
         let f = Fakes::new();
@@ -5315,8 +5264,8 @@ mod tests {
         assert!(f.tests.hold(RunKind::Queue, "main").unwrap().is_some());
     }
 
-    /// 71: the host's count holds other repositories' runs beside its own,
-    /// and no part is held at the bound, nothing of a run started.
+    /// The host's count holds other repositories' runs beside its own, and
+    /// no part is held at the bound, nothing of a run started.
     #[test]
     fn the_host_count_holds_other_repositories_runs() {
         let f = Fakes::new();
@@ -5370,8 +5319,8 @@ mod tests {
         assert_eq!(f.world.parts_held(), 0);
     }
 
-    /// 124: a branch on a remote has a host copy, levelled only from the
-    /// value it holds, and failing as many times as it is told; any other
+    /// A branch on a remote has a host copy, levelled only from the value
+    /// it holds, and failing as many times as it is told; any other
     /// branch is its own copy and is never levelled.
     #[test]
     fn a_branch_on_a_remote_has_a_copy_levelled_from_its_value() {
@@ -5415,8 +5364,8 @@ mod tests {
         );
     }
 
-    /// 133: a host's reads of a branch, or of its records, are refused with
-    /// the words given until answered again; a refused read of the records
+    /// A host's reads of a branch, or of its records, are refused with the
+    /// words given until answered again; a refused read of the records
     /// answers them as held, stale, and a write fails. Each host keeps its
     /// own refusal document.
     #[test]
@@ -5471,7 +5420,7 @@ mod tests {
         assert_eq!(f.world.refusal("main"), None);
     }
 
-    /// 129: a branch's records fail to be read with the words given, read
+    /// A branch's records fail to be read with the words given, read
     /// before or not, until told otherwise; another branch's are read.
     #[test]
     fn a_read_of_the_records_fails_until_cleared() {
@@ -5503,9 +5452,10 @@ mod tests {
         }
     }
 
-    /// 97: a session place keeps its last run's result, the next replaces
-    /// it, its release removes it and a result after the release is kept
-    /// nowhere, and a candidate's place takes none.
+    /// A session place keeps its last run's result, the next replaces it,
+    /// its release removes it and a result after the release is kept
+    /// nowhere, and a candidate's place takes none
+    /// (`a-sessions-place-keeps-its-last-runs-result`).
     #[test]
     fn a_session_place_keeps_its_last_result_until_released() {
         use sluice_seams::RunOutcome::{Fail, Pass};

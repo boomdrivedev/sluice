@@ -1,5 +1,6 @@
-//! What a landing commit says (23; ADR 0006; walkthrough section 8), and
-//! how a subject is shown on a person's line (26).
+//! What a landing commit says, the entry's work and the verdict it landed
+//! on (`a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`),
+//! and how a subject is shown on a person's line.
 
 use sluice_seams::CoveringVerdict;
 
@@ -8,7 +9,7 @@ use crate::records::{Candidate, Submission};
 /// The landing commit's message: the policy's subject, with the submission
 /// filled in, and the verdict it landed on as `Sluice-*` trailers.
 /// `{from}` is what lands: the submit's subject or, where it gave none,
-/// the branch submitted, which `Sluice-From` names either way (23). The
+/// the branch submitted, which `Sluice-From` names either way. The
 /// subject is filled in one pass, so a submitter's words are carried as
 /// written, whatever braces they hold.
 pub fn landing_message(subject: &str, to: &str, sub: &Submission, verdict: &Candidate) -> String {
@@ -32,12 +33,13 @@ pub fn landing_message(subject: &str, to: &str, sub: &Submission, verdict: &Cand
     )
 }
 
-/// 15, 23, 70, 140: the message of a landing beside the chain: the
-/// policy's subject as [`landing_message`] fills it, and as its result its
-/// own verdict, passed with nothing run, since its work affects no required
-/// check on a revision a verdict covers, then the verdict that covers it,
-/// named by the branch's revision it landed as and its own words (record
-/// 0083). No `Sluice-Tested`: its candidate was never run.
+/// The message of a landing beside the chain: the policy's subject as
+/// [`landing_message`] fills it, and as its result its own verdict, passed
+/// with nothing run, since its work affects no required check on a
+/// revision a verdict covers, then the verdict that covers it, named by the
+/// branch's revision it landed as and its own words
+/// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`). No
+/// `Sluice-Tested`: its candidate was never run.
 pub fn beside_message(
     subject: &str,
     to: &str,
@@ -61,9 +63,8 @@ pub fn beside_message(
     )
 }
 
-/// 23: a verdict's words as a landing commit's `Sluice-Result` opens with
-/// them, the one form every landing's and every covering verdict's take
-/// (record 0083).
+/// A verdict's words as a landing commit's `Sluice-Result` opens with
+/// them, the one form every landing's and every covering verdict's take.
 pub fn verdict_words(result: &str, ran: u64, replayed: u64) -> String {
     format!("{result} ({ran} run, {replayed} replayed)")
 }
@@ -95,7 +96,7 @@ fn first_line(subject: &str, to: &str, sub: &Submission) -> String {
     first
 }
 
-/// A submission's name as a line shows it (26): each run of line breaks
+/// A submission's name as a line shows it: each run of line breaks
 /// or other control characters one space, so the name stays on its line
 /// and paints nothing, and the ends trimmed. Never what a record or a
 /// JSON document holds, which keeps the submitter's words as written.
@@ -146,10 +147,10 @@ mod tests {
         m.lines().next().unwrap().to_string()
     }
 
-    /// 15, 23, 70, 140: a landing beside the chain names its work as any
-    /// landing does, its own result passed with nothing run, and the
-    /// result that covers it by its revision in full and its words; no
-    /// `Sluice-Tested` (record 0083; rule core.39).
+    /// A landing beside the chain names its work as any landing does, its
+    /// own result passed with nothing run, and the result that covers it by
+    /// its revision in full and its words; no `Sluice-Tested`
+    /// (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
     #[test]
     fn a_landing_beside_names_passed_and_what_covers_it() {
         let s = sub(Some("Guide the reader"));
@@ -172,7 +173,7 @@ mod tests {
         );
     }
 
-    /// 23: the default subject names the work by the submit's subject, and
+    /// The default subject names the work by the submit's subject, and
     /// `Sluice-From` still names the agent and the branch.
     #[test]
     fn the_default_subject_names_the_work_by_its_subject() {
@@ -186,7 +187,7 @@ mod tests {
         );
     }
 
-    /// 23: with no subject, the work is named by its branch, as before.
+    /// With no subject, the work is named by its branch, as before.
     #[test]
     fn with_no_subject_the_work_is_named_by_its_branch() {
         assert_eq!(
@@ -195,7 +196,7 @@ mod tests {
         );
     }
 
-    /// 23: a policy's own landing subject takes the subject as `{from}`.
+    /// A policy's own landing subject takes the subject as `{from}`.
     #[test]
     fn a_policys_own_subject_takes_it_as_from() {
         let s = sub(Some("Batch review cards"));

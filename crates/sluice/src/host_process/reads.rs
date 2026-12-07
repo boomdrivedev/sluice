@@ -1,6 +1,5 @@
-//! `sluice host` answers each read from the state that it keeps (the
-//! change `sluice-host-answers-every-read`, design D1 to D5;
-//! `reads-go-through-the-resident@69134e5825d7`,
+//! `sluice host` answers each read from the state that it
+//! keeps (`reads-go-through-the-resident@69134e5825d7`,
 //! `one-read-in-flight@e99acda774d0`).
 //!
 //! A read names its client's folder and its command's arguments. The
@@ -9,8 +8,7 @@
 //! repository, waiting within the read's bound only for one that a
 //! command's change started. A read notes no repository, makes no task and
 //! no reading, and calls for no ask of a remote
-//! (`a-read-of-sluice-changes-nothing`; design D4 of the change
-//! `a-read-changes-nothing`). Then the read is one call on the
+//! (`a-read-of-sluice-changes-nothing`). Then the read is one call on the
 //! pool for blocking work, joined by the repository's map of reads: the
 //! call binds the folder as the host holds it, runs the command's own code
 //! into a buffer, keeps what it says on standard error, and drops the
@@ -33,7 +31,7 @@ use super::Hosting;
 use crate::{Cli, Command};
 
 /// What the host process joins of the reads: a folder's repository, by the
-/// folder, and each read, by the repository and the request (design D5).
+/// folder, and each read, by the repository and the request.
 pub(crate) struct Reads {
     pub folders: Joined<PathBuf, Result<PathBuf, String>>,
     pub asks: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Joined<String, Output>>>,
@@ -97,9 +95,8 @@ fn caller_of(request: &Request) -> std::collections::BTreeMap<String, String> {
     }
 }
 
-/// The repository that holds `folder`, as its common git directory, read
-/// as a command bound it: the words a command gave where it could not bind
-/// it (design D2).
+/// The repository that holds `folder`, as its common git directory, read as
+/// a command bound it: the words a command gave where it could not bind it.
 pub fn resolve(folder: &Path) -> Result<PathBuf, String> {
     crate::profiles::local_refs::LocalRefs::open(folder)
         .and_then(|r| r.common_dir())
@@ -126,7 +123,7 @@ pub fn failed(words: &str, json: bool) -> Output {
 }
 
 /// The repository that holds `folder`, joined by the host's map of
-/// folders (design D2, D5). A panic of the resolve answers its words.
+/// folders. A panic of the resolve answers its words.
 pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf, String> {
     let resolving = folder.to_path_buf();
     let tasks = hosting.connected.clone();
@@ -143,9 +140,9 @@ pub(crate) async fn resolved(hosting: &Hosting, folder: &Path) -> Result<PathBuf
         .unwrap_or_else(|| Err("resolving the folder ended with no answer".to_string()))
 }
 
-/// Answer the read `request` (design D1 to D5), from the reading the host
-/// keeps, noting nothing and starting no reading (design D4 of the change
-/// `a-read-changes-nothing`). A panic of the read answers its words.
+/// Answer the read `request` from the reading the host keeps, noting
+/// nothing and starting no reading (`a-read-of-sluice-changes-nothing`).
+/// A panic of the read answers its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
     let (folder, json) = folder_of(&request);
     let tracker = hosting.connected.clone();
@@ -184,9 +181,9 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Output {
 
 /// `repository`'s overview document, as `sluice overview --json` prints it
 /// in its main folder, read after a reading that ended at `after`, joined
-/// with each one-shot overview of that folder (design D5, D6), and the
-/// moment its read began, which orders the documents; `None` where the read
-/// printed no document.
+/// with each one-shot overview of that folder, and the moment its read
+/// began, which orders the documents; `None` where the read printed
+/// no document.
 pub(crate) async fn document(
     hosting: &Arc<Hosting>,
     repository: PathBuf,
@@ -228,8 +225,9 @@ pub(crate) async fn document(
 fn cli_of(request: Request) -> Option<Cli> {
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let (command, json, worktree) = match request {
-        // Record 0114 as amended 2026-11-26: a number more than one branch
-        // holds is read on the one the folder's worktree submitted it to.
+        // A number more than one branch holds is read on the one the
+        // folder's worktree submitted it
+        // to (`a-number-two-branches-hold-names-neither-alone`).
         Request::Status {
             folder,
             target,
@@ -327,10 +325,10 @@ impl crate::Pause for NoPause {
     }
 }
 
-/// The read's one call (design D3): bind `folder` as the host holds it,
-/// run the command's code with `reading` as the host process's answer,
-/// and give what it printed, what it said on standard error and its exit
-/// code. The binding is dropped before it returns.
+/// The read's one call: bind `folder` as the host holds it, run the
+/// command's code with `reading` as the host process's answer, and give
+/// what it printed, what it said on standard error and its exit code. The
+/// binding is dropped before it returns.
 fn render(
     hosting: &Hosting,
     repository: &Path,
@@ -379,9 +377,9 @@ fn render(
 }
 
 /// The binding a read's call reads `folder` with, as the host holds the
-/// repository (design D3): the host's settings as the file holds them
-/// now, the results from the host process's index, what the last ask read
-/// as last fetched, and the host process as the read takes it.
+/// repository: the host's settings as the file holds them now, the results
+/// from the host process's index, what the last ask read as last fetched,
+/// and the host process as the read takes it.
 fn bind_read(
     hosting: &Hosting,
     repository: &Path,
@@ -399,7 +397,7 @@ fn bind_read(
     )
 }
 
-/// [`bind_read`], every call to a remote under `policy` (134).
+/// [`bind_read`], every call to a remote under `policy`.
 fn bind_read_with(
     hosting: &Hosting,
     repository: &Path,
@@ -409,8 +407,7 @@ fn bind_read_with(
     policy: crate::retry::Policy,
 ) -> Result<crate::profiles::Bound> {
     // A read reads the host's settings as its command read them as it
-    // started; a round takes a change up only between rounds (rule
-    // core.54).
+    // started; a round takes a change up only between rounds.
     let settings =
         crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance());
     let bound = crate::profiles::Bound::open_holding(
@@ -453,10 +450,9 @@ pub(crate) fn answering(
     })
 }
 
-/// Answer a wait's step (design D8): the folder resolved and the
-/// repository read as a read's are, then one core call that binds the
-/// folder and takes the step. A panic of the step ends the wait with its
-/// words.
+/// Answer a wait's step: the folder resolved and the repository read as a
+/// read's are, then one core call that binds the folder and takes the step.
+/// A panic of the step ends the wait with its words.
 pub(crate) async fn wait(
     hosting: &Arc<Hosting>,
     folder: PathBuf,
@@ -477,9 +473,9 @@ pub(crate) async fn wait(
     let held = hosting.clone();
     let settles = repository.clone();
     let runtime = tokio::runtime::Handle::current();
-    // 134: a forge read of a pull request's step is tried again until the
-    // wait's own time runs out, as the wait tried it (the change
-    // `sluice-host-makes-each-change`, design D2).
+    // A forge read of a pull request's step is tried again until the
+    // wait's own time runs out, as the wait tried
+    // it (`every-call-to-a-remote-runs-under-one-retry-policy`).
     let until = ask
         .deadline
         .as_deref()
@@ -488,8 +484,8 @@ pub(crate) async fn wait(
             let left = (d - chrono::Utc::now()).to_std().unwrap_or_default();
             std::time::Instant::now() + left
         });
-    // Design D14: where passes are taken only when asked, the step is at
-    // the wait's own time, as its passes are.
+    // Where passes are taken only when asked, the step is at the wait's own
+    // time, as its passes are.
     let at = hosting.named.asked_only.then_some(ask.at);
     let tasks = held.connected.clone();
     let stepped = tasks
@@ -503,7 +499,7 @@ pub(crate) async fn wait(
                         let policy = crate::retry::Policy::waiting(until);
                         let bound =
                             bind_read_with(&held, &repository, &folder, reading, runtime, policy)?;
-                        // 136: the requests the waits on the repository follow,
+                        // The requests the waits on the repository follow,
                         // as the last step left what GitHub said of them.
                         bound.pulls.remember(held.followed(&repository));
                         let real = super::clock::TokioClock::new();
@@ -519,7 +515,7 @@ pub(crate) async fn wait(
                             .as_peer(crate::exec::Host::peer(&bound))
                             .holding();
                         let mut out = Vec::new();
-                        // 134: the spent allowance the wait has said already,
+                        // The spent allowance the wait has said already,
                         // which this step says no more.
                         let told = ask
                             .pull
@@ -559,11 +555,10 @@ pub(crate) async fn wait(
         }
     };
     match ran {
-        // 122, 123: a step that ends the wait may have read the records
-        // in the middle of a pass, its landing written and what follows
-        // it, its checkout's release, not yet: it names the last pass
-        // reported once that pass ends, and the wait says its report
-        // first.
+        // A step that ends the wait may have read the records in the middle
+        // of a pass, its landing written and what follows it, its
+        // checkout's release, not yet: it names the last pass reported once
+        // that pass ends, and the wait says its report first.
         Ok((crate::WaitStepped::Ended(code), out)) => {
             let pass = hosting.tasks.settled(&settles, super::read_for()).await;
             Answer::Waited(WaitStep::Ended(Output {
@@ -598,13 +593,12 @@ pub(crate) async fn wait(
     }
 }
 
-/// 134, 136: a wait asks the forge nothing past its own time. A pull
-/// request's step that reaches `sluice host` once the wait's deadline has
-/// passed, its bound and its reading waited for, is its last: it says the
-/// request as it stands and exits as out of time, reading no forge, so a
-/// wait's reads of its request fit within its `--timeout` however long a
-/// step took to arrive (the change `sluice-host-makes-each-change`,
-/// design D2).
+/// A wait asks the forge nothing past its own time. A pull request's step
+/// that reaches `sluice host` once the wait's deadline has passed, its
+/// bound and its reading waited for, is its last: it says the request as it
+/// stands and exits as out of time, reading no forge, so a wait's reads of
+/// its request fit within its `--timeout` however long a step took
+/// to arrive.
 fn past_its_time(
     mut ask: super::protocol::WaitAsk,
     now: chrono::DateTime<chrono::Utc>,
@@ -619,9 +613,9 @@ fn past_its_time(
     ask
 }
 
-/// The host process as a read's call asks it (design D3): the reading the
-/// connection's task took, the reading kept now where a forecast asks one
-/// afresh, and the room as it holds it.
+/// The host process as a read's call asks it: the reading the connection's
+/// task took, the reading kept now where a forecast asks one afresh, and
+/// the room as it holds it.
 struct Answering {
     room: Shared,
     named: Named,
@@ -658,8 +652,7 @@ impl HostProcess for Answering {
 
     /// The reading the read took; with `afresh`, a forecast's second ask,
     /// the reading the host keeps now, since a read starts no reading and
-    /// calls for no ask of a remote (`a-read-of-sluice-changes-nothing`;
-    /// design D4 of the change `a-read-changes-nothing`).
+    /// calls for no ask of a remote (`a-read-of-sluice-changes-nothing`).
     fn read(&self, _: &Here<'_, '_>, afresh: bool) -> Result<Reading> {
         if !afresh {
             return Ok(self.reading.clone());
@@ -717,9 +710,9 @@ mod tests {
     use super::*;
     use crate::host_process::protocol::{PullWait, WaitAsk};
 
-    /// 134, 136: a pull request's step that reaches `sluice host` past
-    /// its wait's deadline reads no forge, and one within it, or a wait's
-    /// first step, steps as asked.
+    /// A pull request's step that reaches `sluice host` past its wait's
+    /// deadline reads no forge, and one within it, or a wait's first step,
+    /// steps as asked.
     #[test]
     fn a_pull_step_past_its_waits_time_reads_no_forge() {
         crate::in_kit(|kit, _| {
@@ -746,9 +739,9 @@ mod tests {
         })
     }
 
-    /// Record 0114 as amended 2026-11-26: a status of a number is run as
-    /// from the folder its client ran in, so a number more than one branch
-    /// holds is read on the one that folder's worktree submitted it to.
+    /// A status of a number is run as from the folder its client ran in, so
+    /// a number more than one branch holds is read on the one that folder's
+    /// worktree submitted it to.
     #[test]
     fn a_status_runs_as_from_its_clients_folder() {
         let cli = cli_of(Request::Status {

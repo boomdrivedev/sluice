@@ -1,12 +1,12 @@
 # The flake's inputs as flake.lock locks them, for the devenv shell and the
 # nix project's checks, which evaluate flake.nix's outputs without nix's
-# flake machinery (record 0098). Each node of the lock is its locked
-# source: fetched by builtins.fetchTree, as the devenv shell does outside
-# the gate's sandbox, or, where `paths` names it, read where the shell
-# fetched it to, as the checks do inside it against no store. A flake's
-# node is its outputs, called with its own inputs and `follows` followed
-# from the root, as flake-compat does. agentplot/boomdrive's
-# nix/inputs.nix at 3f428cf, its comments naming sluice's shell and checks.
+# flake machinery. Each node of the lock is its locked source: fetched by
+# builtins.fetchTree, as the devenv shell does outside the gate's sandbox,
+# or, where `paths` names it, read where the shell fetched it to, as the
+# checks do inside it against no store. A flake's node is its outputs,
+# called with its own inputs and `follows` followed from the root, as
+# flake-compat does. agentplot/boomdrive's nix/inputs.nix at 3f428cf, its
+# comments naming sluice's shell and checks.
 {
   lock ? builtins.fromJSON (builtins.readFile ../flake.lock),
   paths ? { },

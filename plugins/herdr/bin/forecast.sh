@@ -1,23 +1,19 @@
 #!/bin/sh
 # shellcheck disable=SC1091,SC2154,SC2016 # jq programs; common.sh, sourced, sets root, lib, state and config.
-# The ahead tokens' forecasts: for each worktree a pane of any herdr
-# server is in, by the panes each server's folder keeps (D6), with commits
-# ahead of the branch it would land on and nothing else to show, how many,
-# and, when its head, the branch's revision or the submissions waiting on
-# it moved since the last forecast, a forecast asked again. Each worktree
-# once, whichever servers' panes are in it (D10). The head and the count
-# come from the worktree's line the reader keeps, its `head` and its
-# `ahead` of the branch, and no git runs; one jq reads the state and
-# compares what each forecast rests on, its key, with the record kept
-# before anything is written, so a worktree that has not moved costs
-# nothing more (the change `sluices-clients-reach-sluice-host-alone`). A
-# forecast is asked on the subscription, never by a sluice of its own:
-# this prints a line for each, its repository, branch and worktree
-# tab-separated, which the watcher writes on the input of the source that
-# serves the repository, and the source's reader keeps the forecast that
-# comes back (the change
-# `sluices-herdr-plugin-leaves-no-process-and-forecasts-from-its-subscription`,
-# D2). Until it comes, the worktree's token says how many ahead alone. A
+# The ahead tokens' forecasts: for each worktree a pane of any herdr server is
+# in, by the panes each server's folder keeps, with commits ahead of the branch
+# it would land on and nothing else to show, how many, and, when its head, the
+# branch's revision or the submissions waiting on it moved since the last
+# forecast, a forecast asked again. Each worktree once, whichever servers'
+# panes are in it. The head and the count come from the worktree's line the
+# reader keeps, its `head` and its `ahead` of the branch, and no git runs; one
+# jq reads the state and compares what each forecast rests on, its key, with
+# the record kept before anything is written, so a worktree that has not moved
+# costs nothing more. A forecast is asked on the subscription, never by a
+# sluice of its own: this prints a line for each, its repository, branch and
+# worktree tab-separated, which the watcher writes on the input of the source
+# that serves the repository, and the source's reader keeps the forecast that
+# comes back. Until it comes, the worktree's token says how many ahead alone. A
 # record of a worktree no pane is in goes.
 set -u
 . "$(dirname "$0")/../lib/common.sh"

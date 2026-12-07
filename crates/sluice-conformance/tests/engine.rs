@@ -1,8 +1,8 @@
 //! A run that asks for a container engine, on a host whose engine does
 //! not answer: the host claims none of the branch's runs and says why in
 //! its state, the run waits for a host whose engine answers, and one no
-//! host takes is not passed at its time limit (84, 66, 87, 107; record
-//! 0074; rule core.38).
+//! host takes is not passed at its time limit
+//! (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
 
 use std::time::Duration;
 
@@ -41,8 +41,10 @@ fn declined(h: &Harness) -> Vec<(String, String)> {
         .collect()
 }
 
-/// satisfies: 84; record 0074; the host-requirements spec's "No engine"
-/// and "An engine read afresh"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// host whose engine does not answer claims no run that asks for one, looks
+/// again once a round where it would claim a run, and claims the run once its
+/// engine answers.
 #[test]
 fn a_host_whose_engine_does_not_answer_claims_no_run_that_asks_for_one() {
     let h = Harness::new(&docker());
@@ -71,8 +73,8 @@ fn a_host_whose_engine_does_not_answer_claims_no_run_that_asks_for_one() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 84; the host-requirements spec's "A policy that asks no
-/// engine"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// branch that asks for no engine is claimed, and no engine is looked at.
 #[test]
 fn a_branch_that_asks_no_engine_is_claimed_and_never_looked_at() {
     let h = Harness::bolt();
@@ -84,8 +86,9 @@ fn a_branch_that_asks_no_engine_is_claimed_and_never_looked_at() {
     assert!(h.w().engine_looks().is_empty(), "the host is never asked");
 }
 
-/// satisfies: record 0074 (design D4); the host-requirements spec's "Said
-/// once"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// host says once for each reason why it turns a run down, in the log and the
+/// run's record, and its claim clears its entry.
 #[test]
 fn a_host_says_once_for_each_reason_and_its_claim_clears_it() {
     let h = Harness::new(&docker());
@@ -126,9 +129,8 @@ fn a_host_says_once_for_each_reason_and_its_claim_clears_it() {
     assert!(r.declined.is_empty(), "its claim clears its entry");
 }
 
-/// satisfies: record 0074 (design D4, Migration Plan): a run's record from
-/// before `declined` reads as one no host turned down, and one no host
-/// turned down is written without it.
+/// A run's record from before `declined` reads as one no host turned
+/// down, and one no host turned down is written without it.
 #[test]
 fn a_run_recorded_without_declined_reads_as_before() {
     let r: SystemRun = serde_json::from_value(serde_json::json!({
@@ -167,9 +169,9 @@ fn peers() -> Harness {
     h
 }
 
-/// Design D8: the instance that keeps the branch, `lead`, signing as
-/// `box`, which the branch accepts, with no room of its own, so other
-/// hosts and pools take the runs.
+/// The instance that keeps the branch, `lead`, signing as `box`, which the
+/// branch accepts, with no room of its own, so other hosts and pools take
+/// the runs.
 fn keeper<'a>(h: &'a Harness) -> Sluice<'a> {
     let s = on(h, "lead", Some("box"));
     h.w().no_room();
@@ -200,15 +202,16 @@ fn claims(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// satisfies: 75, 84; record 0074; the host-requirements spec's "Another
-/// host takes it" and "No system for an engine"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`,
+/// `a-run-is-taken-only-by-a-written-claim`: a host whose engine answers
+/// takes the run that another turned down.
 #[test]
 fn a_host_whose_engine_answers_takes_the_run_another_turned_down() {
     let h = peers();
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
-    // A lead with no room of its own opens the run (design D8).
+    // A lead with no room of its own opens the run.
     keeper(&h).step(BRANCH).unwrap();
     h.w().be_host("a");
     h.w().engine_unmet(Some(NO_ENGINE));
@@ -225,9 +228,10 @@ fn a_host_whose_engine_answers_takes_the_run_another_turned_down() {
     assert_eq!((r.holder(), r.state), (Some("b"), RunState::Running));
 }
 
-/// satisfies: 107, 88; record 0074: a lead whose engine does not answer
-/// offers the run to a live host that may take it, and to the pool where
-/// none is live, rather than counting itself
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a lead whose
+/// engine does not answer offers the run to a live host that may take it, and
+/// to the pool where none is live, rather than counting itself.
 #[test]
 fn a_lead_without_an_engine_leaves_the_run_to_a_live_host_or_the_pool() {
     let h = with_pool();
@@ -256,8 +260,9 @@ fn a_lead_without_an_engine_leaves_the_run_to_a_live_host_or_the_pool() {
     assert!(claims(&h).iter().all(|c| c.starts_with("pool/")));
 }
 
-/// satisfies: 66, 87; record 0074; the host-requirements spec's "No host
-/// has an engine"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// run that no host takes for want of an engine is not passed at its time
+/// limit, and nobody is blamed.
 #[test]
 fn a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit() {
     let h = Harness::new(&docker().replace("timeout = \"20m\"", "timeout = \"30m\""));
@@ -273,8 +278,8 @@ fn a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit() {
     assert!(!not_passed_for(&h, &waited), "within its time limit");
     h.w().advance(chrono::Duration::minutes(2));
     h.settle();
-    // Record 0122 (design D6): not passed, nobody blamed, no check failed,
-    // each check naming the host that turned it down and why.
+    // Not passed, nobody blamed, no check failed, each check naming the
+    // host that turned it down and why.
     assert!(not_passed_for(&h, &waited), "{:?}", h.events());
     let sub = h.sub(one);
     assert_ne!(sub.state, State::Failed);
@@ -288,9 +293,8 @@ fn a_run_no_host_takes_for_its_engine_is_not_passed_at_its_time_limit() {
     assert!(h.w().results_log().is_empty());
 }
 
-/// Record 0122 (design D6): whether the branch's log says a run of a
-/// combination ended at the time limit for `why`, and the combination was
-/// read not passed.
+/// Whether the branch's log says a run of a combination ended at the time
+/// limit for `why`, and the combination was read not passed.
 fn not_passed_for(h: &Harness, why: &str) -> bool {
     let events = h.events();
     events
@@ -326,8 +330,9 @@ fn waiting(h: &Harness) -> Vec<(String, String)> {
         .collect()
 }
 
-/// satisfies: 84, 87; the host-requirements spec's "A memory limit on the
-/// macOS sandbox" and "A limit in the reason"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`: a host
+/// whose executor cannot hold the policy's limits claims none of its runs,
+/// and says why, naming the limit.
 #[test]
 fn a_host_whose_executor_cannot_hold_the_limits_claims_none_and_says_why() {
     let h = Harness::new(&executor("kind = \"sandbox\"\nmemory = \"4G\"\n"));
@@ -359,7 +364,9 @@ fn a_host_whose_executor_cannot_hold_the_limits_claims_none_and_says_why() {
     );
 }
 
-/// satisfies: 84, 87, 75; the host-requirements spec's "A host that can"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
+/// `a-run-is-taken-only-by-a-written-claim`: a host whose executor holds the
+/// limits takes the run that another turned down.
 #[test]
 fn a_host_whose_executor_holds_the_limits_takes_the_run_another_turned_down() {
     let p = executor("memory = \"4G\"\n").replace(
@@ -395,8 +402,8 @@ fn a_host_whose_executor_holds_the_limits_takes_the_run_another_turned_down() {
     assert_eq!((r.holder(), r.state), (Some("b"), RunState::Running));
 }
 
-/// satisfies: 84; the host-requirements spec's "Limits the executor
-/// holds"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`: a host
+/// claims a branch whose limits its executor holds, and looks at no engine.
 #[test]
 fn a_host_claims_a_branch_whose_limits_its_executor_holds() {
     let h = Harness::new(&executor("network = \"allowed\"\n"));
@@ -409,8 +416,9 @@ fn a_host_claims_a_branch_whose_limits_its_executor_holds() {
     assert!(h.w().engine_looks().is_empty());
 }
 
-/// satisfies: 84, 26; rule core.14; the host-requirements spec's "The
-/// round is not ended"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`: a branch
+/// whose limits the host cannot hold ends no round, and another branch of the
+/// host lands.
 #[test]
 fn a_branch_whose_limits_the_host_cannot_hold_ends_no_round() {
     let h = Harness::new(&executor("memory = \"4G\"\n"));
@@ -451,8 +459,9 @@ fn a_branch_whose_limits_the_host_cannot_hold_ends_no_round() {
     assert_eq!(declined(&h), [(HOST.to_string(), OPEN_MEMORY.to_string())]);
 }
 
-/// satisfies: 66, 87; the host-requirements spec's "No host can hold the
-/// limit"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`: a run
+/// whose limit no host can hold is not passed at its time limit, and nobody
+/// is blamed.
 #[test]
 fn a_run_no_host_can_hold_the_limit_of_is_not_passed_at_its_time_limit() {
     let h = Harness::new(
@@ -470,7 +479,7 @@ fn a_run_no_host_can_hold_the_limit_of_is_not_passed_at_its_time_limit() {
     assert!(!not_passed_for(&h, &waited), "within its time limit");
     h.w().advance(chrono::Duration::minutes(2));
     h.settle();
-    // Record 0122 (design D6): not passed, nobody blamed, no check failed.
+    // Not passed, nobody blamed, no check failed.
     assert!(not_passed_for(&h, &waited), "{:?}", h.events());
     let sub = h.sub(one);
     assert_ne!(sub.state, State::Failed);
@@ -508,8 +517,11 @@ fn launched(h: &Harness) -> String {
     claim
 }
 
-/// satisfies: 88, 114, 115, 139; the host-requirements spec's "A pool's
-/// machine with no engine"
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a pool's
+/// job on a machine with no engine runs nothing, and its run ends with no
+/// outcome and counts toward the runs in a row.
 #[test]
 fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_is_counted() {
     let h = with_pool();
@@ -531,8 +543,7 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_is_counted() {
         [vec![("#gate".to_string(), NO_ENGINE.to_string())]]
     );
     assert_eq!(h.doc().candidates[0].not_run_runs, 1, "it counts");
-    // Record 0122 (design D7): the run ends with no outcome, its follow-up
-    // the lead's to open.
+    // The run ends with no outcome, its follow-up the lead's to open.
     let r = &runs(&h)[0];
     assert_eq!(
         (r.state, r.holder().map(str::to_string)),
@@ -548,8 +559,8 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_is_counted() {
     assert_eq!(again.unwrap(), None);
 }
 
-/// satisfies: 88; the host-requirements spec's "A host that meets what
-/// the run needs"
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a
+/// pool's job on a machine whose engine answers starts its tests.
 #[test]
 fn a_pools_job_on_a_machine_whose_engine_answers_starts_its_tests() {
     let h = with_pool();
@@ -570,8 +581,10 @@ fn a_pools_job_on_a_machine_whose_engine_answers_starts_its_tests() {
     assert!(not_run(&h).is_empty());
 }
 
-/// satisfies: 84, 114, 139; the host-requirements spec's "The engine went
-/// between the claim and the start"
+/// satisfies: `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run claimed in one round
+/// reads the host again at its start, and where the engine went between, it
+/// ends with no outcome and its follow-up is open.
 #[test]
 fn a_run_claimed_in_one_round_reads_the_host_again_at_its_start() {
     let h = peers();
@@ -596,8 +609,8 @@ fn a_run_claimed_in_one_round_reads_the_host_again_at_its_start() {
         not_run(&h),
         [vec![("#gate".to_string(), NO_ENGINE.to_string())]]
     );
-    // Record 0122 (design D7): the run ends with no outcome, and the lead
-    // opens its follow-up, which no host holds.
+    // The run ends with no outcome, and the lead opens its follow-up, which
+    // no host holds.
     let r = &runs(&h)[0];
     assert_eq!(r.state, RunState::Closed);
     assert!(r
@@ -617,8 +630,11 @@ fn results(h: &Harness) -> Vec<sluice_core::records::ResultLine> {
     sluice_core::records::parse_lines(h.w().results_log().as_bytes()).unwrap()
 }
 
-/// satisfies: 149, 84, 114, 139; record 0074 (design D5); the
-/// host-requirements spec's "A test failed by a task it depends on"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: where the engine went
+/// after a run, a check that a task it depends on failed has no outcome, and
+/// nobody is blamed.
 #[test]
 fn an_engine_gone_leaves_a_check_failed_by_a_dependency_unjudged() {
     const GONE: &str = "no container engine answers: /var/run/docker.sock refused the connection";

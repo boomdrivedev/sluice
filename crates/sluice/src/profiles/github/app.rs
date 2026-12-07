@@ -2,41 +2,44 @@
 //! installation token an hour, bought from the repository's own
 //! installation for that repository alone, kept in this process's memory
 //! and bought again five minutes before it ends, or at once for a call
-//! GitHub refused it on. Nothing is written anywhere.
+//! GitHub refused it on
+//! (`the-host-process-keeps-a-repositorys-token-until-five-minutes-before-its-end`).
+//! Nothing is written anywhere.
 //!
 //! The tokens are held in [`Tokens`], one for each app and repository,
 //! which every app a process opens may share: sluice's host process holds
 //! one for its life and hands it to every binding it makes, on every
 //! thread, so a repository's token is got once for its hour however many
-//! bindings read the repository, and one got while another call waits on
-//! it is the one that call takes (record 0108 as amended 2026-11-19).
+//! bindings read the repository, and one got while another call waits on it
+//! is the one that call takes.
 //!
-//! Where the host names a credential command in place of the app's key,
-//! the token for a repository is the command's, asked as git asks a
-//! credential helper ([`CredentialCommand`]), held as a bought one is
-//! until five minutes before the end the command gave, or until GitHub
-//! refuses it where the command gave none; a refused one is erased and got
-//! afresh from the command, and GitHub is asked once with each token got
-//! which repositories it reaches, for what it is (134 as amended
-//! 2026-11-09; record 0108).
+//! Where the host names a credential command in place of the app's key, the
+//! token for a repository is the command's, asked as git asks a credential
+//! helper ([`CredentialCommand`]), held as a bought one is until five
+//! minutes before the end the command gave, or until GitHub refuses it
+//! where the command gave none; a refused one is erased and got afresh from
+//! the command, and GitHub is asked once with each token got which
+//! repositories it reaches, for what it is.
 //!
-//! Every call to the API runs under the retry policy (134; rule core.29),
-//! classed by what it does ([`Call`]): one GitHub never judged, a
-//! connection not made, is tried again; a call GitHub refused the
-//! installation's token on (401) is tried again on one bought afresh; a
-//! read, or a write that sets a state, is tried again whatever else
-//! failed but GitHub's answer; a write that makes something is not made
-//! again once GitHub may have taken it, a 5xx among them, and fails
-//! [`Unanswered`], for its caller to read whether it was made.
+//! Every call to the API runs under the retry policy
+//! (`every-call-to-a-remote-runs-under-one-retry-policy`), classed by what
+//! it does ([`Call`]): one GitHub never judged, a connection not made, is
+//! tried again; a call GitHub refused the installation's token on (401) is
+//! tried again on one bought afresh; a read, or a write that sets a state,
+//! is tried again whatever else failed but GitHub's answer; a write that
+//! makes something is not made again once GitHub may have taken it, a 5xx
+//! among them, and fails [`Unanswered`], for its caller to read whether it
+//! was made.
 //!
 //! GitHub's word that an allowance is spent, a 429, a 403 that says so,
 //! GraphQL's `RATE_LIMITED`, or a success that leaves no call, is a pause
 //! kept in the host's state for the installation and the allowance, read
-//! before every call by every process on the host: while it stands no
-//! call is made, and none to find out (134 as amended 2026-10-28; rule
-//! core.29; ADR 0071). Every `GET` carries the ETag and last-modified time
-//! of the answer the host keeps for its address, and GitHub's 304 is
-//! answered from it (136; rule core.32). The calls the app's JWT makes,
+//! before every call by every process on the host: while it stands no call
+//! is made, and none to find out
+//! (`a-spent-forge-allowance-pauses-every-process-on-the-host`). Every
+//! `GET` carries the ETag and last-modified time of the answer the host
+//! keeps for its address, and GitHub's 304 is answered from it
+//! (`every-forge-read-is-conditional`). The calls the app's JWT makes,
 //! finding the installation and buying a token, read no pause.
 //!
 //! A redirect is GitHub's answer, never followed: GitHub answers a renamed
@@ -47,8 +50,7 @@
 //!
 //! The app's bot, the author of every commit sluice pushes as the app, is
 //! read with the app's own credential and kept in the host's state for a
-//! day, standing while GitHub cannot be read after it ([`App::author`];
-//! record 0019 as amended 2026-11-18; rule core.43).
+//! day, standing while GitHub cannot be read after it ([`App::author`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -95,7 +97,7 @@ const SETTLE: TimeDelta = TimeDelta::seconds(5);
 const FIRST_PAUSE: TimeDelta = TimeDelta::minutes(1);
 const LONGEST_PAUSE: TimeDelta = TimeDelta::minutes(30);
 /// How long the app's bot, once read, names the commits sluice pushes as
-/// the app before it is read again (record 0019 as amended 2026-11-18).
+/// the app before it is read again.
 const BOT_FOR: TimeDelta = TimeDelta::days(1);
 
 /// The time now; a test's own clock in tests.
@@ -127,11 +129,10 @@ struct Token {
 }
 
 /// The tokens a process holds, one for each app and repository, shared by
-/// every [`App`] given it, on any thread (record 0108 as amended
-/// 2026-11-19). Each repository's token is got under that repository's
-/// own lock, so two calls that need it at once get it once, and a
-/// repository's token never waits on another's. A clone holds the same
-/// tokens.
+/// every [`App`] given it, on any thread. Each repository's token is got
+/// under that repository's own lock, so two calls that need it at once get
+/// it once, and a repository's token never waits on another's. A clone
+/// holds the same tokens.
 #[derive(Clone, Default)]
 pub struct Tokens(Arc<Mutex<BTreeMap<(u64, Repo), Slot>>>);
 
@@ -155,7 +156,7 @@ fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// How the app comes by a token for a repository: minted with its key, or
-/// given by the host's credential command (record 0108).
+/// given by the host's credential command.
 enum Mint {
     Key(EncodingKey),
     /// The host's credential command, run through the child call that
@@ -163,8 +164,8 @@ enum Mint {
     Command(CredentialCommand, crate::programs::Programs),
 }
 
-/// Record 0119 (design D4): a token that reads one repository's contents
-/// and nothing else, for one run build, and when GitHub ends it.
+/// A token that reads one repository's contents and nothing else, for one
+/// run build, and when GitHub ends it.
 pub struct Reading {
     pub secret: String,
     pub ends: DateTime<Utc>,
@@ -193,8 +194,7 @@ struct Claims {
     iss: String,
 }
 
-/// What a call to the API does, which decides how it is tried again (134;
-/// rule core.29).
+/// What a call to the API does, which decides how it is tried again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     /// Changes nothing: a `GET`, a GraphQL query, a token bought.
@@ -228,9 +228,8 @@ pub enum Bearer<'a> {
     /// A token given, the operator's own.
     Token(&'a str),
     /// A token the host's credential command gave for a repository, asked
-    /// with before it is held: counted against the repository's
-    /// allowance, and a refusal of it no reason to get another (record
-    /// 0108).
+    /// with before it is held: counted against the repository's allowance,
+    /// and a refusal of it no reason to get another.
     Given(&'a Repo, &'a str),
 }
 
@@ -290,9 +289,9 @@ impl App {
         Ok(App::made(id, Mint::Key(key), api, now, policy))
     }
 
-    /// The app `id`, its tokens given by `command` (record 0108), run
-    /// through `programs`, calling the API at `api`, each call under
-    /// `policy`. Nothing is asked of the command before a token is needed.
+    /// The app `id`, its tokens given by `command`, run through `programs`,
+    /// calling the API at `api`, each call under `policy`. Nothing is asked
+    /// of the command before a token is needed.
     pub fn commanded(
         id: u64,
         command: CredentialCommand,
@@ -334,7 +333,7 @@ impl App {
     /// The host's `[forge]` app, each call under the command's `policy`,
     /// keeping its answers and pauses in the host's state: its tokens
     /// minted with its key, or given by its credential command, which is
-    /// run through `programs` only once a token is needed (record 0108).
+    /// run through `programs` only once a token is needed.
     pub fn open(
         forge: &Forge,
         policy: Arc<Policy>,
@@ -376,8 +375,7 @@ impl App {
 
     /// `self`, holding its tokens in `tokens`, which other apps of this
     /// process may hold theirs in too: a token any of them got for a
-    /// repository is the one each takes for it, until it is got again
-    /// (record 0108 as amended 2026-11-19).
+    /// repository is the one each takes for it, until it is got again.
     pub fn holding(mut self, tokens: Tokens) -> App {
         self.tokens = tokens;
         self
@@ -434,11 +432,10 @@ impl App {
     }
 
     /// The app's bot, which GitHub names as the author of every pull
-    /// request the app opens: under a key, named after its slug, read
-    /// with its JWT; under a credential command, GraphQL's `viewer` read
-    /// with `repo`'s token, since GitHub answers the app's own record to
-    /// its key alone (C.5 pull request, 120; record 0108). Read once in
-    /// this process, and kept.
+    /// request the app opens: under a key, named after its slug, read with
+    /// its JWT; under a credential command, GraphQL's `viewer` read with
+    /// `repo`'s token, since GitHub answers the app's own record to its key
+    /// alone. Read once in this process, and kept.
     pub fn bot(&self, repo: &Repo) -> Result<String> {
         if let Some(login) = self.login.locked().as_ref() {
             return Ok(login.clone());
@@ -451,16 +448,15 @@ impl App {
         Ok(login)
     }
 
-    /// The author and committer of a commit sluice pushes to `repo` as the
-    /// app: its bot, the login at `<user id>+<login>@users.noreply.github.com`,
-    /// the address GitHub links to the bot's account (record 0019 as
-    /// amended 2026-11-18; rule core.43). A bot read less than a day ago by
-    /// the app's clock, kept in the host's state for every process, or in
-    /// this process where the app keeps nothing on the host, is used as it
-    /// is; otherwise it is read afresh ([`App::read_bot`]) and kept. Where
-    /// that read fails, a bot kept, however old, is used and nothing is
-    /// written over it, so the next commit reads again; where none is kept,
-    /// the failure is the commit's, in GitHub's words, and nothing is kept.
+    /// The author and committer of a commit sluice pushes to `repo` as the app:
+    /// its bot, the login at `<user id>+<login>@users.noreply.github.com`, the
+    /// address GitHub links to the bot's account. A bot read less than a day
+    /// ago by the app's clock, kept in the host's state for every process, or
+    /// in this process where the app keeps nothing on the host, is used as it
+    /// is; otherwise it is read afresh ([`App::read_bot`]) and kept. Where that
+    /// read fails, a bot kept, however old, is used and nothing is written over
+    /// it, so the next commit reads again; where none is kept, the failure is
+    /// the commit's, in GitHub's words, and nothing is kept.
     pub fn author(&self, repo: &Repo) -> Result<Author> {
         let now = (self.now)();
         let kept = match &self.kept {
@@ -501,7 +497,7 @@ impl App {
     /// and under a credential command GraphQL's `viewer` read with `repo`'s
     /// token; then its user id, `GET /users/<login>` with `repo`'s token. A
     /// login that does not end in `[bot]` is no app's bot, and fails naming
-    /// it before any user is read (record 0019 as amended 2026-11-18).
+    /// it before any user is read.
     fn read_bot(&self, repo: &Repo) -> Result<Bot> {
         let login = match self.mint {
             Mint::Key(_) => format!("{}[bot]", self.slug()?),
@@ -532,7 +528,7 @@ impl App {
     /// slug, the viewer's login with its `[bot]` taken off, the app's
     /// record read by that slug with the token. What tells a command's
     /// token of another app, which would pass a ruleset's check against
-    /// `[forge] app_id` and fail every push (record 0108).
+    /// `[forge] app_id` and fail every push.
     pub fn app_of_token(&self, repo: &Repo) -> Result<(u64, String)> {
         let login = self.viewer(repo)?;
         let Some(slug) = login.strip_suffix("[bot]") else {
@@ -548,9 +544,9 @@ impl App {
     }
 
     /// GitHub's status for git's first ask of a push to `repo` with its
-    /// token, the receive-pack advertisement: 200 where the token may
-    /// push, and 401, 403 or 404 where it may not. Read under the retry
-    /// policy as a read (record 0108).
+    /// token, the receive-pack advertisement: 200 where the token may push,
+    /// and 401, 403 or 404 where it may not. Read under the retry policy as
+    /// a read.
     pub fn may_push(&self, repo: &Repo) -> Result<u16> {
         use base64::Engine;
         let token = self.token(repo)?;
@@ -650,8 +646,8 @@ impl App {
     /// another, got since by another call, and otherwise one bought now,
     /// which replaces it. Under a credential command the refused token is
     /// erased and one got afresh, and a command that gives the refused
-    /// token again gives none afresh (record 0108). A fresh token is handed
-    /// over once it is [`SETTLE`] old.
+    /// token again gives none afresh. A fresh token is handed over once it
+    /// is [`SETTLE`] old.
     pub fn issue(&self, repo: &Repo, refused: Option<&str>) -> Result<Issued> {
         let t = match refused {
             Some(refused) => {
@@ -690,7 +686,7 @@ impl App {
             match t.ends {
                 Some(ends) if ends - now > REFRESH => return Ok(t.clone()),
                 // Held until GitHub refuses it, as git holds a credential
-                // with no expiry (record 0108).
+                // with no expiry.
                 None => return Ok(t.clone()),
                 Some(_) => {}
             }
@@ -715,9 +711,9 @@ impl App {
     /// A token for `repo` in place of `refused`, which GitHub refused: the
     /// one held where another call got it since, and otherwise one got
     /// afresh in place of the one held; under a command, the refused one
-    /// erased first, and the same one given again no fresh token (134;
-    /// rule core.29; record 0108). It is got under the repository's lock,
-    /// so two calls refused the same token get one afresh between them.
+    /// erased first, and the same one given again no fresh token. It is got
+    /// under the repository's lock, so two calls refused the same token get
+    /// one afresh between them.
     fn renewed(&self, repo: &Repo, refused: &str) -> Result<Token> {
         let slot = self.tokens.slot(self.id, repo);
         let mut held = locked(&slot);
@@ -769,14 +765,13 @@ impl App {
     }
 
     /// What GitHub says a token `command` gave for `repo` reaches, asked
-    /// once with it, in words that follow the command in what the token
-    /// is: `reaching` the repositories GitHub lists, or every one of the
+    /// once with it, in words that follow the command in what the token is:
+    /// `reaching` the repositories GitHub lists, or every one of the
     /// account; refused where GitHub's whole list leaves `repo` out, as a
-    /// bought token is. The read is counted against `repo`'s allowance,
-    /// not made while its pause stands, and GitHub's refusal of it is
-    /// told in its words, the token handed over all the same, since the
-    /// call it was got for meets that refusal itself (134 as amended
-    /// 2026-11-09; record 0108).
+    /// bought token is. The read is counted against `repo`'s allowance, not
+    /// made while its pause stands, and GitHub's refusal of it is told in
+    /// its words, the token handed over all the same, since the call it was
+    /// got for meets that refusal itself.
     fn reach(&self, command: &CredentialCommand, repo: &Repo, secret: &str) -> Result<String> {
         let path = "/installation/repositories?per_page=100";
         let bearer = Bearer::Given(repo, secret);
@@ -883,14 +878,13 @@ impl App {
         })
     }
 
-    /// Record 0119 (design D4 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): a token of the app's
-    /// installation on `repo` that reads `repo`'s contents and nothing
-    /// else, `contents: read` on `repo` alone, bought now for one run build
-    /// and never held by this process, ending when GitHub's answer says,
-    /// within its hour. A token GitHub gave more than that is refused, and
-    /// a host whose `[forge]` names a credential command in place of the
-    /// app's key buys none, since it cannot narrow what it is given.
+    /// A token of the app's installation on `repo` that reads `repo`'s
+    /// contents and nothing else, `contents: read` on `repo` alone, bought
+    /// now for one run build and never held by this process, ending when
+    /// GitHub's answer says, within its hour. A token GitHub gave more than
+    /// that is refused, and a host whose `[forge]` names a credential
+    /// command in place of the app's key buys none, since it cannot narrow
+    /// what it is given.
     pub fn reading(&self, repo: &Repo) -> Result<Reading> {
         if let Mint::Command(command, _) = &self.mint {
             bail!(
@@ -1034,7 +1028,7 @@ impl App {
         self.policy
             .run(call.kind(), |t| {
                 // A pause is known before any token is got, so no token is
-                // got for a call it stops (record 0108).
+                // got for a call it stops.
                 let allowance = self.allowance(bearer, path);
                 let paused = allowance
                     .as_ref()
@@ -1103,10 +1097,10 @@ impl App {
             })
     }
 
-    /// The allowance a call as `bearer` to `path` is counted against:
-    /// the installation's, named by the repository's owner, `graphql` or
+    /// The allowance a call as `bearer` to `path` is counted against: the
+    /// installation's, named by the repository's owner, `graphql` or
     /// `core`, known before any token is held; `None` for the app's own
-    /// calls and the operator's token (134; record 0108).
+    /// calls and the operator's token.
     fn allowance(&self, bearer: Bearer, path: &str) -> Option<Allowance> {
         let (Bearer::Repo(repo) | Bearer::Given(repo, _)) = bearer else {
             return None;
@@ -1122,14 +1116,12 @@ impl App {
     /// said once on stderr when the policy waits it out.
     fn limited(&self, until: DateTime<Utc>, words: &str) -> Failed<anyhow::Error> {
         // Said once by this binding, and once by a wait over every step
-        // `sluice host` takes of it (the change
-        // `sluice-host-makes-each-change`, design D2).
+        // `sluice host` takes of it.
         if self.policy.waits() && *self.told.locked() != Some(until) && crate::caller::untold(until)
         {
             *self.told.locked() = Some(until);
-            // Said to the caller, whose call `sluice host` makes keeps
-            // what it says on stderr (the change
-            // `sluice-host-makes-each-change`, design D1).
+            // Said to the caller, whose call `sluice host` makes keeps what
+            // it says on stderr.
             crate::telemetry::say(&format!(
                 "sluice: GitHub's allowance of calls is spent until {}; waiting: {words}",
                 crate::retry::clock(until)
@@ -1351,8 +1343,8 @@ fn authored(bot: &Bot) -> Author {
     }
 }
 
-/// What a credential command is asked for a token for `repo`, in git's
-/// words (record 0108).
+/// What a credential command is asked for a token for `repo`, in
+/// git's words.
 fn asked(repo: &Repo) -> Asked {
     Asked {
         protocol: "https".into(),
@@ -1529,10 +1521,9 @@ mod tests {
         assert!(iat <= at.timestamp() && exp > at.timestamp());
     }
 
-    /// Record 0119 (design D4): the token a run build reads its repository
-    /// with is asked of GitHub with `contents: read` on that repository
-    /// alone, bought for each start and held by none; one GitHub gave more
-    /// than that is refused.
+    /// The token a run build reads its repository with is asked of GitHub
+    /// with `contents: read` on that repository alone, bought for each
+    /// start and held by none; one GitHub gave more than that is refused.
     #[test]
     fn a_reading_token_asks_to_read_one_repository() {
         crate::in_kit(|kit, _| {
@@ -1601,11 +1592,10 @@ mod tests {
         })
     }
 
-    /// Record 0119 (design D4; core.26): a host whose `[forge]` names a
-    /// credential command buys no reading token, since it cannot narrow
-    /// what the command gives, and says to name the app's key on a host
-    /// that runs the queue of a branch on a CodeBuild pool; nothing is
-    /// asked of the command or of GitHub.
+    /// A host whose `[forge]` names a credential command buys no reading
+    /// token, since it cannot narrow what the command gives, and says to
+    /// name the app's key on a host that runs the queue of a branch on a
+    /// CodeBuild pool; nothing is asked of the command or of GitHub.
     #[test]
     fn a_credential_command_buys_no_reading_token() {
         let command = CredentialCommand::new(
@@ -1665,9 +1655,8 @@ mod tests {
     }
 
     // The calls an app makes to the fake GitHub in this process: the retry
-    // policy around each, the pause of a spent allowance that every
-    // process on the host honours, and the answers the host keeps (134 as
-    // amended 2026-10-28, 136; rules core.29, core.32; ADR 0071).
+    // policy around each, the pause of a spent allowance that every process
+    // on the host honours, and the answers the host keeps.
 
     use crate::profiles::github::fake::api::testing::{pausing_as, skipping, OnGitHub};
     use crate::profiles::github::fake::api::{self as fake, Answering, Trouble};
@@ -1703,10 +1692,9 @@ mod tests {
         d <= want && want - d <= std::time::Duration::from_secs(1)
     }
 
-    /// The remote-retry spec's "GitHub cannot answer a read" and "A read of
-    /// something GitHub does not hold": a read answered 503 is made again
-    /// until GitHub answers it, and a read answered 404 is made once and
-    /// reads as absent.
+    /// A read answered 503 is made again until GitHub answers it, and a read
+    /// answered 404 is made once and reads as absent
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`).
     #[test]
     fn a_read_github_could_not_answer_is_made_again() {
         crate::in_kit(|kit, _| {
@@ -1762,10 +1750,9 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "The primary allowance spent", and the
-    /// remote-retry spec's "A spent allowance is no answer": a read
-    /// answered 403 with no call remaining is not made again before the
-    /// reset, and a waiting command reads again after it.
+    /// A read answered 403 with no call remaining is not made again before
+    /// the reset, and a waiting command reads again after it
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn a_spent_allowance_is_waited_out_to_its_reset() {
         crate::in_kit(|kit, _| {
@@ -1790,14 +1777,11 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "A waiting submit meets the pause": where
-    /// the host keeps a pause another process met, a waiting command's
-    /// call says once, on stderr, until when GitHub's allowance is spent,
-    /// in the host's time and GitHub's words, waits it out and calls GitHub
-    /// once it has passed; a later step of the same wait, a binding of its
-    /// own meeting the same pause, waits it out too and says nothing more
-    /// (134 as amended 2026-10-28; the change `sluice-host-makes-each-change`,
-    /// design D2).
+    /// Where the host keeps a pause another process met, a waiting command's
+    /// call says once, on stderr, until when GitHub's allowance is spent, in
+    /// the host's time and GitHub's words, waits it out and calls GitHub once
+    /// it has passed; a later step of the same wait, a binding of its own
+    /// meeting the same pause, waits it out too and says nothing more.
     #[test]
     fn a_waiting_call_says_once_until_when_the_allowance_is_spent() {
         crate::in_kit(|kit, _| {
@@ -1845,10 +1829,10 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "One process meets it, another honours
-    /// it": a round refused with the allowance spent makes no call after
-    /// it, and another process on the host, one more app keeping its pauses
-    /// in the host's state, makes none before the reset either.
+    /// A round refused with the allowance spent makes no call after it, and
+    /// another process on the host, one more app keeping its pauses in the
+    /// host's state, makes none before the reset either
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn every_process_on_the_host_honours_the_pause() {
         crate::in_kit(|kit, _| {
@@ -1878,11 +1862,10 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "A command's token honours the pause": a
-    /// process whose token the host's credential command gives makes no
+    /// A process whose token the host's credential command gives makes no
     /// call for a repository while a process on the app's key keeps the
     /// pause, and the pause is kept under the app and the repository's
-    /// owner (134; record 0108).
+    /// owner (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn a_commands_token_honours_the_pause() {
         crate::in_kit(|kit, _| {
@@ -1926,9 +1909,9 @@ mod tests {
         });
     }
 
-    /// The forge-allowance spec's "The pause outlives the process": a
-    /// process started again before the pause ends makes no call before it
-    /// ends, and one waiting it out calls once it has.
+    /// A process started again before the pause ends makes no call before it
+    /// ends, and one waiting it out calls once it has
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn the_pause_outlives_the_process() {
         crate::in_kit(|kit, _| {
@@ -1952,10 +1935,8 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "GraphQL's allowance spent" and
-    /// "GraphQL's allowance is its own": a query answered `RATE_LIMITED`
-    /// pauses the GraphQL allowance alone, and a paused REST allowance
-    /// stops no query.
+    /// A query answered `RATE_LIMITED` pauses the GraphQL allowance alone,
+    /// and a paused REST allowance stops no query.
     #[test]
     fn graphqls_allowance_is_its_own() {
         crate::in_kit(|kit, _| {
@@ -2005,9 +1986,9 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "A secondary limit with retry-after", and
-    /// the remote-retry spec's "A 429 is no backoff": a 429 naming a time is
-    /// not called again before it, whatever the backoff's pauses would be.
+    /// A 429 naming a time is not called again before it, whatever the
+    /// backoff's pauses would be
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn a_429_waits_as_long_as_github_says() {
         crate::in_kit(|kit, _| {
@@ -2033,8 +2014,8 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "A secondary limit naming no time": the
-    /// first pause lasts a minute and the second, in a row, two.
+    /// A secondary limit that names no time: the first pause lasts a minute
+    /// and the second, in a row, two.
     #[test]
     fn a_secondary_limit_naming_no_time_doubles() {
         crate::in_kit(|kit, _| {
@@ -2064,9 +2045,8 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "The last call": a read that succeeds
-    /// with no call remaining is used, and the next call is not made
-    /// before the reset.
+    /// A read that succeeds with no call remaining is used, and the next
+    /// call is not made before the reset.
     #[test]
     fn the_last_call_of_an_allowance_starts_the_pause() {
         crate::in_kit(|kit, _| {
@@ -2092,10 +2072,9 @@ mod tests {
         })
     }
 
-    /// The forge-reads spec's "An unchanged list", "Another process on the
-    /// host" and "GitHub answers 200 to a kept ETag": every read carries
-    /// the ETag kept for its address, whichever process kept it; a 304 is
-    /// answered from what is kept, and a 200 replaces it.
+    /// Every read carries the ETag kept for its address, whichever
+    /// process kept it; a 304 is answered from what is kept, and a 200
+    /// replaces it (`every-forge-read-is-conditional`).
     #[test]
     fn every_read_is_conditional() {
         crate::in_kit(|kit, _| {
@@ -2138,8 +2117,8 @@ mod tests {
         })
     }
 
-    /// The forge-reads spec's "No token on disk": after reading and
-    /// posting as the app, no file under the host's state holds its token.
+    /// After reading and posting as the app, no file under the host's state
+    /// holds its token.
     #[test]
     fn no_token_is_kept_on_the_host() {
         crate::in_kit(|kit, _| {
@@ -2167,12 +2146,11 @@ mod tests {
         })
     }
 
-    /// The forge-identity spec's "The host process gets a repository's
-    /// token once for its hour": apps holding one store, as each binding
-    /// the host process makes for a look at a repository holds the host
-    /// process's, buy `o/r`'s token once across their looks, and an app of
-    /// another id holding the same store buys its own (record 0108 as
-    /// amended 2026-11-19).
+    /// Apps holding one store, as each binding the host process makes for a
+    /// look at a repository holds the host process's, buy `o/r`'s token once
+    /// across their looks, and an app of another id holding the same store
+    /// buys its own
+    /// (`the-host-process-keeps-a-repositorys-token-until-five-minutes-before-its-end`).
     #[test]
     fn apps_holding_one_store_buy_a_repositorys_token_once() {
         crate::in_kit(|kit, _| {

@@ -1,9 +1,9 @@
 #!/bin/sh
 # Every Rust tool the gate runs is the build .prototools pins, on every
-# host (rule core.24): rust-toolchain.toml names the same version, and
-# rustc, cargo, clippy and rustfmt each report it. A tool found in another
-# toolchain, a runner's rustup default say, fails here rather than holding
-# the tree to another version's rules.
+# host (`tools-at-their-pinned-versions`): rust-toolchain.toml names the
+# same version, and rustc, cargo, clippy and rustfmt each report it. A tool
+# found in another toolchain, a runner's rustup default say, fails here
+# rather than holding the tree to another version's rules.
 set -eu
 
 fail() {

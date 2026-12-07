@@ -1,16 +1,15 @@
 #!/bin/sh
-# The cases of check-changes.sh (record 0128 as amended 2026-11-16,
-# core.61), which root:changes-cases runs, one for each scenario of
-# repository-gate's "Each open change is validated as it would archive":
-# each runs sh check-changes.sh over a scratch tree of its own, holding
-# OpenSpec's configuration, a spec alpha and the changes the case names,
-# written here as data, and reads its exit and its words. It prints each
-# failure as one line, changes-cases: <case>: <what>, exits non-zero where
-# any case fails, and says every case holds otherwise. Flume's
-# check-changes-cases.sh (its record 0073, point 7; core.59) is the
-# pattern this one copies, its cases named for this repository's
-# scenarios, and the tree read again after a change archive refuses, as
-# the scenario has its specs as they were.
+# The cases of check-changes.sh, which root:changes-cases runs, one for
+# each way an open change archives cleanly or fails to
+# (`open-changes-archive-cleanly`): each runs sh check-changes.sh over a
+# scratch tree of its own, holding OpenSpec's configuration, a spec alpha
+# and the changes the case names, written here as data, and reads its exit
+# and its words. It prints each failure as one line, changes-cases:
+# <case>: <what>, exits non-zero where any case fails, and says every case
+# holds otherwise. Flume's check-changes-cases.sh is the pattern this one
+# copies, its cases named for this repository's scenarios, and the tree
+# read again after a change archive refuses, as the scenario has its specs
+# as they were.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

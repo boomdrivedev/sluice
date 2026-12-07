@@ -1,10 +1,9 @@
 //! The fakes' check seam with its parts held of the fakes' room, as
-//! sluice's host process holds a repository's checks (design D14). The
-//! seam counts the runs going on the fakes' host, its own and those a
-//! test gives it; the room counts the parts it holds. Before each ask, the
-//! room's bound is the seam's less the runs the seam counts, so the room
-//! admits as one counting every run would, and it counts no run it
-//! started.
+//! sluice's host process holds a repository's checks. The seam counts the
+//! runs going on the fakes' host, its own and those a test gives it; the
+//! room counts the parts it holds. Before each ask, the room's bound is the
+//! seam's less the runs the seam counts, so the room admits as one counting
+//! every run would, and it counts no run it started.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +24,7 @@ struct FakePart {
 }
 
 /// A check seam whose parts are held of a room, every other ask its own:
-/// the tests' fakes as sluice's host process holds them (design D14).
+/// the tests' fakes as sluice's host process holds them.
 pub struct Roomed<'a> {
     pub inner: &'a dyn Tests,
     pub room: Shared,

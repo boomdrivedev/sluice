@@ -1,4 +1,4 @@
-# The host-settings-module spec's settings, each rendered to its file
+# The host settings module's cases of settings, each rendered to its file
 # under nix/tests/files, by names no reader is told to adopt.
 {
   # "No settings": nothing set.

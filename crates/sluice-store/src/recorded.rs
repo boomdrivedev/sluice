@@ -1,8 +1,5 @@
 //! The records seam that commits each write's events to the stores of the
-//! drives its submissions carry, around the one that writes the records
-//! (design D4 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`, and design
-//! decision 3 of `sluices-store-syncs-a-landing-live`).
+//! drives its submissions carry, around the one that writes the records.
 //!
 //! The branch's records stay the queue's records: they decide each round,
 //! and the store does not. Every method but `write` asks the records held.
@@ -706,10 +703,9 @@ mod tests {
         h.host.join(format!("stores/sluice_{drive}")).exists()
     }
 
-    /// Design decision 3 of `sluices-store-syncs-a-landing-live`: a
-    /// submission's events go to the store of the drive its record names,
-    /// read from the write's document or, where it puts none, the records
-    /// held; and no other store opens.
+    /// A submission's events go to the store of the drive its record
+    /// names, read from the write's document or, where it puts none, the
+    /// records held; and no other store opens.
     #[test]
     fn a_submissions_events_go_to_its_drive() {
         in_harness(|h| {
@@ -767,12 +763,11 @@ mod tests {
         });
     }
 
-    /// drive-store, "Two repositories, one store": two repositories of one
-    /// host, their writes taking turns, each submit to `main`, combine,
-    /// pass and land there. The host's one store of `local` holds each
-    /// one's submission, its combination, its result and its landing, in
-    /// that order, each event naming its own repository and its own
-    /// submission.
+    /// Two repositories of one host, their writes taking turns, each submit to
+    /// `main`, combine, pass and land there. The host's one store of `local`
+    /// holds each one's submission, its combination, its result and its
+    /// landing, in that order, each event naming its own repository and its
+    /// own submission.
     #[test]
     fn two_repositories_landings_go_to_one_store_each_naming_its_own() {
         in_harness(|h| {

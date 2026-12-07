@@ -1,11 +1,10 @@
-//! The place seam's profile (C.1; 25, 31 to 35, 90 to 101, 123; rules
-//! core.10, core.16, core.30) over fakes of what it reaches: the
-//! repository's worktrees as git would keep them, and the runs, whose
-//! supervisors and release commands would be processes of their own. Its
-//! ports, scratch, records, releases and previews are proven here in the
-//! test's own process, starting no process and no git; git's own part,
-//! what a checkout holds and how git lists and locks one, is the contract
-//! test `tests/end_to_end/git.rs::the_git_worktree_places_against_real_git`.
+//! The place seam's profile over fakes of what it reaches: the repository's
+//! worktrees as git would keep them, and the runs, whose supervisors and
+//! release commands would be processes of their own. Its ports, scratch,
+//! records, releases and previews are proven here in the test's own process,
+//! starting no process and no git; git's own part, what a checkout holds and
+//! how git lists and locks one, is the contract test
+//! `tests/end_to_end/git.rs::the_git_worktree_places_against_real_git`.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -282,9 +281,9 @@ impl Repo {
         self.listened.locked().insert(port);
     }
 
-    /// The directory standing for the user's scratch directory: a path
-    /// not yet made, in a short directory of the test's own (35 as
-    /// amended, rule core.30).
+    /// The directory standing for the user's scratch directory: a path not
+    /// yet made, in a short directory of the test's own
+    /// (`a-places-scratch-has-a-short-path-that-its-record-names`).
     fn user_dir(&self) -> PathBuf {
         self.user.path().join("u")
     }
@@ -380,10 +379,10 @@ fn ports(n: u16) -> u16 {
     from
 }
 
-/// 31, 32, record 0016 as amended 2026-11-13: two places alive at once
-/// hold their own ports, each its names' ports in a row, in the order
-/// written, no port shared, and a short name each; a place's ports are
-/// free again once it is released.
+/// Two places alive at once hold their own ports, each its names' ports in a
+/// row, in the order written, no port shared, and a short name each; a
+/// place's ports are free again once it is released
+/// (`each-place-holds-its-own-ports-for-its-whole-life`).
 #[test]
 fn places_alive_at_once_hold_their_own_ports() {
     crate::in_kit(|kit, _| {
@@ -425,8 +424,8 @@ fn places_alive_at_once_hold_their_own_ports() {
     })
 }
 
-/// 31, record 0016 as amended 2026-11-13: a port something else holds is
-/// passed over, with the run it would begin.
+/// A port something else holds is passed over, with the run it would
+/// begin (`each-place-holds-its-own-ports-for-its-whole-life`).
 #[test]
 fn a_block_with_a_port_in_use_is_passed_over() {
     crate::in_kit(|kit, _| {
@@ -445,9 +444,9 @@ fn a_block_with_a_port_in_use_is_passed_over() {
     })
 }
 
-/// 31, record 0016 as amended 2026-11-13: a worktree's place keeps the
-/// ports it was given at its first run, read from its record, however its
-/// branch's policy changes: a port listed before its name moves nothing.
+/// A worktree's place keeps the ports it was given at its first run, read from
+/// its record, however its branch's policy changes: a port listed before its
+/// name moves nothing (`each-place-holds-its-own-ports-for-its-whole-life`).
 #[test]
 fn a_places_ports_are_read_from_its_record() {
     crate::in_kit(|kit, _| {
@@ -487,9 +486,8 @@ fn a_places_ports_are_read_from_its_record() {
     })
 }
 
-/// 31, record 0016 as amended 2026-11-13: a candidate's place holding
-/// three ports, released, leaves none of the three held on the host, and
-/// the next place may take them.
+/// A candidate's place holding three ports, released, leaves none of the
+/// three held on the host, and the next place may take them.
 #[test]
 fn a_release_frees_the_ports_its_record_names() {
     crate::in_kit(|kit, _| {
@@ -539,10 +537,9 @@ fn called(repo: &Repo, call: &str) -> bool {
     repo.runs.calls.locked().iter().any(|c| c == call)
 }
 
-/// Session-runs-1 clause 90, 25: a session's worktree is adopted as
-/// found, never made: no worktree is added and nothing of it changes; it
-/// holds the same ports on every run until it is released, and no two
-/// worktrees share a port.
+/// A session's worktree is adopted as found, never made: no worktree is
+/// added and nothing of it changes; it holds the same ports on every run
+/// until it is released, and no two worktrees share a port.
 #[test]
 fn a_sessions_worktree_is_adopted_with_ports_it_keeps() {
     crate::in_kit(|kit, _| {
@@ -608,10 +605,10 @@ fn a_sessions_worktree_is_adopted_with_ports_it_keeps() {
     })
 }
 
-/// 34, 95, core.16: releasing a session's place ends its runs and runs
-/// the release command once, as its last run carried it, removes its
-/// scratch directory and lets its ports go, and leaves the worktree as it
-/// was; a second release runs nothing.
+/// Releasing a session's place ends its runs and runs the release command
+/// once, as its last run carried it, removes its scratch directory and
+/// lets its ports go, and leaves the worktree as it was; a second release
+/// runs nothing (`a-release-ends-everything-started-in-its-place`).
 #[test]
 fn releasing_a_sessions_place_leaves_its_worktree() {
     crate::in_kit(|kit, _| {
@@ -667,10 +664,9 @@ fn releasing_a_sessions_place_leaves_its_worktree() {
     })
 }
 
-/// 56, 95: a session's place is released under the release command its
-/// branch's policy states now, built by the check seam; given no policy,
-/// the one its last run carried runs; released, it has nothing more to
-/// release.
+/// A session's place is released under the release command its branch's
+/// policy states now, built by the check seam; given no policy, the one its
+/// last run carried runs; released, it has nothing more to release.
 #[test]
 fn a_sessions_place_is_released_under_the_policy_read_now() {
     crate::in_kit(|kit, programs| {
@@ -744,10 +740,9 @@ fn a_sessions_place_is_released_under_the_policy_read_now() {
     })
 }
 
-/// Session-runs-1 clause 95, rule core.10, record 0120: a worktree sluice
-/// holds nothing for is released under the policy's release command, by a
-/// place made for the release alone and let go once it ends, passed or
-/// failed, so nothing is kept for the worktree.
+/// A worktree sluice holds nothing for is released under the policy's
+/// release command, by a place made for the release alone and let go once
+/// it ends, passed or failed, so nothing is kept for the worktree.
 #[test]
 fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
     crate::in_kit(|kit, programs| {
@@ -798,9 +793,9 @@ fn an_unheld_worktrees_release_runs_its_command_and_keeps_nothing() {
     })
 }
 
-/// 123, core.16: a session's place freed at its failure's acceptance has
-/// its runs removed and its scratch directory and ports let go, with no
-/// release command run, and its worktree left as it was.
+/// A session's place freed at its failure's acceptance has its runs removed
+/// and its scratch directory and ports let go, with no release command run,
+/// and its worktree left as it was.
 #[test]
 fn freeing_a_sessions_place_leaves_its_worktree() {
     crate::in_kit(|kit, _| {
@@ -832,9 +827,10 @@ fn freeing_a_sessions_place_leaves_its_worktree() {
     })
 }
 
-/// 123: a session's place whose release command fails keeps its record,
-/// held at once, with what failed and its tries, its ports and its scratch
-/// directory; freed, it is gone.
+/// A session's place whose release command fails keeps its record, held at
+/// once, with what failed and its tries, its ports and its scratch
+/// directory; freed, it is gone
+/// (`a-failed-release-holds-its-place-and-never-its-branch`).
 #[test]
 fn a_failed_session_release_keeps_its_place_with_what_failed() {
     crate::in_kit(|kit, _| {
@@ -908,14 +904,12 @@ fn left_behind(repo: &Repo, place: &Place) {
     assert!(!repo.worktrees.listed(&place.path).unwrap());
 }
 
-/// 33 to 35, 25, rule core.16: a place is made under the repository's
-/// `.places/`, holding its revision, its directories' names holding no
-/// `%`, which clang and other tools read as a random character in a
-/// temporary file's path; its release ends its run first (34), which the
-/// runs end as the supervisor's contract test
+/// A place is made under the repository's `.places/`, holding its revision,
+/// its directories' names holding no `%`, which clang and other tools read
+/// as a random character in a temporary file's path; its release ends its
+/// run first, which the runs end as the supervisor's contract test
 /// (`tests/end_to_end/processes.rs`) has a run in progress removed, and
-/// leaves nothing, and a release of one released or never
-/// made is nothing.
+/// leaves nothing, and a release of one released or never made is nothing.
 #[test]
 fn a_place_is_its_candidate_and_leaves_nothing() {
     crate::in_kit(|kit, _| {
@@ -936,8 +930,8 @@ fn a_place_is_its_candidate_and_leaves_nothing() {
     })
 }
 
-/// 25, 59: a place left by a step that stopped part way is made again
-/// under its name; one whose checkout was deleted by hand is released.
+/// A place left by a step that stopped part way is made again under its
+/// name; one whose checkout was deleted by hand is released.
 #[test]
 fn a_place_left_by_a_crash() {
     crate::in_kit(|kit, _| {
@@ -953,8 +947,8 @@ fn a_place_left_by_a_crash() {
     })
 }
 
-/// 25, 59, record 0122 (design D4): a checkout git left locked
-/// `initializing` is unlocked, removed and made again under its name.
+/// A checkout git left locked `initializing` is unlocked, removed and made
+/// again under its name.
 #[test]
 fn a_checkout_left_locked_initializing_is_made_again() {
     crate::in_kit(|kit, _| {
@@ -971,9 +965,8 @@ fn a_checkout_left_locked_initializing_is_made_again() {
     })
 }
 
-/// Section 5's acceptance test 8 (ADR 0013), the checkout spec's "A
-/// named method is refused": a policy that names a method, the one there
-/// is among them, is refused before anything is made, naming it.
+/// A policy that names a method, the one there is among them, is refused
+/// before anything is made, naming it.
 #[test]
 fn an_unknown_method_is_refused() {
     crate::in_kit(|kit, _| {
@@ -988,7 +981,7 @@ fn an_unknown_method_is_refused() {
     })
 }
 
-/// ADR 0013: `[checkout]` names no method.
+/// `[checkout]` names no method, and a place is made all the same.
 #[test]
 fn a_policy_need_not_name_the_method() {
     crate::in_kit(|kit, _| {
@@ -1001,10 +994,10 @@ fn a_policy_need_not_name_the_method() {
     })
 }
 
-/// 35; record 0049 as amended: a place holds its candidate and nothing
-/// restored from another; one released as passed saves nothing, so the
-/// next starts with no `target`. The caches an earlier sluice saved go
-/// when a place is made, and nothing else of sluice's beside them.
+/// A place holds its candidate and nothing restored from another; one
+/// released as passed saves nothing, so the next starts with no `target`.
+/// The caches an earlier sluice saved go when a place is made, and nothing
+/// else of sluice's beside them (`a-place-holds-exactly-its-revision`).
 #[test]
 fn a_checkout_starts_with_nothing_but_its_revision() {
     crate::in_kit(|kit, _| {
@@ -1036,9 +1029,8 @@ fn a_checkout_starts_with_nothing_but_its_revision() {
     })
 }
 
-/// 129: with nothing under the scratch root, unnamed scratch is looked
-/// for with no place's record read: records that could not be listed
-/// fail nothing.
+/// With nothing under the scratch root, unnamed scratch is looked for with
+/// no place's record read: records that could not be listed fail nothing.
 #[test]
 fn an_empty_scratch_root_reads_no_record() {
     crate::in_kit(|kit, _| {
@@ -1082,11 +1074,10 @@ fn ported_preview(p: &Places, rev: &Rev) -> (String, Place) {
     (name, place)
 }
 
-/// Previews-1 clauses 98 to 101: a preview is made at its revision with
-/// its ports and a name for each, kept apart in `.previews/` where no
-/// session's or candidate's reader looks, given back as it is when asked
-/// again, and released with its checkout, its scratch directory and its
-/// ports; a second release is nothing.
+/// A preview is made at its revision with its ports and a name for each, kept
+/// apart in `.previews/` where no session's or candidate's reader looks,
+/// given back as it is when asked again, and released with its checkout, its
+/// scratch directory and its ports; a second release is nothing.
 #[test]
 fn a_preview_is_made_kept_apart_and_released() {
     crate::in_kit(|kit, _| {
@@ -1178,8 +1169,8 @@ fn a_preview_is_made_kept_apart_and_released() {
     })
 }
 
-/// 99: an address that names a port the policy does not list is refused
-/// before anything is made.
+/// An address that names a port the policy does not list is refused before
+/// anything is made.
 #[test]
 fn a_preview_naming_an_unlisted_port_is_refused() {
     crate::in_kit(|kit, _| {
@@ -1207,9 +1198,9 @@ fn a_preview_naming_an_unlisted_port_is_refused() {
     })
 }
 
-/// 101: a preview released because its command failed has its run's
-/// release command run, and keeps its record, holding nothing, with what
-/// the command printed, until it is released again.
+/// A preview released because its command failed has its run's release
+/// command run, and keeps its record, holding nothing, with what the
+/// command printed, until it is released again.
 #[test]
 fn a_failed_preview_is_kept_holding_nothing() {
     crate::in_kit(|kit, _| {
@@ -1232,8 +1223,8 @@ fn a_failed_preview_is_kept_holding_nothing() {
     })
 }
 
-/// 99: a preview whose short revision would give a name another preview
-/// holds is named by the longer revision.
+/// A preview whose short revision would give a name another preview holds
+/// is named by the longer revision.
 #[test]
 fn a_name_another_preview_holds_takes_the_longer_revision() {
     crate::in_kit(|kit, _| {
@@ -1275,9 +1266,9 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
     })
 }
 
-/// 123: a preview whose release command fails keeps its record with what
-/// failed, held once tried more than the retries it was given; freed, its
-/// checkout and record go with nothing run.
+/// A preview whose release command fails keeps its record with what failed,
+/// held once tried more than the retries it was given; freed, its checkout
+/// and record go with nothing run.
 #[test]
 fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
     crate::in_kit(|kit, _| {
@@ -1316,10 +1307,10 @@ fn a_failed_preview_release_is_held_once_its_retries_are_spent() {
 /// what had been asked of its runs.
 type Seen = Arc<Mutex<Vec<(Place, bool, usize, Vec<String>)>>>;
 
-/// The place profile of `repo`, ending a preview's containers by noting
-/// what each end was handed (record 0121, design D1, D3), refusing while
-/// `refusing` counts down; which containers an end removes is the check
-/// profile's, `src/profiles/checks/profile_tests.rs`'s.
+/// The place profile of `repo`, ending a preview's containers by noting what
+/// each end was handed, refusing while `refusing` counts down; which
+/// containers an end removes is the check profile's,
+/// `src/profiles/checks/profile_tests.rs`'s.
 fn ending(repo: &Repo) -> (Places, Seen, Arc<std::sync::atomic::AtomicUsize>) {
     let seen: Seen = Arc::default();
     let refusing = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1346,11 +1337,10 @@ fn ending(repo: &Repo) -> (Places, Seen, Arc<std::sync::atomic::AtomicUsize>) {
     (p, seen, refusing)
 }
 
-/// 34, previews-1 clause 101, record 0121 (design D1, D3): a preview
-/// released at its caller's asking has its release command run, then its
-/// containers ended while its checkout and its ports are still held, the
-/// place handed as its command was given it; then its checkout and ports
-/// go.
+/// A preview released at its caller's asking has its release command run,
+/// then its containers ended while its checkout and its ports are still
+/// held, the place handed as its command was given it; then its checkout
+/// and ports go.
 #[test]
 fn a_released_preview_ends_its_containers_before_its_ports_go() {
     crate::in_kit(|kit, _| {
@@ -1372,10 +1362,10 @@ fn a_released_preview_ends_its_containers_before_its_ports_go() {
     })
 }
 
-/// 123, previews-1 clause 101, record 0121 (design D3): a preview whose
-/// checkout was removed has its stored release run once in its scratch
-/// directory, which fails there; its containers are ended all the same,
-/// after that release and while its port is held; then it is freed.
+/// A preview whose checkout was removed has its stored release run once
+/// in its scratch directory, which fails there; its containers are ended
+/// all the same, after that release and while its port is held; then it
+/// is freed.
 #[test]
 fn a_gone_previews_containers_end_after_its_stored_release() {
     crate::in_kit(|kit, _| {
@@ -1408,10 +1398,9 @@ fn a_gone_previews_containers_end_after_its_stored_release() {
     })
 }
 
-/// 123, previews-1 clause 101, record 0121 (design D3): a preview freed
-/// at its release's failure's acceptance runs nothing in its name, its
-/// release command included, and has its containers ended while its
-/// checkout and port are still held; then it is freed.
+/// A preview freed at its release's failure's acceptance runs nothing in
+/// its name, its release command included, and has its containers ended
+/// while its checkout and port are still held; then it is freed.
 #[test]
 fn an_accepted_previews_containers_end_with_nothing_run() {
     crate::in_kit(|kit, _| {
@@ -1433,12 +1422,11 @@ fn an_accepted_previews_containers_end_with_nothing_run() {
     })
 }
 
-/// 123, record 0121 (design D5): a container the engine will not remove
-/// keeps its preview whole. A release fails, keeping the failure with one
-/// try, the checkout and the port; with the checkout then removed, a gone
-/// release fails and lets nothing go; once the engine removes it, the next
-/// gone release frees the preview, its release command having run once
-/// in all.
+/// A container the engine will not remove keeps its preview whole. A
+/// release fails, keeping the failure with one try, the checkout and the
+/// port; with the checkout then removed, a gone release fails and lets
+/// nothing go; once the engine removes it, the next gone release frees the
+/// preview, its release command having run once in all.
 #[test]
 fn a_container_left_keeps_the_preview_and_its_ports() {
     crate::in_kit(|kit, _| {
@@ -1482,9 +1470,9 @@ fn a_container_left_keeps_the_preview_and_its_ports() {
     })
 }
 
-/// 123: a combination's checkout deleted by hand is gone, and freed with
-/// nothing run in its name: its run removed, git no longer listing it,
-/// its scratch directory and record gone and its port free.
+/// A combination's checkout deleted by hand is gone, and freed with nothing
+/// run in its name: its run removed, git no longer listing it, its scratch
+/// directory and record gone and its port free.
 #[test]
 fn a_deleted_checkout_is_gone_and_freed_with_nothing_run() {
     crate::in_kit(|kit, _| {
@@ -1514,10 +1502,11 @@ fn a_deleted_checkout_is_gone_and_freed_with_nothing_run() {
     })
 }
 
-/// 123: a combination's checkout deleted by hand has the release its run
-/// stored run once, from its scratch directory; then it is freed: git no
-/// longer lists it, its scratch directory and record are gone and its
-/// port is free. A second release of it runs nothing.
+/// A combination's checkout deleted by hand has the release its run stored
+/// run once, from its scratch directory; then it is freed: git no longer
+/// lists it, its scratch directory and record are gone and its port is free.
+/// A second release of it runs nothing
+/// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 #[test]
 fn a_deleted_checkouts_stored_release_runs_once_from_its_scratch_directory() {
     crate::in_kit(|kit, _| {
@@ -1561,10 +1550,10 @@ fn a_deleted_checkouts_stored_release_runs_once_from_its_scratch_directory() {
     })
 }
 
-/// 123: a gone checkout whose stored release fails is freed all the same,
-/// the release's failure returned with what it said; one whose gone
-/// release was noted started, as a free that stopped part way leaves it,
-/// runs nothing; and one whose runs stored no release runs nothing.
+/// A gone checkout whose stored release fails is freed all the same, the
+/// release's failure returned with what it said; one whose gone release was
+/// noted started, as a free that stopped part way leaves it, runs nothing;
+/// and one whose runs stored no release runs nothing.
 #[test]
 fn a_gone_checkout_is_freed_whatever_its_stored_release_did() {
     crate::in_kit(|kit, _| {
@@ -1640,13 +1629,13 @@ fn read_only(dir: &Path) -> Unlock {
     Unlock(dir, 0o755)
 }
 
-/// 123, record 0115: a combination's checkout whose folder git no longer
-/// lists, holding a directory a check left read-only, is released once
-/// from what sluice holds and freed: the release its run stored runs
-/// once, or nothing where it ran already, as on deneb, and sluice removes
-/// what is left of the folder, its scratch, its record and its ports
-/// going with it. The operator's acceptance frees one the same way, with
-/// nothing run.
+/// A combination's checkout whose folder git no longer lists, holding a
+/// directory a check left read-only, is released once from what sluice holds
+/// and freed: the release its run stored runs once, or nothing where it ran
+/// already, as on deneb, and sluice removes what is left of the folder, its
+/// scratch, its record and its ports going with it. The operator's
+/// acceptance frees one the same way, with nothing run
+/// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 #[test]
 fn a_checkout_git_no_longer_lists_is_freed() {
     crate::in_kit(|kit, _| {
@@ -1695,13 +1684,12 @@ fn a_checkout_git_no_longer_lists_is_freed() {
     })
 }
 
-/// 34, 123, rule core.30: a place's scratch holding a directory a check
-/// left read-only, as bun's install cache leaves each package it keeps,
-/// is removed however the place goes: a session's release, the
-/// acceptance of its failure, and a combination's release (deneb,
-/// 2026-12-05: a worktree's release failed 589 times with `Permission
-/// denied (os error 13)`, `--accept-failure` with it, until the scratch
-/// was made writable by hand).
+/// A place's scratch holding a directory a check left read-only, as bun's
+/// install cache leaves each package it keeps, is removed however the place
+/// goes: a session's release, the acceptance of its failure, and a
+/// combination's release (deneb, 2026-12-05: a worktree's release failed
+/// 589 times with `Permission denied (os error 13)`, `--accept-failure`
+/// with it, until the scratch was made writable by hand).
 #[test]
 fn a_scratch_holding_a_read_only_directory_is_removed() {
     crate::in_kit(|kit, _| {
@@ -1731,9 +1719,9 @@ fn a_scratch_holding_a_read_only_directory_is_removed() {
     })
 }
 
-/// 123: a scratch sluice still cannot remove, its own entry refused, fails
-/// the session's release naming the path that refused it, and the place
-/// is held with it; once the path can go, a release removes the scratch.
+/// A scratch sluice still cannot remove, its own entry refused, fails the
+/// session's release naming the path that refused it, and the place is held
+/// with it; once the path can go, a release removes the scratch.
 #[test]
 fn a_scratch_that_cannot_be_removed_is_named() {
     crate::in_kit(|kit, _| {
@@ -1814,10 +1802,10 @@ fn adopted(p: &Places, worktree: &std::path::Path) -> anyhow::Result<Place> {
     )
 }
 
-/// 35 as amended, rule core.30: a worktree's checkout made for its first
-/// run, with neither the user's scratch directory nor the repository's
-/// there, makes both, the user's own and closed to everyone else, and its
-/// scratch is under them.
+/// A worktree's checkout made for its first run, with neither the user's
+/// scratch directory nor the repository's there, makes both, the user's own
+/// and closed to everyone else, and its scratch is under them
+/// (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn the_users_scratch_directory_is_made_its_own() {
     crate::in_kit(|kit, _| {
@@ -1834,10 +1822,10 @@ fn the_users_scratch_directory_is_made_its_own() {
     })
 }
 
-/// 35 as amended, rule core.30: where the user's scratch directory is a
-/// link, or a directory others may enter, no checkout is made under it,
-/// the error names it and says what is wrong, and it is as it was, its
-/// mode included.
+/// Where the user's scratch directory is a link, or a directory others may
+/// enter, no checkout is made under it, the error names it and says what is
+/// wrong, and it is as it was, its mode included
+/// (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn a_scratch_directory_not_the_users_own_is_refused() {
     crate::in_kit(|kit, _| {
@@ -1889,10 +1877,10 @@ fn adopted_name(worktree: &std::path::Path) -> String {
     )
 }
 
-/// 35 as amended, rule core.30: a worktree's scratch, the repository's
-/// directory and the user's, removed between two runs as a restart or the
-/// system's cleaning removes them, are made again, the scratch at the path
-/// its record names and both directories the user's own.
+/// A worktree's scratch, the repository's directory and the user's, removed
+/// between two runs as a restart or the system's cleaning removes them, are
+/// made again, the scratch at the path its record names and both directories
+/// the user's own (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn a_scratch_the_system_emptied_is_made_again() {
     crate::in_kit(|kit, _| {
@@ -1912,9 +1900,10 @@ fn a_scratch_the_system_emptied_is_made_again() {
     })
 }
 
-/// 35 as amended, rule core.30: two repositories' checkouts of one name,
-/// under one user's directory, are given scratch paths of the same length
-/// that differ in the repository's 10 hex digits alone.
+/// Two repositories' checkouts of one name, under one user's directory, are
+/// given scratch paths of the same length that differ in the repository's 10
+/// hex digits alone
+/// (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn two_repositories_keep_their_scratch_apart() {
     crate::in_kit(|kit, _| {
@@ -1937,10 +1926,10 @@ fn two_repositories_keep_their_scratch_apart() {
     })
 }
 
-/// 35 as amended, 34, rule core.30: a candidate's checkout's record names
-/// its scratch, under the repository's directory in the user's and 10 hex
-/// digits long, and its checks are given that directory; its release
-/// removes the directory and the record.
+/// A candidate's checkout's record names its scratch, under the
+/// repository's directory in the user's and 10 hex digits long, and its
+/// checks are given that directory; its release removes the directory and
+/// the record (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn a_place_names_its_scratch_on_its_record() {
     crate::in_kit(|kit, _| {
@@ -1958,10 +1947,10 @@ fn a_place_names_its_scratch_on_its_record() {
     })
 }
 
-/// 35 as amended, 34, rule core.30: a worktree is given one scratch on
-/// every run, under the repository's directory in the user's, of the same
-/// length as another worktree's and not the same, holding nothing of the
-/// worktree's path.
+/// A worktree is given one scratch on every run, under the repository's
+/// directory in the user's, of the same length as another worktree's and not
+/// the same, holding nothing of the worktree's path
+/// (`a-places-scratch-has-a-short-path-that-its-record-names`).
 #[test]
 fn a_worktree_keeps_one_short_scratch() {
     crate::in_kit(|kit, _| {
@@ -2035,10 +2024,10 @@ fn make_users(dir: &std::path::Path) {
     std::fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
 }
 
-/// 35 as amended, 123, rule core.30: of the repository's directory under
-/// the user's, only what no record names is removed, a directory a check
-/// left read-only in it with it, a held worktree's checkout's scratch
-/// left as it was; the repository's `sluice/.tmp/` is swept no more.
+/// Of the repository's directory under the user's, only what no record
+/// names is removed, a directory a check left read-only in it with it, a
+/// held worktree's checkout's scratch left as it was; the repository's
+/// `sluice/.tmp/` is swept no more.
 #[test]
 fn scratch_no_record_names_is_removed() {
     crate::in_kit(|kit, _| {
@@ -2067,12 +2056,12 @@ fn scratch_no_record_names_is_removed() {
     })
 }
 
-/// 35 as amended, 123, rule core.30: a checkout's record that exists and
-/// cannot be read names its scratch still: the scratch of the place its
-/// file name reads back as is kept, while a directory no record names is
-/// removed, and the record is warned of by its path; and while such a
-/// record's file name was cut short, so that it names no place, no
-/// scratch directory is removed. The sweep succeeds both times.
+/// A checkout's record that exists and cannot be read names its scratch
+/// still: the scratch of the place its file name reads back as is kept,
+/// while a directory no record names is removed, and the record is warned
+/// of by its path; and while such a record's file name was cut short, so
+/// that it names no place, no scratch directory is removed. The sweep
+/// succeeds both times.
 #[test]
 fn an_unreadable_record_keeps_its_scratch() {
     crate::in_kit(|kit, _| {
@@ -2115,10 +2104,9 @@ fn an_unreadable_record_keeps_its_scratch() {
     })
 }
 
-/// 35, rule core.30, the place-scratch spec's "A record that names no
-/// scratch": a checkout's record that names no scratch does not read; the
-/// sweep warns of it by its path, keeps the scratch of the place its file
-/// name reads back as, and removes a directory no record names.
+/// A checkout's record that names no scratch does not read; the sweep warns
+/// of it by its path, keeps the scratch of the place its file name reads
+/// back as, and removes a directory no record names.
 #[test]
 fn a_record_that_names_no_scratch_does_not_read() {
     crate::in_kit(|kit, _| {
@@ -2148,11 +2136,10 @@ fn a_record_that_names_no_scratch_does_not_read() {
     })
 }
 
-/// 35 as amended, 123, rule core.30: a repository's sweep weighs only its
-/// own directory under the user's: another repository's directory there,
-/// and a directory in the user's own itself, are left as they were though
-/// no record of the first names them, and the other repository's sweep
-/// removes its own.
+/// A repository's sweep weighs only its own directory under the user's:
+/// another repository's directory there, and a directory in the user's own
+/// itself, are left as they were though no record of the first names them,
+/// and the other repository's sweep removes its own.
 #[test]
 fn another_repositorys_scratch_is_left() {
     crate::in_kit(|kit, _| {
@@ -2180,10 +2167,9 @@ fn another_repositorys_scratch_is_left() {
     })
 }
 
-/// 35 as amended, 123, rule core.30: where the user's scratch directory
-/// may be entered by others, the sweep removes nothing under it and warns
-/// naming it, as its making refuses it; the directory is as it was, its
-/// mode included.
+/// Where the user's scratch directory may be entered by others, the sweep
+/// removes nothing under it and warns naming it, as its making refuses it;
+/// the directory is as it was, its mode included.
 #[test]
 fn a_users_directory_not_its_own_is_not_swept() {
     crate::in_kit(|kit, _| {

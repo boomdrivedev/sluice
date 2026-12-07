@@ -1,26 +1,28 @@
-//! The records' real format (53; walkthrough section 7; ADR 0007).
+//! The records' real format, one form whatever profile wrote them
+//! (`records-have-one-form-whatever-profile-wrote-them`).
 //!
 //! A branch's records are a directory of files:
 //!
 //! - `branch.json`: the queue's own state, one document;
 //! - `submissions/<id>.json`: one document per submission;
 //! - `log.jsonl`: every submission, run, result, blame and landing, one
-//!   event per line, appended and never rewritten (16);
+//!   event per line, appended and never rewritten
+//!   (`a-log-line-never-changes-once-written`);
 //! - `deliveries.jsonl`: the deliveries of the live submissions, the
 //!   positions sluice holds and the readers' known names, as weir's
-//!   delivery records, one to a line in C.8's JSON, in the order added
-//!   (51; record 0102); `.finished/deliveries.jsonl` holds each finished
+//!   delivery records, one to a line in weir's JSON form, in the order
+//!   added; `.finished/deliveries.jsonl` holds each finished
 //!   submission's delivery with its handover records;
 //! - `home.json`: where the branch's queue lives, whether this home is
-//!   open, moving or closed, and where a move took it (record 0122; C.6;
-//!   design D1 of `a-queues-home-is-written-in-its-records`).
+//!   open, moving or closed, and where a move took it.
 //!
 //! and beside every branch, one `results.jsonl` for the repository: every
-//! check's outcome under its key, for any branch's gate to read (69).
+//! check's outcome under its key, for any branch's gate to read
+//! (`a-result-belongs-to-its-key-and-its-system`).
 //!
-//! Every JSON document names its schema. A log's lines keep the
-//! walkthrough's shape, with no schema of their own: `branch.json` names
-//! the log's (`log`). See `docs/plans/phase-1-questions.md`.
+//! Every JSON document names its schema, and so does each log line, one
+//! written with none read as the log's; `branch.json` names the log's
+//! too (`log`).
 
 use std::collections::BTreeMap;
 
@@ -46,19 +48,17 @@ fn result_schema() -> String {
 
 pub const BRANCH_FILE: &str = "branch.json";
 pub const LOG_FILE: &str = "log.jsonl";
-/// Record 0122 (design D1): the home document, beside `branch.json` in
-/// each home of the branch.
+/// The home document, beside `branch.json` in each home of the branch.
 pub const HOME_FILE: &str = "home.json";
-/// 51: the branch's deliveries, weir's records in C.8's JSON (record 0102;
-/// design D3).
+/// The branch's deliveries, weir's records in weir's JSON form.
 pub const DELIVERIES_FILE: &str = "deliveries.jsonl";
 
-/// 51: the branch's finished deliveries, under the finished records: each
+/// The branch's finished deliveries, under the finished records: each
 /// delivery whose submission moved there, with its handover records, in
 /// number order (a-delivery-moves-to-the-finished-records-with-its-submission).
 pub const FINISHED_DELIVERIES: &str = "deliveries.jsonl";
 
-/// 51: the branch's finished deliveries' file, as a write appends it.
+/// The branch's finished deliveries' file, as a write appends it.
 pub fn finished_deliveries_file() -> String {
     format!("{}/{FINISHED_DELIVERIES}", sluice_seams::FINISHED)
 }
@@ -89,21 +89,21 @@ pub fn finished_file(id: u64) -> String {
 }
 
 /// What the live records keep of a submission moved to the finished
-/// ones (130): enough to order a chain whose `after` names it (7) and to
-/// count a worktree's attempts.
+/// ones: enough to order a chain whose `after` names it and to count a
+/// worktree's attempts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinishedLine {
     pub id: u64,
     pub state: State,
     pub worktree: String,
-    /// Its submission's subject (23), for a reader to name it by (26);
-    /// `None` where its submit gave none, and in lines written before it.
+    /// Its submission's subject, for a reader to name it by; `None` where
+    /// its submit gave none, and in lines written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
 }
 
 impl FinishedLine {
-    /// What a person is shown it by (26): as [`Submission::name`].
+    /// What a person is shown it by: as [`Submission::name`].
     pub fn name(&self) -> &str {
         self.subject.as_deref().unwrap_or(&self.worktree)
     }
@@ -113,13 +113,13 @@ impl FinishedLine {
 // A submission
 // ---------------------------------------------------------------------------
 
-/// The states a submission is in, in the walkthrough's words (26, 49).
+/// The states a submission is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// In the queue, not under test.
     Queued,
-    /// An `after` submission is neither landed nor ahead of it (7).
+    /// An `after` submission is neither landed nor ahead of it.
     Waiting,
     /// In a combination under test.
     Testing,
@@ -127,25 +127,25 @@ pub enum State {
     Passed,
     /// Its landing is written and the branch is being moved.
     Landing,
-    /// 152, record 0124 (design D10): its landing the forge refused, with
-    /// the branch where the landing expected it: held, its submitter's to
-    /// withdraw or replace, and pushed again only on the operator's word.
+    /// Its landing the forge refused, with the branch where the landing
+    /// expected it: held, its submitter's to withdraw or replace, and
+    /// pushed again only on the operator's word.
     Refused,
     Landed,
-    /// Blamed for a failure (17).
+    /// Blamed for a failure.
     Failed,
     Conflict,
     Withdrawn,
 }
 
 impl State {
-    /// Left the queue for good (5).
+    /// Left the queue for good.
     pub fn is_final(self) -> bool {
         matches!(self, State::Landed | State::Withdrawn)
     }
 
     /// Out of every chain: final, or parked as blamed or conflicting
-    /// until withdrawn (12, 21).
+    /// until withdrawn.
     pub fn is_out(self) -> bool {
         matches!(
             self,
@@ -153,9 +153,9 @@ impl State {
         )
     }
 
-    /// 154 (design D1 of `each-submission-shows-its-wait-and-its-test`):
-    /// an end of its life, landed, refused, blamed, dropped for a conflict
-    /// or withdrawn; the write that moves it into one sends its life.
+    /// An end of its life, landed, refused, blamed, dropped for a conflict
+    /// or withdrawn; the write that moves it into one sends its life
+    /// (`each-entrys-life-is-one-span`).
     pub fn ends(self) -> bool {
         matches!(
             self,
@@ -190,46 +190,46 @@ pub struct Tested {
 pub struct FailedTask {
     pub task: String,
     /// Empty for a required check no run gave a key: left without a
-    /// result (15), or failed by a task it depends on (149).
+    /// result, or failed by a task it depends on.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hash: String,
-    /// Where what it printed is kept (20).
+    /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
-    /// 19: its key held both a pass and a fail, which the branch's
-    /// `flaky` reads as failed; `None` for a task that failed on its own.
+    /// Its key held both a pass and a fail, which the branch's `flaky`
+    /// reads as failed; `None` for a task that failed on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flaky: Option<FlakyKey>,
-    /// The system it failed on, or was missing on (85, 87); `None` when
-    /// the policy names no systems.
+    /// The system it failed on, or was missing on; `None` when the policy
+    /// names no systems.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
-    /// Could-not-run-1 115: the check could not run in as many runs in a
-    /// row as the bound, and why it last could not; or, record 0074, no
-    /// host took its run before the time limit, each that turned it down
-    /// for what it lacks named with why (66, 87). `None` for a check with
-    /// a result.
+    /// The check could not run in as many runs in a row as the bound, and
+    /// why it last could not; or no host took its run before the time
+    /// limit, each that turned it down for what it lacks named with why.
+    /// `None` for a check with a result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_run: Option<String>,
-    /// 149: the tasks this required check depends on that ran and failed,
-    /// which its runner skipped it for; each is in the same list with its
-    /// key. Empty for a check that failed, or was left without a result,
-    /// on its own.
+    /// The tasks this required check depends on that ran and failed, which
+    /// its runner skipped it for; each is in the same list with its key.
+    /// Empty for a check that failed, or was left without a result, on
+    /// its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
-    /// C.6, 20: the check profile's words for why the combination's tree
-    /// does not bear this check's key out, for a cause other than a
-    /// missing record, on a branch that reads a key only where the tree
-    /// bears it out; `None` for a check that failed on its result, and in
-    /// records written before it (design D5 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`).
+    /// The check profile's words for why the combination's tree does not
+    /// bear this check's key out, for a cause other than a missing record,
+    /// on a branch that reads a key only where the tree bears it out;
+    /// `None` for a check that failed on its result, and in records written
+    /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned: Option<String>,
 }
 
-/// 108: a replay no counted pass proves, with its key and why none does,
-/// the first of design D4's five that holds (19, 78, 79, 83; design D4 of
-/// `a-signed-run-without-a-sandbox-proves-its-passes`).
+/// A replay no counted pass proves, with its key and why none does: the
+/// first that holds of no run of its key recorded, none on the run's
+/// system, none by a signer or executor the branch counts, none held to
+/// this run's limits, and no counted result that is a pass
+/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnprovenKey {
     pub task: String,
@@ -237,15 +237,15 @@ pub struct UnprovenKey {
     pub why: String,
 }
 
-/// A task read as failed for its key holding a pass and a fail (19): what
-/// this run observed, and the newest result recorded at the key that says
-/// otherwise (69).
+/// A task read as failed for its key holding a pass and a fail: what this
+/// run observed, and the newest result recorded at the key that
+/// says otherwise.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FlakyKey {
     /// A pass when the failure is only the key's earlier fail.
     pub here: Outcome,
-    /// When this run's result was recorded (19); `None` for a result
-    /// with no line, and in records written before it.
+    /// When this run's result was recorded; `None` for a result with no
+    /// line, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
     /// The host that ran this run's check; `None` for a replay, and in
@@ -255,7 +255,7 @@ pub struct FlakyKey {
     pub other: Recorded,
 }
 
-/// A result recorded under a key (69), as a submitter is pointed at it.
+/// A result recorded under a key, as a submitter is pointed at it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recorded {
     pub outcome: Outcome,
@@ -266,12 +266,11 @@ pub struct Recorded {
     /// none, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// Session-runs-1 clause 92: the worktree of a session run; `None`
-    /// for a combination's run.
+    /// The worktree of a session run; `None` for a combination's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     /// Where what that run printed is kept, when the branch's records
-    /// name it (20).
+    /// name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
 }
@@ -286,10 +285,10 @@ pub struct ConflictRecord {
 pub struct Withdrawal {
     pub by: String,
     pub at: String,
-    /// 120, 137: the host that takes the branch's pull requests in, where
-    /// this host withdrew the submission at a hand-over of its intake to
-    /// it, which holds no request; `None` for any other withdrawal, and in
-    /// records written before it (record 0088 as amended).
+    /// The host that takes the branch's pull requests in, where this host
+    /// withdrew the submission at a hand-over of its intake to it, which
+    /// holds no request; `None` for any other withdrawal, and in records
+    /// written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handed_over_to: Option<String>,
 }
@@ -318,47 +317,46 @@ pub struct Submission {
     pub withdrawn: Option<Withdrawal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed_as: Option<Rev>,
-    /// 122: landed by a landing this queue did not make, found when the
-    /// branch it was formed on already held its work; `landed_as` is the
-    /// commit that landed it there.
+    /// Landed by a landing this queue did not make, found when the branch
+    /// it was formed on already held its work; `landed_as` is the commit
+    /// that landed it there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub landed_elsewhere: bool,
-    /// Record 0122 (design D5): its number in the home it was carried
-    /// from, where a move carried it under another one; written only by a
-    /// carry.
+    /// Its number in the home it was carried from, where a move carried it
+    /// under another one; written only by a carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<u64>,
-    /// Record 0122 (design D5): the home it was carried from, `here` or a
-    /// remote's name, where its number changed, beside `was`.
+    /// The home it was carried from, `here` or a remote's name, where its
+    /// number changed, beside `was`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried_from: Option<String>,
-    /// Passed and waiting to land with a deeper candidate (117).
+    /// Passed and waiting to land with a deeper candidate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
-    /// 23: the submitter's words for what lands, which its landing commit
+    /// The submitter's words for what lands, which its landing commit
     /// names it by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// 140: landed beside the chain, or, read at the first round and not
-    /// landed so, the entry ahead it waits behind and why; `None` for
-    /// work some required check reads at the branch's revision.
+    /// Landed beside the chain, or, read at the first round and not landed
+    /// so, the entry ahead it waits behind and why; `None` for work some
+    /// required check reads at the branch's revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beside: Option<Beside>,
-    /// 140: for work landed beside the chain, the verdict that covered the
+    /// For work landed beside the chain, the verdict that covered the
     /// revision it landed on, which its landing commit names; `None`
-    /// otherwise, and in records written before it (70; record 0083).
+    /// otherwise, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<CoveringVerdict>,
-    /// 125: the first head of the act it was submitted in, where the act
-    /// gave several; `None` for a submission made alone.
+    /// The first head of the act it was submitted in, where the act gave
+    /// several; `None` for a submission made alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<u64>,
-    /// 153: the `TRACEPARENT` of the trace context its submit was started
-    /// under, as W3C writes it, kept whether or not the submit sent
-    /// telemetry; `None` for one submitted under none, a pull request's
-    /// taken in from the forge, and records written before it. Nothing
-    /// sluice decides reads it: a round's spans link to it alone (design
-    /// D4, D5 of `a-sluice-command-shows-inside-its-callers-trace`).
+    /// The `TRACEPARENT` of the trace context its submit was started under,
+    /// as W3C writes it, kept whether or not the submit sent telemetry;
+    /// `None` for one submitted under none, a pull request's taken in from
+    /// the forge, and records written before it. Nothing sluice decides
+    /// reads it: a round's spans link to it alone
+    /// (`a-round-links-to-each-submissions-trace-context`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
     /// The drive the submission's work belongs to, as its submit named it
@@ -369,19 +367,18 @@ pub struct Submission {
     /// `local`. A carry keeps it, as it copies the record whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drive: Option<String>,
-    /// 154: the milliseconds a combination on the branch's revision holding
-    /// it was under test, through the last write, combinations that overlap
+    /// The milliseconds a combination on the branch's revision holding it
+    /// was under test, through the last write, combinations that overlap
     /// counted once, stopping at its end. Kept by every write whether or
-    /// not telemetry is on; nothing sluice decides reads it (design D2 of
-    /// `each-submission-shows-its-wait-and-its-test`).
+    /// not telemetry is on; nothing sluice decides reads it.
     #[serde(default, skip_serializing_if = "is_zero_ms")]
     pub under_test_ms: u64,
-    /// 154: since when a combination holding it is under test, RFC 3339;
-    /// `None` while none is (design D2).
+    /// Since when a combination holding it is under test, RFC 3339; `None`
+    /// while none is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under_test_since: Option<String>,
-    /// 114, 154: the runs of its combinations that decided nothing, which
-    /// its life names and which never make it a failure (design D3).
+    /// The runs of its combinations that decided nothing, which its life
+    /// names and which never make it a failure.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub runs_with_no_outcome: u32,
 }
@@ -390,8 +387,8 @@ fn is_zero_ms(n: &u64) -> bool {
     *n == 0
 }
 
-/// 140: what a submission's work was read as at the first round that
-/// read it. On disk and in JSON, `true` once landed beside the chain, or
+/// What a submission's work was read as at the first round that read it.
+/// On disk and in JSON, `true` once landed beside the chain, or
 /// `{"behind": <n>, "why": "read" | "conflict"}` while it waits.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "BesideForm", try_from = "BesideForm")]
@@ -402,7 +399,7 @@ pub enum Beside {
     Behind { behind: u64, why: BesideWhy },
 }
 
-/// 140: why work no check reads at the branch's revision takes the chain.
+/// Why work no check reads at the branch's revision takes the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BesideWhy {
@@ -441,14 +438,14 @@ impl TryFrom<BesideForm> for Beside {
 }
 
 impl Submission {
-    /// What a person is shown it by (26): its subject, or where its submit
-    /// gave none, the branch it was submitted from, as its landing commit
-    /// names it (23).
+    /// What a person is shown it by: its subject, or where its submit gave
+    /// none, the branch it was submitted from, as its landing commit
+    /// names it.
     pub fn name(&self) -> &str {
         self.subject.as_deref().unwrap_or(&self.from.worktree)
     }
 
-    /// 51: the outcome a round delivers of it, read from its record as the
+    /// The outcome a round delivers of it, read from its record as the
     /// round's outbox item holds it; `None` for a submission that has not
     /// landed, been blamed or met a conflict, which the round delivers
     /// nothing of, and for a record lacking what its outcome names.
@@ -489,11 +486,11 @@ impl Submission {
         }
     }
 
-    /// 51: the notification its outcome is delivered under, `<id>:<outcome>`,
+    /// The notification its outcome is delivered under, `<id>:<outcome>`,
     /// as the round's outbox names it, so a repeat is known as one; for one
     /// whose landing the forge refused, `<id>:refused`, under which the
-    /// refusal is owed though it decides no outcome (152, record 0124);
-    /// `None` otherwise where [`Submission::decided`] is.
+    /// refusal is owed though it decides no outcome; `None` otherwise where
+    /// [`Submission::decided`] is.
     pub fn notification(&self) -> Option<String> {
         match self.state {
             State::Refused => Some(format!("{}:refused", self.id)),
@@ -504,8 +501,8 @@ impl Submission {
     }
 }
 
-/// What a passed submission waits for under a hold (117): the deeper
-/// candidate under test, by its submissions, and when the hold runs out.
+/// What a passed submission waits for under a hold: the deeper candidate
+/// under test, by its submissions, and when the hold runs out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     pub by: Vec<u64>,
@@ -517,8 +514,7 @@ pub struct Held {
 // ---------------------------------------------------------------------------
 
 /// A candidate's state: its lifecycle from formed to a verdict. Its runs
-/// carry where each of them is, claimed among them (record 0122; design
-/// D1).
+/// carry where each of them is, claimed among them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CandidateState {
@@ -528,9 +524,9 @@ pub enum CandidateState {
     Passed,
     Failed,
     TimedOut,
-    /// 66, 87, record 0122 (design D6): a run of it no live executor may
-    /// take ended at the time limit with no outcome: a verdict with no
-    /// culprit, no check failed and nothing counted toward 115.
+    /// A run of it no live executor may take ended at the time limit with
+    /// no outcome: a verdict with no culprit, no check failed and nothing
+    /// counted toward its runs in a row with no outcome.
     NotPassed,
 }
 
@@ -545,7 +541,7 @@ impl CandidateState {
         )
     }
 
-    /// A verdict that blames its newest submission (17).
+    /// A verdict that blames its newest submission.
     pub fn failed(self) -> bool {
         matches!(self, CandidateState::Failed | CandidateState::TimedOut)
     }
@@ -554,14 +550,14 @@ impl CandidateState {
         self == CandidateState::Testing
     }
 
-    /// Fixes the order of its submissions: under test or judged (6).
+    /// Fixes the order of its submissions: under test or judged.
     pub fn pins(self) -> bool {
         self != CandidateState::Formed
     }
 }
 
 /// One run of a candidate: the required checks that need one system, or
-/// any one system (86).
+/// any one system.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemRun {
     /// The system its checks must pass on, by the policy's name; `None`
@@ -571,79 +567,75 @@ pub struct SystemRun {
     /// The checks it runs.
     pub checks: Vec<String>,
     pub state: RunState,
-    /// Named at its claim, on the host that claimed it (design D1).
+    /// Named at its claim, on the host that claimed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<String>,
-    /// The handle of its started checks, named at `running` (design D1).
+    /// The handle of its started checks, named at `running`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunHandle>,
-    /// 108: started again with no replay, after a replay no trusted pass
+    /// Started again with no replay, after a replay no trusted pass
     /// proved.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_replay: bool,
-    /// 84, record 0074 (design D4): each host that turned the run down
-    /// for what it lacks of what the run asks of it, a container engine
-    /// that answers, with why; a host's entry goes when it claims the run.
+    /// Each host that turned the run down for what it lacks of what the
+    /// run asks of it, a container engine that answers, with why; a host's
+    /// entry goes when it claims the run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub declined: BTreeMap<String, String>,
-    /// 114, record 0105 (design D7 of the change
-    /// `a-pass-nothing-proves-blames-no-one`): why its last run had no
-    /// outcome, for every cause 114 gives, kept from the read that opened
-    /// it again until its next report is read; `None` otherwise, and in
-    /// records written before it.
+    /// Why its last run had no outcome, whatever the cause, kept from the
+    /// read that opened it again until its next report is read; `None`
+    /// otherwise, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lost: Option<LostRun>,
-    /// Record 0122 (design D1): when it was opened; a status reads an open
-    /// run as waiting since then.
+    /// When it was opened; a status reads an open run as waiting
+    /// since then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<String>,
-    /// Record 0122 (design D1, D2; 75): the instance, or `pool/<pool>/<n>`,
-    /// whose claim holds it, and when it claimed; on a branch kept in one
-    /// host's files, `None`, its lead every claim holder.
+    /// The instance, or `pool/<pool>/<n>`, whose claim holds it, and when
+    /// it claimed; on a branch kept in one host's files, `None`, its lead
+    /// every claim holder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<Claim>,
-    /// Record 0122 (design D1, D3, D6): the run's own start, read from the
-    /// supervisor's proof or a pool's run job; its time limit counts from
-    /// here.
+    /// The run's own start, read from the supervisor's proof or a pool's
+    /// run job; its time limit counts from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<String>,
-    /// Record 0122 (design D1, D9): its report, each given check's outcome;
-    /// once written, never written again.
+    /// Its report, each given check's outcome; once written, never
+    /// written again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
-    /// Record 0122 (design D1): when nothing of it was left to do, its
-    /// checkout released.
+    /// When nothing of it was left to do, its checkout released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<String>,
-    /// Record 0122 (design D7): the run of the same combination it follows
-    /// up, by its index, holding only the checks that run left undecided.
+    /// The run of the same combination it follows up, by its index, holding
+    /// only the checks that run left undecided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows: Option<usize>,
-    /// Record 0122 (design D6; 26): while it is open, the lead's last
-    /// reading found no live executor that may take it, so a status reads
-    /// it as waiting for a host of its system rather than for room; `false`
-    /// once one may, and in records written before it.
+    /// While it is open, the lead's last reading found no live executor
+    /// that may take it, so a status reads it as waiting for a host of its
+    /// system rather than for room; `false` once one may, and in records
+    /// written before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_executor: bool,
 }
 
 impl SystemRun {
-    /// 75: the instance, or pool's job, whose claim holds it; `None` where
-    /// no claim does.
+    /// The instance, or pool's job, whose claim holds it; `None` where no
+    /// claim does.
     pub fn holder(&self) -> Option<&str> {
         self.claim.as_ref().map(|c| c.by.as_str())
     }
 }
 
-/// Record 0122 (design D1, D2; 75): who holds a run, an instance or a
-/// pool's job `pool/<pool>/<n>`, and when it claimed.
+/// Who holds a run, an instance or a pool's job `pool/<pool>/<n>`, and when
+/// it claimed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claim {
     pub by: String,
     pub at: String,
-    /// 88, 134, record 0122 (design D3, D12): for a pool's claim, when its
-    /// job was dispatched, or found dispatched, after the claim was
-    /// written; a dispatch is never sent twice under one claim.
+    /// For a pool's claim, when its job was dispatched, or found
+    /// dispatched, after the claim was written; a dispatch is never sent
+    /// twice under one claim.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dispatched: Option<String>,
 }
@@ -658,10 +650,9 @@ impl Claim {
     }
 }
 
-/// Record 0122 (design D1, D7, D8): a run's end: when, each check it was
-/// given with its outcome, whether its time limit ended it, and, for a run
-/// that ended with nothing run, why (a lapsed claim, a run no executor
-/// took).
+/// A run's end: when, each check it was given with its outcome, whether its
+/// time limit ended it, and, for a run that ended with nothing run, why (a
+/// lapsed claim, a run no executor took).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     pub at: String,
@@ -671,16 +662,15 @@ pub struct Ended {
     pub timed_out: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    /// 66, 87, record 0122 (design D6): ended at the time limit with no
-    /// live executor that may take it, nothing of it run: its combination
-    /// is not passed and nobody is blamed.
+    /// Ended at the time limit with no live executor that may take it,
+    /// nothing of it run: its combination is not passed and nobody
+    /// is blamed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untaken: bool,
 }
 
-/// Record 0122 (design D1, D7, D8; 60, 108, 114): one check's outcome in a
-/// run's end: passed, failed, a replay no counted pass proved, or none,
-/// with why.
+/// One check's outcome in a run's end: passed, failed, a replay no counted
+/// pass proved, or none, with why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckOutcome {
@@ -690,7 +680,7 @@ pub enum CheckOutcome {
     None { why: String },
 }
 
-/// What a run's end reads as for its combination (86, 15).
+/// What a run's end reads as for its combination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunVerdict {
     Passed,
@@ -699,8 +689,8 @@ pub enum RunVerdict {
 }
 
 impl Ended {
-    /// 66, 86, 15: its time limit ended it, a check failed, or every check
-    /// it was given passed; a check left undecided is no pass.
+    /// Its time limit ended it, a check failed, or every check it was given
+    /// passed; a check left undecided is no pass.
     pub fn verdict(&self) -> RunVerdict {
         if self.timed_out {
             RunVerdict::TimedOut
@@ -711,8 +701,7 @@ impl Ended {
         }
     }
 
-    /// 114, 154 (design D3 of `each-submission-shows-its-wait-and-its-test`):
-    /// a run its time limit did not end in which no check passed or failed:
+    /// A run its time limit did not end in which no check passed or failed:
     /// one no host took, one whose every check is `none` or `unproven`, and
     /// one given no check.
     pub fn decided_nothing(&self) -> bool {
@@ -725,9 +714,9 @@ impl Ended {
     }
 }
 
-/// 114, record 0105 (design D7): a run that left checks not run and
-/// judged nothing, read on `host`, the run's system where the policy names
-/// one, and each check it left not run with why, in the run's order.
+/// A run that left checks not run and judged nothing, read on `host`, the
+/// run's system where the policy names one, and each check it left not run
+/// with why, in the run's order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LostRun {
     pub host: String,
@@ -736,12 +725,11 @@ pub struct LostRun {
     pub not_run: Vec<NotRun>,
 }
 
-/// Record 0122 (design D1): a run's state, written in its branch's home,
-/// moving only forward.
+/// A run's state, written in its branch's home, moving only forward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RunState {
-    /// Waiting for an executor of its system (87), or for room.
+    /// Waiting for an executor of its system, or for room.
     Open,
     /// Held by one claim, its checkout named.
     Claimed,
@@ -766,7 +754,7 @@ impl RunState {
 }
 
 /// A candidate: the branch's revision `on` extended, in order, by
-/// `submissions` (10). Identified by exactly those two.
+/// `submissions`. Identified by exactly those two.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "CandidateForm")]
 pub struct Candidate {
@@ -775,34 +763,36 @@ pub struct Candidate {
     pub submissions: Vec<u64>,
     pub revision: Rev,
     pub state: CandidateState,
-    /// Its runs, one per system its checks need (86), opened when it is
-    /// chosen for testing.
+    /// Its runs, one per system its checks need, opened when it is chosen
+    /// for testing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<SystemRun>,
     /// When it was chosen for testing: its time limit counts from here
-    /// for a run no executor took (66, 87).
+    /// for a run no executor took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<FailedTask>,
     /// Started on a revision covered by no verdict: every required check
-    /// had to run (70).
+    /// had to run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub every_check: bool,
     #[serde(default)]
     pub ran: usize,
     #[serde(default)]
     pub replayed: usize,
-    /// Could-not-run-1 115: its runs in a row that left a check not run
-    /// and failed none on its own result.
+    /// Its runs in a row that left a check not run and failed none on its
+    /// own result; as many as the deployment states read it as not passed
+    /// (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_run_runs: u32,
-    /// When its verdict read passed: a hold runs from it (117).
+    /// When its verdict read passed: a hold runs from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passed_at: Option<String>,
-    /// 140: the heads of the work landed beside the chain since it was
-    /// formed, in order. It lands as `revision` with each of them, its
-    /// runs and verdict standing (23, 24; rule core.17).
+    /// The heads of the work landed beside the chain since it was formed,
+    /// in order. It lands as `revision` with each of them, its runs and
+    /// verdict standing
+    /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<Rev>,
 }
@@ -922,50 +912,49 @@ impl Candidate {
 pub struct LandingCommitRecord {
     pub id: u64,
     pub commit: Rev,
-    /// The candidate whose verdict it landed on (23).
+    /// The candidate whose verdict it landed on.
     pub tested: Rev,
 }
 
-/// A landing decided and written before the branch moves (24).
+/// A landing decided and written before the branch moves.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingIntent {
     pub ids: Vec<u64>,
     pub from: Rev,
     pub to: Rev,
     pub commits: Vec<LandingCommitRecord>,
-    /// 140: a landing beside the chain, of work no required check reads,
-    /// with nothing run.
+    /// A landing beside the chain, of work no required check reads, with
+    /// nothing run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub beside: bool,
-    /// 70, 140: the verdict that covers `to` once the branch is there: for
-    /// a landing through the chain, the one its last commit names; for a
-    /// landing beside, the one that covered `from`. `None` in an intent
-    /// written before it, whose landing leaves the branch's `covered_by`
-    /// unset (record 0083).
+    /// The verdict that covers `to` once the branch is there: for a landing
+    /// through the chain, the one its last commit names; for a landing
+    /// beside, the one that covered `from`. `None` in an intent written
+    /// before it, whose landing leaves the branch's `covered_by` unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covering: Option<CoveringVerdict>,
-    /// 152, rule core.5, record 0124 (design D10): the forge refused it,
-    /// the branch where it expected it: the forge's words and when. A
-    /// landing so refused is held, never pushed again by itself.
+    /// The forge refused it, the branch where it expected it: the forge's
+    /// words and when. A landing so refused is held, never pushed again
+    /// by itself
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<LandingRefused>,
 }
 
-/// 152, record 0124 (design D10): a landing's refusal by the forge: its
-/// words, whole, and when.
+/// A landing's refusal by the forge: its words, whole, and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandingRefused {
     pub words: String,
     pub at: String,
 }
 
-/// An outcome decided and not yet pushed to its session (50, 51).
+/// An outcome decided and not yet pushed to its session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutboxItem {
     pub id: String,
     pub submission: u64,
     /// Kept under the key `told` on disk, which an older sluice on another
-    /// host reads to run its rounds (record 0070).
+    /// host reads to run its rounds.
     #[serde(rename = "told")]
     pub outcome: DecidedRecord,
 }
@@ -975,12 +964,11 @@ pub struct OutboxItem {
 pub enum DecidedRecord {
     Landed {
         landed_as: Rev,
-        /// 140: landed beside the chain, with no check run.
+        /// Landed beside the chain, with no check run.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         beside: bool,
-        /// 140: for a landing beside, the verdict that covers the revision
-        /// it landed on; `None` otherwise, and in outcomes recorded before
-        /// it (70; record 0083).
+        /// For a landing beside, the verdict that covers the revision it
+        /// landed on; `None` otherwise, and in outcomes recorded before it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         covered_by: Option<CoveringVerdict>,
     },
@@ -997,7 +985,7 @@ pub enum DecidedRecord {
         paths: Vec<String>,
         with: Vec<Contested>,
     },
-    /// 152, record 0124 (design D10): the forge refused its landing.
+    /// The forge refused its landing.
     Refused { words: String },
 }
 
@@ -1046,20 +1034,19 @@ pub struct BranchDoc {
     pub schema: String,
     pub branch: String,
     pub log: String,
-    /// The branch's revision the candidates are formed on (10, 24).
+    /// The branch's revision the candidates are formed on.
     #[serde(default)]
     pub base: Option<Rev>,
-    /// `base` is covered by a verdict: sluice landed it (70).
+    /// `base` is covered by a verdict: sluice landed it.
     #[serde(default)]
     pub verified: bool,
-    /// 70, 140: the verdict that covers `base`, which each landing beside
-    /// on it names; set beside `verified` by a landing under the gate the
-    /// branch carries, and `None` where `verified` is not, and in records
-    /// written before it, on which nothing lands beside until a landing
-    /// names one (record 0083).
+    /// The verdict that covers `base`, which each landing beside on it
+    /// names; set beside `verified` by a landing under the gate the branch
+    /// carries, and `None` where `verified` is not, and in records written
+    /// before it, on which nothing lands beside until a landing names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<CoveringVerdict>,
-    /// How many candidates are under test at once (13).
+    /// How many candidates are under test at once.
     #[serde(default)]
     pub window: usize,
     #[serde(default)]
@@ -1070,26 +1057,25 @@ pub struct BranchDoc {
     pub candidates: Vec<Candidate>,
     #[serde(default)]
     pub landing: Option<LandingIntent>,
-    /// Places decided released and not yet confirmed (25).
+    /// Places decided released and not yet confirmed.
     #[serde(default)]
     pub release: Vec<String>,
-    /// 123: each place whose release failed, still tried or held.
+    /// Each place whose release failed, still tried or held.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_releases: Vec<FailedRelease>,
     #[serde(default)]
     pub outbox: Vec<OutboxItem>,
-    /// 72: the instance that keeps the branch, on a branch whose records
-    /// are on its remote; `None` until one takes it.
+    /// The instance that keeps the branch, on a branch whose records are
+    /// on its remote; `None` until one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
-    /// 121: the revision every read of the branch must contain: its last
-    /// landing, the revision the operator accepted, or the one sluice
-    /// made it at. `None` in records written before it, until a round
-    /// takes it.
+    /// The revision every read of the branch must contain: its last
+    /// landing, the revision the operator accepted, or the one sluice made
+    /// it at. `None` in records written before it, until a round takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landed: Option<Rev>,
-    /// 121: the branch was last read at a revision lacking `landed`, and
-    /// nothing is formed or landed on it.
+    /// The branch was last read at a revision lacking `landed`, and nothing
+    /// is formed or landed on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<BranchHold>,
     /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`: a
@@ -1098,34 +1084,33 @@ pub struct BranchDoc {
     /// changes the check's inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_held: Option<KeyHold>,
-    /// 124: each host whose copy of the branch a round could not level to
+    /// Each host whose copy of the branch a round could not level to
     /// `landed`, by the instance's name; a host whose copy holds it has no
     /// entry, and each host writes only its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub copies: BTreeMap<String, CopyBehind>,
-    /// 148: each write the protection refused whose cause stands, one entry
-    /// per host, ref and command; each host writes its own.
+    /// Each write the protection refused whose cause stands, one entry per
+    /// host, ref and command; each host writes its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_writes: Vec<RefusedWrite>,
-    /// 114, record 0105 (design D6 of the change
-    /// `a-pass-nothing-proves-blames-no-one`): each cause of passes a
-    /// host's runs kept no proof of, standing until that host's next run
-    /// proves its passes; one entry per host and reason, each host's
-    /// written by the round that reads its run. No round, gate or landing
-    /// reads it (rule core.14).
+    /// Each cause of passes a host's runs kept no proof of, standing until
+    /// that host's next run proves its passes; one entry per host and
+    /// reason, each host's written by the round that reads its run. No
+    /// round, gate or landing reads it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_missing: Vec<ProofMissing>,
-    /// 72, record 0122 (design D9): the lead's own time of its last write
-    /// of the branch, by its own clock; set by every write the lead makes,
-    /// and written alone every half lease while a run of the branch is
-    /// live, so no other instance's lease passes under it.
+    /// The lead's own time of its last write of the branch, by its own
+    /// clock; set by every write the lead makes, and written alone every
+    /// half lease while a run of the branch is live, so no other
+    /// instance's lease passes under it
+    /// (`a-lead-keeps-a-branch-only-by-writing-its-records`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
 }
 
-/// 114, record 0105 (design D6): a cause of passes `host`'s runs kept no
-/// proof of, in the check profile's words `why`, since the run that first
-/// met it, and how many of that host's runs it touched.
+/// A cause of passes `host`'s runs kept no proof of, in the check profile's
+/// words `why`, since the run that first met it, and how many of that
+/// host's runs it touched.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProofMissing {
     pub host: String,
@@ -1134,8 +1119,8 @@ pub struct ProofMissing {
     pub runs: u64,
 }
 
-/// 121: a branch read at a revision that lacks the landing its records
-/// say it must contain, and since when.
+/// A branch read at a revision that lacks the landing its records say it
+/// must contain, and since when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BranchHold {
     pub read: Rev,
@@ -1163,9 +1148,9 @@ pub struct KeyHold {
     pub since: String,
 }
 
-/// 124, S64: a host's copy of the branch left behind its landing: the
-/// value it holds, `None` when the host has none, the landing it lacks,
-/// why the levelling failed, and since when it has been behind.
+/// A host's copy of the branch left behind its landing: the value it
+/// holds, `None` when the host has none, the landing it lacks, why the
+/// levelling failed, and since when it has been behind.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyBehind {
     pub at: Option<Rev>,
@@ -1174,9 +1159,9 @@ pub struct CopyBehind {
     pub since: String,
 }
 
-/// 148: a cause of writes the protection refused, standing until a day
-/// passes with none of its writes refused, counted here and never from the
-/// log (rule core.47).
+/// A cause of writes the protection refused, standing until a day passes
+/// with none of its writes refused, counted here and never from the log
+/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefusedWrite {
     /// The instance whose ref was tried.
@@ -1226,17 +1211,17 @@ impl BranchDoc {
 }
 
 // ---------------------------------------------------------------------------
-// The home (record 0122)
+// The home: where a branch's queue lives
 // ---------------------------------------------------------------------------
 
-/// Record 0122 (design D1): the name of the host's own files as a home.
+/// The name of the host's own files as a home.
 pub const HERE: &str = "here";
 
-/// Record 0122, C.6 (design D1): `home.json`, one in each home of a
-/// branch: where its queue lives, `here` for the host's own files or a
-/// remote's name, the revision whose policy chose it, and whether it is
-/// open, moving or closed. It is written with the records it belongs to,
-/// in one write (63).
+/// `home.json`, one in each home of a branch: where its queue lives, `here`
+/// for the host's own files or a remote's name, the revision whose policy
+/// chose it, and whether it is open, moving or closed. It is written with
+/// the records it belongs to, in one write
+/// (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeDoc {
     pub schema: String,
@@ -1248,16 +1233,16 @@ pub struct HomeDoc {
     pub chosen_at: Option<Rev>,
     pub state: HomeState,
     /// While `moving`: where to, the revision whose policy named it, and
-    /// since when (design D3).
+    /// since when.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moving: Option<Moving>,
     /// The move that opened it: the home it came from, the host whose own
-    /// files that was, and each number carried, as it was and as it is
-    /// here (design D3, D5).
+    /// files that was, and each number carried, as it was and as it
+    /// is here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub came_from: Option<CameFrom>,
     /// Once `closed`: the home that took it, and each submission carried
-    /// there by its number here (design D3, D4, D7).
+    /// there by its number here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<Closed>,
 }
@@ -1270,7 +1255,7 @@ pub enum HomeState {
     Closed,
 }
 
-/// Design D3: a move written and not yet carried.
+/// A move written and not yet carried.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moving {
     pub to: String,
@@ -1279,7 +1264,7 @@ pub struct Moving {
     pub since: String,
 }
 
-/// Design D3, D5: where an open home came from.
+/// Where an open home came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CameFrom {
     pub home: String,
@@ -1292,7 +1277,7 @@ pub struct CameFrom {
     pub carried: BTreeMap<u64, u64>,
 }
 
-/// Design D3, D4: where a closed home went, and each submission carried.
+/// Where a closed home went, and each submission carried.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closed {
     pub to: String,
@@ -1310,7 +1295,7 @@ pub struct CarriedTo {
 }
 
 impl HomeDoc {
-    /// A home opened at `at` by the policy at `chosen_at` (design D2).
+    /// A home opened at `at` by the policy at `chosen_at`.
     pub fn open(at: &str, chosen_at: Option<Rev>) -> HomeDoc {
         HomeDoc {
             schema: HOME_SCHEMA.into(),
@@ -1323,7 +1308,7 @@ impl HomeDoc {
         }
     }
 
-    /// Whether the queue lives here: open or moving (design D2).
+    /// Whether the queue lives here: open or moving.
     pub fn is_live(&self) -> bool {
         self.state != HomeState::Closed
     }
@@ -1345,10 +1330,10 @@ impl HomeDoc {
     }
 }
 
-/// 123: a place whose release failed. It stays in the branch's `release`
-/// while it is tried; once its tries pass the branch's `release_retries`
-/// it leaves `release`, `stopped`, and is held until the operator releases
-/// it or accepts its failure.
+/// A place whose release failed. It stays in the branch's `release` while
+/// it is tried; once its tries pass the branch's `release_retries` it
+/// leaves `release`, `stopped`, and is held until the operator releases it
+/// or accepts its failure.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedRelease {
     pub place: String,
@@ -1404,9 +1389,9 @@ pub enum Event {
         from: Rev,
         to: Rev,
     },
-    /// 122: submissions whose work the branch already held when a round
-    /// came to form them, landed by a landing this queue did not make, at
-    /// `to`, the commit that landed it.
+    /// Submissions whose work the branch already held when a round came to
+    /// form them, landed by a landing this queue did not make, at `to`, the
+    /// commit that landed it.
     FoundLanded {
         ids: Vec<u64>,
         to: Rev,
@@ -1436,67 +1421,64 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_run_at: Option<String>,
     },
-    /// Record 0122 (design D3): a move of the queue to `to` written in
-    /// this home, chosen by the policy at revision `at`.
+    /// A move of the queue to `to` written in this home, chosen by the
+    /// policy at revision `at`.
     Moving {
         to: String,
         #[serde(rename = "chosen_at", default, skip_serializing_if = "Option::is_none")]
         at: Option<Rev>,
     },
-    /// Record 0122 (design D3): a written move ended, the policy at `at`
-    /// naming this home again.
+    /// A written move ended, the policy at `at` naming this home again.
     Stayed {
         #[serde(rename = "chosen_at", default, skip_serializing_if = "Option::is_none")]
         at: Option<Rev>,
     },
-    /// Record 0122 (design D3, D5): the queue's live submissions carried to
-    /// `to`, each by the number it had and the number it has there.
+    /// The queue's live submissions carried to `to`, each by the number it
+    /// had and the number it has there.
     Carried {
         to: String,
         #[serde(with = "numbers")]
         numbers: BTreeMap<u64, u64>,
     },
-    /// 72, 73: an instance took the branch, from the lead it names or
-    /// from none.
+    /// An instance took the branch, from the lead it names or from none.
     Took {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
-    /// Design D8: a candidate the records said passed, with no signed
-    /// results to bear it out; it is tested again and lands nothing.
+    /// A candidate the records said passed, with no signed results to bear
+    /// it out; it is tested again and lands nothing
+    /// (`a-landing-reads-its-verdict-again-from-the-signed-runs`).
     Unsigned {
         combination: Rev,
     },
-    /// 75: an instance claimed one of a candidate's runs.
+    /// An instance claimed one of a candidate's runs.
     Claimed {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system: Option<String>,
         host: String,
-        /// 134: a pool's run whose dispatch went unanswered, claimed as
+        /// A pool's run whose dispatch went unanswered, claimed as
         /// dispatched: the forge's words saying its answer was not read.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unanswered: Option<String>,
     },
-    /// Record 0122 (design D1): a combination's run `run`, by its index,
-    /// opened.
+    /// A combination's run `run`, by its index, opened.
     Opened {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system: Option<String>,
         run: usize,
     },
-    /// Record 0122 (design D1, D3): run `run` written running, from its own
-    /// start.
+    /// Run `run` written running, from its own start.
     Running {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system: Option<String>,
         run: usize,
     },
-    /// Record 0122 (design D1, D7): run `run` written ended; `why` where it
-    /// ended with checks undecided or nothing run, its cause.
+    /// Run `run` written ended; `why` where it ended with checks undecided
+    /// or nothing run, its cause.
     Ended {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1505,28 +1487,29 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
-    /// Record 0122 (design D1): run `run` written closed.
+    /// Run `run` written closed.
     Closed {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         system: Option<String>,
         run: usize,
     },
-    /// 152, record 0124 (design D10): the forge refused the landing of
-    /// `ids` with the branch where it expected it, in the forge's words.
+    /// The forge refused the landing of `ids` with the branch where it
+    /// expected it, in the forge's words.
     ForgeRefused {
         ids: Vec<u64>,
         words: String,
     },
-    /// 77: a claim whose host showed no sign of life for the bound: its
-    /// run has no outcome and is open again.
+    /// A claim whose host showed no sign of life for the bound: its run has
+    /// no outcome and is open again
+    /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     Lapsed {
         combination: Rev,
         host: String,
     },
-    /// 84, record 0074: a host turned a run down, before claiming it, for
-    /// what it lacks of what the run asks of it; once for each host and
-    /// reason while it stands.
+    /// A host turned a run down, before claiming it, for what it lacks of
+    /// what the run asks of it; once for each host and reason while
+    /// it stands.
     Declined {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1535,36 +1518,38 @@ pub enum Event {
         why: String,
     },
     /// A run whose executor stopped before reporting, or that left checks
-    /// not run and failed none on its own result: no outcome (60,
-    /// could-not-run-1 114). The candidate runs again.
+    /// not run and failed none on its own result: no outcome
+    /// (`a-run-whose-executor-stopped-has-no-outcome`,
+    /// `a-check-the-run-did-not-judge-has-no-outcome`). The candidate
+    /// runs again.
     Lost {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         not_run: Vec<NotRun>,
     },
-    /// 108: replays no trusted pass proved, so the checks run again with
-    /// no replay. `keys` names each replay's task, key and why no counted
-    /// pass proves it (design D4 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`); a line written
-    /// before it reads with none (rule core.41).
+    /// Replays no trusted pass proved, so the checks run again with no
+    /// replay (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
+    /// `keys` names each replay's task, key and why no counted pass proves
+    /// it; a line written before it reads with none.
     Unproven {
         combination: Rev,
         tasks: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keys: Vec<UnprovenKey>,
     },
-    /// 87, S18: checks a host ran whose results its gate does not count,
-    /// signed with a key the branch's policy does not list: missing, never
-    /// failed. The run is open again for a host whose results count.
+    /// Checks a host ran whose results its gate does not count, signed with
+    /// a key the branch's policy does not list: missing, never failed
+    /// (`a-run-counts-only-through-a-signer-the-gate-trusts`). The run is
+    /// open again for a host whose results count.
     Uncounted {
         combination: Rev,
         tasks: Vec<String>,
         host: String,
     },
-    /// Clause 119: what a run's runner said of it beyond
-    /// its results, the required checks it keeps out of its CI mode, and
-    /// what its executor refused the run, or why it could not read it (139).
-    /// Shown; nothing reads a verdict from it.
+    /// What a run's runner said of it beyond its results, the required
+    /// checks it keeps out of its CI mode, and what its executor refused
+    /// the run, or why it could not read it. Shown; nothing reads a verdict
+    /// from it (`a-runners-own-figures-are-shown-and-never-read`).
     Detail {
         combination: Rev,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1573,16 +1558,13 @@ pub enum Event {
         detail: RunDetail,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         kept_out: Vec<String>,
-        /// 139 (design D8 of the change
-        /// `a-check-its-executor-refused-has-no-outcome`): why the run's
-        /// executor could not read what it refused the run, which was then
-        /// read as refused nothing.
+        /// Why the run's executor could not read what it refused the run,
+        /// which was then read as refused nothing.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusals_unread: Option<String>,
-        /// 139 (design D1 of the change
-        /// `the-gate-sandbox-lets-the-tools-write`): what the run's executor
-        /// reports it refused the run, in the profile's words, said beside
-        /// its fails, which stand.
+        /// What the run's executor reports it refused the run, in the
+        /// profile's words, said beside its fails, which stand
+        /// (`a-refusal-is-read-from-the-executors-own-report`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refused: Option<String>,
     },
@@ -1604,11 +1586,11 @@ pub enum Event {
     Landed {
         ids: Vec<u64>,
         to: Rev,
-        /// 140: landed beside the chain, with no check run.
+        /// Landed beside the chain, with no check run.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         beside: bool,
     },
-    /// 121: the branch was read at a revision lacking the landing it must
+    /// The branch was read at a revision lacking the landing it must
     /// contain; one line for each revision read so.
     Held {
         read: Rev,
@@ -1632,14 +1614,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<Rev>,
     },
-    /// 121: the operator accepted the revision a held branch was read at,
-    /// which lacked the landing named.
+    /// The operator accepted the revision a held branch was read at, which
+    /// lacked the landing named.
     Accepted {
         revision: Rev,
         lacked: Rev,
     },
-    /// 124, S64: a host's copy could not be levelled to the landing; one
-    /// line for each distinct value, landing and why.
+    /// A host's copy could not be levelled to the landing; one line for
+    /// each distinct value, landing and why.
     /// The copy's value is `copy` on the line, whose `at` is its time.
     #[serde(rename = "copy-behind")]
     CopyBehind {
@@ -1649,33 +1631,33 @@ pub enum Event {
         lacks: Rev,
         why: String,
     },
-    /// 124: a host's copy that was behind holds the landing again.
+    /// A host's copy that was behind holds the landing again.
     #[serde(rename = "copy-levelled")]
     CopyLevelled {
         host: String,
         #[serde(rename = "copy")]
         at: Rev,
     },
-    /// 133: a read of the branch's remote a round on `host` could not
-    /// make, once per distinct ref asked and words said while it stands.
-    /// Its `at` is when it happened, which a line written late keeps.
+    /// A read of the branch's remote a round on `host` could not make, once
+    /// per distinct ref asked and words said while it stands
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`). Its
+    /// `at` is when it happened, which a line written late keeps.
     #[serde(rename = "read-refused")]
     ReadRefused {
         host: String,
         remote: String,
         asked: String,
         said: String,
-        /// 133 (design D27): a read of the branch's intake, its pull
-        /// requests on the forge, rather than of its remote's refs.
+        /// A read of the branch's intake, its pull requests on the forge,
+        /// rather than of its remote's refs.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         intake: bool,
-        /// 77, 133 (design D5 of the change
-        /// `a-codebuild-fleet-runs-a-queues-checks`): a read of a pool's
-        /// jobs, `remote` the pool, rather than of the branch's remote.
+        /// A read of a pool's jobs, `remote` the pool, rather than of the
+        /// branch's remote.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pool: bool,
     },
-    /// 133: the first round on `host` that read the remote again: when the
+    /// The first round on `host` that read the remote again: when the
     /// refusal began, how many seconds it stood and how many rounds it
     /// refused.
     #[serde(rename = "read-again")]
@@ -1685,27 +1667,24 @@ pub enum Event {
         since: String,
         stood: u64,
         rounds: u64,
-        /// 133 (design D27): the end of a refusal of the branch's intake.
+        /// The end of a refusal of the branch's intake.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         intake: bool,
-        /// The end of a refusal of a pool's reads (design D5 of the change
-        /// `a-codebuild-fleet-runs-a-queues-checks`).
+        /// The end of a refusal of a pool's reads.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pool: bool,
     },
-    /// 114, record 0105 (design D6 of the change
-    /// `a-pass-nothing-proves-blames-no-one`; rule core.28's way): a run
-    /// read on `host` kept no proof of a pass, for the reason `why`; once
-    /// per host and reason while it stands, never once per run.
+    /// A run read on `host` kept no proof of a pass, for the reason `why`;
+    /// logged as a refused read of a remote is, once per host and reason
+    /// while it stands, never once per run.
     #[serde(rename = "proof-missing")]
     ProofMissing {
         host: String,
         why: String,
     },
-    /// 114, record 0105 (design D6): the first run on `host` that proved
-    /// its passes and left none without proof, ending the cause `why`:
-    /// when it began, how many seconds it stood and how many of the host's
-    /// runs it touched.
+    /// The first run on `host` that proved its passes and left none without
+    /// proof, ending the cause `why`: when it began, how many seconds it
+    /// stood and how many of the host's runs it touched.
     #[serde(rename = "proof-kept")]
     ProofKept {
         host: String,
@@ -1714,7 +1693,9 @@ pub enum Event {
         stood: u64,
         runs: u64,
     },
-    /// A landing that found the branch elsewhere (24; rule core.5).
+    /// A landing that found the branch elsewhere than it expected, and did
+    /// not move it
+    /// (`a-landing-moves-the-branch-only-from-the-revision-it-expects`).
     Refused {
         ids: Vec<u64>,
         expected: Rev,
@@ -1723,16 +1704,16 @@ pub enum Event {
     Released {
         place: String,
         /// A session's place released because this, its worktree, no
-        /// longer exists (session-runs-1 clause 97).
+        /// longer exists.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worktree: Option<String>,
-        /// 123: freed at the operator's accepting that its release failed,
-        /// with nothing run: what failed last, if its release ever did.
+        /// Freed at the operator's accepting that its release failed, with
+        /// nothing run: what failed last, if its release ever did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accepted: Option<String>,
     },
-    /// 123: a release that failed, and how many times it has been tried;
-    /// `held` on the try that spent its retries.
+    /// A release that failed, and how many times it has been tried; `held`
+    /// on the try that spent its retries.
     ReleaseFailed {
         place: String,
         failed: String,
@@ -1740,9 +1721,9 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         held: bool,
     },
-    /// 123: a place whose working copy was gone, released once from what
-    /// sluice held for it and freed whatever that did; for a session's
-    /// place, its worktree.
+    /// A place whose working copy was gone, released once from what sluice
+    /// held for it and freed whatever that did; for a session's place,
+    /// its worktree.
     Gone {
         place: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1754,9 +1735,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
     },
-    /// An update to the branch made by anything but sluice, refused (1);
-    /// 148: once for each cause while it stands, the rest counted in the
-    /// branch's document.
+    /// An update to the branch made by anything but sluice, refused; logged
+    /// once for each cause while it stands, the rest counted in the
+    /// branch's document
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     Protected {
         #[serde(rename = "ref")]
         reference: String,
@@ -1765,13 +1747,13 @@ pub enum Event {
         to: Option<Rev>,
         /// The command that tried it, as git ran it.
         by: String,
-        /// 148: the instance whose ref was tried; `None` on a line written
+        /// The instance whose ref was tried; `None` on a line written
         /// before it was named.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host: Option<String>,
     },
-    /// 148: a cause of refused writes that stood a day with none refused,
-    /// or put out by a newer one past the twenty: how many it refused, the
+    /// A cause of refused writes that stood a day with none refused, or
+    /// put out by a newer one past the twenty: how many it refused, the
     /// first and the last.
     #[serde(rename = "protected-ended")]
     ProtectedEnded {
@@ -1783,35 +1765,35 @@ pub enum Event {
         first: String,
         last: String,
     },
-    /// 51: an outcome a carrier delivered to its session, as an earlier
-    /// sluice marked it; kept as written and read as history (record 0102;
-    /// rule core.41). Read under `told` too, the name a sluice before it
-    /// wrote it under (record 0070).
+    /// An outcome a carrier delivered to its session, as an earlier sluice
+    /// marked it; kept as written and read as history
+    /// (`a-log-line-never-changes-once-written`). Read under `told` too, the
+    /// name an older sluice wrote it under.
     #[serde(alias = "told")]
     Delivered {
         id: u64,
         notification: String,
     },
-    /// 51: an outcome its driver did not deliver, and why in the carrier's
+    /// An outcome its driver did not deliver, and why in the carrier's
     /// words; it stays owed, and no round pushes it again.
     Pending {
         id: u64,
         notification: String,
         why: String,
     },
-    /// 51: an outcome handed to its reader `by` a way, `notice`,
+    /// An outcome handed to its reader `by` a way, `notice`,
     /// `pull-request`, `inbox` or `wait`, reaching `to` as the carrier
     /// names it, the pane, the request, the path or the agent; it confirms
-    /// nothing by itself (weir 103; record 0102; design D5).
+    /// nothing by itself (`a-hand-over-confirms-nothing-by-itself`).
     Handed {
         id: u64,
         key: String,
         by: String,
         to: String,
     },
-    /// 51: an outcome confirmed for `reader`, `by` the way that confirmed
-    /// it on receipt, `confirm`, `operator` or `resubmission` (weir 102;
-    /// design D5, D7, D16).
+    /// An outcome confirmed for `reader`, `by` the way that confirmed it
+    /// on receipt, `confirm`, `operator` or `resubmission`
+    /// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
     Confirmed {
         id: u64,
         key: String,
@@ -1844,7 +1826,7 @@ mod numbers {
 }
 
 // ---------------------------------------------------------------------------
-// The repository's results log (69)
+// The repository's results log
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1865,39 +1847,40 @@ pub struct ResultLine {
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// 84: what the executor held the run to; a replay was observed by an
-    /// earlier run, so it has none.
+    /// What the executor held the run to; a replay was observed by an
+    /// earlier run, so it has none
+    /// (`a-run-is-recorded-with-what-its-executor-enforced`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<Enforced>,
     pub branch: String,
     pub combination: Rev,
-    /// Session-runs-1 clause 92: the session's worktree a session run was
-    /// run in; `None` for a candidate's run.
+    /// The session's worktree a session run was run in; `None` for a
+    /// candidate's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
-    /// 85: the system it ran on, by the policy's name; `None` when the
-    /// policy named no system for its host, as every line written before
-    /// systems is read.
+    /// The system it ran on, by the policy's name; `None` when the policy
+    /// named no system for its host, as every line written before systems
+    /// is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
-    /// 78: the signer whose signature over it verified, as the records
-    /// seam read it from the remote; `None` for one host's own results,
-    /// which count unsigned on a branch kept in its own files.
+    /// The signer whose signature over it verified, as the records seam
+    /// read it from the remote; `None` for one host's own results, which
+    /// count unsigned on a branch kept in its own files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<String>,
-    /// Clause 119: how long the runner says it took,
-    /// in milliseconds. Shown, never read for a verdict.
+    /// How long the runner says it took, in milliseconds. Shown, never read
+    /// for a verdict (`a-runners-own-figures-are-shown-and-never-read`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
-    /// Clause 119: how many times the runner tried it.
+    /// How many times the runner tried it; shown, never read for a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
 }
 
 impl ResultLine {
     /// The record of one result of a run on `combination`, for `branch`:
-    /// a run with its host and executor, or a replay with neither (16,
-    /// 38, 84).
+    /// a run with its host and executor, or a replay with neither
+    /// (`an-outcome-is-observed-and-a-replay-says-it-is-one`).
     pub fn of(
         at: &str,
         task: &sluice_seams::TaskResult,
@@ -1980,12 +1963,13 @@ mod tests {
         serde_json::from_str(&doc).unwrap()
     }
 
-    /// 26: a submission is named by its subject, or by the branch it was
-    /// submitted from where its submit gave none; a record written before
-    /// subjects reads as one with none.
-    /// 140: `beside` is `true` once landed beside the chain, or the entry
-    /// it waits behind and why; a submission read as neither writes none,
-    /// and `false` is no reading of it.
+    /// A submission is named by its subject, or by the branch it was
+    /// submitted from where its submit gave none
+    /// (`an-entry-is-shown-by-its-number-and-its-subject`); a record
+    /// written before subjects reads as one with none.
+    /// `beside` is `true` once landed beside the chain, or the entry it
+    /// waits behind and why; a submission read as neither writes none, and
+    /// `false` is no reading of it.
     #[test]
     fn beside_reads_as_true_or_the_entry_it_waits_behind() {
         let mut s = submission(None);
@@ -2028,10 +2012,10 @@ mod tests {
         );
     }
 
-    /// Record 0122 (design D1, D5, D9): `home.json` reads as written,
-    /// open, moving and closed, and writes back the same; a submission's
-    /// `carried_from` and the branch's `kept` round-trip, and the log's
-    /// `moving`, `stayed` and `carried` lines are the spec's.
+    /// `home.json` reads as written, open, moving and closed, and writes
+    /// back the same; a submission's `carried_from` and the branch's `kept`
+    /// round-trip, and the log's `moving`, `stayed` and `carried` lines are
+    /// written in their documented form.
     #[test]
     fn a_home_document_reads_as_written() {
         let written = r#"{
@@ -2160,9 +2144,8 @@ mod tests {
         assert_eq!(back.into_iter().map(|l| l.event).collect::<Vec<_>>(), lines);
     }
 
-    /// Record 0122 (design D1, D2): records with no `home.json` have no
-    /// home, and a write of them writes none; a home set on them is written
-    /// with the rest.
+    /// Records with no `home.json` have no home, and a write of them writes
+    /// none; a home set on them is written with the rest.
     #[test]
     fn a_branch_with_no_home_document_has_no_home() {
         let mut files = BTreeMap::new();
@@ -2199,8 +2182,8 @@ mod tests {
             .contains("subject"));
     }
 
-    /// 26, 130: an index line written before subjects were kept reads with
-    /// none, named by its worktree, and writes back as it was.
+    /// An index line written before subjects were kept reads with none,
+    /// named by its worktree, and writes back as it was.
     #[test]
     fn a_finished_line_without_a_subject_reads_with_none() {
         let old = "{\"id\":1,\"state\":\"landed\",\"worktree\":\"unit/a\"}\n";
@@ -2241,9 +2224,9 @@ mod tests {
         assert_eq!(String::from_utf8(to_document(&doc)).unwrap(), old);
     }
 
-    /// 35: a document an earlier sluice wrote with the places whose
-    /// candidate passed, which it saved caches from, reads; the list is
-    /// dropped when it is written back, and its places stay to release.
+    /// A document an earlier sluice wrote with the places whose candidate
+    /// passed, which it saved caches from, reads; the list is dropped when
+    /// it is written back, and its places stay to release.
     #[test]
     fn a_branch_document_with_the_passed_places_reads() {
         let old = r#"{
@@ -2276,8 +2259,8 @@ mod tests {
         );
     }
 
-    /// 124: each host's copy left behind round-trips under `copies`, by
-    /// the host's name.
+    /// Each host's copy left behind round-trips under `copies`, by the
+    /// host's name.
     #[test]
     fn a_branch_document_with_a_copy_behind_round_trips() {
         let mut doc = BranchDoc::new("bolt/x");
@@ -2342,7 +2325,8 @@ mod tests {
         assert_eq!(back.into_iter().map(|l| l.event).collect::<Vec<_>>(), lines);
     }
 
-    /// 133: a refused read and its end are the spec's lines.
+    /// A refused read and its end are written as the log's `read-refused`
+    /// and `read-again` lines.
     #[test]
     fn a_refused_read_and_its_end_are_log_lines() {
         let lines = [
@@ -2389,10 +2373,10 @@ mod tests {
         assert_eq!(back, lines);
     }
 
-    /// 114, record 0105 (design D6, D7): a missing proof and its end are
-    /// the spec's lines, and a branch's document and a run written before
-    /// `proof_missing` and `lost` read with none and write back without
-    /// them.
+    /// A missing proof and its end are written as the log's
+    /// `proof-missing` and `proof-kept` lines, and a branch's document and
+    /// a run written before `proof_missing` and `lost` read with none and
+    /// write back without them.
     #[test]
     fn a_missing_proof_and_its_end_are_log_lines() {
         let why = "it passed, but nothing the run kept proves it ran: \
@@ -2496,9 +2480,9 @@ mod tests {
         assert_eq!(serde_json::from_value::<SystemRun>(v).unwrap(), lost);
     }
 
-    /// 148: a branch's document written before refused writes were counted
-    /// reads with none standing and writes back unchanged, and a
-    /// `protected` line written before it named its host reads as before.
+    /// A branch's document written before refused writes were counted reads
+    /// with none standing and writes back unchanged, and a `protected` line
+    /// written before it named its host reads as before.
     #[test]
     fn records_written_before_refused_writes_still_read() {
         let old = r#"{
@@ -2537,9 +2521,9 @@ mod tests {
         assert_eq!(String::from_utf8(to_line(&read[0])).unwrap(), line);
     }
 
-    /// 148: a cause in the branch's document, a deletion's `to` written as
-    /// `null`, and the `protected` and `protected-ended` lines are the
-    /// spec's.
+    /// A cause in the branch's document, a deletion's `to` written as
+    /// `null`, and the `protected` and `protected-ended` lines are written
+    /// in their documented form, and read back as written.
     #[test]
     fn a_refused_write_and_its_end_are_the_documents_and_the_logs() {
         let mut doc = BranchDoc::new("main");
@@ -2664,8 +2648,8 @@ mod tests {
         assert_eq!(back.into_iter().map(|l| l.event).collect::<Vec<_>>(), lines);
     }
 
-    /// 123: a branch file written before failed releases reads with none,
-    /// and one holding them, and the new events, reads back as written.
+    /// A branch file written before failed releases reads with none, and
+    /// one holding them, and the new events, reads back as written.
     #[test]
     fn failed_releases_read_and_round_trip() {
         let old = r#"{"schema":"sluice/branch@1","branch":"main","log":"sluice/log@1",
@@ -2738,9 +2722,9 @@ mod tests {
         ));
     }
 
-    /// 51: a submitter recorded before sessions were reads with no host
-    /// and no session and writes back byte for byte; one with both reads
-    /// back as it was written.
+    /// A submitter recorded before sessions were reads with no host and no
+    /// session and writes back byte for byte; one with both reads back as
+    /// it was written.
     #[test]
     fn a_submitter_recorded_before_sessions_reads_as_it_was() {
         let old = r#"{"agent":"a","worktree":"unit/review","path":"/w/review"}"#;
@@ -2757,9 +2741,9 @@ mod tests {
         assert_eq!(serde_json::from_str::<Submitter>(&text).unwrap(), both);
     }
 
-    /// 51, record 0102 (D12): a submission holds no `delivered` mark; one
-    /// an earlier sluice wrote, under that name or `told`, is passed over
-    /// and written back without it.
+    /// A submission holds no `delivered` mark; one an earlier sluice wrote,
+    /// under that name or `told`, is passed over and written back
+    /// without it.
     #[test]
     fn a_submission_holds_no_delivered_mark() {
         let old = submission(None);
@@ -2778,9 +2762,8 @@ mod tests {
         }
     }
 
-    /// 51, record 0070: a `told` line an earlier sluice wrote reads as
-    /// `Delivered`, which is written `delivered`; the `pending` line
-    /// round-trips.
+    /// A `told` line an earlier sluice wrote reads as `Delivered`, which is
+    /// written `delivered`; the `pending` line round-trips.
     #[test]
     fn a_told_line_reads_as_delivered() {
         let earlier = r#"{"schema":"sluice/log@1","at":"2026-10-27T10:00:00Z","event":"told","id":5,"notification":"5:landed"}"#
@@ -2810,8 +2793,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<LogLine>(&text).unwrap(), line);
     }
 
-    /// 50, record 0070: an outbox item keeps its key `told` on disk, which
-    /// an older sluice on another host reads, and round-trips through it.
+    /// An outbox item keeps its key `told` on disk, which an older sluice
+    /// on another host reads, and round-trips through it.
     #[test]
     fn an_outbox_item_keeps_its_told_key() {
         let item = OutboxItem {
@@ -2831,11 +2814,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<OutboxItem>(&text).unwrap(), item);
     }
 
-    /// 70, 140, record 0083: a branch's document written before the
-    /// covering verdict was kept, `verified` and naming none, with a
-    /// landing intent naming none and a landed beside outcome in its
-    /// outbox, reads with none and writes back unchanged; so does a
-    /// submission landed beside before it. One that names it round-trips.
+    /// A branch's document written before the covering verdict was kept,
+    /// `verified` and naming none, with a landing intent naming none and a
+    /// landed beside outcome in its outbox, reads with none and writes back
+    /// unchanged; so does a submission landed beside before it. One that
+    /// names it round-trips.
     #[test]
     fn a_branch_and_an_outcome_from_before_covered_by_still_read() {
         let old = r#"{
@@ -2948,7 +2931,7 @@ mod tests {
         );
     }
 
-    /// 51: a landed, blamed or conflicting submission's record names the
+    /// A landed, blamed or conflicting submission's record names the
     /// outcome its round's outbox item holds, under the same notification.
     #[test]
     fn a_decided_submission_names_the_outcome_its_round_delivers() {
@@ -3048,7 +3031,7 @@ mod tests {
         assert_eq!(conflict.notification().as_deref(), Some("12:conflict"));
     }
 
-    /// 51: a submission queued or withdrawn has no outcome a round tells.
+    /// A submission queued or withdrawn has no outcome a round tells.
     #[test]
     fn a_queued_or_withdrawn_submission_names_no_outcome() {
         let queued = submission(None);
@@ -3068,10 +3051,9 @@ mod tests {
         );
     }
 
-    /// 120, 137: a hand-over's withdrawal names the host it handed over
-    /// to, in the record and in the log line; one written before it, and
-    /// any other withdrawal, names none and is written back as it was read
-    /// (record 0088 as amended).
+    /// A hand-over's withdrawal names the host it handed over to, in the
+    /// record and in the log line; one written before it, and any other
+    /// withdrawal, names none and is written back as it was read.
     #[test]
     fn a_hand_overs_withdrawal_names_its_host_and_an_older_one_reads_as_it_was() {
         let old = r#"{"by":"b takes main's pull requests in","at":"2026-10-30T16:18:13Z"}"#;
@@ -3109,11 +3091,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<LogLine>(&written).unwrap(), new);
     }
 
-    /// Record 0122 (design D1): a run with every field of its life reads as
-    /// written and writes back the same, each outcome in its word and none
-    /// with why; a run with none of them writes none; and the log's
-    /// `opened`, `running`, `ended`, `closed` and `forge_refused` lines
-    /// round-trip, each written only where it holds a value.
+    /// A run with every field of its life reads as written and writes back
+    /// the same, each outcome in its word and none with why; a run with
+    /// none of them writes none; and the log's `opened`, `running`, `ended`,
+    /// `closed` and `forge_refused` lines round-trip, each written only
+    /// where it holds a value.
     #[test]
     fn a_runs_life_reads_as_written() {
         let written = r#"{
@@ -3263,12 +3245,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&f).unwrap(), old);
     }
 
-    /// 108, C.6 (design D4 and D5 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`): an `unproven`
-    /// line with its keys, and a failed check with why its key was not
-    /// borne out, each read back as written; a line and a submission
-    /// written before these fields read with none and are written without
-    /// them.
+    /// An `unproven` line with its keys, and a failed check with why its
+    /// key was not borne out, each read back as written; a line and a
+    /// submission written before these fields read with none and are
+    /// written without them.
     #[test]
     fn an_unproven_line_and_an_unsigned_check_read_back() {
         let line = LogLine {
@@ -3332,10 +3312,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&read).unwrap(), before);
     }
 
-    /// 138 (check-grant spec, "An old line read back"): a result line
-    /// whose executor carries a grant reads back with it; one whose
-    /// executor names none, written before the grant, reads with `None`
-    /// and is written again without the key.
+    /// A result line whose executor carries a grant reads back with it; one
+    /// whose executor names none, written before the grant, reads with
+    /// `None` and is written again without the key.
     #[test]
     fn a_result_line_with_no_grant_reads_back() {
         let new = r#"{"schema":"sluice/result@1","at":"t","kind":"ran","task":"a:test","hash":"h","outcome":"pass","host":"h1","executor":{"kind":"sandbox","confined":false,"grant":"sb1:0123456789abcdef0123456789abcdef"},"branch":"main","combination":"c"}"#;
@@ -3355,9 +3334,9 @@ mod tests {
         assert_eq!(written, old);
     }
 
-    /// 149: a failed check recorded before `failed_by` reads with none,
-    /// and is written back as it was; one failed by a task it depends on
-    /// names it, with no key of its own.
+    /// A failed check recorded before `failed_by` reads with none, and is
+    /// written back as it was; one failed by a task it depends on names it,
+    /// with no key of its own.
     #[test]
     fn a_failed_check_written_before_failed_by_reads_as_it_was() {
         for old in [

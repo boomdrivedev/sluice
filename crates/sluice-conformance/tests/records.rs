@@ -1,4 +1,4 @@
-//! The records and the binding of seams: B.6 and C.6.
+//! The records and the binding of seams.
 
 use std::path::Path;
 
@@ -11,7 +11,8 @@ fn examples() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/state/bolt/concurrent-units")
 }
 
-/// satisfies: 53, 26
+/// satisfies: `records-have-one-form-whatever-profile-wrote-them`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`
 #[test]
 fn the_walkthrough_records_are_read_as_written() {
     let dir = examples();
@@ -34,7 +35,8 @@ fn the_walkthrough_records_are_read_as_written() {
     assert_eq!(version.trim(), "57");
 }
 
-/// satisfies: 53, 26, 49
+/// satisfies: `records-have-one-form-whatever-profile-wrote-them`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`
 #[test]
 fn every_record_written_is_the_real_format_and_names_its_schema() {
     let h = Harness::bolt();
@@ -51,11 +53,12 @@ fn every_record_written_is_the_real_format_and_names_its_schema() {
     assert_eq!(h.results().len(), 3 + 3 + 3);
 }
 
-/// satisfies: 52, 27
+/// satisfies: `each-seam-is-bound-by-naming-one-profile`,
+/// `a-branchs-gate-is-its-policys`
 #[test]
 fn the_core_gives_the_profiles_a_policy_names_no_meaning_of_its_own() {
     // The same queue under a policy naming other profiles behaves the
-    // same: the profiles are the binary's to bind (52).
+    // same: the profiles are the binary's to bind.
     let mut outcomes = Vec::new();
     for (runner, method) in [("fake", "fake"), ("another", "elsewhere")] {
         let policy = sluice_conformance::policy(false, "fail", 4)

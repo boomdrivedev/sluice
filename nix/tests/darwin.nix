@@ -1,8 +1,7 @@
-# The host-settings-module spec on nix-darwin (record 0098): the module
-# evaluated in a system of aarch64-darwin whose primary user is alice, at
-# /Users/alice, its activation's link, and the system profile, against
-# the same system with the module not enabled; and the module imported
-# twice.
+# The host settings module on nix-darwin: the module evaluated in a system
+# of aarch64-darwin whose primary user is alice, at /Users/alice, its
+# activation's link, and the system profile, against the same system with
+# the module not enabled; and the module imported twice.
 t:
 let
   inherit (t) lib;
@@ -80,18 +79,16 @@ let
       "${lib.concatStringsSep "." path} names ${toString (namesOf daemon path)} with the daemon, and ${toString (namesOf base path)} without";
 in
 {
-  # daemon-service, "Unset on nix-darwin" (record 0093 as amended
-  # 2026-11-18; design D12 of `sluice-runs-as-a-daemon`).
+  # With the daemon unset, nix-darwin keeps no agent for sluice.
   "The daemon is off unless turned on" =
     t.expect (!base.config.services.sluice.daemon.enable) "services.sluice.daemon.enable is true unset"
     ++ t.expect (
       !(base.config.launchd.user.agents ? sluice)
     ) "launchd.user.agents names sluice with the daemon unset";
 
-  # daemon-service, "The daemon on" and "The daemon off" (design D1 of
-  # `a-sluice-client-starts-no-host-under-a-service-manager`): with the
-  # daemon on, the file says `[daemon] managed = true`, which the host may
-  # set false; with it off, the file holds no `[daemon]`.
+  # The daemon on, and the daemon off: with the daemon on, the file says
+  # `[daemon] managed = true`, which the host may set false; with it off,
+  # the file holds no `[daemon]`.
   "The daemon says it is managed" =
     let
       textOf = evaluated: evaluated.config.services.sluice.text;
@@ -110,8 +107,7 @@ in
     ) "the file with the daemon off holds [daemon]: ${textOf base}"
     ++ t.expect (lib.hasInfix "[daemon]\nmanaged = false\n" (textOf own)) "the host's own managed = false is not kept: ${textOf own}";
 
-  # daemon-service, "The agent" (137; record 0093 as amended 2026-11-18;
-  # design D9, D11 of `sluice-runs-as-a-daemon`).
+  # The launchd agent that keeps `sluice daemon` running.
   "The daemon on nix-darwin" =
     let
       agent = agentOf daemon;
@@ -148,9 +144,9 @@ in
       agent.StandardErrorPath == "/Users/alice/Library/Logs/sluice-daemon.log"
     ) "the agent's errors go to ${toString agent.StandardErrorPath}";
 
-  # daemon-service, "A new package" (D5 of `sluice-host-owns-its-workers`):
-  # the agent names no package, so a new package changes no agent and
-  # nix-darwin reloads none; the activation has the daemon start afresh.
+  # A new package: the agent names no package, so a new package
+  # changes no agent and nix-darwin reloads none; the activation has
+  # the daemon start afresh.
   "A new package changes no agent" =
     t.expect (t.failures daemonOwn == [ ]) "the system fails: ${toString (t.failures daemonOwn)}"
     ++ t.expect (agentOf daemonOwn == agentOf daemon) "the agent changes with the package"
@@ -158,7 +154,7 @@ in
       activationOf daemonOwn == activationOf daemon
     ) "nix-darwin's activation changes with the package: ${activationOf daemonOwn}";
 
-  # daemon-service, "No package" (design D11 of `sluice-runs-as-a-daemon`).
+  # With no package, the agent runs the sluice its PATH finds.
   "The daemon with no package" =
     let
       line = "/bin/wait4path /nix/store && exec sluice daemon";
@@ -168,8 +164,7 @@ in
       lib.last (agentOf daemonNone).ProgramArguments == line
     ) "the agent's line is ${lib.last (agentOf daemonNone).ProgramArguments}, not ${line}";
 
-  # host-settings-module, "Only the daemon's service with the daemon on"
-  # (design D12 of `sluice-runs-as-a-daemon`).
+  # The module installs the daemon's service only with the daemon on.
   "Only the daemon's service" =
     t.expect
       (

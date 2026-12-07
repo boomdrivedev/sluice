@@ -1,12 +1,13 @@
-//! The records seam as an instance binds it (C.6; ADR 0037; record 0122):
-//! a branch to the home its records name in `home.json`, `local files` for
-//! the host's own and `remote refs` for a remote's, and only a branch with
-//! no home anywhere by its policy, a `remote` and signers to that remote
-//! and every other to `local files`. The results, which name no branch, go
-//! to the remote once a branch has been routed there; a branch's next
-//! number comes from the count of the records that hold it, so a remote's
-//! are numbered once across every host and the host's own once on the
-//! host (record 0114).
+//! The records seam as an instance binds it: a branch to the home its
+//! records name in `home.json`, `local files` for the host's own and `remote
+//! refs` for a remote's, and only a branch with no home anywhere by its
+//! policy, a `remote` and signers to that remote and every other to `local
+//! files`
+//! (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
+//! The results, which name no branch, go to the remote once a branch has
+//! been routed there; a branch's next number comes from the count of the
+//! records that hold it, so a remote's are numbered once across every host
+//! and the host's own once on the host.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,58 +33,55 @@ use crate::Locked as _;
 
 pub struct Records {
     local: LocalFiles,
-    /// The locks of the branches routed to a remote: one host's steps,
-    /// one at a time (core.14). Each remote's profile shares them, so a
-    /// round keeps its tasks under the lock it took.
+    /// The locks of the branches routed to a remote: one host's steps, one
+    /// at a time. Each remote's profile shares them, so a round keeps its
+    /// tasks under the lock it took.
     locks: Arc<LocalFiles>,
     branches: Branches,
     common: PathBuf,
     signing: Option<instance::Signing>,
     remotes: Mutex<BTreeMap<String, Arc<RemoteRefs>>>,
     /// The branches whose locks this binding holds, shared with each
-    /// remote's profile, which fetches a branch's state once a round (the
-    /// change `the-gate-runs-in-five-minutes`, design D6).
+    /// remote's profile, which fetches a branch's state once a round.
     rounds: super::remote_refs::Rounds,
-    /// Record 0122 (design D2): where each branch was last routed within
-    /// this pass, read again at every lock, read and write and forgotten
-    /// at the next pass.
+    /// Where each branch was last routed within this pass, read again at
+    /// every lock, read and write and forgotten at the next pass.
     routes: Mutex<BTreeMap<String, Route>>,
     /// The branches `sluice host`'s last ask read as last fetched, with the
-    /// remote's refusal, which a read's binding holds as the host does (the
-    /// change `sluice-host-answers-every-read`, design D3).
+    /// remote's refusal, which a read's binding holds as the host does.
     seeded: BTreeMap<String, ReadRefused>,
     /// Where each branch was last read from, so a write is refused where
-    /// a move took its records elsewhere since (62).
+    /// a move took its records elsewhere since.
     read_from: Mutex<BTreeMap<String, Option<String>>>,
-    /// 51, record 0122 (design D4): this host as its peers name it, which
-    /// a submission it made names as its host.
+    /// This host as its peers name it, which a submission it made names as
+    /// its host.
     host: String,
     /// The branches whose state is on each remote, as listed once before
     /// a tick asked it.
     listed: Mutex<Option<BTreeMap<String, Vec<String>>>>,
-    /// 129: the remotes a tick has asked, whose branches are listed from
+    /// The remotes a tick has asked, whose branches are listed from
     /// what the ask fetched.
     asked: Mutex<std::collections::BTreeSet<String>>,
-    /// 129 (design D16): whether every remote is read as the host
-    /// process's last ask fetched it, and none is asked ([`State::hold`]).
+    /// Whether every remote is read as the host process's last ask fetched
+    /// it, and none is asked ([`State::hold`]).
     held: std::sync::atomic::AtomicBool,
-    /// 124: whether it is bound for branch protection, which verifies and
+    /// Whether it is bound for branch protection, which verifies and
     /// signs no run.
     guarding: bool,
-    /// 78: each branch's signers and their keys, as its own policy names
+    /// Each branch's signers and their keys, as its own policy names
     /// them, with the revision they were read at, or none where no
     /// revision was there to read; read again only once the branch's
-    /// revision moves (56; rule core.31).
+    /// revision moves.
     lists: Mutex<BTreeMap<String, (Option<Rev>, Signers)>>,
     /// How many times a branch's policy was read whole for its signers.
     lists_read: std::sync::atomic::AtomicU64,
     /// The public half of the key this host signs with, once read.
     own_key: Mutex<Option<ssh_key::PublicKey>>,
-    /// Where the results log is read from (design D17).
+    /// Where the results log is read from.
     results_from: ResultsFrom,
 }
 
-/// Where a binding reads the results log from (69, 129; design D17).
+/// Where a binding reads the results log from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ResultsFrom {
     /// The log and each signer's runs, read by the binding itself: a
@@ -99,10 +97,10 @@ pub enum ResultsFrom {
     Asked,
 }
 
-/// A branch's signers and the keys its runs are verified with (78).
+/// A branch's signers and the keys its runs are verified with.
 type Signers = Arc<BTreeMap<String, SignerKey>>;
 
-/// Record 0122 (design D2): where a branch's records are.
+/// Where a branch's records are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Route {
     /// The remote whose refs hold them; `None` for the host's own files.
@@ -112,8 +110,7 @@ struct Route {
     by_policy: Option<Option<Rev>>,
 }
 
-/// Record 0122 (design D3): the host's own files as one home of a branch,
-/// for the core's carry.
+/// The host's own files as one home of a branch, for the core's carry.
 struct OwnHome<'a> {
     local: &'a LocalFiles,
     branch: &'a str,
@@ -145,8 +142,8 @@ impl HomeStore for OwnHome<'_> {
     }
 }
 
-/// Record 0122 (design D3): a remote's refs as one home of a branch, for
-/// the core's carry, its state written leased on the version read.
+/// A remote's refs as one home of a branch, for the core's carry, its state
+/// written leased on the version read.
 struct RemoteHome {
     refs: Arc<RemoteRefs>,
     branch: String,
@@ -180,8 +177,7 @@ impl HomeStore for RemoteHome {
 
 /// Both of a branch's locks on the host, held together: its own files'
 /// and its remote's, so whichever home a move leaves its records in, the
-/// round that moved them still holds the lock they are written under
-/// (rule core.14).
+/// round that moved them still holds the lock they are written under.
 struct BothLocks<'a> {
     _own: Box<dyn Guard + 'a>,
     _remote: Box<dyn Guard + 'a>,
@@ -214,8 +210,7 @@ impl Records {
         }
     }
 
-    /// The same binding, for the host its peers call `name` (51; record
-    /// 0122, design D4).
+    /// The same binding, for the host its peers call `name`.
     pub fn as_host(self, name: &str) -> Self {
         Records {
             host: name.into(),
@@ -223,10 +218,9 @@ impl Records {
         }
     }
 
-    /// The same binding, reading the results log from `from` (design D17).
-    /// The same records, reading each branch of `stale` as last fetched,
-    /// with the refusal, where its own remote's read says nothing of it
-    /// (design D3).
+    /// The same binding, reading the results log from `from`. The same
+    /// records, reading each branch of `stale` as last fetched, with the
+    /// refusal, where its own remote's read says nothing of it.
     pub fn seeded(self, stale: BTreeMap<String, ReadRefused>) -> Self {
         Records {
             seeded: stale,
@@ -251,8 +245,7 @@ impl Records {
     }
 
     /// The results `ask` names, as `branch`'s gate reads them, read by this
-    /// binding itself from the log and each signer's runs (78; rule
-    /// core.22).
+    /// binding itself from the log and each signer's runs.
     fn results_here(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         let mut bytes = self.local.results_for(branch, ask)?;
         let routed = self.route(branch)?;
@@ -267,12 +260,11 @@ impl Records {
         Ok(bytes)
     }
 
-    /// The same, from the host process's index of each log: the host's
-    /// own results, then each remote's replays and the runs each signer
-    /// `branch`'s policy names signed there, as the host last fetched
-    /// them, a statement verified once for each key (design D17). Each
-    /// answer that verified a statement says how many in the host
-    /// process's log.
+    /// The same, from the host process's index of each log: the host's own
+    /// results, then each remote's replays and the runs each signer
+    /// `branch`'s policy names signed there, as the host last fetched them,
+    /// a statement verified once for each key. Each answer that verified a
+    /// statement says how many in the host process's log.
     fn results_indexed(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         use crate::host_process::results::{self, SignerRef};
         let own = results::of(&self.local.results_path());
@@ -306,15 +298,15 @@ impl Records {
 
     /// How many times this binding read a branch's policy whole for the
     /// signers its runs are verified with: once a revision the branch
-    /// moves to, never again while it stands (rule core.31).
+    /// moves to, never again while it stands.
     pub fn lists_read(&self) -> u64 {
         self.lists_read.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The same binding, for branch protection: a remote's profile is
     /// given no signer's key and no signing, and no fetch is made to read
-    /// them, since the hook verifies and signs no run (124). Where each
-    /// branch is is read as every command reads it (record 0069).
+    /// them, since the hook verifies and signs no run. Where each
+    /// branch is is read as every command reads it.
     pub fn guarding(self) -> Self {
         Records {
             guarding: true,
@@ -322,7 +314,7 @@ impl Records {
         }
     }
 
-    /// 129: start a pass: the policies its routing read and the last pass
+    /// Start a pass: the policies its routing read and the last pass
     /// did not use are forgotten.
     pub fn next_pass(&self) {
         self.branches.next_pass();
@@ -334,22 +326,22 @@ impl Records {
         &self.local
     }
 
-    /// The `remote refs` profile `branch` is routed to, or `None` for
-    /// local files, read from its records (record 0122; C.6; design D2):
-    /// this host's own `home.json` of it, open or moving to its own files
-    /// and closed to the home its pointer names; where it has none, the
-    /// state's on each remote that may hold it, as last fetched (129), one
-    /// open or moving; and only where neither holds a home, the policy the
-    /// routing reads, its remote's when it names signers and a remote for
-    /// it (27), each revision's policy read only as far as that needs (124;
-    /// record 0069). A remote home closed toward the hosts' own files routes
-    /// to this host's own (design D4). Read afresh at every call and kept
-    /// for nothing past the pass ([`Records::next_pass`]).
+    /// The `remote refs` profile `branch` is routed to, or `None` for local
+    /// files, read from its records
+    /// (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`):
+    /// this host's own `home.json` of it, open or moving to its own files and
+    /// closed to the home its pointer names; where it has none, the state's
+    /// on each remote that may hold it, as last fetched, one open or moving;
+    /// and only where neither holds a home, the policy the routing reads, its
+    /// remote's when it names signers and a remote for it, each revision's
+    /// policy read only as far as that needs. A remote home closed toward the
+    /// hosts' own files routes to this host's own. Read afresh at every call
+    /// and kept for nothing past the pass ([`Records::next_pass`]).
     ///
-    /// The signers its runs are verified by are not the routing's: they
-    /// are the branch's own, read from its revision on the remote, never
-    /// from the host's own copy nor from another branch's policy
-    /// ([`Records::signers_of`]; 56, 78, 124; rule core.22).
+    /// The signers its runs are verified by are not the routing's: they are
+    /// the branch's own, read from its revision on the remote, never from
+    /// the host's own copy nor from another branch's policy
+    /// ([`Records::signers_of`]).
     pub fn route(&self, branch: &str) -> Result<Option<Arc<RemoteRefs>>> {
         let route = self.find_route(branch)?;
         let remote = match &route.remote {
@@ -360,8 +352,7 @@ impl Records {
         Ok(remote)
     }
 
-    /// Design D2: where `branch`'s records are, as [`Records::route`]
-    /// reads it.
+    /// Where `branch`'s records are, as [`Records::route`] reads it.
     fn find_route(&self, branch: &str) -> Result<Route> {
         let here = Route {
             remote: None,
@@ -376,7 +367,7 @@ impl Records {
             match own.state {
                 HomeState::Moving => return Ok(here),
                 HomeState::Open => {
-                    // 26: this host's own queue open while a remote's that
+                    // This host's own queue open while a remote's that
                     // came from it is live: one queue in two homes.
                     for r in &remotes {
                         let split = self.held_home(r, branch)?.is_some_and(|h| {
@@ -432,11 +423,11 @@ impl Records {
         })
     }
 
-    /// Record 0122 (design D2): the remotes that may hold `branch`'s home:
-    /// its remote as the policy the routing reads names it (27), signers or
-    /// none, and every remote that may hold a branch's state
-    /// ([`Records::signed_remotes`]). A policy that cannot be read names
-    /// none here; its refusal is said where the branch is routed by it.
+    /// The remotes that may hold `branch`'s home: its remote as the policy
+    /// the routing reads names it, signers or none, and every remote that
+    /// may hold a branch's state ([`Records::signed_remotes`]). A policy
+    /// that cannot be read names none here; its refusal is said where the
+    /// branch is routed by it.
     fn home_remotes(&self, branch: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
         if let Ok(Some((_, policy))) = self.branches.policy_of(branch) {
@@ -452,8 +443,7 @@ impl Records {
         Ok(out)
     }
 
-    /// Record 0122 (design D1): `branch`'s home document in this host's own
-    /// files, as they read now.
+    /// `branch`'s home document in this host's own files, as they read now.
     fn own_home(&self, branch: &str) -> Result<Option<HomeDoc>> {
         let read = self.local.read(branch)?;
         match read.files.get(HOME_FILE) {
@@ -464,22 +454,23 @@ impl Records {
         }
     }
 
-    /// Record 0122 (design D2): `branch`'s home document on `remote`, as
-    /// this host last fetched it, with no fetch and with no profile of the
-    /// remote opened: a remote opened is one every pass asks for the hosts'
-    /// signs of life and reads results from, which a branch whose home is
-    /// this host's own files never needs (129; rule core.31).
+    /// `branch`'s home document on `remote`, as this host last fetched it,
+    /// with no fetch and with no profile of the remote opened: a remote
+    /// opened is one every pass asks for the hosts' signs of life and reads
+    /// results from, which a branch whose home is this host's own files
+    /// never needs.
     fn held_home(&self, remote: &str, branch: &str) -> Result<Option<HomeDoc>> {
         super::remote_refs::fetched_home(self.branches.local(), remote, branch)
     }
 
     /// The remotes that may hold a branch's state: those the default
-    /// branch's policy, read here with no fetch, names for a branch while
-    /// it names signers, and those this host has fetched a state from
-    /// before. A repository with no signers asks no remote (C.6). A
-    /// default branch whose policy cannot be read names none: its refusal
-    /// is its own, said wherever that branch is read, and the remotes this
-    /// host has read a state from are listed all the same (26).
+    /// branch's policy, read here with no fetch, names for a branch while it
+    /// names signers, and those this host has fetched a state from before. A
+    /// repository with no signers asks no remote. A default branch whose
+    /// policy cannot be read names none: its refusal is its own, said
+    /// wherever that branch is read, and the remotes this host has read a
+    /// state from are listed all the same
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`).
     fn signed_remotes(&self) -> Result<Vec<String>> {
         let mut out = Vec::new();
         if let Some((default, _)) = super::default_branch(self.branches.local())? {
@@ -505,10 +496,9 @@ impl Records {
 
     /// `remote`'s profile, opened once for every branch routed there. It
     /// reads no signer: each branch's runs on it are verified with the
-    /// signers that branch's own policy names ([`Records::signers_of`]; 27,
-    /// 78; rule core.22). Bound for guarding, it is given no signing.
-    /// Each remote's profile opened so far, taken out of the lock before
-    /// any is called.
+    /// signers that branch's own policy names ([`Records::signers_of`]).
+    /// Bound for guarding, it is given no signing. Each remote's profile
+    /// opened so far, taken out of the lock before any is called.
     fn opened(&self) -> Vec<Arc<RemoteRefs>> {
         self.remotes.locked().values().cloned().collect()
     }
@@ -537,23 +527,21 @@ impl Records {
     }
 
     /// The signers `branch`'s runs are verified with, and their keys: those
-    /// its own policy names, read whole, at its revision (78; 27, 56;
-    /// rule core.22), never another branch's, whichever was read first.
+    /// its own policy names, read whole, at its revision, never another
+    /// branch's, whichever was read first.
     ///
-    /// For a branch on its remote, the revision is its remote's (124;
-    /// record 0069): its tracking ref as last fetched, or, the first time
-    /// this process reads it and only where no tick of this process asked
-    /// the remote, fetched as every read of a branch on its remote is
-    /// (C.7; 129), as last fetched when the remote can't be read. Where the
-    /// remote holds no revision of it and the host no tracking ref, it has
-    /// no signer: the host's own copy is never read for one. A branch in
-    /// the host's own files reads them at the revision its routing read
-    /// (C.6), only where that names signers.
+    /// For a branch on its remote, the revision is its remote's: its
+    /// tracking ref as last fetched, or, the first time this process reads
+    /// it and only where no tick of this process asked the remote, fetched
+    /// as every read of a branch on its remote is, as last fetched when the
+    /// remote can't be read. Where the remote holds no revision of it and
+    /// the host no tracking ref, it has no signer: the host's own copy is
+    /// never read for one. A branch in the host's own files reads them at
+    /// the revision its routing read, only where that names signers.
     ///
-    /// Read again only once that revision moves, never while it stands
-    /// (rule core.31). A policy refused there fails, naming the branch, the
-    /// remote and the revision. Bound for guarding, it reads no key and
-    /// fetches nothing.
+    /// Read again only once that revision moves, never while it stands. A
+    /// policy refused there fails, naming the branch, the remote and the
+    /// revision. Bound for guarding, it reads no key and fetches nothing.
     fn signers_of(&self, branch: &str, routed: Option<&str>) -> Result<Signers> {
         if self.guarding {
             return Ok(Signers::default());
@@ -572,7 +560,7 @@ impl Records {
     /// `branch`'s signers as its policy at `rev` names them, none where
     /// there is no revision: the list kept for the branch while `rev` is
     /// the revision it was read at, otherwise read whole there and kept in
-    /// its place (rule core.31).
+    /// its place.
     fn signers_at(&self, branch: &str, routed: Option<&str>, rev: Option<Rev>) -> Result<Signers> {
         if let Some((at, list)) = self.lists.locked().get(branch) {
             if *at == rev {
@@ -589,13 +577,13 @@ impl Records {
         Ok(list)
     }
 
-    /// 124: `branch`'s revision on `remote` as [`Records::signers_of`]
+    /// `branch`'s revision on `remote` as [`Records::signers_of`]
     /// reads it: fetched the first time, where no tick asked the remote,
     /// and as last fetched otherwise; `None` when the host holds none.
     fn revision_on(&self, remote: &str, branch: &str) -> Result<Option<Rev>> {
         let p = self.branches.pushed_refs(remote)?;
         let first = !self.lists.locked().contains_key(branch);
-        // 129: the tick's one ask of the remote brought every branch on it,
+        // The tick's one ask of the remote brought every branch on it,
         // so its tracking ref is the branch's revision there.
         if first && !self.asked.locked().contains(remote) {
             match p.read(branch) {
@@ -649,13 +637,11 @@ impl Records {
                     };
                     SignerKey::ssh(&text).with_context(|| format!("[signers.{name}] ssh"))?
                 }
-                // 78, record 0119 (design D13): a forge job's identity, its
-                // workflow at its ref in the repository the branch's remote
-                // names.
+                // A forge job's identity, its workflow at its ref in the
+                // repository the branch's remote names.
                 ("github", table) => SignerKey::Keyless(self.keyless(table, remote)),
-                // 78, record 0119 (design D7 of the change
-                // `a-codebuild-fleet-runs-a-queues-checks`): a key in a key
-                // service, by its ARN and the public half listed beside it.
+                // A key in a key service, by its ARN and the public half
+                // listed beside it.
                 ("kms", Setting::Tables(t)) => {
                     let text = |field: &str| match t.first().and_then(|t| t.get(field)) {
                         Some(Setting::Text(v)) => Ok(v.as_str()),
@@ -671,9 +657,9 @@ impl Records {
         Ok(signers)
     }
 
-    /// 78, record 0119 (design D13): the keyless identity a `github` signer's
-    /// table names, `workflow` at `ref`, in the repository on GitHub the
-    /// branch's `remote` is; `None` where either names none.
+    /// The keyless identity a `github` signer's table names, `workflow` at
+    /// `ref`, in the repository on GitHub the branch's `remote` is; `None`
+    /// where either names none.
     fn keyless(
         &self,
         table: &Setting,
@@ -708,9 +694,9 @@ impl Records {
 }
 
 impl State for Records {
-    /// Both of the branch's locks, its own files' first: a move between
-    /// its homes stays under the lock its round took (rule core.14). Its
-    /// route is read, so a branch refused by its homes is refused here.
+    /// Both of the branch's locks, its own files' first: a move between its
+    /// homes stays under the lock its round took. Its route is read, so a
+    /// branch refused by its homes is refused here.
     fn lock<'a>(&'a self, branch: &str) -> Result<Option<Box<dyn Guard + 'a>>> {
         self.route(branch)?;
         let Some(own) = self.local.lock(branch)? else {
@@ -831,14 +817,14 @@ impl State for Records {
         }
     }
 
-    /// Record 0122 (design D3, D4; C.6): the core's one carry, between the
-    /// host's own files and a remote's refs. Where the home the branch is
-    /// routed to is moving, which only the round that keeps it asks, its
-    /// queue goes to the home the move names, every live submission of it,
-    /// or, coming home from a remote, those this host made; where it is not,
-    /// what this host made left in a remote home closed toward the hosts'
-    /// own files comes into its own. Each write reads its target first, a
-    /// remote's leased on the version read (62).
+    /// The core's one carry, between the host's own files and a remote's
+    /// refs. Where the home the branch is routed to is moving, which only
+    /// the round that keeps it asks, its queue goes to the home the move
+    /// names, every live submission of it, or, coming home from a remote,
+    /// those this host made; where it is not, what this host made left in a
+    /// remote home closed toward the hosts' own files comes into its own.
+    /// Each write reads its target first, a remote's leased on the version
+    /// read (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
     fn carry(&self, branch: &str) -> Result<Carried> {
         let routed = self.route(branch)?;
         let home = match &routed {
@@ -906,9 +892,8 @@ impl State for Records {
         }
     }
 
-    /// Record 0122 (design D6, D7): this host's own files where their home
-    /// is closed, and each remote that may hold the branch whose home, as
-    /// last fetched, is.
+    /// This host's own files where their home is closed, and each remote
+    /// that may hold the branch whose home, as last fetched, is.
     fn closed_homes(&self, branch: &str) -> Result<Vec<String>> {
         let mut out = Vec::new();
         if self
@@ -955,11 +940,11 @@ impl State for Records {
         }
     }
 
-    /// 129: each remote that may hold a branch's state asked once, for
-    /// every branch's state and every host's sign of life, under the retry
-    /// policy (rule core.29). A refusal marks every branch on that remote
-    /// as last fetched in the remote's words, as a refused read of one
-    /// does (rule core.28), and asks the next remote all the same.
+    /// Each remote that may hold a branch's state asked once, for every
+    /// branch's state and every host's sign of life, under the retry policy.
+    /// A refusal marks every branch on that remote as last fetched in the
+    /// remote's words, as a refused read of one does, and asks the next
+    /// remote all the same.
     fn refresh(&self) -> Result<()> {
         for remote in self.signed_remotes()? {
             let p = self.branches.pushed_refs(&remote)?;
@@ -970,7 +955,8 @@ impl State for Records {
             self.asked.locked().insert(remote.clone());
             for (branch, _) in super::remote_refs::fetched_branches(&p)? {
                 // A branch whose policy cannot be read is that branch's
-                // alone, said wherever it is read (26).
+                // alone, said wherever it is read
+                // (`a-branch-that-cannot-be-read-is-refused-alone`).
                 let _ = self.route(&branch);
             }
             let opened = self.remotes.locked().get(&remote).cloned();
@@ -990,7 +976,7 @@ impl State for Records {
 
     /// Every remote that may hold a branch's state is read as asked, from
     /// what the host process's last ask fetched, and the remotes opened
-    /// now or later fetch no signs of life of their own (129; design D16).
+    /// now or later fetch no signs of life of their own.
     fn hold(&self) {
         self.held.store(true, std::sync::atomic::Ordering::SeqCst);
         let Ok(remotes) = self.signed_remotes() else {
@@ -1074,11 +1060,10 @@ impl State for Records {
         }
     }
 
-    /// 62, record 0122 (design D2): written where the branch is routed
-    /// now, refused where a move took its records from the home they were
-    /// read in. The first write into a home that holds no `home.json`, a
-    /// branch routed by its policy, writes it, open, naming the home and
-    /// the revision whose policy chose it.
+    /// Written where the branch is routed now, refused where a move took its
+    /// records from the home they were read in. The first write into a home
+    /// that holds no `home.json`, a branch routed by its policy, writes it,
+    /// open, naming the home and the revision whose policy chose it.
     fn write(&self, branch: &str, read_at: u64, mut changes: Changes) -> Result<Written> {
         let routed = self.route(branch)?;
         let now = routed.as_ref().map(|r| r.remote().to_string());
@@ -1108,8 +1093,8 @@ impl State for Records {
 
     /// Every branch with records: this host's own, and every branch whose
     /// state is on one of the repository's remotes: as a tick's ask of the
-    /// remote fetched them, read with no process (129), or, before any
-    /// tick asked it, as the remote lists them, read once (80).
+    /// remote fetched them, read with no process, or, before any
+    /// tick asked it, as the remote lists them, read once.
     fn branches(&self) -> Result<Vec<String>> {
         let mut all = self.local.branches()?;
         let asked: Vec<String> = self.asked.locked().iter().cloned().collect();
@@ -1134,7 +1119,8 @@ impl State for Records {
                 })?;
                 if !out.status.success() {
                     // A remote out of reach lists nothing here; a branch
-                    // already routed is read as last fetched (80).
+                    // already routed is read as last fetched
+                    // (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
                     continue;
                 }
                 let on: Vec<String> = String::from_utf8_lossy(&out.stdout)
@@ -1164,8 +1150,7 @@ impl State for Records {
     /// The count of the records that hold `branch`: its remote's where it
     /// is routed there, the host's own where its records are the host's,
     /// whatever other remote this binding has opened, so no new number
-    /// repeats one the branch already holds (26; record 0114; rule
-    /// core.41).
+    /// repeats one the branch already holds.
     fn allocate_id(&self, branch: &str) -> Result<u64> {
         match self.route(branch)? {
             Some(r) => r.allocate_id(branch),
@@ -1173,12 +1158,12 @@ impl State for Records {
         }
     }
 
-    /// Of this host's own results, and the runs on every remote opened,
-    /// each signer's verified with the key `branch`'s own policy lists for
-    /// it at its revision and read for no signer it does not name
-    /// ([`Records::signers_of`]; 78; rule core.22), the lines `ask` names:
-    /// from the host process's index in the host process, asked of it from
-    /// a command, and read here otherwise (design D17).
+    /// Of this host's own results, and the runs on every remote opened, each
+    /// signer's verified with the key `branch`'s own policy lists for it at
+    /// its revision and read for no signer it does not name
+    /// ([`Records::signers_of`]), the lines `ask` names: from the host
+    /// process's index in the host process, asked of it from a command, and
+    /// read here otherwise.
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         match self.results_from {
             ResultsFrom::Here => self.results_here(branch, ask),
@@ -1186,8 +1171,7 @@ impl State for Records {
             ResultsFrom::Asked => {
                 let asked = crate::host_process::client::Client::host()
                     .and_then(|c| c.results(&self.common, branch, ask));
-                // A command reads no line of the results log itself (the
-                // change `sluice-host-answers-every-read`, design D4).
+                // A command reads no line of the results log itself.
                 asked.map_err(|e| {
                     anyhow!("sluice's host process did not answer for {branch}'s results: {e:#}")
                 })
@@ -1195,7 +1179,7 @@ impl State for Records {
         }
     }
 
-    /// 78, 87: whether `branch`'s own policy at `at`, the list its runs are
+    /// Whether `branch`'s own policy at `at`, the list its runs are
     /// verified with there ([`Records::signers_at`]), lists the key this
     /// host signs with for the signer it signs as; read with no fetch, at
     /// the revision the round read. A host that signs nothing, or a
@@ -1518,10 +1502,9 @@ mod tests {
         ));
     }
 
-    /// 129: a tick's ask of origin is one fetch for both branches'
-    /// records, each read from what it brought with no fetch of its own;
-    /// a branch whose records are added on origin is listed after the
-    /// next ask.
+    /// A tick's ask of origin is one fetch for both branches' records, each
+    /// read from what it brought with no fetch of its own; a branch whose
+    /// records are added on origin is listed after the next ask.
     #[test]
     fn one_ask_brings_every_branchs_records() {
         crate::in_kit(|kit, _| {
@@ -1557,9 +1540,10 @@ mod tests {
         })
     }
 
-    /// 129, 80, 133: an ask origin refuses leaves both branches read as
-    /// last fetched, each stale in the remote's words, and fails nothing;
-    /// the next ask, answered, ends it.
+    /// An ask origin refuses leaves both branches read as last fetched, each
+    /// stale in the remote's words, and fails nothing; the next ask,
+    /// answered, ends it
+    /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[test]
     fn a_refused_ask_leaves_every_branch_as_last_fetched() {
         crate::in_kit(|kit, _| {
@@ -1593,7 +1577,7 @@ mod tests {
         })
     }
 
-    /// 129: a round's read of a branch still fetches its records, whatever
+    /// A round's read of a branch still fetches its records, whatever
     /// the tick's ask brought.
     #[test]
     fn a_rounds_read_still_fetches_its_branch() {
@@ -1634,9 +1618,9 @@ mod tests {
         (world, a)
     }
 
-    /// 78, 27, rule core.22: `main` lists key A for `box` and `release`
-    /// key B; each branch's runs are verified with its own key, whichever
-    /// branch one binding reads first.
+    /// `main` lists key A for `box` and `release` key B; each branch's
+    /// runs are verified with its own key, whichever branch one binding
+    /// reads first.
     #[test]
     fn each_branch_reads_runs_with_its_own_key_whichever_is_read_first() {
         crate::in_kit(|kit, _| {
@@ -1659,10 +1643,11 @@ mod tests {
         })
     }
 
-    /// 78, 87, rule core.22: a host signing as `box` with key A has runs
-    /// that count for `main`, whose policy lists A, and none for
-    /// `release`, whose policy lists B for `box`; a host that signs
-    /// nothing has none; each branch's list is read once at a revision.
+    /// A host signing as `box` with key A has runs that count for `main`,
+    /// whose policy lists A, and none for `release`, whose policy lists B
+    /// for `box`; a host that signs nothing has none; each branch's list is
+    /// read once at a revision
+    /// (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
     #[test]
     fn a_hosts_runs_count_only_where_the_branch_lists_its_key() {
         crate::in_kit(|kit, _| {
@@ -1692,10 +1677,10 @@ mod tests {
         })
     }
 
-    /// 78, 56, rule core.31: a signer only the second branch names counts
-    /// for it; a key added to `main` on origin while a binding lives
-    /// counts once the host fetched the revision, its policy read again
-    /// once for the move and not again while the revision stands.
+    /// A signer only the second branch names counts for it; a key added to
+    /// `main` on origin while a binding lives counts once the host fetched
+    /// the revision, its policy read again once for the move and not again
+    /// while the revision stands.
     #[test]
     fn a_signer_only_the_second_branch_names_and_a_key_added_later_count() {
         crate::in_kit(|kit, _| {
@@ -1732,7 +1717,7 @@ mod tests {
         })
     }
 
-    /// 124: `release` is routed to origin, which holds no `release`, and
+    /// `release` is routed to origin, which holds no `release`, and
     /// the host's own `release` names `box`: no signed run counts for it,
     /// while `main`, which origin holds, reads box's run.
     #[test]
@@ -1757,11 +1742,10 @@ mod tests {
         })
     }
 
-    /// Rule core.14 (ADR 0028): a round of a branch whose records are on
-    /// its remote keeps its run's tasks under the lock the records seam
-    /// took for it, and keeps none without that lock (swb-1, 2026-11-12:
-    /// every round of a branch on its remote with a run testing refused at
-    /// its tasks, so it wrote nothing).
+    /// A round of a branch whose records are on its remote keeps its run's
+    /// tasks under the lock the records seam took for it, and keeps none
+    /// without that lock (swb-1, 2026-11-12: every round of a branch on its
+    /// remote with a run testing refused at its tasks, so it wrote nothing).
     #[test]
     fn a_branch_on_its_remote_keeps_its_tasks_under_the_lock_its_records_took() {
         crate::in_kit(|kit, _| {
@@ -1797,9 +1781,9 @@ mod tests {
         })
     }
 
-    /// 78, rule core.22: `scratch` keeps its records in the host's own
-    /// files and its policy names no signer; `main` on origin names
-    /// `box`. None of box's runs is read for `scratch`.
+    /// `scratch` keeps its records in the host's own files and its policy
+    /// names no signer; `main` on origin names `box`. None of box's runs is
+    /// read for `scratch`.
     #[test]
     fn a_branch_in_the_hosts_own_files_reads_with_its_own_list() {
         crate::in_kit(|kit, _| {
@@ -1820,8 +1804,8 @@ mod tests {
         })
     }
 
-    /// Record 0114, rule core.41: with origin's records open for `main`,
-    /// `scratch`, whose records are the host's own and which holds #1 to
+    /// With origin's records open for `main`, `scratch`, whose records are
+    /// the host's own and which holds #1 to
     /// #3, takes its next number from the host's count, never origin's,
     /// and so never one it holds; `main` takes origin's (switchboard-kit's
     /// main on 2026-11-12, given #52 and #53 again from GitHub's count
@@ -1909,12 +1893,12 @@ mod tests {
             .collect()
     }
 
-    /// satisfies: record 0122, C.6 (design D2); the queue-home spec's "A
-    /// policy that names another home does not move the reading": `main`'s
+    /// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+    /// a policy that names another home does not move the reading: `main`'s
     /// queue open in this host's own files stays read and written there
     /// after a landing brings a policy naming signers and `remote =
-    /// "origin"`, by a binding made afresh as by one already bound, until
-    /// a move closes it; origin is given no state of it.
+    /// "origin"`, by a binding made afresh as by one already bound, until a
+    /// move closes it; origin is given no state of it.
     #[test]
     fn a_branchs_home_is_read_from_its_records_not_its_policy() {
         crate::in_kit(|kit, _| {
@@ -1955,13 +1939,13 @@ mod tests {
         })
     }
 
-    /// satisfies: record 0122, 129 (design D2); the queue-home spec's "A
-    /// host with no records of the branch": host A's queue of `bolt/x` is
-    /// open on origin, and its policy has since dropped its signers; host
-    /// B, holding no records of it, reads its home from origin's state as
-    /// its tick fetched it, not from the policy at its head, and its
-    /// submission is written there under origin's next number, origin's
-    /// home as A wrote it.
+    /// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+    /// a host with no records of the branch reads its home from its remote:
+    /// host A's queue of `bolt/x` is open on origin, and its policy has
+    /// since dropped its signers; host B, holding no records of it, reads
+    /// its home from origin's state as its tick fetched it, not from the
+    /// policy at its head, and its submission is written there under
+    /// origin's next number, origin's home as A wrote it.
     #[test]
     fn a_host_with_no_records_of_a_branch_finds_its_home_on_the_remote() {
         crate::in_kit(|kit, _| {
@@ -2015,11 +1999,12 @@ mod tests {
         })
     }
 
-    /// satisfies: record 0122, 26 (design D2); the queue-home spec's "Two
-    /// open homes": this host's own files and origin's state of `bolt/x`
-    /// both hold an open home, origin's come from this host's own files, so
-    /// its queue is in two places: a read, a lock and a write of `bolt/x`
-    /// are refused naming both homes, and `main` is read as before.
+    /// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+    /// `a-branch-that-cannot-be-read-is-refused-alone`: this host's own
+    /// files and origin's state of `bolt/x` both hold an open home, origin's
+    /// come from this host's own files, so its queue is in two places: a
+    /// read, a lock and a write of `bolt/x` are refused naming both homes,
+    /// and `main` is read as before.
     #[test]
     fn two_open_homes_refuse_the_branch_naming_both() {
         crate::in_kit(|kit, _| {
@@ -2076,15 +2061,13 @@ mod tests {
         })
     }
 
-    /// satisfies: record 0122, C.6 (design D2); the queue-home spec's "The
-    /// first submission writes the home" and "A branch with no signers",
-    /// and the remote-records spec's "Signers move the state to the
-    /// remote" and "No signers, no change": a branch with no home anywhere
-    /// has one written by its first write, on origin naming origin and the
-    /// revision whose policy chose it where that policy has
-    /// `[signers.box]` and `remote = "origin"` for it, the host's own files
-    /// left unwritten; and in the host's own files naming them where the
-    /// policy names no signers, nothing under `refs/sluice/` pushed.
+    /// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+    /// a branch with no home anywhere has one written by its first write,
+    /// on origin naming origin and the revision whose policy chose it
+    /// where that policy has `[signers.box]` and `remote = "origin"` for
+    /// it, the host's own files left unwritten; and in the host's own
+    /// files naming them where the policy names no signers, nothing under
+    /// `refs/sluice/` pushed.
     #[test]
     fn the_first_write_writes_the_home_its_policy_chose() {
         crate::in_kit(|kit, _| {
@@ -2152,11 +2135,10 @@ mod tests {
         base64::engine::general_purpose::STANDARD.encode([PREFIX, point.as_bytes()].concat())
     }
 
-    /// 78, 87, rule core.60 (boomdrive-design's ruling of 2026-11-16 on
-    /// the change `a-codebuild-fleet-runs-a-queues-checks`): a kms
-    /// signer's one key is its key in KMS, so a host signing as one, with
-    /// any SSH key, is verified as no signer of the branch's: it is not
-    /// accepted, leads nothing and claims nothing.
+    /// A kms signer's one key is its key in KMS, so a host signing as one,
+    /// with any SSH key, is verified as no signer of the branch's: it is not
+    /// accepted, leads nothing and claims nothing
+    /// (`no-host-signs-as-a-key-service-signer`).
     #[test]
     fn a_kms_record_is_never_a_hosts() {
         crate::in_kit(|kit, _| {
@@ -2181,12 +2163,11 @@ mod tests {
         })
     }
 
-    /// 26, S64: the host's own `main`, the default branch, holds a policy
-    /// this sluice refuses where the routing reads it, its `remote` no
-    /// remote's name (record 0069), while its records are on origin and
-    /// this host has read them before. Every branch is listed all the
-    /// same; `main` is refused in the policy's words, alone, and `bolt/a`
-    /// reads from origin as before.
+    /// The host's own `main`, the default branch, holds a policy this sluice
+    /// refuses where the routing reads it, its `remote` no remote's name,
+    /// while its records are on origin and this host has read them before.
+    /// Every branch is listed all the same; `main` is refused in the
+    /// policy's words, alone, and `bolt/a` reads from origin as before.
     #[test]
     fn a_refused_main_hides_no_branch_this_host_has_read() {
         crate::in_kit(|kit, _| {
@@ -2221,12 +2202,11 @@ mod tests {
         })
     }
 
-    /// 124, 27, record 0069: the host's own `main`, moved past the
-    /// protection, holds a policy sluice refuses whole, a
-    /// `[[checkout.cache]]` table, while origin's `main` names
-    /// `[signers.box]`. The host still reads `main`'s records from origin,
-    /// and its own runs, signing as box, count by the key origin's policy
-    /// names.
+    /// The host's own `main`, moved past the protection, holds a policy
+    /// sluice refuses whole, a `[[checkout.cache]]` table, while origin's
+    /// `main` names `[signers.box]`. The host still reads `main`'s records
+    /// from origin, and its own runs, signing as box, count by the key
+    /// origin's policy names.
     #[test]
     fn a_host_whose_own_main_is_refused_counts_the_remotes_signers() {
         crate::in_kit(|kit, _| {

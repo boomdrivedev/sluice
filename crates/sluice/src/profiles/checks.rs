@@ -1,60 +1,62 @@
-//! The check seam (B.2): a runner says what to run in a candidate's place
-//! and reads what it reported; an executor runs it as one process group
-//! under the supervisor (`crate::runs`), held to the policy's limits, and
-//! says what it enforced (C.2; 36 to 38, 83, 84;
-//! `docs/plans/phase-1-integrations.md` sections 3 and 4):
+//! The check seam: a runner says what to run in a candidate's place and
+//! reads what it reported; an executor runs it as one process group under
+//! the supervisor (`crate::runs`), held to the policy's limits, and says
+//! what it enforced (`a-run-is-recorded-with-what-its-executor-enforced`):
 //!
 //! - `"open"`: the process group alone; holds nothing else, confines
 //!   nothing;
 //! - `"sandbox"`: on macOS, Seatbelt (`sandbox-exec`) with writes allowed
 //!   only to the place, its scratch directory, the host's cache
-//!   directories, the store where moon keeps what it shares for the run,
-//!   as the run's record names it, wherever the repository moves moon's
-//!   home (C.2 sandbox row; record 0105), and what the runner names, and
-//!   the network only as the policy says, the host's cache sockets
-//!   whatever it says; with `[executor] docker = true`, the container
-//!   engine's socket too. Not confined: a session on the host can still
-//!   write the place.
+//!   directories, the store where moon keeps what it shares for the run, as
+//!   the run's record names it, wherever the repository moves moon's home,
+//!   and what the runner names, and the network only as the policy says,
+//!   the host's cache sockets whatever it says; with `[executor] docker =
+//!   true`, the container engine's socket too. Not confined: a session on
+//!   the host can still write the place.
 //!
-//! `[tests] release`, when set, is the release command (ADR 0016): a list,
-//! the command first, or a string run by `sh -c`. It runs when the place
-//! is released, after the run, under the same executor, toolchain and
-//! environment, the place's ports included, and removes what the checks
-//! handed to another process, a container engine's containers above all.
+//! `[tests] release`, when set, is the release command: a list, the command
+//! first, or a string run by `sh -c`. It runs when the place is released,
+//! after the run, under the same executor, toolchain and environment, the
+//! place's ports included
+//! (`a-release-command-runs-under-its-checks-executor-and-may-run-again`),
+//! and removes what the checks handed to another process, a container
+//! engine's containers above all.
 //!
 //! `[tests] not_run`, a number or a list of them, names the exits by which
-//! a check says it could not run here (could-not-run-1 114): a check that
-//! needs something of the host brings it up and waits for it within its
-//! own limit (66, 84), and exits so when it could not. sluice names no tool
-//! it reads: they are the repository's.
+//! a check says it could not run here: a check that needs something of the
+//! host brings it up and waits for it within its own limit, and exits so
+//! when it could not (`sluice-runs-no-readiness-command`). sluice names no
+//! tool it reads: they are the repository's.
 //!
 //! The policy's `[tests] runner` picks the runner, read from the branch's
-//! revision with the rest of `[tests]` (56):
+//! revision with the rest of `[tests]`
+//! (`a-branchs-gate-is-read-from-its-current-revision`):
 //!
 //! - `"moon"`: the affected tasks the gate requires ([`super::moon`]);
 //! - `"command"`: `sh -c <command>`, one check named by the command,
 //!   never replayed.
 //!
-//! A run's own command, a session's or a preview's (89, 98), runs as the
-//! command runner runs its command, in a working copy equipped by the
-//! runner `[tests]` names (147).
+//! A run's own command, a session's or a preview's, runs as the command
+//! runner runs its command, in a working copy equipped by the runner
+//! `[tests]` names.
 //!
 //! Every working copy sluice runs anything in is equipped first by one
-//! sequence, [`Equipping`] (147; rule core.46): `[tests] toolchain`, then
-//! the runner's own steps, each outside the executor with the run's
-//! environment, stopping at the first that fails. `[tests] toolchain`,
-//! when set, is the sequence's first step: a command run in the place that
-//! prints shell code setting the repository's tools up (`devenv
-//! print-dev-env`, `proto activate bash --export`). sluice keeps what it
-//! prints and sources it before every command the runner runs, opaque to
-//! it. Whatever needs the network or the user's home to set up happens in
-//! the sequence, outside the executor.
+//! sequence, [`Equipping`] (`every-working-copy-is-equipped-by-one-sequence`):
+//! `[tests] toolchain`, then the runner's own steps, each outside the
+//! executor with the run's environment, stopping at the first that fails.
+//! `[tests] toolchain`, when set, is the sequence's first step: a command
+//! run in the place that prints shell code setting the repository's tools
+//! up (`devenv print-dev-env`, `proto activate bash --export`). sluice keeps
+//! what it prints and sources it before every command the runner runs,
+//! opaque to it. Whatever needs the network or the user's home to set up
+//! happens in the sequence, outside the executor.
 //!
 //! A run whose policy says `[executor] docker = true` asks the host for a
-//! container engine that answers (84; record 0074): [`Tests::unmet`] looks
-//! for one at the sockets the sandbox opens for such a run, by the Docker
-//! Engine API's `GET /_ping`, running nothing and reading nothing of the
-//! repository's (rules core.37, core.38).
+//! container engine that answers
+//! (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`):
+//! [`Tests::unmet`] looks for one at the sockets the sandbox opens for such
+//! a run, by the Docker Engine API's `GET /_ping`, running nothing and
+//! reading nothing of the repository's (`sluice-runs-no-readiness-command`).
 
 use crate::Locked as _;
 use std::collections::BTreeMap;
@@ -173,11 +175,11 @@ pub struct Plan {
     /// `runInCI: false`); each reads missing.
     pub kept_out: Vec<String>,
     /// Whether the run holds a test `[tests] cold` names, so is given none
-    /// of the host's caches (35).
+    /// of the host's caches.
     pub cold: bool,
-    /// 149: each target's dependencies at any depth of the runner's graph,
-    /// read as the run is planned, since the runner's report names no edge
-    /// of it; empty for the command runner, which runs one command.
+    /// Each target's dependencies at any depth of the runner's graph, read
+    /// as the run is planned, since the runner's report names no edge of
+    /// it; empty for the command runner, which runs one command.
     pub deps: BTreeMap<String, Vec<String>>,
 }
 
@@ -191,7 +193,7 @@ struct Meta {
     executor: Enforced,
     host: String,
     /// When the run started, in milliseconds since the epoch: a task's run
-    /// record from before it is no end of this run's (ADR 0028).
+    /// record from before it is no end of this run's.
     started_ms: i64,
     /// `[tests] not_run`: exits by which a check says it could not run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -199,26 +201,25 @@ struct Meta {
     /// `Plan::kept_out`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kept_out: Vec<String>,
-    /// `Plan::deps` (149).
+    /// `Plan::deps`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, Vec<String>>,
-    /// Where moon keeps the run's manifests, found as the run started
-    /// (design D8); none for another runner's run.
+    /// Where moon keeps the run's manifests, found as the run started; none
+    /// for another runner's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     store: Option<PathBuf>,
-    /// 84, record 0097 (design D1, D2): the store path the active
-    /// system's link named as the run began, before its checkout was
-    /// equipped; none on a host Nix doesn't manage, read as before (D4).
+    /// The store path the active system's link named as the run began,
+    /// before its checkout was equipped; none on a host Nix doesn't manage,
+    /// read as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     nix_system: Option<PathBuf>,
-    /// 139, design D4: the mark each refusal rule of a sandboxed run's
-    /// profile carries; none for an open run, whose refusals are never
-    /// read.
+    /// The mark each refusal rule of a sandboxed run's profile carries;
+    /// none for an open run, whose refusals are never read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mark: Option<String>,
 }
 
-/// A pool the binding hands this profile, to start runs on (88; ADR 0034).
+/// A pool the binding hands this profile, to start runs on.
 pub trait Launcher: Send + Sync {
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()>;
     fn job(
@@ -239,15 +240,13 @@ pub struct Checks {
     runs: Runs,
     instance: Instance,
     /// The pools this host can start runs on, by their kind, as the binding
-    /// gave them (88; rule core.2; design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`).
+    /// gave them.
     pools: BTreeMap<String, Box<dyn Launcher>>,
     /// The host's session runs, when not the host's own directory.
     sessions: Option<Sessions>,
     /// The host's running checks, when not the host's own directory.
     running: Option<HostCount>,
-    /// How its runs hold their parts of the host's bound (71, 150; rule
-    /// core.49; design D12), once reached.
+    /// How its runs hold their parts of the host's bound, once reached.
     room: std::sync::OnceLock<RoomHandle>,
     /// Where the container engine is looked for, when not where the
     /// sandbox lets a run reach it.
@@ -281,7 +280,7 @@ impl Checks {
         }
     }
 
-    /// The same profile, starting runs of pools of `kind` on `pool` (88).
+    /// The same profile, starting runs of pools of `kind` on `pool`.
     pub fn with_pool(mut self, kind: &str, pool: Box<dyn Launcher>) -> Self {
         self.pools.insert(kind.into(), pool);
         self
@@ -297,8 +296,7 @@ impl Checks {
     /// The same profile, counting the host's running checks under `dir`,
     /// and, where it was bound with no room, holding its runs' parts of a
     /// room over that count, as the host process holds its own: how a test
-    /// that starts runs in its own process stands for the host process
-    /// (design D12, D14).
+    /// that starts runs in its own process stands for the host process.
     pub fn with_running(mut self, dir: PathBuf) -> Self {
         let count = HostCount::new(dir);
         if self.room.get().is_none() {
@@ -310,7 +308,7 @@ impl Checks {
     }
 
     /// The same profile, holding its runs' parts through `room`: the host
-    /// process's own room, in the process that holds it (design D12).
+    /// process's own room, in the process that holds it.
     pub fn with_room(mut self, room: RoomHandle) -> Self {
         self.room = std::sync::OnceLock::from(room);
         self
@@ -318,8 +316,7 @@ impl Checks {
 
     /// How its runs hold their parts: the handle it was bound with. Only
     /// `sluice host`, and a test that stands for it, binds one, so no other
-    /// process decides a part (design D12; the change
-    /// `sluice-host-runs-a-sessions-checks`, design D3).
+    /// process decides a part.
     fn room(&self) -> Result<&RoomHandle> {
         self.room.get().ok_or_else(|| {
             anyhow!("a run's part of the host's bound is held only in sluice's host process")
@@ -327,16 +324,14 @@ impl Checks {
     }
 
     /// The same profile, looking for the container engine at the unix
-    /// sockets `sockets` in place of where the sandbox lets a run reach it
-    /// (design D2).
+    /// sockets `sockets` in place of where the sandbox lets a run reach it.
     #[cfg(test)]
     pub fn with_engine_sockets(self, sockets: Vec<PathBuf>) -> Self {
         self.with_engine_endpoints(sockets.into_iter().map(Endpoint::Unix).collect())
     }
 
     /// The same profile, looking for the container engine at `endpoints`,
-    /// and letting a sandboxed run reach it there, in place of the host's
-    /// (design D5).
+    /// and letting a sandboxed run reach it there, in place of the host's.
     #[cfg(test)]
     pub fn with_engine_endpoints(mut self, endpoints: Vec<Endpoint>) -> Self {
         self.engines = Some(endpoints);
@@ -362,18 +357,17 @@ impl Checks {
         self
     }
 
-    /// The link the active system is read from: the one
-    /// [`SYSTEM_LINK_VAR`] names, else the host's [`SYSTEM_LINK`] (design
-    /// D1, D8).
+    /// The link the active system is read from: the one [`SYSTEM_LINK_VAR`]
+    /// names, else the host's [`SYSTEM_LINK`].
     fn system_link(&self) -> PathBuf {
         std::env::var_os(SYSTEM_LINK_VAR)
             .filter(|v| !v.is_empty())
             .map_or_else(|| PathBuf::from(SYSTEM_LINK), PathBuf::from)
     }
 
-    /// Where the container engine is looked for: the endpoints this
-    /// profile was given, else those the sandbox lets a run that may reach
-    /// the engine reach (design D2, D5).
+    /// Where the container engine is looked for: the endpoints this profile
+    /// was given, else those the sandbox lets a run that may reach the
+    /// engine reach.
     fn engines(&self) -> Vec<Endpoint> {
         match &self.engines {
             Some(e) => e.clone(),
@@ -381,8 +375,8 @@ impl Checks {
         }
     }
 
-    /// The host's session runs, with what each `sluice exec` keeps of its
-    /// run (session-runs-1 clauses 89, 91; ADR 0035).
+    /// The host's session runs, with what each `sluice exec` keeps of
+    /// its run.
     pub fn host_sessions(&self) -> Result<Sessions> {
         match &self.sessions {
             Some(s) => Ok(s.clone()),
@@ -391,7 +385,7 @@ impl Checks {
     }
 
     /// The host's running checks, every repository's: the count every run
-    /// is admitted against (71).
+    /// is admitted against.
     pub fn host_count(&self) -> Result<HostCount> {
         match &self.running {
             Some(c) => Ok(c.clone()),
@@ -409,9 +403,8 @@ impl Checks {
     }
 }
 
-/// How a profile reaches the host's room (design D12): the room itself,
-/// in the process that holds it, `sluice host`, which runs every run of
-/// the host (the change `sluice-host-runs-a-sessions-checks`, design D3).
+/// How a profile reaches the host's room: the room itself, in the process
+/// that holds it, `sluice host`, which runs every run of the host.
 #[derive(Clone)]
 pub enum RoomHandle {
     Here(Shared),
@@ -419,7 +412,7 @@ pub enum RoomHandle {
 
 impl RoomHandle {
     /// A part of `kind` for a run of `repository` on `branch`; `None` where
-    /// the room refuses it (71).
+    /// the room refuses it.
     fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
         match self {
             RoomHandle::Here(shared) => shared.hold(kind, repository, branch),
@@ -427,8 +420,7 @@ impl RoomHandle {
     }
 }
 
-/// A part a start takes, as the room it was held of carries it (design
-/// D12).
+/// A part a start takes, as the room it was held of carries it.
 struct Begun(room::Holding);
 
 impl Begun {
@@ -454,8 +446,8 @@ enum Kind {
     Sandbox,
 }
 
-/// 84: the executor the policy names (`open` when it names none), or a
-/// refusal naming the limit it cannot hold, before anything runs.
+/// The executor the policy names (`open` when it names none), or a refusal
+/// naming the limit it cannot hold, before anything runs.
 fn choose(limits: &Limits) -> Result<Kind> {
     let kind = match limits.executor.as_deref() {
         None | Some("open") => Kind::Open,
@@ -490,9 +482,9 @@ fn choose(limits: &Limits) -> Result<Kind> {
     Ok(kind)
 }
 
-/// Design D1: what a path is to a sandboxed run's profile. The grant
-/// digests the profile with each path named by its role, so places and
-/// hosts given one profile give one grant.
+/// What a path is to a sandboxed run's profile. The grant digests the
+/// profile with each path named by its role, so places and hosts given one
+/// profile give one grant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Role {
     /// The place's checkout.
@@ -500,13 +492,13 @@ enum Role {
     /// The place's scratch directory.
     Scratch,
     /// A directory every place's runs share: a host cache's, or the
-    /// runner's store outside the place (record 0105).
+    /// runner's store outside the place.
     Cache,
     /// A host cache's socket.
     CacheSocket,
-    /// The container engine's unix socket (ADR 0016).
+    /// The container engine's unix socket.
     EngineSocket,
-    /// The container engine's TCP address (design D5 of its change).
+    /// The container engine's TCP address.
     EngineTcp,
     /// The user's own temporary directory.
     UserTmp,
@@ -526,8 +518,8 @@ impl Role {
     }
 }
 
-/// Design D1: what a sandboxed run may reach, each path with its role, as
-/// [`seatbelt`] writes its profile from.
+/// What a sandboxed run may reach, each path with its role, as [`seatbelt`]
+/// writes its profile from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Reach {
     /// What it may write: the place's checkout and scratch, then the
@@ -544,12 +536,12 @@ struct Reach {
     /// The user's own temporary directory, resolved.
     user_tmp: Option<PathBuf>,
     /// The run's own mark, which each refusal rule carries so the kernel's
-    /// report of a refusal names the run (139; design D4); `None` for a
-    /// profile no run's refusals are read from.
+    /// report of a refusal names the run; `None` for a profile no run's
+    /// refusals are read from.
     mark: Option<String>,
 }
 
-/// A sandboxed run's profile, and the grant it gives (83, 138; design D1).
+/// A sandboxed run's profile, and the grant it gives.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Profile {
     /// The Seatbelt profile the run is held to.
@@ -574,25 +566,23 @@ impl Reach {
 
 /// A Seatbelt profile: everything a user may do, but writes only to
 /// `reach.writable`, files named in its stamps, and the terminal and null
-/// devices, a new pseudo-terminal's included;
-/// the network as `reach.network` says: `Denied`, none, local sockets
-/// included; `Localhost`, listening and connecting on localhost only, by
-/// address or by name, and no other connection (name lookups included);
-/// and, whatever the network, each of its sockets and the container
-/// engine's TCP addresses, by host and port (ADR 0016; design D5).
+/// devices, a new pseudo-terminal's included; the network as
+/// `reach.network` says: `Denied`, none, local sockets included;
+/// `Localhost`, listening and connecting on localhost only, by address or
+/// by name, and no other connection (name lookups included); and, whatever
+/// the network, each of its sockets and the container engine's TCP
+/// addresses, by host and port.
 ///
-/// Design D4: each refusal rule carries the run's mark, `(with message
-/// "<mark>")`, so the kernel's report of what it refused names the run;
-/// after the allowed writes, a write to `/dev/dtracehelper`, which every
-/// program's loader is refused and goes on from and no check needs, is
-/// refused with no report.
+/// Each refusal rule carries the run's mark, `(with message "<mark>")`, so
+/// the kernel's report of what it refused names the run; after the allowed
+/// writes, a write to `/dev/dtracehelper`, which every program's loader is
+/// refused and goes on from and no check needs, is refused with no report.
 ///
-/// Design D1: with `roles`, each path is named by its role and each line
-/// is kept once, in order, so two hosts with two and three caches, or a
-/// path given and resolved, render the same; this is the text the grant
-/// digests. Stamps, literal device paths and the resolver's socket are
-/// written as they are either way, so the profile written and its grant
-/// cannot drift.
+/// With `roles`, each path is named by its role and each line is kept once,
+/// in order, so two hosts with two and three caches, or a path given and
+/// resolved, render the same; this is the text the grant digests. Stamps,
+/// literal device paths and the resolver's socket are written as they are
+/// either way, so the profile written and its grant cannot drift.
 fn seatbelt(reach: &Reach, roles: bool) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let path = |role: Role, p: &Path| match roles {
@@ -611,7 +601,7 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             "(regex #\"^{t}/\\.?(com\\.google\\.[Cc]hrome|org\\.chromium\\.[Cc]hromium)[.a-zA-Z]*\\.[A-Za-z0-9]+(/|$)\")"
         )
     });
-    // Design D4: the run's mark on each refusal rule, `<mark>` by role.
+    // The run's mark on each refusal rule, `<mark>` by role.
     let deny = |what: &str| match (&reach.mark, roles) {
         (Some(_), true) => format!("(deny {what} (with message \"<mark>\"))\n"),
         (Some(m), false) => format!("(deny {what} (with message \"{}\"))\n", quote(m)),
@@ -629,10 +619,10 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
     for s in &reach.stamps {
         p.push_str(&format!("  (regex #\"/{}$\")\n", regex_escape(s)));
     }
-    // C.3: the null and terminal devices, and `/dev/ptmx`, from which a
-    // command opens a pseudo-terminal of its own, whose end is a `ttys`.
+    // The null and terminal devices, and `/dev/ptmx`, from which a command
+    // opens a pseudo-terminal of its own, whose end is a `ttys`.
     p.push_str("  (literal \"/dev/null\") (literal \"/dev/tty\") (literal \"/dev/ptmx\") (regex #\"^/dev/fd/\") (regex #\"^/dev/ttys\"))\n");
-    // Design D4: refused as before, and reported by no one.
+    // Refused as before, and reported by no one.
     p.push_str("(deny file-write-data (literal \"/dev/dtracehelper\") (with no-report))\n");
     match reach.network {
         Some(Network::Denied) => p.push_str(&deny("network*")),
@@ -662,17 +652,16 @@ fn seatbelt(reach: &Reach, roles: bool) -> String {
             ));
         }
     }
-    // ADR 0016: the container engine's socket, whatever the network; and
-    // 35, design D4: each cache's.
+    // The container engine's socket, whatever the network; and each cache's.
     for (role, s) in &reach.sockets {
         p.push_str(&format!(
             "(allow network-outbound (remote unix-socket (path-literal \"{}\")))\n",
             path(*role, s)
         ));
     }
-    // Design D5: the engine's TCP address, whatever the network. Seatbelt
-    // names a remote host only as `localhost` or `*`; a name is resolved
-    // through mDNSResponder's socket.
+    // The engine's TCP address, whatever the network. Seatbelt names a
+    // remote host only as `localhost` or `*`; a name is resolved through
+    // mDNSResponder's socket.
     for (host, port) in &reach.tcp {
         let local = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1");
         let at = if local { "localhost" } else { "*" };
@@ -736,7 +725,7 @@ fn regex_escape(s: &str) -> String {
 }
 
 /// `[tests] cold`: the tests a run holding any of is given no cache, named
-/// as the gate's `required` names them, a target or a `#tag` (35).
+/// as the gate's `required` names them, a target or a `#tag`.
 pub fn cold_tests(tests: &Settings) -> Result<Vec<String>> {
     match tests.get("cold") {
         None => Ok(Vec::new()),
@@ -765,9 +754,9 @@ fn toolchain_argv(tests: &Settings) -> Result<Option<Vec<String>>> {
 /// The toolchain step's name.
 const TOOLCHAIN: &str = "toolchain";
 
-/// 147: the toolchain step: `[tests] toolchain` run in the place, outside
-/// the executor, and what it prints kept in `script`. Its words are its
-/// error stream alone, since its output is the script.
+/// The toolchain step: `[tests] toolchain` run in the place, outside the
+/// executor, and what it prints kept in `script`. Its words are its error
+/// stream alone, since its output is the script.
 fn toolchain(
     argv: &[String],
     place: &Path,
@@ -800,8 +789,8 @@ fn toolchain(
     }
 }
 
-/// 147: what an equip step printed, each of `parts` as text and trimmed,
-/// one to a line, the empty ones left out.
+/// What an equip step printed, each of `parts` as text and trimmed, one to
+/// a line, the empty ones left out.
 pub fn printed(parts: &[&[u8]]) -> String {
     parts
         .iter()
@@ -811,8 +800,8 @@ pub fn printed(parts: &[&[u8]]) -> String {
         .join("\n")
 }
 
-/// 147: why a step's command did not pass, `exited <code>` or `ended by
-/// signal <n>`; `None` where it exited 0.
+/// Why a step's command did not pass, `exited <code>` or `ended by signal
+/// <n>`; `None` where it exited 0.
 pub fn why(status: std::process::ExitStatus) -> Option<String> {
     use std::os::unix::process::ExitStatusExt as _;
     if status.success() {
@@ -825,7 +814,7 @@ pub fn why(status: std::process::ExitStatus) -> Option<String> {
     })
 }
 
-/// 147: the step `name`, passed, with what it printed.
+/// The step `name`, passed, with what it printed.
 pub fn passed(name: &str, printed: String) -> EquipStep {
     EquipStep {
         step: name.into(),
@@ -834,8 +823,8 @@ pub fn passed(name: &str, printed: String) -> EquipStep {
     }
 }
 
-/// 147: the step `name`, failed for `reason`, with what it printed after
-/// it where it printed anything.
+/// The step `name`, failed for `reason`, with what it printed after it
+/// where it printed anything.
 pub fn failed(name: &str, reason: &str, printed: &str) -> EquipStep {
     EquipStep {
         step: name.into(),
@@ -847,14 +836,15 @@ pub fn failed(name: &str, reason: &str, printed: &str) -> EquipStep {
     }
 }
 
-/// 147; rule core.46: the one sequence that equips a working copy before
-/// sluice runs anything there, the request's place: the toolchain
+/// The one sequence that equips a working copy before sluice runs
+/// anything there, the request's place
+/// (`every-working-copy-is-equipped-by-one-sequence`): the toolchain
 /// `[tests]` names, then the steps of the runner it names, each with the
-/// stop it belongs to, run outside the executor with `env`. Asked through
-/// [`Through::Reading`] and later through [`Through::Running`], it runs
-/// only the steps it had not run, so a run's equipping is one sequence
-/// whose middle is the runner's queries. No step runs after one that
-/// failed.
+/// stop it belongs to, run outside the executor with `env`. Asked
+/// through [`Through::Reading`] and later through [`Through::Running`],
+/// it runs only the steps it had not run, so a run's equipping is one
+/// sequence whose middle is the runner's queries. No step runs after one
+/// that failed.
 pub struct Equipping<'a> {
     request: &'a RunRequest,
     env: &'a BTreeMap<String, String>,
@@ -943,7 +933,7 @@ impl<'a> Equipping<'a> {
 
     /// [`Equipping::through`], failing with the step's name and its words
     /// where a step failed: a run whose working copy could not be equipped
-    /// could not start (114).
+    /// could not start.
     pub fn ready(&mut self, stop: Through) -> Result<()> {
         self.through(stop)?;
         match self.failed() {
@@ -1005,16 +995,16 @@ const KEEP: [&str; 10] = [
     "MOON_HOME",
 ];
 
-/// 135 (design D3): whether a run keeps `name` of the environment it is
-/// started from, `KEEP` and the locale's `LC_*`: what sluice's host
-/// process keeps of its starter's, beside the host's own settings.
+/// Whether a run keeps `name` of the environment it is started from, `KEEP`
+/// and the locale's `LC_*`: what sluice's host process keeps of its
+/// starter's, beside the host's own settings.
 pub fn run_keeps(name: &str) -> bool {
     KEEP.contains(&name) || name.starts_with("LC_")
 }
 
 /// The variables that a run with the container engine takes of the
-/// environment it is started from, so the engine's client finds the
-/// engine as the user's does (design D5).
+/// environment it is started from, so the engine's client finds the engine
+/// as the user's does.
 const DOCKER: [&str; 6] = [
     "DOCKER_HOST",
     "DOCKER_CONTEXT",
@@ -1026,14 +1016,13 @@ const DOCKER: [&str; 6] = [
 
 thread_local! {
     /// The caller's run variables while `sluice host` runs a session's
-    /// command on this thread (the change
-    /// `sluice-host-runs-a-sessions-checks`, design D2).
+    /// command on this thread.
     static RUN_ENV: std::sync::Mutex<Option<BTreeMap<String, String>>> =
         const { std::sync::Mutex::new(None) };
 }
 
 /// The variables of this process's environment that a run keeps: what a
-/// session's command sends `sluice host` as its caller's (design D2).
+/// session's command sends `sluice host` as its caller's.
 pub fn run_env_here() -> BTreeMap<String, String> {
     std::env::vars()
         .filter(|(k, _)| run_keeps(k) || DOCKER.contains(&k.as_str()))
@@ -1041,8 +1030,7 @@ pub fn run_env_here() -> BTreeMap<String, String> {
 }
 
 /// Run `f` with `env` as the caller's run variables on this thread: a run
-/// started in it takes those of `env` in place of this process's own
-/// (design D2).
+/// started in it takes those of `env` in place of this process's own.
 pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> T {
     let before = RUN_ENV.with(|c| c.locked().replace(env));
     let ran = f();
@@ -1050,9 +1038,8 @@ pub fn with_run_env<T>(env: BTreeMap<String, String>, f: impl FnOnce() -> T) -> 
     ran
 }
 
-/// The run variables a run started on this thread takes: the caller's
-/// where a session's command runs on it, else this process's own (design
-/// D2).
+/// The run variables a run started on this thread takes: the caller's where
+/// a session's command runs on it, else this process's own.
 fn run_vars() -> BTreeMap<String, String> {
     RUN_ENV
         .with(|c| c.locked().clone())
@@ -1067,23 +1054,24 @@ fn run_var(name: &str) -> Option<String> {
     }
 }
 
-/// 135 (design D3): what a development shell sets that the host process
-/// keeps none of, by prefix, whatever else would keep it: the shell's own
-/// settings name the shell's working copy, which no repository the host
-/// process holds is (rule core.1 keeps their names here).
+/// What a development shell sets that the host process keeps none of, by
+/// prefix, whatever else would keep it: the shell's own settings name the
+/// shell's working copy, which no repository the host process holds is. Their
+/// names stay here, in the check profile, since no code outside a profile
+/// names a tool (`each-seam-is-bound-by-naming-one-profile`).
 pub const SHELL_ONLY: [&str; 5] = ["DEVENV_", "DIRENV_", "IN_NIX_SHELL", "NIX_", "MOON_"];
 
 /// Whether sluice sets `name` for every run itself: what it keeps of its
 /// own environment, the locale's `LC_*` and its own `SLUICE_*`. A host's
-/// cache declares none of them, so none is silently replaced (35).
+/// cache declares none of them, so none is silently replaced.
 pub fn sets_itself(name: &str) -> bool {
     KEEP.contains(&name) || name.starts_with("LC_") || name.starts_with("SLUICE_")
 }
 
 /// The command's environment: what a check may need of sluice's own
 /// (`KEEP`), the place's paths, the variables the host's `caches` declare,
-/// and nothing else that names another place or tool (35): no `GIT_*`,
-/// other `MOON_*`, `DEVENV_*` or `DIRENV_*`.
+/// and nothing else that names another place or tool: no `GIT_*`, other
+/// `MOON_*`, `DEVENV_*` or `DIRENV_*`.
 fn environment(
     request: &RunRequest,
     jobs: usize,
@@ -1102,15 +1090,15 @@ fn environment(
         request.place.tmp.to_string_lossy().into(),
     );
     env.insert("SLUICE_JOBS".into(), jobs.to_string());
-    // 31: the place's short name and its ports.
+    // The place's short name and its ports.
     env.extend(request.place.env.clone());
-    // 35: the host's caches, as its config declares them; none of them is
-    // a variable sluice sets itself (`sets_itself`).
+    // The host's caches, as its config declares them; none of them is a
+    // variable sluice sets itself (`sets_itself`).
     for cache in caches {
         env.extend(cache.env.clone());
     }
     // The container engine's client finds the engine as the user's does,
-    // over TLS where the user's would (design D5).
+    // over TLS where the user's would.
     if request.limits.docker {
         for k in DOCKER {
             if let Some(v) = run_var(k) {
@@ -1122,8 +1110,8 @@ fn environment(
 }
 
 /// A run's command's environment: [`environment`], with `telemetry`, the
-/// variables that join what the checks export to the round (ADR 0014),
-/// and, under the sandbox, `TMPDIR` the place's scratch.
+/// variables that join what the checks export to the round, and, under the
+/// sandbox, `TMPDIR` the place's scratch.
 fn run_environment(
     request: &RunRequest,
     jobs: usize,
@@ -1139,9 +1127,9 @@ fn run_environment(
     env
 }
 
-/// 35: a cache whose `dir` is the run's checkout, holds it or lies inside
-/// it would let one checkout write another's; the run is refused before
-/// anything of it runs (design D2).
+/// A cache whose `dir` is the run's checkout, holds it or lies inside it
+/// would let one checkout write another's; the run is refused before
+/// anything of it runs.
 fn outside_checkout(checkout: &Path, caches: &[HostCache]) -> Result<()> {
     let checkout = resolved(checkout);
     for cache in caches {
@@ -1183,8 +1171,8 @@ fn resolved(path: &Path) -> PathBuf {
     }
 }
 
-/// Design D5: where a run with `docker = true` reaches the container
-/// engine, and where the engine is looked for.
+/// Where a run with `docker = true` reaches the container engine, and where
+/// the engine is looked for.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Endpoint {
     /// A unix socket, by its path.
@@ -1198,7 +1186,7 @@ pub enum Endpoint {
 }
 
 /// How the engine's client speaks TLS to it, as `DOCKER_TLS_VERIFY`,
-/// `DOCKER_TLS` and `DOCKER_CERT_PATH` say (design D5).
+/// `DOCKER_TLS` and `DOCKER_CERT_PATH` say.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EngineTls {
     /// The engine's certificate is verified against `ca.pem`.
@@ -1229,11 +1217,10 @@ impl Endpoint {
 }
 
 /// The container engine's endpoints a run with `docker = true` may reach,
-/// and the ones the engine is looked for at (design D2, D5): those
-/// [`ENGINE_SOCKETS_VAR`] names where it is set, else `DOCKER_HOST`'s, a
-/// unix socket or a TCP address, and the usual places engines on macOS
-/// put their sockets; each socket by the path given and the path it
-/// resolves to.
+/// and the ones the engine is looked for at: those [`ENGINE_SOCKETS_VAR`]
+/// names where it is set, else `DOCKER_HOST`'s, a unix socket or a TCP
+/// address, and the usual places engines on macOS put their sockets; each
+/// socket by the path given and the path it resolves to.
 pub fn engine_endpoints() -> Vec<Endpoint> {
     let tls = engine_tls();
     let mut found = Vec::new();
@@ -1293,10 +1280,10 @@ fn listed(v: &str) -> Vec<&str> {
     out
 }
 
-/// How the engine's client speaks TLS where it is reached by TCP:
-/// verifying the engine under `DOCKER_TLS_VERIFY`, not under `DOCKER_TLS`
-/// alone, with the files of `DOCKER_CERT_PATH`, else of `~/.docker`; `None`
-/// where neither is set (design D5).
+/// How the engine's client speaks TLS where it is reached by TCP: verifying
+/// the engine under `DOCKER_TLS_VERIFY`, not under `DOCKER_TLS` alone, with
+/// the files of `DOCKER_CERT_PATH`, else of `~/.docker`; `None` where
+/// neither is set.
 fn engine_tls() -> Option<EngineTls> {
     let set = |k: &str| run_var(k).is_some_and(|v| !v.is_empty());
     let verify = set("DOCKER_TLS_VERIFY");
@@ -1315,8 +1302,8 @@ fn engine_tls() -> Option<EngineTls> {
 
 /// The endpoint `DOCKER_HOST` names, as the engine's client reads it:
 /// `unix://<path>`, or `tcp://<host>[:<port>]`, the port 2376 over TLS and
-/// 2375 without where none is given; `None` for any other scheme
-/// (`ssh://`, `npipe://`), which the look does not read (design D5).
+/// 2375 without where none is given; `None` for any other scheme (`ssh://`,
+/// `npipe://`), which the look does not read.
 pub fn docker_host(value: &str, tls: Option<EngineTls>) -> Option<Endpoint> {
     if let Some(path) = value.strip_prefix("unix://") {
         return Some(Endpoint::Unix(path.into()));
@@ -1344,35 +1331,33 @@ pub fn docker_host(value: &str, tls: Option<EngineTls>) -> Option<Endpoint> {
     })
 }
 
-/// The tests' way to name where a fake container engine listens, as a
-/// list of unix sockets' paths and `tcp://` addresses: where set, these
-/// replace the host's endpoints both where the engine is looked for and
-/// where the sandbox lets a run reach it, so the look finds only what the
-/// run would reach (design D2, D5). A host names its engine by
-/// `DOCKER_HOST`.
+/// The tests' way to name where a fake container engine listens, as a list
+/// of unix sockets' paths and `tcp://` addresses: where set, these replace
+/// the host's endpoints both where the engine is looked for and where the
+/// sandbox lets a run reach it, so the look finds only what the run would
+/// reach. A host names its engine by `DOCKER_HOST`.
 pub const ENGINE_SOCKETS_VAR: &str = "SLUICE_ENGINE_SOCKETS";
 
 /// The link NixOS and nix-darwin keep to the active system's store path,
-/// pointed at another by every switch (84, record 0097; design D1). A host
-/// where it is no link is one Nix doesn't manage, and nothing of its
-/// system is read.
+/// pointed at another by every switch. A host where it is no link is one
+/// Nix doesn't manage, and nothing of its system is read.
 pub const SYSTEM_LINK: &str = "/run/current-system";
 
 /// The tests' way to name the link the active system is read from, in
-/// place of [`SYSTEM_LINK`], as [`ENGINE_SOCKETS_VAR`] names the engine's
-/// sockets (design D8).
+/// place of [`SYSTEM_LINK`], as [`ENGINE_SOCKETS_VAR`] names the
+/// engine's sockets.
 pub const SYSTEM_LINK_VAR: &str = "SLUICE_SYSTEM_LINK";
 
-/// 84, record 0097 (design D1): the store path `link` names, read as a
-/// link and nothing more, no command run (rule core.37); `None` where it
-/// is no link, or cannot be read.
+/// The store path `link` names, read as a link and nothing more, no command
+/// run; `None` where it is no link, or cannot be read.
 fn nix_system(link: &Path) -> Option<PathBuf> {
     std::fs::read_link(link).ok()
 }
 
-/// 84, 114, record 0097 (design D4, D5): the words of a switch, where the
-/// run noted a system as it `began` and the link names another `now`;
-/// `None` where it noted none, the link names none now, or both name one.
+/// The words of a switch of the host's system during a run
+/// (`a-run-the-hosts-system-switched-under-has-no-outcome`), where the run
+/// noted a system as it `began` and the link names another `now`; `None`
+/// where it noted none, the link names none now, or both name one.
 fn switch(began: Option<&Path>, now: Option<&Path>) -> Option<String> {
     let (from, to) = (began?, now?);
     (from != to).then(|| {
@@ -1385,17 +1370,17 @@ fn switch(began: Option<&Path>, now: Option<&Path>) -> Option<String> {
 }
 
 /// How long the engine look waits for an endpoint to take its connection,
-/// and again for its answer (design D2).
+/// and again for its answer.
 const ENGINE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// 84, record 0074 (design D2, D5): `None` when a container engine answers
-/// at one of `endpoints`, by the Docker Engine API's `GET /_ping` over each
-/// unix socket that exists and each TCP address, the first answering `200`
-/// ending the look; otherwise why not, beginning with what is missing
-/// (design D3): `no container engine answers: `, then each endpoint tried
-/// with what it said, or, where none was, the paths looked at. It runs as
-/// the process that would run the checks, so it finds what their run would
-/// reach. Each ping reaches its engine by `transport`.
+/// `None` when a container engine answers at one of `endpoints`, by the
+/// Docker Engine API's `GET /_ping` over each unix socket that exists
+/// and each TCP address, the first answering `200` ending the look;
+/// otherwise why not, beginning with what is missing: `no container
+/// engine answers: `, then each endpoint tried with what it said, or,
+/// where none was, the paths looked at. It runs as the process that
+/// would run the checks, so it finds what their run would reach. Each
+/// ping reaches its engine by `transport`.
 fn engine_unmet_over(transport: &dyn engine::Transport, endpoints: &[Endpoint]) -> Option<String> {
     let mut said = Vec::new();
     let mut looked = std::collections::BTreeSet::new();
@@ -1502,7 +1487,7 @@ fn io_words(e: &std::io::Error, wait: &str) -> String {
 
 /// `GET /_ping` at the TCP address `host:port`, plain or over `tls`: `Ok`
 /// when it answers `200`, else what it did, in words. The look is one try:
-/// it asks the host's engine, not a remote (rule core.29).
+/// it asks the host's engine, not a remote.
 fn ping_tcp(host: &str, port: u16, tls: Option<&EngineTls>) -> Result<(), String> {
     let wait = format!("{}s", ENGINE_WAIT.as_secs());
     let mut config = ureq::Agent::config_builder()
@@ -1544,9 +1529,9 @@ fn tcp_words(e: ureq::Error, wait: &str) -> String {
     }
 }
 
-/// The TLS the engine's client speaks (design D5): its certificate and key
-/// from `cert.pem` and `key.pem` where they are, and the engine verified
-/// against `ca.pem` where `verify` asks, else not verified.
+/// The TLS the engine's client speaks: its certificate and key from
+/// `cert.pem` and `key.pem` where they are, and the engine verified against
+/// `ca.pem` where `verify` asks, else not verified.
 fn engine_tls_config(tls: &EngineTls) -> Result<ureq::tls::TlsConfig, String> {
     use ureq::tls::{parse_pem, ClientCert, PemItem, RootCerts, TlsConfig};
     let read = |name: &str| {
@@ -1578,11 +1563,11 @@ fn engine_tls_config(tls: &EngineTls) -> Result<ureq::tls::TlsConfig, String> {
     Ok(config.build())
 }
 
-/// A path by the path given and, where it differs, the path it resolves
-/// to through its nearest directory that exists ([`resolved`]): Seatbelt
-/// matches resolved paths, and `/var` is `/private/var`, so a path not
-/// made yet under a link is matched where it will lie once made (record
-/// 0105). sluice makes nothing of it.
+/// A path by the path given and, where it differs, the path it resolves to
+/// through its nearest directory that exists ([`resolved`]): Seatbelt
+/// matches resolved paths, and `/var` is `/private/var`, so a path not made
+/// yet under a link is matched where it will lie once made. sluice makes
+/// nothing of it.
 fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     let mut paths = vec![path.to_path_buf()];
     let real = resolved(path);
@@ -1592,22 +1577,17 @@ fn given_and_resolved(path: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// The Seatbelt profile of a run in `place`, and its grant: its checkout
-/// and scratch directory writable, each `dir` of the host's `caches`, and
-/// each folder of `shared`, where the runner keeps what it shares between
-/// runs, moon's store and its task archives, where it lies outside them
-/// (C.2 sandbox row as amended at agentplot/blueprints 0c38f24; record
-/// 0105; rule core.9; design D3 of the change
-/// `the-gate-sandbox-lets-the-tools-write`); the container
-/// engine's `engines`, its sockets and its TCP addresses, reachable when
-/// `limits` allow it (ADR 0016; design D5), and each `socket` of the
-/// caches, whatever the network (35; design D4). The grant names each
-/// shared folder a `<cache>`, as a declared cache is (design D1). Each refusal
-/// rule carries `mark`, the run's (139; design D4 of the change
-/// `a-check-its-executor-refused-has-no-outcome`). `user_tmp` is the
-/// user's own temporary directory, as [`user_tmp`] reads it of the
-/// system: the caller reads it, so the profile renders from what it is
-/// given.
+/// The Seatbelt profile of a run in `place`, and its grant
+/// (`a-sandboxed-run-writes-only-where-its-profile-allows`): its checkout and
+/// scratch directory writable, each `dir` of the host's `caches`, and each
+/// folder of `shared`, where the runner keeps what it shares between runs,
+/// moon's store and its task archives, where it lies outside them; the
+/// container engine's `engines`, its sockets and its TCP addresses, reachable
+/// when `limits` allow it, and each `socket` of the caches, whatever the
+/// network. The grant names each shared folder a `<cache>`, as a declared
+/// cache is. Each refusal rule carries `mark`, the run's. `user_tmp` is the
+/// user's own temporary directory, as [`user_tmp`] reads it of the system: the
+/// caller reads it, so the profile renders from what it is given.
 #[allow(clippy::too_many_arguments)]
 fn sandbox_profile(
     place: &Place,
@@ -1641,11 +1621,10 @@ fn sandbox_reach(
         (Role::Place, resolved(&place.path)),
         (Role::Scratch, resolved(&place.tmp)),
     ];
-    // Record 0105: the store the run records, the one its proof is read
-    // from, and design D3: the folder the runner keeps its task archives
-    // in, wherever a link leads it. One in the checkout or its scratch
-    // adds nothing, so such a run's profile is the one it is given with
-    // none (rule core.34).
+    // The store the run records, the one its proof is read from, and the
+    // folder the runner keeps its task archives in, wherever a link leads
+    // it. One in the checkout or its scratch adds nothing, so such a run's
+    // profile is the one it is given with none.
     for folder in shared {
         let real = resolved(folder);
         if !writable.iter().any(|(_, w)| real.starts_with(w)) {
@@ -1697,19 +1676,17 @@ fn sandbox_reach(
     }
 }
 
-/// Design D2 of the change `the-gate-sandbox-lets-the-tools-write`: what a
-/// run's command is told of the network, `PROTO_OFFLINE=1` where the
-/// sandbox holds it from the network, so proto and moon take themselves
-/// for offline and ask no host whether they are, which the sandbox would
+/// What a run's command is told of the network, `PROTO_OFFLINE=1` where the
+/// sandbox holds it from the network, so proto and moon take themselves for
+/// offline and ask no host whether they are, which the sandbox would
 /// refuse; nothing where the run may reach the network.
 fn offline(kind: Kind, network: Option<Network>) -> Option<(String, String)> {
     let held = matches!(network, Some(Network::Denied | Network::Localhost));
     (kind == Kind::Sandbox && held).then(|| ("PROTO_OFFLINE".to_string(), "1".to_string()))
 }
 
-/// Design D4: a run's mark, `sluice-run:` and 16 hex characters of the
-/// SHA-256 of its directory and the time it started, so no two runs share
-/// one.
+/// A run's mark, `sluice-run:` and 16 hex characters of the SHA-256 of its
+/// directory and the time it started, so no two runs share one.
 fn run_mark(dir: &Path, started_ms: i64) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -1723,8 +1700,8 @@ fn run_mark(dir: &Path, started_ms: i64) -> String {
     format!("sluice-run:{hex}")
 }
 
-/// Design D5: the watch a sandboxed run's supervisor keeps its sandbox's
-/// reports with, `log` streaming every report of `mark`.
+/// The watch a sandboxed run's supervisor keeps its sandbox's reports with,
+/// `log` streaming every report of `mark`.
 fn watch_argv(log: &Path, mark: &str) -> Vec<String> {
     vec![
         log.to_string_lossy().into_owned(),
@@ -1744,9 +1721,8 @@ fn release_argv(tests: &Settings) -> Result<Option<Vec<String>>> {
     command_setting(tests, "release")
 }
 
-/// Session-runs-1 clause 95, record 0120 as amended 2026-11-17: whether
-/// the policy's `[tests]` name a release command, read from them alone,
-/// so a release that has none makes and runs nothing.
+/// Whether the policy's `[tests]` name a release command, read from them
+/// alone, so a release that has none makes and runs nothing.
 pub fn names_release(tests: &Settings) -> Result<bool> {
     Ok(release_argv(tests)?.is_some())
 }
@@ -1776,12 +1752,11 @@ fn not_run_exits(tests: &Settings) -> Result<Vec<i32>> {
     }
 }
 
-/// Session-runs-1 clause 95: the release command of `place` as the
-/// policy's `[tests]` and limits state it now, under the same executor,
-/// toolchain and environment its runs had, ports and the host's `caches`
-/// included; `None` when the policy names no release command. What the
-/// toolchain and the executor write goes in `dir`, and its toolchain is
-/// entered through `processes`.
+/// The release command of `place` as the policy's `[tests]` and limits
+/// state it now, under the same executor, toolchain and environment its
+/// runs had, ports and the host's `caches` included; `None` when the policy
+/// names no release command. What the toolchain and the executor write goes
+/// in `dir`, and its toolchain is entered through `processes`.
 pub fn release_request(
     place: &Place,
     tests: &Settings,
@@ -1815,8 +1790,8 @@ pub fn release_request(
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let script = dir.join("toolchain.sh");
-    // 95: the working copy was equipped by the run it releases; the
-    // release enters its toolchain alone.
+    // The working copy was equipped by the run it releases; the release
+    // enters its toolchain alone.
     if let Some(argv) = &tool_argv {
         let step = toolchain(argv, &place.path, &env, &script, programs)?;
         if !step.passed {
@@ -1920,7 +1895,7 @@ impl Drop for Scratch {
     }
 }
 
-/// 140: a detached worktree of the repository whose common directory is
+/// A detached worktree of the repository whose common directory is
 /// `common`, made with no hook run, for the runner's affected reading
 /// alone, and removed when it is dropped. No place: nothing runs in it but
 /// the runner's query.
@@ -1997,7 +1972,7 @@ pub fn hostname() -> String {
 
 impl Tests for Checks {
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle> {
-        // 71 (rule core.49): the room its part holds, or none it honours.
+        // The room its part holds, or none it honours.
         let Some(mut begun) = Begun::of(part) else {
             return Err(AtBound.into());
         };
@@ -2005,11 +1980,11 @@ impl Tests for Checks {
             .ok_or_else(|| anyhow!("[tests] names no runner: \"moon\" or \"command\""))?
             .to_string();
         toolchain_argv(&request.tests)?;
-        // 84: refuse before anything runs.
+        // Refuse before anything runs.
         let kind = choose(&request.limits)?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
         let jobs = self.instance.jobs();
-        // ADR 0014: what the checks export is found beside the round.
+        // What the checks export is found beside the round.
         let telemetry = crate::telemetry::run_env(&[
             ("sluice.place", &request.place.name),
             ("sluice.revision", request.revision.as_str()),
@@ -2017,8 +1992,7 @@ impl Tests for Checks {
         let run_env =
             |caches: &[HostCache]| run_environment(request, jobs, caches, kind, telemetry.clone());
         let env = run_env(&self.instance.caches);
-        // A session's place takes a new run each time, and keeps the last
-        // (session-runs-1 clause 94).
+        // A session's place takes a new run each time, and keeps the last.
         let session = crate::runs::is_session(&request.place.name);
         let name = &if session {
             self.runs.next_run(&request.place.name)?
@@ -2026,24 +2000,23 @@ impl Tests for Checks {
             request.place.name.clone()
         };
         let dir = self.runs.prepare(name)?;
-        // 71: its part's entry names the run from now, its hold keeping it
+        // Its part's entry names the run from now, its hold keeping it
         // counted until the run's supervisor holds the run directory.
         begun.begin(&request.place.name, &dir)?;
-        // 84, record 0097 (design D2): the host's system as the run
-        // begins, before its checkout is equipped, so a switch while it is
-        // equipped is one during the run.
+        // The host's system as the run begins, before its checkout is
+        // equipped, so a switch while it is equipped is one during the run.
         let system = nix_system(&self.system_link());
         let script = dir.join("toolchain.sh");
-        // 147: equipped up to the version check before the runner is
-        // asked anything, and through the setup only where it runs a check.
+        // Equipped up to the version check before the runner is asked
+        // anything, and through the setup only where it runs a check.
         let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.programs())?;
         equipping.ready(Through::Reading)?;
         let cx = equipping.context();
         let sourced = cx.toolchain.is_some();
         let not_run = not_run_exits(&request.tests)?;
-        // 89, 98: a request's command runs in place of the runner's
-        // checks, in a working copy equipped by the runner `[tests]`
-        // names (147), and plans as the command runner does.
+        // A request's command runs in place of the runner's checks, in a
+        // working copy equipped by the runner `[tests]` names, and plans as
+        // the command runner does.
         let command = match (&request.command, runner.as_str()) {
             (Some(command), _) => Some(command.as_str()),
             (None, "command") => Some(
@@ -2091,18 +2064,18 @@ impl Tests for Checks {
             let r: Vec<&str> = r.iter().map(String::as_str).collect();
             cx.argv(&r)
         });
-        // 35: a run holding a cold test, and its release, are given none of
-        // the host's caches. What ran to set it up, the toolchain and the
-        // runner's own queries, had them and ran no test (design D5).
+        // A run holding a cold test, and its release, are given none of the
+        // host's caches. What ran to set it up, the toolchain and the
+        // runner's own queries, had them and ran no test.
         let caches: &[HostCache] = if plan.cold {
             &[]
         } else {
             &self.instance.caches
         };
         let env = if plan.cold { run_env(caches) } else { env };
-        // Design D8 (C.2 moon, 35): where moon keeps this run's manifests,
-        // as moon finds it when it starts, from the environment its command
-        // starts in: the run's, cold or not, with the toolchain sourced.
+        // Where moon keeps this run's manifests, as moon finds it when it
+        // starts, from the environment its command starts in: the run's,
+        // cold or not, with the toolchain sourced.
         let store = match runner.as_str() {
             "moon" => {
                 let command = Context {
@@ -2119,8 +2092,8 @@ impl Tests for Checks {
             }
             _ => None,
         };
-        // Design D3: the folder moon keeps its task archives in, beside
-        // its store, so a run's archive is kept where its link leads.
+        // The folder moon keeps its task archives in, beside its store, so
+        // a run's archive is kept where its link leads.
         let archives = match runner.as_str() {
             "moon" => Some(super::moon::archives(&request.place.path)),
             _ => None,
@@ -2130,16 +2103,16 @@ impl Tests for Checks {
             .chain(&archives)
             .map(PathBuf::as_path)
             .collect();
-        // Design D2: a run the policy holds from the network is told so in
-        // proto's own word, so moon and the tools proto runs ask no host
-        // whether they are offline, which the sandbox refuses. Equipping,
-        // outside the executor, is not told.
+        // A run the policy holds from the network is told so in proto's own
+        // word, so moon and the tools proto runs ask no host whether they
+        // are offline, which the sandbox refuses. Equipping, outside the
+        // executor, is not told.
         let mut env = env;
         env.extend(offline(kind, request.limits.network));
         let docker = request.limits.docker;
         let started_ms = chrono::Utc::now().timestamp_millis();
-        // Design D4, D5: a sandboxed run's mark, and the watch that keeps
-        // its sandbox's reports of it.
+        // A sandboxed run's mark, and the watch that keeps its sandbox's
+        // reports of it.
         let (mark, watch) = match kind {
             Kind::Open => (None, None),
             Kind::Sandbox => {
@@ -2157,7 +2130,7 @@ impl Tests for Checks {
                 memory: None,
                 network: None,
                 docker,
-                // Design D1: every open run's.
+                // Every open run's.
                 grant: Some("open:1".into()),
             },
             Kind::Sandbox => {
@@ -2168,9 +2141,9 @@ impl Tests for Checks {
                     &request.limits,
                     &plan.stamps,
                     caches,
-                    // Record 0105: the store the run's record names,
-                    // and its release's, which runs under this profile;
-                    // design D3: moon's task archives.
+                    // The store the run's record names, and its
+                    // release's, which runs under this profile; and
+                    // moon's task archives.
                     &shared,
                     match request.limits.docker {
                         true => self.engines(),
@@ -2198,7 +2171,7 @@ impl Tests for Checks {
                     memory: None,
                     network: network.filter(|n| *n != Network::Allowed),
                     docker,
-                    // Design D1: the profile it ran under, by role.
+                    // The profile it ran under, by role.
                     grant: Some(written.grant),
                 }
             }
@@ -2237,10 +2210,10 @@ impl Tests for Checks {
         Ok(RunHandle(name.clone()))
     }
 
-    /// 84, 87, record 0074 (design D2): a limit the executor cannot hold,
-    /// in the words its start would refuse it with, before any socket is
-    /// looked at; then, for a run that may reach the container engine, one
-    /// that answers where the run would reach it.
+    /// A limit the executor cannot hold, in the words its start would refuse
+    /// it with, before any socket is looked at; then, for a run that may
+    /// reach the container engine, one that answers where the run would reach
+    /// it (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     fn unmet(&self, limits: &Limits) -> Result<Option<String>> {
         if let Err(refused) = choose(limits) {
             return Ok(Some(format!("{refused:#}")));
@@ -2251,9 +2224,8 @@ impl Tests for Checks {
         Ok(engine_unmet_over(self.engine.as_ref(), &self.engines()))
     }
 
-    /// 84, 114, record 0097 (design D3, D4): the system the run noted as
-    /// it began against the one the link names now; nothing read where the
-    /// run noted none.
+    /// The system the run noted as it began against the one the link names
+    /// now; nothing read where the run noted none.
     fn switched(&self, run: &RunHandle) -> Result<Option<String>> {
         let request = self.runs.request(&run.0)?;
         let meta: Meta = serde_json::from_value(request.meta.clone())
@@ -2267,12 +2239,12 @@ impl Tests for Checks {
         ))
     }
 
-    /// 139, record 0072 (design D6): what the sandbox refused the run,
-    /// read from the reports of the run's mark its watch kept, and from
-    /// nothing a check printed (rule core.35). An open run, which carries
-    /// no mark, answers `None`; a watch
-    /// that was not ready, or a report that cannot be read, `Unread` with
-    /// its words. It runs nothing, so reading a run again reads the same.
+    /// What the sandbox refused the run, read from the reports of the run's
+    /// mark its watch kept, and from nothing a check printed
+    /// (`a-refusal-is-read-from-the-executors-own-report`). An open run,
+    /// which carries no mark, answers `None`; a watch that was not ready,
+    /// or a report that cannot be read, `Unread` with its words. It runs
+    /// nothing, so reading a run again reads the same.
     fn refused(&self, run: &RunHandle) -> Result<Refusals> {
         let request = self.runs.request(&run.0)?;
         let meta: Meta = serde_json::from_value(request.meta.clone())
@@ -2299,9 +2271,9 @@ impl Tests for Checks {
         })
     }
 
-    /// Record 0122 (design D3): the supervisor's run for the checkout, by
-    /// its own files ([`crate::runs::Runs::found`]); a session's place,
-    /// whose runs are each their own, has none to find.
+    /// The supervisor's run for the checkout, by its own files
+    /// ([`crate::runs::Runs::found`]); a session's place, whose runs are
+    /// each their own, has none to find.
     fn found(&self, place: &str) -> Result<Option<Found>> {
         if crate::runs::is_session(place) {
             return Ok(None);
@@ -2323,7 +2295,7 @@ impl Tests for Checks {
         let request = self.runs.request(&run.0)?;
         let meta: Meta = serde_json::from_value(request.meta.clone())
             .with_context(|| format!("reading run {}", run.0))?;
-        // Could-not-run-1 114: a runner that never started judged nothing.
+        // A runner that never started judged nothing.
         let mut detail = None;
         let mut dependencies = Vec::new();
         let mut failed_by = Vec::new();
@@ -2331,10 +2303,10 @@ impl Tests for Checks {
             Some(e) => (Vec::new(), could_not_start(&meta, e)),
             None => match meta.runner.as_str() {
                 "moon" => {
-                    // 66: in a run its time limit ended, nothing is read
+                    // In a run its time limit ended, nothing is read
                     // through a dependency, since one the limit ended
-                    // reports the exit it took on the signal, which is no
-                    // fail (149).
+                    // reports the exit it took on the signal, which is
+                    // no fail.
                     let none = BTreeMap::new();
                     let deps = if ended.timed_out { &none } else { &meta.deps };
                     let read =
@@ -2348,9 +2320,9 @@ impl Tests for Checks {
             },
         };
         let missing: Vec<String> = if ended.timed_out {
-            // Time-limit-1 66: what ended before the limit keeps its
-            // outcome; a task the limit cut off has none, and is named as
-            // left without one. One never started is not named.
+            // What ended before the limit keeps its outcome; a task the
+            // limit cut off has none, and is named as left without one. One
+            // never started is not named.
             match (meta.runner.as_str(), request.limit) {
                 ("moon", Some(limit)) => {
                     let started = meta.started_ms;
@@ -2405,8 +2377,8 @@ impl Tests for Checks {
         Ok(self.instance.bound)
     }
 
-    /// 88 (design D5): to the launcher of the pool's kind; a kind no
-    /// launcher is bound for starts nothing, naming the kind.
+    /// To the launcher of the pool's kind; a kind no launcher is bound for
+    /// starts nothing, naming the kind.
     fn launch(&self, launch: &sluice_seams::Launch) -> Result<()> {
         match self.pools.get(&launch.kind.0) {
             Some(p) => p.launch(launch),
@@ -2433,7 +2405,8 @@ impl Tests for Checks {
         match self.pools.get(&kind.0) {
             Some(p) => p.job(kind, runners, claim, remote),
             // A host that cannot ask the pool reads its jobs as waiting: a
-            // claim lapses only by what is known of it (77).
+            // claim lapses only by what is known of it
+            // (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
             None => Ok(sluice_seams::Job::Queued),
         }
     }
@@ -2457,34 +2430,28 @@ impl Tests for Checks {
         self.host_count()?.running()
     }
 
-    /// A command runner's one key is sluice's own, so every task is
-    /// proven. A moon task's key is checked against the candidate's tree
-    /// by its manifest, read where the run's moon kept it, in the checkout
-    /// or in the shared store moon's own settings place it (C.2 moon row;
-    /// rule core.9): each manifest the walk needs, the key's own and each
-    /// dependency's, is read in the store the run's record names and,
-    /// where that store is not the checkout's own `.moon/cache` and lacks
-    /// it, in the checkout's own, which this run's moon alone writes
-    /// (design D9; design D1 of the change
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`). Either is held
-    /// to the same proof by its content.
+    /// A command runner's one key is sluice's own, so every task is proven.
+    /// A moon task's key is checked against the candidate's tree by its
+    /// manifest, read where the run's moon kept it, in the checkout or in
+    /// the shared store moon's own settings place it: each manifest the
+    /// walk needs, the key's own and each dependency's, is read in the
+    /// store the run's record names and, where that store is not the
+    /// checkout's own `.moon/cache` and lacks it, in the checkout's own,
+    /// which this run's moon alone writes. Either is held to the same proof
+    /// by its content.
     ///
     /// A ran check that passed whose manifest, or a dependency's, is
     /// missing there is unkept: the run kept no proof of it, which says
-    /// nothing of the work, so it is not warned of and has no outcome
-    /// (114; record 0105; the change `a-pass-nothing-proves-blames-no-one`,
-    /// design D2 to D4). It names the missing manifest's key, and its
-    /// reason whose manifest is missing, the record's store and what that
-    /// store says of itself, read from the store with nothing run, never
-    /// from what moon printed (rule core.35; design D3 of
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`). A fail, a task
-    /// a check was failed by (149) and a replay (108) are never unkept.
+    /// nothing of the work, so it is not warned of and has no outcome. It
+    /// names the missing manifest's key, and its reason whose manifest is
+    /// missing, the record's store and what that store says of itself, read
+    /// from the store with nothing run, never from what moon printed. A
+    /// fail, a task a check was failed by and a replay are never unkept.
     ///
-    /// Every other key the check refuses is one the tree does not bear
-    /// out, in neither list and warned of; one refused for a cause other
-    /// than a missing manifest is answered in `refused` with its key and
-    /// the check's words for why, so the submission blamed for it says why
-    /// (C.6, 20; design D5).
+    /// Every other key the check refuses is one the tree does not bear out,
+    /// in neither list and warned of; one refused for a cause other than a
+    /// missing manifest is answered in `refused` with its key and the
+    /// check's words for why, so the submission blamed for it says why.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof> {
         let meta: Meta = serde_json::from_value(self.runs.request(&run.0)?.meta)
             .with_context(|| format!("reading run {}", run.0))?;
@@ -2507,12 +2474,11 @@ impl Tests for Checks {
         let tree = super::moon::Tree::new(&meta.place, &meta.revision);
         let read = |p: &str| tree.file(p);
         let walk = super::moon::Walk::new(&blob, &read);
-        // A task a check was failed by is no check of the run (149).
+        // A task a check was failed by is no check of the run.
         let checks = report.tasks.iter().map(|t| (t, true));
         let dependencies = report.dependencies.iter().map(|t| (t, false));
         let mut proof = Proof::default();
-        // Design D3 of `a-signed-run-without-a-sandbox-proves-its-passes`:
-        // how many of the run's keys moon kept a manifest of, in either
+        // How many of the run's keys moon kept a manifest of, in either
         // store, read once a pass is found unkept.
         let kept = std::cell::OnceCell::new();
         for (t, check) in checks.chain(dependencies) {
@@ -2569,11 +2535,10 @@ impl Tests for Checks {
         Ok(proof)
     }
 
-    /// Record 0119 (design D11; 109): for a moon run, each manifest its
-    /// keys' walk reads, the key's own and each dependency's, from the
-    /// stores [`proven`] reads, under `blobs/` as moon's store keeps them,
-    /// so the sign job holds each key to the same proof by its content with
-    /// nothing run.
+    /// For a moon run, each manifest its keys' walk reads, the key's own
+    /// and each dependency's, from the stores [`proven`] reads, under
+    /// `blobs/` as moon's store keeps them, so the sign job holds each key
+    /// to the same proof by its content with nothing run.
     ///
     /// [`proven`]: Tests::proven
     fn keep_proof(&self, run: &RunHandle, report: &RunReport, dir: &Path) -> Result<()> {
@@ -2611,13 +2576,13 @@ impl Tests for Checks {
         Ok(())
     }
 
-    /// Record 0119 (design D11; 78, 109; rule core.9): each key of a run
-    /// job's `report` checked against the tree of `revision`, which this
-    /// repository holds, by the manifests the job kept in `dir`, as
-    /// [`proven`] checks a run's own: a command runner's keys are sluice's
-    /// own; a moon key whose manifest the job kept none of is unkept where
-    /// it is a ran pass, and any other the tree does not bear out is
-    /// refused with why. The runner is the policy's, never the job's.
+    /// Each key of a run job's `report` checked against the tree of
+    /// `revision`, which this repository holds, by the manifests the job
+    /// kept in `dir`, as [`proven`] checks a run's own: a command runner's
+    /// keys are sluice's own; a moon key whose manifest the job kept none
+    /// of is unkept where it is a ran pass, and any other the tree does
+    /// not bear out is refused with why. The runner is the policy's, never
+    /// the job's.
     ///
     /// [`proven`]: Tests::proven
     fn proven_from(
@@ -2718,11 +2683,11 @@ impl Tests for Checks {
             .collect())
     }
 
-    /// ADR 0050: moon asked in the worktree as a run's place is set up,
-    /// the run's environment and `[tests] toolchain` included, with the
-    /// toolchain's script in a scratch directory of sluice's state, gone
-    /// once moon has answered. Outside any executor, as `plan`'s own
-    /// `moon query` is. A command runner keeps nothing out.
+    /// Moon asked in the worktree as a run's place is set up, the run's
+    /// environment and `[tests] toolchain` included, with the toolchain's
+    /// script in a scratch directory of sluice's state, gone once moon has
+    /// answered. Outside any executor, as `plan`'s own `moon query` is. A
+    /// command runner keeps nothing out.
     fn kept_out(
         &self,
         worktree: &Path,
@@ -2760,13 +2725,13 @@ impl Tests for Checks {
         Moon.kept_out(&equipping.context())
     }
 
-    /// 140: the moon runner's affected reading, in a worktree of the first
+    /// The moon runner's affected reading, in a worktree of the first
     /// change's second revision made for it under the check seam's own
     /// directory and removed once moon has answered, with the run's
     /// environment and `[tests] toolchain` set up as `kept_out` sets them
-    /// up, outside any executor. It takes no place and is admitted against
-    /// no bound: it runs no check. The command runner's one check reads
-    /// everything.
+    /// up, outside any executor. It takes no place and is admitted
+    /// against no bound: it runs no check. The command runner's one check
+    /// reads everything.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         if text(&reading.tests, "runner")? != Some("moon") || reading.pairs.is_empty() {
             return Ok(vec![Reads::Every; reading.pairs.len()]);
@@ -2806,12 +2771,11 @@ impl Tests for Checks {
         Moon.reads(&equipping.context(), &reading.pairs)
     }
 
-    /// 147: `equip.working_copy` equipped through `equip.through` in a
-    /// scratch directory of this equip's own, `.runs/equip-<pid>-<n>/`,
-    /// which no other equip names, removed before it answers, with the
-    /// environment a run there starts from, of a place named `equip` with
-    /// no ports. It takes no place and is admitted against no bound (71):
-    /// it runs no check.
+    /// `equip.working_copy` equipped through `equip.through` in a scratch
+    /// directory of this equip's own, `.runs/equip-<pid>-<n>/`, which no
+    /// other equip names, removed before it answers, with the environment a
+    /// run there starts from, of a place named `equip` with no ports. It
+    /// takes no place and is admitted against no bound: it runs no check.
     fn equip(&self, equip: &Equip) -> Result<Equipped> {
         let scratch = Scratch::make(&self.runs, "equip")?;
         let tmp = scratch.tmp();
@@ -2841,8 +2805,8 @@ impl Tests for Checks {
         Ok(equipping.equipped())
     }
 
-    /// ADR 0028: the moon runner's tasks while the run goes; the command
-    /// runner's one task is the run itself, so it says nothing.
+    /// The moon runner's tasks while the run goes; the command runner's one
+    /// task is the run itself, so it says nothing.
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
         if !matches!(self.runs.state(&run.0)?, RunState::Running) {
             return Ok(Vec::new());
@@ -2852,11 +2816,10 @@ impl Tests for Checks {
         Ok(self.moon_tasks(run, &meta))
     }
 
-    /// 153 (design D6): a finished run's checks as its runner timed them:
-    /// moon's from moon's records in the place, as [`Tests::tasks`] reads
-    /// them while the run goes (ADR 0028), and the `command` runner's one
-    /// check from the run's own start and end; nothing for a run still
-    /// going or lost.
+    /// A finished run's checks as its runner timed them: moon's from moon's
+    /// records in the place, as [`Tests::tasks`] reads them while the run
+    /// goes, and the `command` runner's one check from the run's own start
+    /// and end; nothing for a run still going or lost.
     fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>> {
         let RunState::Finished(ended) = self.runs.state(&run.0)? else {
             return Ok(Vec::new());
@@ -2870,8 +2833,8 @@ impl Tests for Checks {
     }
 }
 
-/// Design D8: where the moon run `run`, recorded as `meta`, keeps its
-/// manifests, which its request names.
+/// Where the moon run `run`, recorded as `meta`, keeps its manifests, which
+/// its request names.
 fn moon_store(meta: &Meta, run: &RunHandle) -> Result<PathBuf> {
     meta.store
         .clone()
@@ -2879,10 +2842,9 @@ fn moon_store(meta: &Meta, run: &RunHandle) -> Result<PathBuf> {
 }
 
 impl Checks {
-    /// ADR 0028: where each check of a moon run has got, from moon's
-    /// records in the place and the run's output, as it goes or once it
-    /// has ended; nothing for another runner's run, or one moon never
-    /// started.
+    /// Where each check of a moon run has got, from moon's records in the
+    /// place and the run's output, as it goes or once it has ended; nothing
+    /// for another runner's run, or one moon never started.
     fn moon_tasks(&self, run: &RunHandle, meta: &Meta) -> Vec<TaskProgress> {
         if meta.runner != "moon" {
             return Vec::new();
@@ -2894,9 +2856,9 @@ impl Checks {
     }
 }
 
-/// 153 (design D6): the `command` runner's one check, timed by the run's
-/// own start and end (`result.json`); none where the command could not be
-/// started, which ran nothing.
+/// The `command` runner's one check, timed by the run's own start and end
+/// (`result.json`); none where the command could not be started, which
+/// ran nothing.
 fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
     if ended.error.is_some() {
         return Vec::new();
@@ -2917,9 +2879,8 @@ fn command_timed(meta: &Meta, ended: &Ended) -> Vec<TaskProgress> {
 }
 
 /// The `command` runner's one check: its key is the command and the
-/// candidate, its outcome the exit; a run ended by its time limit
-/// observed nothing, and an exit `[tests] not_run` names judged nothing
-/// (could-not-run-1 114).
+/// candidate, its outcome the exit; a run ended by its time limit observed
+/// nothing, and an exit `[tests] not_run` names judged nothing.
 fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) {
     if ended.timed_out {
         return (Vec::new(), Vec::new());
@@ -2957,8 +2918,8 @@ fn command_result(meta: &Meta, ended: &Ended) -> (Vec<TaskResult>, Vec<NotRun>) 
     (tasks, Vec::new())
 }
 
-/// Could-not-run-1 114: each check of a run whose runner never started,
-/// which judged nothing, with why it could not start.
+/// Each check of a run whose runner never started, which judged nothing,
+/// with why it could not start.
 fn could_not_start(meta: &Meta, why: &str) -> Vec<NotRun> {
     meta.targets
         .iter()
@@ -2975,8 +2936,8 @@ pub fn not_run_reason(code: i32) -> String {
     format!("exited {code}, which [tests] not_run names: it could not run here")
 }
 
-/// Clause 119: milliseconds between two RFC 3339 times,
-/// the command runner's time for its one command.
+/// Milliseconds between two RFC 3339 times, the command runner's time for its
+/// one command.
 fn took_ms(started: &str, ended: &str) -> Option<u64> {
     let a = chrono::DateTime::parse_from_rfc3339(started).ok()?;
     let b = chrono::DateTime::parse_from_rfc3339(ended).ok()?;
@@ -3016,10 +2977,9 @@ mod tests {
         }
     }
 
-    /// 153 (design D6): a finished run of the `command` runner is timed as
-    /// its one check, from the run's own start to its end, with its
-    /// outcome; a command that fails is timed the same, and its result
-    /// takes the same time.
+    /// A finished run of the `command` runner is timed as its one check,
+    /// from the run's own start to its end, with its outcome; a command
+    /// that fails is timed the same, and its result takes the same time.
     #[test]
     fn a_command_run_is_timed_by_its_start_and_end() {
         for (exit, state, outcome) in [
@@ -3045,9 +3005,9 @@ mod tests {
         }
     }
 
-    /// Could-not-run-1 114: a check whose program could not be started
-    /// did not judge it: it is timed by nothing, and named as not run with
-    /// why it could not start, so no fail is recorded under its key.
+    /// A check whose program could not be started did not judge it: it is
+    /// timed by nothing, and named as not run with why it could not start,
+    /// so no fail is recorded under its key.
     #[test]
     fn a_check_that_could_not_start_judged_nothing() {
         let m = meta(&["true"], &[]);
@@ -3061,7 +3021,7 @@ mod tests {
         );
     }
 
-    /// 66: a run over its time limit is ended with no outcome observed.
+    /// A run over its time limit is ended with no outcome observed.
     #[test]
     fn a_run_its_limit_ended_observed_nothing() {
         let (results, not_run) =
@@ -3069,9 +3029,9 @@ mod tests {
         assert!(results.is_empty() && not_run.is_empty());
     }
 
-    /// Could-not-run-1 114: an exit the policy's `not_run` names says the
-    /// check could not run here, so no fail is under its key. Any other
-    /// exit is the check's own.
+    /// An exit the policy's `not_run` names says the check could not
+    /// run here, so no fail is under its key. Any other exit is the
+    /// check's own.
     #[test]
     fn an_exit_the_policy_names_records_no_fail() {
         let m = meta(&["make test"], &[77]);
@@ -3086,10 +3046,10 @@ mod tests {
         assert_eq!(results[0].outcome, Outcome::Fail);
     }
 
-    /// 84, 114, record 0097 (design D4, D5): a run whose system's link
-    /// moved from one store path to another says the host's system was
-    /// switched, naming both; a link that stood, or that went, since a
-    /// switch replaces the link and never removes it, says nothing.
+    /// A run whose system's link moved from one store path to another says
+    /// the host's system was switched, naming both; a link that stood, or
+    /// that went, since a switch replaces the link and never removes it,
+    /// says nothing.
     #[test]
     fn a_switch_names_both_systems_and_a_link_that_stood_or_went_none() {
         let (a, b) = (Path::new("/nix/store/aaa"), Path::new("/nix/store/bbb"));
@@ -3102,9 +3062,9 @@ mod tests {
         assert_eq!(switch(None, Some(b)), None);
     }
 
-    /// 83, 84: a limit the open executor cannot hold refuses the run
-    /// before anything runs, naming the limit; a network the policy allows
-    /// needs no holding.
+    /// A limit the open executor cannot hold refuses the run before
+    /// anything runs, naming the limit; a network the policy allows needs
+    /// no holding.
     #[test]
     fn the_open_executor_refuses_what_it_cannot_hold() {
         let refused = |limits: Limits, word: &str| {
@@ -3155,7 +3115,7 @@ mod tests {
         .is_ok());
     }
 
-    /// 60: a run whose folder is gone, its place released or the folder
+    /// A run whose folder is gone, its place released or the folder
     /// removed, has no outcome: its progress reads as lost, so the round
     /// runs its checks again, and never fails for it.
     #[test]
@@ -3175,12 +3135,11 @@ mod tests {
         })
     }
 
-    /// 139, record 0072 (design D6): what the sandbox refused a run is read
-    /// from the reports of the run's mark that its watch kept, and from
-    /// nothing a check printed. A run with no mark, as an open one is,
-    /// refuses nothing; a watch that said why it could not read leaves the
-    /// refusals unread, with its words; a watch that kept no report of the
-    /// run's mark refuses nothing.
+    /// What the sandbox refused a run is read from the reports of the run's
+    /// mark that its watch kept, and from nothing a check printed. A run
+    /// with no mark, as an open one is, refuses nothing; a watch that said
+    /// why it could not read leaves the refusals unread, with its words; a
+    /// watch that kept no report of the run's mark refuses nothing.
     #[test]
     fn a_runs_refusals_are_read_from_its_watch() {
         crate::in_kit(|kit, programs| {
@@ -3242,7 +3201,7 @@ mod tests {
         })
     }
 
-    /// C.3: a sandboxed command may open a pseudo-terminal, as a test that
+    /// A sandboxed command may open a pseudo-terminal, as a test that
     /// starts a terminal multiplexer does: the profile opens `/dev/ptmx`,
     /// and the `ttys` it gives.
     #[test]
@@ -3301,8 +3260,7 @@ mod tests {
         }
     }
 
-    /// 140: the command runner's one check reads every change, asked of
-    /// nothing.
+    /// The command runner's one check reads every change, asked of nothing.
     #[test]
     fn the_command_runner_reads_every_check() {
         crate::in_kit(|_kit, programs| {
@@ -3328,11 +3286,9 @@ mod tests {
         })
     }
 
-    /// 88, rule core.2 (design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): a pool's launch, job and
-    /// wake go to the launcher bound for its kind, a job with the pool's
-    /// runners; a kind no launcher is bound for reads its jobs as waiting
-    /// and refuses a launch naming the kind.
+    /// A pool's launch, job and wake go to the launcher bound for its kind,
+    /// a job with the pool's runners; a kind no launcher is bound for reads
+    /// its jobs as waiting and refuses a launch naming the kind.
     #[test]
     fn a_pool_is_reached_by_its_kind() {
         crate::in_kit(|_kit, programs| {
@@ -3398,10 +3354,8 @@ mod tests {
         })
     }
 
-    /// 84, record 0097 (design D2, D4), the host-requirements spec's "A
-    /// run that noted no system": a run's request that noted no system, as
-    /// on a host Nix doesn't manage, reads no switch whatever the link
-    /// names now.
+    /// A run's request that noted no system, as on a host Nix doesn't
+    /// manage, reads no switch whatever the link names now.
     #[test]
     fn a_run_noted_with_no_system_reads_no_switch() {
         let noted = serde_json::json!({
@@ -3482,14 +3436,13 @@ mod tests {
         }
     }
 
-    /// 31, 32, 34 (ADR 0016;
-    /// `a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`):
-    /// two candidates' stacks side by side under the sandbox. Each run's
-    /// profile lets it reach the container engine's socket, listen and
-    /// connect on localhost, where its own server and the other's answer,
-    /// and start a browser, whose one socket is in the user's own
-    /// temporary directory. Each writes its own place and scratch and
-    /// never the other's, and both runs are given one grant.
+    /// Two candidates' stacks side by side under the sandbox
+    /// (`a-sandboxed-run-writes-only-where-its-profile-allows@4735b5caf8bd`).
+    /// Each run's profile lets it reach the container engine's socket,
+    /// listen and connect on localhost, where its own server and the
+    /// other's answer, and start a browser, whose one socket is in the
+    /// user's own temporary directory. Each writes its own place and
+    /// scratch and never the other's, and both runs are given one grant.
     #[test]
     fn two_stacks_side_by_side_reach_the_engine_and_a_browser_from_their_own_places() {
         crate::in_kit(|kit, _| {
@@ -3552,10 +3505,9 @@ mod tests {
         })
     }
 
-    /// 83, 138, design D1 (the check-grant spec's "The grant is the
-    /// profile the run writes"): the text a run's grant digests is the
-    /// profile it writes with each path named by its role, so each role
-    /// put back for its paths gives the written profile's rules.
+    /// The text a run's grant digests is the profile it writes with each
+    /// path named by its role, so each role put back for its paths gives
+    /// the written profile's rules.
     #[test]
     fn the_grant_renders_the_profile_the_run_writes() {
         crate::in_kit(|kit, _| {
@@ -3655,11 +3607,10 @@ mod tests {
         })
     }
 
-    /// 138, design D1 (the check-grant spec's "Two places, two hosts, one
-    /// profile"): two checkouts, two scratch directories, two and three
-    /// caches, each given and resolved, the runner's store under two homes
-    /// outside the checkout, and two temporary directories give one grant;
-    /// a store in the checkout gives the grant of a run given none.
+    /// Two checkouts, two scratch directories, two and three caches, each
+    /// given and resolved, the runner's store under two homes outside the
+    /// checkout, and two temporary directories give one grant; a store in
+    /// the checkout gives the grant of a run given none.
     #[test]
     fn one_profile_gives_one_grant_wherever_it_runs() {
         crate::in_kit(|kit, _| {
@@ -3693,9 +3644,8 @@ mod tests {
         })
     }
 
-    /// 138, design D1 (the check-grant spec's "A profile that reaches
-    /// more"): a run's network, whether it may reach the container engine,
-    /// and whether it is given any cache each give another grant.
+    /// A run's network, whether it may reach the container engine, and
+    /// whether it is given any cache each give another grant.
     #[test]
     fn a_profile_that_reaches_more_gives_another_grant() {
         crate::in_kit(|kit, _| {
@@ -3725,10 +3675,9 @@ mod tests {
         })
     }
 
-    /// 139, design D4 (the run-outcome spec's "Every refusal rule carries
-    /// the mark"): under each network, every refusal rule of a run's
-    /// profile carries the run's mark but the one for `/dev/dtracehelper`,
-    /// which reports nothing; two marks give one grant.
+    /// Under each network, every refusal rule of a run's profile carries
+    /// the run's mark but the one for `/dev/dtracehelper`, which reports
+    /// nothing; two marks give one grant.
     #[test]
     fn each_refusal_of_the_profile_carries_the_runs_mark() {
         crate::in_kit(|kit, _| {
@@ -3788,10 +3737,9 @@ mod tests {
         })
     }
 
-    /// Design D2 of the change `the-gate-sandbox-lets-the-tools-write` (the
-    /// moon-runner spec's "A run held from the network"): a sandboxed run
-    /// held from the network is told it is offline in proto's word; one
-    /// that may reach it, and an open run, are told nothing.
+    /// A sandboxed run held from the network is told it is offline
+    /// in proto's word; one that may reach it, and an open run, are
+    /// told nothing.
     #[test]
     fn a_run_held_from_the_network_is_told_it_is_offline() {
         let told = Some(("PROTO_OFFLINE".to_string(), "1".to_string()));
@@ -3802,11 +3750,9 @@ mod tests {
         assert_eq!(offline(Kind::Open, None), None);
     }
 
-    /// Design D3 of the change `the-gate-sandbox-lets-the-tools-write` (the
-    /// host-caches spec's "moon's archives through a link"): moon's task
-    /// archives, in the checkout's `.moon/cache/outputs`, a link to a
-    /// folder outside the checkout, are opened where the link leads, and
-    /// add nothing where they lie in the checkout.
+    /// Moon's task archives, in the checkout's `.moon/cache/outputs`, a
+    /// link to a folder outside the checkout, are opened where the link
+    /// leads, and add nothing where they lie in the checkout.
     #[test]
     fn the_profile_opens_moons_archives_where_their_link_leads() {
         crate::in_kit(|kit, _| {
@@ -3865,14 +3811,11 @@ mod tests {
         })
     }
 
-    /// The host-caches spec's "Only the store is opened", "A store moon has
-    /// not made yet" and "A store in the checkout" (C.2 sandbox row as
-    /// amended at agentplot/blueprints 0c38f24; record 0105; rules core.9,
-    /// core.35): a store outside the checkout is opened by its path and
-    /// where it resolves, and neither moon's home nor a directory beside
-    /// the store is; one not made yet under a link is opened where it will
-    /// resolve, and nothing of it is made; one in the checkout or its
-    /// scratch leaves the profile the one written with none.
+    /// A store outside the checkout is opened by its path and where it
+    /// resolves, and neither moon's home nor a directory beside the store
+    /// is; one not made yet under a link is opened where it will resolve,
+    /// and nothing of it is made; one in the checkout or its scratch leaves
+    /// the profile the one written with none.
     #[test]
     fn the_profile_opens_the_runners_store_outside_the_place() {
         crate::in_kit(|kit, _| {
@@ -4010,10 +3953,9 @@ mod tests {
         e.steps.iter().map(|s| s.step.clone()).collect()
     }
 
-    /// 147; rule core.46: a working copy that pins its tools is equipped
-    /// by the toolchain, `proto install` and `moon --version` for reading,
-    /// and through `moon setup` once it runs, those it ran for reading not
-    /// run again.
+    /// A working copy that pins its tools is equipped by the toolchain,
+    /// `proto install` and `moon --version` for reading, and through `moon
+    /// setup` once it runs, those it ran for reading not run again.
     #[test]
     fn equipping_runs_the_toolchain_then_the_runners_steps_each_to_its_stop() {
         crate::in_kit(|_kit, programs| {
@@ -4034,8 +3976,8 @@ mod tests {
         })
     }
 
-    /// 147; rule core.46: a working copy with no `.prototools` runs no
-    /// `proto install`, `moon --version` following the toolchain.
+    /// A working copy with no `.prototools` runs no `proto install`,
+    /// `moon --version` following the toolchain.
     #[test]
     fn a_working_copy_that_pins_nothing_installs_nothing() {
         crate::in_kit(|_kit, programs| {
@@ -4052,8 +3994,8 @@ mod tests {
         })
     }
 
-    /// 147; rule core.46: under the command runner the toolchain is the one
-    /// step; with no toolchain there is none.
+    /// Under the command runner the toolchain is the one step; with no
+    /// toolchain there is none.
     #[test]
     fn the_command_runner_is_equipped_by_its_toolchain_alone() {
         crate::in_kit(|_kit, programs| {
@@ -4069,9 +4011,9 @@ mod tests {
         })
     }
 
-    /// 147, 114; rule core.46: no step runs after one that failed, a
-    /// toolchain's or the runner's, and a run's working copy that could
-    /// not be equipped fails its start with the step's name and words.
+    /// No step runs after one that failed, a toolchain's or the runner's,
+    /// and a run's working copy that could not be equipped fails its start
+    /// with the step's name and words.
     #[test]
     fn no_step_runs_after_one_that_failed() {
         crate::in_kit(|_kit, programs| {
@@ -4098,11 +4040,10 @@ mod tests {
         })
     }
 
-    /// 35, 31, 147; rule core.46: a run's command and each step that
-    /// equips its working copy start from its place, its scratch, its
-    /// share of the cores, its ports and the host's caches' variables,
-    /// with nothing of the caller's environment but the paths, the user
-    /// and the locale a check may need.
+    /// A run's command and each step that equips its working copy start
+    /// from its place, its scratch, its share of the cores, its ports and
+    /// the host's caches' variables, with nothing of the caller's
+    /// environment but the paths, the user and the locale a check may need.
     #[test]
     fn a_runs_environment_is_its_place_and_nothing_of_the_callers() {
         let request = run_request(equipped_by("command", false));
@@ -4137,10 +4078,9 @@ mod tests {
         );
     }
 
-    /// ADR 0014, 35: a run's command is given the telemetry variables that
-    /// join its checks to the round, beside its place's own; under the
-    /// sandbox its temporary folder is its scratch, and in the open the
-    /// caller's.
+    /// A run's command is given the telemetry variables that join its
+    /// checks to the round, beside its place's own; under the sandbox its
+    /// temporary folder is its scratch, and in the open the caller's.
     #[test]
     fn a_runs_environment_takes_its_telemetry_and_under_seatbelt_its_scratch() {
         let request = run_request(equipped_by("command", false));
@@ -4175,11 +4115,10 @@ mod tests {
         assert_eq!(env(Kind::Open)["TMPDIR"], "/caller-tmp");
     }
 
-    /// Session-runs-1 clause 95: a session's place's release, built now
-    /// from the policy's `[tests]`, runs in the place with the environment
-    /// its runs had, its ports and short name among it, under the open
-    /// executor as the command is written; a policy that names none builds
-    /// nothing.
+    /// A session's place's release, built now from the policy's `[tests]`,
+    /// runs in the place with the environment its runs had, its ports and
+    /// short name among it, under the open executor as the command is
+    /// written; a policy that names none builds nothing.
     #[test]
     fn a_release_is_built_in_its_place_with_its_environment() {
         crate::in_kit(|kit, programs| {
@@ -4234,9 +4173,9 @@ mod tests {
         })
     }
 
-    /// 95: a release enters its toolchain alone, through the host's
-    /// processes: what the toolchain prints is the script the release runs
-    /// under, and a toolchain that fails refuses the release in its words.
+    /// A release enters its toolchain alone, through the host's processes:
+    /// what the toolchain prints is the script the release runs under, and
+    /// a toolchain that fails refuses the release in its words.
     #[test]
     fn a_releases_toolchain_is_entered_through_the_hosts_processes() {
         crate::in_kit(|kit, _| {
@@ -4378,7 +4317,7 @@ mod tests {
         }
     }
 
-    /// 35: a command `[tests] cold` lists is given none of the host's
+    /// A command `[tests] cold` lists is given none of the host's
     /// declared variables, nor is its release; a command it does not list
     /// is given them.
     #[test]
@@ -4412,8 +4351,8 @@ mod tests {
         })
     }
 
-    /// 66: a run over its time limit is held to it, ended at it, and
-    /// reported timed out with no outcome observed.
+    /// A run over its time limit is held to it, ended at it, and reported
+    /// timed out with no outcome observed.
     #[test]
     fn a_command_over_its_limit_times_out() {
         crate::in_kit(|kit, _| {
@@ -4513,9 +4452,9 @@ mod tests {
         "moon --version",
     ];
 
-    /// 147; rule core.46: a run that affects a required check has its
-    /// working copy set up after moon's queries and before the check runs,
-    /// which runs the check.
+    /// A run that affects a required check has its working copy set
+    /// up after moon's queries and before the check runs, which runs
+    /// the check.
     #[test]
     fn a_run_that_runs_a_check_is_set_up() {
         crate::in_kit(|kit, _| {
@@ -4548,12 +4487,10 @@ mod tests {
         })
     }
 
-    /// 147; rule core.46: a run that affects no required check passes
-    /// with nothing run, and its working copy is never set up: one whose
-    /// changed files moon reads as affecting none, and one that changes no
-    /// file, which asks moon nothing (36, 70; the change
-    /// `a-worktrees-checks-run-only-what-its-own-changes-affect`, design
-    /// D3).
+    /// A run that affects no required check passes with nothing run, and
+    /// its working copy is never set up: one whose changed files moon
+    /// reads as affecting none, and one that changes no file, which asks
+    /// moon nothing.
     #[test]
     fn a_run_that_runs_nothing_is_never_set_up() {
         crate::in_kit(|kit, _| {
@@ -4599,10 +4536,9 @@ mod tests {
         })
     }
 
-    /// 89, 98, 147, S72; rule core.46: a session's or a preview's command
-    /// runs in place of the runner's checks, in a working copy equipped
-    /// through the setup by the runner its branch's policy names, and moon
-    /// is asked nothing of its checks.
+    /// A session's or a preview's command runs in place of the runner's
+    /// checks, in a working copy equipped through the setup by the runner
+    /// its branch's policy names, and moon is asked nothing of its checks.
     #[test]
     fn a_run_with_a_command_is_equipped_by_its_branchs_runner() {
         crate::in_kit(|kit, _| {
@@ -4626,9 +4562,8 @@ mod tests {
         })
     }
 
-    /// 147, record 0050; rule core.46: a submitter's worktree, read for the
-    /// checks moon keeps out of CI, is equipped up to the version check and
-    /// never set up.
+    /// A submitter's worktree, read for the checks moon keeps out of CI, is
+    /// equipped up to the version check and never set up.
     #[test]
     fn the_submitters_read_is_never_set_up() {
         crate::in_kit(|kit, _| {
@@ -4651,9 +4586,9 @@ mod tests {
         })
     }
 
-    /// 147, 71; rule core.46: an equip keeps nothing once it answers: the
-    /// scratch directory its toolchain ran in, among the check seam's runs,
-    /// is gone, and nothing of its own is left there.
+    /// An equip keeps nothing once it answers: the scratch directory its
+    /// toolchain ran in, among the check seam's runs, is gone, and nothing
+    /// of its own is left there.
     #[test]
     fn equip_keeps_nothing() {
         crate::in_kit(|kit, _| {
@@ -4696,10 +4631,10 @@ mod tests {
         })
     }
 
-    /// 147, 71: two equips at once in one process, as `sluice host` runs
-    /// them, each have a scratch directory of their own: each one's
-    /// toolchain runs while the other's does, in a directory the other
-    /// neither names nor removes, both pass, and neither leaves anything.
+    /// Two equips at once in one process, as `sluice host` runs them, each
+    /// have a scratch directory of their own: each one's toolchain runs
+    /// while the other's does, in a directory the other neither names nor
+    /// removes, both pass, and neither leaves anything.
     #[test]
     fn two_equips_at_once_in_one_process_each_have_their_own_scratch() {
         use std::sync::{Arc, Condvar, Mutex};
@@ -4794,9 +4729,9 @@ mod tests {
         })
     }
 
-    /// Design D5: a run that may reach the container engine is given the
-    /// caller's settings of the engine's client, so it finds the engine as
-    /// the user's client does; a run that may not is given none.
+    /// A run that may reach the container engine is given the caller's
+    /// settings of the engine's client, so it finds the engine as the
+    /// user's client does; a run that may not is given none.
     #[test]
     fn a_run_that_may_reach_the_engine_takes_the_callers_docker_settings() {
         let caller = [
@@ -4816,10 +4751,9 @@ mod tests {
         assert!(!env(false).contains_key("DOCKER_HOST"));
     }
 
-    /// 71, S60: a run is given its share of the host's cores, so the
-    /// host's bound of runs at once, of whatever repositories, uses what
-    /// sluice may use and no more; a command, which holds no share, is
-    /// recorded so.
+    /// A run is given its share of the host's cores, so the host's bound of
+    /// runs at once, of whatever repositories, uses what sluice may use and
+    /// no more; a command, which holds no share, is recorded so.
     #[test]
     fn a_run_is_given_its_share_of_the_hosts_cores() {
         crate::in_kit(|kit, _| {
@@ -4837,10 +4771,8 @@ mod tests {
         })
     }
 
-    /// Design D12; the change `sluice-host-runs-a-sessions-checks`, design
-    /// D3: a profile bound with no room, as in any process but `sluice
-    /// host`, holds no part of the host's bound for a queue's run or a
-    /// session's.
+    /// A profile bound with no room, as in any process but `sluice host`,
+    /// holds no part of the host's bound for a queue's run or a session's.
     #[test]
     fn a_profile_bound_with_no_room_holds_no_part() {
         crate::in_kit(|_kit, programs| {
@@ -4860,10 +4792,9 @@ mod tests {
         })
     }
 
-    /// Design D5, ADR 0016: an engine named by its host, not by an
-    /// address, is opened on its port alone, to any host, with the
-    /// resolver's socket that finds it; one at an address needs no
-    /// resolver.
+    /// An engine named by its host, not by an address, is opened on its
+    /// port alone, to any host, with the resolver's socket that finds it;
+    /// one at an address needs no resolver.
     #[test]
     fn an_engine_named_by_its_host_is_opened_on_its_port_with_the_resolver() {
         crate::in_kit(|kit, _| {
@@ -4928,9 +4859,9 @@ mod tests {
         .with_engine_transport(Box::new(engines.clone()))
     }
 
-    /// 84, record 0074 (design D2): an engine that answers `200` to `GET
-    /// /_ping` at a socket the run would reach meets a run that asks for
-    /// one; a path with no socket beside it is passed over, unasked.
+    /// An engine that answers `200` to `GET /_ping` at a socket the run
+    /// would reach meets a run that asks for one; a path with no socket
+    /// beside it is passed over, unasked.
     #[test]
     fn an_engine_that_answers_meets_a_run_that_asks_for_one() {
         crate::in_kit(|kit, programs| {
@@ -4951,10 +4882,10 @@ mod tests {
         })
     }
 
-    /// 84, 87 (design D2): a limit the executor cannot hold leaves a run
-    /// unmet in the words its start refuses it with, the open executor's
-    /// and the macOS sandbox's, before any socket is looked at, though an
-    /// engine answers there; limits the executor holds are met.
+    /// A limit the executor cannot hold leaves a run unmet in the words its
+    /// start refuses it with, the open executor's and the macOS sandbox's,
+    /// before any socket is looked at, though an engine answers there;
+    /// limits the executor holds are met.
     #[test]
     fn a_limit_the_executor_cannot_hold_leaves_a_run_unmet_before_any_socket() {
         crate::in_kit(|kit, programs| {
@@ -5003,11 +4934,10 @@ mod tests {
         })
     }
 
-    /// 84, record 0074 (design D2, D3): a socket whose engine answers
-    /// anything but `200`, one nothing listens on, and none at all each
-    /// leave a run that asks for an engine unmet, saying where the look
-    /// found none and what it found there, each endpoint in turn; the
-    /// socket nothing listens on stays.
+    /// A socket whose engine answers anything but `200`, one nothing
+    /// listens on, and none at all each leave a run that asks for an engine
+    /// unmet, saying where the look found none and what it found there,
+    /// each endpoint in turn; the socket nothing listens on stays.
     #[test]
     fn a_host_whose_engine_does_not_answer_does_not_meet_it() {
         crate::in_kit(|kit, _| {
@@ -5047,11 +4977,9 @@ mod tests {
         })
     }
 
-    /// Design D5; the host-requirements spec's "An engine at a TCP address"
-    /// and "Nothing answers at the TCP address": an engine answering `200`
-    /// at a TCP address meets a run that asks for one, with no file looked
-    /// for; an address nothing listens on, and one answering `500`, leave it
-    /// unmet, naming the address and what it did.
+    /// An engine answering `200` at a TCP address meets a run that asks for
+    /// one, with no file looked for; an address nothing listens on, and one
+    /// answering `500`, leave it unmet, naming the address and what it did.
     #[test]
     fn an_engine_at_a_tcp_address_is_looked_for_there() {
         let at = |port| Endpoint::Tcp {
@@ -5075,10 +5003,10 @@ mod tests {
         );
     }
 
-    /// 84, record 0074 (design D2, D5): an engine's answer to `GET /_ping`
-    /// is read by its status, `200` alone answering; any other is told by
-    /// what it said, over a unix socket its status line, at a TCP address
-    /// its status; a connection closed before a status line is told so.
+    /// An engine's answer to `GET /_ping` is read by its status, `200`
+    /// alone answering; any other is told by what it said, over a unix
+    /// socket its status line, at a TCP address its status; a connection
+    /// closed before a status line is told so.
     #[test]
     fn a_ping_is_answered_by_its_status() {
         use ureq::http::StatusCode;
@@ -5099,12 +5027,10 @@ mod tests {
         );
     }
 
-    /// 84, record 0074 (design D2, D5; the host-requirements spec's
-    /// "Nothing answers at the TCP address"): a connection that fails is
-    /// told in words, a unix socket's and a TCP address's alike: refused,
-    /// refused this user, no connection taken or no answer within its
-    /// wait, a host that does not resolve, and a TLS failure in TLS's own
-    /// words.
+    /// A connection that fails is told in words, a unix socket's and a TCP
+    /// address's alike: refused, refused this user, no connection taken or
+    /// no answer within its wait, a host that does not resolve, and a TLS
+    /// failure in TLS's own words.
     #[test]
     fn a_failed_connection_is_told_in_words() {
         use std::io::{Error, ErrorKind};
@@ -5147,8 +5073,7 @@ mod tests {
         );
     }
 
-    /// Design D5; the host-requirements spec's "An engine over TLS": the
-    /// engine's client speaks TLS with the certificate and key
+    /// The engine's client speaks TLS with the certificate and key
     /// `DOCKER_CERT_PATH` holds, where it holds both, and verifies the
     /// engine against its `ca.pem` alone, so an engine another CA signed is
     /// not trusted; under `DOCKER_TLS` without `DOCKER_TLS_VERIFY` it

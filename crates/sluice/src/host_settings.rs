@@ -1,6 +1,6 @@
 //! The host's own settings as a process that outlives a command holds
 //! them, and the look that tells it, between its passes, whether their
-//! file changed (135; record 0107; rules core.31, core.54).
+//! file changed (`host-settings-apply-from-the-next-round`).
 //!
 //! [`HostSettings`] keeps the [`Instance`] the process works under and the
 //! sign of the file it read it from. [`HostSettings::look`] takes the sign
@@ -15,21 +15,20 @@
 //!
 //! The link's entry and the resolved path see a link moved into a store
 //! whose files all have one time, as sluice's own flake module makes the
-//! file (core.51), where the target's time and size alone would miss it.
-//! A plain file edited in place, or replaced by a rename, moves its own
-//! time. Taking the sign starts no process and reads no git (core.31).
+//! file, where the target's time and size alone would miss it. A plain
+//! file edited in place, or replaced by a rename, moves its own time.
+//! Taking the sign starts no process and reads no git.
 //!
 //! A look whose sign moved reads the file, and counts the read only where
 //! the sign stood through it, so a writer still at work leaves nothing
 //! half read. A file that is gone, does not read or is refused leaves the
 //! settings held, and is said once for that change: the sign it was read
-//! at is kept, so it is read again only once it changes again (core.54).
+//! at is kept, so it is read again only once it changes again.
 //!
 //! Settings handed over by a `sluice run` that started afresh
 //! ([`HostSettings::handed`]) are held from the text it bound, under no
 //! sign, so the first look reads the file once: the settings handed over
-//! read as nothing to take up, and a change made meanwhile as a change
-//! (design D4 of `a-kept-run-hands-over-what-it-cannot-take-up`).
+//! read as nothing to take up, and a change made meanwhile as a change.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -38,12 +37,11 @@ use anyhow::Result;
 
 use crate::instance::{config_path, config_path_in, home, host_cores, settings_text, Instance};
 
-/// The settings a process holds, and the sign of the file it read them
-/// from (135; record 0107).
+/// The settings a process holds, and the sign of the file it read them from.
 pub struct HostSettings {
     path: Option<PathBuf>,
     /// The cores the host gives sluice, and all of them, as the settings
-    /// were first read on (71).
+    /// were first read on.
     given: usize,
     all: usize,
     held: Instance,
@@ -59,15 +57,14 @@ pub enum Look {
     /// The file holds other settings, which bind the process once its
     /// caller has bound them and [`HostSettings::accept`]s them, and the
     /// text they were read from, which a hand-over carries so the process
-    /// started afresh holds exactly what was bound (design D5).
+    /// started afresh holds exactly what was bound.
     Changed(Instance, String),
     /// The changed file is gone or does not read, in these words; the
     /// settings held stand.
     Refused(String),
 }
 
-/// The file's sign: its own entry, the path it resolves to and the file
-/// there (design D1).
+/// The file's sign: its own entry, the path it resolves to and the file there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Sign {
     entry: Option<Stamp>,
@@ -94,7 +91,7 @@ impl Stamp {
 
 impl Sign {
     /// The sign of the file at `path`, with no process started and nothing
-    /// read but its entries (core.31).
+    /// read but its entries.
     fn of(path: Option<&Path>) -> Sign {
         let Some(path) = path else {
             return Sign::default();
@@ -108,12 +105,12 @@ impl Sign {
 }
 
 /// What a gone file is said with: the process keeps what it holds, and
-/// an operator who wants the defaults writes an empty file (design D4).
+/// an operator who wants the defaults writes an empty file.
 const GONE: &str = "it is gone; an empty file gives sluice's defaults";
 
 impl HostSettings {
     /// The host's settings, `$XDG_CONFIG_HOME/sluice/config.toml`, on the
-    /// host's cores (71), read as a command reads them.
+    /// host's cores, read as a command reads them.
     pub fn read() -> Result<HostSettings> {
         let (given, all) = host_cores();
         HostSettings::at(config_path().as_deref(), given, all)
@@ -131,7 +128,7 @@ impl HostSettings {
     /// As [`HostSettings::read`], from the settings at `path`, on a host of
     /// `all` cores that gives sluice `given` of them. The sign is taken
     /// before the read, so a file that moves meanwhile is read again at
-    /// the first look (design D2).
+    /// the first look.
     pub fn at(path: Option<&Path>, given: usize, all: usize) -> Result<HostSettings> {
         let sign = Sign::of(path);
         let held = Instance::from_host(path, given, all)?;
@@ -145,8 +142,7 @@ impl HostSettings {
     }
 
     /// As [`HostSettings::read`], the settings a `sluice run` started
-    /// afresh was handed in `text`, held as [`HostSettings::handed`] holds
-    /// them (design D4).
+    /// afresh was handed in `text`, held as [`HostSettings::handed`] holds them.
     pub fn read_handed(text: &str) -> Result<HostSettings> {
         let (given, all) = host_cores();
         HostSettings::handed(text, config_path().as_deref(), given, all)
@@ -157,8 +153,8 @@ impl HostSettings {
     /// `given` of them, held under no sign: its first look reads the file
     /// at `path` once, so settings equal to these are nothing to take up, a
     /// change made meanwhile is taken up, and a file that does not read
-    /// leaves these held, said once (135; record 0107; rule core.54;
-    /// design D4).
+    /// leaves these held, said once
+    /// (`host-settings-apply-from-the-next-round`).
     pub fn handed(
         text: &str,
         path: Option<&Path>,
@@ -186,9 +182,9 @@ impl HostSettings {
     }
 
     /// Whether the settings file changed since it was last read, and what
-    /// it holds if so (design D1, D2, D4). The file is read only once its
-    /// sign moves, and the read counts only where the sign stood through
-    /// it; otherwise the look finds nothing, and the next reads again.
+    /// it holds if so. The file is read only once its sign moves, and the
+    /// read counts only where the sign stood through it; otherwise the look
+    /// finds nothing, and the next reads again.
     pub fn look(&mut self) -> Look {
         let path = self.path.as_deref();
         let before = Sign::of(path);
@@ -216,8 +212,7 @@ impl HostSettings {
         }
     }
 
-    /// Hold `instance`, a [`Look::Changed`]'s, once the caller has bound
-    /// it (design D5).
+    /// Hold `instance`, a [`Look::Changed`]'s, once the caller has bound it.
     pub fn accept(&mut self, instance: Instance) {
         self.held = instance;
     }
@@ -255,9 +250,8 @@ mod tests {
         }
     }
 
-    /// The settings-take-up spec's "An unchanged file made unreadable": a
-    /// look at a file whose sign stands reads nothing, so a file sluice
-    /// could no longer read is no refusal while it stands (core.31).
+    /// A look at a file whose sign stands reads nothing, so an unchanged
+    /// file sluice could no longer read is no refusal while it stands.
     #[test]
     fn a_look_at_a_file_that_stands_reads_nothing() {
         crate::in_kit(|kit, _| {
@@ -273,9 +267,8 @@ mod tests {
         })
     }
 
-    /// The spec's "A file written after the run started" and "The same
-    /// settings written again": a file that comes is read once, and the
-    /// same settings written again change nothing.
+    /// A file written after the run started is read once, and the same
+    /// settings written again change nothing.
     #[test]
     fn a_changed_file_is_read_once_and_the_same_settings_change_nothing() {
         crate::in_kit(|kit, _| {
@@ -305,9 +298,9 @@ mod tests {
         })
     }
 
-    /// The spec's "A link moved to a store file of the same size and time":
-    /// the link's own entry and the path it resolves to see what the
-    /// target's time and size cannot (design D1).
+    /// A link moved to a store file of the same size and time is seen: the
+    /// link's own entry and the path it resolves to see what the target's
+    /// time and size cannot.
     #[test]
     fn a_link_moved_to_a_file_of_the_same_size_and_time_is_a_change() {
         crate::in_kit(|kit, _| {
@@ -336,9 +329,9 @@ mod tests {
         })
     }
 
-    /// The spec's "A file sluice refuses, and then mends" and "A gone
-    /// file": the settings held stand, said once for each change (design
-    /// D4; core.54).
+    /// A file sluice refuses, and then mends, and a gone file: the settings
+    /// held stand, said once for each change
+    /// (`host-settings-apply-from-the-next-round`).
     #[test]
     fn a_file_that_does_not_read_leaves_the_settings_held_and_is_said_once() {
         crate::in_kit(|kit, _| {
@@ -366,10 +359,10 @@ mod tests {
         })
     }
 
-    /// The spec's "The first look after a hand-over": settings handed over
-    /// are held under no sign, so the first look reads the file once and
-    /// finds them, a change made after is taken up, and a file that does
-    /// not read leaves what is held (135; record 0107; core.54; design D4).
+    /// The first look after a hand-over: settings handed over are held
+    /// under no sign, so the first look reads the file once and finds them,
+    /// a change made after is taken up, and a file that does not read
+    /// leaves what is held (`host-settings-apply-from-the-next-round`).
     #[test]
     fn a_run_handed_over_holds_what_it_was_handed_and_reads_the_file_once() {
         crate::in_kit(|kit, _| {
@@ -402,8 +395,8 @@ mod tests {
         })
     }
 
-    /// Design D3: the settings a host process reads are the file its own
-    /// start environment names, `XDG_CONFIG_HOME`'s, never this process's.
+    /// The settings a host process reads are the file its own start
+    /// environment names, `XDG_CONFIG_HOME`'s, never this process's.
     #[test]
     fn the_settings_are_read_from_the_environment_given() {
         crate::in_kit(|kit, _| {

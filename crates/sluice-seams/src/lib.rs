@@ -1,27 +1,28 @@
-//! The seams of sluice: exactly five, one trait each (rule core.2,
-//! statement Part B, ADR 0010).
+//! The seams of sluice: exactly five, one trait each, and a deployment
+//! binds each by naming one profile
+//! (`each-seam-is-bound-by-naming-one-profile`).
 //!
-//! | seam | trait | statement |
+//! | seam | trait | what it does |
 //! |---|---|---|
-//! | the place | [`Checkout`] | B.1, 33 to 35 |
-//! | the check | [`Tests`] | B.2, 36 to 38 |
-//! | the branch | [`Branch`] | B.4, 42 to 46 |
-//! | the driver | [`Driver`] | B.5, 47 to 51 |
-//! | the records | [`State`] | B.7, 61 to 63 |
+//! | the place | [`Checkout`] | makes a place at a revision, and releases it |
+//! | the check | [`Tests`] | runs a candidate's checks, and reports each |
+//! | the branch | [`Branch`] | forms a candidate, and moves the branch |
+//! | the driver | [`Driver`] | takes a submission, and tells its outcome |
+//! | the records | [`State`] | reads the records, writes them all or nothing |
 //!
 //! A profile implements one of these traits and nothing of the core. The
 //! core reaches every seam through these traits alone, so the types that
 //! cross a seam are defined here and nowhere else.
 //!
-//! Errors are `anyhow::Error`: a seam that cannot do what it was asked
-//! fails the step that asked. A refusal the statement names (a conflict,
-//! a branch found elsewhere, a records write refused) is a value, never an
+//! Errors are `anyhow::Error`: a seam that cannot do what it was asked fails
+//! the step that asked. A refusal a seam's contract names (a conflict, a
+//! branch found elsewhere, a records write refused) is a value, never an
 //! error, because the core acts on it. One refusal is an error the core
 //! finds by its type: a start at the host's bound, [`AtBound`], refused
-//! before the check seam runs anything (71). Another error is told apart,
-//! [`Unanswered`]: a remote that could not answer just then, which a
-//! waiting command reads again through. A third, [`ReadRefused`], is a read
-//! of a branch's remote that could not be made, which a round logs (133).
+//! before the check seam runs anything. Another error is told apart,
+//! [`Unanswered`]: a remote that could not answer just then, which a waiting
+//! command reads again through. A third, [`ReadRefused`], is a read of a
+//! branch's remote that could not be made, which a round logs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -50,10 +51,10 @@ pub fn unanswered(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Unanswered>())
 }
 
-/// Record 0122 (design D3): the process stopped part way through an act,
-/// as a host that stops does: whatever the core does with a seam's error,
-/// it reads nothing of this one, and the round ends with what came after
-/// the act unwritten. A fake raises it, standing for a host that stopped.
+/// The process stopped part way through an act, as a host that stops
+/// does: whatever the core does with a seam's error, it reads nothing of
+/// this one, and the round ends with what came after the act unwritten. A
+/// fake raises it, standing for a host that stopped.
 #[derive(Debug)]
 pub struct Stopped(pub String);
 
@@ -70,7 +71,7 @@ pub fn stopped(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Stopped>())
 }
 
-/// 133: a read of a branch's remote that could not be made: a fetch that
+/// A read of a branch's remote that could not be made: a fetch that
 /// failed for any reason but the remote having no such ref.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadRefused {
@@ -112,14 +113,14 @@ pub fn read_refused(e: &anyhow::Error) -> Option<&ReadRefused> {
     e.chain().find_map(|c| c.downcast_ref::<ReadRefused>())
 }
 
-/// 69 (design D17): what a reader of the results log asks for: keys, a
-/// check's task and the hash it ran at, combinations and tasks. A line
-/// matching any of them is answered: its task and hash one of the keys,
-/// its combination one of the combinations, or its task one of the tasks.
-/// Every caller asks for what it reads: a candidate's verdict its checks'
-/// keys and its combination, a session run its plan's keys, a verdict view
-/// its submission's combination, a landing's second reading the
-/// combinations it lands and their keys.
+/// What a reader of the results log asks for: keys, a check's task and the
+/// hash it ran at, combinations and tasks. A line matching any of them is
+/// answered: its task and hash one of the keys, its combination one of the
+/// combinations, or its task one of the tasks. Every caller asks for what
+/// it reads: a candidate's verdict its checks' keys and its combination, a
+/// session run its plan's keys, a verdict view its submission's
+/// combination, a landing's second reading the combinations it lands and
+/// their keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultAsk {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -148,7 +149,7 @@ struct Matched {
 
 impl ResultAsk {
     /// Every line of the log: a test's inspection of it, never a step's,
-    /// a gate's or a command's (design D17).
+    /// a gate's or a command's.
     pub fn every() -> ResultAsk {
         ResultAsk {
             every: true,
@@ -242,12 +243,11 @@ impl fmt::Display for Rev {
 }
 
 // ---------------------------------------------------------------------------
-// B.1 The place
+// The place
 // ---------------------------------------------------------------------------
 
-/// A place sluice made for a candidate. Its name is chosen by the core
-/// before the place exists, so a place can be released by name after a
-/// crash (25, 34).
+/// A place sluice made for a candidate. Its name is chosen by the core before
+/// the place exists, so a place can be released by name after a crash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Place {
     pub name: String,
@@ -256,16 +256,15 @@ pub struct Place {
     /// `SLUICE_TMP`: under a short directory of the host user's own, apart
     /// from every repository, at a path that grows with neither the place's
     /// name nor where its checkout or the repository is, as its record
-    /// names it (35 as amended, rule core.30).
+    /// names it (`a-places-scratch-has-a-short-path-that-its-record-names`).
     pub tmp: PathBuf,
-    /// 31: what the place gives its checks beyond its paths: its short
-    /// name, `SLUICE_PLACE`, and a `SLUICE_PORT_<NAME>` for each port the
+    /// What the place gives its checks beyond its paths: its short name,
+    /// `SLUICE_PLACE`, and a `SLUICE_PORT_<NAME>` for each port the
     /// policy names, held by no other place alive on the host.
     pub env: BTreeMap<String, String>,
 }
 
-/// A session's place sluice equips, as the place seam finds it by its
-/// worktree (session-runs-1 clause 90).
+/// A session's place sluice equips, as the place seam finds it by its worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Adopted {
     pub name: String,
@@ -273,8 +272,7 @@ pub struct Adopted {
     pub branch: String,
 }
 
-/// A session's place the repository holds, as the place seam lists it
-/// (session-runs-1 clause 97).
+/// A session's place the repository holds, as the place seam lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionPlace {
     pub name: String,
@@ -286,18 +284,16 @@ pub struct SessionPlace {
     pub ports: BTreeMap<String, String>,
     /// When its last run started, as the core gave it to `adopt`.
     pub last_run: Option<String>,
-    /// Its worktree no longer exists: the place is no session's (97).
+    /// Its worktree no longer exists: the place is no session's.
     pub gone: bool,
-    /// How its last run ended, once one has and none has started since
-    /// (97).
+    /// How its last run ended, once one has and none has started since.
     pub last_result: Option<LastResult>,
-    /// Its release at its session's or driver's asking failed, and how
-    /// (123).
+    /// Its release at its session's or driver's asking failed, and how.
     pub release_failed: Option<ReleaseFailure>,
 }
 
 /// A release of a preview or of a session's place that failed, kept on
-/// the place's record until the place is released or freed (123).
+/// the place's record until the place is released or freed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseFailure {
     /// What failed, the end of what the release command printed included.
@@ -313,8 +309,7 @@ pub struct ReleaseFailure {
 }
 
 /// How a session's last run ended, kept on its place until the place's
-/// release (session-runs-1 clause 97). It decides nothing: no round, gate
-/// or replay reads it (rule core.18).
+/// release. It decides nothing: no round, gate or replay reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastResult {
     /// When the run ended.
@@ -323,22 +318,22 @@ pub struct LastResult {
     pub head: Rev,
     pub kind: SessionRunKind,
     pub outcome: RunOutcome,
-    /// Its results are under their keys (92): only a run of the checks in
-    /// a place holding exactly its head that did not hit its time limit.
+    /// Its results are under their keys: only a run of the checks in a
+    /// place holding exactly its head that did not hit its time limit.
     pub recorded: bool,
     /// Each task of a run of the checks that reported, as it ended:
-    /// passed, failed or replayed (ADR 0035).
+    /// passed, failed or replayed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskProgress>,
     /// Whether its passes are what the branch's gate takes when its head is
     /// submitted: recorded, every check passed, and its executor trusted by
-    /// the gate read from the branch's revision (93, 56). Set for a run of
-    /// the checks that reported.
+    /// the gate read from the branch's revision. Set for a run of the
+    /// checks that reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reused: Option<bool>,
 }
 
-/// What a session run ran (89).
+/// What a session run ran.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionRunKind {
@@ -353,13 +348,13 @@ pub enum RunOutcome {
     /// Every check it named reported and passed, or the command exited 0.
     Pass,
     Fail,
-    /// Its time limit ended it (66).
+    /// Its time limit ended it.
     TimedOut,
-    /// Its supervisor stopped before it reported (60).
+    /// Its supervisor stopped before it reported.
     Lost,
     /// Its caller ended it.
     Stopped,
-    /// Nothing failed and a check could not run (could-not-run-1 114).
+    /// Nothing failed and a check could not run.
     NotRun,
 }
 
@@ -374,20 +369,19 @@ pub struct CheckedOut {
 }
 
 /// The policy a session's place is released under, read from its
-/// branch's current revision (56, 95).
+/// branch's current revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleasePolicy {
     /// The branch the policy was read from: the one a held place's runs
     /// were held to, or, for a worktree sluice holds nothing for, the
-    /// repository's default branch (record 0120).
+    /// repository's default branch.
     pub branch: String,
     pub tests: Settings,
     pub limits: Limits,
 }
 
 /// A preview: a place sluice made at a revision its branch has landed,
-/// held until its caller asks for its release (previews-1 clauses 98 to
-/// 101).
+/// held until its caller asks for its release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewPlace {
     pub name: String,
@@ -396,12 +390,11 @@ pub struct PreviewPlace {
     pub revision: Rev,
     /// Its checkout.
     pub path: PathBuf,
-    /// `SLUICE_PORT_<NAME>` for each port it holds (31).
+    /// `SLUICE_PORT_<NAME>` for each port it holds.
     pub ports: BTreeMap<String, String>,
-    /// `SLUICE_NAME_<NAME>` for each port: one DNS label, unique on the
-    /// host (99).
+    /// `SLUICE_NAME_<NAME>` for each port: one DNS label, unique on the host.
     pub names: BTreeMap<String, String>,
-    /// Each address the policy names, filled in (99).
+    /// Each address the policy names, filled in.
     pub addresses: BTreeMap<String, String>,
     /// When it was made.
     pub made: String,
@@ -410,13 +403,13 @@ pub struct PreviewPlace {
     /// Its checkout no longer exists.
     pub gone: bool,
     /// It was released because its command failed: the end of what the
-    /// command printed. Such a preview holds nothing (101).
+    /// command printed. Such a preview holds nothing.
     pub failed: Option<String>,
-    /// Its release failed, and how (123).
+    /// Its release failed, and how.
     pub release_failed: Option<ReleaseFailure>,
 }
 
-/// How the release of a place whose working copy was gone went (123).
+/// How the release of a place whose working copy was gone went.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GoneRelease {
     /// A release command its runs stored was run.
@@ -430,8 +423,7 @@ pub struct GoneRelease {
 pub enum Released {
     /// Nothing to release: no such place and no policy given, a folder
     /// that is no worktree of the repository, or a policy that names no
-    /// release command for a worktree sluice holds nothing for (record
-    /// 0120).
+    /// release command for a worktree sluice holds nothing for.
     Nothing,
     /// Under the policy given.
     Policy,
@@ -440,88 +432,84 @@ pub enum Released {
 }
 
 pub trait Checkout {
-    /// 33: a place holding exactly `rev`, with the environment the
-    /// repository declares, named `name`, made as the policy's
-    /// `[checkout]` table says.
+    /// A place holding exactly `rev`, with the environment the repository
+    /// declares, named `name`, made as the policy's `[checkout]` table
+    /// says (`a-place-holds-exactly-its-revision`).
     fn materialize(&self, name: &str, rev: &Rev, checkout: &Settings) -> Result<Place>;
 
-    /// 34: the place's removal, with everything started in it ended, what
-    /// its checks handed to another process included (ADR 0016). The
-    /// core calls this only with names it chose (rule core.16); releasing
-    /// a name that was chosen but never materialized does nothing.
+    /// The place's removal, with everything started in it ended, what its
+    /// checks handed to another process included. The core calls this only with
+    /// names it chose; releasing a name that was chosen but never materialized
+    /// does nothing (`a-release-ends-everything-started-in-its-place`).
     fn release(&self, name: &str) -> Result<()>;
 
-    /// 123: whether the working copy of the place `name` is gone: its
-    /// record names one, and that path is no directory, or, for a place
-    /// sluice made, a combination's checkout or a preview, a folder git no
-    /// longer lists as a worktree of the repository, whatever is left in
-    /// it (record 0115). A session's worktree is gone only once it is no
-    /// directory (rule core.16). A place with no record, or one recorded
-    /// before its checkout was made, is not gone: `release` handles it. A
-    /// reading that fails is an error, never gone. A read: nothing is
-    /// written or released.
+    /// Whether the working copy of the place `name` is gone: its record
+    /// names one, and that path is no directory, or, for a place sluice
+    /// made, a combination's checkout or a preview, a folder git no longer
+    /// lists as a worktree of the repository, whatever is left in it. A
+    /// session's worktree is gone only once it is no directory. A place
+    /// with no record, or one recorded before its checkout was made, is
+    /// not gone: `release` handles it. A reading that fails is an error,
+    /// never gone. A read: nothing is written or released.
     fn gone(&self, name: &str) -> Result<bool>;
 
-    /// Record 0119 as amended 2026-11-18 (design D2 of the change
-    /// `a-pools-run-job-runs-the-repositorys-own-steps`): the folder of the
-    /// place `name`'s working copy, as its record names it; `None` where it
-    /// has no record, or none names a working copy yet. A read: nothing is
-    /// written or released.
+    /// The folder of the place `name`'s working copy, as its record names
+    /// it; `None` where it has no record, or none names a working copy yet.
+    /// A read: nothing is written or released.
     fn path(&self, name: &str) -> Result<Option<PathBuf>>;
 
-    /// 123: free what sluice itself holds for the place `name`, running
-    /// nothing in its name: its runs' groups ended and their directories
-    /// removed, the checkout sluice made removed, by git where git lists
-    /// it, and otherwise what is left of its folder by sluice, a directory
-    /// its owner cannot write made writable first (record 0115); its
-    /// scratch directory, its ports and its record let go, and a preview's
-    /// names. No release command runs; a session's worktree is left as it
-    /// is (25, rule core.16). Nothing when there is no such place.
+    /// Free what sluice itself holds for the place `name`, running nothing
+    /// in its name: its runs' groups ended and their directories removed,
+    /// the checkout sluice made removed, by git where git lists it, and
+    /// otherwise what is left of its folder by sluice, a directory its
+    /// owner cannot write made writable first; its scratch directory, its
+    /// ports and its record let go, and a preview's names. No release
+    /// command runs; a session's worktree is left as it is. Nothing when
+    /// there is no such place.
     fn free(&self, name: &str) -> Result<()>;
 
-    /// 123: release the place `name`, whose working copy is gone, from
-    /// what sluice itself holds for it: the release command its last run
-    /// stored, run once with the environment and ports stored with it, in
-    /// the place's scratch directory, entering no toolchain and reading no
+    /// Release the place `name`, whose working copy is gone, from what
+    /// sluice itself holds for it: the release command its last run stored,
+    /// run once with the environment and ports stored with it, in the
+    /// place's scratch directory, entering no toolchain and reading no
     /// policy; then free it as [`Checkout::free`] does, whatever the command
     /// did. A place whose gone release has started once is freed with
     /// nothing run, so the command never runs twice. Only a failure to free
     /// is an error; the command's failure is in what is returned.
     fn release_gone(&self, name: &str) -> Result<GoneRelease>;
 
-    /// 35 as amended, 123, rule core.30: remove every scratch directory of
-    /// the repository that no place's record names, under the repository's
-    /// own directory in the user's and under its former root, and return
-    /// the paths removed; another repository's scratch is never weighed. A
-    /// directory a record names is left, an older record's, which names its
-    /// scratch by the place's name, among them; so is one made while the
-    /// removal runs, since a place's record names its scratch before the
-    /// directory is made. A directory removed meanwhile is no error.
+    /// Remove every scratch directory of the repository that no place's record
+    /// names, under the repository's own directory in the user's and under its
+    /// former root, and return the paths removed; another repository's scratch
+    /// is never weighed. A directory a record names is left, an older record's,
+    /// which names its scratch by the place's name, among them; so is one made
+    /// while the removal runs, since a place's record names its scratch before
+    /// the directory is made. A directory removed meanwhile is no error.
     fn remove_unnamed_scratch(&self) -> Result<Vec<PathBuf>>;
 
-    /// 81: every candidate's place this host made and has not released,
-    /// by name: what a returning host releases before it claims again.
+    /// Every candidate's place this host made and has not released, by
+    /// name: what a returning host releases before it claims again.
     fn made(&self) -> Result<Vec<String>>;
 
-    /// Session-runs-1 clause 90: a session's own place, `worktree`, taken
-    /// as found for a session run held to `branch`'s policy: its ports,
-    /// held from its first run until its release and the same on every
-    /// run, and a scratch directory kept across its runs. Nothing of the
-    /// worktree is written, moved or removed (25). Its name begins
-    /// `session/`, so it is never a candidate's. `at` is when the run
-    /// starts, kept as the place's last run (97); the result of the run
-    /// before is dropped, so a run that never ends shows none.
+    /// A session's own place, `worktree`, taken as found for a session
+    /// run held to `branch`'s policy: its ports, held from its first run
+    /// until its release and the same on every run, and a scratch
+    /// directory kept across its runs. Nothing of the worktree is
+    /// written, moved or removed. Its name begins `session/`, so it is
+    /// never a candidate's. `at` is when the run starts, kept as the
+    /// place's last run; the result of the run before is dropped, so a
+    /// run that never ends shows none.
     fn adopt(&self, worktree: &str, branch: &str, checkout: &Settings, at: &str) -> Result<Place>;
 
     /// The session's place sluice equips for `worktree`, if any.
     fn adopted(&self, worktree: &str) -> Result<Option<Adopted>>;
 
-    /// Session-runs-1 clause 95: release the session's place `name` at its
-    /// session's or driver's asking: end every run in it, run the release
-    /// command once, as `policy` states it or, given none, as its last run
-    /// carried it, remove its scratch directory and let its ports go. The
-    /// worktree is left as it is (25, rule core.16). A release that fails
-    /// keeps the place with what failed, held: no round releases it (123).
+    /// Release the session's place `name` at its session's or driver's
+    /// asking: end every run in it, run the release command once, as
+    /// `policy` states it or, given none, as its last run carried it,
+    /// remove its scratch directory and let its ports go. The worktree is
+    /// left as it is. A release that fails keeps the place with what
+    /// failed, held: no round releases it.
     ///
     /// A name with no record, given a policy, whose folder is the
     /// repository's main worktree or a linked worktree git lists, detached
@@ -529,20 +517,18 @@ pub trait Checkout {
     /// release takes: a record and a scratch of the release's own, no
     /// ports, the policy's release command run, and the record and scratch
     /// let go once it ends, whether it passed or failed, so nothing is
-    /// kept for the worktree (95; rule core.10; record 0120). Given no
-    /// policy, or a folder that is no worktree of the repository, such a
-    /// name has nothing to release.
+    /// kept for the worktree. Given no policy, or a folder that is no
+    /// worktree of the repository, such a name has nothing to release.
     fn release_session(&self, name: &str, policy: Option<&ReleasePolicy>) -> Result<Released>;
 
-    /// Session-runs-1 clause 97: every session's place the repository
-    /// holds, each with whether its worktree still exists and how its last
-    /// run ended.
+    /// Every session's place the repository holds, each with whether its
+    /// worktree still exists and how its last run ended.
     fn session_places(&self) -> Result<Vec<SessionPlace>>;
 
-    /// Session-runs-1 clause 97: keep `last` as how the session's place
-    /// `name`'s last run ended, replacing any, until the place's release.
-    /// Nothing for a place already released, whose record a release never
-    /// sees written again; an error for a candidate's or a preview's place.
+    /// Keep `last` as how the session's place `name`'s last run ended,
+    /// replacing any, until the place's release. Nothing for a place
+    /// already released, whose record a release never sees written again;
+    /// an error for a candidate's or a preview's place.
     fn ran(&self, name: &str, last: &LastResult) -> Result<()>;
 
     /// Every worktree of the repository that has a branch checked out,
@@ -550,12 +536,11 @@ pub trait Checkout {
     /// left out. A read: nothing is written, moved or released.
     fn checked_out(&self) -> Result<Vec<CheckedOut>>;
 
-    /// Previews-1 clauses 98, 99: a preview named `name` holding exactly
-    /// `rev`, made as a candidate's place is, with its caches and ports, and
-    /// a name for each port; each of `addresses` filled in with the names
-    /// and ports. An address that names a port `checkout` does not list is
-    /// refused before anything is made. A preview of that name that exists
-    /// already is given back as it is (100).
+    /// A preview named `name` holding exactly `rev`, made as a candidate's
+    /// place is, with its caches and ports, and a name for each port; each of
+    /// `addresses` filled in with the names and ports. An address that names
+    /// a port `checkout` does not list is refused before anything is made. A
+    /// preview of that name that exists already is given back as it is.
     fn preview(
         &self,
         name: &str,
@@ -569,21 +554,21 @@ pub trait Checkout {
     /// The preview `name`'s command has started as `run`.
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()>;
 
-    /// Previews-1 clause 101: every preview the repository holds.
+    /// Every preview the repository holds.
     fn previews(&self) -> Result<Vec<PreviewPlace>>;
 
-    /// Previews-1 clause 101: release the preview `name`: its command's
-    /// run ended, the release command run, its checkout removed, its ports
-    /// and names let go. With `failed`, a record of it is kept, holding
-    /// nothing, with what its command printed. `false` when there is no
-    /// such preview. A release that fails keeps the preview with what
-    /// failed, and holds it once it has been tried more than `retries`
-    /// times, the bound the core read for its branch (123).
+    /// Release the preview `name`: its command's run ended, the release
+    /// command run, its checkout removed, its ports and names let go. With
+    /// `failed`, a record of it is kept, holding nothing, with what its
+    /// command printed. `false` when there is no such preview. A release
+    /// that fails keeps the preview with what failed, and holds it once it
+    /// has been tried more than `retries` times, the bound the core read
+    /// for its branch.
     fn release_preview(&self, name: &str, failed: Option<&str>, retries: u32) -> Result<bool>;
 }
 
 // ---------------------------------------------------------------------------
-// B.2 The check
+// The check
 // ---------------------------------------------------------------------------
 
 /// One value of a policy table the core passes to a profile without
@@ -598,12 +583,11 @@ pub enum Setting {
 }
 
 /// A policy table as the core passes it to a profile: the profile's own
-/// settings, read from the branch's revision (56) and given no meaning by
-/// the core (52).
+/// settings, read from the branch's revision and given no meaning by the core.
 pub type Settings = BTreeMap<String, Setting>;
 
-/// 83: how far a run may reach over the network, as a branch's policy
-/// states it (`[executor] network = false | "localhost" | true`) and as an
+/// How far a run may reach over the network, as a branch's policy states
+/// it (`[executor] network = false | "localhost" | true`) and as an
 /// executor held it. Read from `false` and `true` as well as by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -640,9 +624,9 @@ impl<'de> Deserialize<'de> for Network {
     }
 }
 
-/// 83: what a run may use and reach, as the branch's policy states it.
-/// The cores each run is given are the instance's, not the policy's,
-/// so they are the check seam's own (71).
+/// What a run may use and reach, as the branch's policy states it. The
+/// cores each run is given are the instance's, not the policy's, so
+/// they are the check seam's own.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Limits {
     /// The executor the policy names; `None` names none, so any executor
@@ -652,18 +636,17 @@ pub struct Limits {
     pub memory: Option<u64>,
     /// How far the run may reach over the network; `None` states nothing.
     pub network: Option<Network>,
-    /// Whether the run may reach the host's container engine (ADR 0016).
-    /// A container it starts may mount any path, so such a run is never
-    /// confined.
+    /// Whether the run may reach the host's container engine. A container
+    /// it starts may mount any path, so such a run is never confined.
     pub docker: bool,
 }
 
-/// 83, 84: what an executor held a run to, recorded with every result it
-/// observed (16), so a gate reads confinement from the record and never
-/// from the policy (28, 29).
+/// What an executor held a run to, recorded with every result it
+/// observed, so a gate reads confinement from the record and never from
+/// the policy (`a-run-is-recorded-with-what-its-executor-enforced`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enforced {
-    /// The executor profile: `open`, `sandbox` or `container` (C.2).
+    /// The executor profile: `open`, `sandbox` or `container`.
     pub kind: String,
     /// No session could reach the run's place or what it wrote.
     pub confined: bool,
@@ -675,21 +658,21 @@ pub struct Enforced {
     /// to nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Network>,
-    /// The run could reach the host's container engine (ADR 0016).
+    /// The run could reach the host's container engine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker: bool,
-    /// 83, 138: what the executor let the run reach, as one string a key's
-    /// results are weighed under. The sandbox's is `sb1:` and a digest of
-    /// the profile it wrote with every path named by its role, so places
-    /// and hosts given one profile give one grant; the open executor's is
+    /// What the executor let the run reach, as one string a key's results
+    /// are weighed under. The sandbox's is `sb1:` and a digest of the
+    /// profile it wrote with every path named by its role, so places and
+    /// hosts given one profile give one grant; the open executor's is
     /// `open:1`. sluice's version is no part of it. `None` on a line
     /// recorded before the grant, which is weighed only with others that
-    /// carry none (rule core.34).
+    /// carry none (`a-keys-results-are-weighed-only-under-one-grant`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
 }
 
-/// What the core asks the check seam to run on one candidate (37).
+/// What the core asks the check seam to run on one candidate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunRequest {
     pub place: Place,
@@ -699,36 +682,35 @@ pub struct RunRequest {
     pub required: Vec<String>,
     /// The branch's revision the candidate's affected checks are taken
     /// against; `None` when that revision is covered by no verdict, so
-    /// every required check is affected (70).
+    /// every required check is affected.
     pub since: Option<Rev>,
     /// The paths a worktree holds beyond `revision`, its uncommitted and
     /// untracked files, which count among what the run changed since
-    /// `since` (36; design D2 of
-    /// a-worktrees-checks-run-only-what-its-own-changes-affect). Empty for
-    /// a checkout sluice made, which holds nothing beyond its revision.
+    /// `since`. Empty for a checkout sluice made, which holds nothing beyond
+    /// its revision.
     pub beyond: Vec<String>,
-    /// The time limit the branch's policy states (66).
+    /// The time limit the branch's policy states.
     pub limit: Option<Duration>,
-    /// 83: the memory and network the branch's policy states, and the
+    /// The memory and network the branch's policy states, and the
     /// executor it names.
     pub limits: Limits,
     /// The policy's `[tests]` table: which runner, and its settings.
     pub tests: Settings,
-    /// A command the run runs in place of the runner's checks (89, 98),
-    /// its working copy equipped by the runner `tests` names (147).
+    /// A command the run runs in place of the runner's checks, its
+    /// working copy equipped by the runner `tests` names.
     pub command: Option<String>,
     /// Whether a result may be answered from the task runner's cache. A
     /// replay supplies outputs and decides nothing: it counts only through
-    /// a trusted pass recorded for its key (108), and a run whose replays
-    /// none proved runs again without it.
+    /// a trusted pass recorded for its key, and a run whose replays none
+    /// proved runs again without it.
     pub replay: bool,
-    /// The system the run is for, by the policy's name (85, 87); `None`
-    /// when the gate names none, or the policy no systems.
+    /// The system the run is for, by the policy's name; `None` when the
+    /// gate names none, or the policy no systems.
     pub system: Option<String>,
 }
 
-/// 88, 107: a run started on a pool: one job, on the runner its system
-/// names, whose start is its claim. The pool's kind and settings are the
+/// A run started on a pool: one job, on the runner its system names,
+/// whose start is its claim. The pool's kind and settings are the
 /// policy's `[pools.<name>]` table, which the core does not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -749,8 +731,7 @@ pub struct Launch {
 }
 
 /// The operating system and processor architecture an executor runs on,
-/// as the toolchain names them (85): `linux`, `macos`; `x86_64`,
-/// `aarch64`.
+/// as the toolchain names them: `linux`, `macos`; `x86_64`, `aarch64`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Platform {
     pub os: String,
@@ -770,36 +751,36 @@ pub enum Outcome {
     Fail,
 }
 
-/// Whether an outcome was observed in this run or answered from an
-/// earlier one (37, 38).
+/// Whether an outcome was observed in this run or answered from an earlier
+/// one (`an-outcome-is-observed-and-a-replay-says-it-is-one`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// Observed by an executor on `host`.
     Ran { host: String },
-    /// Read from an earlier run; never an observation (16, 38).
+    /// Read from an earlier run; never an observation.
     Replayed { from_run_at: Option<String> },
 }
 
-/// One check's result in a run: its key is `(task, hash)` (glossary
-/// "key").
+/// One check's result in a run: its key, as the term `key` has it, is
+/// `(task, hash)`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskResult {
     pub task: String,
     pub hash: String,
     pub outcome: Outcome,
     pub source: Source,
-    /// Clause 119: how long the runner says the task
-    /// took, in milliseconds; a replay's is what restoring it took.
-    /// Shown, never read as an outcome, a replay or a flake.
+    /// How long the runner says the task took, in milliseconds; a
+    /// replay's is what restoring it took. Shown, never read as an
+    /// outcome, a replay or a flake.
     pub took_ms: Option<u64>,
-    /// Clause 119: how many times the runner tried it.
+    /// How many times the runner tried it.
     pub attempts: Option<u32>,
 }
 
-/// Clause 119: what a runner says of a whole run beyond
-/// its results. Recorded with the run's result and shown; nothing reads a
-/// verdict from it.
+/// What a runner says of a whole run beyond its results. Recorded with the
+/// run's result and shown; nothing reads a verdict from it
+/// (`a-runners-own-figures-are-shown-and-never-read`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunDetail {
     /// How long the run took, in milliseconds.
@@ -826,34 +807,31 @@ impl RunDetail {
 }
 
 /// A check a run did not judge: its program could not be started, or it
-/// exited as the policy's `not_run` names (could-not-run-1 114). It has
-/// no outcome (60): no result under its key, and it is run again.
+/// exited as the policy's `not_run` names. It has no outcome: no result
+/// under its key, and it is run again
+/// (`a-check-the-run-did-not-judge-has-no-outcome`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotRun {
     pub task: String,
-    /// Why, for the person told of it (20).
+    /// Why, for the person told of it.
     pub reason: String,
-    /// Design D3 of the change `a-signed-run-without-a-sandbox-proves-its-
-    /// passes` (114; record 0105): for a pass the run kept no proof of, the
-    /// key of the task runner's record that is missing, the task's own or,
-    /// as its reason names, a task's it depends on. Set only where the
-    /// check profile names one; the reason carries no key, so its cause is
-    /// logged once for each host and reason (rule core.28).
+    /// For a pass the run kept no proof of, the key of the task runner's
+    /// record that is missing, the task's own or, as its reason names, a
+    /// task's it depends on. Set only where the check profile names one;
+    /// the reason carries no key, so its cause is logged once for each host
+    /// and reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
-/// Design D1 and D3 of the change `a-pass-nothing-proves-blames-no-one`
-/// (114, C.6; record 0105): what a finished run's place proves of it.
-/// `proven` holds the tasks whose keys the candidate's tree bears out, its
-/// checks and the tasks a check was failed by alike (149). `unkept` holds
-/// each ran check that passed whose proof the run kept none of, with why:
-/// it has no outcome, never a fail. A task in neither list is no pass.
-/// `refused` holds, with why, each ran task the check profile read a
-/// record of and found its key not borne out by the tree for any cause
-/// but a missing record (C.6, 20; design D5 of the change
-/// `a-signed-run-without-a-sandbox-proves-its-passes`): it is in neither
-/// other list, and the submission blamed for it says why.
+/// What a finished run's place proves of it. `proven` holds the tasks
+/// whose keys the candidate's tree bears out, its checks and the tasks a
+/// check was failed by alike. `unkept` holds each ran check that passed
+/// whose proof the run kept none of, with why: it has no outcome, never a
+/// fail. A task in neither list is no pass. `refused` holds, with why,
+/// each ran task the check profile read a record of and found its key not
+/// borne out by the tree for any cause but a missing record: it is in
+/// neither other list, and the submission blamed for it says why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proof {
     pub proven: Vec<String>,
@@ -861,23 +839,23 @@ pub struct Proof {
     pub refused: Vec<Refused>,
 }
 
-/// C.6, 20: a ran task whose key the candidate's tree does not bear out,
-/// for a cause other than a missing record. `why` is the check profile's
-/// words for it, naming the task.
+/// A ran task whose key the candidate's tree does not bear out, for a
+/// cause other than a missing record. `why` is the check profile's words
+/// for it, naming the task.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub task: String,
     pub key: String,
     pub why: String,
-    /// The file the key names that the combination's tree does not hold,
-    /// as a path of the tree, where that is why: a file the tree lacks, or
-    /// holds with other content. Such a key holds the branch and blames no
-    /// one (the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`);
-    /// any other refusal is blamed with `why` (C.6, 20).
+    /// The file the key names that the combination's tree does not hold, as a
+    /// path of the tree, where that is why: a file the tree lacks, or holds
+    /// with other content. Such a key holds the branch and blames no one (the
+    /// decision `a-key-the-tree-does-not-bear-out-holds-the-branch`); any
+    /// other refusal is blamed with `why`.
     pub file: Option<String>,
 }
 
-/// 149: a required check the runner skipped because the tasks `by` it
+/// A required check the runner skipped because the tasks `by` it
 /// depends on ran and failed; its outcome is theirs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedBy {
@@ -885,57 +863,48 @@ pub struct FailedBy {
     pub by: Vec<String>,
 }
 
-/// Record 0119 (design D11): what a pool's run job hands its sign job is
-/// this, as JSON.
+/// What a pool's run job hands its sign job is this, as JSON.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReport {
     pub tasks: Vec<TaskResult>,
-    /// 84: what the executor held the run to.
+    /// What the executor held the run to.
     pub executor: Enforced,
-    /// 15: required checks the run was to run that it left without a
-    /// result, and no task they depend on failed or could not run:
-    /// skipped for another reason, never reached, or, in a run its time
-    /// limit ended, cut off by it (time-limit-1 66). None of them passes.
+    /// Required checks the run was to run that it left without a result,
+    /// and no task they depend on failed or could not run: skipped for
+    /// another reason, never reached, or, in a run its time limit ended,
+    /// cut off by it. None of them passes.
     pub missing: Vec<String>,
-    /// Checks the run did not judge (could-not-run-1 114): in neither
-    /// `tasks` nor `missing`.
+    /// Checks the run did not judge: in neither `tasks` nor `missing`.
     pub not_run: Vec<NotRun>,
-    /// 149, 16: the result of each task a check of `failed_by` was failed
-    /// by that is no check of the run, recorded under its own key as any
-    /// result is; never a replay, since a runner answers no failed task
-    /// from its cache.
+    /// The result of each task a check of `failed_by` was failed by that is
+    /// no check of the run, recorded under its own key as any result is;
+    /// never a replay, since a runner answers no failed task from its cache.
     pub dependencies: Vec<TaskResult>,
-    /// 149: required checks the runner skipped for a task they depend on
-    /// that ran and failed, in neither `tasks`, `missing` nor `not_run`.
+    /// Required checks the runner skipped for a task they depend on that
+    /// ran and failed, in neither `tasks`, `missing` nor `not_run`.
     pub failed_by: Vec<FailedBy>,
-    /// The run hit its time limit and was ended with everything it
-    /// started (66).
+    /// The run hit its time limit and was ended with everything it started.
     pub timed_out: bool,
-    /// Clause 119: what the runner says of the run.
+    /// What the runner says of the run.
     pub detail: Option<RunDetail>,
     /// Required checks the runner keeps out of its CI mode, so never runs
     /// (moon's `runInCI: false`); each is also in `missing`.
     pub kept_out: Vec<String>,
-    /// 139 (design D8 of the change
-    /// `a-check-its-executor-refused-has-no-outcome`): why the executor
-    /// could not read its own report of what it refused the run, in the
-    /// words of what failed; the run is read as one refused nothing. `None`
-    /// where it read it, and wherever it was not asked.
+    /// Why the executor could not read its own report of what it refused
+    /// the run, in the words of what failed; the run is read as one refused
+    /// nothing. `None` where it read it, and wherever it was not asked.
     pub refusals_unread: Option<String>,
-    /// 139 (design D1 of the change `the-gate-sandbox-lets-the-tools-write`):
-    /// what the executor reports it refused the run, in the profile's
-    /// words, read after a run in which a check did not pass. It is said
-    /// beside the run's fails, which stand. `None` where it refused
-    /// nothing, and wherever it was not asked.
+    /// What the executor reports it refused the run, in the profile's words,
+    /// read after a run in which a check did not pass. It is said beside the
+    /// run's fails, which stand. `None` where it refused nothing, and
+    /// wherever it was not asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
 }
 
-/// 139 (design D6 of the change
-/// `a-check-its-executor-refused-has-no-outcome`): what the executor
-/// reports it refused a finished run, read from its own report alone,
-/// never from what a check printed, its exit or how it failed (38; rule
-/// core.35).
+/// What the executor reports it refused a finished run, read from its
+/// own report alone, never from what a check printed, its exit or how
+/// it failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusals {
     /// It refused nothing, or keeps no report of what it refuses: the open
@@ -944,15 +913,15 @@ pub enum Refusals {
     /// What it refused, in the profile's words.
     Refused(String),
     /// It could not read its own report, in the words of what failed; the
-    /// run is read as one refused nothing, and says so (design D8).
+    /// run is read as one refused nothing, and says so.
     Unread(String),
 }
 
 impl RunReport {
     /// A check failed on its own result, was failed by a task it depends
-    /// on, or was left without a result (15, 149); a check not run is
-    /// none of them (could-not-run-1 114). Every reader of a run reads
-    /// it, so none counts a check failed by a dependency as passed.
+    /// on, or was left without a result; a check not run is none of
+    /// them. Every reader of a run reads it, so none counts a check
+    /// failed by a dependency as passed.
     pub fn failed(&self) -> bool {
         !self.missing.is_empty()
             || !self.failed_by.is_empty()
@@ -960,8 +929,8 @@ impl RunReport {
     }
 }
 
-/// ADR 0050: a task a branch's gate requires that the runner keeps out
-/// of its CI mode, so never runs, as the submitting worktree has it.
+/// A task a branch's gate requires that the runner keeps out of its CI
+/// mode, so never runs, as the submitting worktree has it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptOutTask {
     /// The task, as the runner names it.
@@ -975,11 +944,11 @@ pub struct KeptOutTask {
 pub enum Progress {
     Running,
     Finished(RunReport),
-    /// The run's executor stopped before reporting: no outcome (60).
+    /// The run's executor stopped before reporting: no outcome.
     Lost,
 }
 
-/// 88, record 0122 (design D12): where a pool's job of a claim stands.
+/// Where a pool's job of a claim stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
     /// No run of the pool bears the claim.
@@ -990,14 +959,12 @@ pub enum Job {
     Running { since: String },
     /// Its run is over: `recorded` where its sign job recorded the run's
     /// end, and otherwise not, a lapsed claim, with why where the pool
-    /// says, which the lapse writes in place of its own words (77, 88;
-    /// record 0122; design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`).
+    /// says, which the lapse writes in place of its own words.
     Ended { recorded: bool, why: Option<String> },
 }
 
-/// Record 0122 (design D3): a run found started in a checkout, by the
-/// supervisor's own files: its handle, and its own start.
+/// A run found started in a checkout, by the supervisor's own files:
+/// its handle, and its own start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub run: RunHandle,
@@ -1005,8 +972,7 @@ pub struct Found {
 }
 
 /// Where one task of a run still going has got, as its runner tells it.
-/// No run and no result (16, 38): no verdict, gate, blame or result reads
-/// it (rules core.7, core.9; ADR 0028).
+/// No run and no result: no verdict, gate, blame or result reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskProgress {
     /// The task, as the runner names it.
@@ -1030,7 +996,7 @@ pub enum TaskState {
     Running,
     Passed,
     Failed,
-    /// Answered from the runner's cache, as the runner says (38).
+    /// Answered from the runner's cache, as the runner says.
     Replayed,
 }
 
@@ -1042,111 +1008,103 @@ impl TaskState {
 }
 
 pub trait Tests {
-    /// 36, 37, 83: start the required checks the candidate affects since
-    /// `request.since`, in a place, as one process group under the time
-    /// limit and the request's limits (32, 66; rule core.10). 84: a limit
-    /// the executor cannot hold is an error naming it, and nothing runs.
+    /// Start the required checks the candidate affects since `request.since`,
+    /// in a place, as one process group under the time limit and the request's
+    /// limits. A limit the executor cannot hold is an error naming it, and
+    /// nothing runs (`a-run-runs-the-checks-its-candidate-affects`).
     ///
-    /// 71 (rule core.49; record 0087): the run takes `part`, its room in
-    /// the host's bound that [`Tests::hold`] gave, and keeps it until it
-    /// ends; a start that fails gives it back as the part is dropped. A
-    /// part the host's room no longer honours is refused with [`AtBound`]
-    /// and nothing runs.
+    /// The run takes `part`, its room in the host's bound that
+    /// [`Tests::hold`] gave, and keeps it until it ends; a start that
+    /// fails gives it back as the part is dropped. A part the host's room
+    /// no longer honours is refused with [`AtBound`] and nothing runs.
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
-    /// 71, 150 (rule core.49; records 0087, 0123): a run's room in the
-    /// host's bound, counted and held in one step against every
-    /// repository's runs, before the decision to start the run is written:
-    /// a combination's where a run of the bound is free, owed to no waiting
-    /// session and to no repository with fewer runs under test; a
-    /// session's or a preview's where a run of the bound less the part kept
-    /// for combinations is free and owed to no one. `None` where there is
-    /// none: the run's wait is recorded for the host, and nothing is held.
-    /// The part is held until [`Tests::start`] takes it, or is dropped,
-    /// which gives it back at once. The profile names its own repository
-    /// to the host's room, so the core names none; the round names the
-    /// branch the run is for, which the room holds it for (154; design D6
-    /// of `each-submission-shows-its-wait-and-its-test`).
+    /// A run's room in the host's bound, counted and held in one step
+    /// against every repository's runs, before the decision to start the
+    /// run is written: a combination's where a run of the bound is free,
+    /// owed to no waiting session and to no repository with fewer runs
+    /// under test; a session's or a preview's where a run of the bound less
+    /// the part kept for combinations is free and owed to no one. `None`
+    /// where there is none: the run's wait is recorded for the host, and
+    /// nothing is held. The part is held until [`Tests::start`] takes it,
+    /// or is dropped, which gives it back at once. The profile names its
+    /// own repository to the host's room, so the core names none; the round
+    /// names the branch the run is for, which the room holds it for.
     fn hold(&self, kind: RunKind, branch: &str) -> Result<Option<Part>>;
 
-    /// 37: a started run's progress; once finished, every check's key,
+    /// A started run's progress; once finished, every check's key,
     /// outcome, executor and whether it was replayed.
     fn progress(&self, run: &RunHandle) -> Result<Progress>;
 
-    /// Record 0122 (design D3): whether a run was started in the checkout
-    /// `place`, and its own start, read from the supervisor's own files,
-    /// running nothing: the proof a reader checks before it starts one, so
-    /// a start found done is not done again. `None` where none was.
+    /// Whether a run was started in the checkout `place`, and its own
+    /// start, read from the supervisor's own files, running nothing: the
+    /// proof a reader checks before it starts one, so a start found done
+    /// is not done again. `None` where none was.
     fn found(&self, place: &str) -> Result<Option<Found>>;
 
-    /// 84, 87, record 0074: what of `limits` this host cannot meet, in
-    /// words. First what its executor cannot hold, the executor kind,
-    /// memory or network, as [`Tests::start`] would refuse it, which looks
-    /// at nothing of the host; then, where `limits.docker` asks for one, a
-    /// container engine that answers: the places it looked and what each
-    /// said. `None` when it meets them all, with no engine looked for where
-    /// none is asked. It reads only what the executor can see on the host
-    /// for itself, where the run would reach it, and runs nothing of the
-    /// repository's (rules core.37, core.38).
+    /// What of `limits` this host cannot meet, in words. First what its
+    /// executor cannot hold, the executor kind, memory or network, as
+    /// [`Tests::start`] would refuse it, which looks at nothing of the
+    /// host; then, where `limits.docker` asks for one, a container engine
+    /// that answers: the places it looked and what each said. `None` when
+    /// it meets them all, with no engine looked for where none is asked. It
+    /// reads only what the executor can see on the host for itself, where
+    /// the run would reach it, and runs nothing of the repository's.
     ///
     /// The core asks it before it claims a run, and claims none while it
-    /// answers a reason; before it starts a run claimed without that look
-    /// (88); and after a run in which a check did not pass, last of the
+    /// answers a reason; before it starts a run claimed without that
+    /// look; and after a run in which a check did not pass, last of the
     /// three, once [`Tests::switched`] and [`Tests::refused`] answered
     /// nothing, so that an engine gone during the run leaves those checks
-    /// with no outcome, never a fail (114, 139).
+    /// with no outcome, never a fail.
     fn unmet(&self, limits: &Limits) -> Result<Option<String>>;
 
-    /// 84, 114, 139, record 0097: whether the host's system moved since
-    /// `run` began, in the profile's words, else `None`. It reads only what
-    /// the executor can see on the host for itself, as the run began and
-    /// now, and runs nothing (rules core.37, core.38); a host whose system
-    /// it cannot read, or a run that noted none as it began, answers
-    /// `None`, read as before.
+    /// Whether the host's system moved since `run` began, in the profile's
+    /// words, else `None`. It reads only what the executor can see on the
+    /// host for itself, as the run began and now, and runs nothing; a host
+    /// whose system it cannot read, or a run that noted none as it began,
+    /// answers `None`, read as before.
     ///
     /// The core asks it only after a run in which a check did not pass and
     /// the time limit did not end it, whatever the policy asks of the host,
     /// first of the three, before [`Tests::refused`] and the engine: where
     /// it answers, those checks have no outcome, for the reason it gives,
-    /// and neither is asked (139; record 0072).
+    /// and neither is asked.
     fn switched(&self, run: &RunHandle) -> Result<Option<String>>;
 
-    /// 139, record 0072 (design D6 of the change
-    /// `a-check-its-executor-refused-has-no-outcome`): what the executor
-    /// reports it refused `run`, read from its own report of the run alone,
-    /// never from what a check printed, its exit or how it failed (38; rule
-    /// core.35). It runs nothing, so reading a run again reads the same
-    /// answer.
+    /// What the executor reports it refused `run`, read from its own report
+    /// of the run alone, never from what a check printed, its exit or how
+    /// it failed. It runs nothing, so reading a run again reads the same
+    /// answer (`a-refusal-is-read-from-the-executors-own-report`).
     ///
     /// The core asks it only after a run in which a check did not pass and
     /// the time limit did not end it, after [`Tests::switched`] and before
     /// it looks at the engine. What it answers decides no outcome: a fail
     /// stands, and the run says what was refused beside it, or, where it
-    /// answers `Unread`, that it could not be read (design D1 of the change
-    /// `the-gate-sandbox-lets-the-tools-write`).
+    /// answers `Unread`, that it could not be read.
     fn refused(&self, run: &RunHandle) -> Result<Refusals>;
 
-    /// 71: the most checks running on the host at once, whatever
+    /// The most checks running on the host at once, whatever
     /// repositories and branches they serve and whatever their windows.
     /// `running` counts them.
     fn bound(&self) -> Result<usize>;
 
-    /// 87: the system this instance's executor runs on, so a run is taken
-    /// only where its system is.
+    /// The system this instance's executor runs on, so a run is taken only
+    /// where its system is
+    /// (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
     fn platform(&self) -> Result<Platform>;
 
-    /// 88, 107: start one job on a pool for a run no standing host can
-    /// take; its start is its claim (ADR 0034).
+    /// Start one job on a pool for a run no standing host can take; its start
+    /// is its claim (`a-pools-job-start-is-its-claim-and-a-lost-job-lapses`).
     fn launch(&self, launch: &Launch) -> Result<()> {
         anyhow::bail!("no pool is bound for {}", launch.pool)
     }
 
-    /// 77, 88, record 0122 (design D12): where the job under `claim` that
-    /// pool `kind`, running each system on `runners`, was given stands,
-    /// read from the pool: none of its title, queued, its run job running
-    /// since its own start, or ended, with whether its run was recorded.
-    /// One that ended with no record is a lapsed claim, and so is none past
-    /// the sign-of-life bound since the claim.
+    /// Where the job under `claim` that pool `kind`, running each system on
+    /// `runners`, was given stands, read from the pool: none of its title,
+    /// queued, its run job running since its own start, or ended, with whether
+    /// its run was recorded. One that ended with no record is a lapsed claim,
+    /// and so is none past the sign-of-life bound since the claim.
     fn job(
         &self,
         _kind: &(String, Setting),
@@ -1157,46 +1115,44 @@ pub trait Tests {
         Ok(Job::None)
     }
 
-    /// 111: ask a pool to advance `branch`, when work is written that no
-    /// live instance will take. A wake that is lost loses nothing (59).
+    /// Ask a pool to advance `branch`, when work is written that no live
+    /// instance will take. A wake that is lost loses nothing.
     fn wake(&self, _kind: &(String, Setting), _branch: &str, _remote: Option<&str>) -> Result<()> {
         Ok(())
     }
 
-    /// 71, session-runs-1 clause 89: the checks running on this host, by
-    /// kind, every repository's, each counting against the bound. A
-    /// running check is the host's, never a branch's, so the check seam
-    /// counts it beside the bound and the records never hold the count.
+    /// The checks running on this host, by kind, every repository's,
+    /// each counting against the bound. A running check is the host's,
+    /// never a branch's, so the check seam counts it beside the bound
+    /// and the records never hold the count.
     fn running(&self) -> Result<Running>;
 
-    /// Design D9 (C.6): what a finished run's place proves of it, read
-    /// while its place still exists, running nothing, in one walk of what
-    /// the run kept. `proven` names the tasks whose keys the candidate's
-    /// tree bears out, its checks and the tasks a check was failed by alike
-    /// (149); a signer signs only these, so no check signs a pass under a
-    /// key it does not hold. `unkept` names each ran check that passed
-    /// whose proof the run kept none of, with why read from that fact, in
-    /// the profile's words: it has no outcome (114; record 0105). A fail,
-    /// a task a check was failed by and a replay are never unkept, and a
-    /// task in neither list is no pass.
+    /// What a finished run's place proves of it, read while its place still
+    /// exists, running nothing, in one walk of what the run kept. `proven`
+    /// names the tasks whose keys the candidate's tree bears out, its
+    /// checks and the tasks a check was failed by alike; a signer signs
+    /// only these, so no check signs a pass under a key it does not hold.
+    /// `unkept` names each ran check that passed whose proof the run kept
+    /// none of, with why read from that fact, in the profile's words: it
+    /// has no outcome. A fail, a task a check was failed by and a replay
+    /// are never unkept, and a task in neither list is no pass.
     fn proven(&self, run: &RunHandle, report: &RunReport) -> Result<Proof>;
 
-    /// Record 0119 (design D11; 109): keep in `dir` what proves the keys
-    /// of `report`, run `run`'s, in the profile's own form, as a pool's run
-    /// job hands it to its sign job, which holds the run's place nowhere;
-    /// nothing is recorded. A profile whose keys need no proof keeps
-    /// nothing.
+    /// Keep in `dir` what proves the keys of `report`, run `run`'s, in the
+    /// profile's own form, as a pool's run job hands it to its sign job,
+    /// which holds the run's place nowhere; nothing is recorded. A profile
+    /// whose keys need no proof keeps nothing.
     fn keep_proof(&self, _run: &RunHandle, _report: &RunReport, _dir: &Path) -> Result<()> {
         Ok(())
     }
 
-    /// Record 0119 (design D11; 78, 109): which keys of `report`, a pool's
-    /// run job's, the tree of `revision` bears out by what the run job
-    /// kept in `dir` ([`Tests::keep_proof`]), read as [`Tests::proven`]
-    /// reads a run's own, the runner taken from `tests`, the policy's
-    /// `[tests]` at the branch's revision, never from the run job: nothing
-    /// of the combination runs. A profile that proves nothing so handed
-    /// over proves none.
+    /// Which keys of `report`, a pool's run job's, the tree of `revision`
+    /// bears out by what the run job kept in `dir`
+    /// ([`Tests::keep_proof`]), read as [`Tests::proven`] reads a run's
+    /// own, the runner taken from `tests`, the policy's `[tests]` at the
+    /// branch's revision, never from the run job: nothing of the
+    /// combination runs. A profile that proves nothing so handed over
+    /// proves none.
     fn proven_from(
         &self,
         _dir: &Path,
@@ -1207,33 +1163,31 @@ pub trait Tests {
         Ok(Proof::default())
     }
 
-    /// ADR 0035: the session runs running on this host, as `running`
-    /// counts them, each with what its `sluice exec` kept of it: for a
-    /// person to read, never a run or a result (rule core.18).
+    /// The session runs running on this host, as `running` counts
+    /// them, each with what its `sluice exec` kept of it: for a person
+    /// to read, never a run or a result.
     fn session_runs(&self) -> Result<Vec<HostRun>>;
 
-    /// 20: what each of `tasks` printed in a finished run, while its place
-    /// still exists: the run's own output for a task with none of its
-    /// own. Only the end of a long output is kept.
+    /// What each of `tasks` printed in a finished run, while its place
+    /// still exists: the run's own output for a task with none of its own.
+    /// Only the end of a long output is kept.
     fn logs(&self, run: &RunHandle, tasks: &[String]) -> Result<Vec<TaskLog>>;
 
-    /// ADR 0028: where each task of a run still going has got, for a
-    /// person to read; empty when the runner says nothing until the run
-    /// ends. Never a result (37, 38).
+    /// Where each task of a run still going has got, for a person to
+    /// read; empty when the runner says nothing until the run ends.
+    /// Never a result.
     fn tasks(&self, run: &RunHandle) -> Result<Vec<TaskProgress>>;
 
-    /// 153: each check of a run that has ended, as its runner timed it,
+    /// Each check of a run that has ended, as its runner timed it,
     /// while the run's directory stands, for telemetry to show; nothing
-    /// for a run still going. Never a result (37, 38; design D6 of
-    /// `a-sluice-command-shows-inside-its-callers-trace`).
+    /// for a run still going. Never a result.
     fn timed(&self, run: &RunHandle) -> Result<Vec<TaskProgress>>;
 
-    /// ADR 0050: which of `required`, the branch's required checks as its
-    /// policy names them, the runner keeps out of its CI mode in
-    /// `worktree`, by the runner's settings in `tests`: each such task
-    /// with the required entry that names it. A query, run in the
-    /// worktree outside any executor; it runs no check. A runner with no
-    /// CI mode keeps nothing out.
+    /// Which of `required`, the branch's required checks as its policy names
+    /// them, the runner keeps out of its CI mode in `worktree`, by the
+    /// runner's settings in `tests`: each such task with the required entry
+    /// that names it. A query, run in the worktree outside any executor; it
+    /// runs no check. A runner with no CI mode keeps nothing out.
     fn kept_out(
         &self,
         _worktree: &Path,
@@ -1243,36 +1197,36 @@ pub trait Tests {
         Ok(Vec::new())
     }
 
-    /// 140, 36: the check's affected reading, asked outside any run: for
-    /// each of `reading.pairs`, which of the required checks the change
-    /// from its first revision to its second reads, in pairs' order. A
-    /// change to what the runner names as its own setting (its
-    /// configuration, the toolchain) reads [`Reads::Every`]. A query: it
-    /// takes no place, runs no check and counts nothing against the
-    /// host's bound (13, 71). A runner that cannot say reads every check,
-    /// so nothing it serves lands beside the chain.
+    /// The check's affected reading, asked outside any run: for each of
+    /// `reading.pairs`, which of the required checks the change from its
+    /// first revision to its second reads, in pairs' order. A change to
+    /// what the runner names as its own setting (its configuration, the
+    /// toolchain) reads [`Reads::Every`]. A query: it takes no place,
+    /// runs no check and counts nothing against the host's bound. A
+    /// runner that cannot say reads every check, so nothing it serves
+    /// lands beside the chain.
     fn reads(&self, reading: &Reading) -> Result<Vec<Reads>> {
         Ok(vec![Reads::Every; reading.pairs.len()])
     }
 
-    /// 147: equip `equip.working_copy` by the runner `equip.tests` names,
+    /// Equip `equip.working_copy` by the runner `equip.tests` names,
     /// through `equip.through`, as the check profile equips every working
     /// copy before it runs anything there: each step run outside any
     /// executor, with a run's environment, and the sequence stopped at
     /// the first that fails. It takes no place, admits nothing against
-    /// the host's bound (71), and keeps nothing once it answers. A step
-    /// that failed is answered as a step, the last of [`Equipped`]'s,
-    /// never as an `Err`, which is sluice's own failure. A check profile
-    /// with nothing to equip answers no steps.
+    /// the host's bound, and keeps nothing once it answers. A step that
+    /// failed is answered as a step, the last of [`Equipped`]'s, never as
+    /// an `Err`, which is sluice's own failure. A check profile with
+    /// nothing to equip answers no steps.
     fn equip(&self, _equip: &Equip) -> Result<Equipped> {
         Ok(Equipped::default())
     }
 }
 
-/// 147: how far a working copy is equipped. A working copy sluice only
-/// reads in, to ask the runner a question, is equipped through
-/// `Reading`; one a check or a command runs in, through `Running`, which
-/// holds every step of `Reading` and then the runner's setup.
+/// How far a working copy is equipped. A working copy sluice only reads
+/// in, to ask the runner a question, is equipped through `Reading`; one
+/// a check or a command runs in, through `Running`, which holds every
+/// step of `Reading` and then the runner's setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Through {
     /// Up to the runner's version check.
@@ -1281,7 +1235,7 @@ pub enum Through {
     Running,
 }
 
-/// 147: what [`Tests::equip`] is asked.
+/// What [`Tests::equip`] is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Equip {
     /// The working copy equipped: the top of its worktree.
@@ -1292,7 +1246,7 @@ pub struct Equip {
     pub through: Through,
 }
 
-/// 147: one step of equipping a working copy, as it ran.
+/// One step of equipping a working copy, as it ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EquipStep {
     /// The step's name, as sluice runs it: `toolchain`, or the runner's.
@@ -1304,8 +1258,8 @@ pub struct EquipStep {
     pub words: String,
 }
 
-/// 147: the steps an equip ran, in order; the last failed where any did,
-/// and none ran after it.
+/// The steps an equip ran, in order; the last failed where any did, and
+/// none ran after it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Equipped {
     /// Each step run.
@@ -1319,11 +1273,11 @@ impl Equipped {
     }
 }
 
-/// 140: what the core asks of the check's affected reading.
+/// What the core asks of the check's affected reading.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
     /// The checks the branch's gate requires, as the policy names them,
-    /// read at the branch's current revision (56).
+    /// read at the branch's current revision.
     pub required: Vec<String>,
     /// The policy's `[tests]` table at the branch's current revision.
     pub tests: Settings,
@@ -1332,7 +1286,7 @@ pub struct Reading {
     pub pairs: Vec<(Rev, Rev)>,
 }
 
-/// 140: which required checks one change reads.
+/// Which required checks one change reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reads {
     /// These, by the runner's names; none when empty.
@@ -1348,7 +1302,7 @@ impl Reads {
     }
 }
 
-/// The checks running on the host, every repository's (71).
+/// The checks running on the host, every repository's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Running {
     /// Submissions' runs: combinations under test.
@@ -1364,7 +1318,7 @@ impl Running {
     }
 }
 
-/// What a part of the host's bound is held for (71, 150; record 0087).
+/// What a part of the host's bound is held for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunKind {
@@ -1374,12 +1328,12 @@ pub enum RunKind {
     Session,
 }
 
-/// 71 (rule core.49; record 0087): a run's room in the host's bound, held
-/// from the count that chose it to its start. It is opaque to the core:
-/// the check profile that held it reads what it holds back when the run
-/// starts. Dropped unstarted, by a start that failed, a decision whose
-/// write was refused or a round that stopped, it gives its room back at
-/// once, whatever it holds doing so as it drops.
+/// A run's room in the host's bound, held from the count that chose it to
+/// its start. It is opaque to the core: the check profile that held it
+/// reads what it holds back when the run starts. Dropped unstarted, by a
+/// start that failed, a decision whose write was refused or a round that
+/// stopped, it gives its room back at once, whatever it holds doing so as
+/// it drops.
 pub struct Part {
     kind: RunKind,
     held: Box<dyn std::any::Any + Send>,
@@ -1417,7 +1371,7 @@ impl fmt::Debug for Part {
     }
 }
 
-/// 71: a start refused because the host's count of running checks has
+/// A start refused because the host's count of running checks has
 /// reached its bound; nothing of the run ran. The core finds it by
 /// downcasting `start`'s error, and the run waits for a later round.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1431,8 +1385,8 @@ impl fmt::Display for AtBound {
 
 impl std::error::Error for AtBound {}
 
-/// A session run going on the host (session-runs-1 clause 89), as the
-/// host's state keeps it beside its count (ADR 0035). It decides nothing.
+/// A session run going on the host, as the host's state keeps it beside
+/// its count. It decides nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostRun {
     /// The session's place, as its canonical path.
@@ -1472,42 +1426,43 @@ pub fn log_tail(bytes: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// B.4 The branch
+// The branch
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Formed {
     Revision(Rev),
-    /// 12, 43: the content contested.
+    /// The content contested.
     Conflict {
         paths: Vec<String>,
     },
 }
 
-/// 44: one landing commit. Its tree is the tree of `tree_of`, the
-/// candidate that was tested; its parents are `parent` and `head` (23).
+/// One landing commit. Its tree is the tree of `tree_of`, the candidate that
+/// was tested; its parents are `parent` and `head`
+/// (`a-landing-commit-holds-the-tested-tree`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LandingCommit {
     pub tree_of: Rev,
     pub parent: Rev,
     pub head: Rev,
     /// The subject and the `Sluice-*` trailers naming the entry's work
-    /// and its verdict (23; ADR 0006).
+    /// and its verdict.
     pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Moved {
     Moved,
-    /// 45: refused, the branch was elsewhere.
+    /// Refused, the branch was elsewhere.
     Elsewhere(Option<Rev>),
-    /// 152, rule core.5, record 0124 (design D10): the forge refused the
-    /// move with the branch where it was expected, in the forge's words,
-    /// whole: a refusal of the move itself, never pushed again by itself.
+    /// The forge refused the move with the branch where it was expected,
+    /// in the forge's words, whole: a refusal of the move itself, never
+    /// pushed again by itself.
     Refused(String),
 }
 
-/// What this host holds of a branch apart from the branch itself (124).
+/// What this host holds of a branch apart from the branch itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostCopy {
     /// The host's ref is the branch: there is no copy apart from it.
@@ -1518,81 +1473,80 @@ pub enum HostCopy {
 }
 
 pub trait Branch {
-    /// 42: the branch's current revision, or `None` when it does not exist.
+    /// The branch's current revision, or `None` when it does not exist.
     fn read(&self, branch: &str) -> Result<Option<Rev>>;
 
-    /// 129: the branch's revision as the host's own files hold it, with no
+    /// The branch's revision as the host's own files hold it, with no
     /// fetch: a branch in the host's own refs as [`Branch::read`] reads it,
     /// and a branch on a remote at its revision as last fetched. What a
     /// reader's tick that decides nothing reads; a round, a submission and
     /// a status read with [`Branch::read`]. A reader names it beside the
-    /// records it read, so a forecast forms on what that read found (64,
-    /// 124).
+    /// records it read, so a forecast forms on what that read found.
     fn held(&self, branch: &str) -> Result<Option<Rev>>;
 
-    /// 64, 124: whether this host has `rev`'s objects, so a merge can be
-    /// formed on it here with nothing fetched.
+    /// Whether this host has `rev`'s objects, so a merge can be formed
+    /// on it here with nothing fetched.
     fn holds(&self, _rev: &Rev) -> Result<bool> {
         Ok(true)
     }
 
-    /// 124: what this host holds of the branch apart from it, read on the
-    /// host alone, with no fetch.
+    /// What this host holds of the branch apart from it, read on the host
+    /// alone, with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy>;
 
-    /// 124: set the host's copy of the branch to `to`, only while it holds
+    /// Set the host's copy of the branch to `to`, only while it holds
     /// `expected`, or is absent when `expected` is `None`; a copy found
-    /// elsewhere is reported, never forced (rule core.5). Called only for a
-    /// branch whose copy is [`HostCopy::At`].
+    /// elsewhere is reported, never forced. Called only for a branch whose copy
+    /// is [`HostCopy::At`]
+    /// (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
     fn level(&self, branch: &str, expected: Option<&Rev>, to: &Rev) -> Result<Moved>;
 
-    /// 56: a file of a revision's tree, for the policy read from the
+    /// A file of a revision's tree, for the policy read from the
     /// branch's revision.
     fn read_file(&self, rev: &Rev, path: &str) -> Result<Option<Vec<u8>>>;
 
-    /// 43: `head` merged onto `onto`, or the conflict.
+    /// `head` merged onto `onto`, or the conflict
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn form(&self, onto: &Rev, head: &Rev) -> Result<Formed>;
 
-    /// 44: write one landing commit for `branch`, the branch it lands on,
-    /// which a profile that writes as whoever pushes the branch reads it by
-    /// (record 0019 as amended 2026-11-18; rule core.43).
+    /// Write one landing commit for `branch`, the branch it lands on, which
+    /// a profile that writes as whoever pushes the branch reads it by.
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev>;
 
     /// Whether `rev` is `tip` or in its history: a landing found under a
-    /// branch moved again since (24).
+    /// branch moved again since.
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool>;
 
     /// Where `a` and `b` part: their best common ancestor, `None` where
     /// they share no commit. A worktree's own changes are read from where
-    /// its head left the branch (36, 70).
+    /// its head left the branch.
     fn merge_base(&self, a: &Rev, b: &Rev) -> Result<Option<Rev>>;
 
-    /// 122: the commit that landed `rev` on a branch at `tip`: the oldest
-    /// of `tip`'s first-parent line that holds it, `rev` itself where it is
-    /// on that line; `None` when `tip` does not hold it. A profile that
-    /// cannot walk the line answers `tip`, which holds it all the same.
+    /// The commit that landed `rev` on a branch at `tip`: the oldest of
+    /// `tip`'s first-parent line that holds it, `rev` itself where it is on
+    /// that line; `None` when `tip` does not hold it. A profile that cannot
+    /// walk the line answers `tip`, which holds it all the same.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         Ok(self.contains(tip, rev)?.then(|| tip.clone()))
     }
 
-    /// 45, 46: move the branch from exactly `expected` to `to`, all or
-    /// nothing.
+    /// Move the branch from exactly `expected` to `to`, all or nothing
+    /// (`a-branch-moves-only-from-the-revision-it-expects`).
     fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved>;
 
-    /// 45, 46, branches-1 104: make the branch at `at`, only while it is
-    /// absent; refused with what it holds when present.
+    /// Make the branch at `at`, only while it is absent; refused with
+    /// what it holds when present.
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved>;
 
-    /// 45, 46, branches-1 105: remove the branch, only while it is at
-    /// `expected`.
+    /// Remove the branch, only while it is at `expected`.
     fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved>;
 }
 
 // ---------------------------------------------------------------------------
-// B.5 The driver
+// The driver
 // ---------------------------------------------------------------------------
 
-/// Who submitted: the agent and its worktree (3; answers 20).
+/// Who submitted: the agent and its worktree.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Submitter {
     pub agent: String,
@@ -1604,29 +1558,29 @@ pub struct Submitter {
     /// has no worktree on this host, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// The branch a pull request was opened from, for a reader to match
-    /// it to the worktree that pushed that branch; `None` for a worktree's
-    /// own submission, and in records written before it (ADR 0025).
+    /// The branch a pull request was opened from, for a reader to match it
+    /// to the worktree that pushed that branch; `None` for a worktree's
+    /// own submission, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// 51: the host the submit ran on, as its peers name it, so a round on
+    /// The host the submit ran on, as its peers name it, so a round on
     /// another host pushes nothing into a session it cannot reach; `None`
     /// in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// 51: the session that submitted, as the driver names it, for the
-    /// round that decides the outcome to push it there; the core shows it
-    /// and never reads into it (rule core.1). `None` for a submit run in no
-    /// session the driver can reach, and in records written before it.
+    /// The session that submitted, as the driver names it, for the round
+    /// that decides the outcome to push it there; the core shows it and
+    /// never reads into it. `None` for a submit run in no session the
+    /// driver can reach, and in records written before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
 
 impl Submitter {
-    /// 124: a submission that named a branch sluice lands on as its head,
-    /// from no worktree: its head is its work, the branch (record 0090).
-    /// A worktree's own submission names no head (ADR 0025), and a pull
-    /// request's work is its `pull/<n>`, so nothing else has both equal.
+    /// A submission that named a branch sluice lands on as its head, from
+    /// no worktree: its head is its work, the branch. A worktree's own
+    /// submission names no head, and a pull request's work is its
+    /// `pull/<n>`, so nothing else has both equal.
     pub fn by_name(&self) -> bool {
         self.head.as_deref() == Some(self.worktree.as_str())
     }
@@ -1637,47 +1591,45 @@ impl Submitter {
 pub struct Session {
     pub head: Rev,
     pub from: Submitter,
-    /// Everything the place holds beyond its commits (2): a submission
+    /// Everything the place holds beyond its commits: a submission
     /// from a place holding anything here is refused.
     pub dirty: Vec<String>,
-    /// The place is on no branch, so it names no session's work (3): a
+    /// The place is on no branch, so it names no session's work: a
     /// submission from it is refused.
     pub detached: bool,
 }
 
-/// One entry contested in a conflict, with what it submitted (65).
+/// One entry contested in a conflict, with what it submitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contested {
     pub id: u64,
     pub from: Submitter,
 }
 
-/// 23, 70, 140: the verdict that covers a branch's revision: the
-/// revision of the branch whose landing named it, and its words. A
-/// combination that lands is the same combination on the revision it
-/// lands as (core.17), so that revision is where the verdict stands on
-/// the branch.
+/// The verdict that covers a branch's revision: the revision of the
+/// branch whose landing named it, and its words. A combination that
+/// lands is the same combination on the revision it lands as, so that
+/// revision is where the verdict stands on the branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoveringVerdict {
-    /// The branch's revision that landed on it (core.17).
+    /// The branch's revision that landed on it.
     pub at: Rev,
-    /// Its result word, `passed` (22).
+    /// Its result word, `passed`.
     pub result: String,
     pub ran: u64,
     pub replayed: u64,
 }
 
-/// 20, 51: a submission's decided outcome, which a notification carries to
-/// its session.
+/// A submission's decided outcome, which a notification carries to its session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decided {
     Landed {
         landed_as: Rev,
-        /// 140: landed beside the chain, with no check run.
+        /// Landed beside the chain, with no check run.
         beside: bool,
-        /// 140: for a landing beside, the verdict that covers the
-        /// revision it landed on; `None` for a landing through the chain
-        /// and in outcomes recorded before it (record 0083).
+        /// For a landing beside, the verdict that covers the revision it
+        /// landed on; `None` for a landing through the chain and in
+        /// outcomes recorded before it.
         covered_by: Option<CoveringVerdict>,
     },
     Failed {
@@ -1685,16 +1637,16 @@ pub enum Decided {
         combination: Rev,
         submissions: Vec<u64>,
         timed_out: bool,
-        /// Where each failed task's output is kept (20).
+        /// Where each failed task's output is kept.
         logs: Vec<TaskLog>,
     },
     Conflict {
         paths: Vec<String>,
         with: Vec<Contested>,
     },
-    /// 152, record 0124 (design D10): the forge refused its landing, with
-    /// the branch where the landing expected it, in the forge's words: no
-    /// outcome, a hold its submitter is owed word of.
+    /// The forge refused its landing, with the branch where the landing
+    /// expected it, in the forge's words: no outcome, a hold its
+    /// submitter is owed word of.
     Refused { words: String },
 }
 
@@ -1710,7 +1662,7 @@ impl Decided {
 }
 
 // ---------------------------------------------------------------------------
-// A submission's report (49; 118, 119; ADR 0044)
+// A submission's report
 // ---------------------------------------------------------------------------
 
 /// What a submission's report says.
@@ -1725,18 +1677,18 @@ pub struct VerdictView {
     pub combination: Option<Rev>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Rev>,
-    /// The submissions tested in it, in chain order (10).
+    /// The submissions tested in it, in chain order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submissions: Vec<u64>,
-    /// What the task runner said of each run, by system (119).
+    /// What the task runner said of each run, by system.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<RunShown>,
     /// One per required check on each system: failed, flaky, could not
     /// run, missing and timed out first, then by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Row>,
-    /// ADR 0028: while its combination is under test, its tasks as last
-    /// kept on the host that runs it; no result (16, 38).
+    /// While its combination is under test, its tasks as last kept on
+    /// the host that runs it; no result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<TaskProgress>,
     /// While its combination is under test, the checks of its runs not
@@ -1754,31 +1706,29 @@ pub enum Standing {
     Queued {
         ahead: Vec<u64>,
     },
-    /// Waiting on an `after` submission (7).
+    /// Waiting on an `after` submission.
     Waiting,
     /// In a combination under test.
     Testing,
-    /// Its combination passed; the combinations ahead have yet to (18).
+    /// Its combination passed; the combinations ahead have yet to.
     Passed,
     Landing,
-    /// 152, record 0124 (design D10): its combination passed and the forge
-    /// refused its landing, with the branch where the landing expected it:
-    /// held, with the forge's words.
+    /// Its combination passed and the forge refused its landing, with the
+    /// branch where the landing expected it: held, with the forge's words.
     Refused {
         words: String,
     },
     Landed {
         landed_as: Rev,
-        /// 140: landed beside the chain, with no check run.
+        /// Landed beside the chain, with no check run.
         beside: bool,
-        /// 140: for a landing beside, the verdict that covers the revision
-        /// it landed on, which its report names as its landing commit
-        /// does; `None` otherwise, and in records written before it (70;
-        /// record 0083).
+        /// For a landing beside, the verdict that covers the revision it
+        /// landed on, which its report names as its landing commit does;
+        /// `None` otherwise, and in records written before it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         covered_by: Option<CoveringVerdict>,
     },
-    /// Blamed for the failure its rows show (17, 20).
+    /// Blamed for the failure its rows show.
     Blamed {
         timed_out: bool,
     },
@@ -1787,8 +1737,8 @@ pub enum Standing {
         with: Vec<Contested>,
     },
     /// Tested with a submission blamed for the failure: its combination is
-    /// formed again, and nothing of the failed one is shown (20; proposed
-    /// 118).
+    /// formed again, and nothing of the failed one is shown
+    /// (`only-the-culprits-session-is-told-of-a-failure`).
     FormedAgain,
     Withdrawn,
 }
@@ -1808,41 +1758,41 @@ pub struct Row {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
     /// Its key's hash; `None` for a check left with no result, or failed
-    /// by a task it depends on (149).
+    /// by a task it depends on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     pub result: RowResult,
-    /// Answered from an earlier pass, not run (38).
+    /// Answered from an earlier pass, not run.
     pub replayed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    /// 78: the signer whose signature counted it.
+    /// The signer whose signature counted it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer: Option<String>,
-    /// 84: what its executor enforced; none for a replay.
+    /// What its executor enforced; none for a replay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<Enforced>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
-    /// 19: the result a flaky reading contradicts.
+    /// The result a flaky reading contradicts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flaky: Option<Contradicted>,
-    /// Could-not-run-1 115: why it could not run.
+    /// Why it could not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_run: Option<String>,
-    /// 149: the tasks it depends on that ran and failed, which its runner
+    /// The tasks it depends on that ran and failed, which its runner
     /// skipped it for; each has a row of its own with its key. Empty for a
     /// check that ran, or was left without a result, on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed_by: Vec<String>,
-    /// C.6, 20: for a check failed under a key the combination's tree
-    /// does not bear out, the check profile's words for why, as its
-    /// record keeps them under `unsigned`; `None` for any other row.
+    /// For a check failed under a key the combination's tree does not
+    /// bear out, the check profile's words for why, as its record
+    /// keeps them under `unsigned`; `None` for any other row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsigned: Option<String>,
-    /// 20: where what it printed is kept.
+    /// Where what it printed is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
 }
@@ -1858,19 +1808,19 @@ pub enum RowResult {
     Passed,
 }
 
-/// 19: the recorded result a flaky reading contradicts.
+/// The recorded result a flaky reading contradicts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Contradicted {
     pub outcome: Outcome,
     pub at: String,
     pub combination: Rev,
-    /// The session's worktree, for a session run (session-runs-1 92).
+    /// The session's worktree, for a session run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
 }
 
-/// 50, 51: an outcome for one entry's session. `id` names the entry and
-/// the outcome, so a repeat after a crash is known as one.
+/// An outcome for one entry's session. `id` names the entry and the
+/// outcome, so a repeat after a crash is known as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     pub id: String,
@@ -1878,17 +1828,17 @@ pub struct Notification {
     pub branch: String,
     pub to: Submitter,
     pub decided: Decided,
-    /// 49: the entry's report as its records hold it when decided, for a
-    /// driver that shows one (ADR 0044); `None` when it could not be read.
+    /// The entry's report as its records hold it when decided, for a
+    /// driver that shows one; `None` when it could not be read.
     pub report: Option<VerdictView>,
 }
 
-/// 51: whether a notify handed its outcome to its reader, which alone is
-/// recorded as a hand-over (weir 103; record 0102; design D5).
+/// Whether a notify handed its outcome to its reader, which alone is
+/// recorded as a hand-over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
     /// Handed to the reader by `way`, reaching `to`, as the carrier names
-    /// it; `confirms` where its reader confirms on receipt (weir 103).
+    /// it; `confirms` where its reader confirms on receipt.
     Handed {
         way: String,
         to: String,
@@ -1899,45 +1849,44 @@ pub enum Delivery {
 }
 
 pub trait Driver {
-    /// 2, 47: the head of a session's place, who holds it, and anything
-    /// the place holds beyond its commits.
+    /// The head of a session's place, who holds it, and anything the
+    /// place holds beyond its commits.
     fn session(&self, worktree: &str) -> Result<Session>;
 
-    /// 51: who collects outcomes in `folder`: the submitter a submit there
-    /// would record, read from neither the folder's files nor its `HEAD`'s
-    /// commit, so a folder with no files checked out, or whose branch has
-    /// no commit yet, is read as the worktree on the branch its `HEAD`
-    /// names with no path; `None` where `HEAD` names no branch, a place that
-    /// submitted nothing (2, 3; record 0099; rule core.48). A driver whose
-    /// `session` reads no commit keeps this one.
+    /// Who collects outcomes in `folder`: the submitter a submit there would
+    /// record, read from neither the folder's files nor its `HEAD`'s commit,
+    /// so a folder with no files checked out, or whose branch has no commit
+    /// yet, is read as the worktree on the branch its `HEAD` names with no
+    /// path; `None` where `HEAD` names no branch, a place that submitted
+    /// nothing. A driver whose `session` reads no commit keeps this one.
     fn recipient(&self, folder: &str) -> Result<Option<Submitter>> {
         let s = self.session(folder)?;
         Ok((!s.detached).then_some(s.from))
     }
 
-    /// 124: who submits `branch` by name: the agent the session's harness
-    /// names, else the branch; the branch as its work and its head; this
-    /// host; no worktree and no session, wherever the command runs, so
-    /// nothing of the folder it runs in is read (record 0090; rule
-    /// core.50).
+    /// Who submits `branch` by name: the agent the session's harness names,
+    /// else the branch; the branch as its work and its head; this host; no
+    /// worktree and no session, wherever the command runs, so nothing of the
+    /// folder it runs in is read
+    /// (`a-submission-by-name-is-the-branchs-own-work`).
     fn named(&self, branch: &str) -> Result<Submitter>;
 
-    /// 50, 51: hand an outcome to that entry's session and no other, and
-    /// say whether it was, by what way and whether its reader confirms on
+    /// Hand an outcome to that entry's session and no other, and say
+    /// whether it was, by what way and whether its reader confirms on
     /// receipt. A carrier asked that answered no is `Undelivered`, which no
-    /// round tries again; `Err` is sluice's own
-    /// failure, such as a forge write the retry policy gave up on, and
-    /// leaves the outcome for the next round.
+    /// round tries again; `Err` is sluice's own failure, such as a forge
+    /// write the retry policy gave up on, and leaves the outcome for the
+    /// next round (`a-notice-goes-to-the-submitting-session-alone`).
     fn notify(&self, notification: &Notification) -> Result<Delivery>;
 }
 
 // ---------------------------------------------------------------------------
-// B.7 The records
+// The records
 // ---------------------------------------------------------------------------
 
-/// A branch's records as last written, and the version they were read at
-/// (61). Files are named by path relative to the branch's record directory;
-/// their bytes are the records' real format (53).
+/// A branch's records as last written, and the version they were read at.
+/// Files are named by path relative to the branch's record directory; their
+/// bytes are the records' real format.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub version: u64,
@@ -1945,12 +1894,12 @@ pub struct Snapshot {
 }
 
 /// Where a branch's finished records are kept, beside its live ones and
-/// never in a `read` of them (130): a directory whose name no branch's can
-/// take, since a git branch's components never start with a dot.
+/// never in a `read` of them: a directory whose name no branch's can take,
+/// since a git branch's components never start with a dot.
 pub const FINISHED: &str = ".finished";
 
 /// One write: whole files replaced, bytes appended to logs, and files
-/// removed, all or nothing (63).
+/// removed, all or nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub put: BTreeMap<String, Vec<u8>>,
@@ -1970,17 +1919,17 @@ impl Changes {
 pub enum Written {
     /// The write, and the version it left.
     Written(u64),
-    /// 62: refused, the records were written since.
+    /// Refused, the records were written since.
     Refused,
 }
 
-/// The branch's lock, held until dropped (ADR 0005; rule core.14).
+/// The branch's lock, held until dropped.
 pub trait Guard {}
 
-/// Record 0122 (design D3, D4): what a carry of a branch's queue moved: the
-/// home it carried to, `here` for the host's own files or a remote's name,
-/// and each live submission by the number it had and the number it has
-/// there; no home where it owed nothing and wrote nothing.
+/// What a carry of a branch's queue moved: the home it carried to, `here`
+/// for the host's own files or a remote's name, and each live submission by
+/// the number it had and the number it has there; no home where it owed
+/// nothing and wrote nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Carried {
     pub to: Option<String>,
@@ -1996,44 +1945,43 @@ pub trait State {
     /// waits out a round rather than leave.
     fn wait_lock<'a>(&'a self, branch: &str) -> Result<Box<dyn Guard + 'a>>;
 
-    /// 61: the branch's live records, and the version they were read at:
-    /// nothing under [`FINISHED`] (131).
+    /// The branch's live records, and the version they were read at:
+    /// nothing under [`FINISHED`].
     fn read(&self, branch: &str) -> Result<Snapshot>;
 
-    /// 129: ask each remote that keeps branches' records, once, for the
-    /// records of every branch on it and the hosts' signs of life: what a
-    /// reader's tick does first. The same ask brings each branch's
-    /// revision, the work submitted to the remote and the combinations
-    /// formed on its branches, so what a reader writes is all a forecast
-    /// forms from (64). Records in the host's own files need no asking. A
-    /// remote that refuses leaves every branch on it read as last fetched,
+    /// Ask each remote that keeps branches' records, once, for the records
+    /// of every branch on it and the hosts' signs of life: what a reader's
+    /// tick does first. The same ask brings each branch's revision, the
+    /// work submitted to the remote and the combinations formed on its
+    /// branches, so what a reader writes is all a forecast forms from.
+    /// Records in the host's own files need no asking. A remote that
+    /// refuses leaves every branch on it read as last fetched,
     /// [`State::stale`] naming the refusal, and fails nothing.
     fn refresh(&self) -> Result<()>;
 
-    /// 129: the branch's records as the host's own files hold them, after
-    /// the last [`State::refresh`], with no fetch: what a reader's tick
-    /// that decides nothing reads. A round reads with [`State::read`].
+    /// The branch's records as the host's own files hold them, after the
+    /// last [`State::refresh`], with no fetch: what a reader's tick that
+    /// decides nothing reads. A round reads with [`State::read`].
     fn read_held(&self, branch: &str) -> Result<Snapshot>;
 
-    /// 129 (design D16): from now on, read every remote that keeps
-    /// branches' records as the host process's last ask fetched it, as
-    /// though this binding had made that ask, and ask none itself: the
-    /// branches with records and the hosts' signs of life listed from what
-    /// was fetched. A one-shot read's, once the host process's reading is
-    /// current; a round never runs under it. Records in the host's own
-    /// files need nothing.
+    /// From now on, read every remote that keeps branches' records as the
+    /// host process's last ask fetched it, as though this binding had made
+    /// that ask, and ask none itself: the branches with records and the
+    /// hosts' signs of life listed from what was fetched. A one-shot
+    /// read's, once the host process's reading is current; a round never
+    /// runs under it. Records in the host's own files need nothing.
     fn hold(&self) {}
 
-    /// 80: why the branch's last read could not reach the records it keeps
-    /// elsewhere and read what was last fetched; `None` when the read was
-    /// current.
+    /// Why the branch's last read could not reach the records it keeps
+    /// elsewhere and read what was last fetched; `None` when the read
+    /// was current.
     fn stale(&self, _branch: &str) -> Option<ReadRefused> {
         None
     }
 
-    /// 133: this host's document of a standing refusal of `branch`'s
-    /// remote, as last kept; kept on this host alone, beside the branch's
-    /// records and never in them, so it decides nothing.
+    /// This host's document of a standing refusal of `branch`'s remote,
+    /// as last kept; kept on this host alone, beside the branch's records
+    /// and never in them, so it decides nothing.
     fn refusal(&self, _branch: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -2044,10 +1992,9 @@ pub trait State {
         Ok(())
     }
 
-    /// 133, rule core.28 (design D27): this host's document of a standing
-    /// refusal of `branch`'s intake, its pull requests on the forge, beside
-    /// its refusal of the remote and in the same form; kept on this host
-    /// alone, so it decides nothing.
+    /// This host's document of a standing refusal of `branch`'s intake, its
+    /// pull requests on the forge, beside its refusal of the remote and in
+    /// the same form; kept on this host alone, so it decides nothing.
     fn intake_refusal(&self, _branch: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -2058,11 +2005,9 @@ pub trait State {
         Ok(())
     }
 
-    /// 77, 133, rule core.28 (design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): this host's document of a
-    /// standing refusal of the reads of `branch`'s pools' jobs, beside its
-    /// refusal of the remote and in the same form; kept on this host alone,
-    /// so it decides nothing.
+    /// This host's document of a standing refusal of the reads of
+    /// `branch`'s pools' jobs, beside its refusal of the remote and in the
+    /// same form; kept on this host alone, so it decides nothing.
     fn pool_refusal(&self, _branch: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -2073,21 +2018,20 @@ pub trait State {
         Ok(())
     }
 
-    /// 77, 107: rewrite this host's sign of life, `beat` its document:
-    /// its signer, its systems and the room it has. Only this host writes
-    /// its own.
+    /// Rewrite this host's sign of life, `beat` its document: its signer,
+    /// its systems and the room it has. Only this host writes its own.
     fn beat(&self, _host: &str, _beat: &[u8]) -> Result<()> {
         Ok(())
     }
 
-    /// 77: every host's last sign of life, by host: something that changes
+    /// Every host's last sign of life, by host: something that changes
     /// with every beat, and the beat's document.
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         Ok(BTreeMap::new())
     }
 
-    /// 77: the beat of `host` this host last saw, and when it first saw
-    /// it, by its own clock.
+    /// The beat of `host` this host last saw, and when it first saw it,
+    /// by its own clock.
     fn observed_beat(&self, _host: &str) -> Result<Option<(String, String)>> {
         Ok(None)
     }
@@ -2097,9 +2041,10 @@ pub trait State {
         Ok(())
     }
 
-    /// 73: the version of the branch's records this host last saw, and
-    /// when it first saw it, by its own clock; kept on this host alone,
-    /// so it decides nothing but when to try taking the branch.
+    /// The version of the branch's records this host last saw, and when it
+    /// first saw it, by its own clock; kept on this host alone, so it decides
+    /// nothing but when to try taking the branch
+    /// (`a-taker-measures-the-lease-by-its-own-observation`).
     fn observed(&self, _branch: &str) -> Result<Option<(u64, String)>> {
         Ok(None)
     }
@@ -2110,91 +2055,92 @@ pub trait State {
         Ok(())
     }
 
-    /// 82: make a submitted head fetchable by every host that may run its
-    /// checks or keep its branch, before its submission is written.
+    /// Make a submitted head fetchable by every host that may run its checks or
+    /// keep its branch, before its submission is written
+    /// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
     fn publish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// 82: a head whose submission has left the queue.
+    /// A head whose submission has left the queue.
     fn unpublish_head(&self, _branch: &str, _head: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// 82: fetch every head submitted to the branch from another host, so
+    /// Fetch every head submitted to the branch from another host, so
     /// combinations of them can be formed here.
     fn fetch_heads(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
 
-    /// 82: make a candidate open to claims fetchable by every host that
-    /// may claim it, before it is opened.
+    /// Make a candidate open to claims fetchable by every host that may
+    /// claim it, before it is opened.
     fn publish_candidate(&self, _branch: &str, _id: &str, _rev: &Rev) -> Result<()> {
         Ok(())
     }
 
-    /// 82: a candidate no longer open to claims.
+    /// A candidate no longer open to claims.
     fn unpublish_candidate(&self, _branch: &str, _id: &str) -> Result<()> {
         Ok(())
     }
 
-    /// 82: fetch the branch's candidates open to claims, to run them here.
+    /// Fetch the branch's candidates open to claims, to run them here.
     fn fetch_candidates(&self, _branch: &str) -> Result<()> {
         Ok(())
     }
 
-    /// 82, C.6: fetch the one candidate `id` of the branch, by its own
-    /// ref, so a place can be made at its revision here, however the
-    /// run's claim reached this host (record 0118).
+    /// Fetch the one candidate `id` of the branch, by its own ref, so
+    /// a place can be made at its revision here, however the run's
+    /// claim reached this host.
     fn fetch_candidate(&self, _branch: &str, _id: &str) -> Result<()> {
         Ok(())
     }
 
-    /// Record 0122 (design D3, D4; C.6): carry what of `branch`'s queue
-    /// this host owes a move, the caller holding the branch's lock. Where
-    /// the home the branch is routed to is moving, which only the round
-    /// that keeps it asks, every live submission goes to the home the move
-    /// names, with its number and state and the owed deliveries, the new
-    /// home is opened naming where it came from, and the old one is closed
-    /// with its pointer; a branch coming home from a remote carries only
-    /// the submissions this host made into its own files. Where the home is
-    /// not moving, the submissions this host made left in a remote home
-    /// closed toward the hosts' own files are carried into its own. Each
-    /// write reads its target first and writes only what is not there, so a
-    /// carry already made writes nothing more, and one stopped between its
-    /// writes is finished by the next.
+    /// Carry what of `branch`'s queue this host owes a move, the caller
+    /// holding the branch's lock. Where the home the branch is routed to is
+    /// moving, which only the round that keeps it asks, every live
+    /// submission goes to the home the move names, with its number and
+    /// state and the owed deliveries, the new home is opened naming where
+    /// it came from, and the old one is closed with its pointer; a branch
+    /// coming home from a remote carries only the submissions this host
+    /// made into its own files. Where the home is not moving, the
+    /// submissions this host made left in a remote home closed toward the
+    /// hosts' own files are carried into its own. Each write reads its
+    /// target first and writes only what is not there, so a carry already
+    /// made writes nothing more, and one stopped between its writes is
+    /// finished by the next.
     fn carry(&self, _branch: &str) -> Result<Carried> {
         Ok(Carried::default())
     }
 
-    /// Record 0122 (design D6, D7): each closed home of `branch` this host
-    /// reaches it through, by name, `here` for its own files or a remote's:
-    /// where a submission carried away, finished before the move, or left
-    /// for its host is read. None for a branch never moved.
+    /// Each closed home of `branch` this host reaches it through, by name,
+    /// `here` for its own files or a remote's: where a submission carried
+    /// away, finished before the move, or left for its host is read. None
+    /// for a branch never moved.
     fn closed_homes(&self, _branch: &str) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
 
-    /// Record 0122 (design D6, D7): the branch's live records in its home
-    /// `home`, as [`State::closed_homes`] names it, as last read there with
-    /// no fetch: nothing under [`FINISHED`].
+    /// The branch's live records in its home `home`, as
+    /// [`State::closed_homes`] names it, as last read there with no fetch:
+    /// nothing under [`FINISHED`].
     fn read_in(&self, _branch: &str, _home: &str) -> Result<Snapshot> {
         Ok(Snapshot::default())
     }
 
-    /// Record 0122 (design D7): one file of the branch's finished records
-    /// in its home `home`, by its name under [`FINISHED`].
+    /// One file of the branch's finished records in its home `home`, by
+    /// its name under [`FINISHED`].
     fn read_finished_in(&self, _branch: &str, _home: &str, _name: &str) -> Result<Option<Vec<u8>>> {
         Ok(None)
     }
 
-    /// 61, 131: one file of the branch's finished records, by its name
-    /// under [`FINISHED`], as last written.
+    /// One file of the branch's finished records, by its name under
+    /// [`FINISHED`], as last written.
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>>;
 
-    /// 129, 131: one file of the branch's finished records, by its name
-    /// under [`FINISHED`], as the host holds it since its last ask of a
-    /// remote, with no fetch, as [`State::read_held`] reads the live ones.
+    /// One file of the branch's finished records, by its name under
+    /// [`FINISHED`], as the host holds it since its last ask of a remote,
+    /// with no fetch, as [`State::read_held`] reads the live ones.
     fn read_finished_held(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
         self.read_finished(branch, name)
     }
@@ -2203,60 +2149,61 @@ pub trait State {
     /// [`FINISHED`], for a reader that asks for the branch's history.
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>>;
 
-    /// 62, 63: write all or nothing, only from the version read.
+    /// Write all or nothing, only from the version read
+    /// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
     fn write(&self, branch: &str, read_at: u64, changes: Changes) -> Result<Written>;
 
     /// Every branch with records.
     fn branches(&self) -> Result<Vec<String>>;
 
-    /// The next submission number for `branch`, from the count of the
-    /// records that hold it, so it repeats no number the branch already
-    /// holds (26; record 0114; rule core.41).
+    /// The next submission number for `branch`, from the count of the records
+    /// that hold it, so it repeats no number the branch already holds.
     fn allocate_id(&self, branch: &str) -> Result<u64>;
 
-    /// 69 (design D17): the lines of the repository's results log that
-    /// `ask` names, one JSON document per line, as `branch`'s gate reads
-    /// them: the branch is the one whose gate, session run or verdict
-    /// reads them, and a profile that reads signed runs verifies them with
-    /// the signers and keys that branch's own policy names, never another
-    /// branch's (78; rule core.22). A line matching any of what `ask`
-    /// names is answered; nothing else is.
+    /// The lines of the repository's results log that `ask` names, one
+    /// JSON document per line, as `branch`'s gate reads them: the branch
+    /// is the one whose gate, session run or verdict reads them, and a
+    /// profile that reads signed runs verifies them with the signers and
+    /// keys that branch's own policy names, never another branch's. A
+    /// line matching any of what `ask` names is answered; nothing else
+    /// is (`a-run-counts-only-through-a-signer-the-gate-trusts`).
     fn results_for(&self, branch: &str, ask: &ResultAsk) -> Result<Vec<u8>>;
 
-    /// 78, 87: whether `branch`'s gate at `at`, the revision a round read
-    /// it at, would count a run this host signs: the host signs as a signer
-    /// the branch's own policy there names, with a key that policy lists
-    /// for it, as [`State::results_for`] verifies the branch's runs. The
+    /// Whether `branch`'s gate at `at`, the revision a round read it at,
+    /// would count a run this host signs: the host signs as a signer the
+    /// branch's own policy there names, with a key that policy lists for
+    /// it, as [`State::results_for`] verifies the branch's runs. The
     /// signer's name alone, which another branch may give another key, is
-    /// not enough (rule core.22). A profile that verifies no signed run
-    /// leaves the name to the gate.
+    /// not enough. A profile that verifies no signed run leaves the name to
+    /// the gate (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
     fn verifies_own(&self, _branch: &str, _at: &Rev) -> Result<bool> {
         Ok(true)
     }
 
-    /// 69: append to the repository's results log.
+    /// Append to the repository's results log.
     fn record_results(&self, lines: &[u8]) -> Result<()>;
 
-    /// Record 0119 (design D11; 78, 109): add `record`, signed elsewhere, at
-    /// `path` among `signer`'s runs where `branch`'s records are, as a
-    /// pool's sign job adds its keyless bundle; only added to (109).
-    /// Records in one host's own files hold no signer's runs (78).
+    /// Add `record`, signed elsewhere, at `path` among `signer`'s runs
+    /// where `branch`'s records are, as a pool's sign job adds its keyless
+    /// bundle; only added to. Records in one host's own files hold no
+    /// signer's runs (`a-signers-run-records-are-only-added-to`).
     fn add_signed(&self, branch: &str, _signer: &str, _path: &str, _record: &[u8]) -> Result<()> {
         anyhow::bail!("{branch}'s records hold no signer's runs, since its policy names no signer")
     }
 
-    /// 20: keep a failed candidate's task outputs, readable with no sluice
-    /// running (26); the answer says where each is. Only the last
-    /// `KEPT_LOGS` candidates of a branch keep theirs.
+    /// Keep a failed candidate's task outputs, readable with no sluice running;
+    /// the answer says where each is. Only the last `KEPT_LOGS` candidates of a
+    /// branch keep theirs
+    /// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
     fn keep_logs(&self, branch: &str, candidate: &str, logs: &[TaskLog]) -> Result<Vec<TaskLog>>;
 
-    /// ADR 0028: the tasks of each of the branch's candidates under test,
-    /// as last kept, by candidate. Beside the branch's records, never in
-    /// a `read` of them, and kept on the host that runs the candidate.
+    /// The tasks of each of the branch's candidates under test, as last
+    /// kept, by candidate. Beside the branch's records, never in a `read`
+    /// of them, and kept on the host that runs the candidate.
     fn progress(&self, branch: &str) -> Result<BTreeMap<String, Vec<TaskProgress>>>;
 
     /// Keep a candidate's tasks in place of those kept before, or, with
-    /// `None`, remove them. Moves no version (62).
+    /// `None`, remove them. Moves no version.
     fn put_progress(
         &self,
         branch: &str,
@@ -2278,8 +2225,8 @@ mod tests {
         }
     }
 
-    /// 133: the round's word to whoever ran it is today's: the branch as
-    /// git names it, git's words, and the note on the next line.
+    /// The round's word to whoever ran it is today's: the branch as git
+    /// names it, git's words, and the note on the next line.
     #[test]
     fn a_refused_read_says_what_it_said_before() {
         assert_eq!(
@@ -2333,9 +2280,8 @@ mod tests {
         }
     }
 
-    /// 15, 114, 149: a fail, a check failed by a task it depends on and a
-    /// check left without a result each fail a run; a check not run alone
-    /// does not.
+    /// A fail, a check failed by a task it depends on and a check left
+    /// without a result each fail a run; a check not run alone does not.
     #[test]
     fn a_run_fails_on_a_fail_a_failed_dependency_or_a_missing_check() {
         assert!(!report().failed());
@@ -2378,9 +2324,8 @@ mod tests {
         assert_eq!(read_refused(&anyhow::anyhow!("main does not exist")), None);
     }
 
-    /// 124: a submission by name is told by its form alone, its head its
-    /// work; a worktree's own names no head, and a request's work is its
-    /// `pull/<n>` (record 0090).
+    /// A submission by name is told by its form alone, its head its work; a
+    /// worktree's own names no head, and a request's work is its `pull/<n>`.
     #[test]
     fn a_submission_by_name_is_its_head_as_its_work() {
         let from = |worktree: &str, head: Option<&str>| Submitter {
@@ -2397,8 +2342,8 @@ mod tests {
         assert!(!from("unit/a", Some("bolt/x")).by_name());
     }
 
-    /// 69 (design D17): a line matching any of what is asked is answered
-    /// whole, and nothing else; an ask for every line answers the log.
+    /// A line matching any of what is asked is answered whole, and
+    /// nothing else; an ask for every line answers the log.
     #[test]
     fn a_result_ask_answers_the_lines_it_names() {
         let log = b"{\"task\":\"a:test\",\"hash\":\"h1\",\"combination\":\"c1\"}\n\

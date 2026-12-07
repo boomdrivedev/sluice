@@ -1,8 +1,9 @@
 //! A branch's queue's home, written in its records, and a move between
 //! homes: written in the current home, waiting for the combinations under
 //! test, carrying every live submission with its number and state, and
-//! finished by the next round wherever the last one stopped (record 0122;
-//! 58, 59, 62; C.6; design D3 to D7).
+//! finished by the next round wherever the last one stopped
+//! (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+//! `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{CandidateState, Event, HomeState, State, HERE};
@@ -25,7 +26,7 @@ fn unsigned() -> String {
 
 /// The revision of the branch's combination whose newest submission is
 /// `id`: once the entries ahead land as tested, it is named on the revision
-/// they landed as with the entries still ahead of it (rule core.17).
+/// they landed as with the entries still ahead of it.
 fn combination(h: &Harness, id: u64) -> Rev {
     h.doc()
         .candidates
@@ -107,12 +108,12 @@ fn moving(back: bool) -> (Harness, u64, u64) {
     (h, p, a)
 }
 
-/// satisfies: record 0122, 58 (design D3); the queue-home spec's "A move
-/// waits for a combination under test": a landing brings a policy naming
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `one-lead-advances-a-branch-at-a-time`: a landing brings a policy naming
 /// signers and `remote = "origin"` while `[p, a]` is under test in this
-/// host's own files; the round logs `moving`, a submission made meanwhile
-/// is taken in and has no combination opened for it, and nothing is
-/// carried while `[p, a]` is under test.
+/// host's own files; the round logs `moving`, a submission made meanwhile is
+/// taken in and has no combination opened for it, and nothing is carried
+/// while `[p, a]` is under test.
 #[test]
 fn a_policy_naming_another_home_writes_a_move_and_opens_no_combination() {
     let (h, p, a) = moving(false);
@@ -166,11 +167,11 @@ fn a_policy_naming_another_home_writes_a_move_and_opens_no_combination() {
     );
 }
 
-/// satisfies: record 0122 (design D3); the queue-home spec's "The policy
-/// names the open home again": `a` brings back a policy naming no signers
-/// before the move carries anything, `[p, a]` under test all along; once
-/// it lands, the next round logs `stayed`, the queue stays open in this
-/// host's own files, and combinations form again.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+/// `a` brings back a policy naming no signers before the move carries
+/// anything, `[p, a]` under test all along; once it lands, the next round
+/// logs `stayed`, the queue stays open in this host's own files, and
+/// combinations form again.
 #[test]
 fn a_policy_naming_the_open_home_again_ends_the_move() {
     let (h, _, a) = moving(true);
@@ -183,7 +184,7 @@ fn a_policy_naming_the_open_home_again_ends_the_move() {
     h.step();
     assert!(h.tested().iter().all(|ids| !ids.contains(&b)));
     // [p, a]'s run passes under the gate the branch carries now, which
-    // trusts box: its replays no box proved run again (108).
+    // trusts box: its replays no box proved run again.
     h.w().signs_as("box");
     land(&h, a);
     h.step();
@@ -203,8 +204,8 @@ fn a_policy_naming_the_open_home_again_ends_the_move() {
     );
 }
 
-/// satisfies: record 0122, 59 (design D3); the queue-home spec's "A move
-/// waits for a combination under test": while `[a]` is under test the move
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `a-stopped-lead-loses-no-entry`: while `[a]` is under test the move
 /// carries nothing, rounds after rounds; once it has landed, the next round
 /// carries the submission made meanwhile to origin and closes this host's
 /// own home.
@@ -256,11 +257,12 @@ fn blamed_and_queued() -> Harness {
     h
 }
 
-/// satisfies: record 0122, 62, 63 (design D3, D5); the queue-home spec's
-/// "A host's queue moves to origin": #52 queued and #53 blamed are carried
-/// to origin under those numbers and in those states, origin's next number
-/// is past 53, this host's own home is closed naming origin, and the round
-/// logs `carried` naming both.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`,
+/// `a-records-write-is-all-or-nothing-from-the-version-it-read`: #52 queued
+/// and #53 blamed are carried to origin under those numbers and in those
+/// states, origin's next number is past 53, this host's own home is closed
+/// naming origin, and the round logs `carried` naming both.
 #[test]
 fn a_move_carries_every_live_submission_with_its_number_and_state() {
     let h = blamed_and_queued();
@@ -293,8 +295,8 @@ fn a_move_carries_every_live_submission_with_its_number_and_state() {
     }));
 }
 
-/// satisfies: record 0122, 59 (design D3); the queue-home spec's "Stopped
-/// after the new home was written": a round that wrote the submissions and
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `a-stopped-lead-loses-no-entry`: a round that wrote the submissions and
 /// the home on origin and stopped before closing this host's own home is
 /// followed by one that closes it naming origin and writes nothing more on
 /// origin, each submission queued there once.
@@ -345,9 +347,10 @@ fn a_move_stopped_after_the_new_home_was_written_is_closed_by_the_next_round() {
     assert_eq!(carried, 1);
 }
 
-/// satisfies: record 0122, 62 (design D3): a submission made while its
-/// branch's move is written is taken into the moving home, this host's own
-/// files, and carried with the rest once the move carries.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `a-records-write-is-all-or-nothing-from-the-version-it-read`: a submission
+/// made while its branch's move is written is taken into the moving home,
+/// this host's own files, and carried with the rest once the move carries.
 #[test]
 fn a_submission_made_while_moving_is_carried() {
     let (h, _, a) = moving(false);
@@ -372,12 +375,13 @@ fn a_submission_made_while_moving_is_carried() {
     assert_eq!(carried, Some([(b, b)].into()));
 }
 
-/// satisfies: record 0122, 62 (design D3); the queue-home spec's "A submit
-/// racing the carry": a submit reads the branch's home in this host's own
-/// files as moving, and rounds land what was under test and carry the queue,
-/// closing that home, between the submit's numbering and its write; the
-/// submit's write is not made there but on origin, where its pointer names,
-/// and the submission is queued on origin.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `a-records-write-is-all-or-nothing-from-the-version-it-read`: a submit
+/// reads the branch's home in this host's own files as moving, and rounds
+/// land what was under test and carry the queue, closing that home, between
+/// the submit's numbering and its write; the submit's write is not made there
+/// but on origin, where its pointer names, and the submission is queued
+/// on origin.
 #[test]
 fn a_submit_racing_the_carry_is_written_in_the_new_home() {
     let (h, _, a) = moving(false);
@@ -435,13 +439,13 @@ fn on<'a>(h: &'a Harness, name: &str) -> sluice_core::Sluice<'a> {
     })
 }
 
-/// satisfies: record 0122, 26, C.6 (design D4); the queue-home spec's "Two
-/// hosts' submissions come home": `bolt/x` open on origin with #7 made on
-/// host a and #8 on host b; a landing brings a policy naming no signers and
-/// nothing is under test. a's round closes origin's home toward the hosts'
-/// own files carrying #7 into a's own; b's next round carries #8 into b's
-/// own before it reads the branch, and origin's home names each submission
-/// and the host that took it.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
+/// `bolt/x` open on origin with #7 made on host a and #8 on host b; a landing
+/// brings a policy naming no signers and nothing is under test. a's round
+/// closes origin's home toward the hosts' own files carrying #7 into a's own;
+/// b's next round carries #8 into b's own before it reads the branch, and
+/// origin's home names each submission and the host that took it.
 #[test]
 fn a_round_carries_its_hosts_submissions_home_before_it_reads_the_branch() {
     let h = Harness::new(&signed());
@@ -506,13 +510,13 @@ fn a_round_carries_its_hosts_submissions_home_before_it_reads_the_branch() {
     assert_eq!(by, [(7, 7, Some("a".into())), (8, 8, Some("b".into()))]);
 }
 
-/// satisfies: record 0122, 26, rule core.41 (design D5, D6); the
-/// queue-home spec's "Two hosts each held #52": host b's own queue holds
-/// #52, and host a, with no records of its own, has #52 on origin, opened
-/// by its policy; b's queue moves to origin and carries its #52 under
-/// origin's next number. A status of 52 on b names the submission as it is
-/// now, by the pointer b's closed home holds, never origin's own #52; on a,
-/// it is a's.
+/// satisfies: `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`,
+/// `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`: host
+/// b's own queue holds #52, and host a, with no records of its own, has #52
+/// on origin, opened by its policy; b's queue moves to origin and carries its
+/// #52 under origin's next number. A status of 52 on b names the submission
+/// as it is now, by the pointer b's closed home holds, never origin's own
+/// #52; on a, it is a's.
 #[test]
 fn a_status_of_a_carried_number_names_the_number_it_has_now() {
     let h = Harness::new(&unsigned());
@@ -554,11 +558,11 @@ fn a_status_of_a_carried_number_names_the_number_it_has_now() {
     }
 }
 
-/// satisfies: record 0122, rule core.41 (design D7); the queue-home spec's
-/// "A submission landed before the move": #40 landed in this host's own
-/// files, and the queue then moved to origin; a status of 40 answers it
-/// landed, read from this host's closed home, which nothing wrote again
-/// but its pointer.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `live-reads-take-the-live-records-and-the-index-alone`: #40 landed in this
+/// host's own files, and the queue then moved to origin; a status of 40
+/// answers it landed, read from this host's closed home, which nothing wrote
+/// again but its pointer.
 #[test]
 fn a_submission_finished_before_the_move_is_read_in_the_closed_home() {
     let h = Harness::new(&unsigned());
@@ -584,11 +588,11 @@ fn a_submission_finished_before_the_move_is_read_in_the_closed_home() {
     assert!(h.w().file_in(HERE, BRANCH, ".finished/40.json").is_some());
 }
 
-/// satisfies: record 0122, 26 (design D4); the queue-home spec's "A host
-/// that has not come back": `bolt/x` came home and host c, which made #9 on
-/// origin, has not run sluice since; on any host that reads origin, a
-/// status of 9 answers #9 queued in origin's closed home, waiting for c to
-/// take it home.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
+/// `bolt/x` came home and host c, which made #9 on origin, has not run sluice
+/// since; on any host that reads origin, a status of 9 answers #9 queued in
+/// origin's closed home, waiting for c to take it home.
 #[test]
 fn a_submission_left_for_its_host_says_it_waits_for_it() {
     let h = Harness::new(&signed());

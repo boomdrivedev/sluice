@@ -1,4 +1,4 @@
-# Written by `sluice init actions`, sluice {{version}} (record 0119): one
+# Written by `sluice init actions`, sluice {{version}}: one
 # run of a combination that no standing host takes, on the runner its
 # system names, then its signature. The run job holds no key, no identity
 # token and no secret of sluice's; after the checks it leaves room, between

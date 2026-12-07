@@ -7,10 +7,10 @@
 //! by the units of `src/host_process/`.
 //!
 //! Each test runs in the kit. A host that the test starts itself, as a
-//! service manager starts one, is served through the kit; the kit holds
-//! the stop command of each host that the test's commands start, and runs
-//! it at its end (spec test-children). A test signals a host only where
-//! what the host does on that signal is what it proves.
+//! service manager starts one, is served through the kit; the kit holds the
+//! stop command of each host that the test's commands start, and runs it at
+//! its end, so that no host a test started outlives it. A test signals a
+//! host only where what the host does on that signal is what it proves.
 //!
 //! No test here waits on a clock. A host process stopped is waited on by
 //! its stop command, and one killed or ended for being idle by its lock,
@@ -68,9 +68,9 @@ pub(crate) fn queued_live(d: &OnDisk, dir: &Path) -> u64 {
     ))
 }
 
-/// A session of `d`'s on `unit/<name>`, submitted to `main` without
-/// waiting under a host process that passes only when asked, as the
-/// tests' setting has it (design D14): its number.
+/// A session of `d`'s on `unit/<name>`, submitted to `main` without waiting
+/// under a host process that passes only when asked, as the tests' setting
+/// has it: its number.
 fn queued(d: &OnDisk, name: &str) -> u64 {
     let dir = d.session(name);
     let mut c = d.command(&dir);
@@ -192,9 +192,8 @@ fn overview_of(d: &OnDisk) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// A subscription of `d`'s repository's main folder as `kind`, which
-/// holds its host process while it lives (the change
-/// `sluice-host-answers-every-read`, design D6).
+/// A subscription of `d`'s repository's main folder as `kind`, which holds
+/// its host process while it lives.
 fn subscribed(d: &OnDisk, kind: FollowKind) -> sluice::host_process::client::Connection {
     d.client(d.repo.dir())
         .subscribe(vec![Added {
@@ -234,15 +233,14 @@ fn worktree_line(
     panic!("no such worktree line came; the subscription got {got:#?}")
 }
 
-/// `sluice host` serves a worktree's follow (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-/// follows a worktree"): asked, it reads the worktree's line with gix and
-/// sends it, its repository, top, branch, head and remotes, with the
-/// commits it is ahead of each branch the overview lists once that is
-/// read;
-/// a folder in no repository gets one line with no repository, and one in
-/// a repository sluice does not serve one line with `set_up` false, which
-/// the host's index does not list; the subscription serves on.
+/// `sluice host` serves a worktree's follow
+/// (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`):
+/// asked, it reads the worktree's line with gix and sends it, its
+/// repository, top, branch, head and remotes, with the commits it is ahead
+/// of each branch the overview lists once that is read; a folder in no
+/// repository gets one line with no repository, and one in a repository
+/// sluice does not serve one line with `set_up` false, which the host's
+/// index does not list; the subscription serves on.
 #[test]
 fn a_followed_worktree_gets_its_line() {
     support::in_kit(|kit| {
@@ -331,14 +329,13 @@ fn worktree_lines(
     got
 }
 
-/// `sluice host` reads a followed worktree's line again at each change
-/// and sends each change once (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-/// follows a worktree"): a commit in the worktree sends its new head and
-/// count ahead; a landing from another worktree that takes the
-/// worktree's commits onto `main` sends its count ahead of `main`, none;
-/// an event that changes nothing of the line, a branch made, sends
-/// nothing.
+/// `sluice host` reads a followed worktree's line again at each change and
+/// sends each change once
+/// (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`):
+/// a commit in the worktree sends its new head and count ahead; a landing
+/// from another worktree that takes the worktree's commits onto `main`
+/// sends its count ahead of `main`, none; an event that changes nothing of
+/// the line, a branch made, sends nothing.
 #[test]
 fn a_followed_worktree_gets_each_change_once() {
     support::in_kit(|kit| {
@@ -537,10 +534,9 @@ fn recorded_groups(d: &OnDisk) -> Vec<i32> {
 
 /// A `sluice host` or a `sluice daemon` the test started, as a machine
 /// that keeps it running starts it, in a folder of `d`'s with `d`'s
-/// environment, passing at its own tick (design D1 of
-/// `sluice-runs-as-a-daemon`): served through the kit, with `sluice host
-/// --stop` as its stop command, which the kit runs at its end where it
-/// still runs.
+/// environment, passing at its own tick: served through the kit, with
+/// `sluice host --stop` as its stop command, which the kit runs at its end
+/// where it still runs.
 struct Resident {
     child: weir_resident::children::Child,
     /// What it says on stderr before it holds the host.
@@ -575,24 +571,23 @@ impl Resident {
     }
 
     /// Signal it with `SIGTERM`, as a service manager stops it, and wait
-    /// for its exit (design D7).
+    /// for its exit.
     fn stop(&mut self) -> std::process::ExitStatus {
         signal(self.pid(), nix::sys::signal::Signal::SIGTERM);
         support::ended(&mut self.child)
     }
 }
 
-/// The resident's start, against the real `sluice host` (135, 129;
-/// design D1, D2, D4; `nothing-detached@f807c7f5fcea`): a host process
-/// killed leaves its socket and a submission queued. Ten submits at once,
-/// each keeping a descriptor their caller left open, each get a number of
-/// their own and start one host process, its log naming one start: it
-/// replaces the socket at the same path, leads a session of its own, is no
-/// daemon, and keeps none of the descriptors. A second `sluice host` while
-/// it lives ends at once, saying another holds the host. A submission of a
-/// second repository reaches the same process, which lands both
-/// repositories' submissions and the one the killed process left, found
-/// in the host's index.
+/// The resident's start, against the real `sluice host`
+/// (`nothing-detached@f807c7f5fcea`): a host process killed leaves its
+/// socket and a submission queued. Ten submits at once, each keeping a
+/// descriptor their caller left open, each get a number of their own and
+/// start one host process, its log naming one start: it replaces the socket
+/// at the same path, leads a session of its own, is no daemon, and keeps
+/// none of the descriptors. A second `sluice host` while it lives ends at
+/// once, saying another holds the host. A submission of a second repository
+/// reaches the same process, which lands both repositories' submissions and
+/// the one the killed process left, found in the host's index.
 #[test]
 fn the_host_process_starts() {
     support::in_kit(|kit| {
@@ -715,17 +710,16 @@ fn hand_over_from(d: &OnDisk, copy: &Path) -> std::process::Output {
 }
 
 /// The resident's hand-over, against the real `sluice host`, by `sluice
-/// hand-over` (135; D5 of `sluice-host-owns-its-workers`;
-/// `sluices-runs-end-with-its-host-process@e814b716f3b1`): with no host
-/// process, `sluice hand-over` from another sluice starts none and says
-/// nothing. With one running a combination's check, it has the host
+/// hand-over` (`sluices-runs-end-with-its-host-process@e814b716f3b1`): with
+/// no host process, `sluice hand-over` from another sluice starts none and
+/// says nothing. With one running a combination's check, it has the host
 /// process start afresh in place as that sluice: the same pid, a later
 /// `since`, that executable, on the socket it held, and no other process
 /// takes the host's lock between the two images. The check goes on as its
 /// child, and run again, `sluice hand-over` asks nothing and says nothing.
 /// The check's result lands the combination with no check run again; the
-/// run's supervisor, a child of the earlier image, is reaped by the new
-/// one as it ends, its record gone.
+/// run's supervisor, a child of the earlier image, is reaped by the new one
+/// as it ends, its record gone.
 #[test]
 fn the_host_process_hands_over() {
     support::in_kit(|kit| {
@@ -811,15 +805,15 @@ fn the_host_process_hands_over() {
     });
 }
 
-/// The resident's end, against the real `sluice host` (135; design D6, D8;
-/// `sluices-runs-end-with-its-host-process@e814b716f3b1`): a host process
+/// The resident's end, against the real `sluice host`
+/// (`sluices-runs-end-with-its-host-process@e814b716f3b1`): a host process
 /// that a command started ends once its queues are empty and nothing
 /// follows it, and its socket with it. A `sluice host` running a
 /// combination's check, which another sluice had start afresh in place,
-/// stops on `SIGTERM`: it exits 0, its socket is gone, its log says so,
-/// and it has ended the run it took in the hand-over, whose group no
-/// record names after it; the run has no outcome, and the host process
-/// that the next command starts tests the combination again.
+/// stops on `SIGTERM`: it exits 0, its socket is gone, its log says so, and
+/// it has ended the run it took in the hand-over, whose group no record
+/// names after it; the run has no outcome, and the host process that the
+/// next command starts tests the combination again.
 #[test]
 fn the_host_process_ends() {
     support::in_kit(|kit| {
@@ -942,8 +936,9 @@ fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value
     events
 }
 
-/// The drive's store beside the real `sluice host` (the change
-/// `sluice-keeps-a-store-for-each-drive-its-host-serves`): with no
+/// The drive's store beside the real `sluice host`
+/// (`a-submissions-drive-is-the-one-its-caller-names`,
+/// `a-store-of-a-drive-is-named-by-its-store-and-its-drive`): with no
 /// account's `host.toml`, a submission that names the drive `d1` lands,
 /// and then one that names none. While the first's check runs, a second
 /// `sluice host` on the same state folder ends at once, and the first
@@ -1002,18 +997,17 @@ fn the_drives_store_beside_the_host_process() {
     });
 }
 
-/// The main path of `sluice status`, through the real `sluice host` (129;
-/// design D16; the change `sluice-host-answers-every-read`, design D1,
-/// D2): with no host process running and `main` on origin holding a
-/// submission another host queued, which this host has never fetched,
-/// `sluice status <id> --json` starts no host process, says that none
-/// runs and exits 3 (the change `a-read-changes-nothing`, design D2). Once
-/// a wait holds the host process and its first reading settled, the
-/// status shows the submission as that reading found it; the status
-/// itself reads no record and asks origin nothing. A client of another tool that speaks
-/// the protocol, starting no sluice command, gets on the socket what
-/// `sluice status main` prints (`flume-has-a-resident@49876bc5c73c`). In a
-/// folder in no repository, a status says so and exits 3.
+/// The main path of `sluice status`, through the real `sluice host`: with no
+/// host process running and `main` on origin holding a submission another host
+/// queued, which this host has never fetched, `sluice status <id> --json`
+/// starts no host process, says that none runs and exits 3
+/// (`a-read-of-sluice-changes-nothing`). Once a wait holds the host process and
+/// its first reading settled, the status shows the submission as that reading
+/// found it; the status itself reads no record and asks origin nothing. A
+/// client of another tool that speaks the protocol, starting no sluice command,
+/// gets on the socket what `sluice status main` prints
+/// (`flume-has-a-resident@49876bc5c73c`). In a folder in no repository, a
+/// status says so and exits 3.
 #[test]
 fn a_status_is_read_from_the_host_process() {
     support::in_kit(|kit| {
@@ -1054,8 +1048,8 @@ fn a_status_is_read_from_the_host_process() {
         assert_eq!(doc["id"].as_u64(), Some(id), "{doc}");
         assert!(doc["state"].is_string(), "{doc}");
         let starts = d.git.parented()[before..].to_vec();
-        // The one git the status runs is the branch protection's look at its
-        // hook (the change `sluice-host-answers-every-read`, design D2).
+        // The one git the status runs is the branch protection's look
+        // at its hook.
         let own: Vec<&String> = starts
             .iter()
             .filter(|(pid, args)| {
@@ -1149,16 +1143,15 @@ fn asks_a_remote(start: &str) -> bool {
         .any(|a| format!(" {start} ").contains(a))
 }
 
-/// The main path of `sluice daemon` (135, 137, 150; design D1, D7, D8 of
-/// `sluice-runs-as-a-daemon`): with a submission queued in a repository
-/// that no host process holds and the host's index does not list, `sluice
-/// daemon` started there holds the host, its `host/version` naming its pid
-/// as a daemon, and notes the repository in the index, so its own first
-/// look finds the work and lands it, with no command run after it starts.
-/// Its `hello` and `sluice overview --json` say it is a daemon and give
-/// its pid, and its log names one start. A submit that does not wait
-/// reaches it and it lands the submission. Sent `SIGTERM`, it exits 0 and
-/// its socket is gone.
+/// The main path of `sluice daemon`: with a submission queued in a
+/// repository that no host process holds and the host's index does not
+/// list, `sluice daemon` started there holds the host, its `host/version`
+/// naming its pid as a daemon, and notes the repository in the index, so
+/// its own first look finds the work and lands it, with no command run
+/// after it starts. Its `hello` and `sluice overview --json` say it is a
+/// daemon and give its pid, and its log names one start. A submit that does
+/// not wait reaches it and it lands the submission. Sent `SIGTERM`, it
+/// exits 0 and its socket is gone.
 #[test]
 fn a_daemon_keeps_running_and_lands_what_it_is_given() {
     support::in_kit(|kit| {
@@ -1227,9 +1220,9 @@ fn a_rounds(args: &str) -> bool {
         .any(|r| args.contains(r))
 }
 
-/// The main path of `sluice step` (rule core.14; design D10): it asks the
-/// host process for one round of the branch, which runs there, and prints
-/// its document; the step runs none of the round's git.
+/// The main path of `sluice step`: it asks the host process for one round
+/// of the branch, which runs there, and prints its document; the step runs
+/// none of the round's git.
 #[test]
 fn a_step_is_the_host_processs_round() {
     support::in_kit(|kit| {
@@ -1263,11 +1256,11 @@ fn a_step_is_the_host_processs_round() {
     });
 }
 
-/// The main path of `sluice run` (resident-subscriptions, "sluice run
-/// prints the passes of its subscription"; design D8): with `main` holding
-/// one submission queued and a live `sluice host`, `sluice run --rounds 1`
-/// with no git on its path ends after the pass its subscription reported,
-/// and exits 0: it binds nothing and reads no record.
+/// The main path of `sluice run`, which prints the passes of its
+/// subscription: with `main` holding one submission queued and a live
+/// `sluice host`, `sluice run --rounds 1` with no git on its path ends
+/// after the pass its subscription reported, and exits 0: it binds nothing
+/// and reads no record.
 #[test]
 fn sluice_run_prints_the_passes_of_its_subscription() {
     support::in_kit(|kit| {
@@ -1286,8 +1279,7 @@ fn sluice_run_prints_the_passes_of_its_subscription() {
     });
 }
 
-/// The main path of `sluice wait` (submission-wait, "It lands"; 135, 129;
-/// rule core.31; design D9): the wait follows the host process, which
+/// The main path of `sluice wait`: the wait follows the host process, which
 /// runs the rounds, and says the landing; the wait runs none of them.
 #[test]
 fn a_wait_follows_the_host_process_and_runs_no_round() {
@@ -1315,13 +1307,12 @@ fn a_wait_follows_the_host_process_and_runs_no_round() {
     });
 }
 
-/// host-events, "A connection to an idle host process": an idle daemon
-/// answers each `hello` as the connection comes, not at a poll's next
-/// turn: half of thirty-one hellos, each after a pause that leaves it
-/// idle, are answered within 4 ms, where a poll of 10 ms would answer half
-/// of them after 5 ms. A bound on speed, which a host running other work
-/// cannot hold: the `speed` task runs it on a quiet host, and no gate
-/// does.
+/// A connection to an idle host process: an idle daemon answers each
+/// `hello` as the connection comes, not at a poll's next turn: half of
+/// thirty-one hellos, each after a pause that leaves it idle, are answered
+/// within 4 ms, where a poll of 10 ms would answer half of them after 5 ms.
+/// A bound on speed, which a host running other work cannot hold: the
+/// `speed` task runs it on a quiet host, and no gate does.
 #[test]
 fn a_connection_is_answered_with_no_poll_at_speed() {
     support::in_kit(|kit| {
@@ -1349,12 +1340,12 @@ fn a_connection_is_answered_with_no_poll_at_speed() {
     });
 }
 
-/// host-events, "Another process writes the records", its bound on speed:
-/// with a watch following a host process and nothing in play, a
-/// submission another process writes to `main`'s records, with no command
-/// telling this host process, reaches the watch within two seconds of the
-/// file events' debounce. A host running other work cannot hold it: the
-/// `speed` task runs it on a quiet host, and no gate does.
+/// Another process writes the records, and its bound on speed: with a watch
+/// following a host process and nothing in play, a submission another
+/// process writes to `main`'s records, with no command telling this host
+/// process, reaches the watch within two seconds of the file events'
+/// debounce. A host running other work cannot hold it: the `speed` task
+/// runs it on a quiet host, and no gate does.
 #[test]
 fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
     support::in_kit(|kit| {
@@ -1362,8 +1353,8 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
         d.land("a");
         let dir = d.session("b");
         ends(&d);
-        // A watch is a read, which starts no host process (the change
-        // `a-read-changes-nothing`).
+        // A watch is a read, which starts no host process
+        // (`a-read-of-sluice-changes-nothing`).
         let _daemon = d.daemon(d.repo.dir());
         let mut watch = subscribed(&d, FollowKind::Watch);
         document(&mut watch);

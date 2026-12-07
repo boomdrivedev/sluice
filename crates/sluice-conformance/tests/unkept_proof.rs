@@ -1,10 +1,10 @@
 //! A pass the run kept no proof of: on a branch whose records are on its
 //! remote, a check that passed in a run that kept nothing proving it ran
 //! has no outcome. Nothing is recorded under its key and nobody is blamed,
-//! it runs again within 115's bound, and the branch's log keeps its cause
-//! once per cause and host, with its end (114, 115, 16; record 0105; the
-//! change `a-pass-nothing-proves-blames-no-one`; rules core.9, core.28,
-//! core.35).
+//! it runs again within the bound on runs in a row with no outcome, and
+//! the branch's log keeps its cause once per cause and host, with its end
+//! (`a-check-the-run-did-not-judge-has-no-outcome`,
+//! `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
 
 use std::time::Duration;
 
@@ -124,9 +124,10 @@ fn unkept(tasks: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// satisfies: 114, 16, 115; record 0105; the pass-proof spec's "Every
-/// pass of a run has no proof" and "The next run keeps its proof", and
-/// the run-outcome spec's "A pass with no proof"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a pass the
+/// run kept no proof of has no outcome, is recorded under no key and
+/// blames nobody; a follow-up run holds the checks, and once the host
+/// keeps its proof again they pass, the work lands and the cause ends.
 #[test]
 fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
     let h = rig();
@@ -171,8 +172,8 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
                 .collect(),
         }]
     );
-    // Record 0122 (design D7): a follow-up holds the checks with no
-    // outcome, why its run had none going with it.
+    // A follow-up holds the checks with no outcome, why its run had none
+    // going with it.
     let follow = doc.candidates[0].runs.last().expect("a follow-up");
     assert_eq!(follow.follows, Some(0));
     assert_eq!(follow.checks, ["a:test", "b:test"]);
@@ -211,8 +212,12 @@ fn a_pass_nothing_proves_has_no_outcome_and_runs_again() {
         .all(|r| r.lost.is_none()));
 }
 
-/// satisfies: 115, 114, 17, 20; record 0105; the pass-proof spec's
-/// "Three runs in a row"
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `only-the-culprits-session-is-told-of-a-failure`: three runs in a row
+/// whose passes nothing proves read the candidate as not passed, and its
+/// entry is blamed and told each check with why it was not run; the cause
+/// is logged once.
 #[test]
 fn three_runs_whose_passes_nothing_proves_blame_with_why() {
     let h = rig();
@@ -227,7 +232,7 @@ fn three_runs_whose_passes_nothing_proves_blame_with_why() {
     assert_eq!(h.sub(one).state, State::Failed);
     assert_eq!(h.w().started().len(), 3, "no fourth run");
     assert_eq!(lost(&h).len(), 2);
-    // Record 0122 (design D7): a run and two follow-ups, three in a row.
+    // A run and two follow-ups, three in a row.
     let opened: Vec<usize> = h
         .events()
         .into_iter()
@@ -261,8 +266,10 @@ fn three_runs_whose_passes_nothing_proves_blame_with_why() {
     assert_eq!(missing(&h).len(), 1, "one cause, however many runs");
 }
 
-/// satisfies: 114, 17; record 0105; the pass-proof spec's "A test that
-/// failed on its own beside it"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`:
+/// a check that failed on its own beside a pass nothing proves fails as before,
+/// under its key, and is a verdict at once; the other check has no outcome.
 #[test]
 fn a_check_that_failed_beside_a_pass_nothing_proves_fails_as_before() {
     let h = rig();
@@ -289,8 +296,8 @@ fn a_check_that_failed_beside_a_pass_nothing_proves_fails_as_before() {
     assert!(results_of(&h, "b:test").is_empty());
 }
 
-/// satisfies: C.6, 15; record 0105; the pass-proof spec's "A key the
-/// tree does not bear out"
+/// A pass under a key the combination's tree does not bear out is failed
+/// under that key, never read as a check with no outcome.
 #[test]
 fn a_key_the_tree_does_not_bear_out_is_still_failed() {
     let h = rig();
@@ -312,9 +319,9 @@ fn a_key_the_tree_does_not_bear_out_is_still_failed() {
     assert!(missing(&h).is_empty());
 }
 
-/// satisfies: 114; record 0105; rule core.28; the pass-proof spec's "The
-/// lost line" (design D3 of the change
-/// `a-signed-run-without-a-sandbox-proves-its-passes`)
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: the line of a
+/// run that kept no proof names each check it left not run, with its key
+/// and why, and the cause is logged for its host.
 #[test]
 fn a_lost_line_names_each_unkept_key() {
     let h = rig();
@@ -355,8 +362,8 @@ fn a_lost_line_names_each_unkept_key() {
     assert_eq!(missing(&h), [("fake-host".to_string(), WHY.to_string())]);
 }
 
-/// satisfies: C.6, 20; the pass-proof spec's "A forged key" (design D5
-/// of the change `a-signed-run-without-a-sandbox-proves-its-passes`)
+/// A check blamed under a key the combination's tree does not bear out is
+/// failed under that key, with the check profile's words for why.
 #[test]
 fn a_key_the_tree_does_not_bear_out_is_blamed_with_why() {
     let h = rig();
@@ -386,10 +393,9 @@ fn a_key_the_tree_does_not_bear_out_is_blamed_with_why() {
     );
 }
 
-/// satisfies: C.6, 20; the verdict-report spec's "A key the tree does
-/// not bear out": the report's row of a check blamed under a key the
-/// combination's tree does not bear out is failed, with its key and the
-/// check profile's words for why, as its record keeps them.
+/// The report's row of a check blamed under a key the combination's tree
+/// does not bear out is failed, with its key and the check profile's words
+/// for why, as its record keeps them.
 #[test]
 fn the_report_says_why_the_tree_does_not_bear_a_key_out() {
     let h = rig();
@@ -418,8 +424,9 @@ fn the_report_says_why_the_tree_does_not_bear_a_key_out() {
         .all(|r| r.unsigned.is_none()));
 }
 
-/// satisfies: 78; record 0105; the pass-proof spec's "Its runs keep no
-/// manifest"
+/// satisfies: `a-policy-with-no-trust-trusts-its-hosts-runs-or-no-signer`:
+/// a branch in one host's own files reads no proof of its runs, whose
+/// passes count as that host's, and logs no missing proof.
 #[test]
 fn a_branch_in_one_hosts_files_reads_no_proof() {
     let h = Harness::bolt();
@@ -433,8 +440,9 @@ fn a_branch_in_one_hosts_files_reads_no_proof() {
     assert!(h.doc().proof_missing.is_empty());
 }
 
-/// satisfies: 114; record 0105; rule core.28; the pass-proof spec's "Two
-/// combinations on one host" and "Three runs touched"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a host's cause
+/// of passes kept no proof of is logged once, however many runs and
+/// combinations it touches, and counts the runs.
 #[test]
 fn the_cause_is_logged_once_across_runs_and_combinations() {
     let h = rig();

@@ -1,8 +1,9 @@
 # nix:test: the package's version is the tree's, Cargo.toml's workspace
-# version, read from the tree alone (record 0111; core.55). nix/check.sh
-# evaluates with SLUICE_VERSION=98.76.54 exported, so a flake that read the
-# builder's environment for its version would give that one; and no
-# system's package hands its build a SLUICE_VERSION.
+# version, read from the tree alone
+# (`a-build-takes-its-version-from-its-tree`). nix/check.sh evaluates with
+# SLUICE_VERSION=98.76.54 exported, so a flake that read the builder's
+# environment for its version would give that one; and no system's package
+# hands its build a SLUICE_VERSION.
 t:
 let
   inherit (t) lib outputs systems;

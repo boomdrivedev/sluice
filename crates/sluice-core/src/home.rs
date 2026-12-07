@@ -1,6 +1,5 @@
-//! A branch's queue's home, and a move between homes (record 0122; 58,
-//! 59, 62, 63; C.6; design D1 to D5 of
-//! `a-queues-home-is-written-in-its-records`).
+//! A branch's queue's home, and a move between homes
+//! (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
 //!
 //! The records seam's bindings route a branch by its `home.json` and carry
 //! its live records from one home to another when the core asks
@@ -20,8 +19,8 @@ use crate::records::{
     OutboxItem, Submission, FINISHED_DELIVERIES, HERE,
 };
 
-/// Design D3: the home the rules at a branch's head name for its queue: a
-/// branch whose records the policy keeps on its remote, `signed` and with a
+/// The home the rules at a branch's head name for its queue: a branch
+/// whose records the policy keeps on its remote, `signed` and with a
 /// `remote`, that remote; any other the host's own files.
 pub fn named(rules: &Rules) -> String {
     match (&rules.remote, rules.signed) {
@@ -30,9 +29,9 @@ pub fn named(rules: &Rules) -> String {
     }
 }
 
-/// Design D3: whether `a` and `b` are one submission as two homes hold it,
-/// told by its work, its head and when it was submitted, whatever number
-/// each gives it.
+/// Whether `a` and `b` are one submission as two homes hold it, told by
+/// its work, its head and when it was submitted, whatever number each
+/// gives it.
 pub fn same_work(a: &Submission, b: &Submission) -> bool {
     a.head == b.head
         && a.submitted == b.submitted
@@ -40,8 +39,10 @@ pub fn same_work(a: &Submission, b: &Submission) -> bool {
         && a.from.host == b.from.host
 }
 
-/// Record 0122 (design D2): two homes of `branch`, both open or moving,
-/// refused by every read, write and lock of it, naming both (26).
+/// Two homes of `branch`, both open or moving: one queue in two homes,
+/// which every read, write and lock of it refuses, naming both, as a
+/// branch that cannot be read is refused alone
+/// (`a-branch-that-cannot-be-read-is-refused-alone`).
 pub fn two_homes(branch: &str, one: &str, other: &str) -> anyhow::Error {
     anyhow!(
         "{branch}'s queue is open in two homes, {} and {}: each holds its \
@@ -60,7 +61,7 @@ pub fn describe(home: &str) -> String {
     }
 }
 
-/// One home of a branch, as a binding reaches it for a carry (design D3).
+/// One home of a branch, as a binding reaches it for a carry.
 pub trait HomeStore {
     /// Its name: [`HERE`] or a remote's.
     fn name(&self) -> String;
@@ -69,50 +70,54 @@ pub trait HomeStore {
     /// One file of its finished records there, by its name under
     /// [`sluice_seams::FINISHED`].
     fn read_finished(&self, name: &str) -> Result<Option<Vec<u8>>>;
-    /// A write of its records, from the version read (62, 63).
+    /// A write of its records, from the version read
+    /// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
     fn write(&self, read_at: u64, changes: sluice_seams::Changes) -> Result<Written>;
     /// Raise its count past `number`, so it gives no number up to it
-    /// (design D5; record 0114).
+    /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
     fn raise_past(&self, number: u64) -> Result<()>;
-    /// Its next number (26; record 0114).
+    /// Its next number.
     fn next_number(&self) -> Result<u64>;
 }
 
 /// What a carry is asked to move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owed {
-    /// Every live submission of a moving home (design D3).
+    /// Every live submission of a moving home.
     All,
     /// Only those the host `me` made, carried into its own files from a
-    /// remote home coming home (design D4).
+    /// remote home coming home.
     Mine,
 }
 
-/// Record 0122 (design D3 to D5): carry `branch`'s live submissions from
-/// the home `from` to the home `to`, under the caller's lock of the branch,
-/// then close `from` with its pointer.
+/// Carry `branch`'s live submissions from the home `from` to the home
+/// `to`, under the caller's lock of the branch, then close `from` with its
+/// pointer (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
 ///
 /// Each submission goes under its number where `to`'s branch holds no
 /// submission of that number, live or finished, and under `to`'s next
 /// number otherwise, naming the one it had in `was` and the home it came
-/// from in `carried_from`; `to`'s count is raised past every number kept.
+/// from in `carried_from`; `to`'s count is raised past every number kept
+/// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
 /// Its owed deliveries and the outcomes still to tell go with it, under
-/// the number it has now (core.52); a whole home's carry takes the whole
-/// feed, live and finished, each delivery under its number, with the
-/// positions sluice holds (each-branchs-deliveries-are-one-feed). `to` is opened, with `came_from`, where
-/// it holds no home or a closed one. Then `from`'s `home.json` is closed
-/// naming `to` and each submission carried, and their live documents leave
-/// it; its finished submissions, its index and its log stay (design D7).
+/// the number it has now; a whole home's carry takes the whole feed, live
+/// and finished, each delivery under its number, with the positions sluice
+/// holds (`each-branchs-deliveries-are-one-feed`). `to` is opened, with
+/// `came_from`, where it holds no home or a closed one. Then `from`'s
+/// `home.json` is closed naming `to` and each submission carried, and
+/// their live documents leave it; its finished submissions, its index and
+/// its log stay.
 ///
 /// The target's write logs `carried` there, with each number as it was and
 /// as it is, so the line is written once with what it names.
 ///
 /// Each write reads its target first and writes only what is not there, so
 /// a carry stopped between its two writes is finished by the next, which
-/// carries nothing twice (59). With [`Owed::Mine`], only what `me` made and
-/// `from` has not carried already is carried, and `from` stays closed
-/// toward the hosts' own files, listing it among what it carried (D4). A
-/// carry that owes nothing writes nothing and answers no home.
+/// carries nothing twice (`a-stopped-lead-loses-no-entry`). With
+/// [`Owed::Mine`], only what `me` made and `from` has not carried already
+/// is carried, and `from` stays closed toward the hosts' own files,
+/// listing it among what it carried. A carry that owes nothing writes
+/// nothing and answers no home.
 pub fn carry(
     branch: &str,
     from: &dyn HomeStore,
@@ -165,7 +170,7 @@ pub fn carry(
     }
 
     // 2. Each number kept, the count raised past them, and the rest given
-    // the target's next (design D5).
+    // the target's next.
     let (kept, taken): (Vec<&Submission>, Vec<&Submission>) =
         fresh.iter().partition(|s| !target.has(s.id));
     if let Some(top) = kept.iter().map(|s| s.id).max() {
@@ -215,7 +220,7 @@ pub fn carry(
         }
         if target.home.as_ref().is_none_or(|h| !h.is_live()) {
             // A home opened by this carry, or opened again: no lead or
-            // keeping of before stands in it (72).
+            // keeping of before stands in it.
             target.doc.lead = None;
             target.doc.kept = None;
             let mut home = HomeDoc::open(&to_name, chosen_at.clone());
@@ -314,8 +319,8 @@ fn holds(target: &Line, s: &Submission, to: &dyn HomeStore) -> Result<Option<u64
     Ok(None)
 }
 
-/// The deliveries a carry takes to `target` (core.52), live and finished
-/// apart (each-branchs-deliveries-are-one-feed): for a whole home, every
+/// The deliveries a carry takes to `target`, live and finished apart
+/// (`each-branchs-deliveries-are-one-feed`): for a whole home, every
 /// record of `source`'s feed, live or finished; coming home, the
 /// deliveries of the submissions it carries with their handover records,
 /// and the readers' positions and known names. Each delivery keeps its
@@ -528,8 +533,8 @@ mod tests {
         }
     }
 
-    /// queue-home spec, "A carry takes the branch's feed, its positions and
-    /// its next number" (each-branchs-deliveries-are-one-feed;
+    /// A carry takes the branch's feed, its positions and its next number
+    /// (`each-branchs-deliveries-are-one-feed`;
     /// a-reader-keeps-its-own-position@d51065348f25): a whole home's carry
     /// writes in the new home each delivery of the feed under its number,
     /// a finished one among the finished deliveries and a live one among

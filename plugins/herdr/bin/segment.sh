@@ -2,17 +2,16 @@
 # shellcheck disable=SC1091 # lib/folders.sh, sourced beside it.
 # The tab-bar segment: the queue of the focused pane's repository on one
 # line, worded as the Claude Code board's band; nothing while there is no
-# queue. Run by herdr's `tab_bar_right` every few seconds, from the copy
-# the watcher keeps in the host's state, with the focused pane's directory
-# as cwd, whichever herdr server runs it. It starts no program: with the
+# queue. Run by herdr's `tab_bar_right` every few seconds, from the copy the
+# watcher keeps in the host's state, with the focused pane's directory as
+# cwd, whichever herdr server runs it. It starts no program: with the
 # shell's `read` and expansions alone it finds the folder that holds its
-# directory among the folders the watcher keeps, the longest, and prints
-# the line the watcher wrote for that folder's repository from the
-# subscription (the change `sluices-clients-reach-sluice-host-alone`). A
-# folder the watcher has not read prints nothing.
+# directory among the folders the watcher keeps, the longest, and prints the
+# line the watcher wrote for that folder's repository from the subscription.
+# A folder the watcher has not read prints nothing.
 set -u
 # The copy lives in <state>/segment/bin, so the host's state is where it
-# is, and nothing of the environment but HOME and PATH is read (D12). The
+# is, and nothing of the environment but HOME and PATH is read. The
 # plugin's own folder, which has its manifest, is told the state by herdr.
 case $0 in */*) bin=${0%/*} ;; *) bin=. ;; esac
 case $bin in

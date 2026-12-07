@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# sluice end to end: S1 to S4 of the statement, S27 of session-runs-1 and S30 of previews-1, for real, on a scratch repository: a moon workspace of two
-# projects, beta depending on alpha.
+# sluice end to end, for real, on a scratch repository: a moon workspace of two projects, beta depending on alpha.
+# Its scenarios, which it names S1 to S4, S27 and S30 in what it prints: S1 to S4 land, conflict, fail and remove a
+# culprit in a queue; S27 runs a session's checks twice with sluice exec and releases its worktree at landing; S30
+# previews a landed revision.
 #
 #   e2e.sh <new dir> fixture   build the repository, then prove each scenario's fixture with git and moon alone:
 #                              the candidates sluice must form, which conflict, which pass and which fail
@@ -186,7 +188,8 @@ expect() { # expect <what> <actual> <glob>
 }
 
 # --- fixture: what sluice must find, shown with git and moon alone -------------------------------------------------
-# form <onto> <head>: the candidate commit, or "conflict <paths>" (ADR 0009: git merge-tree decides).
+# form <onto> <head>: the candidate commit, or "conflict <paths>" (git merge-tree decides:
+# `sluice-forms-a-combination-with-gits-own-merge`).
 form() {
   local out=$ROOT/merge-tree.out rc=0
   git -C "$REPO" merge-tree --write-tree -z --name-only --no-messages "$1" "$2" >"$out" || rc=$?
@@ -243,8 +246,8 @@ export XDG_STATE_HOME=$ROOT/state
 # The host's settings, none: the host's own `~/.config/sluice/config.toml` is never read here, so a host whose service
 # manager keeps `sluice daemon` (`[daemon] managed`) still lets these commands start a host process of their own.
 export XDG_CONFIG_HOME=$ROOT/config
-# The directory standing for the user's, where each place's scratch is made (35), kept there too: under the gate's
-# sandbox, which lets a check write no other, /tmp/sluice-<uid> cannot be made.
+# The directory standing for the user's, where each place's scratch is made, kept there too: under the gate's sandbox,
+# which lets a check write no other, /tmp/sluice-<uid> cannot be made.
 export SLUICE_USER_SCRATCH=$ROOT/u
 COMMON=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)
 submit() { # submit <session> <scenario> [flags...]: wt submit from the session's place, as its agent would; the
@@ -316,7 +319,7 @@ expect "S4 only b landed" "$(landed s4)" "$B "
 expect "S4 b tested without a" "$(status "$B" | jq -c .tested.submissions)" "\[$B\]"
 expect "S4 none of a's work on the branch" "$(git -C "$REPO" grep -c -F "$BROKEN" bolt/s4 -- "$A_BREAKS" || echo 0)" 0
 
-# S11 in passing: sluice left every session's place alone.
+# In passing: sluice left every session's place alone.
 for w in a b c; do expect "place $w kept" "$(git -C "$ROOT/places/$w" rev-parse --is-inside-work-tree)" true; done
 
 # S27: a session runs its tests twice with sluice exec, with the same port and nothing released between; its
@@ -333,7 +336,7 @@ out=$(SLUICE_AGENT=e2e-d indir "$ROOT/places/d" wt-submit bolt/s27) && rc=0 || r
 expect "S27 d's exit" "$rc" 0
 expect "S27 released before removal" "$(released)" 1
 expect "S27 d's worktree removed" "$([ -d "$ROOT/places/d" ] && echo kept || echo removed)" removed
-held() { # held: how many ports the host still holds, each `ports/held/<port>` (31; record 0016 as amended 2026-11-13)
+held() { # held: how many ports the host still holds, each `ports/held/<port>`
   set -- "$XDG_STATE_HOME"/sluice/ports/held/*
   if [ -e "$1" ]; then echo $#; else echo 0; fi
 }

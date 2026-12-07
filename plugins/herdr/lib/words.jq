@@ -1,7 +1,9 @@
 # What the plugin says, from sluice/overview@1 documents: the same words as
 # plugins/sluice-board/hooks/board.ts, so a blame reads the same in both.
 # The popup and the segment name each submission by its subject, or its
-# branch, beside its number (26), where the board does not yet.
+# branch, beside its number
+# (`an-entry-is-shown-by-its-number-and-its-subject`), where the board
+# does not yet.
 
 # A repository's name, as name_of in common.sh gives it.
 def repo_name: sub("/\\.git$"; "") | split("/") | last | sub("\\.git$"; "");
@@ -30,10 +32,11 @@ def plural($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
 # trimmed, as sluice's own text shows it.
 def one_line: gsub("\\p{Cc}+"; " ") | sub("^\\s+"; "") | sub("\\s+$"; "");
 
-# The name submission . of the branch $b is shown by (26): one in its
-# chain by its subject, else its branch; a recent one by recent_subjects,
-# else recent_from; null where the document gives neither, as an older
-# sluice's does.
+# The name submission . of the branch $b is shown by
+# (`an-entry-is-shown-by-its-number-and-its-subject`): one in its
+# chain by its subject, else its branch; a recent one by
+# recent_subjects, else recent_from; null where the document gives
+# neither, as an older sluice's does.
 def name_of($b): . as $id | tostring as $k
   | (first($b.submissions[]? | select(.id == $id) | .subject // .from.worktree)
       // ($b.recent_subjects // {})[$k] // ($b.recent_from // {})[$k])
@@ -42,9 +45,8 @@ def name_of($b): . as $id | tostring as $k
 # `#12 Batch review cards`, or `#12` with no name.
 def named($b): "#\(.)" + ([name_of($b)] | if length > 0 then " " + .[0] else "" end);
 
-# A line from its pieces, strings and submissions' numbers, each
-# submission named the first time the line shows it and by its number
-# alone after (26).
+# A line from its pieces, strings and submissions' numbers, each submission
+# named the first time the line shows it and by its number alone after.
 def said($b): reduce .[] as $p ({said: {}, text: ""};
     if ($p | type) == "number" then ($p | tostring) as $k
       | if .said[$k] then .text += "#\($p)" else .text += ($p | named($b)) | .said[$k] = true end
@@ -115,7 +117,8 @@ def base_name: sub("/+$"; "") | split("/") | last;
 # --- Places held because their release failed --------------------------
 
 # Every place of the document $d held because its release failed and tried
-# no more (123), each {key, branch, name, release, tries, failed, host}:
+# no more (`a-failed-release-holds-its-place-and-never-its-branch`), each
+# {key, branch, name, release, tries, failed, host}:
 # its branches' checkouts, then its worktrees and its previews. A checkout
 # is keyed by its name, since every host's document lists it from the
 # branch's state; a worktree or a preview is its own host's. One made by

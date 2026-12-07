@@ -1,12 +1,11 @@
-//! The host process's folder, `host/`, held open from its start (135;
-//! design D1, D6). Every file the process opens, makes or moves there is
-//! named through the folder it holds, never through the folder's path, so
-//! a folder made again at that path, which is no longer its own, is
-//! written nothing whatever the process is doing when it moves: an answer
-//! that notes a repository, the idle end taking `start.lock`, a hand-over
-//! opening the log. A command's index opens the folder its path names now
-//! and does each of its writes there, so a lock and the write under it are
-//! in one folder.
+//! The host process's folder, `host/`, held open from its start. Every file
+//! the process opens, makes or moves there is named through the folder it
+//! holds, never through the folder's path, so a folder made again at that
+//! path, which is no longer its own, is written nothing whatever the
+//! process is doing when it moves: an answer that notes a repository, the
+//! idle end taking `start.lock`, a hand-over opening the log. A command's
+//! index opens the folder its path names now and does each of its writes
+//! there, so a lock and the write under it are in one folder.
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -66,12 +65,12 @@ impl Folder {
         self.id
     }
 
-    /// 135 (design D6): a message each time the folder held is removed or
-    /// moved from its place, as the kernel tells it of the folder itself.
-    /// The kernel holds the watch from this call on, where macOS's file
-    /// events, under load, may begin later than asked and miss the
-    /// folder's end. On another system, whose file events begin as they are
-    /// asked, it gives none, and the file events read the folder.
+    /// A message each time the folder held is removed or moved from its
+    /// place, as the kernel tells it of the folder itself. The kernel holds
+    /// the watch from this call on, where macOS's file events, under load,
+    /// may begin later than asked and miss the folder's end. On another
+    /// system, whose file events begin as they are asked, it gives none,
+    /// and the file events read the folder.
     pub fn moves(&self) -> std::io::Result<Option<tokio::sync::mpsc::UnboundedReceiver<()>>> {
         #[cfg(target_os = "macos")]
         {
@@ -180,8 +179,8 @@ impl Folder {
 mod tests {
     use super::*;
 
-    /// 135 (design D6): a folder held writes into itself once it is moved
-    /// and another is made at its path, and the other is written nothing.
+    /// A folder held writes into itself once it is moved and another is
+    /// made at its path, and the other is written nothing.
     #[test]
     fn a_folder_held_is_written_where_it_went() {
         crate::in_kit(|kit, _| {
@@ -206,10 +205,9 @@ mod tests {
         })
     }
 
-    /// 135 (design D6): the folder held tells of its own move and of its
-    /// removal, each as it comes, so the host process looks at once
-    /// whether its folder is gone; where the system tells of neither, the
-    /// minute's backstop looks.
+    /// The folder held tells of its own move and of its removal, each as it
+    /// comes, so the host process looks at once whether its folder is gone;
+    /// where the system tells of neither, the minute's backstop looks.
     #[test]
     fn a_folder_held_tells_of_its_move_and_its_removal() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {

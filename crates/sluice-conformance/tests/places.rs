@@ -1,4 +1,4 @@
-//! Places: A.7 and B.1.
+//! Places: what sluice makes for a candidate to run in, and its release.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -8,7 +8,11 @@ use sluice_core::records::{Event, State};
 use sluice_core::release::Releasing;
 use sluice_core::{Peer, Sluice};
 
-/// satisfies: 25, 31, 32, 33, 34, 35
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `checks-bring-up-what-they-need-in-their-place`,
+/// `nothing-started-in-a-candidates-place-outlives-it`,
+/// `a-place-holds-exactly-its-revision`,
+/// `a-release-ends-everything-started-in-its-place`
 #[test]
 fn every_place_holds_its_candidate_and_is_released_with_everything_in_it() {
     let h = Harness::bolt();
@@ -19,12 +23,12 @@ fn every_place_holds_its_candidate_and_is_released_with_everything_in_it() {
     h.work("unit/3", "agent-3", &[("a/three", Some("3"))]);
     let ids = [h.submit("unit/1"), h.submit("unit/2"), h.submit("unit/3")];
     h.step();
-    // Three places at once, none colliding (32).
+    // Three places at once, none colliding.
     let live = h.w().live_places();
     assert_eq!(live.len(), 3);
     assert_eq!(live.iter().collect::<BTreeSet<_>>().len(), 3);
     // Each run's place holds exactly its candidate: the fake refuses a
-    // run on a place holding anything else (33, 35).
+    // run on a place holding anything else.
     for r in h.w().requests() {
         assert!(r.place.name.starts_with("sluice/try/"));
     }
@@ -36,25 +40,26 @@ fn every_place_holds_its_candidate_and_is_released_with_everything_in_it() {
     assert_eq!(h.sub(ids[1]).state, State::Failed);
     assert_eq!(h.sub(ids[2]).state, State::Landed);
     // #3's first candidate held the culprit: it was dropped and its place
-    // released with its run ended (21, 34). Nothing outlives its place.
+    // released with its run ended. Nothing outlives its place.
     assert!(h.w().live_places().is_empty());
     assert_eq!(h.w().live_runs(), 0);
     let made: BTreeSet<_> = h.w().made_places().into_iter().collect();
     let released: BTreeSet<_> = h.w().released_places().into_iter().collect();
     assert_eq!(made, released);
-    // Never a session's place (25; rule core.16): the fake asserts it.
+    // Never a session's place: the fake asserts it.
     for session in ["unit/1", "unit/2", "unit/3"] {
         assert!(!released.contains(session));
     }
     // sluice chose no port and started nothing but the gate's checks
-    // through the check seam (31): a run request carries a place and a
-    // scratch directory, and nothing else of the host.
+    // through the check seam: a run request carries a place and a scratch
+    // directory, and nothing else of the host.
     let r = &h.w().requests()[0];
     assert!(r.place.tmp.to_string_lossy().contains(&r.place.name));
     let _ = BRANCH;
 }
 
-/// satisfies: 32, 25, 71
+/// satisfies: `nothing-started-in-a-candidates-place-outlives-it`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`
 #[test]
 fn places_of_two_lines_on_one_host_never_collide() {
     let h = Harness::bolt();
@@ -96,10 +101,12 @@ fn places_of_two_lines_on_one_host_never_collide() {
     assert!(h.w().released_places().is_empty());
 }
 
-/// satisfies: 59, 25, 34; record 0122; rule core.16: a checkout made by a
+/// satisfies: `a-stopped-lead-loses-no-entry`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `a-release-ends-everything-started-in-its-place`: a checkout made by a
 /// step that stopped before its run started is the run's: the next round
-/// finds it made at the combination, starts the run in it once, and makes
-/// no second checkout; it is released once, after the run ends
+/// finds it made at the combination, starts the run in it once, and makes no
+/// second checkout; it is released once, after the run ends.
 #[test]
 fn a_checkout_made_by_a_step_that_stopped_before_its_run_started_is_used() {
     let h = Harness::bolt();
@@ -119,13 +126,13 @@ fn a_checkout_made_by_a_step_that_stopped_before_its_run_started_is_used() {
     assert!(h.w().live_places().is_empty());
 }
 
-/// satisfies: 71, 150, S75; rule core.49; record 0087
-///
-/// A round holds the room for the run it decides to start from its count
-/// to its start: through the landing the same round makes of work the
-/// branch already holds (122), whose outcome it pushes before it starts
-/// the run, an agent's ask for a session's room finds the host's one run
-/// held, and the run starts in it.
+/// satisfies: `the-hosts-bound-is-one-count-that-sluice-host-keeps`,
+/// `a-candidates-run-starts-first-and-takes-turns-with-sessions-runs`: a
+/// round holds the room for the run it decides to start from its count to
+/// its start: through the landing the same round makes of work the
+/// branch already holds, whose outcome it pushes before it starts the run,
+/// an agent's ask for a session's room finds the host's one run held, and
+/// the run starts in it.
 #[test]
 fn a_run_decided_holds_its_room_until_it_starts() {
     let h = Harness::bolt();
@@ -156,9 +163,8 @@ fn a_run_decided_holds_its_room_until_it_starts() {
     assert_eq!(h.sub(two).state, State::Testing);
 }
 
-/// satisfies: 71; rule core.49; record 0087
-///
-/// A run the host holds no room for is not marked starting: the round
+/// satisfies: `the-hosts-bound-is-one-count-that-sluice-host-keeps`: a
+/// run the host holds no room for is not marked starting: the round
 /// that counts the host full makes no place and writes no start, and the
 /// run starts once a later round holds its room.
 #[test]
@@ -200,39 +206,43 @@ fn one_retry() -> Harness {
     ))
 }
 
-/// satisfies: 123, 122
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-landing-stands-once-the-branch-holds-its-work`
 #[test]
 fn a_failed_release_is_held_with_what_failed() {
     shared::a_failed_release_is_held_with_what_failed(&Harness::bolt());
 }
 
-/// satisfies: 123
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `an-unset-hold-holds-nothing-and-an-unset-release-retries-tries-three-times`
 #[test]
 fn a_failed_release_is_tried_a_bounded_number_of_times() {
     shared::a_failed_release_is_tried_a_bounded_number_of_times(&Harness::bolt());
 }
 
-/// satisfies: 123, 56
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`
 #[test]
 fn a_failed_release_is_held_after_the_retries_its_branch_names() {
     shared::a_failed_release_is_held_after_the_retries_its_branch_names(&one_retry());
 }
 
-/// satisfies: 123
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`
 #[test]
 fn a_release_that_succeeds_on_a_retry_is_listed_no_more() {
     shared::a_release_that_succeeds_on_a_retry_is_listed_no_more(&Harness::bolt());
 }
 
-/// satisfies: 123, 122
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`
 #[test]
 fn a_held_checkout_never_holds_its_branch() {
     shared::a_held_checkout_never_holds_its_branch(&Harness::bolt());
 }
 
-/// satisfies: 123, 59, 114: a checkout left by a run whose start failed,
-/// whose release fails, is held as any other, and its run is opened again
-/// and started in another checkout
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a checkout left by a run
+/// whose start failed, whose release fails, is held as any other, and its run
+/// is opened again and started in another checkout.
 #[test]
 fn a_stale_checkout_whose_release_fails_has_its_run_opened_again() {
     let h = Harness::bolt();
@@ -272,9 +282,9 @@ fn peers() -> Harness {
     h
 }
 
-/// Design D8: the instance that keeps the branch, `lead`, signing as
-/// `box`, which the branch accepts, with no room of its own, so other
-/// hosts and pools take the runs.
+/// The instance that keeps the branch, `lead`, signing as `box`, which the
+/// branch accepts, with no room of its own, so other hosts and pools take
+/// the runs.
 fn keeper<'a>(h: &'a Harness) -> Sluice<'a> {
     let s = on(h, "lead", Some("box"));
     h.w().no_room();
@@ -304,10 +314,12 @@ fn claims(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// satisfies: 123, 81: a host back with a checkout from a lapsed claim
-/// whose release fails names it with what failed and, in the same round,
-/// claims the branch's open run in another checkout and reports its
-/// result; the checkout is tried again and held, and never bars a claim
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`: a host back with a
+/// checkout from a lapsed claim whose release fails names it with what failed
+/// and, in the same round, claims the branch's open run in another checkout
+/// and reports its result; the checkout is tried again and held, and never
+/// bars a claim.
 #[test]
 fn a_host_whose_leftover_checkout_will_not_release_claims_all_the_same() {
     let h = peers();
@@ -382,10 +394,11 @@ fn held_checkout(h: &Harness) -> String {
     place
 }
 
-/// satisfies: 123: the operator releases a held checkout by its name,
-/// running its release once more whatever its tries: still failing, it
-/// stays held with what failed; once it succeeds, it is gone, its
-/// branch's state no longer lists it, and the log holds `released`
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`: the
+/// operator releases a held checkout by its name, running its release once
+/// more whatever its tries: still failing, it stays held with what failed;
+/// once it succeeds, it is gone, its branch's state no longer lists it, and
+/// the log holds `released`.
 #[test]
 fn a_held_checkout_is_released_by_its_name() {
     let h = Harness::bolt();
@@ -417,9 +430,10 @@ fn a_held_checkout_is_released_by_its_name() {
     assert_eq!(s.release_held(BRANCH, &place, false).unwrap(), None);
 }
 
-/// satisfies: 123: the operator accepts a held checkout's failure: it is
-/// freed with no release run, its branch's state no longer lists it, and
-/// the log holds `released` with the failure accepted
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`: the
+/// operator accepts a held checkout's failure: it is freed with no release
+/// run, its branch's state no longer lists it, and the log holds `released`
+/// with the failure accepted.
 #[test]
 fn a_held_checkouts_failure_is_accepted() {
     let h = Harness::bolt();
@@ -449,9 +463,10 @@ fn a_held_checkouts_failure_is_accepted() {
     );
 }
 
-/// satisfies: 123, 26, 61: the overview lists a held checkout under its
-/// branch, held, with what failed, from the branch's state; reading it
-/// ten times runs no release, counts no try and writes nothing
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-read-of-sluice-changes-nothing`: the overview lists a held checkout
+/// under its branch, held, with what failed, from the branch's state; reading
+/// it ten times runs no release, counts no try and writes nothing.
 #[test]
 fn the_overview_shows_a_held_checkout_and_changes_nothing() {
     let h = Harness::bolt();
@@ -492,10 +507,10 @@ fn gone_lines(h: &Harness, place: &str) -> Vec<(bool, Option<String>)> {
         .collect()
 }
 
-/// satisfies: 123: a combination's checkout deleted before its result is
-/// read has the release its run stored run once when the round releases
-/// it, and is freed and logged `gone`; its submission lands, and no round
-/// runs its release again
+/// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`:
+/// a combination's checkout deleted before its result is read has the release
+/// its run stored run once when the round releases it, and is freed and
+/// logged `gone`; its submission lands, and no round runs its release again.
 #[test]
 fn a_deleted_checkouts_stored_release_runs_once_and_it_is_freed() {
     let h = Harness::bolt();
@@ -524,10 +539,11 @@ fn a_deleted_checkouts_stored_release_runs_once_and_it_is_freed() {
         .is_empty());
 }
 
-/// satisfies: 123: a held checkout whose working copy is deleted since is
-/// released once by the next round, from what sluice holds, and freed
-/// whatever its release does; its branch's state no longer lists it, and
-/// no round runs its release again
+/// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`,
+/// `a-failed-release-holds-its-place-and-never-its-branch`: a held checkout
+/// whose working copy is deleted since is released once by the next round,
+/// from what sluice holds, and freed whatever its release does; its branch's
+/// state no longer lists it, and no round runs its release again.
 #[test]
 fn a_held_checkout_deleted_since_is_released_once_and_freed() {
     let h = Harness::bolt();

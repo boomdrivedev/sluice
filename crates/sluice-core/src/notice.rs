@@ -1,13 +1,14 @@
-//! 51: an outcome's notice, one line, which the round records as its
+//! An outcome's notice, one line, which the round records as its
 //! delivery's message and pushes into the submitting session, and which
-//! `sluice inbox` prints (record 0102; design D2).
+//! `sluice inbox` prints (`a-notice-goes-to-the-submitting-session-alone`).
 
 use sluice_seams::Decided;
 
-/// 140: why a submission landed beside the queue with nothing run.
+/// Why a submission landed beside the queue with nothing run
+/// (`work-no-required-check-reads-lands-beside-the-chain`).
 pub const NO_CHECK_READS: &str = "no required check reads its changes";
 
-/// 51: an outcome's notice, one line, the same whether the round pushes it
+/// An outcome's notice, one line, the same whether the round pushes it
 /// into the submitting session or the session collects it by `sluice
 /// inbox`: the submission, its branch and its outcome, and for a failure
 /// or a conflict the command that shows the rest. It opens `[sluice]`, so
@@ -58,7 +59,8 @@ pub fn notice(id: u64, branch: &str, decided: &Decided) -> String {
             text.push_str(&format!(". sluice wait {id} shows it."));
             text
         }
-        // 152, record 0124 (design D10).
+        // A landing the forge refused is held, in the forge's words
+        // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
         Decided::Refused { words } => format!(
             "[sluice] #{id}'s landing on {branch} was refused by the forge and is held: {words}. \
              Withdraw it or submit again from its place, or the operator pushes it again once \
@@ -73,8 +75,8 @@ mod tests {
 
     use super::*;
 
-    /// 51: each outcome is one line naming the submission, its branch and
-    /// its outcome, a failure and a conflict the command showing the rest.
+    /// Each outcome is one line naming the submission, its branch and its
+    /// outcome, a failure and a conflict the command showing the rest.
     #[test]
     fn an_outcomes_notice_is_one_line() {
         let landed = Decided::Landed {
@@ -86,7 +88,7 @@ mod tests {
             notice(12, "main", &landed),
             "[sluice] #12 landed on main as abc1234."
         );
-        // 140: landed beside the queue, with no check run.
+        // Landed beside the queue, with no check run.
         let beside = Decided::Landed {
             landed_as: Rev::new("abc1234def"),
             beside: true,

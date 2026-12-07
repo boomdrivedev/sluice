@@ -78,8 +78,9 @@ notify-debouncer-full.workspace = true
 zip.workspace = true
 sigstore-verify.workspace = true
 sigstore-trust-root.workspace = true
-# The reading of a file sluice writes by its parse (design D3 of the change
-# `a-pools-run-job-runs-the-repositorys-own-steps`).
+# The reading of a file sluice writes by its parse: the file and what sluice
+# writes, parsed as YAML, are equal once the repository's own steps are
+# taken out.
 yaml-rust2.workspace = true
 
 # Each test that starts a process, and no other

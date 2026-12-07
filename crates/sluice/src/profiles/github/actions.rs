@@ -1,12 +1,12 @@
-//! GitHub Actions as a pool (88, 107, 111; C.2 launched; ADR 0034): a run
-//! no standing host can take starts one job of the workflow the policy's
-//! pool names, by `workflow_dispatch`, on the runner its system names,
-//! with the inputs `sluice.yml` declares and no other, since GitHub
-//! refuses a dispatch carrying an input its workflow does not declare. A
-//! job is named by its claim in the run's title, `sluice <claim>`, which
-//! the workflow sets, so where it stands is read from the workflow's runs
-//! and their jobs (record 0122; design D12). The workflow runs no round,
-//! so a wake dispatches nothing (design D11).
+//! GitHub Actions as a pool: a run no standing host can take
+//! (`a-pool-gets-a-run-only-when-no-live-host-has-room`) starts one job of
+//! the workflow the policy's pool names, by `workflow_dispatch`, on the
+//! runner its system names, with the inputs `sluice.yml` declares and no
+//! other, since GitHub refuses a dispatch carrying an input its workflow
+//! does not declare. A job is named by its claim in the run's title,
+//! `sluice <claim>`, which the workflow sets, so where it stands is read
+//! from the workflow's runs and their jobs. The workflow runs no round, so
+//! a wake dispatches nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,12 +19,10 @@ use super::app::{App, Bearer, Call, Repo};
 use crate::profiles::checks::Launcher;
 use crate::profiles::pushed_refs::remote_url;
 
-/// Record 0119, 0122 (design D11): the name of a pool run's job that runs
-/// the checks, holding no identity.
+/// The name of a pool run's job that runs the checks, holding no identity.
 pub const RUN_JOB: &str = "run";
 
-/// Record 0119, 0122 (design D11): the name of a pool run's job that signs
-/// and records the run's end.
+/// The name of a pool run's job that signs and records the run's end.
 pub const SIGN_JOB: &str = "sign";
 
 pub struct Actions {
@@ -53,10 +51,11 @@ impl Actions {
         Ok(path.rsplit('/').next().unwrap_or(&path).to_string())
     }
 
-    /// Start a run of `workflow` on `git_ref` (134; rule core.29): a call
-    /// that starts something, which nothing reads back, so one whose
-    /// answer was not read is never sent again and fails
-    /// [`sluice_seams::Unanswered`] for its caller to judge.
+    /// Start a run of `workflow` on `git_ref`: a call that starts
+    /// something, which nothing reads back, so one whose answer was not
+    /// read is never sent again and fails [`sluice_seams::Unanswered`] for
+    /// its caller to judge
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
     fn dispatch(&self, repo: &Repo, workflow: &str, git_ref: &str, inputs: Value) -> Result<()> {
         let path = format!(
             "/repos/{}/{}/actions/workflows/{workflow}/dispatches",
@@ -88,9 +87,8 @@ pub(crate) fn branch_of(git_ref: &str) -> &str {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref)
 }
 
-/// Record 0119 (design D11): the inputs a pool's run is dispatched with,
-/// each one `sluice.yml`'s `workflow_dispatch` declares, and every input
-/// it requires.
+/// The inputs a pool's run is dispatched with, each one `sluice.yml`'s
+/// `workflow_dispatch` declares, and every input it requires.
 fn run_inputs(launch: &Launch) -> Value {
     json!({
         "claim": launch.claim,
@@ -109,12 +107,12 @@ impl Launcher for Actions {
         self.dispatch(&repo, &workflow, branch_of(&git_ref), run_inputs(launch))
     }
 
-    /// 77, 88, record 0122 (design D12): the workflow's runs listed,
-    /// completed ones among them, in one call conditional on what the host
-    /// keeps (rule core.32), the newest bearing `sluice <claim>` in its
-    /// title read: queued until its `run` job starts, running since that
-    /// job's own start, and, completed, recorded where its `sign` job
-    /// succeeded.
+    /// The workflow's runs listed, completed ones among them, in one call
+    /// conditional on what the host keeps
+    /// (`every-forge-read-is-conditional`), the newest bearing `sluice
+    /// <claim>` in its title read: queued until its `run` job starts,
+    /// running since that job's own start, and, completed, recorded where
+    /// its `sign` job succeeded.
     fn job(
         &self,
         kind: &(String, Setting),
@@ -156,10 +154,9 @@ impl Launcher for Actions {
         };
         if status == "completed" {
             let recorded = job(SIGN_JOB).is_some_and(|j| j["conclusion"] == "success");
-            // 115 (as amended 2026-11-18; record 0031 as amended
-            // 2026-11-18): a job lost names the workflow run whose log
-            // GitHub keeps, which the culprit's session is told past the
-            // bound.
+            // A job lost names the workflow run whose log GitHub keeps, which
+            // the culprit's session is told past the bound
+            // (`a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`).
             let why = run["html_url"].as_str().filter(|_| !recorded).map(|at| {
                 format!("{claim}'s job ended with no record of its run; its log is at {at}")
             });
@@ -173,12 +170,10 @@ impl Launcher for Actions {
         )
     }
 
-    /// 111, record 0119 (design D11): nothing is dispatched. `sluice.yml`
-    /// runs a claimed run and signs it, and no round: the job that leads a
-    /// branch with every host off, and its wake, are the change
-    /// `a-github-action-runs-a-queue-whole`'s. Until then a submission's
-    /// wake is lost, which only delays it (59): the branch's next round on
-    /// any host advances it.
+    /// Nothing is dispatched. `sluice.yml` runs a claimed run and signs it,
+    /// and no round: no job leads a branch with every host off, so a
+    /// submission's wake is lost, which only delays it: the branch's next
+    /// round on any host advances it.
     fn wake(&self, _kind: &(String, Setting), _branch: &str, _remote: Option<&str>) -> Result<()> {
         Ok(())
     }
@@ -230,10 +225,9 @@ mod tests {
         inputs
     }
 
-    /// satisfies: record 0119; 88; the actions-pool spec's "A pool's run is
-    /// claimed before its job is dispatched": GitHub refuses a dispatch
-    /// carrying an input its workflow does not declare, or lacking one it
-    /// requires
+    /// A dispatch carries the inputs `sluice.yml` declares and every one it
+    /// requires: GitHub refuses a dispatch carrying an input its workflow
+    /// does not declare, or lacking one it requires.
     #[test]
     fn a_dispatch_sends_the_inputs_sluice_yml_declares() {
         let runners = BTreeMap::from([("macos-arm64".to_string(), "macos-15".to_string())]);
@@ -264,15 +258,15 @@ mod tests {
         }
     }
 
-    /// 88, 107, 111: GitHub Actions as a pool, against the fake GitHub: a
-    /// run is one dispatch of the pool's workflow on the signer's branch,
-    /// with the runner of its system and its claim; a job is read from the
-    /// run of the workflow that bears its claim in its title, queued,
-    /// running since its run job's start, or ended, recorded where its sign
-    /// job succeeded, or none (record 0122; design D12). GitHub refuses a
-    /// dispatch carrying an input the workflow does not declare, so the
-    /// fake refuses one carrying any input `sluice.yml` does not; a wake
-    /// dispatches nothing, the workflow running no round (design D11).
+    /// GitHub Actions as a pool, against the fake GitHub: a run is one
+    /// dispatch of the pool's workflow on the signer's branch, with the
+    /// runner of its system and its claim; a job is read from the run of
+    /// the workflow that bears its claim in its title, queued, running
+    /// since its run job's start, or ended, recorded where its sign job
+    /// succeeded, or none. GitHub refuses a dispatch carrying an input the
+    /// workflow does not declare, so the fake refuses one carrying any
+    /// input `sluice.yml` does not; a wake dispatches nothing, the workflow
+    /// running no round.
     #[test]
     fn the_pools_calls() {
         crate::in_kit(|kit, _| {
@@ -378,7 +372,7 @@ mod tests {
             assert_eq!(body["inputs"]["runner"], "macos-15");
             assert_eq!(body["inputs"]["claim"], "pool/forge/7");
             assert_eq!(body["inputs"]["combination"], "c0ffee");
-            // Record 0122 (design D12): where each claim's job stands.
+            // Where each claim's job stands.
             let runners = BTreeMap::new();
             let job = |claim: &str| pool.job(&kind, &runners, claim, Some("origin")).unwrap();
             assert_eq!(job("pool/forge/7"), Job::Queued);
@@ -395,8 +389,7 @@ mod tests {
                     why: None
                 }
             );
-            // 115 as amended 2026-11-18 (record 0031 as amended 2026-11-18): a
-            // job lost names its workflow run, where GitHub keeps its log.
+            // A job lost names its workflow run, where GitHub keeps its log.
             assert_eq!(
                 job("pool/forge/11"),
                 Job::Ended {

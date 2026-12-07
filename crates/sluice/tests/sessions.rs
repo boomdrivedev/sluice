@@ -1,7 +1,7 @@
-//! The host's session runs on a real filesystem (session-runs-1 clauses
-//! 89 to 91): records beside the host's blocks of ports, live while a
-//! supervisor holds their run directory, begun under the host's lock. It
-//! needs no tool, so it is in the fast tier.
+//! The host's session runs on a real filesystem: records beside the
+//! host's blocks of ports, live while a supervisor holds their run
+//! directory, begun under the host's lock. It needs no tool, so it is in
+//! the fast tier.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -45,9 +45,9 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, File) {
     (run_dir, lock)
 }
 
-/// 89, core.11: a session run is a file a reader finds with no sluice
-/// process running, counted while its supervisor holds its run directory;
-/// its end removes it.
+/// A session run is a file a reader finds with no sluice process
+/// running, counted while its supervisor holds its run directory; its
+/// end removes it.
 #[test]
 fn a_session_run_is_written_read_and_ended() {
     support::in_kit(|kit| {
@@ -80,8 +80,8 @@ fn a_session_run_is_written_read_and_ended() {
     });
 }
 
-/// ADR 0035: a running session run's tasks are kept on its record, the
-/// rest of it as it was; keeping them for a run not recorded is nothing.
+/// A running session run's tasks are kept on its record, the rest of it as
+/// it was; keeping them for a run not recorded is nothing.
 #[test]
 fn a_session_runs_tasks_are_kept_on_its_record() {
     support::in_kit(|kit| {
@@ -110,9 +110,8 @@ fn a_session_runs_tasks_are_kept_on_its_record() {
     });
 }
 
-/// 89, core.14: a session run whose supervisor let go of its run
-/// directory no longer counts against the bound, and the next start
-/// drops its record.
+/// A session run whose supervisor let go of its run directory no longer
+/// counts against the bound, and the next start drops its record.
 #[test]
 fn a_session_run_whose_supervisor_is_gone_is_dropped() {
     support::in_kit(|kit| {
@@ -139,10 +138,10 @@ fn a_session_run_whose_supervisor_is_gone_is_dropped() {
     });
 }
 
-/// 89, 91: a starter holds the host's lock across reading the count and
-/// recording its run, so a second starter waits. The first holds the lock
-/// through a file of its own, as another process would: a lock of one open
-/// file holds off every other.
+/// A starter holds the host's lock across reading the count and recording
+/// its run, so a second starter waits. The first holds the lock through a
+/// file of its own, as another process would: a lock of one open file holds
+/// off every other.
 #[test]
 fn a_session_run_is_begun_under_the_hosts_lock() {
     support::in_kit(|kit| {

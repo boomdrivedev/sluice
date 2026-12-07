@@ -1,12 +1,11 @@
-//! The CloudFormation template `sluice init codebuild` writes (record 0119;
-//! design D10 of the change `a-codebuild-fleet-runs-a-queues-checks`):
-//! for each Linux system it is given a reserved-capacity fleet and a run
-//! project on it, holding no key; the sign project its run builds' ends
-//! start through the rule; the hand-over bucket, the signing key, the
-//! secret for the app's key and the roles. It is rendered with the release
-//! that writes it, which its builds install, and the repository they read.
-//! The template's one system's resources stand between `# system` and
-//! `# end system`, written again for each system given.
+//! The CloudFormation template `sluice init codebuild` writes: for each
+//! Linux system it is given a reserved-capacity fleet and a run project on
+//! it, holding no key; the sign project its run builds' ends start through
+//! the rule; the hand-over bucket, the signing key, the secret for the
+//! app's key and the roles. It is rendered with the release that writes it,
+//! which its builds install, and the repository they read. The template's
+//! one system's resources stand between `# system` and `# end system`,
+//! written again for each system given.
 
 use anyhow::Result;
 
@@ -16,9 +15,7 @@ use crate::own_steps::{self, Carry, Layout, Reading, Seg};
 pub const PATH: &str = ".config/sluice-codebuild.yml";
 
 /// The lines that open and close a run buildspec's room for the
-/// repository's own commands, among its `post_build` phase's commands
-/// (record 0119 as amended 2026-11-18; design D1 of the change
-/// `a-pools-run-job-runs-the-repositorys-own-steps`).
+/// repository's own commands, among its `post_build` phase's commands.
 pub const ROOM_OPEN: &str = "# sluice: your own commands, after the checks, in $SLUICE_CHECKOUT";
 pub const ROOM_CLOSE: &str = "# sluice: end of your own commands";
 
@@ -140,23 +137,23 @@ fn layout() -> Layout<'static> {
     }
 }
 
-/// `had`, a template, read against `wants`, what this sluice writes it as
-/// (design D3): as sluice writes it, with or without the repository's own
-/// commands; differing; or a run project's own commands leaving its
-/// buildspec's `post_build` commands, by its system.
+/// `had`, a template, read against `wants`, what this sluice writes it as:
+/// as sluice writes it, with or without the repository's own commands;
+/// differing; or a run project's own commands leaving its buildspec's
+/// `post_build` commands, by its system.
 pub fn read(had: &str, wants: &str) -> Result<Reading> {
     own_steps::read(had, wants, &layout())
 }
 
 /// `wants` with each run project's own commands in `had` carried into the
 /// room of the run project of its system; a system `wants` writes none for
-/// said in `dropped` (design D3).
+/// said in `dropped`.
 pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
 }
 
 /// `had`, the buildspec of `system`'s run project as CodeBuild holds it,
-/// read against `wants`, as this sluice writes it (design D3).
+/// read against `wants`, as this sluice writes it.
 pub fn read_buildspec(had: &str, wants: &str, system: &str) -> Result<Reading> {
     let key = |_: &[&str], _: usize| system.to_string();
     own_steps::read(
@@ -214,7 +211,7 @@ pub fn key_alias(stack: &str) -> String {
 
 /// The buildspec the template gives the run projects of `system`, as sluice
 /// `version` writes it for `repository`, and the sign project's: what
-/// `sluice pool check` reads a project's back against (design D11).
+/// `sluice pool check` reads a project's back against.
 pub fn buildspecs(version: &str, repository: &str, system: &System) -> (String, String) {
     let rendered = render(version, repository, std::slice::from_ref(system));
     let specs: Vec<String> = rendered
@@ -312,11 +309,10 @@ mod tests {
             .collect()
     }
 
-    /// Record 0119 (design D3; C.8): the start role may start the run
-    /// projects alone; a start that carries any override CodeBuild keys,
-    /// or a variable but the five, is denied; and it holds no use of the
-    /// key, no secret and of the sign project only the reading of its
-    /// builds.
+    /// The start role may start the run projects alone; a start that
+    /// carries any override CodeBuild keys, or a variable but the five, is
+    /// denied; and it holds no use of the key, no secret and of the sign
+    /// project only the reading of its builds.
     #[test]
     fn the_start_role_may_change_nothing_a_run_build_runs() {
         let stack = stack();
@@ -408,16 +404,15 @@ mod tests {
         }
     }
 
-    /// Record 0119 (design D2; rule core.62): each run project's role names
-    /// no key, no secret and no build, and its buildspec runs `sluice job
-    /// run` and nothing that signs; only the sign role may sign with the
-    /// key, as `ECDSA_SHA_256` over a digest, and read the app's key, and
-    /// the sign buildspec runs sluice's `job sign` and `job record` alone.
+    /// Each run project's role names no key, no secret and no build, and
+    /// its buildspec runs `sluice job run` and nothing that signs; only the
+    /// sign role may sign with the key, as `ECDSA_SHA_256` over a digest,
+    /// and read the app's key, and the sign buildspec runs sluice's `job
+    /// sign` and `job record` alone.
     #[test]
     fn the_run_build_holds_no_key_and_the_sign_build_runs_no_check() {
         let stack = stack();
-        // Record 0119 as amended 2026-11-18 (design D5): the run role
-        // allows none of them; its denies are read in
+        // The run role allows none of them; its denies are read in
         // `the_run_role_takes_the_repositorys_policies_and_its_denies_stand`.
         let allowed: Vec<Yaml> = statements(resource(&stack, "RunRole"))
             .into_iter()
@@ -503,10 +498,10 @@ mod tests {
         assert!(!said(&spec).contains("moon") && !said(&spec).contains("job run"));
     }
 
-    /// Record 0058 as amended 2026-11-18 (core.26): the parameter is
-    /// `StartPrincipal`, the role and its output `StartRole`, the role's
-    /// policy `start`, and no name, comment or description says `lead`, in
-    /// any case.
+    /// The parameter is `StartPrincipal`, the role and its output
+    /// `StartRole`, the role's policy `start`, and no name, comment or
+    /// description says `lead`, in any case
+    /// (`sluices-pages-and-output-name-nothing-of-ours`).
     #[test]
     fn the_template_names_the_start_role_and_no_lead() {
         let text = render("1.2.3", "acme/widgets", &systems());
@@ -528,11 +523,10 @@ mod tests {
         assert!(!text.to_lowercase().contains("lead"), "{text}");
     }
 
-    /// Record 0119 (design D2): the rule matches a run project's build that
-    /// ended `SUCCEEDED`, `FAILED`, `FAULT` or `TIMED_OUT`, never one
-    /// stopped, and starts the sign project with `SLUICE_RUN_BUILD` from
-    /// the event's build, and nothing the host that started the run build
-    /// chose.
+    /// The rule matches a run project's build that ended `SUCCEEDED`,
+    /// `FAILED`, `FAULT` or `TIMED_OUT`, never one stopped, and starts the
+    /// sign project with `SLUICE_RUN_BUILD` from the event's build, and
+    /// nothing the host that started the run build chose.
     #[test]
     fn the_rule_starts_the_sign_build_for_every_end_but_a_stop() {
         let stack = stack();
@@ -571,14 +565,13 @@ mod tests {
         assert!(events.contains("codebuild:StartBuild") && events.contains("Sign"));
     }
 
-    /// Record 0119 as amended 2026-11-18 (design D1 and D2 of the change
-    /// `a-pools-run-job-runs-the-repositorys-own-steps`; timber 135; rule
-    /// core.63): each run buildspec runs `sluice job run` naming its
-    /// checkout as its build phase's last command; its `post_build` phase
-    /// exports sluice's `PATH` and `SLUICE_CHECKOUT`, then leaves its room,
-    /// the two `# sluice:` lines with nothing between at the commands'
-    /// indentation; and its `finally` block releases the checkout in the
-    /// clone, whatever the room's commands came to.
+    /// Each run buildspec runs `sluice job run` naming its checkout as its
+    /// build phase's last command; its `post_build` phase exports sluice's
+    /// `PATH` and `SLUICE_CHECKOUT`, then leaves its room, the two
+    /// `# sluice:` lines with nothing between at the commands' indentation;
+    /// and its `finally` block releases the checkout in the clone, whatever
+    /// the room's commands came to
+    /// (`a-pools-job-releases-its-checkout-before-it-ends`).
     #[test]
     fn each_run_build_leaves_room_for_the_repositorys_own_commands() {
         let stack = stack();
@@ -688,11 +681,10 @@ mod tests {
         Some(y.clone())
     }
 
-    /// Record 0119 as amended 2026-11-18 (design D5; timber 135; rule
-    /// core.62): the run role is given the managed policies `RunPolicies`
-    /// names, none where it names none, and its own policy denies every
-    /// `kms:` action on the signing key, every `secretsmanager:` action on
-    /// the app's key and every `codebuild:` and `iam:` action, whichever.
+    /// The run role is given the managed policies `RunPolicies` names, none
+    /// where it names none, and its own policy denies every `kms:` action
+    /// on the signing key, every `secretsmanager:` action on the app's key
+    /// and every `codebuild:` and `iam:` action, whichever.
     #[test]
     fn the_run_role_takes_the_repositorys_policies_and_its_denies_stand() {
         let stack = stack();
@@ -734,11 +726,12 @@ mod tests {
         }
     }
 
-    /// Record 0119 (design D8; rule core.10): each run buildspec, before
-    /// `sluice job run`, ends every container the instance's engine runs and
-    /// removes the build user's sluice scratch directory and the state an
-    /// earlier build kept, its images left; and the template has a fleet
-    /// and a run project for each system, of its own environment.
+    /// Each run buildspec, before `sluice job run`, ends every container
+    /// the instance's engine runs and removes the build user's sluice
+    /// scratch directory and the state an earlier build kept, its images
+    /// left (`a-pools-job-releases-its-checkout-before-it-ends`); and
+    /// the template has a fleet and a run project for each system, of
+    /// its own environment.
     #[test]
     fn a_run_build_starts_with_nothing_of_an_earlier_build_running() {
         let stack = stack();
@@ -777,8 +770,7 @@ mod tests {
             assert!(at("docker ps --all --quiet") < run);
             assert!(at("rm -rf \"/tmp/sluice-$(id -u)\"") < run);
             assert!(lines[at("rm -rf \"/tmp/sluice-$(id -u)\"")].contains("/sluice\""));
-            // Record 0119 as amended 2026-11-18 (design D2): the file
-            // naming a checkout an earlier build kept goes too.
+            // The file naming a checkout an earlier build kept goes too.
             assert!(
                 lines[at("rm -rf \"/tmp/sluice-$(id -u)\"")]
                     .contains("\"$CODEBUILD_SRC_DIR/sluice-checkout\""),

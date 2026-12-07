@@ -261,26 +261,26 @@ let
     '';
   };
 
-  # The flake's checks' tools (record 0098): the nix nix:typecheck and
-  # nix:test evaluate with, and the statix nix:lint runs. nixpkgs' builds,
-  # pinned by devenv.lock and asserted to be these versions, so every host
-  # that runs the gate runs the same (core.24). treefmt.nix's nixfmt and
-  # deadnix are from the same nixpkgs.
+  # The flake's checks' tools: the nix nix:typecheck and nix:test evaluate
+  # with, and the statix nix:lint runs. nixpkgs' builds, pinned by
+  # devenv.lock and asserted to be these versions, so every host that runs
+  # the gate runs the same (`tools-at-their-pinned-versions`). treefmt.nix's
+  # nixfmt and deadnix are from the same nixpkgs.
   nixVersion = "2.34.8";
   statixVersion = "0.5.8-unstable-2026-07-17";
 
   # The Rust crates' test tasks run under cargo-nextest, which runs each
   # test in a process of its own and fails a test that leaves a process
-  # holding its output (the change `sluice-host-owns-its-workers`, design
-  # D9): nixpkgs' build, pinned by devenv.lock and asserted to be this
-  # version, so every host that runs the gate runs the same (core.24).
+  # holding its output: nixpkgs' build, pinned by devenv.lock and asserted
+  # to be this version, so every host that runs the gate runs the same
+  # (`tools-at-their-pinned-versions`).
   nextestVersion = "0.9.143";
 
   # The linter of the CloudFormation template `sluice init codebuild`
   # writes, which treefmt.nix runs over its source as actionlint runs over
-  # the workflows' (record 0119; core.21): nixpkgs' build, pinned by
-  # devenv.lock and asserted to be this version, so every host that runs
-  # the gate lints it alike (core.24).
+  # the workflows': nixpkgs' build, pinned by devenv.lock and asserted to be
+  # this version, so every host that runs the gate lints it alike
+  # (`tools-at-their-pinned-versions`).
   cfnLintVersion = "1.43.3";
   cfnLint =
     assert pkgs.python3Packages.cfn-lint.version == cfnLintVersion;
@@ -291,7 +291,7 @@ let
   # the version, then each hash from the mismatch the build reports, then
   # write OpenSpec's Claude Code skills and commands under .claude/ again
   # with it, `sh write-openspec-claude.sh` in the shell, since the tree
-  # tracks them as this release writes them (records 0101, 0127).
+  # tracks them as this release writes them.
   openspecVersion = "1.14.3";
   openspec = pkgs.openspec.overrideAttrs (
     finalAttrs: _: {
@@ -348,15 +348,15 @@ in
     # Node.js, the major the Pages runner's image carries, rather than bun
     # standing in for a node the shell lacks.
     pkgs.nodejs_22
-    # The container engine's client, which the stack acceptance test
-    # (ADR 0016) and its release command run as `docker`: the shell's own,
-    # so a run finds it on every host (core.24), never only where the
-    # host's PATH holds one, as a session's may and the queue's need not.
-    # It reaches the engine as the user's client does, by DOCKER_HOST or
-    # the user's docker context.
+    # The container engine's client, which the stack acceptance test and its
+    # release command run as `docker`: the shell's own, so a run finds it on
+    # every host (`tools-at-their-pinned-versions`), never only where the
+    # host's PATH holds one, as a session's may and the queue's need not. It
+    # reaches the engine as the user's client does, by DOCKER_HOST or the
+    # user's docker context.
     pkgs.docker-client
-    # The stack acceptance test's browser test (ADR 0016): Playwright and
-    # the one browser it drives, from Nix, read-only for the sandbox.
+    # The stack acceptance test's browser test: Playwright and the one
+    # browser it drives, from Nix, read-only for the sandbox.
     pkgs.playwright-test
     # The plugins' screenshots, optimized losslessly as they are taken
     # (plugins/screenshots-capture.sh).
@@ -376,15 +376,15 @@ in
   ];
 
   # The flake's inputs as flake.lock locks them (nix/inputs.nix), fetched
-  # by this shell outside the gate's sandbox and given to nix:typecheck and
-  # nix:test by their store paths, which they read with no network and no
-  # nix daemon, so every host evaluates the flake against the inputs the
-  # lock pins (core.24, record 0098).
+  # by this shell outside the gate's sandbox and given to nix:typecheck
+  # and nix:test by their store paths, which they read with no network and
+  # no nix daemon, so every host evaluates the flake against the inputs
+  # the lock pins.
   env.SLUICE_FLAKE_INPUTS = builtins.toJSON (import ./nix/inputs.nix { }).paths;
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
 
-  # Claude Code's project files (boomdrive's record 0022; record 0101):
+  # Claude Code's project files (`sluices-devenv-declares-its-mcp-servers`):
   # .mcp.json from the servers below and .claude/settings.json from the
   # rest, each a copy devenv writes afresh at every shell and readiness, and
   # git ignores. Neither is a link into the store: Claude Code watches a
@@ -428,19 +428,20 @@ in
   # in one worktree replay in another. Where the sandbox or the file system
   # refuses that directory, the worktree keeps its own archives and the shell
   # says nothing: a run writes only its place, its scratch and the caches its
-  # host declares (35; record 0049; core.34), so a host that wants them
-  # shared declares the directory one of its [[caches]]. The rest of
-  # .moon/cache records the checkout's absolute paths and stays its own. The
-  # worktree is found when the shell is entered, never written in at
-  # evaluation: a printed toolchain is the same from any directory, so sluice
-  # can keep one per hash of its inputs.
+  # host declares (`a-sandboxed-run-writes-only-where-its-profile-allows`),
+  # so a host that wants them shared declares the directory one of its
+  # [[caches]]. The rest of .moon/cache records the checkout's absolute paths
+  # and stays its own. The worktree is found when the shell is entered, never
+  # written in at evaluation: a printed toolchain is the same from any
+  # directory, so sluice can keep one per hash of its inputs.
   enterShell = ''
     # devenv's files, Claude Code's above, made here as well as by devenv's
     # own task: a place's readiness is sluice's equip, which sources this
     # script from `devenv print-dev-env` and runs no task, and the agent
-    # started after it reads them as it starts (record 0101). Its words go
-    # to no output a caller reads the environment from, and a working copy
-    # where they cannot be written still gets its shell.
+    # started after it reads them as it starts
+    # (`sluices-devenv-declares-its-mcp-servers`). Its words go to no output
+    # a caller reads the environment from, and a working copy where they
+    # cannot be written still gets its shell.
     if ! (${writeFiles}) >/dev/null; then
       echo "devenv.nix: Claude Code's files were not written in ${config.devenv.root}" >&2
     fi
@@ -474,9 +475,9 @@ in
     # cache are the user's, under their home, so the agents' worktrees on
     # one host reuse each other's compiled crates ($RUSTC_WRAPPER
     # --show-stats). A run sluice starts, told by the SLUICE_CHECKOUT it
-    # sets, runs rustc unwrapped, and so does CI, told by the CI its
-    # runner sets: its cache starts empty, and its gate builds as
-    # `sluice exec`'s does (core.24).
+    # sets, runs rustc unwrapped, and so does CI, told by the CI its runner
+    # sets: its cache starts empty, and its gate builds as `sluice exec`'s
+    # does (`tools-at-their-pinned-versions`).
     if [ -z "''${SLUICE_CHECKOUT:-}" ] && [ -z "''${CI:-}" ]; then
       RUSTC_WRAPPER="${pkgs.sccache}/bin/sccache"
       export RUSTC_WRAPPER

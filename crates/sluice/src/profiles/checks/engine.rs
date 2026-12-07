@@ -1,13 +1,12 @@
-//! The check profile's own talk with the host's container engine, beyond
-//! record 0074's look: the containers a place left, found and removed
-//! (34; previews-1 clause 101; record 0121; rule core.10). The place
-//! profile is handed [`end_containers`] by the binding and never calls
-//! this profile itself (rule core.2).
+//! The check profile's own talk with the host's container engine, beyond the
+//! look for an engine that answers: the containers a place left, found and
+//! removed (`a-release-ends-everything-started-in-its-place`). The place
+//! profile is handed [`end_containers`] by the binding and never calls this
+//! profile itself.
 //!
-//! A container is a place's by what the engine reports of it and the
-//! place holds, and by nothing else (record 0121, decision 2): a mount
-//! within its checkout or scratch, a port of its own published on the
-//! host, or its `sluice.place` label.
+//! A container is a place's by what the engine reports of it and the place
+//! holds, and by nothing else: a mount within its checkout or scratch, a
+//! port of its own published on the host, or its `sluice.place` label.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -40,9 +39,9 @@ const HEAD_MOST: u64 = 64 << 10;
 
 /// How the engine client's calls reach a container engine at an
 /// endpoint: the seam between what the client asks and decides of the
-/// answers, and the connection that carries each call (design D2, D5).
-/// [`Sockets`] is the host's. A unit test gives a fake in this process
-/// that binds no socket (`fake::Engines`).
+/// answers, and the connection that carries each call. [`Sockets`] is
+/// the host's. A unit test gives a fake in this process that binds no
+/// socket (`fake::Engines`).
 pub(crate) trait Transport: Send + Sync {
     /// `GET /_ping` at `at`: `Ok` when it answers `200`, else what it did,
     /// in words.
@@ -87,13 +86,12 @@ impl Transport for Sockets {
     }
 }
 
-/// 34, previews-1 clause 101, record 0121 (decisions 2, 4, 5): remove every
-/// container `place` left at each engine of `endpoints` that answers, as
-/// [`owned`] tells them, each with its anonymous volumes, a running one
-/// stopped. Each unix socket is asked once by the path it resolves to; one
-/// that does not exist, and an endpoint that does not answer `GET /_ping`
-/// with `200`, is passed over, so a host with no engine has nothing to end.
-/// Each call is one try (rule core.29), bounded: the connection by
+/// Remove every container `place` left at each engine of `endpoints` that
+/// answers, as [`owned`] tells them, each with its anonymous volumes, a
+/// running one stopped. Each unix socket is asked once by the path it
+/// resolves to; one that does not exist, and an endpoint that does not
+/// answer `GET /_ping` with `200`, is passed over, so a host with no engine
+/// has nothing to end. Each call is one try, bounded: the connection by
 /// [`ENGINE_WAIT`], a listing by ten seconds and 16 MiB, a removal by
 /// thirty. A container the engine says is gone counts as removed. Where a
 /// listing or a removal fails, the rest go on, and then this fails with
@@ -484,13 +482,12 @@ fn tcp_call(
     Ok((status, body))
 }
 
-/// Record 0121, decision 2: whether the engine's `container`, as `GET
-/// /containers/json` lists it, is `place`'s: a mount's `Source` is the
-/// place's checkout or scratch or lies beneath one, by whole components,
-/// each path as given and as it resolves; one of its ports is published on
-/// the host at one of the place's `SLUICE_PORT_<NAME>`; or its
-/// [`PLACE_LABEL`] is the place's `SLUICE_PLACE`. No name, image or time
-/// is read.
+/// Whether the engine's `container`, as `GET /containers/json` lists it, is
+/// `place`'s: a mount's `Source` is the place's checkout or scratch or lies
+/// beneath one, by whole components, each path as given and as it resolves;
+/// one of its ports is published on the host at one of the place's
+/// `SLUICE_PORT_<NAME>`; or its [`PLACE_LABEL`] is the place's
+/// `SLUICE_PLACE`. No name, image or time is read.
 pub(crate) fn owned(container: &serde_json::Value, place: &Place) -> bool {
     let roots: Vec<PathBuf> = [&place.path, &place.tmp]
         .into_iter()
@@ -552,9 +549,9 @@ mod tests {
         }
     }
 
-    /// Record 0121 (design D4): an answer is read to the end it gives
-    /// itself, its last chunk, its `Content-Length` or a `204`, and never
-    /// to the close of a connection the engine holds open.
+    /// An answer is read to the end it gives itself, its last chunk, its
+    /// `Content-Length` or a `204`, and never to the close of a connection
+    /// the engine holds open.
     #[test]
     fn an_answer_is_read_to_the_end_it_gives_itself() {
         for answer in [
@@ -593,10 +590,10 @@ mod tests {
         })
     }
 
-    /// Record 0121, decision 2: a container that mounts a file of the
-    /// checkout, one that mounts the scratch, one that publishes the
-    /// place's port, and one with its label are each the place's, the
-    /// checkout's path matched as it resolves too.
+    /// A container that mounts a file of the checkout, one that mounts the
+    /// scratch, one that publishes the place's port, and one with its
+    /// label are each the place's, the checkout's path matched as it
+    /// resolves too.
     #[test]
     fn a_container_is_the_places_by_a_mount_a_port_or_its_label() {
         crate::in_kit(|kit, _| {
@@ -634,10 +631,9 @@ mod tests {
         })
     }
 
-    /// Record 0121, decision 2: a container of a sibling directory whose
-    /// name begins with the checkout's, one publishing another port or
-    /// only privately, one labelled with another place, and one with
-    /// nothing at all are left.
+    /// A container of a sibling directory whose name begins with the
+    /// checkout's, one publishing another port or only privately, one
+    /// labelled with another place, and one with nothing at all are left.
     #[test]
     fn a_container_of_another_place_is_left() {
         crate::in_kit(|kit, _| {
@@ -674,10 +670,10 @@ mod tests {
         })
     }
 
-    /// Record 0121's four containers for `p`, a [`place`] under `dir`: one
-    /// mounting a file of its checkout, one publishing its `web` port, one
-    /// labelled with its `SLUICE_PLACE`, and one of another checkout that
-    /// does none of these.
+    /// Four containers for `p`, a [`place`] under `dir`: one mounting a
+    /// file of its checkout, one publishing its `web` port, one labelled
+    /// with its `SLUICE_PLACE`, and one of another checkout that does none
+    /// of these.
     fn four_containers(p: &Place, dir: &Path) -> serde_json::Value {
         let other = dir.join("previews/preview+2F0123456789ab-other/tls");
         serde_json::json!([
@@ -693,12 +689,10 @@ mod tests {
         ])
     }
 
-    /// 34, previews-1 clause 101, record 0121 (design D2, D4), the
-    /// preview-release spec's "Another checkout's container is left" at the
-    /// check profile's level: a container that mounts the checkout, one
-    /// that publishes its port and one labelled with its place are removed,
-    /// and one of another checkout is left; a link to the engine's socket
-    /// is the same engine, asked once.
+    /// At the check profile's level, a container that mounts the checkout,
+    /// one that publishes its port and one labelled with its place are
+    /// removed, and one of another checkout is left; a link to the engine's
+    /// socket is the same engine, asked once.
     #[test]
     fn the_places_containers_are_removed_and_no_other() {
         crate::in_kit(|kit, _| {
@@ -719,10 +713,9 @@ mod tests {
         })
     }
 
-    /// Record 0121 (design D5): a removal the engine refuses is named with
-    /// the engine's words, the other containers are removed all the same,
-    /// and one the engine says is gone counts as removed; the next try
-    /// removes the one refused.
+    /// A removal the engine refuses is named with the engine's words, the
+    /// other containers are removed all the same, and one the engine says
+    /// is gone counts as removed; the next try removes the one refused.
     #[test]
     fn a_removal_the_engine_refuses_is_named_and_the_rest_go_on() {
         crate::in_kit(|kit, _| {
@@ -762,10 +755,10 @@ mod tests {
         })
     }
 
-    /// Record 0121 (design D4): where no engine answers, there is nothing
-    /// to end: no endpoint, a socket path with nothing at it, and an engine
-    /// that answers its ping with a 500 are each passed over, the last
-    /// asked nothing past its ping.
+    /// Where no engine answers, there is nothing to end: no endpoint, a
+    /// socket path with nothing at it, and an engine that answers its
+    /// ping with a 500 are each passed over, the last asked nothing past
+    /// its ping.
     #[test]
     fn a_host_with_no_engine_has_no_container_to_end() {
         crate::in_kit(|kit, _| {

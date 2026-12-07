@@ -1,12 +1,14 @@
-//! branches-1 104 to 106: sluice makes and removes the branches it lands
-//! on, at the operator's or a planner's asking. Neither is a landing: no
-//! commit is written, no verdict recorded and no gate's checks read (106).
-//! Each takes the branch's lock, so no step acts on it meanwhile (rule
-//! core.14), and each is one move under 45, refused when the branch was
-//! elsewhere and never retried blind (rule core.5).
+//! sluice makes and removes the branches it lands on, at the operator's or
+//! a planner's asking. Neither is a landing: no commit is written, no
+//! verdict recorded and no gate's checks read
+//! (`making-or-removing-a-branch-is-no-landing`). Each takes the branch's
+//! lock, so no step acts on it meanwhile, and each is one move from the
+//! revision it expects, refused when the branch was elsewhere and never
+//! retried blind (`a-branch-moves-only-from-the-revision-it-expects`).
 //!
-//! 121: the operator accepts the revision a held branch is read at, under
-//! the same lock; it moves nothing.
+//! The operator accepts the revision a held branch is read at, under the
+//! same lock; it moves nothing
+//! (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
 
 use anyhow::{bail, Result};
 use sluice_seams::{Moved, Rev};
@@ -14,7 +16,8 @@ use sluice_seams::{Moved, Rev};
 use crate::records::Event;
 use crate::Sluice;
 
-/// Why a branch was not made (104).
+/// Why a branch was not made
+/// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MakeRefusal {
     /// Another step holds the branch's lock.
@@ -23,15 +26,16 @@ pub enum MakeRefusal {
     NoFrom,
     /// The branch to make it from is no branch sluice lands on.
     FromNotManaged,
-    /// The policy at the revision it would start at gives it no gate (56).
+    /// The policy at the revision it would start at gives it no gate.
     NotManaged,
     /// Its records hold entries still in a chain.
     Queued(Vec<u64>),
-    /// It is present, at this revision (45).
+    /// It is present, at this revision.
     Present(Option<Rev>),
 }
 
-/// Why a branch was not removed (105).
+/// Why a branch was not removed
+/// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoveRefusal {
     /// Another step holds the branch's lock.
@@ -42,23 +46,23 @@ pub enum RemoveRefusal {
     NoInto,
     /// Entries on it are still in a chain.
     Queued(Vec<u64>),
-    /// A landing on it was left unrecorded (S9): the next round settles it.
+    /// A landing on it was left unrecorded: the next round settles it.
     LandingUnfinished,
     /// Its revision is not contained in the branch named.
     NotLanded(Rev),
-    /// It moved after it was read (45).
+    /// It moved after it was read.
     Elsewhere(Option<Rev>),
 }
 
-/// 121: a revision the operator accepted as a held branch's, and the
-/// landing it lacked.
+/// A revision the operator accepted as a held branch's, and the landing
+/// it lacked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Acceptance {
     pub revision: Rev,
     pub lacked: Rev,
 }
 
-/// Why a revision was not accepted (121).
+/// Why a revision was not accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AcceptRefusal {
     /// Another step holds the branch's lock.
@@ -82,10 +86,12 @@ fn names(given: &str, rev: &Rev) -> bool {
 }
 
 impl Sluice<'_> {
-    /// 121, C.5 branch: record the operator's acceptance of `revision`,
-    /// the one `branch` is held at and still read at, as the landing it
-    /// stands on: every later read must contain it, and the next round
-    /// forms on it. It moves no branch and touches no candidate.
+    /// Record the operator's acceptance, by `sluice branch accept`, of
+    /// `revision`, the one `branch` is held at and still read at, as the
+    /// landing it stands on: every later read must contain it, and the
+    /// next round forms on it
+    /// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
+    /// It moves no branch and touches no candidate.
     pub fn accept_branch(
         &self,
         branch: &str,
@@ -130,16 +136,17 @@ impl Sluice<'_> {
         }))
     }
 
-    /// 104: make `branch` at `from`'s current revision, when the policy
-    /// there gives it a gate and its records hold nothing still queued;
-    /// that revision is the one its reads must contain (121).
+    /// Make `branch` at `from`'s current revision, when the policy there
+    /// gives it a gate and its records hold nothing still queued
+    /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`); that
+    /// revision is the one its reads must contain.
     pub fn make_branch(&self, branch: &str, from: &str) -> Result<Result<Rev, MakeRefusal>> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(MakeRefusal::Busy));
         };
         // Git and gix both take making a branch at the revision it already
         // holds as done, so a branch present is refused before the move;
-        // the move's own expectation refuses one made since (46).
+        // the move's own expectation refuses one made since.
         if let Some(found) = self.seams.branch.read(branch)? {
             return Ok(Err(MakeRefusal::Present(Some(found))));
         }
@@ -158,9 +165,9 @@ impl Sluice<'_> {
         }
         Ok(match self.seams.branch.make(branch, &at)? {
             Moved::Moved => {
-                // 121: it stands on the revision it was made at until its
-                // first landing, whatever a branch of its name removed
-                // before had landed.
+                // It stands on the revision it was made at until its first
+                // landing, whatever a branch of its name removed before
+                // had landed.
                 self.update(branch, |l| {
                     l.doc.landed = Some(at.clone());
                     l.doc.held = None;
@@ -169,14 +176,16 @@ impl Sluice<'_> {
                 Ok(at)
             }
             Moved::Elsewhere(found) => Err(MakeRefusal::Present(found)),
-            // 152: the forge refused the branch's making.
+            // The forge refused the branch's making.
             Moved::Refused(words) => bail!("the forge refused making {branch}: {words}"),
         })
     }
 
-    /// 105: remove `branch` from the revision read, when nothing on it is
-    /// still in a chain, no landing on it is unrecorded, and that revision
-    /// is contained in `into`'s current one. Its records stay.
+    /// Remove `branch` from the revision read, when nothing on it is still
+    /// in a chain, no landing on it is unrecorded, and that revision is
+    /// contained in `into`'s current one
+    /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`). Its
+    /// records stay.
     pub fn remove_branch(&self, branch: &str, into: &str) -> Result<Result<Rev, RemoveRefusal>> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(Err(RemoveRefusal::Busy));
@@ -199,7 +208,7 @@ impl Sluice<'_> {
         }
         Ok(match self.seams.branch.remove(branch, &tip)? {
             Moved::Moved => {
-                // 121: no reader sees a hold on a branch that is gone.
+                // No reader sees a hold on a branch that is gone.
                 if self.read_line(branch)?.doc.held.is_some() {
                     self.update(branch, |l| {
                         l.doc.held = None;
@@ -209,7 +218,7 @@ impl Sluice<'_> {
                 Ok(tip)
             }
             Moved::Elsewhere(found) => Err(RemoveRefusal::Elsewhere(found)),
-            // 152: the forge refused the branch's removal.
+            // The forge refused the branch's removal.
             Moved::Refused(words) => bail!("the forge refused removing {branch}: {words}"),
         })
     }

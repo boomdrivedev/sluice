@@ -1,4 +1,4 @@
-//! Branches: branches-1 clauses 104 to 106, over the fakes.
+//! Making and removing a branch sluice lands on, over the fakes.
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::branches::{MakeRefusal, RemoveRefusal};
@@ -15,7 +15,7 @@ fn harness() -> Harness {
     h
 }
 
-/// satisfies: branches-1 104, S36
+/// satisfies: `sluice-makes-a-branch-only-from-a-branch-it-lands-on`
 #[test]
 fn a_branch_is_made_once_at_the_other_branchs_revision() {
     let h = harness();
@@ -32,7 +32,7 @@ fn a_branch_is_made_once_at_the_other_branchs_revision() {
     );
 }
 
-/// satisfies: branches-1 104
+/// satisfies: `sluice-makes-a-branch-only-from-a-branch-it-lands-on`
 #[test]
 fn a_branch_is_made_only_from_and_as_a_branch_sluice_lands_on() {
     let h = harness();
@@ -48,7 +48,7 @@ fn a_branch_is_made_only_from_and_as_a_branch_sluice_lands_on() {
     assert_eq!(s.seams().branch.read("other/y").unwrap(), None);
 }
 
-/// satisfies: branches-1 105, S37, S39
+/// satisfies: `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
 #[test]
 fn a_branch_is_removed_only_once_its_work_has_landed_into_another() {
     let h = harness();
@@ -76,9 +76,9 @@ fn a_branch_is_removed_only_once_its_work_has_landed_into_another() {
         s.remove_branch(BRANCH, "main").unwrap(),
         Err(RemoveRefusal::Absent)
     );
-    // Its records stay (26), among the finished ones once landed (130, 131).
+    // Its records stay, among the finished ones once landed.
     assert_eq!(s.history(BRANCH).unwrap()[0].state, State::Landed);
-    // 105: read as any branch's, the branch said to be gone.
+    // Read as any branch's, the branch said to be gone.
     let status = s.status(BRANCH).unwrap();
     assert!(!status.is_unknown());
     assert!(status.gone);
@@ -102,10 +102,9 @@ fn gone_in_overview(h: &Harness, branch: &str) -> bool {
 /// elsewhere, so its records hold the revision it was made at alone: a
 /// status answers it from them, its queue and its history empty, and
 /// says it is gone, as the overview names it; a branch with neither
-/// records nor a revision is no branch to a status (26, 61, 105; record
-/// 0091).
+/// records nor a revision is no branch to a status.
 ///
-/// satisfies: 105, 26, 61
+/// satisfies: `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
 #[test]
 fn a_branch_removed_with_nothing_submitted_here_answers_its_status() {
     let h = harness();
@@ -134,7 +133,8 @@ fn a_branch_removed_with_nothing_submitted_here_answers_its_status() {
         .any(|b| b.branch == "bolt/never"));
 }
 
-/// satisfies: branches-1 105, 106
+/// satisfies: `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`,
+/// `making-or-removing-a-branch-is-no-landing`
 #[test]
 fn a_removal_names_a_branch_to_have_landed_into() {
     let h = harness();
@@ -146,7 +146,9 @@ fn a_removal_names_a_branch_to_have_landed_into() {
     assert!(s.seams().branch.read(BRANCH).unwrap().is_some());
 }
 
-/// satisfies: 121, 104, 105
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `sluice-makes-a-branch-only-from-a-branch-it-lands-on`,
+/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
 #[test]
 fn a_branch_made_again_stands_on_the_revision_it_was_made_at() {
     let h = harness();
@@ -187,7 +189,8 @@ fn a_branch_made_again_stands_on_the_revision_it_was_made_at() {
     assert!(!h.events().iter().any(|e| matches!(e, Event::Held { .. })));
 }
 
-/// satisfies: 121, 105
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
 #[test]
 fn a_held_branch_removed_leaves_no_hold() {
     let h = harness();

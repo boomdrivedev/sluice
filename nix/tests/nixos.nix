@@ -1,8 +1,7 @@
-# The host-settings-module spec on NixOS (record 0098): the module
-# evaluated in a system of x86_64-linux whose normal users are alice, who
-# runs sluice, and bob, its user activation's link, and the system
-# profile, against the same system with the module not enabled; and the
-# module imported twice.
+# The host settings module on NixOS: the module evaluated in a system of
+# x86_64-linux whose normal users are alice, who runs sluice, and bob, its
+# user activation's link, and the system profile, against the same system
+# with the module not enabled; and the module imported twice.
 t:
 let
   inherit (t) lib;
@@ -74,8 +73,7 @@ let
   activationNamesOf = evaluated: builtins.attrNames (activationsOf evaluated);
 in
 {
-  # daemon-service, "Unset on NixOS" (record 0093 as amended 2026-11-18;
-  # design D12 of `sluice-runs-as-a-daemon`).
+  # With the daemon unset, NixOS keeps no unit for sluice.
   "The daemon is off unless turned on" =
     t.expect (!base.config.services.sluice.daemon.enable) "services.sluice.daemon.enable is true unset"
     ++ t.expect (
@@ -85,10 +83,9 @@ in
       (lingerOf base).alice == (lingerOf off).alice
     ) "alice's linger changes with the module, the daemon unset";
 
-  # daemon-service, "The daemon on" and "The daemon off" (design D1 of
-  # `a-sluice-client-starts-no-host-under-a-service-manager`): with the
-  # daemon on, the file says `[daemon] managed = true`, which the host may
-  # set false; with it off, the file holds no `[daemon]`.
+  # The daemon on, and the daemon off: with the daemon on, the file says
+  # `[daemon] managed = true`, which the host may set false; with it off,
+  # the file holds no `[daemon]`.
   "The daemon says it is managed" =
     let
       textOf = evaluated: evaluated.config.services.sluice.text;
@@ -107,9 +104,8 @@ in
     ) "the file with the daemon off holds [daemon]: ${textOf base}"
     ++ t.expect (lib.hasInfix "[daemon]\nmanaged = false\n" (textOf own)) "the host's own managed = false is not kept: ${textOf own}";
 
-  # daemon-service, "The unit", and the user's activation keeping it (137;
-  # record 0093 as amended 2026-11-18; design D10, D11 of
-  # `sluice-runs-as-a-daemon`).
+  # The systemd user unit that keeps `sluice daemon` running, and the user's
+  # activation keeping it.
   "The daemon on NixOS" =
     let
       unit = daemon.config.systemd.user.services.sluice;
@@ -139,9 +135,8 @@ in
     ++ t.expect (lib.hasInfix (plain keeps) (activationOf daemon)) "alice's activation runs no `${plain keeps}`: ${activationOf daemon}"
     ++ links daemon (lib.removeSuffix "; fi" (linkOf daemon (builtins.readFile ./files/managed.toml)));
 
-  # daemon-service, "A new package" (D5 of `sluice-host-owns-its-workers`):
-  # the unit names no package, so a new package changes no unit; the
-  # activation has the daemon start afresh.
+  # A new package: the unit names no package, so a new package changes no
+  # unit; the activation has the daemon start afresh.
   "A new package changes no unit" =
     t.expect (t.failures daemonOwn == [ ]) "the system fails: ${toString (t.failures daemonOwn)}"
     ++ t.expect (

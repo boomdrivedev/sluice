@@ -1,14 +1,14 @@
-//! The way to a remote: the three calls the `pushed refs` profile makes
-//! to it, a fetch, a push and a listing, one try each (C.4; 134). The
-//! real way is git, [`Git`]; a unit test's fake moves refs and objects
-//! between repositories built in its own process, so the logic around the
-//! calls, sluice's retries and credentials, how records are laid out as
-//! refs and how a refusal is read, is proven with no process
+//! The way to a remote: the three calls the `pushed refs` profile makes to
+//! it, a fetch, a push and a listing, one try each. The real way is git,
+//! [`Git`]; a unit test's fake moves refs and objects between repositories
+//! built in its own process, so the logic around the calls, sluice's retries
+//! and credentials, how records are laid out as refs and how a refusal is
+//! read, is proven with no process
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
-//! Each call answers as git does, with its exit, what it printed and
-//! whether its limit came first, so the profile reads every way's answer
-//! the same. The end-to-end set's contract test of the way runs these
-//! calls against real git and checks the answers the fake gives.
+//! Each call answers as git does, with its exit, what it printed and whether
+//! its limit came first, so the profile reads every way's answer the same.
+//! The end-to-end set's contract test of the way runs these calls against
+//! real git and checks the answers the fake gives.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -89,9 +89,9 @@ pub struct Reach<'a> {
     /// credentials the helper gives. `None` for the host's own.
     pub speaker: Option<Speaking<'a>>,
     /// The repository's fetch lock, where the try is a fetch that holds
-    /// it, named to git and every process git runs (record 0110).
+    /// it, named to git and every process git runs.
     pub held: Option<&'a Path>,
-    /// The most the try may take (record 0109).
+    /// The most the try may take.
     pub limit: Duration,
 }
 
@@ -126,9 +126,8 @@ pub trait Transport: Send + Sync {
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried>;
 
     /// Where a call to `url` from the repository at `git_dir` reaches the
-    /// remote, read with nothing sent to it (record 0019 as amended
-    /// 2026-11-18): `url` itself where nothing rewrites it or the reading
-    /// fails.
+    /// remote, read with nothing sent to it: `url` itself where nothing
+    /// rewrites it or the reading fails.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached;
 }
 
@@ -140,22 +139,21 @@ pub struct Git(pub crate::programs::Programs);
 impl Transport for Git {
     /// git for the remote, one try: with the host's own credentials where
     /// the reach has no speaker, and otherwise with the speaker's helper
-    /// alone, given them. A fetch holding the repository's fetch lock
-    /// names it to its git and so to every process its git runs (record
-    /// 0110). It runs in a process group of its own for as long as a try
-    /// may take: what git printed, and `stopped` where that limit came
-    /// first and the group was ended, the remote's helper and any hook
-    /// with it (134; record 0109).
+    /// alone, given them. A fetch holding the repository's fetch lock names
+    /// it to its git and so to every process its git runs. It runs in a
+    /// process group of its own for as long as a try may take: what git
+    /// printed, and `stopped` where that limit came first and the group was
+    /// ended, the remote's helper and any hook with it
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`).
     ///
     /// As a speaker, git is given the speaker's credentials alone: the
     /// host's helpers are emptied, and the headers git's configuration
     /// holds for the speaker's address with them, as `actions/checkout`
     /// stores its job's token there, on the call's command line, the most
-    /// specific match for the address and the last read (record 0019 as
-    /// amended 2026-11-18). The try says whether git asked the speaker's
-    /// helper for the credentials: one that did not sent the remote
-    /// whatever git found itself, the helper marking a file the call made
-    /// for it ([`ASKED_VAR`]).
+    /// specific match for the address and the last read. The try says
+    /// whether git asked the speaker's helper for the credentials: one that
+    /// did not sent the remote whatever git found itself, the helper
+    /// marking a file the call made for it ([`ASKED_VAR`]).
     fn call(&self, reach: &Reach<'_>, call: &Call<'_>) -> Result<Tried> {
         let line = call.line(reach.remote);
         let args: Vec<&str> = line.iter().map(String::as_str).collect();
@@ -201,13 +199,12 @@ impl Transport for Git {
     }
 
     /// The address as git reaches it, read with gix from the repository's
-    /// configuration with no git (the change
-    /// `sluices-clients-reach-sluice-host-alone`): `url` as gix's own
-    /// remote rewrites it by `url.<base>.insteadOf`, as `git ls-remote
-    /// --get-url` gives it, and whether a header is stored for the address
-    /// a rewrite reached, as `git config --get-urlmatch http.extraheader`
-    /// reads it, which the header a call empties for its own address does
-    /// not cover. `url` itself, with no header, where gix cannot read it.
+    /// configuration with no git: `url` as gix's own remote rewrites it by
+    /// `url.<base>.insteadOf`, as `git ls-remote --get-url` gives it, and
+    /// whether a header is stored for the address a rewrite reached, as
+    /// `git config --get-urlmatch http.extraheader` reads it, which the
+    /// header a call empties for its own address does not cover. `url`
+    /// itself, with no header, where gix cannot read it.
     fn reached(&self, git_dir: &Path, url: &str) -> Reached {
         let as_given = || Reached {
             url: url.to_string(),

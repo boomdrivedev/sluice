@@ -1,19 +1,18 @@
 # The nix-darwin module, darwinModules.default: services.sluice's file
-# linked at ~/.config/sluice/config.toml for nix-darwin's primary user,
-# the user who runs sluice, and sluice in the system profile (record 0098,
-# core.51). sluice reads the file at its next command, so the module adds
-# no agent, no daemon and nothing else for sluice to run (135, core.31),
-# but the agent that keeps `sluice daemon` running where the host sets
-# `services.sluice.daemon.enable` (137; record 0093 as amended 2026-11-18;
-# design D9, D11 of `sluice-runs-as-a-daemon`): a launchd agent of the
-# primary user's login, since nix-darwin installs user agents for that user
-# alone, as Boomdrive's runner's agent is kept. Once the Nix store is
-# mounted, it runs the system profile's sluice, where the module installs
-# its package, or the one its PATH finds where the package is null,
-# holding the job's own process by exec. The agent's line names no
-# package, so a new package changes no agent and nix-darwin reloads none:
-# the activation has the running daemon start afresh as the new sluice,
-# which keeps its runs (D5 of `sluice-host-owns-its-workers`).
+# linked at ~/.config/sluice/config.toml for nix-darwin's primary user, the
+# user who runs sluice, and sluice in the system profile
+# (`sluices-flake-module-writes-the-hosts-own-settings-alone`). sluice reads
+# the file at its next command, so the module adds no agent, no daemon and
+# nothing else for sluice to run, but the agent that keeps `sluice daemon`
+# running where the host sets `services.sluice.daemon.enable`: a launchd
+# agent of the primary user's login, since nix-darwin installs user agents
+# for that user alone, as Boomdrive's runner's agent is kept. Once the Nix
+# store is mounted, it runs the system profile's sluice, where the module
+# installs its package, or the one its PATH finds where the package is null,
+# holding the job's own process by exec. The agent's line names no package,
+# so a new package changes no agent and nix-darwin reloads none: the
+# activation has the running daemon start afresh as the new sluice, which
+# keeps its runs.
 { packages }:
 {
   config,
@@ -29,8 +28,8 @@ let
   home = if user == null then null else config.users.users.${user}.home or null;
 
   # The daemon's line: once the store's volume is mounted, the system
-  # profile's sluice, or the PATH's where the package is null, by exec, so
-  # a stop's signal reaches it (design D9, D11).
+  # profile's sluice, or the PATH's where the package is null, by exec, so a
+  # stop's signal reaches it.
   program = if cfg.package == null then "sluice" else "/run/current-system/sw/bin/sluice";
   daemonLine = "/bin/wait4path /nix/store && exec ${lib.escapeShellArg program} daemon";
 
@@ -70,7 +69,7 @@ in
     # stops nothing else of the system's activation.
     # With the daemon on, the daemon that runs another sluice than the
     # profile's starts afresh as the profile's, keeping its runs, in place
-    # of a restart (D5 of `sluice-host-owns-its-workers`).
+    # of a restart.
     system.activationScripts.postActivation.text = ''
       sudo --user=${lib.escapeShellArg user} -- /usr/bin/env HOME=${lib.escapeShellArg home} /bin/sh ${./activate.sh} link ${file} || true
     ''
@@ -94,8 +93,7 @@ in
         # it stops, and launchd ends what is left of the group
         # (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
         AbandonProcessGroup = false;
-        # The time its tasks are given to finish their rounds, and a margin
-        # (design D7).
+        # The time its tasks are given to finish their rounds, and a margin.
         ExitTimeOut = 75;
         EnvironmentVariables = {
           HOME = home;

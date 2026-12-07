@@ -1,8 +1,7 @@
-//! The caller's session, as a read or a change names it to `sluice host`
-//! (the change `sluice-host-answers-every-read`, design D1; the change
-//! `sluice-host-makes-each-change`, design D1): the variables a driver
-//! reads to find who asks, the agent's name and the pane it runs in, and,
-//! for a change, the trace context it was started under. `sluice host`
+//! The caller's session, as a read or a change names it to `sluice host`:
+//! the variables a driver reads to find who asks, the agent's name and the
+//! pane it runs in, and, for a change, the trace context it was started
+//! under. `sluice host`
 //! answers on a thread of its own, so the variables that a request names
 //! stand for the host process's own while the request's call runs on that
 //! thread, and a path the request names relative to its folder is read
@@ -16,15 +15,14 @@ use std::path::{Path, PathBuf};
 pub const SESSION: [&str; 3] = ["SLUICE_AGENT", "HERDR_PANE_ID", "HERDR_SOCKET_PATH"];
 
 /// The variables a change takes beside [`SESSION`]: the trace context it
-/// was started under, which its submission keeps and its span nests in
-/// (153; design D1).
+/// was started under, which its submission keeps and its span nests
+/// in (`a-command-nests-its-span-under-its-callers-trace-context`).
 pub const TRACE: [&str; 2] = ["TRACEPARENT", "TRACESTATE"];
 
 /// The variables a setup command takes beside [`SESSION`] and [`TRACE`]:
 /// the operator's GitHub token and AWS profile and region, which `sluice
-/// host` reads from the request alone, never from its own environment
-/// (the change `sluices-clients-reach-sluice-host-alone`, design "The setup
-/// commands are asks of sluice host").
+/// host` reads from the request alone, never from its own
+/// environment (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
 pub const SETUP: [&str; 4] = ["GH_TOKEN", "GITHUB_TOKEN", "AWS_PROFILE", "AWS_REGION"];
 
 /// A request's caller, while its call runs on this thread.
@@ -80,7 +78,7 @@ pub fn folder() -> std::io::Result<PathBuf> {
 thread_local! {
     /// Within a wait's call in `sluice host`, the end of the spent
     /// allowance the wait has said already, which none of its steps says
-    /// again (134; the change `sluice-host-makes-each-change`, design D2).
+    /// again: a wait says once until when the forge's allowance is spent.
     static TOLD: std::cell::Cell<Option<Option<chrono::DateTime<chrono::Utc>>>> =
         const { std::cell::Cell::new(None) };
 }
@@ -119,7 +117,7 @@ pub fn here() -> BTreeMap<String, String> {
 }
 
 /// The session variables and the trace context of this process's
-/// environment, which a change sends (design D1).
+/// environment, which a change sends.
 pub fn traced() -> BTreeMap<String, String> {
     let mut vars = here();
     vars.extend(vars_of(&TRACE));
@@ -147,7 +145,7 @@ pub fn as_caller<T>(vars: BTreeMap<String, String>, f: impl FnOnce() -> T) -> T 
 }
 
 /// Run `f` with `vars` as the caller's environment, and `folder` as the
-/// folder it runs in, on this thread (design D1).
+/// folder it runs in, on this thread.
 pub fn in_folder<T>(
     vars: BTreeMap<String, String>,
     folder: Option<PathBuf>,
@@ -163,8 +161,8 @@ pub fn in_folder<T>(
 mod tests {
     use super::*;
 
-    /// design D1: a change's call answers `TRACEPARENT` and a relative
-    /// path from its caller, and this process's own outside it.
+    /// A change's call answers `TRACEPARENT` and a relative path from its
+    /// caller, and this process's own outside it.
     #[test]
     fn a_calls_trace_and_paths_are_its_callers() {
         let vars = BTreeMap::from([(
@@ -184,9 +182,9 @@ mod tests {
         assert_eq!(path("."), PathBuf::from("."));
     }
 
-    /// 134, design D2: a wait's steps say a spent allowance once over all
-    /// of them, the mark carried from one step to the next; a new end is
-    /// said again; outside a wait's step it is always said.
+    /// A wait's steps say a spent allowance once over all of them, the
+    /// mark carried from one step to the next; a new end is said again;
+    /// outside a wait's step it is always said.
     #[test]
     fn a_wait_says_a_pause_once_over_its_steps() {
         crate::in_kit(|kit, _| {

@@ -1,5 +1,5 @@
-//! The store's schema and the Rust weir writes from it (the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D9).
+//! The store's schema and the Rust weir writes from it, checked through
+//! weir's library, so the gate needs no weir binary.
 
 use std::path::{Path, PathBuf};
 
@@ -33,7 +33,7 @@ fn checked(schema: &Path) -> Vec<Difference> {
     .unwrap_or_else(|failure| panic!("weir could not check the schema: {failure}"))
 }
 
-/// Spec: "The committed Rust is what weir writes from the schema".
+/// The committed Rust is what weir writes from the schema.
 #[test]
 fn the_generated_rust_is_what_weir_writes() {
     let differences = checked(&schema());
@@ -48,7 +48,8 @@ fn the_generated_rust_is_what_weir_writes() {
     );
 }
 
-/// Spec: "An event added to the schema alone".
+/// An event added to the schema alone, with no Rust written for it,
+/// fails the check.
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
@@ -143,7 +144,8 @@ fn defines<T: Event>(event: &str) {
     assert_eq!(fields, properties, "{}", T::NAME);
 }
 
-/// Spec: "Each event's examples read as its schema gives them".
+/// Each event's examples read as its schema gives them, and write back
+/// the same.
 #[test]
 fn each_example_reads_and_writes_back() {
     reads_and_writes_back::<v1::Blamed>("Blamed");

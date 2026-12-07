@@ -1,9 +1,8 @@
 //! The Claude Code guard's judgment of a Bash call, made in `sluice host`
-//! (the change `sluices-clients-reach-sluice-host-alone`, design "The
-//! Claude Code guard asks sluice host through `sluice guard`";
-//! `the-guards-judgment-runs-in-sluice-host`): a push, a merge, a ref
+//! (`the-guards-judgment-runs-in-sluice-host`): a push, a merge, a ref
 //! update or a pull request's merge onto a branch sluice protects is
-//! refused, naming `sluice submit` instead (rule core.4). sluice's own git
+//! refused, naming `sluice submit` instead
+//! (`a-session-submits-a-head-and-never-moves-a-branch`). sluice's own git
 //! hook refuses a local update already; the guard says why before git
 //! does, and covers a push to the remote and `gh pr merge`, which the git
 //! hook never sees. Anything it cannot read is let through: the git hook
@@ -277,8 +276,8 @@ fn refused(destination: &Destination, reads: &dyn Reads) -> Option<String> {
     }
 }
 
-/// Whether `policy` protects `branch`: a `[branches]` table gives it its
-/// gate (rule core.4).
+/// Whether `policy` protects `branch`: a `[branches]` table gives it
+/// its gate.
 pub fn protects(policy: &Policy, branch: &str) -> bool {
     policy.table_for(branch).ok().flatten().is_some()
 }
@@ -423,11 +422,9 @@ mod tests {
         refusal(&found, &Given { base })
     }
 
-    /// Each case of the plugin's test of its guard (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
-    /// guard asks sluice host through `sluice guard`"): a push, a merge, a
-    /// ref update or a pull request's merge onto a protected branch is
-    /// refused, naming the branch and `sluice submit`; every other call is
+    /// Each case of the plugin's test of its guard: a push, a merge, a ref
+    /// update or a pull request's merge onto a protected branch is refused,
+    /// naming the branch and `sluice submit`; every other call is
     /// let through.
     #[test]
     fn the_guard_refuses_what_moves_a_protected_branch() {

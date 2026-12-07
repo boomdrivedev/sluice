@@ -1,4 +1,4 @@
-//! A run's tasks, kept while it goes: ADR 0028.
+//! A run's tasks, kept while it goes.
 
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::overview::BranchView;
@@ -38,7 +38,8 @@ fn testing(h: &Harness) -> (u64, sluice_seams::Rev) {
     (id, c)
 }
 
-/// satisfies: 16, 37, 61 (ADR 0028)
+/// satisfies: `a-runners-own-figures-are-shown-and-never-read`: a run's tasks
+/// are kept while it goes, and keeping them moves no version of the records.
 #[test]
 fn a_runs_tasks_are_kept_while_it_goes_and_move_no_version() {
     let h = Harness::bolt();
@@ -65,7 +66,10 @@ fn a_runs_tasks_are_kept_while_it_goes_and_move_no_version() {
     assert_eq!(b.version, version);
 }
 
-/// satisfies: 16, 38; rules core.7, core.9 (ADR 0028)
+/// satisfies: `a-runners-own-figures-are-shown-and-never-read`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`: a task that a run's
+/// tasks say failed leaves the finished run's verdict to what the
+/// run reported.
 #[test]
 fn a_task_that_read_failed_leaves_the_finished_runs_verdict() {
     let h = Harness::bolt();
@@ -135,7 +139,7 @@ fn a_runner_that_cannot_say_fails_no_round() {
     assert_eq!(h.sub(id).state, State::Landed);
 }
 
-/// satisfies: 26 (ADR 0042)
+/// One branch's view is its part of the overview.
 #[test]
 fn one_branchs_view_is_its_part_of_the_overview() {
     let h = Harness::bolt();

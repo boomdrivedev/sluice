@@ -1,8 +1,8 @@
 //! `sluice` with no command: where this worktree stands, for a person, an
 //! agent or a status line that asks every few seconds. Its submission,
 //! the branches' counts and its place, computed from the overview and
-//! cut to the worktree by the path it submits from (ADR 0023). A reader
-//! only, as the overview is (rules core.11, core.14).
+//! cut to the worktree by the path it submits from. It only reads, as the
+//! overview does.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -65,9 +65,8 @@ pub fn run(
     json: bool,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    // 129: from the records as `sluice host` holds them after its current
-    // reading, asking no remote (the change `sluice-host-answers-every-read`,
-    // design D3).
+    // From the records as `sluice host` holds them after its current
+    // reading, asking no remote.
     let (branches, room) = (
         s.overview(host.default_branch()?.as_ref())?,
         s.room(host.reserved())?,
@@ -152,7 +151,8 @@ fn write_home(
                 .landed_as
                 .as_ref()
                 .map_or(String::new(), |r| format!(" as {}", r.short()));
-            // 26: by its number and its subject, or its branch.
+            // By its number and its subject, or its branch where it has no
+            // subject (`an-entry-is-shown-by-its-number-and-its-subject`).
             let named = hashes(&[s.id], Some(&Names::of([s])), &mut BTreeSet::new());
             writeln!(out, "{named} to {} · {}{landed}", s.branch, s.state.word())?;
             for f in &s.failed {
@@ -167,7 +167,9 @@ fn write_home(
         writeln!(out, "no branch has records here")?;
     }
     for (c, held) in counts.iter().zip(held) {
-        // 26: as the overview shows a branch that could not be read.
+        // As the overview shows a branch that could not be read: with the
+        // refusal, hiding no other
+        // branch (`a-branch-that-cannot-be-read-is-refused-alone`).
         if let Some(why) = &c.unread {
             writeln!(
                 out,

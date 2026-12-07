@@ -1,38 +1,39 @@
-//! The branch seam's `pushed refs` profile (C.4, C.7 `remote`): a branch
-//! whose shared copy lives on a git remote. Every read fetches it; a
+//! The branch seam's `pushed refs` profile: a branch whose shared copy lives
+//! on the git remote its policy's `remote` names. Every read fetches it; a
 //! landing is a push leased on the revision the combination was formed on
-//! (24, 45, 46). Forming and committing stay local refs: every object is
-//! on this host.
+//! (`a-landing-moves-the-branch-only-from-the-revision-it-expects`). Forming
+//! and committing stay local refs: every object is on this host.
 //!
-//! Reading writes only the remote-tracking ref, never the local branch,
-//! so the submit operation, which reads the branch, moves no branch
-//! (rule core.4). The local branch is sluice's copy of the remote's: a
-//! landing's push leaves it, and only a round levels it (124). The git
-//! command fetches and pushes, carrying the
-//! host's credential helpers and SSH setup, or, where sluice has an
-//! [`Identity`] on the remote's forge, that identity's credentials alone.
-//! Every call it makes to the remote runs under the retry policy, which
-//! tries again what the remote never judged, a refused credential bought
-//! afresh, and never a push the remote answered (134; rule core.29).
-//! One fetch at a time holds the repository's fetch lock, and a process
-//! that fetch's git runs, the `reference-transaction` hook above all,
-//! fetches nothing and waits on no lock of its ancestor's (record 0110).
-//! No try outlasts the policy's limit for one: git is ended with
-//! everything it started, and a fetch's lock goes with it (record 0109).
+//! Reading writes only the remote-tracking ref, never the local branch, so
+//! the submit operation, which reads the branch, moves no branch
+//! (`a-session-submits-a-head-and-never-moves-a-branch`). The local branch
+//! is sluice's copy of the remote's: a landing's push leaves it, and only a
+//! round levels it
+//! (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
+//! The git command fetches and pushes, carrying the host's credential
+//! helpers and SSH setup, or, where sluice has an [`Identity`] on the
+//! remote's forge, that identity's credentials alone. Every call it makes to
+//! the remote runs under the retry policy, which tries again what the remote
+//! never judged, a refused credential bought afresh, and never a push the
+//! remote answered (`every-call-to-a-remote-runs-under-one-retry-policy`,
+//! `a-push-is-tried-again-only-with-its-first-lease`). One fetch at a time
+//! holds the repository's fetch lock, and a process that fetch's git runs,
+//! the `reference-transaction` hook above all, fetches nothing and waits on
+//! no lock of its ancestor's. No try outlasts the policy's limit for one:
+//! git is ended with everything it started, and a fetch's lock goes with it.
 //!
 //! The remote's address is read as the host's configuration holds it when
 //! each call begins, never kept from the profile's opening: a driver that
 //! runs for days reaches a remote pointed elsewhere since, as at a
 //! repository renamed on its forge, at its next call.
 //!
-//! A landing commit names whoever pushes it, read as the commit is
-//! written: the author the identity names through its own interface, where
-//! sluice reaches the remote as one, and `sluice <sluice@localhost>` where
-//! it reaches it with the host's own credentials. An author the identity
-//! cannot give is the commit's failure, and nothing is written. A
-//! combination is written as sluice on every host, so one combination
-//! forms one commit wherever it is formed (record 0019 as amended
-//! 2026-11-18; rules core.1, core.2, core.6, core.43).
+//! A landing commit names whoever pushes it, read as the commit is written:
+//! the author the identity names through its own interface, where sluice
+//! reaches the remote as one, and `sluice <sluice@localhost>` where it reaches
+//! it with the host's own credentials. An author the identity cannot give is
+//! the commit's failure, and nothing is written. A combination is written as
+//! sluice on every host, so one combination forms one commit wherever it is
+//! formed (`a-candidate-is-its-head-merged-onto-its-revision`).
 
 use std::fs::TryLockError;
 use std::path::{Path, PathBuf};
@@ -158,10 +159,9 @@ impl PushedRefs {
     }
 
     /// Who a commit pushed to the remote at its address now names as its
-    /// author and committer: the identity's author where sluice reaches
-    /// the remote as one, else [`Author::sluice`] (record 0019 as amended
-    /// 2026-11-18; rule core.43). The identity's failure to give one is
-    /// this one's.
+    /// author and committer: the identity's author where sluice reaches the
+    /// remote as one, else [`Author::sluice`]. The identity's failure to give
+    /// one is this one's.
     pub fn author(&self) -> Result<Author> {
         match self.speaker()? {
             Some(s) => s.identity.author(&s.url),
@@ -170,9 +170,8 @@ impl PushedRefs {
     }
 
     /// sluice's identity on the remote at its address as the host's
-    /// configuration holds it now, read with no process (129): `None` for
-    /// the host's own credentials, or a remote on no forge the identity is
-    /// on.
+    /// configuration holds it now, read with no process: `None` for the
+    /// host's own credentials, or a remote on no forge the identity is on.
     fn speaker(&self) -> Result<Option<Speaker<'_>>> {
         let Some((identity, helper)) = &self.identity else {
             return Ok(None);
@@ -190,12 +189,12 @@ impl PushedRefs {
     /// place, given the credentials in this call's environment; nothing is
     /// written to a git config, so no other git finds them.
     ///
-    /// The read runs under the retry policy, tried again whatever failed
-    /// but the remote's answer, on credentials made afresh after the
-    /// remote refused them, since a forge may refuse ones it has just given
-    /// (134, rule core.29). A refusal that stands has what each refused
-    /// credential was added to git's words, for whoever reports the
-    /// failure.
+    /// The read runs under the retry policy, tried again whatever failed but
+    /// the remote's answer, on credentials made afresh after the remote
+    /// refused them, since a forge may refuse ones it has just given
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`). A refusal
+    /// that stands has what each refused credential was added to git's
+    /// words, for whoever reports the failure.
     pub(crate) fn remote_git(&self, call: Call<'_>) -> Result<Output> {
         let called = self.call(Kind::Read, call)?;
         Ok(match called.note {
@@ -204,14 +203,14 @@ impl PushedRefs {
         })
     }
 
-    /// `call` to the remote, a call of `kind`, through the profile's way
-    /// to it, under the retry policy: its last try's output, what each
-    /// credential the remote refused was, apart from git's words
-    /// (sluice's, never the remote's, 133), and how the last try stands
-    /// when it failed. A try after a credential the remote refused carries
-    /// one made afresh. The remote is reached where its address was when
-    /// the call began, and the same arguments go every time, so a push
-    /// keeps its target, its refspec and its lease (rule core.5).
+    /// `call` to the remote, a call of `kind`, through the profile's way to
+    /// it, under the retry policy: its last try's output, what each
+    /// credential the remote refused was, apart from git's words (sluice's,
+    /// never the remote's), and how the last try stands when it failed. A try
+    /// after a credential the remote refused carries one made afresh. The
+    /// remote is reached where its address was when the call began, and the
+    /// same arguments go every time, so a push keeps its target, its refspec
+    /// and its lease (`a-push-is-tried-again-only-with-its-first-lease`).
     fn call(&self, kind: Kind, call: Call<'_>) -> Result<Called> {
         let fetch = matches!(call, Call::Fetch { .. });
         if fetch && self.under_own_fetch()? {
@@ -232,11 +231,10 @@ impl PushedRefs {
         let common = self.local.common_dir()?;
         let mut attempt = |_: &[&str], given: Option<&Credentials>| -> Result<Attempt> {
             // One fetch at a time in this repository, held for the try
-            // alone, never over a pause between tries, and named to its
-            // git, so a sluice its git runs waits on no lock its ancestor
-            // holds (record 0110); and waited for no longer than a try may
-            // take: one held past it is a try the remote never judged
-            // (record 0109).
+            // alone, never over a pause between tries, and named to its git,
+            // so a sluice its git runs waits on no lock its ancestor holds;
+            // and waited for no longer than a try may take: one held past it
+            // is a try the remote never judged.
             let fetching = match fetch {
                 true => match self.fetching()? {
                     Ok(held) => Some(held),
@@ -274,11 +272,10 @@ impl PushedRefs {
     /// What a call as `s` that the remote refused was refused on, where git
     /// never asked sluice's helper for `s`'s credentials: none, git getting
     /// none from the helper, or a credential git sent of its own in their
-    /// place, named where sluice can find it, in the address git reached
-    /// the remote by once its configuration rewrote the speaker's (134;
-    /// record 0019 as amended 2026-11-18). The remote's own words, before
-    /// it, name whose it was where the remote does, as GitHub's
-    /// `Permission to <repository> denied to <account>` does.
+    /// place, named where sluice can find it, in the address git reached the
+    /// remote by once its configuration rewrote the speaker's. The remote's
+    /// own words, before it, name whose it was where the remote does, as
+    /// GitHub's `Permission to <repository> denied to <account>` does.
     fn unasked(&self, s: &Speaker, out: &Output) -> String {
         let who = s.identity.name();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -308,11 +305,10 @@ impl PushedRefs {
     /// process: two at once race to write the refs a fetch writes here,
     /// sluice's under `refs/sluice-fetched/` and the remote-tracking refs,
     /// and the one that loses would read its own lock's words as the
-    /// remote's refusal (rules core.28, core.29). The lock held, and its
-    /// path, which the fetch's git is told (record 0110). It is waited for
-    /// as long as a try may take, and no longer: `Err` with the lock's
-    /// path when another fetch held it all that time, which its own limit
-    /// ends (record 0109).
+    /// remote's refusal. The lock held, and its path, which the fetch's git
+    /// is told. It is waited for as long as a try may take, and no longer:
+    /// `Err` with the lock's path when another fetch held it all that time,
+    /// which its own limit ends.
     fn fetching(&self) -> Result<std::result::Result<(std::fs::File, PathBuf), PathBuf>> {
         let path = self.fetch_lock()?;
         let file = std::fs::OpenOptions::new()
@@ -348,7 +344,7 @@ impl PushedRefs {
     /// repository's fetch lock, as sluice names it to the git of a fetch
     /// that holds it, and the lock is held. Such a process takes no fetch
     /// lock and fetches nothing, since the lock is its ancestor's and is
-    /// let go only once it ends (record 0110).
+    /// let go only once it ends.
     fn under_own_fetch(&self) -> Result<bool> {
         let Some(named) = std::env::var_os(FETCH_HELD_VAR) else {
             return Ok(false);
@@ -375,18 +371,17 @@ impl PushedRefs {
     /// destination holds that the remote lost where `prune` says so.
     /// `Ok(false)` when the remote has no such ref, or serves no such
     /// commit where `asked` is a commit's id; a fetch that fails otherwise
-    /// is a [`ReadRefused`] (133).
+    /// is a [`ReadRefused`].
     pub(crate) fn fetch_spec(&self, asked: &str, refspec: &str, prune: bool) -> Result<bool> {
         self.fetch_specs(asked, &[refspec], prune)
     }
 
     /// [`PushedRefs::fetch_spec`] of every one of `refspecs`, in one fetch
-    /// under the retry policy (rule core.29): `Ok(false)` when the remote
-    /// has no ref one of them names exactly, or serves no commit one of
-    /// them names by its id, which fetches none of them. A
-    /// fetch the forge would not give sluice's identity a credential for is
-    /// a [`ReadRefused`] in the forge's words, as one git was refused is
-    /// (133; rule core.28).
+    /// under the retry policy: `Ok(false)` when the remote has no ref one of
+    /// them names exactly, or serves no commit one of them names by its id,
+    /// which fetches none of them. A fetch the forge would not give sluice's
+    /// identity a credential for is a [`ReadRefused`] in the forge's words,
+    /// as one git was refused is.
     pub(crate) fn fetch_specs(&self, asked: &str, refspecs: &[&str], prune: bool) -> Result<bool> {
         let called = self
             .call(Kind::Read, Call::Fetch { refspecs, prune })
@@ -417,11 +412,11 @@ impl PushedRefs {
     /// A push of `refspec` under the retry policy, setting the remote's ref
     /// `name` to `to`, or removing it when `to` is `None`, leased on `name`
     /// holding `lease`, an empty one its absence, where there is a lease. A
-    /// push the remote never judged is tried again with the same refspec
-    /// and lease (134; rules core.5, core.29). A push whose answer git did
-    /// not read is never made again: `name` is read once, and the push is
-    /// done when the remote holds `to`, or no `name` for a removal (122;
-    /// ADR 0017).
+    /// push the remote never judged is tried again with the same refspec and
+    /// lease (`a-push-is-tried-again-only-with-its-first-lease`). A push
+    /// whose answer git did not read is never made again: `name` is read
+    /// once, and the push is done when the remote holds `to`, or no `name`
+    /// for a removal.
     pub(crate) fn push(
         &self,
         lease: Option<&str>,
@@ -460,8 +455,7 @@ impl PushedRefs {
 
     /// Fetch `branch` into its remote-tracking ref; `None` when the remote
     /// has no such branch, a [`ReadRefused`] when it cannot be read. An
-    /// intake mark an older sluice left on the remote is fetched by nothing
-    /// (design D23).
+    /// intake mark an older sluice left on the remote is fetched by nothing.
     fn fetch(&self, branch: &str) -> Result<Option<Rev>> {
         let src = format!("refs/heads/{branch}");
         let spec = format!("+{src}:{}", self.tracking(branch));
@@ -513,10 +507,9 @@ impl PushedRefs {
     }
 }
 
-/// A read of `asked` on `remote` that failed with `e`: a [`ReadRefused`]
-/// in the forge's words, with sluice's note beside them, where the forge
-/// gave sluice's identity no credential for it (133; rule core.28), and
-/// `e` otherwise.
+/// A read of `asked` on `remote` that failed with `e`: a [`ReadRefused`] in
+/// the forge's words, with sluice's note beside them, where the forge gave
+/// sluice's identity no credential for it, and `e` otherwise.
 fn withheld_read(remote: &str, asked: &str, e: anyhow::Error) -> anyhow::Error {
     let Some(w) = withheld(&e) else { return e };
     ReadRefused {
@@ -534,20 +527,20 @@ enum Attempt {
     /// it asked sluice's helper for the speaker's credentials.
     Ran(Tried),
     /// Another fetch held the repository's fetch lock, at this path, for
-    /// as long as a try may take: a try the remote never judged (record
-    /// 0109).
+    /// as long as a try may take: a try the remote never judged.
     Held(PathBuf),
 }
 
 /// The tries of a git call to `remote` of `kind`, `line` its whole command
-/// line, under `policy` (134; rule core.29): each try is `attempt` of the
-/// same line, given the speaker's credentials where there is a speaker,
-/// ones made afresh after the remote refused the last that git asked
-/// sluice's helper for; `unasked` says what the remote refused where git
-/// never asked for them. Its last try's output, what each credential the
-/// remote refused was, apart from git's words (133), and how the last try
-/// stands when it failed. A fault of sluice's own, git not run or no
-/// credential given, is its error, and no try follows it.
+/// line, under `policy`
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`): each try is
+/// `attempt` of the same line, given the speaker's credentials where there
+/// is a speaker, ones made afresh after the remote refused the last that git
+/// asked sluice's helper for; `unasked` says what the remote refused where
+/// git never asked for them. Its last try's output, what each credential the
+/// remote refused was, apart from git's words, and how the last try stands
+/// when it failed. A fault of sluice's own, git not run or no credential
+/// given, is its error, and no try follows it.
 fn calling(
     policy: &Policy,
     kind: Kind,
@@ -604,7 +597,7 @@ fn calling(
         let (out, asked) = match tried {
             // A try git did not end within its limit: whether the remote
             // judged it is not known, so a read is tried again and a
-            // push is settled by reading what the remote holds (122).
+            // push is settled by reading what the remote holds.
             Tried {
                 out, stopped: true, ..
             } => {
@@ -626,8 +619,7 @@ fn calling(
             }
             // The remote refused what git sent of its own, or nothing
             // sluice gave: its answer, which no credential bought
-            // afresh changes, since git sends the same again (134;
-            // record 0019 as amended 2026-11-18).
+            // afresh changes, since git sends the same again.
             (Judged::Credential, Some(s), Some(_)) => {
                 refused_unasked = Some(unasked(s, &out));
                 judged = Judged::Answered;
@@ -681,11 +673,11 @@ fn calling(
 }
 
 /// How a push to `remote` setting its ref `name` to `to`, or removing it
-/// where `to` is `None`, stands once `called` has made it (122, 134; ADR
-/// 0017): done where a try succeeded; refused where the remote answered,
-/// its credential refused among it; and where its answer was not read,
-/// done where the remote holds what the push set, as `holds` reads its
-/// ref once, and otherwise unanswered, saying what the remote holds.
+/// where `to` is `None`, stands once `called` has made it: done where a try
+/// succeeded; refused where the remote answered, its credential refused
+/// among it; and where its answer was not read, done where the remote holds
+/// what the push set, as `holds` reads its ref once, and otherwise
+/// unanswered, saying what the remote holds.
 fn settled(
     remote: &str,
     called: Called,
@@ -749,7 +741,7 @@ impl Pushed {
     }
 }
 
-/// How a failed git call to the remote stands (134): answered, when git
+/// How a failed git call to the remote stands: answered, when git
 /// printed the remote's answer for a ref or the remote has no such ref; a
 /// credential refused before the remote answered for any ref; not known,
 /// when the call may have been sent with its answer lost; never judged,
@@ -846,7 +838,7 @@ const FETCH_HELD_VAR: &str = "SLUICE_FETCH_HELD";
 
 /// What a fetch reads as where it fetched nothing under a fetch of
 /// sluice's own of the repository: done, the refs as that fetch leaves
-/// them, as after a race lost to it (record 0086).
+/// them, as after a race lost to it.
 fn fetched_nothing() -> Output {
     use std::os::unix::process::ExitStatusExt as _;
     Output {
@@ -950,12 +942,13 @@ fn told(mut out: Output, said: &str) -> Output {
     out
 }
 
-/// 152, rule core.5, record 0124 (design D10): a leased push of a branch
-/// from `expected` to `to`, `None` for a removal, that the remote answered
-/// for the ref with a refusal, a hook's, a ruleset's or push protection's,
-/// read against the branch as fetched after it, `found`: holding `to`, it
-/// moved; still where the move expected it, the forge refused the move, in
-/// its words whole; elsewhere, it was moved meanwhile.
+/// A leased push of a branch from `expected` to `to`, `None` for a removal,
+/// that the remote answered for the ref with a refusal, a hook's, a
+/// ruleset's or push protection's, read against the branch as fetched after
+/// it, `found`: holding `to`, it moved; still where the move expected it,
+/// the forge refused the move, in its words whole; elsewhere, it was moved
+/// meanwhile
+/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
 fn answered_refusal(found: Option<Rev>, expected: &str, to: Option<&Rev>, out: &Output) -> Moved {
     match found {
         Some(f) if Some(&f) == to => Moved::Moved,
@@ -1007,7 +1000,7 @@ pub(crate) fn command(
 }
 
 /// The URL of the remote `remote` of the repository holding `path`, as
-/// configured, before any `insteadOf`, read with no process (129).
+/// configured, before any `insteadOf`, read with no process.
 pub fn remote_url(path: &Path, remote: &str) -> Result<String> {
     LocalRefs::open(path)?.remote_url(remote)
 }
@@ -1018,12 +1011,12 @@ fn quoted(path: &Path) -> String {
 }
 
 impl Branch for PushedRefs {
-    /// 42: the remote's revision of the branch, fetched on every read.
+    /// The remote's revision of the branch, fetched on every read.
     fn read(&self, branch: &str) -> Result<Option<Rev>> {
         self.fetch(branch)
     }
 
-    /// 129: the remote's tracking ref of the branch as last fetched, with
+    /// The remote's tracking ref of the branch as last fetched, with
     /// no fetch.
     fn held(&self, branch: &str) -> Result<Option<Rev>> {
         self.local.read_ref(&self.tracking(branch))
@@ -1034,13 +1027,13 @@ impl Branch for PushedRefs {
         self.local.holds(rev)
     }
 
-    /// 124: the host's `refs/heads/<branch>`, sluice's copy of the remote's
+    /// The host's `refs/heads/<branch>`, sluice's copy of the remote's
     /// branch, read with no fetch.
     fn copy(&self, branch: &str) -> Result<HostCopy> {
         Ok(HostCopy::At(self.local.read(branch)?))
     }
 
-    /// 124: set the copy with gix, from exactly the value expected.
+    /// Set the copy with gix, from exactly the value expected.
     fn level(&self, branch: &str, expected: Option<&Rev>, to: &Rev) -> Result<Moved> {
         self.local.level_copy(branch, expected, to)
     }
@@ -1072,26 +1065,27 @@ impl Branch for PushedRefs {
         self.local.landed_by(tip, rev)
     }
 
-    /// 45, 46: push `to`, accepted only while the remote's branch is
-    /// `expected`. A push the remote never judged, its credential refused
-    /// among them, is tried again under the retry policy with the same
-    /// lease (134); a refusal at the ref is reported with what the remote
-    /// holds, never retried blind (rules core.5, core.29); any other
-    /// failure is an error, which leaves the landing for the next step to
-    /// settle. An accepted push is the move, whatever the host's copy does
-    /// next (122).
+    /// Push `to`, accepted only while the remote's branch is `expected`. A
+    /// push the remote never judged, its credential refused among them, is
+    /// tried again under the retry policy with the same lease; a refusal
+    /// at the ref is reported with what the remote holds, never retried
+    /// blind (`a-push-is-tried-again-only-with-its-first-lease`); any
+    /// other failure is an error, which leaves the landing for the next
+    /// step to settle. An accepted push is the move, whatever the host's
+    /// copy does next.
     fn move_to(&self, branch: &str, expected: &Rev, to: &Rev) -> Result<Moved> {
         self.leased(branch, expected.as_str(), Some(to))
     }
 
-    /// branches-1 104: push `at` as the branch, leased on its being absent
-    /// (`--force-with-lease=<ref>:` with nothing after the colon).
+    /// Push `at` as the branch, leased on its being absent
+    /// (`--force-with-lease=<ref>:` with nothing after the colon)
+    /// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`).
     fn make(&self, branch: &str, at: &Rev) -> Result<Moved> {
         self.leased(branch, "", Some(at))
     }
 
-    /// branches-1 105: delete the remote's branch, leased on `expected`;
-    /// once it is gone, so are its local branch and remote-tracking ref.
+    /// Delete the remote's branch, leased on `expected`; once it is gone, so
+    /// are its local branch and remote-tracking ref.
     fn remove(&self, branch: &str, expected: &Rev) -> Result<Moved> {
         let moved = self.leased(branch, expected.as_str(), None)?;
         if moved == Moved::Moved {
@@ -1107,12 +1101,13 @@ impl PushedRefs {
     /// only while the remote's branch is `expected`, or absent when
     /// `expected` is empty. A push the remote never judged, its credential
     /// refused among them, is tried again under the retry policy with the
-    /// same lease (134); a refusal at the ref is reported with what the
-    /// remote holds, never retried blind (rules core.5, core.29). A push
-    /// whose answer git never read is never made again: the branch is
-    /// read, and the move is made when the remote holds `to` (122);
-    /// otherwise, and on any other failure, it is an error, which leaves a
-    /// landing for the next step to settle.
+    /// same lease; a refusal at the ref is reported with what the remote
+    /// holds, never retried blind
+    /// (`a-push-is-tried-again-only-with-its-first-lease`). A push whose
+    /// answer git never read is never made again: the branch is read, and
+    /// the move is made when the remote holds `to`; otherwise, and on any
+    /// other failure, it is an error, which leaves a landing for the next
+    /// step to settle.
     fn leased(&self, branch: &str, expected: &str, to: Option<&Rev>) -> Result<Moved> {
         let name = format!("refs/heads/{branch}");
         let refspec = format!("{}:{name}", to.map_or("", Rev::as_str));
@@ -1125,11 +1120,10 @@ impl PushedRefs {
             if refused_at_the_ref {
                 return Ok(Moved::Elsewhere(self.fetch(branch)?));
             }
-            // 152, rule core.5, record 0124 (design D10): a refusal the
-            // remote answered for the ref, `[remote rejected]` by a hook, a
-            // ruleset or push protection, is read against the branch,
-            // fetched: still where the move expected it, the forge refused
-            // the move, in its words whole; holding `to`, it moved;
+            // A refusal the remote answered for the ref, `[remote rejected]`
+            // by a hook, a ruleset or push protection, is read against the
+            // branch, fetched: still where the move expected it, the forge
+            // refused the move, in its words whole; holding `to`, it moved;
             // elsewhere, it was moved meanwhile.
             let answered_for_the_ref = report.lines().any(|l| l.starts_with('!'));
             if answered_for_the_ref {
@@ -1160,10 +1154,10 @@ mod tests {
     use crate::scratch_repo::ScratchRepo;
     use sluice_seams::{Branch as _, HostCopy, ReadRefused};
 
-    /// design D3 of `the-git-hook-asks-sluice-host`: the git a call to the
-    /// remote starts, a reading's fetch among them, names `sluice host` to
-    /// the hook where its programs run in `sluice host`, and names none
-    /// in any other process.
+    /// The git a call to the remote starts, a reading's fetch among them,
+    /// names `sluice host` to the hook where its programs run in `sluice
+    /// host`, and names none in any other process
+    /// (`the-git-hook-asks-sluice-host`).
     #[test]
     fn a_remote_calls_git_names_sluice_host_to_the_hook() {
         crate::in_kit(|kit, _| {
@@ -1205,7 +1199,7 @@ mod tests {
         (repo, p, base)
     }
 
-    /// 124: the host's copy is its own `refs/heads/<branch>`, read with no
+    /// The host's copy is its own `refs/heads/<branch>`, read with no
     /// fetch, so with the remote out of reach.
     #[test]
     fn the_copy_is_read_with_no_fetch() {
@@ -1216,10 +1210,10 @@ mod tests {
         })
     }
 
-    /// 124, rule core.5: a levelling from the value the copy holds sets it,
-    /// with sluice's reflog line; one from any other value, or from none
-    /// while the copy exists, is reported with what it holds and moves
-    /// nothing; a copy that does not exist is made.
+    /// A levelling from the value the copy holds sets it, with sluice's
+    /// reflog line; one from any other value, or from none while the copy
+    /// exists, is reported with what it holds and moves nothing; a copy that
+    /// does not exist is made.
     #[test]
     fn a_copy_is_levelled_only_from_the_value_it_holds() {
         crate::in_kit(|kit, _| {
@@ -1248,7 +1242,7 @@ mod tests {
         })
     }
 
-    /// 124: a levelling while git holds the copy's lock fails, saying so,
+    /// A levelling while git holds the copy's lock fails, saying so,
     /// and moves nothing; once git lets go, it levels.
     #[test]
     fn a_levelling_fails_on_the_copys_lock() {
@@ -1347,11 +1341,9 @@ mod tests {
         )
     }
 
-    /// The forge-identity spec's "A landing pushed with the host's
-    /// credentials": a landing commit names whoever pushes it, the
-    /// identity's author where sluice reaches the remote as one, and
-    /// sluice where it reaches it with the host's own credentials (record
-    /// 0019 as amended 2026-11-18; rule core.43).
+    /// A landing commit names whoever pushes it, the identity's author where
+    /// sluice reaches the remote as one, and sluice where it reaches it with
+    /// the host's own credentials
     #[test]
     fn a_landing_names_whoever_pushes_it() {
         crate::in_kit(|kit, programs| {
@@ -1375,10 +1367,9 @@ mod tests {
         })
     }
 
-    /// The forge-identity spec's "A landing whose author cannot be read":
-    /// a landing pushed as an identity that cannot give its author is not
+    /// A landing pushed as an identity that cannot give its author is not
     /// written, under its name or sluice's, and the failure carries the
-    /// identity's words (record 0019 as amended 2026-11-18; rule core.43).
+    /// identity's words.
     #[test]
     fn a_landing_whose_author_cannot_be_read_is_not_written() {
         crate::in_kit(|kit, programs| {
@@ -1464,9 +1455,9 @@ mod tests {
 
     const ON_ORIGIN: &str = "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\n";
 
-    /// C.7, 124: the router sends `copy` and `level` where it sends a
-    /// read: a branch on a remote has a copy of its own, and a branch in
-    /// the host's own refs is its own copy, which no levelling moves.
+    /// The router sends `copy` and `level` where it sends a read: a branch
+    /// on a remote has a copy of its own, and a branch in the host's own
+    /// refs is its own copy, which no levelling moves.
     #[test]
     fn the_router_sends_the_copy_to_the_branchs_profile() {
         crate::in_kit(|kit, _| {
@@ -1477,7 +1468,7 @@ mod tests {
         })
     }
 
-    /// C.7: a branch whose `remote` names a remote is routed to it; one
+    /// A branch whose `remote` names a remote is routed to it; one
     /// naming a remote the repository lacks is refused by name, with no
     /// read of any remote.
     #[test]
@@ -1492,9 +1483,8 @@ mod tests {
         })
     }
 
-    /// 129, rule core.27: a remote added after the profile opened is
-    /// read, and routes the branch whose policy its tracking ref holds, at
-    /// the next call.
+    /// A remote added after the profile opened is read, and routes the
+    /// branch whose policy its tracking ref holds, at the next call.
     #[test]
     fn a_remote_added_after_the_profile_opened_routes_at_its_next_call() {
         crate::in_kit(|kit, programs| {
@@ -1518,11 +1508,10 @@ mod tests {
         })
     }
 
-    /// C.7; record 0019 as amended 2026-11-18, rule core.43: the router
-    /// writes a landing through the profile of the branch it lands on: one
-    /// on `main`, whose policy names `origin`, names the identity sluice
-    /// pushes `origin` as, and one on `bolt/x`, which names no remote,
-    /// names sluice.
+    /// The router writes a landing through the profile of the branch it
+    /// lands on: one on `main`, whose policy names `origin`, names the
+    /// identity sluice pushes `origin` as, and one on `bolt/x`, which names
+    /// no remote, names sluice.
     #[test]
     fn the_router_writes_a_landing_as_its_branchs_profile() {
         crate::in_kit(|kit, _| {
@@ -1538,7 +1527,7 @@ mod tests {
         })
     }
 
-    /// 129: a branch held as last fetched is read from its tracking ref,
+    /// A branch held as last fetched is read from its tracking ref,
     /// with no fetch, so with the remote out of reach; a branch never
     /// fetched is held at nothing.
     #[test]
@@ -1652,10 +1641,9 @@ mod tests {
         })
     }
 
-    /// 122, rule core.29, record 0109: a try git did not end within its
-    /// limit is stopped, and said in sluice's words; whether the remote
-    /// judged it is not known, so a read is tried again, and a push is made
-    /// once, never again.
+    /// A try git did not end within its limit is stopped, and said in
+    /// sluice's words; whether the remote judged it is not known, so a read
+    /// is tried again, and a push is made once, never again.
     #[test]
     fn a_stopped_try_is_tried_again_for_a_read_alone() {
         let (called, given) = call(&recorded(), Kind::Read, None, vec![stopped(), done()]);
@@ -1678,9 +1666,9 @@ mod tests {
         );
     }
 
-    /// Rules core.28, core.29, record 0109: a fetch that found the
-    /// repository's fetch lock held at every try fails, as no read the
-    /// remote refused, naming the lock and the most a try waits for it.
+    /// A fetch that found the repository's fetch lock held at every try
+    /// fails, as no read the remote refused, naming the lock and the most a
+    /// try waits for it.
     #[test]
     fn a_fetch_lock_held_at_every_try_fails_naming_the_lock() {
         let lock = std::path::PathBuf::from("/repo/.git/sluice-fetch.lock");
@@ -1779,9 +1767,9 @@ mod tests {
         Policy::command().recording()
     }
 
-    /// 134: a read the remote refused on the identity's credentials is run
+    /// A read the remote refused on the identity's credentials is run
     /// once more on credentials made afresh, and reads what the second
-    /// run finds.
+    /// run finds (`every-call-to-a-remote-runs-under-one-retry-policy`).
     #[test]
     fn a_refused_read_is_run_again_with_fresh_credentials() {
         let fake = Fake::default();
@@ -1794,9 +1782,9 @@ mod tests {
         assert_eq!(passwords, [Some("t".into()), Some("t-1".into())]);
     }
 
-    /// 134, 45, rule core.5: a leased push the remote refuses on the
-    /// identity's tokens is made again on a fresh one each time, with the
-    /// same lease and ref, and lands on the third.
+    /// A leased push the remote refuses on the identity's tokens is made
+    /// again on a fresh one each time, with the same lease and ref, and lands
+    /// on the third (`a-push-is-tried-again-only-with-its-first-lease`).
     #[test]
     fn a_push_refused_on_its_tokens_is_made_again_with_its_lease_on_fresh_ones() {
         let fake = Fake::default();
@@ -1820,7 +1808,7 @@ mod tests {
         assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
-    /// 134: a push refused on every token until the retry policy's time is
+    /// A push refused on every token until the retry policy's time is
     /// spent stands refused, its note naming what each refused token was,
     /// in the order tried, and carrying no token.
     #[test]
@@ -1844,9 +1832,8 @@ mod tests {
         assert!(!note.contains("t-1"), "{note}");
     }
 
-    /// 134 (forge-identity, refused twice): a push refused on its token and
-    /// on a fresh one, the policy's time spent before another try, is two
-    /// tries whose note names both tokens.
+    /// A push refused on its token and on a fresh one, the policy's time
+    /// spent before another try, is two tries whose note names both tokens.
     #[test]
     fn a_push_refused_twice_with_the_time_spent_names_both() {
         let fake = Fake::default();
@@ -1866,7 +1853,7 @@ mod tests {
         );
     }
 
-    /// 134: a push refused on its token, when its forge makes no fresh
+    /// A push refused on its token, when its forge makes no fresh
     /// one, is made once, its note naming the refused token and why none
     /// could be made afresh.
     #[test]
@@ -1886,9 +1873,8 @@ mod tests {
         assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
-    /// 134 (forge-identity): a push whose request for the remote's refs is
-    /// answered 503, before anything of it was sent, is tried again on the
-    /// same token, and lands.
+    /// A push whose request for the remote's refs is answered 503, before
+    /// anything of it was sent, is tried again on the same token, and lands.
     #[test]
     fn a_push_answered_503_before_it_was_sent_is_tried_again() {
         let fake = Fake::default();
@@ -1905,9 +1891,8 @@ mod tests {
         assert_eq!(fake.renewed.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
-    /// 134: on the host's own credentials, which sluice cannot make
-    /// afresh, a push the remote refuses is the remote's answer, made
-    /// once.
+    /// On the host's own credentials, which sluice cannot make afresh, a
+    /// push the remote refuses is the remote's answer, made once.
     #[test]
     fn a_push_refused_on_the_hosts_credentials_is_made_once() {
         let (called, given) = call(&recorded(), Kind::Push, None, vec![not_found(), done()]);
@@ -1936,11 +1921,11 @@ mod tests {
         }
     }
 
-    /// 122, 134 (ADR 0017): a push whose answer was not read is settled by
-    /// reading the remote's ref once: done where the remote holds what the
-    /// push set, a removal's absence among it, and otherwise unanswered,
-    /// saying what the remote holds; a push that went through, or that the
-    /// remote answered, asks the remote nothing.
+    /// A push whose answer was not read is settled by reading the remote's
+    /// ref once: done where the remote holds what the push set, a removal's
+    /// absence among it, and otherwise unanswered, saying what the remote
+    /// holds; a push that went through, or that the remote answered, asks
+    /// the remote nothing.
     #[test]
     fn a_push_whose_answer_was_lost_is_what_the_remote_holds() {
         let lost = || pushed(Some(Judged::Unknown));
@@ -1991,10 +1976,9 @@ mod tests {
         ));
     }
 
-    /// 133, rule core.28: a read the forge gives sluice's identity no
-    /// credential for runs no git and asks the forge once (rule core.29);
-    /// it is a read of the remote refused, in the forge's words with
-    /// sluice's note beside them.
+    /// A read the forge gives sluice's identity no credential for runs no
+    /// git and asks the forge once; it is a read of the remote refused, in
+    /// the forge's words with sluice's note beside them.
     #[test]
     fn a_credential_the_forge_withholds_is_a_refused_read() {
         let withheld = Withheld {
@@ -2027,10 +2011,9 @@ mod tests {
         assert!(sluice_seams::read_refused(&other).is_none());
     }
 
-    /// Record 0019 as amended 2026-11-18: a credential git sent of its own
-    /// is named by where git found it, the address's user name, a header
-    /// stored for the address or the user's `.netrc`, and never by its
-    /// secret.
+    /// A credential git sent of its own is named by where git found it, the
+    /// address's user name, a header stored for the address or the user's
+    /// `.netrc`, and never by its secret.
     #[test]
     fn a_credential_git_sends_of_its_own_is_named_by_where_it_is() {
         crate::in_kit(|kit, _| {
@@ -2071,8 +2054,8 @@ mod tests {
         })
     }
 
-    /// Rules core.28, core.29: a fetch that lost a race for a ref of this
-    /// repository's is told from a remote's refusal by git's own words.
+    /// A fetch that lost a race for a ref of this repository's is told from
+    /// a remote's refusal by git's own words.
     #[test]
     fn a_lost_race_is_told_by_gits_words() {
         // deneb, 2026-11-06, the runner's copy of swancloud.
@@ -2104,12 +2087,11 @@ mod tests {
         }
     }
 
-    /// 152, rule core.5, record 0124 (design D10): a refusal the remote
-    /// answered for the ref is read against the branch fetched after it:
-    /// still where the move expected it, the forge refused the move, its
-    /// porcelain reason and its words both said; holding the landing, it
-    /// moved; a removal it holds no branch for, done; anywhere else, moved
-    /// meanwhile, with what it holds
+    /// A refusal the remote answered for the ref is read against the branch
+    /// fetched after it: still where the move expected it, the forge refused
+    /// the move, its porcelain reason and its words both said; holding the
+    /// landing, it moved; a removal it holds no branch for, done; anywhere
+    /// else, moved meanwhile, with what it holds
     /// (`a_refused_push_with_the_branch_moved_reads_as_elsewhere`).
     #[test]
     fn a_refusal_for_the_ref_is_read_against_the_branch() {
@@ -2188,9 +2170,9 @@ mod tests {
         })
     }
 
-    /// 42, rule core.4: a read fetches what another host pushed into the
-    /// branch's tracking ref and moves no local branch; a branch the
-    /// remote does not have reads as none.
+    /// A read fetches what another host pushed into the branch's tracking
+    /// ref and moves no local branch; a branch the remote does not have
+    /// reads as none.
     #[test]
     fn a_read_fetches_what_another_host_pushed_and_moves_no_branch() {
         crate::in_kit(|kit, _| {
@@ -2203,9 +2185,9 @@ mod tests {
         })
     }
 
-    /// 45, 46, 122, 124: a push the lease allows lands on the remote, and
-    /// leaves the host's copy where it was for a round to level, even
-    /// while git holds the copy's lock.
+    /// A push the lease allows lands on the remote, and leaves the host's
+    /// copy where it was for a round to level, even while git holds the
+    /// copy's lock.
     #[test]
     fn a_landing_lands_on_the_remote_and_leaves_the_copy_under_its_lock() {
         crate::in_kit(|kit, _| {
@@ -2219,9 +2201,9 @@ mod tests {
         })
     }
 
-    /// 24, 134, rule core.5: a landing pushed after another host moved the
-    /// branch is refused at its lease, made once, and reads as moved
-    /// elsewhere, to what the remote holds; nothing moves.
+    /// A landing pushed after another host moved the branch is refused at
+    /// its lease, made once, and reads as moved elsewhere, to what the
+    /// remote holds; nothing moves.
     #[test]
     fn a_landing_after_the_branch_moved_is_elsewhere_and_made_once() {
         crate::in_kit(|kit, _| {
@@ -2239,11 +2221,11 @@ mod tests {
         })
     }
 
-    /// 152, rule core.5, record 0124 (design D10): a push the forge's hook
-    /// declines, with the branch where the landing expected it, is refused
-    /// by the forge in its words whole and moves nothing; a session's
-    /// branch it declines fails naming the remote's reason, which git's
-    /// own error leaves out.
+    /// A push the forge's hook declines, with the branch where the landing
+    /// expected it, is refused by the forge in its words whole and moves
+    /// nothing; a session's branch it declines fails naming the remote's
+    /// reason, which git's own error leaves out
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
     #[test]
     fn a_push_the_forge_declines_is_refused_in_its_words() {
         crate::in_kit(|kit, _| {
@@ -2267,7 +2249,7 @@ mod tests {
         })
     }
 
-    /// 133: a fetch from a remote whose address holds no repository is a
+    /// A fetch from a remote whose address holds no repository is a
     /// refused read naming the remote, the ref asked for and git's words
     /// unchanged, with no note of sluice's.
     #[test]
@@ -2382,7 +2364,7 @@ mod tests {
         }
     }
 
-    /// 133, 134: a read the remote refuses on the identity's token and on
+    /// A read the remote refuses on the identity's token and on
     /// each made afresh, until the policy's time is spent, is a refused
     /// read in git's words, sluice's note beside them naming each refused
     /// token in the order tried, and no token in either.
@@ -2422,7 +2404,7 @@ mod tests {
         })
     }
 
-    /// 134: a read whose request for the remote's refs is answered 503 is
+    /// A read whose request for the remote's refs is answered 503 is
     /// tried again on the same token, and reads once the remote answers.
     #[test]
     fn a_read_answered_503_is_tried_again_on_the_same_token() {
@@ -2453,10 +2435,9 @@ mod tests {
             .unwrap();
     }
 
-    /// Rules core.28, core.29, record 0110: one fetch at a time in a
-    /// repository. A fetch whose repository's fetch lock another holds
-    /// waits, asking the remote nothing, and reads once the lock is let
-    /// go; its try holds the lock and names it to its git.
+    /// One fetch at a time in a repository. A fetch whose repository's fetch
+    /// lock another holds waits, asking the remote nothing, and reads once
+    /// the lock is let go; its try holds the lock and names it to its git.
     #[test]
     fn a_fetch_waits_for_another_fetch_of_its_repository() {
         crate::in_kit(|kit, programs| {
@@ -2490,10 +2471,9 @@ mod tests {
         })
     }
 
-    /// 134, rule core.29, record 0109: a fetch whose every try outlasts
-    /// the limit of one is tried again, and once the policy's time is
-    /// spent is a refused read in sluice's words; the repository's fetch
-    /// lock is free once it fails.
+    /// A fetch whose every try outlasts the limit of one is tried again, and
+    /// once the policy's time is spent is a refused read in sluice's words;
+    /// the repository's fetch lock is free once it fails.
     #[test]
     fn a_fetch_whose_tries_all_stop_is_refused_and_lets_its_lock_go() {
         crate::in_kit(|kit, programs| {
@@ -2518,11 +2498,11 @@ mod tests {
         })
     }
 
-    /// 134, record 0019 as amended 2026-11-18: a push the remote refused on
-    /// a credential git sent of its own, never asking sluice's helper for
-    /// the identity's, is the remote's answer: made once, with no token
-    /// bought afresh, since git would send the same, and said as what git
-    /// sent, never as the identity's token refused.
+    /// A push the remote refused on a credential git sent of its own,
+    /// never asking sluice's helper for the identity's, is the remote's
+    /// answer: made once, with no token bought afresh, since git would
+    /// send the same, and said as what git sent, never as the identity's
+    /// token refused.
     #[test]
     fn a_push_refused_on_a_credential_git_sent_of_its_own_is_made_once() {
         let fake = Fake::default();
@@ -2546,10 +2526,10 @@ mod tests {
         );
     }
 
-    /// branches-1 104, 105: a branch is made on its remote at the revision
-    /// asked for, leased on its absence, so a second making finds it there
-    /// and moves nothing; its removal, leased on the revision it holds,
-    /// takes it from the remote and its copy and tracking ref from here.
+    /// A branch is made on its remote at the revision asked for, leased on
+    /// its absence, so a second making finds it there and moves nothing; its
+    /// removal, leased on the revision it holds, takes it from the remote
+    /// and its copy and tracking ref from here.
     #[test]
     fn a_branch_is_made_on_its_remote_and_removed_with_its_copies() {
         crate::in_kit(|kit, _| {

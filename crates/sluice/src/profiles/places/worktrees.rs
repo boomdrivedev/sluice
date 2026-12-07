@@ -1,11 +1,9 @@
-//! The git a place is made and removed by (C.1's git worktree row; ADR
-//! 0013): a repository's worktrees, as git keeps them. [`GitWorktrees`]
-//! reads them from the repository's files with gix, with no process
-//! started (129; rule core.31): its list, each entry's revision and lock,
-//! and a checkout's status (the change
-//! `sluices-clients-reach-sluice-host-alone`). It starts git only to add,
-//! unlock, remove and prune a checkout, with nothing of a caller's
-//! repository or hooks.
+//! The git a place is made and removed by: a repository's worktrees, as
+//! git keeps them (`a-place-is-a-detached-git-worktree-with-no-hook-run`).
+//! [`GitWorktrees`] reads them from the repository's files with gix, with
+//! no process started: its list, each entry's revision and lock, and a
+//! checkout's status. It starts git only to add, unlock, remove and prune
+//! a checkout, with nothing of a caller's repository or hooks.
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -17,16 +15,16 @@ use super::Listed;
 
 /// A repository's worktrees as the places profile makes and removes them.
 pub trait Worktrees: Send + Sync {
-    /// Records 0120 and 0115: whether git lists the folder `path` as one
-    /// of the repository's worktrees, detached or not, matched by what it
-    /// is on disk and never by how its path is spelled.
+    /// Whether git lists the folder `path` as one of the repository's
+    /// worktrees, detached or not, matched by what it is on disk and never
+    /// by how its path is spelled.
     fn listed(&self, path: &Path) -> Result<bool>;
-    /// Record 0122 (design D3, D4): what git's list says of the folder
-    /// `path`, the revision it holds and whether, and why, git keeps it
-    /// locked; `None` where git lists no such folder.
+    /// What git's list says of the folder `path`, the revision it holds
+    /// and whether, and why, git keeps it locked; `None` where git lists
+    /// no such folder.
     fn entry(&self, path: &Path) -> Result<Option<Listed>>;
     /// Every worktree with a branch checked out, as `git worktree list`
-    /// lists them (ADR 0024).
+    /// lists them.
     fn checked_out(&self) -> Result<Vec<CheckedOut>>;
     /// A checkout of exactly `rev` made at `path`, detached, with no hook
     /// run, since nothing of the candidate's may run outside the executor.
@@ -48,7 +46,7 @@ pub trait Worktrees: Send + Sync {
 pub struct GitWorktrees {
     common: PathBuf,
     /// The repository, as gix reads it, once opened: its worktrees, read
-    /// with no process (129). It is taken into the thread of each read, as
+    /// with no process. It is taken into the thread of each read, as
     /// the bound core moves between threads.
     repo: std::sync::OnceLock<gix::ThreadSafeRepository>,
     /// The child call its git runs through.
@@ -110,16 +108,15 @@ fn text(path: &Path) -> Result<&str> {
 }
 
 impl Worktrees for GitWorktrees {
-    /// Records 0120 and 0115: whether git lists the folder `path` as one
-    /// of the repository's worktrees, detached or not: its main worktree
-    /// where it has one, or the folder an entry under `<common>/worktrees/`
-    /// names. Read from the repository's files as `git worktree list` reads
-    /// them, with no process started and no object read (129; rule
-    /// core.31), each folder matched by what it is on disk ([`Folder`]),
-    /// never by how its path is spelled. An entry whose `gitdir` file
-    /// cannot be read, or whose folder cannot be, names nothing; worktrees
-    /// that cannot be listed and a `path` that cannot be read are an error,
-    /// never read as unlisted.
+    /// Whether git lists the folder `path` as one of the repository's
+    /// worktrees, detached or not: its main worktree where it has one, or
+    /// the folder an entry under `<common>/worktrees/` names. Read from the
+    /// repository's files as `git worktree list` reads them, with no
+    /// process started and no object read, each folder matched by what it
+    /// is on disk ([`Folder`]), never by how its path is spelled. An entry
+    /// whose `gitdir` file cannot be read, or whose folder cannot be, names
+    /// nothing; worktrees that cannot be listed and a `path` that cannot be
+    /// read are an error, never read as unlisted.
     fn listed(&self, path: &Path) -> Result<bool> {
         let want = Folder::of(path).with_context(|| format!("reading {}", path.display()))?;
         let repo = self.repo()?;
@@ -133,13 +130,11 @@ impl Worktrees for GitWorktrees {
         Ok(linked.into_iter().any(|w| w.base().is_ok_and(|b| is(&b))))
     }
 
-    /// Record 0122 (design D3, D4): what `git worktree list --porcelain`
-    /// says of the folder `path`, read with gix from the repository's
-    /// files with no process started (the change
-    /// `sluices-clients-reach-sluice-host-alone`), matched by what it is
-    /// on disk ([`Folder`]) or, where it is gone, by its spelling: the
-    /// revision it holds and whether, and why, git keeps it locked. `None`
-    /// where git lists no such folder.
+    /// What `git worktree list --porcelain` says of the folder `path`, read
+    /// with gix from the repository's files with no process started,
+    /// matched by what it is on disk ([`Folder`]) or, where it is gone, by
+    /// its spelling: the revision it holds and whether, and why, git keeps
+    /// it locked. `None` where git lists no such folder.
     fn entry(&self, path: &Path) -> Result<Option<Listed>> {
         let repo = self.repo()?;
         let want = Folder::of(path).ok();
@@ -174,11 +169,10 @@ impl Worktrees for GitWorktrees {
         Ok(None)
     }
 
-    /// Read as `git worktree list` lists them with no process started
-    /// (129): the main worktree where the repository is not bare, then
-    /// each linked one whose directory is there or which is locked; one
-    /// whose HEAD names no branch is left out, as
-    /// `git worktree list` leaves it.
+    /// Read as `git worktree list` lists them with no process started: the
+    /// main worktree where the repository is not bare, then each linked one
+    /// whose directory is there or which is locked; one whose HEAD names no
+    /// branch is left out, as `git worktree list` leaves it.
     fn checked_out(&self) -> Result<Vec<CheckedOut>> {
         let repo = self.repo()?;
         let mut found = Vec::new();
@@ -227,8 +221,7 @@ impl Worktrees for GitWorktrees {
         )
     }
 
-    /// Read with gix, with no process started (the change
-    /// `sluices-clients-reach-sluice-host-alone`): the checkout opened at
+    /// Read with gix, with no process started: the checkout opened at
     /// `path` itself, never a repository above it, and its status with
     /// untracked and ignored files counted. A checkout that cannot be
     /// read is not clean.
@@ -263,8 +256,7 @@ impl Worktrees for GitWorktrees {
 /// inode of the folder, or, where it no longer exists, of its nearest
 /// ancestor that does, with the rest of its path below that ancestor. So
 /// `/var/…` and `/private/var/…`, or a path spelled through a link, are
-/// one folder, and a folder deleted is still the one its entry names
-/// (record 0115).
+/// one folder, and a folder deleted is still the one its entry names.
 #[derive(Debug, PartialEq, Eq)]
 struct Folder {
     dev: u64,
@@ -377,12 +369,12 @@ mod tests {
         (repo, main)
     }
 
-    /// 129, ADR 0024: the worktrees on a branch, read with no process, are
-    /// those `git worktree list` lists on a branch: the main worktree and
-    /// a linked one, each at its branch's revision; a locked one whose
-    /// folder is gone, which git keeps; and one on a branch with no commit
-    /// yet, at the null revision. A detached one, and one whose folder is
-    /// gone and which git would prune, are not.
+    /// The worktrees on a branch, read with no process, are those `git
+    /// worktree list` lists on a branch: the main worktree and a linked
+    /// one, each at its branch's revision; a locked one whose folder is
+    /// gone, which git keeps; and one on a branch with no commit yet, at
+    /// the null revision. A detached one, and one whose folder is gone and
+    /// which git would prune, are not.
     #[test]
     fn the_worktrees_on_a_branch_are_read_as_git_keeps_them() {
         crate::in_kit(|kit, programs| {
@@ -438,11 +430,11 @@ mod tests {
         })
     }
 
-    /// Records 0120 and 0115: a folder is listed by what it is on disk,
-    /// whatever spells its path: the main worktree, a linked one, the same
-    /// reached through a link, and one whose folder is gone while git
-    /// keeps its entry; a folder git keeps no entry for is not, its entry
-    /// dropped with the folder left among them.
+    /// A folder is listed by what it is on disk, whatever spells its path:
+    /// the main worktree, a linked one, the same reached through a link,
+    /// and one whose folder is gone while git keeps its entry; a folder git
+    /// keeps no entry for is not, its entry dropped with the folder left
+    /// among them.
     #[test]
     fn a_folder_is_listed_whatever_spells_its_path() {
         crate::in_kit(|kit, programs| {

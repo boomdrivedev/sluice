@@ -105,9 +105,8 @@ fn edge_runs(
     (Runs::new(common, program, programs), told)
 }
 
-/// The change `sluice-runs-on-the-residents-skeleton`, design "The core
-/// answers that a run's supervisor starts, and the edge starts it": the
-/// edge hears the real `sluice supervise` say that it holds its run, by
+/// The core answers that a run's supervisor starts, and the edge starts it:
+/// the edge hears the real `sluice supervise` say that it holds its run, by
 /// its word and not at the run's time to start, and the run reads as
 /// running. A stop of the host in the run's first minute ends its checks
 /// and leaves the run with no result
@@ -167,15 +166,14 @@ fn a_real_supervisor_is_heard_by_its_word_and_a_host_stop_leaves_no_result() {
     });
 }
 
-/// The run supervisor's contract with real processes, which is also
-/// `sluice supervise`'s main path (32, 34, 35, 37, 66; design D5; rule
-/// core.10; `nothing-detached@f807c7f5fcea`): the supervisor leads a
-/// process group of its own in its starter's session; the command and its
-/// watch each lead one, the command with the request's environment and
-/// nothing of sluice's own; removing a run in progress ends both groups; a
-/// run whose command leaves a process behind and exits 0 passes, and
-/// nothing it started, its watch included, outlives it; and a run over its
-/// limit is ended with a member that ignores `SIGTERM`.
+/// The run supervisor's contract with real processes, which is also `sluice
+/// supervise`'s main path (`nothing-detached@f807c7f5fcea`): the supervisor
+/// leads a process group of its own in its starter's session; the command
+/// and its watch each lead one, the command with the request's environment
+/// and nothing of sluice's own; removing a run in progress ends both
+/// groups; a run whose command leaves a process behind and exits 0 passes,
+/// and nothing it started, its watch included, outlives it; and a run over
+/// its limit is ended with a member that ignores `SIGTERM`.
 #[test]
 fn the_run_supervisor_against_real_processes() {
     support::in_kit(|kit| {
@@ -269,10 +267,10 @@ fn run_request(
 }
 
 /// The command runner's contract with real processes under `sluice
-/// supervise` (37, 16, 84, 147): a command's exit is its one check's
-/// outcome, and it runs with the repository's toolchain sourced by the
-/// `bash` on its path, which reads what a toolchain prints for a current
-/// bash.
+/// supervise` (`the-command-runner-runs-one-command-and-never-replays`): a
+/// command's exit is its one check's outcome, and it runs with the
+/// repository's toolchain sourced by the `bash` on its path, which reads
+/// what a toolchain prints for a current bash.
 #[test]
 fn the_command_runner_against_real_processes() {
     support::in_kit(|kit| {
@@ -303,18 +301,18 @@ fn the_command_runner_against_real_processes() {
     });
 }
 
-/// The sandbox's contract with real processes on macOS (83, 84, 35, 139;
-/// ADR 0016; design D5; record 0072; the C.4 sandbox row): what a run
-/// under sluice's sandbox may do and what it is refused. It writes its
-/// checkout, its scratch and its temporary folder, and a stamp of proto's
-/// where its checkout pins its tools, and nothing else, and what the
-/// sandbox refused it is read from the sandbox's own report. Held from
-/// the network it reaches no server; held to localhost it reaches one
-/// there, and any other address is refused; it binds a socket in a folder
-/// under its scratch. It reaches the container engine at its TCP address
-/// only where it may reach the engine, and the engine's socket beside a
-/// server on localhost. moon runs its tasks under it and replays them as
-/// in the open.
+/// The sandbox's contract with real processes on macOS
+/// (`a-sandboxed-run-writes-only-where-its-profile-allows`,
+/// `a-refusal-is-read-from-the-executors-own-report`): what a run under
+/// sluice's sandbox may do and what it is refused. It writes its checkout,
+/// its scratch and its temporary folder, and a stamp of proto's where its
+/// checkout pins its tools, and nothing else, and what the sandbox refused
+/// it is read from the sandbox's own report. Held from the network it
+/// reaches no server; held to localhost it reaches one there, and any other
+/// address is refused; it binds a socket in a folder under its scratch. It
+/// reaches the container engine at its TCP address only where it may reach
+/// the engine, and the engine's socket beside a server on localhost. moon
+/// runs its tasks under it and replays them as in the open.
 #[cfg(all(target_os = "macos", feature = "tools"))]
 #[test]
 fn the_sandbox_against_real_processes() {
@@ -490,15 +488,14 @@ fn instance() -> sluice::instance::Instance {
 }
 
 /// The container engine's client against an engine's API over each of its
-/// transports (34, 84; records 0074 and 0121; design D2, D4, D5): over a
-/// unix socket, at a TCP address, and over TLS with the client's
-/// certificate and the engine verified against its CA, and over a unix
-/// socket to an engine that answers in HTTP/1.1 and holds each connection
-/// open after its answer, as one host's did (2026-11-11), the client's
-/// ping is answered, the engine's containers are listed, a place's
-/// container is removed, and a removal the engine refuses is read with the
-/// engine's words; the next try removes it. The client reads each answer
-/// to the end it gives itself, and never waits for a close. What sluice decides of each answer is a
+/// transports: over a unix socket, at a TCP address, and over TLS with the
+/// client's certificate and the engine verified against its CA, and over a unix
+/// socket to an engine that answers in HTTP/1.1 and holds each connection open
+/// after its answer, as one host's did (2026-11-11), the client's ping is
+/// answered, the engine's containers are listed, a place's container is
+/// removed, and a removal the engine refuses is read with the engine's words;
+/// the next try removes it. The client reads each answer to the end it gives
+/// itself, and never waits for a close. What sluice decides of each answer is a
 /// unit over the engine's fake, in `src/profiles/checks.rs` and
 /// `src/profiles/checks/engine.rs`.
 #[test]
@@ -590,10 +587,10 @@ fn the_container_engine_over_its_sockets() {
     });
 }
 
-/// The kit's end with `sluice host`: each test runs an inner kit, as a
-/// test of sluice runs in one, and reads what runs once that kit has
-/// ended (spec test-children). The hosts and their checks need git, so
-/// these are in the check-tools tier.
+/// The kit's end with `sluice host`: each test runs an inner kit, as a test
+/// of sluice runs in one, and reads what runs once that kit has ended
+/// (`a-leaked-child-fails-its-test`). The hosts and their checks need git,
+/// so these are in the check-tools tier.
 #[cfg(feature = "tools")]
 mod kit_end {
     use std::sync::{mpsc, Arc, Mutex};
@@ -613,10 +610,10 @@ mod kit_end {
         answering(d).expect("the host process runs")
     }
 
-    /// spec test-children, "A test that leaves a run": a test submits
-    /// work, its combination's check starts, and the test ends while the
-    /// check runs. The kit runs the stop command of the test's `sluice
-    /// host`, and neither the host nor the check runs once the test ends.
+    /// A test that leaves a run: a test submits work, its combination's
+    /// check starts, and the test ends while the check runs. The kit runs
+    /// the stop command of the test's `sluice host`, and neither the host
+    /// nor the check runs once the test ends.
     #[test]
     fn a_kit_that_ends_while_checks_run_leaves_no_process() {
         let (host, check) = support::in_kit(|kit| {
@@ -633,9 +630,9 @@ mod kit_end {
         assert!(!alive(check), "the check {check} runs");
     }
 
-    /// spec test-children, "A test that panics": a test starts `sluice
-    /// host`, its check starts, and the test panics. The test fails with
-    /// its own panic, and neither the host nor the check runs after it.
+    /// A test that panics: a test starts `sluice host`, its check starts,
+    /// and the test panics. The test fails with its own panic, and neither
+    /// the host nor the check runs after it.
     #[test]
     fn a_kit_whose_test_panics_leaves_no_process() {
         let seen: Arc<Mutex<Option<(u32, u32)>>> = Arc::default();
@@ -664,10 +661,10 @@ mod kit_end {
         assert!(!alive(check), "the check {check} runs");
     }
 
-    /// spec test-children, "A host in a session of its own": a command of
-    /// the test starts `sluice host` in a session of its own, and the test
-    /// ends with the host running. The kit runs the host's stop command,
-    /// and the host has ended.
+    /// A host in a session of its own: a command of the test starts
+    /// `sluice host` in a session of its own, and the test ends with
+    /// the host running. The kit runs the host's stop command, and the
+    /// host has ended.
     #[test]
     fn a_host_in_a_session_of_its_own_ends_with_the_kit() {
         let host = support::in_kit(|kit| {
@@ -685,10 +682,10 @@ mod kit_end {
         assert!(!alive(host), "the host process {host} runs");
     }
 
-    /// spec test-children, "Two tests at one time": two tests run at once,
-    /// each with its own `sluice host`, and the first ends while the
-    /// second's host runs. The first's kit stops its own host and not the
-    /// second's, which runs until the second ends.
+    /// Two tests at one time: two tests run at once, each with its own
+    /// `sluice host`, and the first ends while the second's host runs. The
+    /// first's kit stops its own host and not the second's, which runs
+    /// until the second ends.
     #[test]
     fn two_kits_stop_only_their_own_hosts() {
         let (second_up, second_host) = mpsc::channel::<u32>();

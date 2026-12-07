@@ -1,8 +1,7 @@
 //! `sluice exec`: a session's own run of its checks, or of a command, in
-//! its worktree (session-runs-1 clauses 89 to 93). It counts against
-//! the host's bound, the worktree's ports and the branch's executor and
-//! limits, and ends with its process group; a run of the checks in a
-//! clean worktree is recorded under its keys.
+//! its worktree. It counts against the host's bound, the worktree's ports
+//! and the branch's executor and limits, and ends with its process group; a
+//! run of the checks in a clean worktree is recorded under its keys.
 
 use std::any::Any;
 use std::io::Write;
@@ -28,32 +27,31 @@ use crate::{Pause, Pushers, CONFLICT, FAILED, LANDED, STOPPED};
 
 /// What `sluice exec` needs of the host beyond the seams: the reserve,
 /// the host's records of its session runs and their lock, and a run's
-/// directory. The count a run starts under is the check seam's (71).
+/// directory. The count a run starts under is the check seam's.
 pub trait Host {
-    /// The part of the bound session runs never use (91).
+    /// The part of the bound session runs never use, kept for
+    /// submissions' runs.
     fn reserved(&self) -> usize;
     /// The child call a command's own programs run through: `sluice
-    /// host`'s, where every command but a pool's job runs (the change
-    /// `sluices-clients-reach-sluice-host-alone`).
+    /// host`'s, where every command but a pool's job runs.
     fn programs(&self) -> anyhow::Result<crate::programs::Programs>;
-    /// How a command reaches AWS for a CodeBuild pool (record 0119): as
-    /// the host's `[aws]` settings, `settings`, name it.
+    /// How a command reaches AWS for a CodeBuild pool: as the host's
+    /// `[aws]` settings, `settings`, name it.
     fn aws(&self, settings: &crate::instance::Aws) -> crate::profiles::codebuild::sdk::Chain {
         crate::profiles::codebuild::sdk::Chain::of(settings)
     }
 
-    /// 135 (design D2, D14): sluice's host process, as this command asks
-    /// it: through its socket, or, in the host process's own tasks and the
-    /// tests' host, in place.
+    /// sluice's host process, as this command asks it: through its socket,
+    /// or, in the host process's own tasks and the tests' host, in place.
     fn host_process(&self) -> &dyn crate::host_process::HostProcess;
-    /// 72 to 74: this host among the hosts of a branch whose records are
-    /// on its remote: its name and the lease it waits out.
+    /// This host among the hosts of a branch whose records are on its
+    /// remote: its name and the lease it waits out.
     fn peer(&self) -> sluice_core::Peer {
         sluice_core::Peer::default()
     }
     /// `dir` as the worktree's canonical path, the key of its session runs.
     fn worktree(&self, dir: &str) -> Result<String>;
-    /// 147: the top of the git worktree that holds `dir`, canonical as
+    /// The top of the git worktree that holds `dir`, canonical as
     /// [`Host::worktree`] gives a path, where the repository keeps what
     /// equips it; `None` where `dir` is in no worktree.
     fn working_copy(&self, dir: &str) -> Result<Option<String>> {
@@ -65,7 +63,8 @@ pub trait Host {
     fn begin_session(&self, held: &dyn Any, run: &SessionRun) -> Result<()>;
     /// The worktree's session run has ended.
     fn end_session(&self, worktree: &str) -> Result<()>;
-    /// Keep `tasks` on the worktree's running session run (ADR 0035).
+    /// Keep `tasks` on the worktree's running session run, in the
+    /// host's state.
     fn session_tasks(&self, worktree: &str, tasks: &[TaskProgress]) -> Result<()>;
     /// Where a run's output and result are kept, when on this host.
     fn run_dir(&self, run: &RunHandle) -> Option<PathBuf>;
@@ -79,28 +78,28 @@ pub trait Host {
     /// The repository, as the path of its common git directory.
     fn repository(&self) -> Result<String>;
     /// Whether `repository`, a common git directory as [`Host::repository`]
-    /// names it, is gone from the host: what ends a watch of it (129).
+    /// names it, is gone from the host: what ends a watch of it.
     fn repository_gone(&self, repository: &str) -> bool;
     /// Every branch tip the host holds, its own and each remote's tracking
     /// branch as last fetched, each once, with nothing fetched and no
-    /// process started: what whether the repository has sluice rests on
-    /// (129; rule core.27).
+    /// process started: what whether the repository has sluice rests on.
     fn tips(&self) -> Result<Vec<Rev>>;
     /// Whether any of `tips`, as [`Host::tips`] read them, has the policy
     /// file, with no process started: where none has and no branch has
-    /// records, the repository has no sluice (129; rule core.27).
+    /// records, the repository has no sluice.
     fn holds_policy(&self, tips: &[Rev]) -> Result<bool>;
-    /// 129: start a pass of `sluice run`, a watch tick or a wait's read:
+    /// Start a pass of `sluice run`, a watch tick or a wait's read:
     /// what the host's profiles keep by revision and the last did not use
     /// is forgotten.
     fn next_pass(&self) {}
-    /// The version of sluice this process is, which a reader names (129).
+    /// The version of sluice this process is, which a reader names.
     fn version(&self) -> &str {
         crate::VERSION
     }
     /// The repository's default branch, its HEAD, with its revision here:
-    /// whose policy orders the overview (ADR 0036). `None` when HEAD names
-    /// no branch.
+    /// whose policy orders the
+    /// overview (`the-overview-orders-branches-by-the-default-branchs-policy`).
+    /// `None` when HEAD names no branch.
     fn default_branch(&self) -> Result<Option<OrderFrom>>;
 }
 
@@ -110,7 +109,7 @@ pub struct Exec<'a> {
     /// The command after `--`; empty runs the checks.
     pub command: Vec<String>,
     pub json: bool,
-    /// Release the worktree once the run ends (95).
+    /// Release the worktree once the run ends.
     pub release: bool,
     pub host: &'a dyn Host,
     /// Where each branch lives, to say so when it cannot be read.
@@ -135,8 +134,8 @@ fn say(out: &mut dyn Write, json: bool, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// 123: how the release of a place whose working copy was gone went, as
-/// a line says it.
+/// How the release of a place whose working copy was gone went, as a
+/// line says it.
 pub fn gone_release(ran: bool, failed: Option<&str>) -> String {
     match (ran, failed) {
         (_, Some(f)) => format!("its release failed once from its scratch directory: {f}"),
@@ -146,7 +145,7 @@ pub fn gone_release(ran: bool, failed: Option<&str>) -> String {
 }
 
 /// Say what a round or a run freed because its worktree no longer exists,
-/// and how its stored release went (session-runs-1 clause 97; 123).
+/// and how its stored release went.
 pub fn tell_abandoned(out: &mut dyn Write, json: bool, released: &[Abandoned]) -> Result<()> {
     for a in released {
         let text = match &a.error {
@@ -183,7 +182,7 @@ pub fn abandoned_json(released: &[Abandoned]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// 123: say what a round did with each combination's checkout whose
+/// Say what a round did with each combination's checkout whose
 /// release failed, was held, or whose working copy was gone. A held
 /// checkout is said once, on the round that held it; the rounds after try
 /// it no more and say nothing of it.
@@ -263,13 +262,14 @@ pub fn shell_line(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// 153 (design D6, D8): on the exec's span, the command's in its caller's
-/// trace, the branch and how many of the report's checks ran and were
-/// replayed, as a verdict's holds them; and beneath it a `sluice.check`
-/// span for each check the run ran whose runner gave its start and end,
-/// over those times. A check answered from an earlier run ran nothing
-/// and has none. Telemetry decides nothing: an exec under no span asks
-/// nothing, and times that cannot be read send no span.
+/// On the exec's span, the command's in its caller's trace
+/// (`a-command-nests-its-span-under-its-callers-trace-context`), the branch
+/// and how many of the report's checks ran and were replayed, as a
+/// verdict's holds them; and beneath it a `sluice.check` span for each
+/// check the run ran whose runner gave its start and end, over those times.
+/// A check answered from an earlier run ran nothing and has none. Telemetry
+/// decides nothing: an exec under no span asks nothing, and times that
+/// cannot be read send no span.
 fn spans(tests: &dyn sluice_seams::Tests, run: &RunHandle, branch: &str, report: &RunReport) {
     let span = tracing::Span::current();
     if span.is_disabled() {
@@ -353,9 +353,10 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         };
-        // 84, record 0074 (design D6): the branch's tests on a host that
-        // lacks what they ask of it are refused, nothing run or recorded;
-        // a command after `--` is the session's own.
+        // The branch's tests on a host that lacks what they ask of it, a
+        // container engine, are refused, nothing run or recorded
+        // (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`); a
+        // command after `--` is the session's own.
         if self.command.is_empty() {
             if let Some(why) = s.session_unmet(&plan)? {
                 let text = format!(
@@ -367,13 +368,16 @@ impl Exec<'_> {
                 return Ok(CONFLICT);
             }
         }
-        // 97: a session's place whose worktree is gone is released by the
-        // next run on the host, before this one counts.
+        // A session's place whose worktree is gone is released by the next
+        // run on the host, before this one
+        // counts (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
         tell_abandoned(out, json, &s.release_abandoned()?)?;
         crate::preview::tell_dropped(out, json, &s.release_unusable_previews()?)?;
-        // 64: told before it runs whether its head would form if submitted
-        // now. It decides nothing, so one that cannot be formed is passed
-        // over, and the run goes on either way.
+        // Told before it runs whether its head would form if submitted now.
+        // It decides nothing
+        // (`a-forecast-forms-what-a-submit-would-and-changes-nothing`), so
+        // one that cannot be formed is passed over, and the run goes on
+        // either way.
         let forecast = s.session_forecast(&plan, &session).ok().flatten();
         if let Some(f) = &forecast {
             if matches!(f.forecast, Forecast::Conflict { .. }) {
@@ -384,7 +388,7 @@ impl Exec<'_> {
         let command = (!self.command.is_empty()).then(|| shell_line(&self.command));
         let work = s.session_work(&plan, &session, command.as_deref())?;
         say(out, json, &opening(&work, &self.branch, &plan.base))?;
-        // Design D6: where the worktree's own changes are read from.
+        // Where the worktree's own changes are read from.
         let since = match &work {
             SessionWork::Checks { since, .. } => since.clone(),
             SessionWork::Command(_) | SessionWork::Again(_) => None,
@@ -428,18 +432,20 @@ impl Exec<'_> {
             }
         };
 
-        // 92: recorded only when the worktree holds exactly its head, and
-        // only a run of the checks; never a run that hit its time limit.
-        // Design D5: told as the core read it, a check that did not pass
-        // after which the host lost what the run asked of it not run.
+        // Recorded only when the worktree holds exactly its
+        // head (`a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`),
+        // and only a run of the checks; never a run that hit its time
+        // limit. Told as the core read it: a check that did not pass, after
+        // which the host lost what the run asked of it, is told as not run.
         let started = SessionStart {
             place: place.clone(),
             run: run.clone(),
         };
         let mut finished =
             s.finish_session(&plan, &session, &started, command.is_some(), &report)?;
-        // Design D5: a replay no pass the gate counts proved runs again,
-        // here, with no replay, waiting for room as the first run did; the
+        // A replay no pass the gate counts proved runs again, here, with no
+        // replay, waiting for room as the first run did
+        // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`); the
         // two runs are told as one.
         if !finished.unproven.is_empty() {
             unkept(
@@ -492,8 +498,8 @@ impl Exec<'_> {
             )?;
         }
         let report = finished.report;
-        // 153 (design D6): told before the place can be released, while
-        // the runner's records in it stand.
+        // Told before the place can be released, while the runner's records
+        // in it stand.
         spans(seams.tests, &run, &self.branch, &report);
         self.summary(out, &report, command.is_some())?;
         unkept(finished.unkept.map_or(Ok(()), |e| Err(anyhow::anyhow!(e))));
@@ -547,12 +553,11 @@ impl Exec<'_> {
         Ok(code)
     }
 
-    /// 89, 91, 71, 150 (rule core.49; design D12): room for a run of
-    /// `work` asked of the host process, which holds the host's bound for
-    /// every repository, waiting in its order while it says why; a start
-    /// refused at the bound asks again. The run is started and kept on the
-    /// host's records of its session runs. `None` where Ctrl-C gave the
-    /// room or the wait back, nothing started.
+    /// Room for a run of `work` asked of the host process, which holds the
+    /// host's bound for every repository, waiting in its order while it
+    /// says why; a start refused at the bound asks again. The run is
+    /// started and kept on the host's records of its session runs. `None`
+    /// where Ctrl-C gave the room or the wait back, nothing started.
     #[allow(clippy::too_many_arguments)]
     fn start(
         &self,
@@ -630,9 +635,8 @@ impl Exec<'_> {
     }
 
     /// A started run followed to its end: its output as it comes and its
-    /// tasks as they go, kept on its record (ADR 0035). Ctrl-C ends it,
-    /// and a run ended so, or lost, is left on the worktree as it ended
-    /// (97).
+    /// tasks as they go, kept on its record. Ctrl-C ends it, and a run
+    /// ended so, or lost, is left on the worktree as it ended.
     #[allow(clippy::too_many_arguments)]
     fn follow(
         &self,
@@ -684,9 +688,9 @@ impl Exec<'_> {
             if ended {
                 break p;
             }
-            // ADR 0035: where its tasks have got, kept on its record for a
-            // person to read. They decide nothing, so one that cannot be read
-            // or kept is passed over.
+            // Where its tasks have got, kept on its record for a person to
+            // read. They decide nothing, so one that cannot be read or kept
+            // is passed over.
             if let Ok(tasks) = seams.tests.tasks(run) {
                 if tasks != kept && self.host.session_tasks(worktree, &tasks).is_ok() {
                     kept = tasks;
@@ -719,7 +723,8 @@ impl Exec<'_> {
         if report.timed_out {
             return say(out, json, "timed out");
         }
-        // Could-not-run-1 114: no outcome, so nothing of it is recorded.
+        // No outcome (`a-check-the-run-did-not-judge-has-no-outcome`), so
+        // nothing of it is recorded.
         for n in &report.not_run {
             say(
                 out,
@@ -730,8 +735,9 @@ impl Exec<'_> {
         if command {
             return Ok(());
         }
-        // 149: a task a check was failed by failed as a check does, and
-        // the check it failed is named after it, never as not run.
+        // A task a check was failed by failed as a check does, and the
+        // check it failed is named after it, never as not
+        // run (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
         let failed: Vec<&str> = report
             .tasks
             .iter()
@@ -759,7 +765,7 @@ impl Exec<'_> {
         if passed(report) {
             let n = report.tasks.len();
             let tasks = if n == 1 { "task" } else { "tasks" };
-            // Design D6: the replays among them, counted where there are any.
+            // The replays among them, counted where there are any.
             let replayed = report
                 .tasks
                 .iter()
@@ -777,13 +783,13 @@ impl Exec<'_> {
                 "nothing was recorded for a test that could not run: once the host can run it, run again",
             )?;
         }
-        // 139: what the sandbox refused the run, beside its fails, which
-        // stand (design D1 of the change
-        // `the-gate-sandbox-lets-the-tools-write`).
+        // What the sandbox refused the run, beside its fails, which
+        // stand (`a-fail-stands-whatever-the-sandbox-refused`).
         if let Some(words) = &report.refused {
             say(out, json, words)?;
         }
-        // 139, design D8: the run was read as refused nothing.
+        // What the sandbox refused could not be read, so the run was read
+        // as refused nothing, and that is said with the run.
         if let Some(why) = &report.refusals_unread {
             say(out, json, &words::refusals_unread(why))?;
         }
@@ -821,7 +827,7 @@ impl Exec<'_> {
                 .collect()
         };
         let tasks = results(report.map(|r| r.tasks.as_slice()).unwrap_or_default());
-        // 149: each task a check was failed by, as `tasks` has a check, and
+        // Each task a check was failed by, as `tasks` has a check, and
         // each check so failed; neither is in `missing`.
         let dependencies = results(
             report
@@ -854,23 +860,26 @@ impl Exec<'_> {
     }
 }
 
-/// `sluice release`: release the session's place of the worktree `dir`,
-/// at its session's or driver's asking (session-runs-1 clause 95; rule
-/// core.16). Where sluice holds a place for `dir`, the release command is
-/// the policy's, read from its branch's current revision (56); only when
-/// the branch cannot be read is it the one the last run carried, and the
-/// output says so. A release that fails leaves the place held with what
-/// failed (123); with `accept`, the place is freed with nothing run and the
-/// worktree left.
+/// `sluice release`: release the session's place of the worktree `dir`, at
+/// its session's or driver's asking, since sluice never releases a
+/// session's place itself
+/// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
+/// Where sluice holds a place for `dir`, the release command is the
+/// policy's, read from its branch's current revision; only when the branch
+/// cannot be read is it the one the last run carried, and the output says
+/// so. A release that fails leaves the place held with what failed
+/// (`a-failed-release-holds-its-place-and-never-its-branch`); with
+/// `accept`, the place is freed with nothing run and the worktree left.
 ///
 /// Where sluice holds nothing for it, the worktree released is the top of
 /// the git worktree that holds `dir`, by the same path: the release
 /// command is the one the repository's default branch's policy names at
 /// its current revision, run with no ports, and nothing is kept for the
-/// worktree once it answers, so `sluice release` runs it again when asked
-/// again (95; rule core.10; record 0120). It says `nothing to release`
-/// only where that policy names no release command, or where `dir` is in
-/// no worktree of the repository; a default branch or a policy that
+/// worktree once it answers
+/// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`),
+/// so `sluice release` runs it again when asked again. It says `nothing to
+/// release` only where that policy names no release command, or where `dir`
+/// is in no worktree of the repository; a default branch or a policy that
 /// cannot be read fails it.
 pub fn release(
     s: &Sluice<'_>,
@@ -890,7 +899,7 @@ pub fn release(
             failed: None,
         })
     };
-    // A folder that has gone has nothing to release (record 0120).
+    // A folder that has gone has nothing to release.
     let Ok(named) = host.worktree(dir) else {
         return nothing(out, dir);
     };
@@ -957,9 +966,9 @@ pub fn release(
         // `--accept-failure` frees a hold, and sluice holds nothing here.
         None if accept => return nothing(out, &worktree),
         None => {
-            // Record 0120: sluice holds nothing that names the branch the
-            // worktree was taken off, so the default branch's policy
-            // releases it, read at its current revision (56).
+            // sluice holds nothing that names the branch the worktree was
+            // taken off, so the default branch's policy releases it, read
+            // at its current revision.
             let Some(default) = host.default_branch()? else {
                 return failed(
                     out,
@@ -1024,9 +1033,10 @@ pub fn release(
     })
 }
 
-/// Why a run in a worktree that changed while it ran was not recorded
-/// (92, rule core.18): the commit it moved to, and up to five of the paths
-/// beyond its head, which a check may have written itself.
+/// Why a run in a worktree that changed while it ran was not
+/// recorded (`a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`):
+/// the commit it moved to, and up to five of the paths beyond its head,
+/// which a check may have written itself.
 pub fn changed_text(
     head: &sluice_seams::Rev,
     moved_to: Option<&sluice_seams::Rev>,
@@ -1074,10 +1084,10 @@ enum Followed {
     Lost,
 }
 
-/// Design D6, D5: what a run says it runs, first: a command, the replays
-/// it runs again, or where the worktree's own changes are read from, the
-/// merge base of its head on the branch, and the branch's revision where
-/// it moved on past it (36, 70).
+/// What a run says it runs, first: a command, the replays it runs again,
+/// or where the worktree's own changes are read from, the merge base of
+/// its head on the branch, and the branch's revision where it moved on
+/// past it.
 fn opening(work: &SessionWork, branch: &str, base: &Rev) -> String {
     match work {
         SessionWork::Command(c) => format!("running {c}"),
@@ -1103,7 +1113,7 @@ fn opening(work: &SessionWork, branch: &str, base: &Rev) -> String {
     }
 }
 
-/// 97: a result that could not be kept on the worktree is said on stderr,
+/// A result that could not be kept on the worktree is said on stderr,
 /// and changes neither the run's exit nor what it printed.
 fn unkept(kept: Result<()>) {
     if let Err(e) = kept {
@@ -1114,7 +1124,8 @@ fn unkept(kept: Result<()>) {
 }
 
 /// Every check the run named reported and passed, within its time limit;
-/// a check failed by a task it depends on is no pass (15, 114, 149).
+/// a check failed by a task it depends on is no
+/// pass (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
 fn passed(report: &RunReport) -> bool {
     !report.timed_out && report.not_run.is_empty() && !report.failed()
 }
@@ -1125,11 +1136,11 @@ mod tests {
     use sluice_core::session::SessionWork;
     use sluice_seams::Rev;
 
-    /// The exec-checks spec's "A worktree behind its branch" and "No
-    /// history in common" (36, 70; design D6): a run opens with where the
-    /// worktree left its branch, and the branch's revision where it moved
-    /// on past it; a head that shares no history with the branch runs
-    /// every required check, and says so.
+    /// A worktree behind its branch, and no history in common: a run opens
+    /// with where the worktree left its branch, and the branch's revision
+    /// where it moved on past it; a head that shares no history with the
+    /// branch runs every required check, and says
+    /// so (`an-uncovered-revision-runs-every-required-check`).
     #[test]
     fn a_run_opens_with_where_the_worktree_left_its_branch() {
         let (cut, now) = (Rev("1a2b3c4d5e".into()), Rev("9f8e7d6c5b".into()));
@@ -1156,7 +1167,7 @@ mod tests {
         );
     }
 
-    /// 92: a run not recorded because its worktree changed names what
+    /// A run not recorded because its worktree changed names what
     /// changed, up to five paths, and says a check may have written them.
     #[test]
     fn a_changed_worktree_is_named_without_blame() {

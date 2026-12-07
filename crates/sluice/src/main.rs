@@ -15,25 +15,22 @@ use sluice::{run, Cli, Command, Driven, Following, Pause, Skipped, Sleep};
 use sluice_core::{Clock, SystemClock};
 
 fn main() {
-    // 135: what a `sluice run` this process started afresh from handed it,
-    // read first, before any thread or child starts, and taken out of the
-    // environment so no child inherits it (record 0107; design D4).
+    // What a `sluice run` this process started afresh from handed it, read
+    // first, before any thread or child starts, and taken out of the
+    // environment so no child inherits it.
     let handed = HandOver::take().unwrap_or_else(|e| {
         eprintln!("sluice: {e:#}");
         std::process::exit(3);
     });
-    // 135: what a `sluice daemon` this process started afresh from in
-    // place handed it, its start lock and its socket, or what a host
-    // process that hands over to it handed it, each variable taken out of
-    // the environment beside the hand-over's, so no child inherits it
-    // (design D6 of `sluice-runs-as-a-daemon` and of
-    // `sluice-host-runs-on-a-tokio-edge`).
+    // What a `sluice daemon` this process started afresh from in place
+    // handed it, its start lock and its socket, or what a host process that
+    // hands over to it handed it, each variable taken out of the
+    // environment beside the hand-over's, so no child inherits it.
     let carried = sluice::host_process::take_carried();
     raise_open_files();
     // The run as it started, which a `sluice run` starts afresh as: its
     // environment before telemetry takes anything out of it, its
-    // executable through every link, and its command line (151; rule
-    // core.53; design D3).
+    // executable through every link, and its command line.
     let started = Started {
         env: std::env::vars_os().collect(),
         program: std::env::current_exe()
@@ -48,9 +45,9 @@ fn main() {
         let _ = e.print();
         std::process::exit(code);
     });
-    // 153 (design D1): the trace context the command was started under,
-    // read once from the environment it started with, which names only
-    // where its span nests.
+    // The trace context the command was started under, read once from the
+    // environment it started with, which names only where its span nests
+    // (`a-command-nests-its-span-under-its-callers-trace-context`).
     let cli = Cli {
         caller: Caller::read(started.env.iter().map(|(k, v)| (k, v))),
         ..cli
@@ -65,8 +62,7 @@ fn main() {
         return;
     }
     // `sluice host --stop` asks the host process of this state folder to
-    // end, and returns once it has exited (spec host-process, "A command
-    // stops sluice host and waits for its end").
+    // end, and returns once it has exited.
     if let Some(Command::Host { stop: true }) = &cli.command {
         match sluice::host_process::client::Client::host().and_then(|c| c.stop()) {
             Ok(()) => std::process::exit(0),
@@ -77,7 +73,7 @@ fn main() {
         }
     }
     // The host process needs no repository: it holds every repository its
-    // index names (135; design D1).
+    // index names.
     if let Some(Command::Host { .. } | Command::Daemon) = &cli.command {
         // A host process keeps no descriptor that its starter's caller
         // left open (`nothing-detached@f807c7f5fcea`).
@@ -93,7 +89,7 @@ fn main() {
         }
     }
     // `sluice daemon` is the host process kept running, and needs no
-    // repository either (137; design D1 of `sluice-runs-as-a-daemon`).
+    // repository either.
     if let Some(Command::Daemon) = &cli.command {
         match sluice::host_process::daemon(cli.choices(), carried) {
             Ok(code) => std::process::exit(code),
@@ -104,8 +100,7 @@ fn main() {
         }
     }
     drop(carried);
-    // `sluice hand-over` needs no repository: it asks the host process
-    // (the change `sluice-host-owns-its-workers`, design D5).
+    // `sluice hand-over` needs no repository: it asks the host process.
     if let Some(Command::HandOver) = &cli.command {
         let asked = sluice::host_process::client::Client::host().and_then(|c| c.hand_over_here());
         match asked {
@@ -146,10 +141,9 @@ fn main() {
     // unless git asks for the decision. Whatever the hook decides, it
     // reads the whole transaction first: git runs it with SIGPIPE
     // ignored, so a writer that met the pipe closed, the shim's `printf`
-    // among them, would say so on the caller's terminal (124). It asks
-    // `sluice host`, and binds no repository (the change
-    // `the-git-hook-asks-sluice-host`, design D1). No command puts the
-    // hook back: `sluice host` does, for each request (design D4).
+    // among them, would say so on the caller's terminal. It asks `sluice
+    // host`, and binds no repository (`the-git-hook-asks-sluice-host`). No
+    // command puts the hook back: `sluice host` does, for each request.
     if let Some(Command::Hook { name, state }) = &cli.command {
         std::process::exit(sluice::protect::hook(
             name,
@@ -159,24 +153,22 @@ fn main() {
         ));
     }
     // A read, a change, a watch, a wait or a session's command is asked of
-    // sluice's host process, and binds no repository (the change
-    // `sluices-clients-reach-sluice-host-alone`, design "The client half of
-    // `main` moves into the library").
+    // sluice's host process, and binds no repository
+    // (`clients-never-fetch-or-start-a-tool`).
     if let Some(code) = sluice::asks::run(&cli, &mut std::io::stdout(), &mut std::io::stderr()) {
         std::process::exit(code);
     }
     let retry = Arc::new(retry(&cli));
-    // Each program this command runs, in its own process group with no
-    // record, as on main (the change `sluice-runs-on-the-residents-skeleton`).
+    // Each program this command runs, as std's `Command` runs it, in the
+    // command's own process group, with no record in sluice's state folder.
     let programs = sluice::programs::Programs::of_command();
     // The host's own settings, read once: telemetry starts from them before
     // the bound opens on them and before the interrupt handler is set, so
     // no thread of sluice's runs while telemetry takes the caller's OTLP
-    // variables out (151; record 0106; design D2, D4). A `sluice run`
-    // holds them with the sign of their file, to take a change up between
-    // its passes; one started afresh holds the settings it was handed,
-    // under no sign, so its first look reads the file once (135; record
-    // 0107; design D4 of `a-kept-run-hands-over-what-it-cannot-take-up`).
+    // variables out. A `sluice run` holds them with the sign of their file,
+    // to take a change up between its passes; one started afresh holds the
+    // settings it was handed, under no sign, so its first look reads the
+    // file once.
     let (read, handed) = match (&cli.command, handed) {
         (Some(Command::Run { .. }), Some(doc)) => (
             HostSettings::read_handed(&doc.settings)
@@ -197,10 +189,9 @@ fn main() {
             std::process::exit(3);
         }
     };
-    // Record 0119 (design D11): a sign job's record writes the records as
-    // the app its environment names; a CodeBuild pool's sign build reads
-    // them, and fetches the combination, as it too (design D2 of the change
-    // `a-codebuild-fleet-runs-a-queues-checks`).
+    // A sign job's record writes the records as the app its environment
+    // names; a CodeBuild pool's sign build reads them, and fetches the
+    // combination, as that app too.
     let instance = match &cli.command {
         Some(Command::Job {
             command:
@@ -217,7 +208,7 @@ fn main() {
         &sluice::profiles::checks::hostname(),
         std::env::vars(),
     );
-    // ADR 0014: telemetry that cannot start is reported and left off.
+    // Telemetry that cannot start is reported and left off.
     let telemetry = if settings.send {
         match Telemetry::start(&settings) {
             Ok(t) => Some(t),
@@ -230,18 +221,15 @@ fn main() {
         None
     };
     // A kept `sluice run` follows sluice's host process on a subscription,
-    // and binds no repository (the change `sluice-host-answers-every-read`,
-    // design D8).
+    // and binds no repository.
     if let (Some(Command::Run { rounds }), Some(settings)) = (&cli.command, held) {
         let code = keep(&cli, *rounds, settings, started, handed, telemetry.as_ref());
         finish(telemetry);
         std::process::exit(code);
     }
     // A pool's job alone opens a repository in its own process: its
-    // machine runs no `sluice host` (the change
-    // `sluices-clients-reach-sluice-host-alone`, design "The setup commands
-    // are asks of sluice host"). Every other command was asked of `sluice
-    // host` above.
+    // machine runs no `sluice host`. Every other command was asked of
+    // `sluice host` above.
     if !matches!(cli.command, Some(Command::Job { .. })) {
         let e = anyhow::anyhow!(
             "`{}` is asked of sluice's host process, and opens no repository itself",
@@ -256,16 +244,15 @@ fn main() {
         let program = std::env::current_exe()?;
         let programs = programs.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let bound = Bound::open_with(&dir, program, instance, retry.clone(), programs)?;
-        // Design D17: a command asks sluice's host process for results.
+        // A command asks sluice's host process for results.
         let bound = Bound {
             state: bound.state.map(|records| {
                 records.reading_results(sluice::profiles::records::ResultsFrom::Asked)
             }),
             ..bound
         };
-        // Record 0119 (design D11; rule core.49): a pool's job is its
-        // runner's one work, and holds its run's room in its own process,
-        // of no host's bound.
+        // A pool's job is its runner's one work, and holds its run's room in
+        // its own process, of no host's bound.
         let common = bound.branch.common_dir()?;
         Ok(Bound {
             tests: bound
@@ -333,10 +320,10 @@ fn main() {
 /// far as the system lets one process open (macOS's
 /// `kern.maxfilesperproc`), before sluice reads or starts anything, so a
 /// supervisor's low default, launchd's 256 among them, holds neither
-/// sluice nor the runs it starts, which inherit the raised limit (135;
-/// record 0126; rule core.59). A soft limit already at its hard limit is
-/// left as it is. Where the system refuses, sluice goes on under the
-/// limit it was given and says so.
+/// sluice nor the runs it starts, which inherit the raised limit
+/// (`every-sluice-process-raises-its-open-files-limit`). A soft limit
+/// already at its hard limit is left as it is. Where the system refuses,
+/// sluice goes on under the limit it was given and says so.
 fn raise_open_files() {
     if let Err(e) = rlimit::increase_nofile_limit(u64::MAX) {
         eprintln!("sluice: warning: the limit on open files stays as sluice was started with: {e}");
@@ -353,9 +340,8 @@ fn finish(telemetry: Option<Telemetry>) {
 /// What a `sluice run` keeps to bind its repository afresh: the folder it
 /// opened it from, the executable that supervises its check runs, the
 /// host's settings it holds with their file's sign, and the retry policy
-/// its calls to a remote run under (134, 135); and, to start itself
-/// afresh, the run as it started and what it was handed where it started
-/// afresh itself (135; record 0107; design D3, D4).
+/// its calls to a remote run under; and, to start itself afresh, the run
+/// as it started and what it was handed where it started afresh itself.
 struct Kept {
     dir: PathBuf,
     settings: HostSettings,
@@ -363,9 +349,9 @@ struct Kept {
     handed: Option<HandOver>,
 }
 
-/// A kept `sluice run` of the folder it runs in: its exit. 153 (design
-/// D2): it goes through no `run`, and is one span in its caller's trace
-/// all the same.
+/// A kept `sluice run` of the folder it runs in: its exit. It goes through
+/// no `run`, and is one span in its caller's trace all the same
+/// (`a-command-nests-its-span-under-its-callers-trace-context`).
 fn keep(
     cli: &Cli,
     rounds: Option<usize>,
@@ -404,10 +390,10 @@ fn keep(
     }
 }
 
-/// The run as it started, which it starts afresh as (design D3): its
-/// environment before telemetry took the caller's OTLP variables out of
-/// it, the executable it started as resolved through every link, or why
-/// that could not be read, and its arguments.
+/// The run as it started, which it starts afresh as: its environment
+/// before telemetry took the caller's OTLP variables out of it, the
+/// executable it started as resolved through every link, or why that
+/// could not be read, and its arguments.
 struct Started {
     env: Vec<(OsString, OsString)>,
     program: Result<PathBuf, String>,
@@ -415,13 +401,12 @@ struct Started {
 }
 
 /// A kept `sluice run`, a follower of sluice's host process, one pass at a
-/// time, looking at the host's settings between two passes (135; record
-/// 0107; rule core.54; design D11). It holds nothing its settings decide
-/// but its own telemetry: a change that moves `[telemetry]` it takes up by
-/// starting itself afresh, carrying the passes it followed and what it
-/// said, once the new settings bind; any other change is nothing for it to
-/// take up. A file gone, unreadable or refused leaves it on what it holds,
-/// said once.
+/// time, looking at the host's settings between two passes. It holds
+/// nothing its settings decide but its own telemetry: a change that moves
+/// `[telemetry]` it takes up by starting itself afresh, carrying the passes
+/// it followed and what it said, once the new settings bind; any other
+/// change is nothing for it to take up. A file gone, unreadable or refused
+/// leaves it on what it holds, said once.
 fn keep_running(
     mut kept: Kept,
     rounds: Option<usize>,
@@ -450,8 +435,8 @@ fn keep_running(
             following
         }
     };
-    // Design D8 of `sluice-host-answers-every-read`: a subscription of its
-    // folder as `run`, on the host process's socket, with no binding.
+    // A subscription of its folder as `run`, on the host process's socket,
+    // with no binding.
     let process = sluice::host_process::Socketed::default();
     let mut runner =
         sluice::subscriber::Runner::new(&process, None, kept.dir.clone(), following.tick());
@@ -466,8 +451,8 @@ fn keep_running(
             ))
         };
         // A change it takes up only by starting afresh that it could not
-        // start afresh for said once with the tables (rule core.54; design
-        // D5).
+        // start afresh for is said once, with the tables, and the run keeps
+        // the settings it holds.
         let not_afresh = |tables: &[&str], cause: &str, why: &str| {
             sluice::telemetry::warn(&format!(
                 "sluice: warning: {file} changed {}, which this sluice run takes up only by \
@@ -499,9 +484,9 @@ fn keep_running(
 
 /// Start this `sluice run` afresh in its own process, as it `started`,
 /// handing it `text`, the settings it read and bound, the `tables` that
-/// changed, and the passes `following` followed and what it said (135;
-/// record 0107; design D11). It returns only where the start failed, with
-/// why; the run then follows on, holding all it held.
+/// changed, and the passes `following` followed and what it said. It
+/// returns only where the start failed, with why; the run then follows
+/// on, holding all it held.
 fn start_afresh(
     started: &Started,
     following: &Following,
@@ -523,20 +508,21 @@ fn start_afresh(
 
 /// The folder the repository is opened from: the one the command runs
 /// in, so none takes a folder below a worktree's top for the worktree.
-/// `sluice equip`, which equips the worktree holding its folder (147), runs
-/// in sluice's host process, which finds the worktree's top.
+/// `sluice equip`, which equips the worktree holding its folder, runs in
+/// sluice's host process, which finds the worktree's top.
 fn repository_dir() -> anyhow::Result<PathBuf> {
     Ok(std::env::current_dir()?)
 }
 
-/// The retry policy every call to a remote runs under (134): a wait's five
+/// The retry policy every call to a remote runs under
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`): a wait's five
 /// minutes, ending at its `--timeout`, for a waiting submit and `sluice
 /// wait`, and thirty seconds for anything else. A spent allowance is
 /// waited out by a waiting submit and `sluice wait` within their
 /// `--timeout`, and by any other command but a round of `sluice run` or
 /// `sluice step` and a submit that does not wait, which stop on it at
-/// once (134 as amended 2026-10-28; the user, 2026-10-28). Tests that run
-/// the binary set `SLUICE_RETRY_SLEEP=record` to skip its pauses.
+/// once (the user, 2026-10-28). Tests that run the binary set
+/// `SLUICE_RETRY_SLEEP=record` to skip its pauses.
 fn retry(cli: &Cli) -> Policy {
     let policy = match &cli.command {
         Some(Command::Wait { timeout, .. }) => Policy::waiting(timeout.map(|t| Instant::now() + t)),

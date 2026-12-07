@@ -1,15 +1,18 @@
 //! The policy: `.config/sluice.toml`, read from the branch's current
-//! revision (56, 27; ADR 0007; rule core.15).
+//! revision (`a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`,
+//! `a-branchs-gate-is-read-from-its-current-revision`).
 //!
 //! The core gives `[tests]` and `[checkout]` no meaning: they name the
 //! profiles that bind the check and place seams and their settings, which
-//! the core passes on (52; rule core.1). It reads the `[branches]` tables,
-//! the gate of each branch, and `[executor]`, the limits a run is held to
-//! (83). Two readers read only which branches are guarded and where
-//! their records are, [`Policy::guarding`]: branch protection, and the
-//! routing that decides which remote a branch is on, so a revision
-//! refused elsewhere in its policy still says where its branch is (124;
-//! ADRs 0059, 0069).
+//! the core passes on (`each-seam-is-bound-by-naming-one-profile`). It
+//! reads the `[branches]` tables, the gate of each branch, and
+//! `[executor]`, the limits a run is held to. Two readers read only which
+//! branches are guarded and where their records are,
+//! [`Policy::guarding`]: branch protection, and the routing that decides
+//! which remote a branch is on, so a revision refused elsewhere in its
+//! policy still says where its branch is
+//! (`the-protection-passes-what-it-cannot-read-said-once`,
+//! `the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -33,21 +36,22 @@ pub struct Policy {
     /// Patterns of branch names and their gates, in the order written.
     pub branches: Vec<(String, Rules)>,
     /// `[landing] subject`: a landing commit's first line, with `{id}`,
-    /// `{from}`, `{agent}` and `{to}` filled in (23). `{from}` is what
-    /// lands: the submit's subject, or the branch submitted where it gave
-    /// none.
+    /// `{from}`, `{agent}` and `{to}` filled in. `{from}` is what lands:
+    /// the submit's subject, or the branch submitted where it gave none.
     pub landing_subject: String,
-    /// `[preview]`: how a preview of this revision is brought up
-    /// (previews-1 clauses 98, 99); `None` when the table is absent.
+    /// `[preview]`: how a preview of this revision is brought up; `None`
+    /// when the table is absent.
     pub preview: Option<Preview>,
-    /// `[systems]`: what a run may execute on, by name (85, 86).
+    /// `[systems]`: what a run may execute on, by name
+    /// (`a-pass-on-one-system-never-stands-for-another`).
     pub systems: BTreeMap<String, System>,
-    /// `[signers]`: who may sign runs, and the most each may claim (78,
-    /// 79). A policy with signers keeps every branch with a `remote` on
-    /// its remote (C.6).
+    /// `[signers]`: who may sign runs, and the most each may claim
+    /// (`a-claim-counts-only-when-its-signer-may-make-it`). A policy with
+    /// signers keeps every branch with a `remote` on its remote.
     pub signers: BTreeMap<String, Signer>,
     /// `[pools]`, in the order written: where the lead starts the runs no
-    /// standing executor can take (88, 107).
+    /// standing executor can take
+    /// (`a-pool-gets-a-run-only-when-no-live-host-has-room`).
     pub pools: Vec<Pool>,
     /// What the policy says that sluice reads differently than it is
     /// written, for `sluice status` to show.
@@ -55,28 +59,28 @@ pub struct Policy {
 }
 
 /// `[systems.<name>]`: a processor architecture and operating system, as
-/// the toolchain names them (85).
+/// the toolchain names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
     pub os: String,
     pub arch: String,
 }
 
-/// `[signers.<name>]` (78, 79): one identity, which the records seam's
-/// profile reads and the core does not, and the claims it may make.
+/// `[signers.<name>]`: one identity, which the records seam's profile
+/// reads and the core does not, and the claims it may make.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signer {
     /// The identity's kind, the one key of the table that is not a claim,
     /// and its value.
     pub identity: (String, Setting),
-    /// Whether its runs may be read as confined (29, 79).
+    /// Whether its runs may be read as confined.
     pub confined: bool,
     /// The systems its runs may claim; `None` for every system.
     pub systems: Option<Vec<String>>,
 }
 
 impl Signer {
-    /// 79: whether a run it signed may claim `system`.
+    /// Whether a run it signed may claim `system`.
     pub fn may_claim(&self, system: &str) -> bool {
         self.systems
             .as_ref()
@@ -84,9 +88,8 @@ impl Signer {
     }
 }
 
-/// `[pools.<name>]` (88, 107): a job service the check seam's launched
-/// profile drives, the signer its jobs sign as, and its runner for each
-/// system.
+/// `[pools.<name>]`: a job service the check seam's launched profile
+/// drives, the signer its jobs sign as, and its runner for each system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pool {
     pub name: String,
@@ -98,7 +101,7 @@ pub struct Pool {
 }
 
 /// `[preview]`: what brings a preview of the revision up, and the
-/// addresses a person opens (previews-1 clauses 98, 99).
+/// addresses a person opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preview {
     /// The command, first word first: a list, or a string run by `sh -c`.
@@ -114,67 +117,68 @@ pub struct Preview {
 /// A conventional commit's subject by default.
 pub const LANDING_SUBJECT: &str = "chore(land): #{id} {from}";
 
-/// How a flaky key reads (19).
+/// How a flaky key reads
+/// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flaky {
     Pass,
     Fail,
 }
 
-/// One branch's gate (27).
+/// One branch's gate (`a-branchs-gate-is-its-policys`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rules {
     pub required: Vec<String>,
-    /// ADR 0050: the line of `.config/sluice.toml` each of `required` is
-    /// written on, in the same order, so a refusal can name it.
+    /// The line of `.config/sluice.toml` each of `required` is written on,
+    /// in the same order, so a refusal can name it.
     pub required_lines: Vec<usize>,
-    /// The window's upper bound; its lower bound is one (13).
+    /// The window's upper bound; its lower bound is one.
     pub parallel: usize,
-    /// Deepest first, or every candidate (14).
+    /// Deepest first, or every candidate.
     pub batch: bool,
     pub flaky: Flaky,
-    /// How long one candidate's checks may run (66).
+    /// How long one candidate's checks may run.
     pub timeout: Option<Duration>,
     /// How long a passed candidate may wait to land while a deeper one
-    /// holding it is under test (117). `None` holds nothing.
+    /// holding it is under test. `None` holds nothing.
     pub hold: Option<Duration>,
     /// How many more times a checkout's release that failed is tried, one
-    /// a round, before it is held (123).
+    /// a round, before it is held.
     pub release_retries: u32,
-    /// Which results satisfy the gate (27 to 29): on a branch whose
-    /// records are on its remote, signer names (78); otherwise
-    /// `confined` and executor kinds.
+    /// Which results satisfy the gate: on a branch whose records are on
+    /// its remote, signer names; otherwise `confined` and executor kinds.
     pub trust: Vec<String>,
     /// Whether the branch's records are on its remote: it names a
-    /// `remote`, and the policy names signers (C.6).
+    /// `remote`, and the policy names signers.
     pub signed: bool,
     /// Whether only confined runs count, on a branch whose records are
-    /// on its remote (29, 79).
+    /// on its remote.
     pub confined: bool,
     /// The systems every required check must pass on; empty for any one
-    /// system (86).
+    /// system (`a-pass-on-one-system-never-stands-for-another`).
     pub systems: Vec<String>,
-    /// The systems one check must pass on, in place of `systems` (86).
+    /// The systems one check must pass on, in place of `systems`.
     pub systems_for: BTreeMap<String, Vec<String>>,
     /// On a branch whose records are on its remote, what each signer it
-    /// trusts may claim (79): whether confined, and its systems.
+    /// trusts may claim: whether confined, and its systems.
     pub claims: BTreeMap<String, (bool, Option<Vec<String>>)>,
-    /// The git remote the branch lives on (C.4, C.7): read by fetch and
-    /// landed by a leased push. `None` for a local branch.
+    /// The git remote the branch lives on: read by fetch and landed by a
+    /// leased push. `None` for a local branch.
     pub remote: Option<String>,
-    /// C.7 `pull_requests`: the branch takes its work as pull requests on
-    /// its remote, submitted once these conditions hold. `None` for a
-    /// branch whose work is submitted straight from a session's place.
+    /// `pull_requests`: the branch takes its work as pull requests on its
+    /// remote, submitted once these conditions hold. `None` for a branch
+    /// whose work is submitted straight from a session's place.
     pub pull_requests: Option<PullRequests>,
-    /// 137 (design D22): the branch takes pull requests and the policy
-    /// names no `[signers]`, so its records are each host's own and no
-    /// host keeps it on its remote to take them in: [`Policy::rules_for`]
-    /// refuses this branch alone.
+    /// The branch takes pull requests and the policy names no `[signers]`,
+    /// so its records are each host's own and no host keeps it on its
+    /// remote to take them in: [`Policy::rules_for`] refuses this branch
+    /// alone (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
     pub unkept: bool,
 }
 
-/// 137 (design D22): a branch that takes pull requests on records each
-/// host keeps, refused alone, naming the branch and its remote.
+/// A branch that takes pull requests on records each host keeps, refused
+/// alone, naming the branch and its remote
+/// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoIntake {
     pub branch: String,
@@ -195,39 +199,41 @@ impl std::fmt::Display for NoIntake {
 
 impl std::error::Error for NoIntake {}
 
-/// C.7 `pull_requests`: what a pull request into the branch meets before
-/// its driver submits it (27). Read from the branch's revision (56), so a
-/// pull request cannot loosen its own.
+/// `pull_requests`: what a pull request into the branch meets before its
+/// driver submits it. Read from the branch's revision, so a pull request
+/// cannot loosen its own
+/// (`a-branchs-gate-is-read-from-its-current-revision`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PullRequests {
     /// Approving reviews on the pull request's current head.
     pub reviews: u32,
     /// Checks other systems post on its head, by name, each to have passed.
     pub checks: Vec<String>,
-    /// ADR 0044: how many of the last lines of a failed check's output a
-    /// pull request's report posts, scrubbed; `None` posts none, only
-    /// where the output is kept.
+    /// How many of the last lines of a failed check's output a pull
+    /// request's report posts, scrubbed; `None` posts none, only where the
+    /// output is kept.
     pub log_lines: Option<usize>,
 }
 
-/// C.5, ADR 0044: the name of the check sluice posts on a request's head,
-/// and the prefix of its checks of each task, `sluice / <task>`, which the
-/// pull request driver posts under.
+/// The name of the check sluice posts on a request's head, and the prefix
+/// of its checks of each task, `sluice / <task>`, which the pull request
+/// driver posts under.
 pub const OWN_CHECK: &str = "sluice";
 
 /// What `trust` may list on a branch whose records are this host's.
 const TRUSTS: [&str; 4] = ["confined", "open", "sandbox", "container"];
 
 impl Rules {
-    /// 28: whether a ran result's executor satisfies the gate.
+    /// Whether a ran result's executor satisfies the gate.
     pub fn trusts_run(&self, kind: &str, confined: bool) -> bool {
         self.trust.iter().any(|t| t == kind) || (confined && self.trusts("confined"))
     }
 
-    /// 78, 79: whether a result signed by `signer`, claiming `confined`
-    /// on `system`, counts for a branch whose records are on its remote:
-    /// the branch trusts the signer, and every claim it relies on is one
-    /// the signer may make.
+    /// Whether a result signed by `signer`, claiming `confined` on
+    /// `system`, counts for a branch whose records are on its remote: the
+    /// branch trusts the signer, and every claim it relies on is one the
+    /// signer may make (`a-run-counts-only-through-a-signer-the-gate-trusts`,
+    /// `a-claim-counts-only-when-its-signer-may-make-it`).
     pub fn trusts_signed(&self, signer: &str, confined: bool, system: Option<&str>) -> bool {
         let Some((may_confine, _)) = self.claims.get(signer) else {
             return false;
@@ -238,13 +244,13 @@ impl Rules {
         self.may_claim(signer, system)
     }
 
-    /// 79 (boomdrive-design's ruling of 2026-11-16 on the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): whether `signer`, one the
-    /// gate trusts, may claim a run of `system`, `None` for a run naming
-    /// none: every system where it names none, those it names otherwise,
-    /// and none at all where it names an empty list, whatever the run's
-    /// system. Such a signer's hosts lead a branch held on its remote and
-    /// claim, and count for, nothing of it.
+    /// Whether `signer`, one the gate trusts, may claim a run of `system`,
+    /// `None` for a run naming none: every system where it names none,
+    /// those it names otherwise, and none at all where it names an empty
+    /// list, whatever the run's system
+    /// (`a-signer-with-no-systems-claims-no-run`). Such a signer's hosts
+    /// lead a branch held on its remote and claim, and count for, nothing
+    /// of it.
     pub fn may_claim(&self, signer: &str, system: Option<&str>) -> bool {
         match (self.claims.get(signer), system) {
             (None, _) => false,
@@ -259,16 +265,16 @@ impl Rules {
         self.trust.iter().any(|t| t == what)
     }
 
-    /// 29: whether a run of the executor `kind` can ever satisfy the gate:
-    /// only a container is confined today. On a branch whose records are
-    /// on its remote, what satisfies the gate is a signer's (78), so no
-    /// executor kind rules a run out.
+    /// Whether a run of the executor `kind` can ever satisfy the gate: only
+    /// a container is confined today. On a branch whose records are on its
+    /// remote, what satisfies the gate is a signer's, so no executor kind
+    /// rules a run out.
     pub fn satisfiable_by(&self, kind: &str) -> bool {
         self.signed || self.trusts(kind) || (kind == "container" && self.trusts("confined"))
     }
 
-    /// 86: the systems a pass of `check` must come from; empty for any
-    /// one system.
+    /// The systems a pass of `check` must come from; empty for any one
+    /// system (`a-pass-on-one-system-never-stands-for-another`).
     pub fn systems_of(&self, check: &str) -> &[String] {
         self.systems_for.get(check).unwrap_or(&self.systems)
     }
@@ -277,7 +283,8 @@ impl Rules {
 impl Default for Rules {
     /// What a table leaves out: every candidate, a window of one to four,
     /// a flaky key read as failed, an hour per candidate, and every run
-    /// sluice starts trusted, no replay (ADR 0015).
+    /// sluice starts trusted, no replay
+    /// (`a-policy-with-no-trust-trusts-its-hosts-runs-or-no-signer`).
     fn default() -> Self {
         Rules {
             required: Vec::new(),
@@ -368,8 +375,7 @@ struct ExecutorForm {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RulesForm {
-    /// Each entry with where it is written, so a refusal can name its
-    /// line (ADR 0050).
+    /// Each entry with where it is written, so a refusal can name its line.
     #[serde(default)]
     required: Vec<toml::Spanned<String>>,
     parallel: Option<i64>,
@@ -384,7 +390,8 @@ struct RulesForm {
     confined: Option<bool>,
     systems: Option<Vec<String>>,
     systems_for: Option<BTreeMap<String, Vec<String>>>,
-    // The host's, never a branch's (74): read only to refuse them by name.
+    // The host's, never a branch's: read only to refuse them by name
+    // (`what-is-the-hosts-is-set-in-the-hosts-own-settings`).
     lease: Option<toml::Value>,
     alive: Option<toml::Value>,
 }
@@ -402,11 +409,12 @@ impl Policy {
     pub fn parse(text: &str) -> Result<Policy> {
         let form: FileForm = toml::from_str(text).context("reading .config/sluice.toml")?;
         let tests = settings(form.tests, "[tests]")?;
-        // 35, 71; ADR 0049: the checkout cache was the statement's, not a
-        // profile's, and the statement no longer has it, so the core reads
-        // this one word of `[checkout]`: a policy that still declares it is
-        // refused, saying what replaced it, so no repository's checks start
-        // cold with no word to anyone.
+        // The checkout cache was once sluice's own, not a profile's, and
+        // the host's shared caches replaced it
+        // (`shared-caches-are-the-hosts-and-change-no-outcome`), so the
+        // core reads this one word of `[checkout]`: a policy that still
+        // declares it is refused, saying what replaced it, so no
+        // repository's checks start cold with no word to anyone.
         if form.checkout.contains_key("cache") {
             bail!(
                 "[checkout] declares a cache, which sluice no longer keeps: a checkout starts \
@@ -501,9 +509,7 @@ impl Policy {
             let Some(s) = signers.get(&signer) else {
                 bail!("{at} signs as {signer:?}, which [signers] does not name");
             };
-            // 88, 107; record 0119 (design D1 of the change
-            // `a-codebuild-fleet-runs-a-queues-checks`): a pool's kind
-            // decides the kind of signer its jobs sign as.
+            // A pool's kind decides the kind of signer its jobs sign as.
             if !POOL_SIGNERS.contains(&(kind.0.as_str(), s.identity.0.as_str())) {
                 bail!(
                     "{at} is a {} pool and its signer {signer} is a {} signer; {}",
@@ -588,9 +594,10 @@ impl Policy {
                 None if signed => Vec::new(),
                 None => d.trust,
             };
-            // 108: the cache supplies outputs and decides nothing; refusing
-            // the word would refuse the policy a branch already holds
-            // (core.15), so it is read as absent.
+            // The cache supplies outputs and decides nothing
+            // (`a-replay-counts-only-through-a-trusted-pass-for-its-key`);
+            // refusing the word would refuse the policy a branch already
+            // holds, so it is read as absent.
             if trust.iter().any(|t| t == "cache") {
                 trust.retain(|t| t != "cache");
                 warnings.push(format!(
@@ -643,9 +650,9 @@ impl Policy {
                         ),
                     },
                     checks: {
-                        // 113, record 0119 (design D11): a head's runs count
-                        // by key through sluice; its own check is no other
-                        // system's.
+                        // A head's runs count by key through sluice
+                        // (`a-pull-requests-head-run-counts-by-its-key`);
+                        // its own check is no other system's.
                         let own = format!("{OWN_CHECK} / ");
                         if let Some(c) = p
                             .checks
@@ -742,16 +749,18 @@ impl Policy {
         })
     }
 
-    /// 124: the policy only as far as guarding needs, which is as far as
+    /// The policy only as far as guarding needs, which is as far as
     /// deciding which remote a branch is on needs: each `[branches]`
     /// pattern in the order written, with the default gate and its
     /// `remote`, and the names `[signers]` gives, so that
-    /// `signers.is_empty()` says what it says in [`Policy::parse`] (C.6).
-    /// Every other table and field, known or not, is passed over, and the
-    /// rest of the policy is its defaults. It has two callers, branch
-    /// protection (ADR 0059) and the routing of a branch to its remote
-    /// (ADR 0069); the policy is read whole, with [`Policy::parse`], at
-    /// the revision a branch's gate is read from (56).
+    /// `signers.is_empty()` says what it says in [`Policy::parse`]. Every
+    /// other table and field, known or not, is passed over, and the rest
+    /// of the policy is its defaults. It has two callers, branch protection
+    /// (`the-protection-passes-what-it-cannot-read-said-once`) and the
+    /// routing of a branch to its remote
+    /// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`);
+    /// the policy is read whole, with [`Policy::parse`], at the revision a
+    /// branch's gate is read from.
     pub fn guarding(text: &str) -> Result<Policy> {
         let form: GuardingForm = toml::from_str(text).context("reading .config/sluice.toml")?;
         let mut written: Vec<_> = form.branches.into_iter().collect();
@@ -810,7 +819,8 @@ impl Policy {
     /// pattern with the most literal characters. `None` when no table
     /// names the branch, which is then not sluice's to land on.
     /// A branch that takes pull requests on records each host keeps is
-    /// refused alone, with [`NoIntake`]'s words (137; design D22).
+    /// refused alone, with [`NoIntake`]'s words
+    /// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
     pub fn rules_for(&self, branch: &str) -> Result<Option<&Rules>> {
         let Some(i) = self.table_for(branch)? else {
             return Ok(None);
@@ -828,7 +838,7 @@ impl Policy {
 
     /// The remote the table that gives `branch` its gate names, whatever
     /// [`Policy::rules_for`] refuses of the table: what routing reads
-    /// (core.27; design D22).
+    /// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
     pub fn remote_of(&self, branch: &str) -> Result<Option<String>> {
         Ok(self
             .table_for(branch)?
@@ -971,17 +981,15 @@ fn strings(v: toml::Value, at: &str) -> Result<Vec<String>> {
     }
 }
 
-/// Each kind of pool and the kind of signer its jobs sign as (88, 107;
-/// record 0119): a forge's job keylessly as its workflow, a CodeBuild
-/// fleet's sign build with its key in KMS.
+/// Each kind of pool and the kind of signer its jobs sign as: a forge's
+/// job keylessly as its workflow, a CodeBuild fleet's sign build with its
+/// key in KMS.
 pub const POOL_SIGNERS: &[(&str, &str)] = &[("github", "github"), ("codebuild", "kms")];
 
-/// `[signers.<name>] kms = { key, public }` (78; record 0119, design D1 of
-/// the change `a-codebuild-fleet-runs-a-queues-checks`): `key` a key's ARN,
-/// which timber's key-service signer takes as the signer's one name (timber
-/// record 0017), and `public` its public half as KMS's `GetPublicKey`
-/// answers it, read here by its form alone; the records profile reads the
-/// key itself.
+/// `[signers.<name>] kms = { key, public }`: `key` a key's ARN, which
+/// timber's key-service signer takes as the signer's one name, and
+/// `public` its public half as KMS's `GetPublicKey` answers it, read here
+/// by its form alone; the records profile reads the key itself.
 fn kms_identity(setting: &Setting, at: &str) -> Result<()> {
     let Setting::Tables(tables) = setting else {
         bail!("{at} must be a table: kms = {{ key = \"arn:aws:kms:…:key/…\", public = \"…\" }}");
@@ -1071,10 +1079,8 @@ fn is_p256_spki(der: &[u8]) -> bool {
     }
 }
 
-/// `[pools.<name>] codebuild = { region, sign }` (88; record 0119, design D1
-/// of the change `a-codebuild-fleet-runs-a-queues-checks`): where the
-/// projects are and the sign project; `runners` names each system's run
-/// project.
+/// `[pools.<name>] codebuild = { region, sign }`: where the projects are
+/// and the sign project; `runners` names each system's run project.
 fn codebuild_pool(setting: &Setting, at: &str) -> Result<()> {
     let Setting::Tables(tables) = setting else {
         bail!("{at} must be a table: codebuild = {{ region = \"…\", sign = \"…\" }}");
@@ -1228,11 +1234,9 @@ batch = true
 hold = "5m"
 "##;
 
-    /// 137, record 0093 as amended 2026-11-08 (design D10 of
-    /// `a-queues-home-is-written-in-its-records`): no key of a branch's
-    /// policy chooses how its queue runs or which host leads it: a branch's
-    /// `runs` and `lead` are each refused naming the key, as any key sluice
-    /// does not know is.
+    /// No key of a branch's policy chooses how its queue runs or which host
+    /// leads it: a branch's `runs` and `lead` are each refused naming the
+    /// key, as any key sluice does not know is.
     #[test]
     fn no_policy_key_chooses_how_a_queue_runs() {
         for (key, value) in [("runs", "\"daemon\""), ("lead", "\"box\"")] {
@@ -1271,7 +1275,7 @@ hold = "5m"
         assert_eq!(main.trust, ["open", "sandbox", "container"]);
     }
 
-    /// ADR 0050: each required entry keeps the line it is written on.
+    /// Each required entry keeps the line it is written on.
     #[test]
     fn keeps_the_line_of_a_required_entry_on_one_line() {
         let p = Policy::parse(POLICY).unwrap();
@@ -1281,8 +1285,8 @@ hold = "5m"
         assert_eq!(main.required_lines, [17, 17]);
     }
 
-    /// ADR 0050: a `required` array written across lines keeps each
-    /// entry's own line, as switchboard-kit writes it.
+    /// A `required` array written across lines keeps each entry's own line,
+    /// as switchboard-kit writes it.
     #[test]
     fn keeps_the_line_of_each_entry_of_a_required_array_across_lines() {
         let p = Policy::parse(
@@ -1381,8 +1385,7 @@ hold = "5m"
         let main = full.rules_for("main").unwrap().unwrap();
         assert_eq!(main.remote.as_deref(), Some("origin"));
         assert!(main.pull_requests.is_some());
-        // 137 (design D22): kept on origin, so the host that keeps it
-        // takes its pull requests in.
+        // Kept on origin, so the host that keeps it takes its pull requests in.
         assert!(main.signed && !main.unkept);
         let peers = Policy::parse(examples[3].1).unwrap();
         let main = peers.rules_for("main").unwrap().unwrap();
@@ -1395,7 +1398,7 @@ hold = "5m"
     /// tagged `check-static` alone (the user, 2026-12-03) from runs that
     /// signer signed, both kept on `origin`; `main` deepest first, taking
     /// its work as pull requests that wait on nothing beyond the gate,
-    /// which the host that keeps it takes in (137).
+    /// which the host that keeps it takes in.
     #[test]
     fn sluices_own_policy_reads() {
         let p = Policy::parse(include_str!("../../../.config/sluice.toml")).unwrap();
@@ -1430,9 +1433,8 @@ hold = "5m"
         assert!(p.rules_for("unit/x").unwrap().is_none());
     }
 
-    /// 113, record 0119 (design D11): a `pull_requests.checks` entry naming
-    /// sluice's own check, or one of its checks of a task, is refused,
-    /// naming it; another system's check reads.
+    /// A `pull_requests.checks` entry naming sluice's own check, or one of its
+    /// checks of a task, is refused, naming it; another system's check reads.
     #[test]
     fn a_pull_request_table_naming_sluices_own_check_is_refused() {
         let with = |checks: &str| {
@@ -1466,11 +1468,11 @@ hold = "5m"
         );
     }
 
-    /// 137, 56, S64 (design D22): a branch that takes pull requests on
-    /// records each host keeps is refused alone, naming the branch, its
-    /// remote and `[signers]`; every other branch reads, and the refused
-    /// branch's remote still reads for routing. Once the policy names
-    /// signers, it reads.
+    /// A branch that takes pull requests on records each host keeps is
+    /// refused alone, naming the branch, its remote and `[signers]`; every
+    /// other branch reads, and the refused branch's remote still reads for
+    /// routing (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
+    /// Once the policy names signers, it reads.
     #[test]
     fn a_pull_request_table_on_records_each_host_keeps_refuses_its_branch_alone() {
         let unkept = Policy::parse(
@@ -1505,8 +1507,7 @@ hold = "5m"
         assert!(main.signed && !main.unkept && main.pull_requests.is_some());
     }
 
-    /// 23: a landing commit's subject is the policy's, conventional by
-    /// default.
+    /// A landing commit's subject is the policy's, conventional by default.
     #[test]
     fn reads_the_landing_subject() {
         assert_eq!(Policy::parse("").unwrap().landing_subject, LANDING_SUBJECT);
@@ -1516,8 +1517,9 @@ hold = "5m"
         assert!(Policy::parse("[landing]\nsubject = \"#{id\"\n").is_err());
     }
 
-    /// ADR 0036: the tables in the order the file writes them, which the
-    /// overview lists branches by.
+    /// The tables in the order the file writes them, which the overview
+    /// lists branches by
+    /// (`the-overview-orders-branches-by-the-default-branchs-policy`).
     #[test]
     fn keeps_the_branches_tables_in_the_order_written() {
         let p = Policy::parse(
@@ -1530,7 +1532,7 @@ hold = "5m"
         assert_eq!(order, ["zeta", "bolt/*", "alpha"]);
     }
 
-    /// 27 to 29: a gate names the results it trusts.
+    /// A gate names the results it trusts.
     #[test]
     fn reads_what_a_gate_trusts() {
         let p = Policy::parse(
@@ -1546,13 +1548,12 @@ hold = "5m"
         assert!(main.satisfiable_by("sandbox"));
         assert!(!main.satisfiable_by("open"));
         let bolt = p.rules_for("bolt/x").unwrap().unwrap();
-        // 108: `cache` is read as absent, with a warning.
+        // `cache` is read as absent, with a warning.
         assert!(!bolt.trusts("cache") && bolt.trusts_run("open", false));
         assert!(!bolt.satisfiable_by("sandbox"));
         assert_eq!(p.warnings.len(), 1);
         assert!(p.warnings[0].contains("\"cache\"") && p.warnings[0].contains("bolt/*"));
-        // ADR 0015: a table without `trust` takes every run sluice starts,
-        // and no replay.
+        // A table without `trust` takes every run sluice starts, and no replay.
         let default = Policy::parse("[branches.main]\n").unwrap();
         let default = default.rules_for("main").unwrap().unwrap();
         assert!(["open", "sandbox", "container"]
@@ -1562,8 +1563,8 @@ hold = "5m"
         assert!(Policy::parse("[branches.main]\ntrust = [\"anyone\"]\n").is_err());
     }
 
-    /// 52: an array of tables in a profile's table reaches the profile as
-    /// it is written, given no meaning here.
+    /// An array of tables in a profile's table reaches the profile as it is
+    /// written, given no meaning here.
     #[test]
     fn reads_an_array_of_tables_for_a_profile() {
         let p = Policy::parse("[[tests.service]]\nname = \"db\"\nports = [\"5432\"]\n").unwrap();
@@ -1578,7 +1579,7 @@ hold = "5m"
         assert!(Policy::parse("[[tests.service]]\n[[tests.service.inner]]\nx = \"y\"\n").is_err());
     }
 
-    /// C.7: a branch may name the remote it lives on.
+    /// A branch may name the remote it lives on.
     #[test]
     fn reads_a_branchs_remote() {
         let p =
@@ -1592,7 +1593,7 @@ hold = "5m"
         assert!(Policy::parse("[branches.main]\nremote = [\"origin\"]\n").is_err());
     }
 
-    /// C.7: a branch may turn pull requests on, with the conditions a pull
+    /// A branch may turn pull requests on, with the conditions a pull
     /// request meets before it is submitted; only on a remote.
     #[test]
     fn reads_a_branchs_pull_requests() {
@@ -1611,7 +1612,7 @@ hold = "5m"
                 log_lines: None,
             })
         );
-        // ADR 0044: a failed check's output posted only as asked.
+        // A failed check's output posted only as asked.
         let asked = Policy::parse(
             "[signers.a]\nssh = \".config/sluice.signers\"\n\
              [branches.main]\nremote = \"origin\"\ntrust = [\"a\"]\n\
@@ -1671,8 +1672,10 @@ hold = "5m"
         assert!(Policy::parse("[branches.main]\ntimeout = \"soon\"\n").is_err());
     }
 
-    /// 123: how many more times a failed release is tried, 3 where the
-    /// table names none; a negative number is refused, naming the table.
+    /// How many more times a failed release is tried, 3 where the table
+    /// names none
+    /// (`an-unset-hold-holds-nothing-and-an-unset-release-retries-tries-three-times`);
+    /// a negative number is refused, naming the table.
     #[test]
     fn reads_and_refuses_release_retries() {
         let rules = |text: &str| Policy::parse(text).map(|p| p.rules_for("main").unwrap().cloned());
@@ -1688,7 +1691,7 @@ hold = "5m"
         assert!(Policy::parse("[branches.main]\nrelease_retries = \"3\"\n").is_err());
     }
 
-    /// 83: the limits a run is held to, and the settings passed on.
+    /// The limits a run is held to, and the settings passed on.
     #[test]
     fn reads_the_executor_and_the_shell() {
         let p = Policy::parse(
@@ -1727,7 +1730,7 @@ hold = "5m"
         assert!(Policy::parse("[executor]\nmemory = \"8\"\n").is_err());
         assert!(Policy::parse("[tests]\nshell = [1.5]\n").is_err());
         // A number in a list is its digits, as on its own: `not_run`'s
-        // exits (could-not-run-1 114).
+        // exits, by which a check says it could not run.
         assert_eq!(
             Policy::parse("[tests]\nnot_run = [77, 99]\n")
                 .unwrap()
@@ -1743,9 +1746,8 @@ hold = "5m"
         );
     }
 
-    /// 35, 71; ADR 0049: a `[checkout]` that still declares a cache, in
-    /// any shape, is refused, saying what replaced it; one that declares
-    /// none reads as before.
+    /// A `[checkout]` that still declares a cache, in any shape, is refused,
+    /// saying what replaced it; one that declares none reads as before.
     #[test]
     fn refuses_a_checkout_cache() {
         let refused = |text: &str| format!("{:#}", Policy::parse(text).unwrap_err());
@@ -1773,8 +1775,7 @@ hold = "5m"
         );
     }
 
-    /// Previews-1 clauses 98, 99: `[preview]`'s command, addresses and
-    /// time limit.
+    /// `[preview]`'s command, addresses and time limit.
     #[test]
     fn reads_the_preview_table() {
         assert_eq!(Policy::parse("").unwrap().preview, None);
@@ -1836,7 +1837,7 @@ hold = "5m"
         assert_eq!(p.rules_for("bolt/y").unwrap().unwrap().parallel, 3);
     }
 
-    /// The statement's C.7 example: one repository's whole policy.
+    /// An example of one repository's whole policy.
     const PEERS: &str = r##"
 [tests]
 runner = "moon"
@@ -2087,10 +2088,10 @@ checks = ["codeql"]
         );
     }
 
-    /// 79 (boomdrive-design's ruling of 2026-11-16 on task 4.6): a signer
-    /// the gate trusts with `systems = []` may claim no run and counts for
-    /// no result, whatever the run's system, one naming none included; one
-    /// naming systems claims those, and one naming none every system.
+    /// A signer the gate trusts with `systems = []` may claim no run and
+    /// counts for no result, whatever the run's system, one naming none
+    /// included (`a-signer-with-no-systems-claims-no-run`); one naming
+    /// systems claims those, and one naming none every system.
     #[test]
     fn a_signer_that_may_claim_no_system_claims_nothing() {
         let p = Policy::parse(
@@ -2198,8 +2199,8 @@ checks = ["codeql"]
         }
     }
 
-    /// 124: guarding passes over a table, a branch's field and a signer's
-    /// field no sluice yet reads, each of which the full reading refuses.
+    /// Guarding passes over a table, a branch's field and a signer's field
+    /// no sluice yet reads, each of which the full reading refuses.
     #[test]
     fn guarding_passes_over_what_it_does_not_need() {
         let table = "[later]\nx = 1\n";
@@ -2216,8 +2217,7 @@ checks = ["codeql"]
         assert!(Policy::guarding("").unwrap().branches.is_empty());
     }
 
-    /// 124: a value guarding needs, of the wrong kind, is an error naming
-    /// it.
+    /// A value guarding needs, of the wrong kind, is an error naming it.
     #[test]
     fn guarding_refuses_what_it_needs_of_the_wrong_kind() {
         let e = format!(
@@ -2238,9 +2238,9 @@ checks = ["codeql"]
         assert!(Policy::guarding("[branches.\"bolt/*\"\nnot toml").is_err());
     }
 
-    /// 124: guarding and the full reading agree on every example policy:
-    /// the same patterns in the same order, each one's `remote`, and the
-    /// same signers' names.
+    /// Guarding and the full reading agree on every example policy: the
+    /// same patterns in the same order, each one's `remote`, and the same
+    /// signers' names.
     #[test]
     fn guarding_reads_the_examples_as_parse_does() {
         let own = (

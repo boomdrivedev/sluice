@@ -19,11 +19,10 @@ for a in "$@"; do
   esac
 done
 
-# The directory of the pane the popup was opened over, and its repository
-# by the folders the watcher keeps (lib/folders.sh): `known` where the
-# watcher has the folder's line, and the key of its repository, empty for a
-# folder in no repository. No git runs (the change
-# `sluices-clients-reach-sluice-host-alone`).
+# The directory of the pane the popup was opened over, and its repository by
+# the folders the watcher keeps (lib/folders.sh): `known` where the watcher
+# has the folder's line, and the key of its repository, empty for a folder
+# in no repository. No git runs.
 ctx=${HERDR_PLUGIN_CONTEXT_JSON:-}
 [ -n "$ctx" ] || ctx='{}'
 dir=${SLUICE_HERDR_DIR:-$(printf '%s' "$ctx" |
@@ -150,8 +149,8 @@ draw() {
 # A folder the watcher has not read yet, or whose repository it holds no
 # document of: asked for, and the watcher, woken, or started by this herdr
 # server as its own child, follows the folder and looks for its
-# repository at once (D13). Else, where a watcher has the lease and does
-# not serve this popup's server, that server is registered with it (D2).
+# repository at once. Else, where a watcher has the lease and does
+# not serve this popup's server, that server is registered with it.
 asks=false
 if [ -n "$dir" ] && [ "$known" = false ]; then
   asks=true

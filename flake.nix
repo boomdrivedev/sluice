@@ -1,16 +1,16 @@
 # sluice as a nix package, for `nix profile install github:agentplot/sluice`
 # and for the GHA build, and services.sluice, the nix-darwin and NixOS
 # modules that write the host's own settings and install the package
-# (record 0098, core.51). The development shell is devenv's (devenv.nix);
-# everything else of the flake's is under nix/, the moon project `nix`.
-# Rust is the version .prototools names, so the package is built by the
-# compiler the checks ran with. The release's binaries are cargo's, built
-# by CI's binaries job to run on a host with no Nix, and not this package,
-# which links against the store (record 0111 as amended 2026-11-18). The
+# (`sluices-flake-module-writes-the-hosts-own-settings-alone`). The
+# development shell is devenv's (devenv.nix); everything else of the flake's
+# is under nix/, the moon project `nix`. Rust is the version .prototools
+# names, so the package is built by the compiler the checks ran with. The
+# release's binaries are cargo's, built by CI's binaries job to run on a
+# host with no Nix, and not this package, which links against the store. The
 # version is the tree's, Cargo.toml's workspace version: 0.0.0 on main, and
 # the release's in the release commit its tag names (set-version.sh). A
 # build is given nothing: `nix build github:agentplot/sluice/v<x.y.z>` says
-# that release's version (record 0111, core.55).
+# that release's version (`a-build-takes-its-version-from-its-tree`).
 {
   description = "sluice: a merge queue for agents in worktrees";
 
@@ -35,8 +35,7 @@
       ...
     }:
     let
-      # nixpkgs refuses x86_64-darwin since 26.11, and no release builds
-      # it (record 0098).
+      # nixpkgs refuses x86_64-darwin since 26.11, and no release builds it.
       systems = [
         "aarch64-darwin"
         "aarch64-linux"
@@ -74,7 +73,7 @@
             cargoLock = {
               lockFile = ./Cargo.lock;
               # boomdrivedev/weir at the revision Cargo.toml names, which
-              # moves with it (record 0102).
+              # moves with it.
               outputHashes."weir-delivery-0.0.0" = "sha256-MCJ9GAFa06Jo2Luc+FNW/phIWYIWv6MN+gq9IS4IKSY=";
               # livestore-contrib at the revision Cargo.toml names, for
               # LiveStore's Rust client (the drive's store).
@@ -108,7 +107,7 @@
 
       # A module of a platform, keyed as Flume's flake keys its own, so a
       # configuration that imports it twice, directly and through
-      # Boomdrive's flake, declares services.sluice once (record 0098).
+      # Boomdrive's flake, declares services.sluice once.
       moduleOf = platform: file: {
         _file = file;
         key = "github:agentplot/sluice#${platform}Modules.sluice";
@@ -118,8 +117,8 @@
     {
       inherit packages;
 
-      # services.sluice, the host's own settings and the package (record
-      # 0098, core.51).
+      # services.sluice, the host's own settings and the package
+      # (`sluices-flake-module-writes-the-hosts-own-settings-alone`).
       darwinModules = rec {
         sluice = moduleOf "darwin" ./nix/modules/darwin.nix;
         default = sluice;

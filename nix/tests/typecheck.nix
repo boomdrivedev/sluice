@@ -1,5 +1,5 @@
 # nix:typecheck: everything the flake gives evaluates, each module in a
-# system of its platform (record 0098).
+# system of its platform.
 t:
 let
   inherit (t) lib outputs systems;

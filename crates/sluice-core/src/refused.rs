@@ -1,9 +1,10 @@
-//! 133: this host's refusal of a branch's remote while it stands: what its
+//! This host's refusal of a branch's remote while it stands: what its
 //! rounds could not read, since when and for how many rounds, kept on the
-//! host through the records seam and never in the branch's records (design
-//! D4). Nothing a round, gate, landing or submission decides reads it (rule
-//! core.14): only the next write of the branch's log and `sluice status` do,
-//! as 73's observation of a lead is kept.
+//! host through the records seam and never in the branch's records.
+//! Nothing a round, gate, landing or submission decides reads it: only the
+//! next write of the branch's log and `sluice status` do, as the host's
+//! observation of a lead is kept
+//! (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -32,8 +33,8 @@ pub struct Refusal {
 }
 
 /// What a refusal is of, which its lines are marked by: the branch's
-/// remote, its intake (design D27) or its pools' reads (design D5 of the
-/// change `a-codebuild-fleet-runs-a-queues-checks`).
+/// remote, its intake of pull requests from the forge, or its pools' reads
+/// of their jobs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Of {
     Remote,
@@ -41,7 +42,7 @@ pub enum Of {
     Pool,
 }
 
-/// One ref asked for and what git said of its refusal (133).
+/// One ref asked for and what git said of its refusal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cause {
     pub asked: String,
@@ -129,9 +130,8 @@ impl Refusal {
     }
 
     /// [`Refusal::unwritten`], each line marked `intake` where this is a
-    /// refusal of the branch's intake (design D27), and `pool` where it is
-    /// one of its pools' reads (design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`).
+    /// refusal of the branch's intake of pull requests, and `pool` where it
+    /// is one of its pools' reads of their jobs.
     pub fn unwritten_as(&self, host: &str, of: Of) -> Vec<(String, Event)> {
         let (intake, pool) = (of == Of::Intake, of == Of::Pool);
         let mut lines: Vec<(String, Event)> = self
@@ -201,9 +201,10 @@ mod tests {
     const NOT_FOUND: &str = "remote: Repository not found.";
     const UNAVAILABLE: &str = "The requested URL returned error: 503";
 
-    /// 133: every refused round is counted, and a cause is added only for
-    /// a ref and words no round of the refusal met before; sluice's note
-    /// is in none of it.
+    /// `a-refused-remote-read-is-logged-once-per-cause-and-host`: every
+    /// refused round is counted, and a cause is added only for a ref and
+    /// words no round of the refusal met before; sluice's note is in none
+    /// of it.
     #[test]
     fn a_refused_round_adds_a_cause_only_when_it_is_new() {
         let mut r = None;
@@ -247,10 +248,10 @@ mod tests {
         assert!(!r.to_bytes().windows(5).any(|w| w == b"token"));
     }
 
-    /// 133: once written, a cause is not written again while the refusal
-    /// stands, even when a round meets it again; the end is written with
-    /// how long it stood, and then nothing is kept; a refusal after it
-    /// opens anew.
+    /// `a-refused-remote-read-is-logged-once-per-cause-and-host`: once
+    /// written, a cause is not written again while the refusal stands, even
+    /// when a round meets it again; the end is written with how long it
+    /// stood, and then nothing is kept; a refusal after it opens anew.
     #[test]
     fn a_written_line_is_not_written_again_and_the_end_closes_it() {
         let r = Refusal::refused(
@@ -299,10 +300,11 @@ mod tests {
         assert_eq!(again.unwritten("build-1").len(), 1);
     }
 
-    /// 133: a refusal that opens anew while the end before it is not yet
-    /// in the log keeps that end, and any cause of it not logged, until a
-    /// write carries them, first, in the order they happened; once written,
-    /// none of them is kept.
+    /// `a-refused-remote-read-is-logged-once-per-cause-and-host`: a refusal
+    /// that opens anew while the end before it is not yet in the log keeps
+    /// that end, and any cause of it not logged, until a write carries
+    /// them, first, in the order they happened; once written, none of them
+    /// is kept.
     #[test]
     fn a_refusal_opened_anew_keeps_the_unwritten_lines_before_it() {
         let mut first = Refusal::refused(

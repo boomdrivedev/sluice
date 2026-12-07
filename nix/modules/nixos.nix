@@ -1,19 +1,17 @@
 # The NixOS module, nixosModules.default: services.sluice's file linked at
 # ~/.config/sluice/config.toml for services.sluice.user, the user who runs
-# sluice, in that user's own activation, which runs at their manager's
-# start and at a switch, and sluice in the system profile (record 0098,
-# core.51). sluice reads the file at its next command, so the module adds
-# no unit, no lingering and nothing else for sluice to run (135,
-# core.31), but the unit that keeps `sluice daemon` running where the host
-# sets `services.sluice.daemon.enable` (137; record 0093 as amended
-# 2026-11-18; design D10, D11 of `sluice-runs-as-a-daemon`): a systemd
-# user unit of services.sluice.user, who lingers, so it runs from boot
-# with no one logged in, as Boomdrive's runner's unit is kept. The unit
-# runs the system profile's sluice, so a new package changes no unit. The
-# user's activation, after the link, starts the unit where it is not
-# running, and otherwise has the running daemon start afresh as the
-# profile's sluice where it runs another, which keeps its runs (D5 of
-# `sluice-host-owns-its-workers`).
+# sluice, in that user's own activation, which runs at their manager's start
+# and at a switch, and sluice in the system profile
+# (`sluices-flake-module-writes-the-hosts-own-settings-alone`). sluice reads
+# the file at its next command, so the module adds no unit, no lingering and
+# nothing else for sluice to run, but the unit that keeps `sluice daemon`
+# running where the host sets `services.sluice.daemon.enable`: a systemd
+# user unit of services.sluice.user, who lingers, so it runs from boot with
+# no one logged in, as Boomdrive's runner's unit is kept. The unit runs the
+# system profile's sluice, so a new package changes no unit. The user's
+# activation, after the link, starts the unit where it is not running, and
+# otherwise has the running daemon start afresh as the profile's sluice
+# where it runs another, which keeps its runs.
 { packages }:
 {
   config,
@@ -39,7 +37,7 @@ let
   program = if cfg.package == null then "sluice" else "/run/current-system/sw/bin/sluice";
   # The daemon's command line: the program, through the runtime shell where
   # it is the PATH's, since systemd looks a bare name up in its own folders
-  # and not the unit's PATH (design D11).
+  # and not the unit's PATH.
   command =
     if cfg.package == null then
       [
@@ -123,8 +121,7 @@ in
         # it stops, and systemd ends what is left
         # (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
         KillMode = "control-group";
-        # The time its tasks are given to finish their rounds, and a
-        # margin (design D7).
+        # The time its tasks are given to finish their rounds, and a margin.
         TimeoutStopSec = "75s";
       };
       startLimitIntervalSec = 0;

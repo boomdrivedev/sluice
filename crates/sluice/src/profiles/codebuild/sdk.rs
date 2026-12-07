@@ -1,11 +1,10 @@
-//! The AWS calls a CodeBuild pool makes, through the AWS SDK (record 0119;
-//! design D9 of the change `a-codebuild-fleet-runs-a-queues-checks`), as
-//! timber's KMS signer reaches KMS (timber record 0017): credentials found
-//! as the AWS tools find them at each call and kept by none, the host's
-//! `[aws] profile` where it names one, rustls on ring, the SDK's own
-//! retries off and its timeouts weir-bounded's, each call under sluice's
-//! one retry policy (rule core.29) on a current-thread runtime made for it
-//! alone, so every caller stays blocking (ADR 0062).
+//! The AWS calls a CodeBuild pool makes, through the AWS SDK, as
+//! timber's KMS signer reaches KMS: credentials found as the AWS tools
+//! find them at each call and kept by none, the host's `[aws] profile`
+//! where it names one, rustls on ring, the SDK's own retries off and
+//! its timeouts weir-bounded's, each call under sluice's one retry
+//! policy on a current-thread runtime made for it alone, so every
+//! caller stays blocking.
 
 use aws_config::provider_config::ProviderConfig;
 use aws_config::retry::RetryConfig;
@@ -45,8 +44,7 @@ pub struct Chain {
     pub aws: instance::Aws,
     /// The region its caller names, `AWS_REGION` of the request in `sluice
     /// host`, which the chain's own reading of its process's environment
-    /// never replaces (the change `sluices-clients-reach-sluice-host-alone`,
-    /// design "The setup commands are asks of sluice host").
+    /// never replaces.
     pub region: Option<String>,
     /// The AWS configuration files, the host's as the AWS tools find them.
     /// A profile in them can name the address every service is reached
@@ -71,7 +69,7 @@ impl Chain {
     /// The host's chain, as its settings name it, else as its caller's
     /// environment does: a request's `AWS_PROFILE` and `AWS_REGION` in
     /// `sluice host`, never set in its own environment, which its other
-    /// threads share (the change `sluices-clients-reach-sluice-host-alone`).
+    /// threads share.
     pub fn of(aws: &instance::Aws) -> Chain {
         let named = |var: &str| crate::caller::var(var).filter(|v| !v.is_empty());
         Chain {
@@ -83,13 +81,13 @@ impl Chain {
         }
     }
 
-    /// Record 0119 (design D9): the SDK's configuration for a call in
-    /// `region`. Where `[aws] profile` names a profile, the call is made as
-    /// that profile, its credentials read from it alone, whatever the
-    /// environment of the command that started the process names; where it
-    /// names none, the SDK's own chain reads the environment, the profile it
-    /// names, or a build's role. Its retries are off, since sluice's policy
-    /// tries a call again, and each try is bounded by weir-bounded's limit.
+    /// The SDK's configuration for a call in `region`. Where `[aws] profile`
+    /// names a profile, the call is made as that profile, its credentials
+    /// read from it alone, whatever the environment of the command that
+    /// started the process names; where it names none, the SDK's own chain
+    /// reads the environment, the profile it names, or a build's role. Its
+    /// retries are off, since sluice's policy tries a call again, and each
+    /// try is bounded by weir-bounded's limit.
     pub fn loader(&self, region: &str) -> ConfigLoader {
         let limit = weir_bounded::TRY_FOR;
         let timeouts = TimeoutConfig::builder()
@@ -165,9 +163,8 @@ impl Sdk {
 
     /// `op` run under the policy as a call of `kind`, each try on the
     /// call's own current-thread runtime with the configuration loaded
-    /// afresh, so a credential AWS refused is bought afresh for the next
-    /// (rule core.29). A start whose answer was not read fails
-    /// [`Unanswered`].
+    /// afresh, so a credential AWS refused is bought afresh for the next. A
+    /// start whose answer was not read fails [`Unanswered`].
     fn call<T, F>(&self, what: &str, kind: Kind, op: impl Fn(SdkConfig) -> F) -> Result<T>
     where
         F: Future<Output = Result<T, Failed<anyhow::Error>>>,
@@ -318,9 +315,9 @@ fn s3_client(config: &SdkConfig) -> aws_sdk_s3::Client {
 }
 
 impl Aws for Sdk {
-    /// 88, record 0122 (design D3): a start, which is made at most once
-    /// under the policy, its idempotency token the claim so CodeBuild
-    /// starts no second build for a start sent again within its window.
+    /// A start, which is made at most once under the policy, its
+    /// idempotency token the claim so CodeBuild starts no second build for
+    /// a start sent again within its window.
     fn start_build(
         &self,
         project: &str,
@@ -480,8 +477,8 @@ impl Aws for Sdk {
         )
     }
 
-    /// timber record 0017 (design D7): `ECDSA_SHA_256` over `digest`, sent
-    /// as a digest, so nothing of the statement leaves the host.
+    /// `ECDSA_SHA_256` over `digest`, sent as a digest, as timber's KMS
+    /// signer sends it, so nothing of the statement leaves the host.
     fn sign(&self, key: &str, digest: &[u8; 32]) -> Result<Vec<u8>> {
         self.call(&format!("Sign {key}"), Kind::Read, |config| async move {
             let signed = aws_sdk_kms::Client::new(&config)
@@ -611,9 +608,10 @@ mod tests {
         )
     }
 
-    /// Rule core.29 (design D9): a read AWS throttled, or answered a 5xx
-    /// to, is tried again under the policy and its answer read; a read AWS
-    /// answered is not tried again, failing in AWS's words.
+    /// A read AWS throttled, or answered a 5xx to, is tried again under the
+    /// policy and its answer read; a read AWS answered is not tried again,
+    /// failing in AWS's words
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`).
     #[test]
     fn a_read_aws_did_not_judge_is_tried_again_under_the_policy() {
         let replay = StaticReplayClient::new(vec![
@@ -648,9 +646,10 @@ mod tests {
         assert_eq!(replay.actual_requests().count(), 1);
     }
 
-    /// Rule core.29, record 0122 (design D3): a start whose answer was not
-    /// read is not sent again, failing `Unanswered` for its caller to settle
-    /// by reading; one AWS throttled was never judged and is sent again.
+    /// A start whose answer was not read is not sent again, failing
+    /// `Unanswered` for its caller to settle by reading; one AWS throttled
+    /// was never judged and is sent again
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`).
     #[test]
     fn a_start_whose_answer_was_lost_is_not_sent_again() {
         let replay = StaticReplayClient::new(vec![

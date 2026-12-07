@@ -1,14 +1,13 @@
-//! `sluice host` puts back branch protection's hook (the change
-//! `the-git-hook-asks-sluice-host`, design D4;
-//! `residents-do-the-network-and-git-work@a2d68cf95ffe`).
+//! `sluice host` puts back branch protection's
+//! hook (`residents-do-the-network-and-git-work@a2d68cf95ffe`).
 //!
 //! Each time it binds a repository for a change, it puts back sluice's
 //! hook where the hook in place stands for another sluice, by its own
 //! executable's path; where a submit, a wait, a step or `sluice run` names
-//! the repository, it installs the hook where none stands (1, 124). A read
-//! has it do neither (`a-read-of-sluice-changes-nothing`; design D4 of the
-//! change `a-read-changes-nothing`). No command puts back the hook in its
-//! own process. The hooks folder of a
+//! the repository, it installs the hook where none stands
+//! (`the-hook-runs-the-sluice-that-installed-it`). A read has it do
+//! neither (`a-read-of-sluice-changes-nothing`). No command puts back the
+//! hook in its own process. The hooks folder of a
 //! request's folder is found once, by git, and kept for the host
 //! process's life, so a request after the first runs no git for it, and
 //! a request that comes while it is found waits for that finding.
@@ -23,8 +22,7 @@ use super::Hosting;
 /// The hooks folder of each folder a request named, as git found it. A
 /// request that names a folder while its finding goes waits for that
 /// finding and starts no git of its own, so no git of a finding starts
-/// after the requests that name its folder are answered (reader-tick, "A
-/// folder's hooks folder is found once").
+/// after the requests that name its folder are answered.
 #[derive(Default)]
 pub(crate) struct Hooks {
     folders: Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<Option<PathBuf>>>>>,
@@ -33,9 +31,9 @@ pub(crate) struct Hooks {
 /// What a request has `sluice host` do with the hook of its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Put {
-    /// Install it where none stands, or put it back (1).
+    /// Install it where none stands, or put it back.
     Install,
-    /// Put it back where it stands for another sluice (124).
+    /// Put it back where it stands for another sluice.
     Back,
 }
 
@@ -43,12 +41,10 @@ enum Put {
 /// submit, a wait, a step and `sluice run` install it; every other change
 /// that names a folder puts it back. A read, a status, an overview, the
 /// home view, a forecast, an inbox, `sluice submit --status` and a watch's
-/// folder, has nothing done (`a-read-of-sluice-changes-nothing`; design D4
-/// of the change `a-read-changes-nothing`). `sluice protect` does its own,
-/// the hook's own request puts back nothing, a worktree's release writes
-/// nothing (record 0120 as amended 2026-11-17), and a pass, which only a
-/// follower whose subscription installed the hook asks, waits on nothing
-/// for it.
+/// folder, has nothing done (`a-read-of-sluice-changes-nothing`). `sluice
+/// protect` does its own, the hook's own request puts back nothing, a
+/// worktree's release writes nothing, and a pass, which only a follower
+/// whose subscription installed the hook asks, waits on nothing for it.
 fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
     match request {
         Request::Submit { submit, .. } if submit.status => Vec::new(),
@@ -202,12 +198,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// reader-tick, "A folder's hooks folder is found once": two requests
-    /// that name one folder at once find its hooks folder by one finding,
-    /// the second waiting for the first's, so no git of the finding starts
-    /// after either is answered. The first holds the folder's slot while
-    /// its finding runs on the blocking pool, so the second waits however
-    /// long the finding takes.
+    /// A folder's hooks folder is found once: two requests that name one
+    /// folder at once find its hooks folder by one finding, the second
+    /// waiting for the first's, so no git of the finding starts after
+    /// either is answered. The first holds the folder's slot while its
+    /// finding runs on the blocking pool, so the second waits however long
+    /// the finding takes.
     #[tokio::test(start_paused = true)]
     async fn two_requests_for_one_folder_find_its_hooks_once() {
         let tasks = weir_resident::tasks::Tasks::new();
@@ -280,11 +276,10 @@ mod tests {
         });
     }
 
-    /// design D4: a submit, a wait, a step and `sluice run` install the
-    /// hook, and every other change puts it back; a read, a watch's folder
-    /// and `sluice submit --status` among them, `sluice protect`, the
-    /// hook's own request and a worktree's release do neither (the change
-    /// `a-read-changes-nothing`, design D4).
+    /// A submit, a wait, a step and `sluice run` install the hook, and
+    /// every other change puts it back; a read, a watch's folder and
+    /// `sluice submit --status` among them, `sluice protect`, the hook's
+    /// own request and a worktree's release do neither.
     #[test]
     fn what_each_request_does_with_the_hook() {
         let folder = PathBuf::from("/w/x");

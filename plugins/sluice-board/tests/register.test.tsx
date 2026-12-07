@@ -529,7 +529,8 @@ test("a blamed pull request is linked beside its row, which still opens its test
 });
 
 test("a blame whose number another branch holds opens its own branch's tests", async ($, on) => {
-  // #9 blamed on main, and another #9 queued on feature/a (record 0114).
+  // #9 blamed on main, and another #9 queued on feature/a
+  // (`a-number-two-branches-hold-names-neither-alone`).
   const d = overview();
   const other = JSON.parse(JSON.stringify(d.branches[0]!)) as Overview["branches"][number];
   other.branch = "feature/a";
@@ -1997,9 +1998,8 @@ function noSluice(): Overview {
   return { ...overview(), branches: [], sessions: [], previews: [], set_up: false };
 }
 
-// One subscription for the session (the change
-// `the-plugins-hold-one-subscription-each`, D6): at most one watch runs at
-// any time over the session's life.
+// One subscription for the session: at most one watch runs at any time over
+// the session's life.
 
 test("the board's watch is `sluice overview --json --watch --stdin`, given `add` and `worktree` of the session's folder, and the band shows the queue", async ($, on) => {
   const clock = mock.clock(on);

@@ -1,17 +1,16 @@
 //! The check seam's launched profile on an AWS CodeBuild reserved-capacity
-//! fleet (88, 107, 111, C.3's launched row; record 0119; the change
-//! `a-codebuild-fleet-runs-a-queues-checks`): a run is one build of its
-//! system's run project, which holds no key, started by the lead once the
-//! run is claimed, with the claim and nothing else; its end starts a build
-//! of the sign project through the rule the stack writes, which runs none
-//! of the combination's code. Where a claim's job stands is read from the
-//! two builds (design D2, D3, D5).
+//! fleet: a run is one build of its system's run project, which holds no key,
+//! started by the lead once the run is claimed, with the claim and nothing
+//! else; its end starts a build of the sign project through the rule the
+//! stack writes, which runs none of the combination's code
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). Where a
+//! claim's job stands is read from the two builds.
 //!
 //! The host keeps each claim's builds by their ids in its own state,
 //! `codebuild/<h>.json` under it, `<h>` the first 32 hex digits of the
 //! SHA-256 of the repository and the claim, as it keeps the forge's
 //! answers: they decide nothing, and a lead that keeps none finds the
-//! builds by listing the projects' (rule core.32's way).
+//! builds by listing the projects'.
 
 pub mod aws;
 #[cfg(test)]
@@ -32,22 +31,21 @@ use sluice_seams::{Job, Launch, Setting};
 use self::aws::{Aws, Build};
 use crate::profiles::checks::Launcher;
 
-/// The variables a run build is started with, and no other (design D3).
+/// The variables a run build is started with, and no other.
 pub const CLAIM: &str = "SLUICE_CLAIM";
 pub const BRANCH: &str = "SLUICE_BRANCH";
 pub const COMBINATION: &str = "SLUICE_COMBINATION";
 pub const SYSTEM: &str = "SLUICE_SYSTEM";
 pub const READ_TOKEN: &str = "SLUICE_READ_TOKEN";
 
-/// The variable the rule starts a sign build with: the run build's ARN
-/// (design D2).
+/// The variable the rule starts a sign build with: the run build's ARN.
 pub const RUN_BUILD: &str = "SLUICE_RUN_BUILD";
 
 /// How the profile reaches AWS in a region.
 pub type Reach = Box<dyn Fn(&str) -> Arc<dyn Aws> + Send + Sync>;
 
 /// How the profile buys the token a run build reads its repository with,
-/// for the remote a branch is on (design D4).
+/// for the remote a branch is on.
 pub type Reader = Box<dyn Fn(Option<&str>) -> Result<String> + Send + Sync>;
 
 /// A `codebuild = { region, sign }` table: where the projects are, and
@@ -228,12 +226,11 @@ fn stamp(t: DateTime<Utc>) -> String {
 }
 
 impl Launcher for CodeBuild {
-    /// 88, record 0122 (design D3, D4): one `StartBuild` of the run project
-    /// `runners` names for the run's system, with the claim, the branch,
-    /// the combination, the system and a token that reads the branch's
-    /// repository for an hour, the claim its idempotency token, and nothing
-    /// else; the build CodeBuild answers kept in the host's state. A host
-    /// with no app starts nothing.
+    /// One `StartBuild` of the run project `runners` names for the run's
+    /// system, with the claim, the branch, the combination, the system and
+    /// a token that reads the branch's repository for an hour, the claim
+    /// its idempotency token, and nothing else; the build CodeBuild answers
+    /// kept in the host's state. A host with no app starts nothing.
     fn launch(&self, launch: &Launch) -> Result<()> {
         let (region, _) = table(&launch.kind)?;
         let Some(reader) = &self.reader else {
@@ -266,12 +263,12 @@ impl Launcher for CodeBuild {
         Ok(())
     }
 
-    /// 77, 88, record 0122 (design D5): where `claim`'s builds stand. None
-    /// where no run build bears it; queued while it is submitted or
-    /// queued; running from its queued phase's end until a sign build of
-    /// it completes; ended, recorded where that sign build succeeded. A run
-    /// build stopped, or ended with no sign build bearing it within `[peers]
-    /// alive`, ended with no record, saying why.
+    /// Where `claim`'s builds stand. None where no run build bears it;
+    /// queued while it is submitted or queued; running from its queued
+    /// phase's end until a sign build of it completes; ended, recorded
+    /// where that sign build succeeded. A run build stopped, or ended with
+    /// no sign build bearing it within `[peers] alive`, ended with no
+    /// record, saying why.
     fn job(
         &self,
         kind: &(String, Setting),
@@ -340,8 +337,8 @@ impl Launcher for CodeBuild {
         job
     }
 
-    /// 111 (design D5): nothing is started; no build runs a round, so a
-    /// wake is lost, which only delays a submission (59).
+    /// Nothing is started; no build runs a round, so a wake is lost, which
+    /// only delays a submission.
     fn wake(&self, _kind: &(String, Setting), _branch: &str, _remote: Option<&str>) -> Result<()> {
         Ok(())
     }
@@ -408,10 +405,9 @@ mod tests {
         }
     }
 
-    /// Record 0119, 88 (design D3, D4): one `StartBuild` of the run
-    /// project for the run's system, carrying the five variables and the
-    /// claim as its token and no other override; a host with no app starts
-    /// nothing, naming `[forge]`.
+    /// One `StartBuild` of the run project for the run's system, carrying
+    /// the five variables and the claim as its token and no other override;
+    /// a host with no app starts nothing, naming `[forge]`.
     #[test]
     fn a_run_build_is_started_with_its_claim_and_nothing_else() {
         crate::in_kit(|kit, _| {
@@ -456,9 +452,10 @@ mod tests {
         })
     }
 
-    /// Record 0119 (core.26): a launch on a host whose `[forge]` names no
-    /// app starts nothing, saying the token is bought by the host that runs
-    /// the branch's queue, which names the app in `[forge]`.
+    /// A launch on a host whose `[forge]` names no app starts nothing,
+    /// saying the token is bought by the host that runs the branch's
+    /// queue, which names the app in `[forge]`, in words any host's
+    /// operator sees (`sluices-pages-and-output-name-nothing-of-ours`).
     #[test]
     fn a_launch_on_a_host_with_no_app_names_the_host_that_runs_the_queue() {
         crate::in_kit(|kit, _| {
@@ -487,10 +484,10 @@ mod tests {
         })
     }
 
-    /// Record 0122 (design D3; rule core.29): a start whose answer was lost
-    /// keeps nothing, and the next round finds the build that bears the
-    /// claim by listing the run project's, so the lead starts nothing more;
-    /// a start sent again under the claim starts no second build.
+    /// A start whose answer was lost keeps nothing, and the next round
+    /// finds the build that bears the claim by listing the run project's,
+    /// so the lead starts nothing more; a start sent again under the claim
+    /// starts no second build.
     #[test]
     fn a_run_build_found_is_not_started_again() {
         crate::in_kit(|kit, _| {
@@ -537,11 +534,11 @@ mod tests {
         pool(aws, scratch).at(move || at(now))
     }
 
-    /// 77, 88 (design D5): the claim's run build through its life reads
-    /// queued while submitted or queued, running since its queued phase's
-    /// end while it runs and while its sign build runs, and ended, recorded,
-    /// once its sign build succeeded; a sign build that failed ends it with
-    /// no record, saying so.
+    /// The claim's run build through its life reads queued while
+    /// submitted or queued, running since its queued phase's end while it
+    /// runs and while its sign build runs, and ended, recorded, once its
+    /// sign build succeeded; a sign build that failed ends it with no
+    /// record, saying so.
     #[test]
     fn a_claims_builds_read_as_its_job() {
         crate::in_kit(|kit, _| {
@@ -599,9 +596,8 @@ mod tests {
         })
     }
 
-    /// 77, 88, record 0122 (design D5): a run build someone stopped is a
-    /// job ended with no record, saying its build was stopped, whatever
-    /// sign build there is not.
+    /// A run build someone stopped is a job ended with no record, saying
+    /// its build was stopped, whatever sign build there is not.
     #[test]
     fn a_stopped_run_build_is_a_job_ended_with_no_record() {
         crate::in_kit(|kit, _| {
@@ -634,10 +630,9 @@ mod tests {
         })
     }
 
-    /// 77, 88, record 0122 (design D5): a run build that ended and that no
-    /// sign build bears once `[peers] alive` has passed since is a job
-    /// ended with no record, naming the rule that starts the sign build;
-    /// within it, the job still runs.
+    /// A run build that ended and that no sign build bears once `[peers]
+    /// alive` has passed since is a job ended with no record, naming the
+    /// rule that starts the sign build; within it, the job still runs.
     #[test]
     fn a_run_build_no_sign_build_took_is_a_job_ended_with_no_record() {
         crate::in_kit(|kit, _| {

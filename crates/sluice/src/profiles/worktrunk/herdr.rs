@@ -1,10 +1,10 @@
-//! The session a submit runs in, as herdr names it, and the outcome
-//! pushed into it (50, 51; C.5 worktrunk; ADR 0068). A pane herdr runs
-//! has `HERDR_PANE_ID` and `HERDR_SOCKET_PATH`; the session is
-//! `herdr:<pane>@<socket>`, which the core shows and never reads into
-//! (rule core.1). The outcome is one line of sluice's words, typed into
-//! the pane as a prompt to its agent by `herdr agent prompt`, whose
-//! acceptance is the delivery.
+//! The session a submit runs in, as herdr names it, and the outcome pushed
+//! into it (`a-notice-goes-to-the-submitting-session-alone`). A pane herdr
+//! runs has `HERDR_PANE_ID` and `HERDR_SOCKET_PATH`; the session is
+//! `herdr:<pane>@<socket>`, which the core shows and never reads into,
+//! since only a profile names a multiplexer. The outcome is one line of
+//! sluice's words, typed into the pane as a prompt to its agent by
+//! `herdr agent prompt`, whose acceptance is the delivery.
 
 use std::time::Duration;
 
@@ -17,8 +17,7 @@ pub(crate) const PANE: &str = "HERDR_PANE_ID";
 pub(crate) const SOCKET: &str = "HERDR_SOCKET_PATH";
 const PREFIX: &str = "herdr:";
 
-/// 51: the session this process runs in, or `None` outside any herdr
-/// pane.
+/// The session this process runs in, or `None` outside any herdr pane.
 pub fn session_here() -> Option<String> {
     session_of(crate::caller::var)
 }
@@ -111,12 +110,12 @@ fn refusal(stderr: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    /// 51: a pane is named by its ID and its server's socket, and only
-    /// where both are set.
-    /// 51: a prompt types its line into the recorded pane, on the
+    /// A pane is named by its ID and its server's socket, and only where
+    /// both are set. A prompt types its line into the recorded pane, on the
     /// recorded server, and carries none of this process's own herdr
     /// variables, so a round run from another pane reaches the pane the
-    /// submit recorded (`a_round_in_another_pane_reaches_the_recorded_server`).
+    /// submit recorded
+    /// (`a_round_in_another_pane_reaches_the_recorded_server`).
     #[test]
     fn a_prompt_carries_none_of_this_panes_variables() {
         crate::in_kit(|_kit, programs| {

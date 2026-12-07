@@ -1,11 +1,11 @@
-//! Record 0105, 114 (design D6 of the change
-//! `a-pass-nothing-proves-blames-no-one`): the causes of passes a host's
-//! runs kept no proof of, kept in the branch's live records while they
-//! stand, once per host and reason, and logged once when each begins and
-//! once when it ends, with how long it stood and how many runs it touched,
-//! as a refused read of the branch's remote is (rule core.28). The round
-//! that reads a run notes it; nothing a round, gate, landing or submission
-//! decides reads them (rule core.14).
+//! The causes of passes a host's runs kept no proof of, which have no
+//! outcome (`a-check-the-run-did-not-judge-has-no-outcome`): kept in the
+//! branch's live records while they stand, once per host and reason, and
+//! logged once when each begins and once when it ends, with how long it
+//! stood and how many runs it touched, as a refused read of the branch's
+//! remote is (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
+//! The round that reads a run notes it; nothing a round, gate, landing or
+//! submission decides reads them.
 
 use crate::records::{Event, ProofMissing};
 
@@ -103,9 +103,9 @@ mod tests {
     const OTHER: &str = "it passed, but nothing the run kept proves it ran: \
                          moon's manifest of it is not in /b/.moon/cache";
 
-    /// Design D6 (the spec's "Two hosts, and words that change"): one line
-    /// per host and reason while it stands, however many runs it touches;
-    /// another host's is its own, and the same host's new reason its own.
+    /// One line per host and reason while it stands, however many runs it
+    /// touches; another host's is its own, and the same host's new reason
+    /// its own.
     #[test]
     fn a_cause_is_noted_once_per_host_and_reason() {
         let mut standing = Vec::new();
@@ -186,11 +186,10 @@ mod tests {
         );
     }
 
-    /// Design D6 (the spec's "The host keeps proof again" and "A cause
-    /// that comes back"): a run that proves its passes and leaves none
-    /// unkept ends its host's cause, saying since when, for how many
-    /// seconds and over how many runs, and leaves another host's; a later
-    /// run that keeps no proof begins a new cause.
+    /// A run that proves its passes and leaves none unkept ends its host's
+    /// cause, saying since when, for how many seconds and over how many
+    /// runs, and leaves another host's; a later run that keeps no proof
+    /// begins a new cause.
     #[test]
     fn a_cause_ends_with_how_long_and_how_many_runs() {
         let mut standing = Vec::new();
@@ -253,9 +252,8 @@ mod tests {
         assert_eq!(standing[1].runs, 1);
     }
 
-    /// Design D6 (the spec's "A run that passed nothing"): a run that
-    /// left nothing unkept and proved no pass ends nothing, and logs
-    /// nothing.
+    /// A run that left nothing unkept and proved no pass ends nothing, and
+    /// logs nothing.
     #[test]
     fn a_run_that_proved_no_pass_ends_nothing() {
         let mut standing = Vec::new();

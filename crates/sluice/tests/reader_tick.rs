@@ -1,6 +1,6 @@
 //! What a pass of the host process reads and asks, on the fakes' paused
-//! clock (129, 152): the passes of the host process run here as
-//! `host_process::pass` runs them, in the test's own process.
+//! clock: the passes of the host process run here as `host_process::pass`
+//! runs them, in the test's own process.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -11,12 +11,12 @@ mod support {
     pub use kit::*;
 }
 
-/// refused-landing, "Refused every round" and design D3 of the change
-/// `sluice-host-makes-each-change`, on the fakes' paused clock: a branch
-/// whose one work is a landing the forge refused has its round, which
-/// pushes the landing again, at the first pass and then once a minute,
-/// however many passes come between; its passes otherwise read its
-/// records alone.
+/// Refused every round, on the fakes' paused clock
+/// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`): a
+/// branch whose one work is a landing the forge refused has its round,
+/// which pushes the landing again, at the first pass and then once a
+/// minute, however many passes come between; its passes otherwise read
+/// its records alone.
 #[test]
 fn a_held_landing_is_pushed_once_a_minute() {
     support::in_kit(|kit| {
@@ -106,12 +106,11 @@ fn a_held_landing_is_pushed_once_a_minute() {
     });
 }
 
-/// 129, 137: a pass of a repository with nothing in play builds no
-/// overview to learn whether the repository has sluice: it reads a
-/// branch's revision once, for its intake, and no file of it, where an
-/// overview reads the revision again for the branch's view (deneb, 2026-11-27: `sluice daemon`
-/// at about half a core, each pass building every repository's overview
-/// and parsing its log).
+/// A pass of a repository with nothing in play builds no overview to learn
+/// whether the repository has sluice: it reads a branch's revision once, for
+/// its intake, and no file of it, where an overview reads the revision again
+/// for the branch's view (deneb, 2026-11-27: `sluice daemon` at about half a
+/// core, each pass building every repository's overview and parsing its log).
 #[test]
 fn an_idle_pass_reads_no_branchs_view() {
     use sluice_core::ops::{SubmitHead, SubmitRequest};
@@ -170,8 +169,8 @@ fn an_idle_pass_reads_no_branchs_view() {
     );
 }
 
-/// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181` (26, rule
-/// core.14): a branch whose records this release cannot read is refused
+/// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`: a branch
+/// whose records this release cannot read is refused
 /// alone. On deneb on 2026-12-03, WilldanGroup/switchboard-kit's `main`
 /// held a run `testing`, as sluice 0.93.2 wrote it, and the host
 /// process's log named the branch at each pass, 2,073 lines that day.

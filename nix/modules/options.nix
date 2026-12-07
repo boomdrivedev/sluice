@@ -1,26 +1,23 @@
-# services.sluice, the options both modules share (record 0098, core.51),
-# given the flake's own `packages`: sluice's package for the host's
-# system, which a host may replace or set to null; and `settings`, the
-# host's own settings, ~/.config/sluice/config.toml, under the file's own
-# names, free-form TOML with every key sluice reads declared for its type
-# (RFC 42). A key left unset is left out of the file, so sluice's own
-# default holds and the two never drift; a key the module does not
-# declare passes to the file, and sluice, which refuses a field it does
-# not know, judges it. A bound, a duration's grammar or a path's form is
-# sluice's to refuse at its read, naming the setting. A key is named by
-# its path outside the store, since the file is in the store, which every
-# user reads: a key in the store, or one that is no path, fails
-# evaluation (78, 136). `forge.credential`, a command that gives the
-# app's token in place of its key, is a list of its program and then each
-# argument, and an argument that holds a GitHub token's text fails
-# evaluation for the same reason; a program in the store is no secret
-# (record 0108, core.51). `daemon.enable`, off unless the host sets it,
-# has each platform's module keep `sluice daemon` running for the user
-# who runs sluice, which nothing needs (137; record 0093 as amended
-# 2026-11-18; design D12 of `sluice-runs-as-a-daemon`), and sets
-# `[daemon] managed` in the file, so no command starts a host process
-# beside it (design D1 of
-# `a-sluice-client-starts-no-host-under-a-service-manager`).
+# services.sluice, the options both modules share
+# (`sluices-flake-module-writes-the-hosts-own-settings-alone`), given the
+# flake's own `packages`: sluice's package for the host's system, which a
+# host may replace or set to null; and `settings`, the host's own settings,
+# ~/.config/sluice/config.toml, under the file's own names, free-form TOML
+# with every key sluice reads declared for its type (RFC 42). A key left
+# unset is left out of the file, so sluice's own default holds and the two
+# never drift; a key the module does not declare passes to the file, and
+# sluice, which refuses a field it does not know, judges it. A bound, a
+# duration's grammar or a path's form is sluice's to refuse at its read,
+# naming the setting. A key is named by its path outside the store, since
+# the file is in the store, which every user reads: a key in the store, or
+# one that is no path, fails evaluation. `forge.credential`, a command that
+# gives the app's token in place of its key, is a list of its program and
+# then each argument, and an argument that holds a GitHub token's text fails
+# evaluation for the same reason; a program in the store is no secret.
+# `daemon.enable`, off unless the host sets it, has each platform's module
+# keep `sluice daemon` running for the user who runs sluice, which nothing
+# needs, and sets `[daemon] managed` in the file, so no command starts a
+# host process beside it (`the-service-manager-starts-each-resident`).
 { packages }:
 {
   config,
@@ -219,8 +216,7 @@ in
     (lib.mkIf cfg.enable { assertions = outside "forge" ++ outside "signing" ++ noToken; })
     # With the daemon's service on, the file says that the service manager
     # keeps `sluice daemon`, so no command starts a host process beside it
-    # (the-service-manager-starts-each-resident@d0e66e466414; design D1 of
-    # `a-sluice-client-starts-no-host-under-a-service-manager`).
+    # (the-service-manager-starts-each-resident@d0e66e466414).
     (lib.mkIf (cfg.enable && cfg.daemon.enable) {
       services.sluice.settings.daemon.managed = lib.mkDefault true;
     })

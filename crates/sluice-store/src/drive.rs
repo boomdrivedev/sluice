@@ -1,26 +1,26 @@
-//! Each drive's store on the host (design D5 and D6 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`, and design
-//! decision 4 of `sluices-store-syncs-a-landing-live`).
+//! Each drive's store on the host, which sluice host alone opens.
 //!
 //! A submission's events go to the store of the drive its submit named,
-//! and a submission that named none to the host's own drive, `local` (the
-//! proposed decision
+//! and a submission that named none to the host's own drive, `local`
+//! (`a-submissions-drive-is-the-one-its-caller-names` and
 //! `a-host-that-is-not-attached-serves-one-drive-named-local`). Each store
 //! opens through weir's one way for a tool to open its store for a drive
 //! (`a-tool-opens-its-store-for-a-drive-through-weir-resident`): named by
-//! the store's name, an underscore and the drive's id (the proposed
-//! `a-store-of-a-drive-is-named-by-its-store-and-its-drive`), and kept in
+//! the store's name, an underscore and the drive's id
+//! (`a-store-of-a-drive-is-named-by-its-store-and-its-drive`), and kept in
 //! the host process's folder, `stores/sluice_<drive>/`, whose
 //! `leader.lock` keeps one leader beside the process's `host/lock`, and
 //! whose `client-id` keeps its client id.
 //!
 //! A drive's store syncs with its object in the cloud while an account's
 //! `host.toml` in flume's accounts folder names the drive, and has no
-//! backend otherwise (the proposed
-//! `a-store-syncs-with-its-object-while-host-toml-names-its-drive` and
-//! `a-hosts-attachment-lies-in-flumes-configuration-folder`; design
-//! decision 5 of `sluices-store-syncs-a-landing-live`). The drive `local`
-//! never syncs, and reads no `host.toml`.
+//! backend otherwise
+//! (`a-store-syncs-with-its-object-while-host-toml-names-its-drive` and
+//! `a-hosts-attachment-lies-in-flumes-configuration-folder`). The first
+//! `host.toml`, in the order of the accounts' ids, that reads and names
+//! the drive gives its backend
+//! (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
+//! The drive `local` never syncs, and reads no `host.toml`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -270,8 +270,7 @@ impl Stores {
     /// store opens on a held lock. `weir-resident` fixes a
     /// store's backend while it is open, so this check is sluice's; flume
     /// meets the same need, and where it does, the check moves into
-    /// `weir-resident`, one owner that both call (design decision 6 of
-    /// `sluices-store-syncs-a-landing-live`).
+    /// `weir-resident`, one owner that both call.
     fn store(&self, drive: &Drive) -> Result<Arc<OpenStore>> {
         let mut open = self.open.lock().expect("no thread panics holding it");
         let attaching = match *drive == Drive::local() {
@@ -472,9 +471,9 @@ mod tests {
         })
     }
 
-    /// Spec "A submission with no drive goes to the drive local": each
-    /// drive's store is `sluice_<drive>`, in the host process's folder,
-    /// opened at its first commit, and again at a commit after a shut.
+    /// Each drive's store, `local`'s among them, is `sluice_<drive>`, in
+    /// the host process's folder, opened at its first commit, and again at
+    /// a commit after a shut.
     #[test]
     fn the_store_of_a_drive_is_sluice_and_the_drive_in_the_host_folder() {
         kit::run(Setup::default(), |kit| async move {
@@ -504,8 +503,8 @@ mod tests {
         });
     }
 
-    /// Spec "A hand-over keeps every event": a store shut and opened again,
-    /// as the stores open it, holds every event committed before.
+    /// A hand-over keeps every event: a store shut and opened again, as
+    /// the stores open it, holds every event committed before.
     #[test]
     fn a_store_reopened_holds_what_was_committed() {
         kit::run(Setup::default(), |kit| async move {
@@ -540,10 +539,9 @@ mod tests {
         });
     }
 
-    /// Design decision 4: a store's folder keeps its client id, one made
-    /// at its first opening, or one written there before, which every
-    /// opening after takes; and while it is open its lock refuses a
-    /// second leader.
+    /// A store's folder keeps its client id, one made at its first
+    /// opening, or one written there before, which every opening after
+    /// takes; and while it is open its lock refuses a second leader.
     #[test]
     fn a_stores_folder_keeps_its_client_id() {
         kit::run(Setup::default(), |kit| async move {
@@ -593,9 +591,8 @@ mod tests {
         });
     }
 
-    /// Spec "A drive's store syncs while an account's host.toml names its
-    /// drive": a drive that an account's `host.toml` names has the cloud's
-    /// object at its origin as its store's backend.
+    /// A drive that an account's `host.toml` names has the cloud's object
+    /// at its origin as its store's backend.
     #[test]
     fn a_drive_that_host_toml_names_has_the_clouds_backend() {
         kit::run(Setup::default(), |kit| async move {
@@ -615,9 +612,8 @@ mod tests {
         });
     }
 
-    /// Spec "A drive that no host.toml names": a drive that no account's
-    /// `host.toml` names, or a host with no accounts folder, or stores
-    /// given none, has no backend.
+    /// A drive that no account's `host.toml` names, or a host with no
+    /// accounts folder, or stores given none, has no backend.
     #[test]
     fn a_drive_that_no_host_toml_names_has_no_backend() {
         kit::run(Setup::default(), |kit| async move {
@@ -687,7 +683,7 @@ mod tests {
         });
     }
 
-    /// Spec "A host.toml that does not read holds a drive's store closed":
+    /// A `host.toml` that does not read holds a drive's store closed:
     /// where no `host.toml` that reads names the drive and one does not
     /// read, the store does not open, the commit fails naming the file and
     /// the store, and the next commit tries again. A `host.toml` that reads
@@ -728,10 +724,10 @@ mod tests {
         });
     }
 
-    /// Spec "The host attaches while sluice host runs": a drive's store
-    /// open with no backend takes the cloud's object as its backend at its
-    /// first commit after a `host.toml` names the drive, and holds the
-    /// events committed before and after.
+    /// The host attaches while sluice host runs: a drive's store open with
+    /// no backend takes the cloud's object as its backend at its first
+    /// commit after a `host.toml` names the drive, and holds the events
+    /// committed before and after.
     #[test]
     fn a_store_takes_its_new_backend_at_its_next_commit() {
         kit::run(Setup::default(), |kit| async move {

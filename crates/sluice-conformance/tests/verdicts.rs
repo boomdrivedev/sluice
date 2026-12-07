@@ -1,4 +1,5 @@
-//! Verdicts, attribution and the window: A.3 and A.4.
+//! Verdicts, attribution and the window: how a candidate is judged, which
+//! entry a failure blames, and how many candidates are tested at once.
 
 use std::path::PathBuf;
 
@@ -11,13 +12,17 @@ fn results(h: &Harness) -> Vec<ResultLine> {
     sluice_core::records::parse_lines(h.w().results_log().as_bytes()).unwrap()
 }
 
-/// satisfies: 16, 37, 38
+/// satisfies: `every-check-run-is-recorded-before-the-verdict-is-read`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`
 #[test]
 fn every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass() {
     shared::every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass(&Harness::bolt());
 }
 
-/// satisfies: 15, 38, 69
+/// satisfies: `a-result-belongs-to-its-key-and-its-system`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`: the same work on
+/// another branch runs nothing again: each key's pass is read from it and
+/// recorded as a replay.
 #[test]
 fn a_key_that_holds_a_pass_is_read_from_it_on_any_line_and_recorded_as_a_replay() {
     let h = Harness::bolt();
@@ -58,7 +63,7 @@ fn a_key_that_holds_a_pass_is_read_from_it_on_any_line_and_recorded_as_a_replay(
         s.step(other).unwrap();
     }
     assert_eq!(h.sub(two).state, State::Landed);
-    // Nothing was run again (15), and each is a replay, not a run (16, 38).
+    // Nothing was run again, and each is a replay, not a run.
     assert_eq!(h.w().observed().len(), ran);
     let r = results(&h);
     let replays: Vec<&ResultLine> = r.iter().filter(|l| l.branch == other).collect();
@@ -68,7 +73,10 @@ fn a_key_that_holds_a_pass_is_read_from_it_on_any_line_and_recorded_as_a_replay(
         .all(|l| l.kind == ResultKind::Replayed && l.host.is_none()));
 }
 
-/// satisfies: 70, 15, 36
+/// satisfies: `an-uncovered-revision-runs-every-required-check`,
+/// `a-run-runs-the-checks-its-candidate-affects`: a new branch and a branch
+/// moved by hand run every required check; a branch sluice landed runs only
+/// the check the work affects.
 #[test]
 fn a_revision_with_no_verdict_affects_every_required_check() {
     let h = Harness::bolt();
@@ -99,7 +107,10 @@ fn a_revision_with_no_verdict_affects_every_required_check() {
     assert_eq!(b_run.len(), 3 + 1 + 3);
 }
 
-/// satisfies: 18, 17, 55
+/// satisfies: `no-entry-is-blamed-or-landed-before-the-candidates-ahead-have-verdicts`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`:
+/// a failed candidate behind one with no verdict blames nobody and lands
+/// nothing until that one has its verdict.
 #[test]
 fn no_blame_until_every_candidate_ahead_has_a_verdict() {
     let h = Harness::bolt();
@@ -128,7 +139,11 @@ fn no_blame_until_every_candidate_ahead_has_a_verdict() {
     assert_eq!(h.sub(two).state, State::Failed);
 }
 
-/// satisfies: 66, 20, 32
+/// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`,
+/// `nothing-started-in-a-candidates-place-outlives-it`,
+/// `only-the-culprits-session-is-told-of-a-failure`: a run past its limit
+/// is ended with all it started, recorded as timed out and read as failed,
+/// and its culprit is told so.
 #[test]
 fn a_run_past_its_time_limit_is_recorded_as_timed_out_and_read_as_failed() {
     let h = Harness::bolt();
@@ -158,7 +173,7 @@ fn a_run_past_its_time_limit_is_recorded_as_timed_out_and_read_as_failed() {
 /// outcome: nothing is recorded under its key, so once the host keeps up
 /// the same head lands, and is never read as flaky. What ended before the
 /// limit keeps its result.
-/// satisfies: time-limit-1 66, 19, 20, 69; rule core.7
+/// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`
 #[test]
 fn a_check_the_time_limit_cut_off_is_recorded_under_no_key_and_the_same_head_lands() {
     let h = Harness::bolt();
@@ -208,7 +223,10 @@ fn a_check_the_time_limit_cut_off_is_recorded_under_no_key_and_the_same_head_lan
         .any(|r| r.task == "b:test" && r.outcome == Outcome::Pass));
 }
 
-/// satisfies: 13, 71
+/// satisfies: `a-branchs-window-grows-on-a-pass-and-shrinks-on-a-failure`,
+/// `the-hosts-bound-is-one-count-that-sluice-host-keeps`: the window shrinks
+/// on a failure and grows on passes, within the policy's bound, and a host's
+/// bound of one holds every branch to one run at a time.
 #[test]
 fn the_window_shrinks_on_a_failure_grows_on_passes_and_the_host_bounds_it() {
     let h = Harness::bolt();
@@ -235,7 +253,7 @@ fn the_window_shrinks_on_a_failure_grows_on_passes_and_the_host_bounds_it() {
     h.step();
     assert_eq!(window(), 4);
 
-    // A host bound of one holds every branch to one run at a time (71).
+    // A host bound of one holds every branch to one run at a time.
     let h = Harness::bolt();
     h.w().host_limit(1);
     h.w().hold_runs(true);
@@ -251,8 +269,8 @@ fn the_window_shrinks_on_a_failure_grows_on_passes_and_the_host_bounds_it() {
     assert_eq!(h.w().live_runs(), 1);
 }
 
-/// satisfies: 60, S15, 37; record 0122: the run ends with no outcome, and
-/// its follow-up runs its checks again
+/// satisfies: `a-run-whose-executor-stopped-has-no-outcome`: the run ends
+/// with no outcome, and its follow-up runs its checks again.
 #[test]
 fn a_run_whose_executor_stopped_has_no_outcome_and_runs_again() {
     use sluice_core::records::CheckOutcome;
@@ -282,11 +300,10 @@ fn a_run_whose_executor_stopped_has_no_outcome_and_runs_again() {
     assert_eq!(h.w().started().len(), 2);
 }
 
-/// satisfies: 115 as amended 2026-11-18, 60; record 0031 as amended
-/// 2026-11-18; the run-life spec's "A pool's job lost in runs in a row",
-/// for a standing executor: a run whose executor stops before reporting,
-/// three runs in a row, reads the combination not passed, each check named
-/// with why and nothing recorded under a key
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-run-whose-executor-stopped-has-no-outcome`: a run whose executor stops
+/// before reporting, three runs in a row, reads the combination not passed,
+/// each check named with why and nothing recorded under a key.
 #[test]
 fn a_run_whose_executor_stops_three_runs_in_a_row_is_blamed_with_why() {
     let h = Harness::bolt();
@@ -313,7 +330,8 @@ fn a_run_whose_executor_stops_three_runs_in_a_row_is_blamed_with_why() {
     }
 }
 
-/// satisfies: 55, 70, 56
+/// satisfies: `a-branchs-gate-is-read-from-its-current-revision`,
+/// `an-uncovered-revision-runs-every-required-check`
 #[test]
 fn a_landed_change_to_the_gate_runs_every_check_it_now_requires() {
     shared::a_landed_change_to_the_gate_runs_every_check_it_now_requires(&Harness::new(
@@ -321,9 +339,10 @@ fn a_landed_change_to_the_gate_runs_every_check_it_now_requires() {
     ));
 }
 
-/// satisfies: 70, 55; 60, 114; record 0122: a report holding none of the
-/// required checks is no pass: the run ends with no outcome for them,
-/// nobody is blamed, and a follow-up holds them
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves`: a report
+/// holding none of the required checks is no pass: the run ends with no
+/// outcome for them, nobody is blamed, and a follow-up holds them.
 #[test]
 fn a_report_holding_none_of_the_required_checks_is_no_pass() {
     use sluice_core::records::CheckOutcome;
@@ -398,15 +417,17 @@ fn live_runs_of_two_branches() -> usize {
     h.w().live_runs()
 }
 
-/// satisfies: 71
+/// satisfies: `the-hosts-bound-is-one-count-that-sluice-host-keeps`
 #[test]
 fn every_instance_on_the_host_shares_its_bound() {
-    // Rounds of either branch hold each run's part of the host's bound
-    // (rule core.49): two runs across both.
+    // Rounds of either branch hold each run's part of the host's bound: two
+    // runs across both.
     assert_eq!(live_runs_of_two_branches(), 2);
 }
 
-/// satisfies: 71; session-runs-1 89
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`,
+/// `the-hosts-bound-is-one-count-that-sluice-host-keeps`: session runs hold
+/// the host's bound, and one whose process is gone holds nothing.
 #[test]
 fn session_runs_hold_the_bound() {
     let h = Harness::bolt();
@@ -427,7 +448,9 @@ fn session_runs_hold_the_bound() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 71; session-runs-1 89, 91
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`:
+/// session runs never take the reserve, which a submission's run still
+/// starts into, and a candidate under test counts against sessions.
 #[test]
 fn session_runs_never_take_the_reserve() {
     let h = Harness::bolt();
@@ -451,7 +474,9 @@ fn session_runs_never_take_the_reserve() {
     assert_eq!(s.session_capacity(0).unwrap(), 1);
 }
 
-/// satisfies: 16, 38; session-runs-1 92
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`: a session run
+/// records what it ran, once, and never a replay.
 #[test]
 fn a_session_run_records_what_it_ran_and_never_a_replay() {
     use sluice_seams::{Enforced, Outcome, RunReport, Source, TaskResult};
@@ -508,14 +533,17 @@ fn a_session_run_records_what_it_ran_and_never_a_replay() {
     assert_eq!(r[0].worktree.as_deref(), Some("/w/a"));
 }
 
-/// satisfies: 84, 16
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
+/// `every-check-run-is-recorded-before-the-verdict-is-read`
 #[test]
 fn every_observed_result_records_what_its_executor_enforced() {
     shared::every_observed_result_records_what_its_executor_enforced(&Harness::bolt());
 }
 
-/// satisfies: 83, 84, 114: the run is refused before anything of it
-/// runs, and recorded with no result, naming the limit
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run under a limit its
+/// executor cannot hold is refused before anything of it runs, and
+/// recorded with no result, naming the limit.
 #[test]
 fn a_limit_the_executor_cannot_hold_refuses_the_run() {
     let h = Harness::new(&format!(
@@ -543,9 +571,10 @@ fn a_limit_the_executor_cannot_hold_refuses_the_run() {
     assert_ne!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 15, 55; 60, 114; record 0122: a required check the run left
-/// without a result is no pass: it has no outcome, nobody is blamed, and a
-/// follow-up holding it settles it
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves`: a required
+/// check the run left without a result is no pass: it has no outcome,
+/// nobody is blamed, and a follow-up holding it settles it.
 #[test]
 fn a_required_check_the_run_left_without_a_result_is_no_pass() {
     use sluice_core::records::CheckOutcome;
@@ -577,7 +606,9 @@ fn a_required_check_the_run_left_without_a_result_is_no_pass() {
     assert!(results(&h).iter().any(|r| r.task == "b:test"));
 }
 
-/// satisfies: 15, 27 (ADR 0044)
+/// satisfies: `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects`:
+/// a required check the runner keeps out of CI once the submission is taken has
+/// no result, so the candidate fails, and the branch's status names the check.
 #[test]
 fn a_required_check_kept_out_of_ci_is_missing_and_named() {
     let h = Harness::bolt();
@@ -601,7 +632,10 @@ fn a_required_check_kept_out_of_ci_is_missing_and_named() {
     );
 }
 
-/// satisfies: 2, 27, 56 (ADR 0050)
+/// satisfies: `a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`:
+/// the runner is asked in the submitting worktree, and the submission is
+/// refused whatever it affects, naming the check, its entry and its line;
+/// nothing is queued.
 #[test]
 fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused() {
     let h = Harness::bolt();
@@ -627,7 +661,9 @@ fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused() {
     assert!(h.sluice().status(BRANCH).unwrap().submissions.is_empty());
 }
 
-/// satisfies: 2, 27, 56 (ADR 0050)
+/// satisfies: `a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`:
+/// once the worktree's head lets the check run in CI, the submission is
+/// taken and lands.
 #[test]
 fn a_submission_that_lets_the_check_run_is_taken() {
     let h = Harness::bolt();
@@ -647,7 +683,9 @@ fn a_submission_that_lets_the_check_run_is_taken() {
     assert!(results(&h).iter().any(|r| r.task == "b:test"));
 }
 
-/// satisfies: 27 (ADR 0050)
+/// satisfies: `a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`:
+/// a runner that cannot be asked takes the submission, with a warning that
+/// says why.
 #[test]
 fn a_runner_that_cannot_be_asked_takes_the_submission_with_a_warning() {
     let h = Harness::bolt();
@@ -666,7 +704,9 @@ fn a_runner_that_cannot_be_asked_takes_the_submission_with_a_warning() {
     assert_eq!(h.sub(accepted.id).state, State::Queued);
 }
 
-/// satisfies: 27, 29
+/// satisfies: `a-branchs-gate-is-its-policys`: a gate that no run of its
+/// executor can satisfy starts nothing: nothing runs, nobody is blamed and
+/// nothing lands.
 #[test]
 fn a_gate_no_run_of_its_executor_can_satisfy_starts_nothing() {
     let strict = policy(false, "fail", 4).replace(
@@ -688,14 +728,16 @@ fn a_gate_no_run_of_its_executor_can_satisfy_starts_nothing() {
     assert_eq!(h.w().tip(BRANCH), tip);
 }
 
-/// satisfies: 108, 16, 38; S42
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`: a replay no trusted
+/// pass proves counts for nothing, and its checks run again with no replay;
+/// the replays are recorded as replays, each named with its key and why.
 #[test]
 fn a_replay_no_trusted_pass_proves_runs_again_with_no_replay() {
     let h = Harness::bolt();
     let other = "bolt/y";
     // Runs on bolt/y are held to a container engine, so the passes the
-    // first branch's runs recorded, held to none, prove none of its keys
-    // (19, 83).
+    // first branch's runs recorded, held to none, prove none of its keys.
     let docker = format!("{}\n[executor]\ndocker = true\n", policy(false, "fail", 4));
     h.w().init(
         other,
@@ -752,12 +794,12 @@ fn a_replay_no_trusted_pass_proves_runs_again_with_no_replay() {
         })
         .expect("an unproven line");
     assert_eq!(tasks.len(), 3);
-    // Record 0122 (design D7): its follow-up held the unproven checks.
+    // Its follow-up held the unproven checks.
     assert!(events
         .iter()
         .any(|e| matches!(e, Event::Opened { run: 1, .. })));
-    // The first attempt's replays are recorded as replays (core.9), and
-    // the runs as runs.
+    // The first attempt's replays are recorded as replays, and the runs
+    // as runs.
     let r = results(&h);
     let mine: Vec<&ResultLine> = r.iter().filter(|l| l.branch == other).collect();
     let replayed: Vec<&&ResultLine> = mine
@@ -766,9 +808,8 @@ fn a_replay_no_trusted_pass_proves_runs_again_with_no_replay() {
         .collect();
     assert_eq!(replayed.len(), 3);
     assert_eq!(mine.iter().filter(|l| l.kind == ResultKind::Ran).count(), 3);
-    // Design D4 of `a-signed-run-without-a-sandbox-proves-its-passes`, the
-    // run-signing spec's "The unproven line": each replay is named under
-    // `keys` with the key the run gave it, and why.
+    // The unproven line names each replay under `keys` with the key the run
+    // gave it, and why.
     let mut named: Vec<(String, String, String)> = keys
         .iter()
         .map(|k| (k.task.clone(), k.key.clone(), k.why.clone()))
@@ -812,7 +853,10 @@ fn runs_of(h: &Harness) -> Vec<sluice_core::records::SystemRun> {
     line.doc.candidates[0].runs.clone()
 }
 
-/// satisfies: 86; the check-systems spec's "Runs of one combination"
+/// satisfies: `a-pass-on-one-system-never-stands-for-another`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`: a combination opens
+/// one run for each system, each with the checks that system must pass, and
+/// a host takes only the run of its own system.
 #[test]
 fn a_combination_opens_one_run_per_system() {
     let h = Harness::new(&systems_policy(
@@ -840,7 +884,7 @@ fn a_combination_opens_one_run_per_system() {
         ]
     );
     // This host is linux-x64: it runs that run alone, and the other stays
-    // open for an executor of its system (87).
+    // open for an executor of its system.
     assert_eq!(runs[0].state, sluice_core::records::RunState::Closed);
     assert_eq!(
         runs[0].ended.as_ref().map(|e| e.verdict()),
@@ -852,8 +896,11 @@ fn a_combination_opens_one_run_per_system() {
     assert_eq!(req.required, ["a:test", "b:test"]);
 }
 
-/// satisfies: 85, 86, 87, 66; S41's half with no executor; the
-/// check-systems spec's "Nobody runs the system"
+/// satisfies: `a-pass-on-one-system-never-stands-for-another`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-run-past-its-time-limit-ends-and-reads-as-failed`: a run no live
+/// executor of its system takes reads its combination as not passed at the
+/// time limit, with nobody blamed, and each result names the system it ran on.
 #[test]
 fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
     let h = Harness::new(&systems_policy(
@@ -869,9 +916,9 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
     for _ in 0..4 {
         s.step(BRANCH).unwrap();
     }
-    // Record 0122 (design D6): not passed, nobody blamed and no check
-    // failed; the macos-arm64 run's checks say no host that may take it was
-    // live, and the submission stays queued, formed again.
+    // Not passed, nobody blamed and no check failed; the macos-arm64 run's
+    // checks say no host that may take it was live, and the submission
+    // stays queued, formed again.
     let sub = h.sub(one);
     assert_ne!(sub.state, State::Failed);
     assert!(sub.failed.is_empty(), "{:?}", sub.failed);
@@ -892,7 +939,8 @@ fn a_run_no_executor_takes_reads_as_not_passed_at_the_time_limit() {
         .all(|l| l.system.as_deref() == Some("linux-x64")));
 }
 
-/// satisfies: 86; the check-systems spec's "No systems named"
+/// satisfies: `a-pass-on-one-system-never-stands-for-another`: a check with
+/// no system named takes a pass from the host it ran on.
 #[test]
 fn a_check_with_no_system_named_takes_a_pass_from_the_host_it_ran_on() {
     let h = Harness::new(&systems_policy(""));
@@ -907,10 +955,11 @@ fn a_check_with_no_system_named_takes_a_pass_from_the_host_it_ran_on() {
         .all(|l| l.system.as_deref() == Some("macos-arm64")));
 }
 
-/// satisfies: 19, 138; the check-grant spec's "Through the queue": a
-/// submission blamed for `a:test`'s fail under one grant, submitted again
-/// where its host's runs are under another, where `a:test` passes, lands
-/// with no flake named on a branch with `flaky = "fail"` (rule core.34)
+/// satisfies: `a-keys-results-are-weighed-only-under-one-grant`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`: a submission
+/// blamed for `a:test`'s fail under one grant, submitted again where its
+/// host's runs are under another, where `a:test` passes, lands with no
+/// flake named on a branch with `flaky = "fail"`.
 #[test]
 fn a_fail_under_another_grant_is_never_weighed_against_a_pass() {
     let h = Harness::new(&policy(false, "fail", 4));
@@ -941,12 +990,12 @@ fn a_fail_under_another_grant_is_never_weighed_against_a_pass() {
     );
 }
 
-/// satisfies: 69, 109, 15, 38; design D17: a result belongs to its key
-/// and its system, not to a branch. A bolt's passes, recorded under their
-/// keys, still count for `main`'s gate once the bolt landed and was
-/// removed: `main`'s combination, whose tree gives each check the same
-/// key, replays them with nothing run, and the results log still holds
-/// the bolt's runs.
+/// satisfies: `a-result-belongs-to-its-key-and-its-system`,
+/// `a-signers-run-records-are-only-added-to`: a bolt's passes, recorded
+/// under their keys, still count for `main`'s gate once the bolt landed and
+/// was removed: `main`'s combination, whose tree gives each check the same
+/// key, replays them with nothing run, and the results log still holds the
+/// bolt's runs.
 #[test]
 fn a_removed_branchs_results_still_count() {
     let h = Harness::bolt();
@@ -998,13 +1047,13 @@ fn a_removed_branchs_results_still_count() {
         s.step("main").unwrap();
     }
     assert_ne!(h.w().tip("main"), before, "#{two} landed on main");
-    // Nothing ran again: main's gate counted the bolt's passes (15, 38).
+    // Nothing ran again: main's gate counted the bolt's passes.
     assert_eq!(h.w().observed().len(), ran);
     let r = results(&h);
     let replays: Vec<&ResultLine> = r.iter().filter(|l| l.branch == "main").collect();
     assert!(!replays.is_empty());
     assert!(replays.iter().all(|l| l.kind == ResultKind::Replayed));
-    // The bolt's runs stay in the log (69, 109).
+    // The bolt's runs stay in the log.
     for b in &bolts {
         assert!(r.contains(b), "{b:?} is gone from the results log");
     }

@@ -1,11 +1,14 @@
-//! A submission's report (118, 119; ADR 0044):
-//! read from the records alone, through `Sluice::verdict_of`.
+//! A submission's report: read from the records alone, through
+//! `Sluice::verdict_of`.
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::State;
 use sluice_core::verdict_view::{RowResult, Standing};
 
-/// satisfies: 17, 20, 26, 49 (118, 119)
+/// satisfies: `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `only-the-culprits-session-is-told-of-a-failure`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`,
+/// `a-runners-own-figures-are-shown-and-never-read`
 #[test]
 fn the_blamed_submission_reads_its_failure_and_the_landed_one_its_pass() {
     let h = Harness::bolt();
@@ -46,7 +49,8 @@ fn the_blamed_submission_reads_its_failure_and_the_landed_one_its_pass() {
     assert_eq!(s.verdict_of(BRANCH, 999).unwrap(), None);
 }
 
-/// satisfies: 20, 21 (118)
+/// satisfies: `only-the-culprits-session-is-told-of-a-failure`,
+/// `a-removed-entry-leaves-the-chain`
 #[test]
 fn behind_a_blamed_submission_nothing_of_its_failure_is_shown() {
     let h = Harness::bolt();
@@ -74,7 +78,8 @@ fn behind_a_blamed_submission_nothing_of_its_failure_is_shown() {
     assert_eq!(landed.submissions, vec![two]);
 }
 
-/// satisfies: 14, 23
+/// satisfies: `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`
 #[test]
 fn landed_together_each_reads_the_deepest_combination() {
     let h = Harness::new(&policy(true, "fail", 4));
@@ -92,10 +97,10 @@ fn landed_together_each_reads_the_deepest_combination() {
     }
 }
 
-/// satisfies: 149, 15, 20 (118); the verdict-report spec's "Failed by a
-/// task it depends on": the report lists the task that ran and failed
-/// with its key and its log, and the check it failed as failed by it,
-/// with no key, never missing.
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `only-the-culprits-session-is-told-of-a-failure`: the report lists the
+/// task that ran and failed with its key and its log, and the check it failed
+/// as failed by it, with no key, never missing.
 #[test]
 fn the_report_names_the_task_a_check_was_failed_by() {
     const CHECK: &str = "root:integration";

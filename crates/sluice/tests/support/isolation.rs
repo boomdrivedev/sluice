@@ -7,18 +7,18 @@ use std::process::Command;
 
 use weir_resident::kit::Kit;
 
-/// The folder standing for the user's scratch directory (35 as amended,
-/// rule core.30) for every sluice a test starts and every place seam a
-/// test builds beside one: `u` in the kit's state folder, shared by the
-/// test's sluices as a host's processes share the user's directory, and
-/// made by sluice, as a folder closed to everyone else.
+/// The folder standing for the user's scratch directory for every sluice
+/// a test starts and every place seam a test builds beside one: `u` in
+/// the kit's state folder, shared by the test's sluices as a host's
+/// processes share the user's directory, and made by sluice, as a folder
+/// closed to everyone else.
 pub fn user_scratch(kit: &Kit) -> PathBuf {
     std::fs::canonicalize(kit.state())
         .expect("the kit's state folder, resolved")
         .join("u")
 }
 
-/// herdr's variables, which every pane it runs sets (51).
+/// herdr's variables, which every pane it runs sets.
 pub const HERDR: [&str; 8] = [
     "HERDR_ENV",
     "HERDR_SESSION",
@@ -30,21 +30,19 @@ pub const HERDR: [&str; 8] = [
     "HERDR_BIN_PATH",
 ];
 
-/// Out of reach of whatever runs git under `c`, sluice included: the
-/// user's and the system's git config, so their credential helpers, and
-/// every prompt and askpass program. No test may reach the user's
-/// credentials or ask anyone anything. A sluice run under `c` skips the
-/// retry policy's pauses, which the fakes count tries through (134), and
-/// is in no herdr pane, so it records none and pushes into none (51).
-/// It is started under no caller's trace context, so a suite run under
-/// `sluice exec` while it sends traces nests none of its sluices in its
-/// own trace or keeps it on their records (153; design D9 of
-/// `a-sluice-command-shows-inside-its-callers-trace`). It reads none of
-/// the host's settings, `~/.config/sluice/config.toml`, but those a test
-/// gives it by an `XDG_CONFIG_HOME` of its own: a host whose service
-/// manager keeps `sluice daemon` (`[daemon] managed`) would otherwise
-/// have its commands start no host process. Its user's scratch directory
-/// and its git config are the kit's.
+/// Out of reach of whatever runs git under `c`, sluice included: the user's
+/// and the system's git config, so their credential helpers, and every
+/// prompt and askpass program. No test may reach the user's credentials or
+/// ask anyone anything. A sluice run under `c` skips the retry policy's
+/// pauses, which the fakes count tries through, and is in no herdr pane, so
+/// it records none and pushes into none. It is started under no caller's
+/// trace context, so a suite run under `sluice exec` while it sends traces
+/// nests none of its sluices in its own trace or keeps it on their records.
+/// It reads none of the host's settings, `~/.config/sluice/config.toml`,
+/// but those a test gives it by an `XDG_CONFIG_HOME` of its own: a host
+/// whose service manager keeps `sluice daemon` (`[daemon] managed`) would
+/// otherwise have its commands start no host process. Its user's scratch
+/// directory and its git config are the kit's.
 pub fn isolated<'a>(c: &'a mut Command, kit: &Kit) -> &'a mut Command {
     for v in HERDR {
         c.env_remove(v);

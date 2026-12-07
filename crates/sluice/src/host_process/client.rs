@@ -1,23 +1,19 @@
-//! How a command reaches sluice's host process (135; design D2, D8): it
-//! connects to the socket and says `hello` with its version. Where nothing
-//! answers and the host's settings say `[daemon] managed`, the host's
-//! service manager keeps `sluice daemon`, and the command starts nothing
-//! and fails at once (`the-service-manager-starts-each-resident@d0e66e466414`;
-//! design D2 of `a-sluice-client-starts-no-host-under-a-service-manager`).
-//! Otherwise it takes `host/start.lock`, tries once more, and starts the
-//! process through process-wrap in a session of its own, working in `/`,
-//! reading nothing, its output in `host/log` and the previous process's
-//! kept as `log.1`, with the host's own environment (D3; design D4 of
-//! `a-sluice-client-starts-no-host-under-a-service-manager`). It waits up to ten
-//! seconds for it to answer, and otherwise fails naming the log. Ten
-//! commands at once take the start lock in turn: the first starts the
-//! process, and the others find it answering. A command newer than the
-//! process that answers has it hand over once; an older one uses the
-//! process as it is. The process that hands over starts afresh in place as
-//! the command's own executable, and the command uses the image started
-//! afresh. A host process of an older sluice can end instead, and the
-//! command then starts its own (design D3, D4 of `sluice-runs-as-a-daemon`;
-//! D3 of `sluice-host-owns-its-workers`).
+//! How a command reaches sluice's host process: it connects to the socket and
+//! says `hello` with its version. Where nothing answers and the host's settings
+//! say `[daemon] managed`, the host's service manager keeps `sluice daemon`,
+//! and the command starts nothing and fails at once
+//! (`the-service-manager-starts-each-resident@d0e66e466414`). Otherwise it
+//! takes `host/start.lock`, tries once more, and starts the process through
+//! process-wrap in a session of its own, working in `/`, reading nothing, its
+//! output in `host/log` and the previous process's kept as `log.1`, with the
+//! host's own environment. It waits up to ten seconds for it to answer, and
+//! otherwise fails naming the log. Ten commands at once take the start lock in
+//! turn: the first starts the process, and the others find it answering. A
+//! command newer than the process that answers has it hand over once; an older
+//! one uses the process as it is. The process that hands over starts afresh in
+//! place as the command's own executable, and the command uses the image
+//! started afresh. A host process of an older sluice can end instead, and the
+//! command then starts its own.
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -36,8 +32,7 @@ use super::protocol::{receive, send, Answer, Hello, Named, Output, Request};
 use super::version::older;
 use super::{environment, Paths};
 
-/// How long a command waits for a process it started to answer (design
-/// D2).
+/// How long a command waits for a process it started to answer.
 pub const START_WAIT: Duration = Duration::from_secs(10);
 
 /// [`Client::none_runs`] for a command that has no way to a host process,
@@ -55,8 +50,7 @@ pub fn none_runs_here() -> String {
 }
 
 /// A read that no host process answers, which started none, in the words
-/// that say so (design D2, D3 of the change `a-read-changes-nothing`): a
-/// watch that meets it at its start ends.
+/// that say so: a watch that meets it at its start ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoneRuns(pub String);
 
@@ -68,14 +62,12 @@ impl std::fmt::Display for NoneRuns {
 
 impl std::error::Error for NoneRuns {}
 
-/// What a read that no host process answers says, where no service
-/// manager keeps one: it starts none (`a-read-of-sluice-changes-nothing`;
-/// design D3 of the change `a-read-changes-nothing`).
+/// What a read that no host process answers says, where no service manager
+/// keeps one: it starts none (`a-read-of-sluice-changes-nothing`).
 pub const NONE_RUNS: &str = "no sluice host runs, and a read starts none: `sluice daemon` keeps one running, and a command that changes something starts one";
 
-/// A host process that did not answer an ask within the ask's own read
-/// deadline (the change `sluices-clients-reach-sluice-host-alone`, design
-/// "Each client's ask has a read deadline of its own").
+/// A host process that did not answer an ask within the ask's own
+/// read deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unanswered {
     pub within: Duration,
@@ -99,7 +91,7 @@ impl std::error::Error for Unanswered {}
 
 /// How long a newer command waits for an older host process it asked to
 /// hand over to end: the time that process gives its tasks to finish the
-/// rounds they are in, and a start's wait after (design D8).
+/// rounds they are in, and a start's wait after.
 pub const HAND_OVER_WAIT: Duration =
     Duration::from_secs(super::tasks::FINISH_FOR.as_secs() + START_WAIT.as_secs());
 
@@ -110,8 +102,8 @@ pub struct Client {
     program: PathBuf,
     paths: Paths,
     version: String,
-    /// The environment of the command, which a process it starts keeps
-    /// the host's own of (D3).
+    /// The environment of the command, which a process it starts keeps the
+    /// host's own of.
     env: Vec<(OsString, OsString)>,
 }
 
@@ -175,11 +167,10 @@ pub fn installed_beside_sluice() {
     BESIDE_SLUICE.store(true, Ordering::Relaxed);
 }
 
-/// The `sluice` of this release, which a client starts as `sluice host`
-/// and names in a hand-over: this executable, whatever its name, unless
-/// the process is a client installed beside it, and then the `sluice`
-/// beside it (the change `sluices-clients-reach-sluice-host-alone`: a
-/// client and its `sluice host` are one release).
+/// The `sluice` of this release, which a client starts as `sluice host` and
+/// names in a hand-over: this executable, whatever its name, unless the
+/// process is a client installed beside it, and then the `sluice` beside
+/// it: a client and its `sluice host` are one release.
 fn own_sluice() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
     if BESIDE_SLUICE.load(Ordering::Relaxed) {
@@ -202,8 +193,7 @@ impl Client {
     }
 
     /// This sluice's way to its user's host process where one has run,
-    /// making nothing: `None` where none has (record 0120 as amended
-    /// 2026-11-17).
+    /// making nothing: `None` where none has.
     pub fn found() -> Result<Option<Client>> {
         let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
         let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
@@ -275,14 +265,12 @@ impl Client {
         }))
     }
 
-    /// The host process, started where none answers, and an older one
-    /// handed over once for this newer command's own (D8): started afresh
-    /// in place as this command's executable, whose image started afresh is
-    /// this command's own start (design D4 of `sluice-runs-as-a-daemon`; D3
-    /// of `sluice-host-owns-its-workers`).
-    /// A command older than the newest sluice that has run as the host
-    /// process asks for no hand-over, and uses the host process that
-    /// answers as it is (design D3 of `an-older-client-starts-no-older-host`).
+    /// The host process, started where none answers, and an older one handed
+    /// over once for this newer command's own: started afresh in place as this
+    /// command's executable, whose image started afresh is this command's own
+    /// start. A command older than the newest sluice that has run as the host
+    /// process asks for no hand-over, and uses the host process that answers
+    /// as it is.
     pub fn reach(&self) -> Result<Connection> {
         let answering = self.answering()?;
         let named = answering.as_ref().map(|c| c.named.clone());
@@ -297,11 +285,11 @@ impl Client {
         }
     }
 
-    /// A read's way to the host process (`a-read-of-sluice-changes-nothing`;
-    /// design D2 of the change `a-read-changes-nothing`): the process that
-    /// answers, an older one handed over once as [`Client::reach`] has it;
-    /// `None` where none answers, or where the older one ends instead of
-    /// handing over. It starts no host process.
+    /// A read's way to the host process
+    /// (`a-read-of-sluice-changes-nothing`): the process that answers, an
+    /// older one handed over once as [`Client::reach`] has it; `None` where
+    /// none answers, or where the older one ends instead of handing over. It
+    /// starts no host process.
     pub fn reach_running(&self) -> Result<Option<Connection>> {
         let answering = self.answering()?;
         let named = answering.as_ref().map(|c| c.named.clone());
@@ -316,10 +304,9 @@ impl Client {
         }
     }
 
-    /// The words of a read that no host process answers, which starts
-    /// none: where the host's settings say `[daemon] managed`, the service
-    /// manager's, else the advice to keep one running (design D3 of the
-    /// change `a-read-changes-nothing`).
+    /// The words of a read that no host process answers, which starts none:
+    /// where the host's settings say `[daemon] managed`, the service
+    /// manager's, else the advice to keep one running.
     pub fn none_runs(&self) -> String {
         let settings = self.settings();
         match crate::instance::managed(settings.as_deref()) {
@@ -332,8 +319,7 @@ impl Client {
     }
 
     /// The hand-over this command asks of a host process: to start afresh
-    /// in place as this command's executable, resolved through every link
-    /// (design D3, D4 of `sluice-runs-as-a-daemon`).
+    /// in place as this command's executable, resolved through every link.
     pub(crate) fn hand_over(&self) -> Request {
         Request::HandOver {
             program: self.program(),
@@ -341,26 +327,23 @@ impl Client {
         }
     }
 
-    /// This command's executable, resolved through every link, which an
-    /// older daemon starts afresh as (design D3 of `sluice-runs-as-a-daemon`).
+    /// This command's executable, resolved through every link, which an older
+    /// daemon starts afresh as.
     fn program(&self) -> Option<PathBuf> {
         std::fs::canonicalize(&self.program).ok()
     }
 
-    /// D4 of `sluice-runs-as-a-daemon` and D3 of
-    /// `sluice-host-owns-its-workers`: have the older host process `c` start
-    /// afresh in place as this command's executable, and wait, as long as
-    /// a hand-over is waited for ([`HAND_OVER_WAIT`]), for a host process
-    /// that is not the image it asked, another pid or the same pid with
-    /// another `since`, which it uses as a start of its own, whatever its
-    /// version. A host process of an older sluice that ends instead lets
-    /// its pid go, and the command then starts its own. Where the image it
-    /// asked still answers, or its pid still runs, at the end of the wait,
-    /// it fails naming the log. Where the process refuses the hand-over,
-    /// it fails at once with its words (design D3 of
-    /// `an-older-client-starts-no-older-host`). Where `starts` is false, a
-    /// read's, the command starts none where the older one ended, and
-    /// gives `None`.
+    /// Have the older host process `c` start afresh in place as this
+    /// command's executable, and wait, as long as a hand-over is waited for
+    /// ([`HAND_OVER_WAIT`]), for a host process that is not the image it
+    /// asked, another pid or the same pid with another `since`, which it
+    /// uses as a start of its own, whatever its version. A host process of
+    /// an older sluice that ends instead lets its pid go, and the command
+    /// then starts its own. Where the image it asked still answers, or its
+    /// pid still runs, at the end of the wait, it fails naming the log.
+    /// Where the process refuses the hand-over, it fails at once with its
+    /// words. Where `starts` is false, a read's, the command starts none
+    /// where the older one ended, and gives `None`.
     fn afresh(&self, mut c: Connection, starts: bool) -> Result<Option<Connection>> {
         let asked = c.named.clone();
         send(&mut c.writer, &self.hand_over())?;
@@ -388,16 +371,13 @@ impl Client {
         }
     }
 
-    /// `sluice hand-over` (the change `sluice-host-owns-its-workers`,
-    /// design D5): have the host process that answers, where it runs
-    /// another executable than this command's, start afresh in place as
-    /// this command's, keeping its runs, and wait for the image started
+    /// `sluice hand-over`: have the host process that answers, where it
+    /// runs another executable than this command's, start afresh in place
+    /// as this command's, keeping its runs, and wait for the image started
     /// afresh. It starts no host process. The process asked and the one
     /// that answers after; `None` where none answers, or where it runs this
-    /// command's executable already.
-    /// A sluice older than the newest that has run as the host process
-    /// asks nothing, and fails (design D3 of
-    /// `an-older-client-starts-no-older-host`).
+    /// command's executable already. A sluice older than the newest that
+    /// has run as the host process asks nothing, and fails.
     pub fn hand_over_here(&self) -> Result<Option<(Named, Named)>> {
         if let Some(why) = self.paths.refused_start(&self.version) {
             bail!(why);
@@ -437,12 +417,11 @@ impl Client {
         }
     }
 
-    /// `sluice host --stop` (spec host-process, "A command stops sluice
-    /// host and waits for its end"): asks the host process that answers to
-    /// end, as a daemon that takes its place asks, then takes the host's
-    /// lock, which a host process holds for as long as it lives, so it
-    /// returns once that process has exited, having ended its children.
-    /// Where none answers, it returns at once and starts none.
+    /// `sluice host --stop`: asks the host process that answers to end, as
+    /// a daemon that takes its place asks, then takes the host's lock,
+    /// which a host process holds for as long as it lives, so it returns
+    /// once that process has exited, having ended its children. Where none
+    /// answers, it returns at once and starts none.
     pub fn stop(&self) -> Result<()> {
         let Some(mut c) = self.answering()? else {
             return Ok(());
@@ -477,15 +456,13 @@ impl Client {
         })
     }
 
-    /// Start the host process under the start lock, unless one answers
-    /// once the lock is this command's, and wait for it to answer. A
-    /// command older than the newest sluice that has run as the host
-    /// process starts none, and fails saying why (design D2 of
-    /// `an-older-client-starts-no-older-host`). Where the host's settings
-    /// say `[daemon] managed`, the host's service manager keeps `sluice
-    /// daemon`, and the command starts none and fails at once
-    /// (`the-service-manager-starts-each-resident@d0e66e466414`; design D2
-    /// of `a-sluice-client-starts-no-host-under-a-service-manager`).
+    /// Start the host process under the start lock, unless one answers once
+    /// the lock is this command's, and wait for it to answer. A command
+    /// older than the newest sluice that has run as the host process starts
+    /// none, and fails saying why. Where the host's settings say `[daemon]
+    /// managed`, the host's service manager keeps `sluice daemon`, and the
+    /// command starts none and fails at
+    /// once (`the-service-manager-starts-each-resident@d0e66e466414`).
     fn start(&self) -> Result<Connection> {
         let settings = self.settings();
         if crate::instance::managed(settings.as_deref()) {
@@ -590,11 +567,10 @@ impl Client {
         c.ask(request)
     }
 
-    /// A read's output (the change `sluice-host-answers-every-read`, design
-    /// D1): the host process, started where none answers, answers
-    /// `request` with what the command prints and its exit code. A host
-    /// process that ends before it answers, or answers with an error, is
-    /// an error, in its words.
+    /// A read's output: the host process, started where none answers,
+    /// answers `request` with what the command prints and its exit code. A
+    /// host process that ends before it answers, or answers with an error,
+    /// is an error, in its words.
     pub fn output(&self, request: &Request) -> Result<Output> {
         self.reach()?.output(request, None)
     }
@@ -605,15 +581,14 @@ impl Client {
         self.reach()?.output(request, Some(within))
     }
 
-    /// A session's command (the change `sluice-host-runs-a-sessions-checks`,
-    /// design D1): the host process, started where none answers, runs
-    /// `request`; what it writes is printed as it comes, on standard output
-    /// and standard error as the command wrote it, and its exit code is
-    /// given. Ctrl-C, where [`crate::stop_on_interrupt`] took it, closes the
-    /// connection's side of this command, which stops the command as
+    /// A session's command: the host process, started where none answers,
+    /// runs `request`; what it writes is printed as it comes, on standard
+    /// output and standard error as the command wrote it, and its exit code
+    /// is given. Ctrl-C, where [`crate::stop_on_interrupt`] took it, closes
+    /// the connection's side of this command, which stops the command as
     /// Ctrl-C stopped it, and what the command says of its stop is still
-    /// printed (design D4). A host process that ends before the command's
-    /// `output`, or answers with an error, is an error, in its words.
+    /// printed. A host process that ends before the command's `output`, or
+    /// answers with an error, is an error, in its words.
     pub fn command(&self, request: &Request) -> Result<i32> {
         self.command_to(request, &mut std::io::stdout(), &mut std::io::stderr())
     }
@@ -630,9 +605,9 @@ impl Client {
     }
 
     /// [`Client::command`] where a host process answers now, starting none:
-    /// `None` where none answers, or its socket cannot be reached (record
-    /// 0120 as amended 2026-11-17: a worktree's release with nothing to free
-    /// starts no host process).
+    /// `None` where none answers, or its socket cannot be reached, since a
+    /// worktree's release with nothing to free starts no host process
+    /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`).
     pub fn command_if_answering(
         &self,
         request: &Request,
@@ -646,7 +621,7 @@ impl Client {
     }
 
     /// `request` asked on `c`, its lines written on `out` and `err` as
-    /// they come (design D1, D4).
+    /// they come.
     fn command_on(
         mut c: Connection,
         request: &Request,
@@ -666,12 +641,10 @@ impl Client {
 }
 
 impl Connection {
-    /// A read's output on this connection (the change
-    /// `sluice-host-answers-every-read`, design D1): what the command
-    /// prints and its exit code. A host process that ends before it
-    /// answers, or answers with an error, is an error, in its words and
-    /// naming its version. One that does not answer `within`, where given,
-    /// is an [`Unanswered`].
+    /// A read's output on this connection: what the command prints and its
+    /// exit code. A host process that ends before it answers, or answers
+    /// with an error, is an error, in its words and naming its version. One
+    /// that does not answer `within`, where given, is an [`Unanswered`].
     fn output(&mut self, request: &Request, within: Option<Duration>) -> Result<Output> {
         let named = self.named.clone();
         send(&mut self.writer, request)?;
@@ -705,11 +678,10 @@ impl Connection {
         }
     }
 
-    /// A session's command's answer on this connection (design D1, D4):
-    /// each `stdout` written to `out` and each `stderr` line to `err` as it
-    /// comes, then its `output`'s, and its exit code. A host process that
-    /// ends before the `output`, or answers with an error, is an error, in
-    /// its words.
+    /// A session's command's answer on this connection: each `stdout`
+    /// written to `out` and each `stderr` line to `err` as it comes, then
+    /// its `output`'s, and its exit code. A host process that ends before
+    /// the `output`, or answers with an error, is an error, in its words.
     fn relay(&mut self, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> Result<i32> {
         let named = self.named.clone();
         loop {
@@ -746,16 +718,13 @@ impl Connection {
 }
 
 impl Client {
-    /// A submit's answer (the change `sluice-host-makes-each-change`,
-    /// design D2): what it printed, and the wait it follows next, as
+    /// A submit's answer: what it printed, and the wait it follows next, as
     /// `output` answers a read.
     pub fn submitted(&self, request: &Request) -> Result<super::protocol::Submitted> {
         self.reach()?.submitted(request)
     }
 
-    /// A wait's step of `ask`, from `folder` (the change
-    /// `sluice-host-answers-every-read`, design D8), as `output` answers a
-    /// read.
+    /// A wait's step of `ask`, from `folder`, as `output` answers a read.
     pub fn wait(
         &self,
         folder: &Path,
@@ -785,7 +754,7 @@ impl Client {
         }
     }
 
-    /// Tell the host process `repository` has work (D2): it holds it and
+    /// Tell the host process `repository` has work: it holds it and
     /// passes it.
     pub fn serve(&self, repository: &Path) -> Result<()> {
         match self.ask(&Request::Serve {
@@ -797,8 +766,7 @@ impl Client {
     }
 
     /// One round of `branch` of the repository that holds `folder`, as
-    /// `sluice step --json` prints it, with what it said and its line
-    /// (D10; the change `sluice-host-makes-each-change`, design D5).
+    /// `sluice step --json` prints it, with what it said and its line.
     pub fn step(&self, folder: &Path, branch: &str) -> Result<serde_json::Value> {
         match self.ask(&Request::Step {
             folder: folder.to_path_buf(),
@@ -810,8 +778,7 @@ impl Client {
     }
 
     /// The results `ask` names of `repository`, as `branch`'s gate reads
-    /// them, from the host process's index, started where none answers
-    /// (D17).
+    /// them, from the host process's index, started where none answers.
     pub fn results(
         &self,
         repository: &Path,
@@ -829,7 +796,7 @@ impl Client {
     }
 
     /// A pass of the repository that holds `folder` now, once it ends, at
-    /// the asker's time `at` (D14; design D5).
+    /// the asker's time `at`.
     pub fn pass(&self, folder: &Path, at: Option<chrono::DateTime<chrono::Utc>>) -> Result<Report> {
         match self.ask(&Request::Pass {
             folder: folder.to_path_buf(),
@@ -842,13 +809,11 @@ impl Client {
 
     /// A subscription of `folders`, each followed as its kind says, the
     /// connection kept open for more `add` and `remove` lines and for the
-    /// lines that the host process sends (the change
-    /// `sluice-host-answers-every-read`, design D6).
-    /// A subscription whose every folder is a watch, `sluice overview
-    /// --json --watch --stdin`'s among them, is a read: it starts no host
-    /// process, and where none answers it fails with [`NoneRuns`]
-    /// (design D2 of the change `a-read-changes-nothing`). One that follows
-    /// a wait or `sluice run` reaches the host process as a change does.
+    /// lines that the host process sends. A subscription whose every folder
+    /// is a watch, `sluice overview --json --watch --stdin`'s among them,
+    /// is a read: it starts no host process, and where none answers it
+    /// fails with [`NoneRuns`]. One that follows a wait or `sluice run`
+    /// reaches the host process as a change does.
     pub fn subscribe(&self, folders: Vec<super::protocol::Added>) -> Result<Connection> {
         let watches = folders
             .iter()
@@ -866,9 +831,9 @@ impl Client {
 }
 
 impl Connection {
-    /// A submit's answer on this connection, as [`Client::submitted`]
-    /// gives it: `sluice submit --status`, a read, asks it of a host that
-    /// answers (design D2 of the change `a-read-changes-nothing`).
+    /// A submit's answer on this connection, as [`Client::submitted`] gives
+    /// it: `sluice submit --status`, a read, asks it of a host
+    /// that answers.
     pub fn submitted(mut self, request: &Request) -> Result<super::protocol::Submitted> {
         let c = &mut self;
         let named = c.named.clone();
@@ -920,7 +885,7 @@ impl Connection {
     }
 
     /// The next line on a subscription, waiting up to `wait` where given:
-    /// `None` where none came within it (design D6).
+    /// `None` where none came within it.
     pub fn line(
         &mut self,
         wait: Option<Duration>,
@@ -941,14 +906,12 @@ impl Connection {
     }
 
     /// A second handle of the connection's stream, which writes the lines
-    /// of a subscription from another thread and shuts it down (design
-    /// D7).
+    /// of a subscription from another thread and shuts it down.
     pub fn stream(&self) -> Result<UnixStream> {
         Ok(self.writer.try_clone()?)
     }
 
-    /// Send `ask` on a subscription: an `add` or a `remove` line (design
-    /// D6).
+    /// Send `ask` on a subscription: an `add` or a `remove` line.
     pub fn say(&mut self, ask: &super::protocol::SubscriptionAsk) -> Result<()> {
         send(&mut self.writer, ask)
     }
@@ -962,7 +925,7 @@ fn unexpected(answer: Answer) -> anyhow::Error {
     }
 }
 
-/// What a command does with the host process that answers (design D8).
+/// What a command does with the host process that answers.
 #[derive(Debug, PartialEq, Eq)]
 enum Reach {
     /// It uses the process as it is.
@@ -973,11 +936,10 @@ enum Reach {
     Start,
 }
 
-/// D8: a command of sluice `own` uses the host process `answering` where
-/// that process is as new as it or newer, and has an older one hand over;
-/// where none answers, it starts one. A command older than the newest
-/// sluice that has run as the host process, as `older_than_newest` says,
-/// asks for no hand-over (design D3 of `an-older-client-starts-no-older-host`).
+/// A command of sluice `own` uses the host process `answering` where that
+/// process is as new as it or newer, and has an older one hand over; where none
+/// answers, it starts one. A command older than the newest sluice that has run
+/// as the host process, as `older_than_newest` says, asks for no hand-over.
 fn reaching(
     answering: Option<&Named>,
     own: &str,
@@ -1003,15 +965,14 @@ enum Handing {
     Fail(String),
 }
 
-/// Design D4 of `sluice-runs-as-a-daemon` and D3 of
-/// `sluice-host-owns-its-workers`: at a look after it asked `asked` to
-/// hand over, a newer command uses `answered` where it is not the image it
-/// asked (another pid, or the same pid with another `since`), whatever its
-/// version; where none answers and `asked`'s pid no longer `lives`, it
-/// starts its own. It waits otherwise, until the hand-over's wait is
-/// `past`, and then fails, naming its `program` and the `log`. The wait is
-/// [`HAND_OVER_WAIT`], longer than a start's: an older host process
-/// finishes its tasks' rounds before it ends.
+/// At a look after it asked `asked` to hand over, a newer command uses
+/// `answered` where it is not the image it asked (another pid, or the same
+/// pid with another `since`), whatever its version; where none answers and
+/// `asked`'s pid no longer `lives`, it starts its own. It waits otherwise,
+/// until the hand-over's wait is `past`, and then fails, naming its
+/// `program` and the `log`. The wait is [`HAND_OVER_WAIT`], longer than a
+/// start's: an older host process finishes its tasks' rounds before
+/// it ends.
 fn handing(
     asked: &Named,
     answered: Option<&Named>,
@@ -1042,11 +1003,10 @@ fn handing(
     }
 }
 
-/// `sluice hand-over`'s look after it asked `asked` to hand over (design
-/// D5 of `sluice-host-owns-its-workers`): done where another image
-/// answers; a process that ended instead fails it, as does one that has
-/// not started afresh once the wait is `past`, naming `program` and the
-/// `log`. It never starts a host process.
+/// `sluice hand-over`'s look after it asked `asked` to hand over: done
+/// where another image answers; a process that ended instead fails it, as
+/// does one that has not started afresh once the wait is `past`, naming
+/// `program` and the `log`. It never starts a host process.
 fn handed_here(
     asked: &Named,
     answered: Option<&Named>,
@@ -1077,8 +1037,7 @@ fn handed_here(
 
 /// Why a command starts no host process where none answers and the host's
 /// settings at `settings` say `[daemon] managed`: the socket, the setting
-/// and the log (`the-service-manager-starts-each-resident@d0e66e466414`;
-/// design D2 of `a-sluice-client-starts-no-host-under-a-service-manager`).
+/// and the log (`the-service-manager-starts-each-resident@d0e66e466414`).
 fn managed_refusal(paths: &Paths, settings: Option<&Path>) -> String {
     format!(
         "sluice's host process answers on no socket at {}; the host's service manager runs sluice daemon ([daemon] managed in {}); see {}",
@@ -1099,13 +1058,12 @@ enum Starting {
     Fail(String),
 }
 
-/// D2: at a look after it started the host process, a command uses it
-/// once it `answered`. A process that `ended` at its start, refusing the
-/// host's settings among it, is said at once, in what it `said` in its
-/// log, rather than waited for (the change `the-git-hook-asks-sluice-host`,
-/// design D2); one that ended well found another answering, which a later
-/// look finds. Once the start's wait is `past`, it fails. Each failure
-/// names the `log`.
+/// At a look after it started the host process, a command uses it once it
+/// `answered`. A process that `ended` at its start, refusing the host's
+/// settings among it, is said at once, in what it `said` in its log, rather
+/// than waited for; one that ended well found another answering, which a
+/// later look finds. Once the start's wait is `past`, it fails. Each
+/// failure names the `log`.
 fn starting(
     answered: bool,
     ended: Option<std::process::ExitStatus>,
@@ -1152,16 +1110,13 @@ mod tests {
         }
     }
 
-    /// host-process, "A newer command reaches an older host process", "An
-    /// older command uses a newer host process" (135; design D8;
-    /// `never-break-an-existing-client@ed293965fc5c`), and "A command
-    /// between the host process and the newest" (design D3 of
-    /// `an-older-client-starts-no-older-host`): a newer command has an
-    /// older host process hand over; an older or an equal one uses it as
-    /// it is, as does a command older than the newest sluice that has run;
-    /// where none answers, a command starts one. Where one answers, a
-    /// command uses it whatever the host's settings say of the service
-    /// manager, which only a start reads (`a_managed_host_starts_no_host_process`).
+    /// A newer command has an older host process hand over; an older or an
+    /// equal one uses it as it is
+    /// (`never-break-an-existing-client@ed293965fc5c`), as does a command
+    /// older than the newest sluice that has run; where none answers, a
+    /// command starts one. Where one answers, a command uses it whatever
+    /// the host's settings say of the service manager, which only a start
+    /// reads (`a_managed_host_starts_no_host_process`).
     #[test]
     fn a_command_hands_over_only_an_older_host_process() {
         let older = named("0.71.0", 7, "2026-11-07T00:00:00Z");
@@ -1174,15 +1129,12 @@ mod tests {
         assert_eq!(reaching(None, "0.72.0", never), Reach::Start);
     }
 
-    /// host-process, "A newer command reaches an older host process", and
-    /// host-daemon, "A newer command reaches an older daemon" (135; design
-    /// D8; D3, D4 of `sluice-runs-as-a-daemon`; D3 of
-    /// `sluice-host-owns-its-workers`): after its ask, a newer command uses
-    /// the image started afresh in place (the same pid, a later `since`) or
-    /// a process started in the older one's place (another pid); it waits
-    /// while the older one finishes its rounds, past a start's ten seconds,
-    /// and starts its own once that one has ended with none answering; at
-    /// the end of the hand-over's wait it fails naming the log.
+    /// After its ask, a newer command uses the image started afresh in
+    /// place (the same pid, a later `since`) or a process started in the
+    /// older one's place (another pid); it waits while the older one
+    /// finishes its rounds, past a start's ten seconds, and starts its own
+    /// once that one has ended with none answering; at the end of the
+    /// hand-over's wait it fails naming the log.
     #[test]
     fn a_newer_command_waits_out_a_hand_over_and_uses_what_follows() {
         let asked = named("0.71.0", 7, "2026-11-07T00:00:00Z");
@@ -1219,10 +1171,10 @@ mod tests {
         }
     }
 
-    /// daemon-service, "A new package" (D5 of `sluice-host-owns-its-workers`):
-    /// `sluice hand-over` is done once another image answers; a host
-    /// process that ended instead, or that has not started afresh by the
-    /// end of the wait, fails it naming the log; it never starts one.
+    /// For a new package, `sluice hand-over` is done once another image
+    /// answers; a host process that ended instead, or that has not started
+    /// afresh by the end of the wait, fails it naming the log; it never
+    /// starts one.
     #[test]
     fn sluice_hand_over_is_done_once_another_image_answers() {
         let asked = named("0.71.0", 7, "2026-11-07T00:00:00Z");
@@ -1256,10 +1208,9 @@ mod tests {
         );
     }
 
-    /// host-process, "A newer command's hand-over is refused" (design D3
-    /// of `an-older-client-starts-no-older-host`): an error the host
-    /// process answers a hand-over with fails the command at once, in its
-    /// words, before any wait; any other answer, or none, goes on.
+    /// An error the host process answers a hand-over with fails the command
+    /// at once, in its words, before any wait; any other answer, or none,
+    /// goes on.
     #[test]
     fn a_refused_hand_over_fails_in_its_words() {
         let failed = refused(Ok(Answer::Error("no hand-over to sluice 0.72.0".into())));
@@ -1287,11 +1238,10 @@ mod tests {
         }
     }
 
-    /// `the-service-manager-starts-each-resident@d0e66e466414` (design D2
-    /// of `a-sluice-client-starts-no-host-under-a-service-manager`): a
-    /// command that finds no host process answering where the service
-    /// manager keeps `sluice daemon` starts none, and says why, naming the
-    /// socket, the setting and the log.
+    /// `the-service-manager-starts-each-resident@d0e66e466414`: a command
+    /// that finds no host process answering where the service manager keeps
+    /// `sluice daemon` starts none, and says why, naming the socket, the
+    /// setting and the log.
     #[test]
     fn a_managed_host_starts_no_host_process() {
         crate::in_kit(|kit, _| {
@@ -1312,12 +1262,11 @@ mod tests {
         })
     }
 
-    /// host-clients, "A read starts no sluice host" (the change
-    /// `a-read-changes-nothing`, design D2, D3): a read's way to the host
-    /// process gives none where none answers, and starts none: it takes no
-    /// start lock and writes no log. What it says names `sluice daemon`, or
-    /// the service manager where the host's settings say `[daemon]
-    /// managed`. A read that a host answers is
+    /// A read starts no sluice host (`a-read-of-sluice-changes-nothing`): a
+    /// read's way to the host process gives none where none answers, and
+    /// starts none: it takes no start lock and writes no log. What it says
+    /// names `sluice daemon`, or the service manager where the host's
+    /// settings say `[daemon] managed`. A read that a host answers is
     /// `a_read_beside_a_host_changes_nothing` in `tests/end_to_end`.
     #[test]
     fn a_read_reaches_only_a_host_that_answers() {
@@ -1352,9 +1301,9 @@ mod tests {
         })
     }
 
-    /// 135 (design D2): a host process that ends at its start is said at
-    /// once in what it said, and one that does not answer within ten
-    /// seconds of its start fails the command; each names its log.
+    /// A host process that ends at its start is said at once in what it
+    /// said, and one that does not answer within ten seconds of its start
+    /// fails the command; each names its log.
     #[test]
     fn a_host_process_that_cannot_start_names_its_log() {
         use std::os::unix::process::ExitStatusExt;
@@ -1386,10 +1335,9 @@ mod tests {
         );
     }
 
-    /// host-daemon, "A newer command reaches an older daemon" (design D3 of
-    /// `sluice-runs-as-a-daemon`): the hand-over a command asks names the
-    /// command's own executable resolved through every link, which the
-    /// older process starts afresh as.
+    /// The hand-over a command asks names the command's own executable
+    /// resolved through every link, which the older process starts
+    /// afresh as.
     #[test]
     fn a_hand_over_names_the_commands_own_executable() {
         crate::in_kit(|kit, _| {
@@ -1439,13 +1387,11 @@ mod tests {
         (c, host)
     }
 
-    /// resident-reads, "No host process answers" (design D4), and "A newer
-    /// command at an older host process" (design D9): a read whose host
-    /// process closes the connection at its ask fails saying the host
-    /// process ended before it answered, which `main` says as sluice's host
-    /// process not answering and exits 3 for; one whose host process
-    /// answers with an error fails in its words, naming that host process's
-    /// version.
+    /// A read whose host process closes the connection at its ask fails
+    /// saying the host process ended before it answered, which `main` says
+    /// as sluice's host process not answering and exits 3 for; one whose
+    /// host process answers with an error fails in its words, naming that
+    /// host process's version.
     #[test]
     fn a_read_its_host_process_does_not_answer_says_so() {
         let ask = Request::Status {
@@ -1478,10 +1424,9 @@ mod tests {
         );
     }
 
-    /// The change `sluices-clients-reach-sluice-host-alone`, design "Each
-    /// client's ask has a read deadline of its own": an ask whose host
-    /// process reads it and does not answer within its deadline fails as
-    /// an [`Unanswered`], naming the host process and the deadline.
+    /// An ask whose host process reads it and does not answer within its
+    /// deadline fails as an [`Unanswered`], naming the host process and
+    /// the deadline.
     #[test]
     fn an_ask_past_its_deadline_is_unanswered() {
         let ask = Request::Protected {
@@ -1514,11 +1459,10 @@ mod tests {
         );
     }
 
-    /// The change `sluice-host-runs-a-sessions-checks`, design D1, D4: a
-    /// session's command whose host process sends a line of its output and
-    /// then closes the connection before its `output` fails, saying the
-    /// host process ended before the command did, which `main` exits 3
-    /// for; what it sent is written first.
+    /// A session's command whose host process sends a line of its output
+    /// and then closes the connection before its `output` fails, saying the
+    /// host process ended before the command did, which `main` exits 3 for;
+    /// what it sent is written first.
     #[test]
     fn a_command_whose_host_process_ends_before_its_output_says_so() {
         let (ours, theirs) = UnixStream::pair().unwrap();

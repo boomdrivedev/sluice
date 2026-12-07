@@ -1,9 +1,9 @@
 #!/bin/sh
 # shellcheck disable=SC1091,SC2154,SC2016 # jq programs; common.sh, sourced, sets root, lib, state, server and config.
-# The sidebar of the herdr server in the environment (D9): the `sluice`
+# The sidebar of the herdr server in the environment: the `sluice`
 # token on each of its panes whose worktree has something to say,
 # `sluice_q` on each of its workspaces with a queue, from its panes as kept
-# (D6) and the host's documents. Reports only what changed, unless
+# and the host's documents. Reports only what changed, unless
 # --refresh, which reports every token again so its time to live starts
 # over. --read reads the server's panes and keeps them first, as the
 # minute's pass does.
@@ -21,11 +21,10 @@ for a in "$@"; do
 done
 ttl=${SLUICE_HERDR_TTL_MS:-120000}
 t=$(now)
-# What was last set in this server, its sequence and its panes are its own
-# (D3).
+# What was last set in this server, its sequence and its panes are its own.
 mkdir -p "$server"
 # A server that does not list its panes is set nothing, and what was set in
-# it stays as kept; 3 tells the watcher it did not answer (D2).
+# it stays as kept; 3 tells the watcher it did not answer.
 if [ "$read" = true ]; then keep_panes "$server" || exit 3; fi
 panes=
 if [ -f "$server/panes.json" ]; then { IFS= read -r panes <"$server/panes.json"; } 2>/dev/null; fi

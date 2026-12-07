@@ -1,17 +1,16 @@
-//! The repository's own steps in a file sluice writes (timber 135; record
-//! 0119 as amended 2026-11-18; design D3 of the change
-//! `a-pools-run-job-runs-the-repositorys-own-steps`). A file sluice writes
-//! may leave rooms, each between a pair of lines that open and close it,
-//! whose lines are the repository's own and which sluice writes empty. A
-//! file is read against what sluice writes it as twice: by its text, each
-//! room's lines taken out and the rest compared line for line; and by its
-//! parse as YAML, each room's entries taken out of the list they join, the
-//! two parses equal, so nothing a room holds reaches beyond that list. A
-//! file is also written again with each room's lines carried over, by a
-//! key its caller gives each room.
+//! The repository's own steps in a file sluice writes. A file sluice
+//! writes may leave rooms, each between a pair of lines that open and
+//! close it, whose lines are the repository's own and which sluice writes
+//! empty. A file is read against what sluice writes it as twice: by its
+//! text, each room's lines taken out and the rest compared line for line;
+//! and by its parse as YAML, each room's entries taken out of the list
+//! they join, the two parses equal, so nothing a room holds reaches beyond
+//! that list. A file is also written again with each room's lines carried
+//! over, by a key its caller gives each room.
 //!
-//! It names no tool and no forge (rules core.1, core.2): each profile
-//! gives its own pair of lines, its own keys and its own paths.
+//! It names no tool and no forge
+//! (`each-seam-is-bound-by-naming-one-profile`): each profile gives its own
+//! pair of lines, its own keys and its own paths.
 
 use std::collections::BTreeMap;
 
@@ -414,7 +413,7 @@ pub enum Carry {
     Leaves(Leaves),
 }
 
-/// `had`'s rooms carried into `wants` by their keys (design D3).
+/// `had`'s rooms carried into `wants` by their keys.
 pub fn carry(had: &str, wants: &str, layout: &Layout<'_>) -> Result<Carry> {
     let h = Split::of(had, layout);
     let w = Split::of(wants, layout);
@@ -558,12 +557,12 @@ parts:
         out.join("\n") + "\n"
     }
 
-    /// Design D3: a file as sluice writes it reads so, with or without
-    /// lines in its rooms or the further line; one missing a line of a
-    /// pair, holding one twice, or differing elsewhere differs, naming the
-    /// line; and `carry` writes what sluice writes with each room's lines
-    /// in the room of its key, the further line after its anchor, and a
-    /// room of a key sluice no longer writes said.
+    /// A file as sluice writes it reads so, with or without lines in its
+    /// rooms or the further line; one missing a line of a pair, holding
+    /// one twice, or differing elsewhere differs, naming the line; and
+    /// `carry` writes what sluice writes with each room's lines in the
+    /// room of its key, the further line after its anchor, and a room of a
+    /// key sluice no longer writes said.
     #[test]
     fn a_room_is_read_emptied_and_carried() {
         let l = layout();
@@ -671,11 +670,10 @@ parts:
         );
     }
 
-    /// Design D3; rule core.62: a room's line less indented than its pair,
-    /// which makes a key of its part, and a quoted string opened in a room
-    /// and closed in a line of sluice's, each leave the room's place, named
-    /// by their line, whether read or carried; a string opened and closed
-    /// within the room stays.
+    /// A room's line less indented than its pair, which makes a key of its
+    /// part, and a quoted string opened in a room and closed in a line of
+    /// sluice's, each leave the room's place, named by their line, whether
+    /// read or carried; a string opened and closed within the room stays.
     #[test]
     fn a_line_that_leaves_the_room_is_named() {
         let l = layout();

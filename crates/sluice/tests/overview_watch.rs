@@ -1,7 +1,7 @@
-//! `sluice overview --json --watch` of one folder over the fakes (129):
-//! what each line it prints holds, and the policy read again once the
-//! branch moves. The watch of the folders on its input, through the real
-//! `sluice host`, is `tests/end_to_end/commands.rs`'s.
+//! `sluice overview --json --watch` of one folder over the fakes: what each
+//! line it prints holds, and the policy read again once the branch moves.
+//! The watch of the folders on its input, through the real `sluice host`,
+//! is `tests/end_to_end/commands.rs`'s.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -72,10 +72,9 @@ fn lines(out: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// resident-subscriptions, "A watch of one folder": with no `--stdin`,
-/// each line is the overview as `sluice host` serves it, with no
-/// `folder`, naming its tick, and, in a repository that has sluice, with
-/// no `set_up`.
+/// A watch of one folder: with no `--stdin`, each line is the overview as
+/// `sluice host` serves it, with no `folder`, naming its tick, and, in a
+/// repository that has sluice, with no `set_up`.
 #[test]
 fn a_watch_of_one_folder_prints_as_before() {
     let f = setup(2);
@@ -93,9 +92,10 @@ fn a_watch_of_one_folder_prints_as_before() {
     assert!(first.get("set_up").is_none(), "{first}");
 }
 
-/// reader-tick, "Policy read again once the branch moves" (56, 129): the
-/// branch lands a revision whose policy tests up to 4 at once while a
-/// watch runs; its next line shows the branch testing up to 4.
+/// The policy read again once the branch moves
+/// (`a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`): the
+/// branch lands a revision whose policy tests up to 4 at once while a watch
+/// runs; its next line shows the branch testing up to 4.
 #[test]
 fn a_watch_reads_the_policy_again_once_the_branch_moves() {
     let f = setup(2);

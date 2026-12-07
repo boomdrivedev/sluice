@@ -3,7 +3,7 @@
 # Focus the pane whose worktree made the submission most recently blamed or
 # found in conflict, in any repository the watcher holds, in the herdr
 # server that runs it, the one it can focus; a toast says so when no pane
-# of that server is open for it (D13).
+# of that server is open for it.
 set -u
 . "$(dirname "$0")/../lib/common.sh"
 . "$lib/panes.sh"
@@ -23,10 +23,9 @@ if [ -z "$newest" ] || [ "$newest" = null ]; then
 fi
 k=$(printf '%s' "$newest" | jq -r .key)
 id=$(printf '%s' "$newest" | jq -r .id)
-# Its worktree, from its own branch's `recent_paths`, since another branch
-# may hold its number too (record 0114), else as the reader learned it;
-# sluice is asked nothing (the change `the-plugins-hold-one-subscription-each`,
-# D3).
+# Its worktree, from its own branch's `recent_paths`, since another branch may
+# hold its number too (`a-number-two-branches-hold-names-neither-alone`), else
+# as the reader learned it; sluice is asked nothing.
 path=$(printf '%s' "$newest" | jq -r '.path // empty')
 [ -n "$path" ] || path=$(jq -r --arg i "$id" '.[$i].path // empty' "$state/docs/$k.paths" 2>/dev/null)
 pane=

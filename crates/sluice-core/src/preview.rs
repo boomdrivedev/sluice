@@ -1,15 +1,15 @@
-//! Previews (previews-1 clauses 98 to 103): a running copy of a revision a
-//! branch has landed, made by sluice at its caller's asking and released
-//! only at its caller's asking, or here when nobody can use it (rule
-//! core.16). A preview decides nothing: its command is never recorded as a
-//! run, read by a gate, or waited on by a submission (rule core.19).
+//! Previews: a running copy of a revision a branch has landed, made by
+//! sluice at its caller's asking and released only at its caller's asking,
+//! or here when nobody can use it. A preview decides nothing: its command
+//! is never recorded as a run, read by a gate, or waited on by a submission
+//! (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`).
 //!
 //! What a preview is brought up with (`[preview]`, `[checkout]`, `[tests]`)
 //! is read from the previewed revision, since it describes that revision's
 //! stack; what its command may use and reach (`[executor]` and the time
 //! limit) from the branch's current revision, since trust is the branch's
-//! now (27, 56; rule core.15). Its state is read from its record and its
-//! run every time, never kept (rule core.14).
+//! now (`a-branchs-gate-is-read-from-its-current-revision`). Its state is
+//! read from its record and its run every time, never kept.
 
 use anyhow::Result;
 use sluice_seams::{
@@ -36,7 +36,7 @@ pub struct PreviewPlan {
     pub preview: Preview,
     /// `[executor]` of the branch's current revision.
     pub limits: Limits,
-    /// `[preview] timeout`, else the branch's time limit (66).
+    /// `[preview] timeout`, else the branch's time limit.
     pub timeout: Option<std::time::Duration>,
 }
 
@@ -46,7 +46,7 @@ pub enum PreviewRefusal {
     NoBranch,
     /// The branch's revision names no `[branches]` table for it.
     NotManaged,
-    /// The revision is not in the branch's history (98, S35).
+    /// The revision is not in the branch's history.
     NotLanded,
     /// The previewed revision's policy has no `[preview]` table.
     NoTable,
@@ -55,7 +55,7 @@ pub enum PreviewRefusal {
 /// A preview's state, read from its record and its run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewState {
-    /// Its command waits for room in the host's bound (102).
+    /// Its command waits for room in the host's bound.
     Waiting,
     /// Its command runs.
     Starting,
@@ -83,21 +83,23 @@ pub struct PreviewView {
     pub state: PreviewState,
 }
 
-/// A preview released here because nobody can use it (101).
+/// A preview released here because nobody can use it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dropped {
     pub name: String,
     pub branch: String,
     /// Its command failed: what it printed. `None`: its checkout was
-    /// gone, and it was freed (123).
+    /// gone, and it was freed.
     pub failed: Option<String>,
     /// Its checkout was gone: whether the release its run stored ran, once,
-    /// and how it failed; it was freed whatever it did (123).
+    /// and how it failed; it was freed whatever it did
+    /// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
     pub gone: Option<GoneRelease>,
     /// The release failed, and how.
     pub error: Option<String>,
-    /// 123: the release failed on the last try it is given, and the
-    /// preview is held until it is released by name.
+    /// The release failed on the last try it is given, and the preview is
+    /// held until it is released by name
+    /// (`a-failed-release-holds-its-place-and-never-its-branch`).
     pub held: bool,
 }
 
@@ -110,8 +112,8 @@ impl Sluice<'_> {
         )
     }
 
-    /// 98, S35: what a preview of `revision` through `branch` is held to,
-    /// or why there is none.
+    /// What a preview of `revision` through `branch` is held to, or why
+    /// there is none: a revision the branch has not landed has none.
     pub fn preview_plan(
         &self,
         branch: &str,
@@ -145,7 +147,8 @@ impl Sluice<'_> {
         }))
     }
 
-    /// 100: the preview of `revision` on this host, if there is one.
+    /// The preview of `revision` on this host, if there is one: one
+    /// revision has one preview on the host, whichever branch asked.
     pub fn preview_of(&self, revision: &Rev) -> Result<Option<PreviewPlace>> {
         let name = Sluice::preview_name(revision);
         Ok(self
@@ -156,8 +159,8 @@ impl Sluice<'_> {
             .find(|p| p.name == name))
     }
 
-    /// 98, 99: make the preview `plan` names, or give back the one there
-    /// is, with its place.
+    /// Make the preview `plan` names, or give back the one there is, with
+    /// its place.
     pub fn make_preview(&self, plan: &PreviewPlan) -> Result<(Place, PreviewPlace)> {
         self.seams.checkout.preview(
             &Sluice::preview_name(&plan.revision),
@@ -169,11 +172,12 @@ impl Sluice<'_> {
         )
     }
 
-    /// 98, 103: the run of a preview's command: the previewed revision's
-    /// `[tests]`, its toolchain and release command included, the
-    /// checkout equipped by the runner it names (147) and the command run
-    /// in place of its checks; the branch's executor and limits; never a
-    /// check, so nothing is required and nothing replayed.
+    /// The run of a preview's command: the previewed revision's `[tests]`,
+    /// its toolchain and release command included, the checkout equipped by
+    /// the runner it names
+    /// (`every-working-copy-is-equipped-by-one-sequence`) and the command
+    /// run in place of its checks; the branch's executor and limits; never
+    /// a check, so nothing is required and nothing replayed.
     pub fn preview_request(plan: &PreviewPlan, place: Place) -> RunRequest {
         RunRequest {
             place,
@@ -190,8 +194,9 @@ impl Sluice<'_> {
         }
     }
 
-    /// 98, 102: start a preview's command in `part`, the room in the
-    /// host's bound its caller holds for it (71, 150; rule core.49).
+    /// Start a preview's command in `part`, the room in the host's bound
+    /// its caller holds for it, which it holds while it runs as a session's
+    /// run does.
     pub fn start_preview(&self, plan: &PreviewPlan, place: Place, part: Part) -> Result<RunHandle> {
         let name = place.name.clone();
         let run = self
@@ -216,8 +221,9 @@ impl Sluice<'_> {
                 PreviewState::Failed("its command's supervisor stopped before it reported".into())
             }
             Progress::Finished(r) => {
-                // 15, 149: a check failed, failed by a task it depends
-                // on, or left without a result is no pass.
+                // A check failed, failed by a task it depends on, or left
+                // without a result is no pass
+                // (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
                 if !r.timed_out && !r.failed() {
                     PreviewState::Up
                 } else {
@@ -247,7 +253,7 @@ impl Sluice<'_> {
         })
     }
 
-    /// 101: every preview on the host, with its state.
+    /// Every preview on the host, with its state.
     pub fn previews(&self) -> Result<Vec<PreviewView>> {
         let mut out = Vec::new();
         for place in self.seams.checkout.previews()? {
@@ -257,8 +263,8 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// 101, rule core.16: release the preview `name` at its caller's
-    /// asking; `false` when there is none.
+    /// Release the preview `name` at its caller's asking; `false` when
+    /// there is none.
     pub fn release_preview(&self, name: &str) -> Result<bool> {
         let branch = self
             .seams
@@ -274,7 +280,7 @@ impl Sluice<'_> {
         self.seams.checkout.release_preview(name, None, retries)
     }
 
-    /// 123: free the preview `name` at its caller's accepting that its
+    /// Free the preview `name` at its caller's accepting that its
     /// release failed: nothing run in its name, its checkout removed and
     /// its ports and names let go; logged `released` with what was
     /// accepted in its branch's records, under the branch's lock. `false`
@@ -299,13 +305,13 @@ impl Sluice<'_> {
         Ok(true)
     }
 
-    /// 101, 135: whether a preview on this host is one to drop, or comes
-    /// to be one or not as its command ends: its checkout gone, or its
-    /// command failed, timed out, lost or still running. These are what
+    /// Whether a preview on this host is one to drop, or comes to be one or
+    /// not as its command ends: its checkout gone, or its command failed,
+    /// timed out, lost or still running. These are what
     /// [`Sluice::release_unusable_previews`] would take, read from the
     /// previews' places and their runs alone, with no process started, so
-    /// an idle tick reads them (129). A preview up, waiting for room, kept
-    /// as failed, or held with its checkout in place is none.
+    /// an idle tick reads them. A preview up, waiting for room, kept as
+    /// failed, or held with its checkout in place is none.
     pub fn previews_in_play(&self) -> Result<bool> {
         for p in self.seams.checkout.previews()? {
             let held = p.release_failed.as_ref().is_some_and(|f| f.stopped);
@@ -327,20 +333,20 @@ impl Sluice<'_> {
         Ok(false)
     }
 
-    /// 101, rule core.16: release every preview nobody can use: one whose
-    /// command failed, timed out or was lost, kept with what it printed,
-    /// and one whose checkout is gone, its stored release run once from its
-    /// scratch directory and freed whatever that did, logged `gone` with
-    /// how it went and never tried again (123). A preview that is up,
-    /// starting or waiting with its checkout in place is never released
-    /// here, nor one whose checkout is in place held because its release
-    /// failed on every try its branch gives it.
+    /// Release every preview nobody can use: one whose command failed,
+    /// timed out or was lost, kept with what it printed, and one whose
+    /// checkout is gone, its stored release run once from its scratch
+    /// directory and freed whatever that did, logged `gone` with how it
+    /// went and never tried again
+    /// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`). A
+    /// preview that is up, starting or waiting with its checkout in place
+    /// is never released here, nor one whose checkout is in place held
+    /// because its release failed on every try its branch gives it.
     ///
-    /// Each release takes its branch's lock, never waiting for it (rule
-    /// core.14): a preview whose branch a round holds, or whose branch
-    /// cannot be read (26), is left to a later pass. One that fails is
-    /// reported and the rest go on, and so is one released whose line
-    /// cannot be written.
+    /// Each release takes its branch's lock, never waiting for it: a
+    /// preview whose branch a round holds, or whose branch cannot be read,
+    /// is left to a later pass. One that fails is reported and the rest go
+    /// on, and so is one released whose line cannot be written.
     pub fn release_unusable_previews(&self) -> Result<Vec<Dropped>> {
         let mut out = Vec::new();
         let checkout = self.seams.checkout;
@@ -383,7 +389,7 @@ impl Sluice<'_> {
             if !released && error.is_none() {
                 continue;
             }
-            // 123: what the profile kept of a release that failed.
+            // What the profile kept of a release that failed.
             let kept = match &error {
                 Some(_) => checkout
                     .previews()?
@@ -392,7 +398,7 @@ impl Sluice<'_> {
                     .and_then(|q| q.release_failed),
                 None => None,
             };
-            // ADR 0022: once, where the failure is kept, for telemetry.
+            // Once, where the failure is kept, for telemetry.
             if let (true, Some(output)) = (released, &failed) {
                 tracing::event!(
                     target: OUTPUT,
@@ -434,7 +440,7 @@ impl Sluice<'_> {
                     l.log(&now, event.clone());
                     Ok(())
                 });
-                // 26: released all the same; the profile let it go.
+                // Released all the same; the profile let it go.
                 if let Err(e) = written {
                     tracing::warn!(
                         sluice.preview = %p.name,

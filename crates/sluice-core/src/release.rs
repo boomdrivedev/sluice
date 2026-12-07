@@ -1,17 +1,19 @@
-//! The release of a combination's checkout (123, 25, 34; ADR 0055): one
-//! path for every place the core made for a candidate, whether a round
-//! releases it once its verdict is read, `recover` releases a place left
-//! from a run that never started, or a returning host releases what it
-//! left before it claims (81).
+//! The release of a combination's checkout: one path for every place the
+//! core made for a candidate, whether a round releases it once its verdict
+//! is read, `recover` releases a place left from a run that never started,
+//! or a returning host releases what it left before it claims
+//! (`a-host-claims-no-run-while-a-place-it-left-stands`).
 //!
 //! A release that fails is an outcome, never an error: the place stays,
 //! named in the branch's records with what failed and how many times it
-//! was tried, and the round goes on with the branch's work. It is tried
+//! was tried, and the round goes on with the branch's work
+//! (`a-failed-release-holds-its-place-and-never-its-branch`). It is tried
 //! once a round until the branch's `release_retries` are spent, then held
 //! until the operator releases it by name or accepts its failure. A place
 //! whose working copy is gone has the release its last run stored run
 //! once, from its scratch directory, and is freed whatever that did; it is
-//! never tried again.
+//! never tried again
+//! (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 
 use anyhow::Result;
 
@@ -56,7 +58,7 @@ impl Releasing {
 }
 
 /// What `released` says was accepted of a place whose release never
-/// failed: the operator's word is the ruling (123).
+/// failed: the operator's word is the ruling.
 const NEVER_FAILED: &str = "no release had failed";
 
 /// A place leaves the branch's lists of places to release.
@@ -66,11 +68,11 @@ fn forget(l: &mut Line, place: &str) {
 }
 
 impl Sluice<'_> {
-    /// 123, 56: how many more times a failed release of a place on
-    /// `branch` is tried, read from the branch's current revision, and the
-    /// host to name as the place's maker on a branch whose records are on
-    /// its remote. The default bound when the branch names none or cannot
-    /// be read, so a branch that cannot be read never stops a release.
+    /// How many more times a failed release of a place on `branch` is
+    /// tried, read from the branch's current revision, and the host to name
+    /// as the place's maker on a branch whose records are on its remote.
+    /// The default bound when the branch names none or cannot be read, so a
+    /// branch that cannot be read never stops a release.
     fn release_rules(&self, branch: &str) -> (u32, Option<String>) {
         let rules = match self.seams.branch.read(branch) {
             Ok(Some(tip)) => self.rules_at(branch, &tip).ok().flatten(),
@@ -82,21 +84,20 @@ impl Sluice<'_> {
         }
     }
 
-    /// How many more times a failed release of a place on `branch` is
-    /// tried (123).
+    /// How many more times a failed release of a place on `branch`
+    /// is tried.
     pub(crate) fn release_retries(&self, branch: &str) -> u32 {
         self.release_rules(branch).0
     }
 
-    /// 123, 25, 34: release the combination's checkout `place` on
-    /// `branch`, under the branch's lock. A checkout whose working copy is
-    /// gone has its stored release run once and is freed whatever it did,
-    /// logged `gone` with how its release went; one released is logged
-    /// `released`; either leaves the branch's lists, and is never tried
-    /// again. A release that
-    /// fails counts a try and is logged `release_failed`; once its tries
-    /// pass the branch's `release_retries` it leaves `release` and is
-    /// held. Only a failure to write the records is an error.
+    /// Release the combination's checkout `place` on `branch`, under the
+    /// branch's lock. A checkout whose working copy is gone has its stored
+    /// release run once and is freed whatever it did, logged `gone` with how
+    /// its release went; one released is logged `released`; either leaves
+    /// the branch's lists, and is never tried again. A release that fails
+    /// counts a try and is logged `release_failed`; once its tries pass the
+    /// branch's `release_retries` it leaves `release` and is held. Only a
+    /// failure to write the records is an error.
     pub fn release_made(&self, branch: &str, place: &str) -> Result<ReleaseOutcome> {
         let checkout = self.seams.checkout;
         let tried = checkout.gone(place).and_then(|gone| match gone {
@@ -111,8 +112,8 @@ impl Sluice<'_> {
                 self.forget_released(branch, place, &how)?;
                 how
             }
-            // Record 0122 (design D3): a process that stopped part way
-            // through the release reads nothing of it.
+            // A process that stopped part way through the release reads
+            // nothing of it, and writes no failed try.
             Err(e) if sluice_seams::stopped(&e) => return Err(e),
             Err(e) => self.failed_release(branch, place, &format!("{e:#}"))?,
         };
@@ -123,11 +124,11 @@ impl Sluice<'_> {
         })
     }
 
-    /// 123: the operator's release of the held checkout `place` on
-    /// `branch`, under the branch's lock: its release run once more,
-    /// whatever its tries, or with `accept` its failure accepted and the
-    /// place freed with nothing run. `None` when the branch's records name
-    /// no such place and this host holds none.
+    /// The operator's release of the held checkout `place` on `branch`,
+    /// under the branch's lock: its release run once more, whatever its
+    /// tries, or with `accept` its failure accepted and the place freed
+    /// with nothing run. `None` when the branch's records name no such
+    /// place and this host holds none.
     pub fn release_held(
         &self,
         branch: &str,
@@ -162,8 +163,8 @@ impl Sluice<'_> {
         }))
     }
 
-    /// 123: log in `branch`'s records that `place` was freed at the
-    /// operator's accepting what failed of its release.
+    /// Log in `branch`'s records that `place` was freed at the operator's
+    /// accepting what failed of its release.
     pub(crate) fn log_accepted(
         &self,
         branch: &str,
@@ -215,8 +216,8 @@ impl Sluice<'_> {
         })
     }
 
-    /// 123: one more failed try of `place`'s release, with what failed;
-    /// held once its tries pass the branch's `release_retries`.
+    /// One more failed try of `place`'s release, with what failed; held
+    /// once its tries pass the branch's `release_retries`.
     fn failed_release(&self, branch: &str, place: &str, failed: &str) -> Result<Releasing> {
         let (retries, host) = self.release_rules(branch);
         let now = self.now();

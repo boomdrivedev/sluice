@@ -5,19 +5,17 @@
 # (lib/keep.jq), with its repository's told list and learned worktrees: it
 # is kept as its repository's latest document, its submissions' worktrees
 # are learned, and a toast is raised for each landing, blame or conflict
-# not yet told (D8), in each herdr server it is told in (D9). A blame's
-# tests and a submission's worktree come from the document; the reader
-# runs no sluice (the change `the-plugins-hold-one-subscription-each`,
-# D3). The rest it forks is the files it replaces and herdr to tell.
-# Run by the watcher as a source's reader, with the source's run file $2
-# and the watcher's pid $3: it wakes the watcher for each document kept,
-# and marks its source ended at its input's end (D4, D7). A line of a
-# source that names its folders carries `folder`: the reader marks the
-# folder's repository as having records or none, by the folder the watcher
-# added for it, and keeps no document of one with none (D4). A line of a
-# worktree the watcher follows on the source's input is kept as that
-# folder's, and the watcher woken to read it (the change
-# `sluices-clients-reach-sluice-host-alone`).
+# not yet told, in each herdr server it is told in. A blame's tests and a
+# submission's worktree come from the document; the reader runs no sluice.
+# The rest it forks is the files it replaces and herdr to tell. Run by the
+# watcher as a source's reader, with the source's run file $2 and the
+# watcher's pid $3: it wakes the watcher for each document kept, and marks
+# its source ended at its input's end. A line of a source that names its
+# folders carries `folder`: the reader marks the folder's repository as
+# having records or none, by the folder the watcher added for it, and
+# keeps no document of one with none. A line of a worktree the watcher
+# follows on the source's input is kept as that folder's, and the watcher
+# woken to read it.
 set -u
 . "$(dirname "$0")/../lib/common.sh"
 . "$lib/panes.sh"
@@ -97,7 +95,7 @@ added() {
 # Mark the repository of folder $1 by how it stands, $2: `records`, or
 # `none` with no document of it kept; `unset`, where sluice is not set up
 # there or the repository is gone, is `none`, and the folder is off the
-# subscription, so the watcher adds it again at a later look (D4).
+# subscription, so the watcher adds it again at a later look.
 mark() {
   added "$1" || return 0
   mk_m=$state/marks/$(sum "$mk_r")
@@ -144,7 +142,7 @@ fields() {
 # Keep the forecast of a line `forecast` in $out, from a forecast the
 # watcher asked on the source's input, on the record forecast.sh wrote for
 # its worktree, where that record still asks it: the same branch and head.
-# The servers' tokens are then set again (D2).
+# The servers' tokens are then set again.
 forecast_kept() {
   fields "$out"
   fk_f=$state/checks/$(sum "$f2")
@@ -274,7 +272,7 @@ keep() {
   done
   # IFS stays a newline and globbing off until the toasts are told.
   # The repository, a line in `dirty`, so the watcher sets the tokens of the
-  # servers with a pane in it (D9).
+  # servers with a pane in it.
   { printf '%s\n' "${hr#*"$tab"}" >>"$state/dirty"; } 2>/dev/null
   rouse
   [ -n "$toasts$landings" ] || {
@@ -284,7 +282,7 @@ keep() {
   }
   servers
   # A blame or a conflict is told in each server with a pane in the
-  # repository, or in every server where none has one (D9).
+  # repository, or in every server where none has one.
   if [ -n "$toasts" ]; then
     to=
     for d in $sv; do
@@ -320,7 +318,7 @@ keep() {
 
 # The folders of the herdr servers the watcher serves, a line each in $sv;
 # where it serves none, `-`, the server in the environment, as a reader
-# run by hand tells in (D9). Called with globbing off, which it turns on
+# run by hand tells in. Called with globbing off, which it turns on
 # for its own glob alone.
 servers() {
   sv=
@@ -333,7 +331,7 @@ servers() {
 }
 
 # Whether the server of folder $1 keeps a pane whose field $2 is $3, read by
-# the shell from its one line of panes (D6): 0 it does, 1 it does not, 2 it
+# the shell from its one line of panes: 0 it does, 1 it does not, 2 it
 # keeps none. A value JSON would escape is taken as one it keeps.
 keeps() {
   [ "$1" != - ] || return 2

@@ -1,27 +1,28 @@
-//! The records seam's `remote refs` profile (C.6; ADR 0037): a branch's
-//! state on the remote its policy names, for every host that submits to
-//! it (80, 82).
+//! The records seam's `remote refs` profile: a branch's state on the remote
+//! its policy names, for every host that submits to it, readable from each
+//! while another is unreachable
+//! (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
 //!
 //! ```text
 //! refs/sluice/state/<branch>         one root commit: the branch's documents
 //!                                    as `local files` lays them out, and
 //!                                    `version`; written by a push leased on
-//!                                    the commit read (62, 63)
+//!                                    the commit read
 //! refs/sluice/runs/<signer>          each signer's signed run statements,
-//!                                    only added to (109)
+//!                                    only added to
 //! refs/sluice/ids                    the next submission id
-//! refs/sluice/logs/<branch>/<cand>   a failed candidate's task outputs (20)
+//! refs/sluice/logs/<branch>/<cand>   a failed candidate's task outputs
 //! ```
 //!
-//! What a host keeps of its own, its runs' tasks (ADR 0028) and the logs
-//! it read, is in `<common>/sluice-remote/<remote>/`, a `local files` of
-//! its own. A replay is recorded there too: it is no one's observation
-//! (core.9), so no signer signs it. Beside it, what the host observed of
-//! each branch (73) and a refusal of its reads that stands (133), under
-//! `observed/` and `refused/`. Its locks are the host's one lock of each
-//! branch on any remote, under `<common>/sluice-remote/locks/`, held by
-//! the records seam that routes the branch here, and a run's tasks are
-//! kept only while that lock is held (rule core.14).
+//! What a host keeps of its own, its runs' tasks and the logs it read, is in
+//! `<common>/sluice-remote/<remote>/`, a `local files` of its own. A replay
+//! is recorded there too: it is no one's observation
+//! (`an-outcome-is-observed-and-a-replay-says-it-is-one`), so no signer
+//! signs it. Beside it, what the host observed of each branch and a refusal
+//! of its reads that stands, under `observed/` and `refused/`. Its locks are
+//! the host's one lock of each branch on any remote, under
+//! `<common>/sluice-remote/locks/`, held by the records seam that routes the
+//! branch here, and a run's tasks are kept only while that lock is held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,7 +45,9 @@ use crate::signing::ssh;
 use crate::signing::statement::{Claims, Held, Run, RunResult, Statement};
 use crate::Locked as _;
 
-/// Every head submitted to the remote, by its revision (82).
+/// Every head submitted to the remote, by its revision, so every host that
+/// may act on it can fetch it
+/// (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
 const HEADS: &str = "refs/sluice/heads/*";
 
 /// The file of a branch's state commit holding its version.
@@ -52,10 +55,10 @@ const VERSION: &str = "version";
 
 /// How many times an add to a shared ref is tried before it fails: an add
 /// refused because another host of the same signer added first is put on
-/// top and pushed again (design D2), which decides nothing.
+/// top and pushed again, which decides nothing.
 const ADD_TRIES: usize = 8;
 
-/// A signer the branch's policy names, as this profile verifies it (78).
+/// A signer the branch's policy names, as this profile verifies it.
 #[derive(Clone, Debug)]
 pub enum SignerKey {
     /// Its allowed-signers lines, and a digest of them that tells this
@@ -64,16 +67,14 @@ pub enum SignerKey {
         allowed: Vec<ssh::Allowed>,
         digest: String,
     },
-    /// 78, 79, record 0119 (design D13): a forge job's keyless identity,
-    /// its workflow at its ref in the branch's repository, verified
-    /// against the roots sluice carries; `None` where the policy's table
-    /// or the branch's remote names none, which verifies nothing.
+    /// A forge job's keyless identity, its workflow at its ref in the
+    /// branch's repository, verified against the roots sluice carries;
+    /// `None` where the policy's table or the branch's remote names none,
+    /// which verifies nothing.
     Keyless(Option<crate::profiles::github::keyless::Identity>),
-    /// 78, record 0119 (design D7 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): a key in a key service,
-    /// by its ARN, verified by the public half the policy lists with no
-    /// service asked; and a digest of the two that tells this key from
-    /// another the same signer is listed with elsewhere.
+    /// A key in a key service, by its ARN, verified by the public half the
+    /// policy lists with no service asked; and a digest of the two that
+    /// tells this key from another the same signer is listed with elsewhere.
     Kms {
         key: String,
         public: p256::ecdsa::VerifyingKey,
@@ -108,20 +109,22 @@ impl SignerKey {
         })
     }
 
-    /// Whether `key` is among those listed: a signature it makes verifies
-    /// (78, 87).
+    /// Whether `key` is among those listed: a signature it makes verifies,
+    /// and a host may take a run only with a listed key
+    /// (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
     pub fn lists(&self, key: &ssh_key::PublicKey) -> bool {
         match self {
             SignerKey::Ssh { allowed, .. } => {
                 allowed.iter().any(|a| a.key.key_data() == key.key_data())
             }
-            // 78, record 0119 (design D13): a pool's job holds no key; its
-            // signer is listed by its identity, so a job may claim.
+            // A pool's job holds no key
+            // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`);
+            // its signer is listed by its identity, so a job may claim.
             SignerKey::Keyless(identity) => identity.is_some(),
-            // Record 0119 (design D7; boomdrive-design's ruling of
-            // 2026-11-16): a kms signer's one listed key is its key in the
-            // key service, so no host signs as one: whatever SSH key it
-            // holds, it is not accepted, leads nothing and claims nothing.
+            // A kms signer's one listed key is its key in the key service,
+            // so no host signs as one: whatever SSH key it holds, it is not
+            // accepted, leads nothing and claims nothing
+            // (`no-host-signs-as-a-key-service-signer`).
             SignerKey::Kms { .. } => false,
         }
     }
@@ -136,7 +139,7 @@ impl SignerKey {
     }
 }
 
-/// This host's signer and its key (78; the host's `[signing]`).
+/// This host's signer and its key, from the host's `[signing]`.
 pub struct Signing {
     pub signer: String,
     pub key: ssh_key::PrivateKey,
@@ -155,35 +158,32 @@ pub struct RemoteRefs {
     pushed: Arc<PushedRefs>,
     own: LocalFiles,
     /// The host's locks of the branches on its remotes, one each whatever
-    /// remote holds it (rule core.14).
+    /// remote holds it, so no two steps act on one branch at once.
     locks: Arc<LocalFiles>,
     signing: Option<Signing>,
     read: Mutex<BTreeMap<String, Read>>,
-    /// The branches whose last read could not reach the remote, and why
-    /// (80, 133).
+    /// The branches whose last read could not reach the remote, and why.
     stale: Mutex<BTreeMap<String, ReadRefused>>,
     /// Statements already verified, by their blob, the signer they were
     /// read for and the digest of the key they were verified with, so a
     /// round verifies only what it has not seen and a statement verified
-    /// with one branch's key is never read as verified with another's
-    /// (78; rule core.22).
+    /// with one branch's key is never read as verified with another's.
     verified: Mutex<BTreeMap<(String, String, String), Option<Vec<ResultLine>>>>,
-    /// 129: a tick's ask fetched the hosts' signs of life since
-    /// [`State::beats`] last answered: the next answers from it.
+    /// A tick's ask fetched the hosts' signs of life since [`State::beats`]
+    /// last answered: the next answers from it.
     asked: std::sync::atomic::AtomicBool,
-    /// 129 (design D16): every answer reads what the host process's last
-    /// ask fetched, and none fetches ([`RemoteRefs::hold`]).
+    /// Every answer reads what the host process's last ask fetched, and
+    /// none fetches ([`RemoteRefs::hold`]).
     held: std::sync::atomic::AtomicBool,
     /// The branches whose lock this binding holds, each with whether its
     /// state was fetched, or written, since the lock was taken: a round
     /// fetches a branch's state once and reads what it fetched or wrote
     /// from then on, since each write is a push leased on the commit it
-    /// read (rule core.5). A refused write, and the lock's end, fetch
-    /// again (the change `the-gate-runs-in-five-minutes`, design D6).
+    /// read (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
+    /// A refused write, and the lock's end, fetch again.
     rounds: Rounds,
-    /// 77: held while this host's sign of life is written, so a round's
-    /// and the one `sluice host` shows on its own clock never push its ref
-    /// at once.
+    /// Held while this host's sign of life is written, so a round's and the
+    /// one `sluice host` shows on its own clock never push its ref at once.
     beating: Mutex<()>,
 }
 
@@ -224,9 +224,9 @@ impl Drop for RoundGuard<'_> {
 }
 
 impl RemoteRefs {
-    /// The remote `pushed` names. It keeps no signer's key: a branch's
-    /// runs are verified with the list its own policy names, handed to
-    /// [`RemoteRefs::results_with`] (78; rule core.22).
+    /// The remote `pushed` names. It keeps no signer's key: a
+    /// branch's runs are verified with the list its own policy names,
+    /// handed to [`RemoteRefs::results_with`].
     pub fn new(common: &Path, pushed: Arc<PushedRefs>, signing: Option<Signing>) -> Self {
         let own = LocalFiles::at(common.join("sluice-remote").join(pushed.remote()));
         let locks = Arc::new(LocalFiles::at(common.join("sluice-remote").join("locks")));
@@ -267,24 +267,23 @@ impl RemoteRefs {
         }
     }
 
-    /// 129 (design D16): from now on the hosts' signs of life are read as
-    /// the host process's last ask fetched them, with no fetch: a one-shot
-    /// read's.
+    /// From now on the hosts' signs of life are read as the host process's
+    /// last ask fetched them, with no fetch: a one-shot read's.
     pub fn hold(&self) {
         self.held.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The same profile, its branches locked through `locks`, the lock the
     /// records seam takes for every branch it routes to a remote: a round
-    /// keeps its tasks under the lock it took (rule core.14).
+    /// keeps its tasks under the lock it took.
     pub fn sharing_locks(self, locks: Arc<LocalFiles>) -> Self {
         RemoteRefs { locks, ..self }
     }
 
-    /// 129: a tick's ask of the remote was made: `refused` when it was
-    /// refused. Every branch on it, as fetched, is read as last fetched
-    /// with the refusal as its stale read, or as fetched now with none,
-    /// and the next [`State::beats`] answers from what was fetched.
+    /// A tick's ask of the remote was made: `refused` when it was refused.
+    /// Every branch on it, as fetched, is read as last fetched with the
+    /// refusal as its stale read, or as fetched now with none, and the next
+    /// [`State::beats`] answers from what was fetched.
     pub fn asked(&self, refused: Option<&ReadRefused>) -> Result<()> {
         self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
         let fetched = fetched_branches(&self.pushed)?;
@@ -302,15 +301,16 @@ impl RemoteRefs {
         self.pushed.remote()
     }
 
-    /// Each branch it reads as last fetched, with the refusal (the change
-    /// `sluice-host-answers-every-read`, design D3).
+    /// Each branch it reads as last fetched, with the refusal, so each read
+    /// it answers says so in the remote's words.
     pub fn stale_all(&self) -> BTreeMap<String, ReadRefused> {
         self.stale.locked().clone()
     }
 
-    /// Record 0122 (design D5; record 0114): raise the remote's count past
-    /// `number`, so it gives no number up to it, by a leased write of
-    /// `refs/sluice/ids`; a count already past it is left as it is.
+    /// Raise the remote's count past `number`, so it gives no number up to
+    /// it, by a leased write of `refs/sluice/ids`; a count already past it
+    /// is left as it is. A submission carried here keeps its number so
+    /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
     pub fn raise_ids_past(&self, number: u64) -> Result<()> {
         let name = "refs/sluice/ids";
         for _ in 0..ADD_TRIES {
@@ -340,26 +340,27 @@ impl RemoteRefs {
         )
     }
 
-    /// Record 0122 (design D2): `branch`'s home document in its state on
-    /// the remote as this host last fetched it, read with no process and
-    /// without touching what a write is leased on; `None` where the state
-    /// fetched holds none, or none was fetched.
+    /// `branch`'s home document in its state on the remote as this host
+    /// last fetched it, read with no process and without touching what a
+    /// write is leased on; `None` where the state fetched holds none, or
+    /// none was fetched.
     pub fn held_home(&self, branch: &str) -> Result<Option<HomeDoc>> {
         fetched_home(self.pushed.local(), self.remote(), branch)
     }
 
     /// The results each signer in `signers` signed, each verified with the
     /// key `signers` lists for it and with no other, and this host's own
-    /// replays (core.9). `signers` is the list the policy of the branch
-    /// whose gate reads them names (78; rule core.22).
-    /// Where this host's own replays on the remote are kept (design D17).
+    /// replays. `signers` is the list the policy of the branch whose gate
+    /// reads them names
+    /// (`a-run-counts-only-through-a-signer-the-gate-trusts`). Where this
+    /// host's own replays on the remote are kept.
     pub fn own_results_path(&self) -> PathBuf {
         self.own.results_path()
     }
 
     /// `signer`'s runs on the remote as this host last fetched them, read
     /// for a branch whose policy lists `key` for it: what the host
-    /// process's results index reads (design D17; rule core.22).
+    /// process's results index reads.
     pub fn signer_ref<'a>(&'a self, signer: &'a str, key: &'a SignerKey) -> FetchedRuns<'a> {
         FetchedRuns {
             refs: self,
@@ -384,12 +385,12 @@ impl RemoteRefs {
         format!("refs/sluice-fetched/{}/{rest}", self.remote())
     }
 
-    /// 82: the refspec that fetches every head submitted to the remote.
+    /// The refspec that fetches every head submitted to the remote.
     fn heads_spec(&self) -> String {
         format!("+{HEADS}:refs/sluice-fetched/{}/heads/*", self.remote())
     }
 
-    /// 82: the refspec that fetches `branch`'s combinations open to claims.
+    /// The refspec that fetches `branch`'s combinations open to claims.
     fn combinations_spec(&self, branch: &str) -> String {
         let remote = self.remote();
         format!("+refs/sluice/combinations/{branch}/*:refs/sluice-fetched/{remote}/combinations/{branch}/*")
@@ -404,7 +405,7 @@ impl RemoteRefs {
     }
 
     /// Every file of a commit's tree, by path, with its blob, read with
-    /// no process (129).
+    /// no process.
     fn tree(&self, commit: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         self.pushed.local().tree_files(commit)
     }
@@ -436,13 +437,13 @@ impl RemoteRefs {
     }
 
     /// The repository, as gix writes the records' objects to it with no
-    /// process (129): the one its remote's profile opened, taken into this
-    /// thread at each call, as the bound core moves between threads.
+    /// process: the one its remote's profile opened, taken into this thread
+    /// at each call, as the bound core moves between threads.
     fn objects(&self) -> Result<gix::Repository> {
         Ok(self.pushed.local().repository().to_thread_local())
     }
 
-    /// A blob of `bytes` in the repository, written with no process (129).
+    /// A blob of `bytes` in the repository, written with no process.
     fn blob(&self, bytes: &[u8]) -> Result<String> {
         let repo = self.objects()?;
         let id = repo
@@ -452,11 +453,10 @@ impl RemoteRefs {
     }
 
     /// A commit of `files` (path to blob), with `parent` where there is
-    /// one, its tree and itself written with no process (129), at the time
-    /// now. Its author and committer are whoever pushes it, the records'
+    /// one, its tree and itself written with no process, at the time now.
+    /// Its author and committer are whoever pushes it, the records'
     /// [`PushedRefs::author`], read before anything is written: an author
-    /// that cannot be read fails the write, as a refused push does (record
-    /// 0019 as amended 2026-11-18; rule core.43).
+    /// that cannot be read fails the write, as a refused push does.
     fn commit(
         &self,
         files: &BTreeMap<String, String>,
@@ -512,8 +512,9 @@ impl RemoteRefs {
     /// Push `spec`, setting the remote's ref `name` to `to` (`None`: a
     /// removal), leased on `name` holding `lease` where there is one, an
     /// empty one its absence, under the retry policy
-    /// (134): tried again only when the remote never judged it, and read
-    /// back when its answer was lost (122).
+    /// (`a-push-is-tried-again-only-with-its-first-lease`): tried again
+    /// only when the remote never judged it, and read back when its answer
+    /// was lost.
     fn push(
         &self,
         lease: Option<&str>,
@@ -573,8 +574,8 @@ impl RemoteRefs {
         }
     }
 
-    /// Add `files` to the ref `name`, on top of whatever it holds, again
-    /// on top of what another host added first (design D2).
+    /// Add `files` to the ref `name`, on top of whatever it holds, again on
+    /// top of what another host added first.
     fn add(&self, name: &str, files: &BTreeMap<String, Vec<u8>>, message: &str) -> Result<()> {
         let mut blobs = BTreeMap::new();
         for (path, bytes) in files {
@@ -594,8 +595,7 @@ impl RemoteRefs {
             let commit = self.commit(&all, tip.as_deref(), message)?;
             if self.push_leased(&commit, name, tip.as_deref())? {
                 // What was pushed is read here as fetched, so the host
-                // process's index reads a round's own runs with no fetch
-                // (design D17).
+                // process's index reads a round's own runs with no fetch.
                 self.pushed
                     .local()
                     .write_ref(&self.fetched(name), &Rev(commit.clone()))?;
@@ -609,15 +609,15 @@ impl RemoteRefs {
     }
 
     /// Read `branch`'s state from the remote, keeping it for a write; in a
-    /// round that fetched it already, as it fetched or wrote it (design D6
-    /// of `the-gate-runs-in-five-minutes`).
+    /// round that fetched it already, as it fetched or wrote it.
     fn read_remote(&self, branch: &str) -> Result<Read> {
         if self.fresh(branch, None) {
             return self.read_fetched(branch);
         }
         let name = state_ref(branch)?;
-        // 80: a remote that cannot be reached leaves the state as it was
-        // last fetched, readable, and the read says so.
+        // A remote that cannot be reached leaves the state as it was last
+        // fetched, readable, and the read says so
+        // (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
         let fetched = match self.fetch(&name) {
             Ok(f) => {
                 self.stale.locked().remove(branch);
@@ -645,7 +645,7 @@ impl RemoteRefs {
         self.state_at(branch, &name, fetched)
     }
 
-    /// 129: `branch`'s state as last fetched, with no fetch: read whole only
+    /// `branch`'s state as last fetched, with no fetch: read whole only
     /// once the fetched commit moved since it was last read.
     fn read_fetched(&self, branch: &str) -> Result<Read> {
         let name = state_ref(branch)?;
@@ -706,7 +706,7 @@ impl RemoteRefs {
 }
 
 impl RemoteRefs {
-    /// Where this host keeps what it last saw of `host`'s beats (77).
+    /// Where this host keeps what it last saw of `host`'s beats.
     fn beat_observation(&self, host: &str) -> PathBuf {
         self.pushed
             .git_dir()
@@ -716,12 +716,12 @@ impl RemoteRefs {
             .join(format!("{}.json", host.replace('/', "%2F")))
     }
 
-    /// Where this host keeps what it last saw of `branch` (73).
+    /// Where this host keeps what it last saw of `branch`.
     fn observation(&self, branch: &str) -> Result<PathBuf> {
         self.own_file("observed", branch)
     }
 
-    /// Where this host keeps a refusal of its reads of `branch` (133).
+    /// Where this host keeps a refusal of its reads of `branch`.
     fn refusal_file(&self, branch: &str) -> Result<PathBuf> {
         self.own_file("refused", branch)
     }
@@ -753,17 +753,17 @@ fn snapshot(r: Read) -> Snapshot {
     }
 }
 
-/// 129: a tick's one ask of `pushed`'s remote, under the retry policy
-/// (rule core.29): the records of every branch on it and every host's sign
-/// of life, in one fetch, each replacing what was last fetched; a branch's
-/// records or a host's sign of life gone from the remote is gone here.
-/// The same fetch brings every branch on the remote into its tracking
-/// ref, the work submitted to it and the combinations formed on its
-/// branches, so a reader's read holds all a forecast forms from and asks
-/// the remote nothing more for it (64); a branch gone from the remote is
-/// gone from its tracking refs, so no revision of it is named as the
-/// remote's (124). A remote that cannot be read is a [`ReadRefused`]
-/// naming what was asked (133).
+/// A tick's one ask of `pushed`'s remote, under the retry policy
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`): the records of
+/// every branch on it and every host's sign of life, in one fetch, each
+/// replacing what was last fetched; a branch's records or a host's sign of
+/// life gone from the remote is gone here. The same fetch brings every
+/// branch on the remote into its tracking ref, the work submitted to it and
+/// the combinations formed on its branches, so a reader's read holds all a
+/// forecast forms from and asks the remote nothing more for it; a branch
+/// gone from the remote is gone from its tracking refs, so no revision of
+/// it is named as the remote's. A remote that cannot be read is a
+/// [`ReadRefused`] naming what was asked.
 pub(crate) fn ask(pushed: &PushedRefs) -> Result<()> {
     let remote = pushed.remote();
     let state = format!("+refs/sluice/state/*:refs/sluice-fetched/{remote}/state/*");
@@ -772,20 +772,19 @@ pub(crate) fn ask(pushed: &PushedRefs) -> Result<()> {
     let heads = format!("+{HEADS}:refs/sluice-fetched/{remote}/heads/*");
     let combinations =
         format!("+refs/sluice/combinations/*:refs/sluice-fetched/{remote}/combinations/*");
-    // Design D17: each signer's runs, which the host process's results
-    // index reads as this ask last fetched them.
+    // Each signer's runs, which the host process's results index reads as
+    // this ask last fetched them.
     let runs = format!("+refs/sluice/runs/*:refs/sluice-fetched/{remote}/runs/*");
     let specs = [&state, &hosts, &branches, &heads, &combinations, &runs].map(String::as_str);
     pushed.fetch_specs("refs/sluice/*", &specs, true)?;
     Ok(())
 }
 
-/// Record 0122 (design D2): `branch`'s home document in its state on
-/// `remote` as this host last fetched it into `local`, read with no
-/// process and with no profile of the remote opened, so a branch whose
-/// home is this host's own files asks its remote nothing for it (129;
-/// rule core.31); `None` where the state fetched holds none, or none was
-/// fetched.
+/// `branch`'s home document in its state on `remote` as this host last
+/// fetched it into `local`, read with no process and with no profile of the
+/// remote opened, so a branch whose home is this host's own files asks its
+/// remote nothing for it; `None` where the state fetched holds none, or
+/// none was fetched.
 pub(crate) fn fetched_home(
     local: &LocalRefs,
     remote: &str,
@@ -806,16 +805,15 @@ pub(crate) fn fetched_home(
     })?))
 }
 
-/// 129: the branches whose state this host fetched from `pushed`'s remote,
-/// with the commit each was fetched at, read with no process.
+/// The branches whose state this host fetched from `pushed`'s remote, with
+/// the commit each was fetched at, read with no process.
 pub(crate) fn fetched_branches(pushed: &PushedRefs) -> Result<Vec<(String, Rev)>> {
     pushed
         .local()
         .refs_under(&format!("refs/sluice-fetched/{}/state/", pushed.remote()))
 }
 /// A signer's runs on a remote as this host last fetched them, read for a
-/// branch whose policy lists `key` for the signer (design D17; rule
-/// core.22).
+/// branch whose policy lists `key` for the signer.
 pub struct FetchedRuns<'a> {
     refs: &'a RemoteRefs,
     signer: &'a str,
@@ -848,7 +846,7 @@ impl crate::host_process::results::SignerRef for FetchedRuns<'_> {
     }
 }
 
-/// Keep `doc` at `path`, written whole, or remove it with `None` (133).
+/// Keep `doc` at `path`, written whole, or remove it with `None`.
 fn keep_file(path: &Path, doc: Option<&[u8]>) -> Result<()> {
     let Some(doc) = doc else {
         return match std::fs::remove_file(path) {
@@ -876,12 +874,12 @@ fn state_ref(branch: &str) -> Result<String> {
     Ok(format!("refs/sluice/state/{branch}"))
 }
 
-/// A run record's lines, when `key` signed it and its statement is a
-/// run's (78, 79). The claims are kept as signed: whether they count is
-/// the gate's, by what the policy lets the signer claim. What the executor
+/// A run record's lines, when `key` signed it and its statement is a run's.
+/// The claims are kept as signed: whether they count is the gate's, by what
+/// the policy lets the signer claim
+/// (`a-claim-counts-only-when-its-signer-may-make-it`). What the executor
 /// held the run to and its grant are read from the statement's `held`
-/// alone, and a statement with none reads with no limits and no grant
-/// (19, 138; design D3).
+/// alone, and a statement with none reads with no limits and no grant.
 fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>> {
     let (s, who) = match key {
         SignerKey::Ssh { allowed, .. } => {
@@ -892,9 +890,9 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
                 .ok_or_else(|| anyhow!("no key {signer} lists signed it"))?;
             (Statement::from_envelope(&envelope)?, who)
         }
-        // 78, 79, record 0119 (design D13): a bundle verified against the
-        // roots sluice carries, by the signer's workflow and ref; one that
-        // does not verify is left out, naming the identity it carried.
+        // A bundle verified against the roots sluice carries, by the
+        // signer's workflow and ref; one that does not verify is left out,
+        // naming the identity it carried.
         SignerKey::Keyless(identity) => {
             let identity = identity.as_ref().ok_or_else(|| {
                 anyhow!("[signers.{signer}] github names no workflow and ref this host can verify")
@@ -911,10 +909,9 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
                 .unwrap_or_else(|| signer.to_string());
             (s, who)
         }
-        // 78, 79, record 0119 (design D7): an envelope the listed key
-        // signed, under its ARN, verified by the listed half alone; one
-        // under another ARN, or that the half does not verify, is left
-        // out, naming the key.
+        // An envelope the listed key signed, under its ARN, verified by the
+        // listed half alone; one under another ARN, or that the half does
+        // not verify, is left out, naming the key.
         SignerKey::Kms { key, public, .. } => {
             let envelope: Envelope =
                 serde_json::from_slice(bytes).context("not a DSSE envelope")?;
@@ -958,7 +955,7 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
             branch: run.branch.clone(),
             combination: run.combination.clone(),
             worktree: None,
-            // A run on no named system claims none (85).
+            // A run on no named system claims none.
             system: Some(run.claims.system.clone()).filter(|s| !s.is_empty()),
             signer: Some(signer.into()),
             took_ms: r.took_ms,
@@ -967,11 +964,12 @@ fn verify(signer: &str, key: &SignerKey, bytes: &[u8]) -> Result<Vec<ResultLine>
         .collect())
 }
 
-/// The run records of `lines`, each signed with `key`, by the path each
-/// is kept at on the signer's ref: the combination, the system, and the
+/// The run records of `lines`, each signed with `key`, by the path each is
+/// kept at on the signer's ref: the combination, the system, and the
 /// record's digest. A replay is signed with the run it came in, as a
 /// replay: the signer saw it answered from the cache, and it counts only
-/// through a pass signed for its key (108; rule core.9).
+/// through a pass signed for its key
+/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 fn signed_runs(
     lines: Vec<ResultLine>,
     key: &ssh_key::PrivateKey,
@@ -1007,16 +1005,17 @@ fn signed_runs(
 }
 
 /// What one statement's lines share: their branch, combination, executor
-/// kind, confinement, system, and what the executor held them to with its
-/// grant (design D3).
+/// kind, confinement, system, and what the executor held them to with
+/// its grant.
 type RunOf = (String, String, String, bool, String, Option<HeldKey>);
 
 /// A [`Held`] as a key lines are grouped by.
 type HeldKey = (Option<u64>, Option<String>, bool, Option<String>);
 
-/// The statements of `lines`, one per run: the lines of one combination
-/// on one system by one executor, held to one set of limits under one
-/// grant (19, 138; design D3).
+/// The statements of `lines`, one per run: the lines of one combination on
+/// one system by one executor, held to one set of limits under one grant,
+/// so results under two grants are never weighed together
+/// (`a-keys-results-are-weighed-only-under-one-grant`).
 fn statements(lines: &[ResultLine]) -> Vec<Statement> {
     let mut by: BTreeMap<RunOf, Vec<&ResultLine>> = BTreeMap::new();
     for l in lines {
@@ -1065,7 +1064,7 @@ fn statements(lines: &[ResultLine]) -> Vec<Statement> {
 }
 
 /// What `e` held a run to beyond the claims, `None` where it held nothing
-/// and named no grant (design D3).
+/// and named no grant.
 fn held_of(e: &Enforced) -> Option<Held> {
     let held = Held {
         memory: e.memory,
@@ -1135,8 +1134,8 @@ impl State for RemoteRefs {
         Ok(())
     }
 
-    /// 77: `refs/sluice/hosts/<host>`, rewritten by that host alone, one
-    /// write at a time.
+    /// A host's sign of life, `refs/sluice/hosts/<host>`, rewritten by that
+    /// host alone, one write at a time.
     fn beat(&self, host: &str, beat: &[u8]) -> Result<()> {
         let _one = self.beating.locked();
         let blob = self.blob(beat)?;
@@ -1156,7 +1155,7 @@ impl State for RemoteRefs {
     /// Every host's last beat: its commit, which changes with every beat,
     /// and its document.
     ///
-    /// 129: once a tick's ask fetched them, the next answer reads what it
+    /// Once a tick's ask fetched them, the next answer reads what it
     /// fetched, with no fetch of its own.
     fn beats(&self) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         if !self.asked.swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -1333,8 +1332,8 @@ impl State for RemoteRefs {
         Ok(snapshot(self.read_remote(branch)?))
     }
 
-    /// 129: the tick's one ask of the remote, a refusal read as every
-    /// branch on it stale.
+    /// The tick's one ask of the remote, a refusal read as every branch on
+    /// it stale.
     fn refresh(&self) -> Result<()> {
         let refused = match ask(&self.pushed) {
             Ok(()) => None,
@@ -1415,15 +1414,15 @@ impl State for RemoteRefs {
             return Ok(Written::Refused);
         }
         self.read.locked().remove(branch);
-        // Record 0122 (design D2): the state this write left is the state
-        // this host holds of the remote, so what it reads with no fetch,
-        // the home among it, is what it wrote.
+        // The state this write left is the state this host holds of the
+        // remote, so what it reads with no fetch, the home among it, is
+        // what it wrote.
         self.pushed
             .local()
             .write_ref(&self.fetched(&name), &Rev(commit.clone()))?;
         self.fresh(branch, Some(true));
-        // 82: a submission moved to the finished records has left sluice,
-        // and its head with it.
+        // A submission moved to the finished records has left sluice, and
+        // its head with it.
         let prefix = format!("{FINISHED}/");
         for (path, bytes) in &changes.put {
             if !path.starts_with(&prefix) || !path.ends_with(".json") {
@@ -1444,7 +1443,7 @@ impl State for RemoteRefs {
     }
 
     /// The remote's count, one for every branch whose records it holds,
-    /// across every host (record 0114).
+    /// across every host.
     fn allocate_id(&self, _branch: &str) -> Result<u64> {
         let name = "refs/sluice/ids";
         for _ in 0..ADD_TRIES {
@@ -1471,21 +1470,21 @@ impl State for RemoteRefs {
         )
     }
 
-    /// This host's own replays alone: the profile keeps no signer's key,
-    /// so a branch's signed runs are read with
-    /// [`RemoteRefs::results_with`] and its own policy's list (78).
+    /// This host's own replays alone: the profile keeps no signer's key, so
+    /// a branch's signed runs are read with [`RemoteRefs::results_with`]
+    /// and its own policy's list.
     fn results_for(&self, _: &str, ask: &ResultAsk) -> Result<Vec<u8>> {
         Ok(ask.answer(&self.results_with(&BTreeMap::new())?))
     }
 
     /// Nothing this host signs counts: with no list, no signed run is
-    /// verified here (78, 87).
+    /// verified here.
     fn verifies_own(&self, _: &str, _: &Rev) -> Result<bool> {
         Ok(false)
     }
 
-    /// Record 0119 (design D11; 109): added to `refs/sluice/runs/<signer>`
-    /// on top of whatever it holds.
+    /// Added to `refs/sluice/runs/<signer>` on top of whatever it holds
+    /// (`a-signers-run-records-are-only-added-to`).
     fn add_signed(&self, _branch: &str, signer: &str, path: &str, record: &[u8]) -> Result<()> {
         let files = BTreeMap::from([(path.to_string(), record.to_vec())]);
         self.add(
@@ -1495,9 +1494,9 @@ impl State for RemoteRefs {
         )
     }
 
-    /// A run is signed by this host's key and added to its signer's ref;
-    /// a replay is kept here alone. With no signing key nothing is
-    /// recorded, and the round says so (78).
+    /// A run is signed by this host's key and added to its signer's ref; a
+    /// replay is kept here alone. With no signing key nothing is recorded,
+    /// and the round says so.
     fn record_results(&self, lines: &[u8]) -> Result<()> {
         let lines: Vec<ResultLine> = parse_lines(lines)?;
         if lines.is_empty() {
@@ -1644,11 +1643,12 @@ mod tests {
         serde_json::to_vec(&envelope).unwrap()
     }
 
-    /// 78, 79, record 0119 (design D7): a `kms` signer's record, signed by
-    /// the listed key with a high S, reads as signed by the signer and
-    /// claimed by its pool's job, verified by the public half the policy
-    /// lists alone, so no key service is reached; and the signer lists no
-    /// host's SSH key.
+    /// `a-run-counts-only-through-a-signer-the-gate-trusts`,
+    /// `no-host-signs-as-a-key-service-signer`: a `kms` signer's record,
+    /// signed by the listed key with a high S, reads as signed by the
+    /// signer and claimed by its pool's job, verified by the public half
+    /// the policy lists alone, so no key service is reached; and the signer
+    /// lists no host's SSH key.
     #[test]
     fn a_kms_record_verifies_by_the_listed_half_alone() {
         let key = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
@@ -1663,10 +1663,10 @@ mod tests {
         assert!(!signer.lists(ssh_key().public_key()));
     }
 
-    /// 78, 79, S18, record 0119 (design D7): a record under the listed ARN
-    /// that another P-256 key signed counts for nothing, and why names the
-    /// signer and the key; one the listed key signed under another ARN
-    /// counts for nothing either.
+    /// `a-run-counts-only-through-a-signer-the-gate-trusts`: a record under
+    /// the listed ARN that another P-256 key signed counts for nothing, and
+    /// why names the signer and the key; one the listed key signed under
+    /// another ARN counts for nothing either.
     #[test]
     fn a_kms_record_by_another_key_counts_for_nothing() {
         let (listed, other) = (
@@ -1756,10 +1756,10 @@ mod tests {
         Ok(out)
     }
 
-    /// 78, 109: a host signs its runs; they read verified, by the signer,
-    /// named by the principal its key is listed under, a replay signed with
-    /// its run, as a replay; and a record no listed key signed counts as
-    /// nothing (S18).
+    /// `a-run-counts-only-through-a-signer-the-gate-trusts`: a host signs
+    /// its runs; they read verified, by the signer, named by the principal
+    /// its key is listed under, a replay signed with its run, as a replay;
+    /// and a record no listed key signed counts as nothing.
     #[test]
     fn signed_runs_are_read_verified_by_the_listed_key() {
         let (key, stranger) = (ssh_key(), ssh_key());
@@ -1798,11 +1798,10 @@ mod tests {
         assert!(read(&files, &listed("other", &stranger)).is_err());
     }
 
-    /// 19, 138, design D3 (the check-grant spec's "Two grants in one
-    /// combination"): one combination's results run under two grants, held
-    /// to `network = "localhost"` and the container engine, are signed as
-    /// two statements, and each reads back with those limits and the grant
-    /// it was run under.
+    /// `a-keys-results-are-weighed-only-under-one-grant`: one combination's
+    /// results run under two grants, held to `network = "localhost"` and
+    /// the container engine, are signed as two statements, and each reads
+    /// back with those limits and the grant it was run under.
     #[test]
     fn a_signed_runs_grant_is_read_from_its_statement() {
         let key = ssh_key();
@@ -1851,12 +1850,13 @@ mod tests {
     /// package's: the recorded one the forge tests read.
     const PUBLIC_GOOD: &str = include_str!("../../tests/profiles/forge/public-good.sigstore.json");
 
-    /// 78, record 0119 (design D13; rule core.22): a `github` signer lists
-    /// a pool's job, which holds no key, so its job may claim, and one whose
-    /// table or remote names no workflow lists nothing; a bundle issued to
-    /// another workflow is left out, naming the identity it carried; one
-    /// issued to the signer's own workflow that holds no run's statement
-    /// counts for nothing; and a signer with no identity verifies nothing.
+    /// `a-run-counts-only-through-a-signer-the-gate-trusts`: a `github`
+    /// signer lists a pool's job, which holds no key, so its job may claim,
+    /// and one whose table or remote names no workflow lists nothing; a
+    /// bundle issued to another workflow is left out, naming the identity
+    /// it carried; one issued to the signer's own workflow that holds no
+    /// run's statement counts for nothing; and a signer with no identity
+    /// verifies nothing.
     #[test]
     fn a_github_signers_record_counts_only_from_its_own_workflow() {
         let ours = SignerKey::Keyless(Some(Identity::workflow(
@@ -2005,12 +2005,10 @@ mod tests {
         )
     }
 
-    /// The forge-identity spec's "A records commit pushed as the
-    /// identity": a branch's state written by a host that reaches the
-    /// remote as an identity is a commit naming the identity's author as
-    /// its author and committer, and one written by a host with its own
-    /// credentials names sluice (record 0019 as amended 2026-11-18; rule
-    /// core.43).
+    /// A branch's state written by a host that reaches the remote as an
+    /// identity is a commit naming the identity's author as its author
+    /// and committer, and one written by a host with its own credentials
+    /// names sluice.
     #[test]
     fn a_records_commit_names_whoever_pushes_it() {
         crate::in_kit(|kit, _| {
@@ -2045,9 +2043,10 @@ mod tests {
         })
     }
 
-    /// 62, 63, 80: the state is one ref on the remote, read from any host,
-    /// its version apart from its files; of two writes from one version
-    /// exactly one is written, and the branch is listed.
+    /// `a-records-write-is-all-or-nothing-from-the-version-it-read`: the
+    /// state is one ref on the remote, read from any host, its version
+    /// apart from its files; of two writes from one version exactly one is
+    /// written, and the branch is listed.
     #[test]
     fn two_hosts_write_one_version_and_one_is_refused() {
         crate::in_kit(|kit, _| {
@@ -2084,12 +2083,11 @@ mod tests {
         })
     }
 
-    /// The change `the-gate-runs-in-five-minutes`, design D6: a round,
-    /// which holds its branch's lock, fetches the branch's state once and
-    /// reads what it fetched or wrote from then on; its write is leased on
-    /// what it read, so a write another host made meanwhile refuses it,
-    /// and the read after that fetches again, as the next round's first
-    /// read does (rule core.5).
+    /// A round, which holds its branch's lock, fetches the branch's state
+    /// once and reads what it fetched or wrote from then on; its write is
+    /// leased on what it read, so a write another host made meanwhile
+    /// refuses it, and the read after that fetches again, as the next
+    /// round's first read does.
     #[test]
     fn a_round_fetches_the_state_once() {
         crate::in_kit(|kit, _| {
@@ -2141,7 +2139,7 @@ mod tests {
     }
 
     /// A log is appended to, and a finished record is kept beside the live
-    /// ones, never read with them (130).
+    /// ones, never read with them.
     #[test]
     fn appends_and_finished_records_keep_their_places() {
         crate::in_kit(|kit, _| {
@@ -2163,9 +2161,9 @@ mod tests {
         })
     }
 
-    /// 51, 130: a write putting a finished record that is there replaces
-    /// it, read back as written by name and with the rest, on another host
-    /// too, and the live index is left as it was.
+    /// A write putting a finished record that is there replaces it, read
+    /// back as written by name and with the rest, on another host too, and
+    /// the live index is left as it was.
     #[test]
     fn a_finished_record_put_again_replaces_it_and_leaves_the_index() {
         crate::in_kit(|kit, _| {
@@ -2196,10 +2194,11 @@ mod tests {
         })
     }
 
-    /// 80, 133: a state fetch the remote refuses reads the state last
-    /// fetched, and says why: the remote, the ref asked for and git's
-    /// words; the records' other fetches are refused reads too, and the
-    /// next read that reaches the remote is current again.
+    /// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:
+    /// a state fetch the remote refuses reads the state last fetched, and
+    /// says why: the remote, the ref asked for and git's words; the
+    /// records' other fetches are refused reads too, and the next read that
+    /// reaches the remote is current again.
     #[test]
     fn a_refused_state_fetch_is_stale_with_why() {
         crate::in_kit(|kit, _| {
@@ -2238,9 +2237,9 @@ mod tests {
         })
     }
 
-    /// 133: this host's refusal of a branch's remote is kept beside what
-    /// it observed, replaced and removed whole, by either profile; it is
-    /// never a branch's records.
+    /// This host's refusal of a branch's remote is kept beside what it
+    /// observed, replaced and removed whole, by either profile; it is never
+    /// a branch's records.
     #[test]
     fn each_profile_keeps_a_refusal_beside_the_records() {
         crate::in_kit(|kit, _| {
@@ -2282,8 +2281,8 @@ mod tests {
         })
     }
 
-    /// Record 0114: submission ids are numbered once across every host,
-    /// whichever branch takes one.
+    /// Submission ids are numbered once across every host, whichever branch
+    /// takes one.
     #[test]
     fn ids_are_numbered_once_across_hosts() {
         crate::in_kit(|kit, _| {
@@ -2295,10 +2294,9 @@ mod tests {
         })
     }
 
-    /// 78, rule core.22: a statement verified with one branch's key for a
-    /// signer is not read as verified when another branch's key for that
-    /// signer is asked, in the same profile, and is again when the first
-    /// is.
+    /// A statement verified with one branch's key for a signer is not read
+    /// as verified when another branch's key for that signer is asked, in
+    /// the same profile, and is again when the first is.
     #[test]
     fn a_statement_verified_with_one_key_is_unverified_with_another() {
         crate::in_kit(|kit, _| {
@@ -2326,9 +2324,9 @@ mod tests {
         })
     }
 
-    /// 109, design D2: two hosts of one signer each add their runs, the
-    /// second on top of what the first added, and neither loses the
-    /// other's.
+    /// `a-signers-run-records-are-only-added-to`: two hosts of one signer
+    /// each add their runs, the second on top of what the first added, and
+    /// neither loses the other's.
     #[test]
     fn two_hosts_of_one_signer_keep_both_adds() {
         crate::in_kit(|kit, _| {
@@ -2359,8 +2357,7 @@ mod tests {
         })
     }
 
-    /// 78: a host with no signing key records no run on the remote, and
-    /// says why.
+    /// A host with no signing key records no run on the remote, and says why.
     #[test]
     fn a_host_with_no_signing_key_records_nothing_and_says_so() {
         crate::in_kit(|kit, _| {
@@ -2373,8 +2370,9 @@ mod tests {
         })
     }
 
-    /// 20: a failed candidate's outputs are kept on the remote too, for
-    /// the last `KEPT_LOGS` candidates of the branch.
+    /// `a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`:
+    /// a failed candidate's outputs are kept on the remote too, for the
+    /// last `KEPT_LOGS` candidates of the branch.
     #[test]
     fn logs_are_kept_on_the_remote_for_the_last_candidates() {
         crate::in_kit(|kit, _| {
@@ -2408,8 +2406,9 @@ mod tests {
         })
     }
 
-    /// 134, 62: the state's leased push refused at its lease, another
-    /// host having written first, is one push, and the write is refused.
+    /// `a-push-is-tried-again-only-with-its-first-lease`: the state's
+    /// leased push refused at its lease, another host having written first,
+    /// is one push, and the write is refused.
     #[test]
     fn a_state_write_refused_at_the_lease_is_one_push() {
         crate::in_kit(|kit, _| {
@@ -2429,9 +2428,9 @@ mod tests {
         })
     }
 
-    /// 64, 129: a tick's ask of the remote brings, in its one fetch, the
-    /// records, the branch into its tracking ref, the work another host
-    /// submitted and the combinations formed on the branch.
+    /// A tick's ask of the remote brings, in its one fetch, the records,
+    /// the branch into its tracking ref, the work another host submitted
+    /// and the combinations formed on the branch.
     #[test]
     fn a_ticks_ask_brings_the_branch_and_the_work_in_one_fetch() {
         crate::in_kit(|kit, _| {
@@ -2467,9 +2466,9 @@ mod tests {
         })
     }
 
-    /// 64, 124, 129: where the remote no longer holds the branch, the
-    /// tick's ask brings its records all the same, and leaves no revision
-    /// of the branch to name as the remote's.
+    /// Where the remote no longer holds the branch, the tick's ask brings
+    /// its records all the same, and leaves no revision of the branch to
+    /// name as the remote's.
     #[test]
     fn a_branch_the_remote_lacks_still_gives_the_records() {
         crate::in_kit(|kit, _| {
@@ -2493,9 +2492,10 @@ mod tests {
         })
     }
 
-    /// 64, 80, 129: a remote out of reach at a tick's ask leaves the
-    /// records as last fetched, and the read says it is stale, in the
-    /// remote's words; the branch's tracking ref stays as it was.
+    /// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`:
+    /// a remote out of reach at a tick's ask leaves the records as last
+    /// fetched, and the read says it is stale, in the remote's words; the
+    /// branch's tracking ref stays as it was.
     #[test]
     fn a_remote_out_of_reach_gives_the_records_last_fetched() {
         crate::in_kit(|kit, _| {
@@ -2527,10 +2527,9 @@ mod tests {
         })
     }
 
-    /// The remote-branch spec's "State on the remote stays under
-    /// refs/sluice": every write of the records to the remote, and a
-    /// landing on the branch, pushes the branch or a ref under
-    /// `refs/sluice/`, and nothing else.
+    /// Every write of the records to the remote, and a landing on the
+    /// branch, pushes the branch or a ref under `refs/sluice/`, and
+    /// nothing else.
     #[test]
     fn sluice_pushes_only_the_branch_and_refs_under_refs_sluice() {
         crate::in_kit(|kit, _| {
@@ -2582,7 +2581,7 @@ mod tests {
         })
     }
 
-    /// Design D23: a mark an older sluice left on the remote under
+    /// A mark an older sluice left on the remote under
     /// `refs/sluice/intake/` is fetched by no ask and no read, and neither
     /// pushed nor pruned: the remote keeps it as it was.
     #[test]
@@ -2616,10 +2615,8 @@ mod tests {
         })
     }
 
-    /// Forecast, "A reader whose read lacks the branch" (the change
-    /// `sluice-host-answers-every-read`, design D3; 64, 129): a branch
-    /// another host pushed to the remote since this host's last ask is
-    /// held here, with no fetch of its own, once the next ask has run.
+    /// A branch another host pushed to the remote since this host's last ask
+    /// is held here, with no fetch of its own, once the next ask has run.
     #[test]
     fn a_branch_pushed_since_the_last_ask_is_held_after_the_next() {
         crate::in_kit(|kit, _| {
@@ -2646,8 +2643,8 @@ mod tests {
         })
     }
 
-    /// 82: a submission moved to the finished records has left sluice, and
-    /// its head with it: the write that puts its finished record takes the
+    /// A submission moved to the finished records has left sluice, and its
+    /// head with it: the write that puts its finished record takes the
     /// head it published off the remote, and a head no finished record
     /// names stays.
     #[test]
