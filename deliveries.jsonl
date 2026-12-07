@@ -1,0 +1,4 @@
+{"format": "weir-delivery/1", "key": "5:landed", "readers": ["chore/sluices-store-schema-gives-each-whole-number-a-maximum"], "message": "[sluice] #5 landed on bolt/sluices-store-gives-each-whole-number-a-limit as de2850f.", "recorded_at": "2026-12-07T14:56:40Z", "expires_at": "2026-12-14T14:56:40Z"}
+{"format": "weir-handover/1", "key": "5:landed", "reader": "chore/sluices-store-schema-gives-each-whole-number-a-maximum", "by": "inbox", "at": "2026-12-07T14:56:52Z"}
+{"format": "weir-confirmation/1", "key": "5:landed", "reader": "chore/sluices-store-schema-gives-each-whole-number-a-maximum", "at": "2026-12-07T14:56:59Z"}
+{"format": "weir-known/1", "reader": "chore/sluices-store-schema-gives-each-whole-number-a-maximum", "known_at": "2026-12-07T14:56:59Z"}

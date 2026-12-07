@@ -1,0 +1,32 @@
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:12Z","event":"carried","to":"origin","numbers":{"5":5}}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:17Z","event":"took","by":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:22Z","event":"opened","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":0}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:22Z","event":"claimed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:22Z","event":"testing","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","submissions":[5],"place":"sluice/try/bolt/sluices-store-gives-each-whole-number-a-limit/1"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:45Z","event":"running","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":0}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"models:typecheck","hash":"9962250a895d910ea71b292b65002685191d275d36bf750216a4b7221bb3bb53","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"nix:lint","hash":"a1046fbe8bea08c83501c8b08635ff95683c0e137152dc4c02e055aab75caef0","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"nix:typecheck","hash":"2ccfa5b629a5f264ade379c7eff7fdefbc5b4cd6af738a7e1164f226a5a03886","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"plugin-board:typecheck","hash":"56496a32b5bc0c39219221ce4075c4a7cf52a2b052831e355553ffe325109f27","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"root:format","hash":"34f3a0caee985cbde897d5eca3fbdac3f9c85124ab621e819d70cb284b6e7421","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"replayed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"root:lint","hash":"e3bcd6b512d83c9e8093715f94dbe3a62d59e72a65bf1cee28e925c1cba6f21c","outcome":"pass"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"detail","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","detail":{"took_ms":131,"estimate_ms":2846,"changed":["schema/v1/Submitted.schema.json","schema/v1/shared.schema.json"]}}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"unproven","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","tasks":["root:format"],"keys":[{"task":"root:format","key":"34f3a0caee985cbde897d5eca3fbdac3f9c85124ab621e819d70cb284b6e7421","why":"no result of its key is signed by a signer the branch counts"}]}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"ended","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":0,"why":"a replay no counted pass proved"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"opened","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":1}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"claimed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:55:54Z","event":"testing","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","submissions":[5],"place":"sluice/try/bolt/sluices-store-gives-each-whole-number-a-limit/2"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:00Z","event":"released","place":"sluice/try/bolt/sluices-store-gives-each-whole-number-a-limit/1"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:02Z","event":"closed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":0}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:18Z","event":"running","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":1}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:25Z","event":"ran","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","task":"root:format","hash":"34f3a0caee985cbde897d5eca3fbdac3f9c85124ab621e819d70cb284b6e7421","outcome":"pass","host":"deneb"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:25Z","event":"detail","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","detail":{"took_ms":5768,"estimate_ms":4900,"changed":["schema/v1/Submitted.schema.json","schema/v1/shared.schema.json"]}}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:25Z","event":"ended","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":1}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:25Z","event":"result","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","result":"passed"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:25Z","event":"landing","ids":[5],"from":"20508552ccef59c3947becf8215666d9b9318a1c","to":"de2850f3429468710514c57a603a159562ea230b"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:33Z","event":"released","place":"sluice/try/bolt/sluices-store-gives-each-whole-number-a-limit/2"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:35Z","event":"closed","combination":"d27e0ce318a68faddea42eea8bfe2dfa1ae58967","run":1}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:40Z","event":"landed","ids":[5],"to":"de2850f3429468710514c57a603a159562ea230b"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:42Z","event":"pending","id":5,"notification":"5:landed","why":"no session recorded"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:52Z","event":"handed","id":5,"key":"5:landed","by":"inbox","to":"/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-store-schema-gives-each-whole-number-a-maximum"}
+{"schema":"sluice/log@1","at":"2026-12-07T14:56:59Z","event":"confirmed","id":5,"key":"5:landed","reader":"chore/sluices-store-schema-gives-each-whole-number-a-maximum","by":"confirm"}

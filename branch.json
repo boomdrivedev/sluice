@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluices-store-gives-each-whole-number-a-limit",
+  "log": "sluice/log@1",
+  "base": "de2850f3429468710514c57a603a159562ea230b",
+  "verified": true,
+  "covered_by": {
+    "at": "de2850f3429468710514c57a603a159562ea230b",
+    "result": "passed",
+    "ran": 1,
+    "replayed": 6
+  },
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "de2850f3429468710514c57a603a159562ea230b",
+  "kept": "2026-12-07T14:56:59Z"
+}
