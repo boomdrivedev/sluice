@@ -419,7 +419,9 @@ runs outside the executor, with the environment a run of the branch's
 tests starts from and nothing else of the caller's. The first step that
 fails ends the sequence. A combination whose checkout could not be
 equipped could not start: its tests are not run, each named with the
-step and what it printed, and nobody is blamed.
+step and what it printed, and nobody is blamed. It counts toward no
+runs in a row, and `sluice status <branch>` names the host and the
+step until that host starts a run of the branch.
 
 `sluice equip <branch>` runs those steps, through `moon setup`, in the
 worktree it runs in, and nothing else. Run it in a worktree sluice did

@@ -286,6 +286,26 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
     )
 }
 
+/// A host whose runs of `branch` could not start, the queue's own fault
+/// (`a-run-whose-gate-never-started-blames-no-one`): the step that failed
+/// last and its words, since when and over how many runs, and the way on.
+pub fn start_failed(branch: &str, failure: &sluice_core::records::StartFailure) -> String {
+    format!(
+        "could not start: {runs} {of} {branch} on {host} since {since}, its {step} failing, \
+         so nobody is blamed and its submissions wait to be tried again: {words}",
+        runs = failure.runs,
+        of = if failure.runs == 1 {
+            "run of"
+        } else {
+            "runs of"
+        },
+        host = failure.host,
+        since = failure.since,
+        step = failure.step,
+        words = failure.words,
+    )
+}
+
 /// A required check its runner skipped for the tasks `by` it depends on,
 /// which ran and failed; the tasks joined with `, ` and the last with
 /// ` and `.
@@ -380,6 +400,26 @@ mod tests {
              does not hold, so nobody is blamed and #5 and #6 wait; they are tested again \
              once a revision of main changes root:format's inputs \
              (root:format: .claude/settings.json is not in the tree)"
+        );
+    }
+
+    /// A host whose runs could not start is said with the step that failed,
+    /// its words and how many runs, the queue's fault blaming nobody
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    #[test]
+    fn runs_that_could_not_start_are_said_with_the_step_and_its_words() {
+        let failure = sluice_core::records::StartFailure {
+            host: "deneb".into(),
+            step: "equip".into(),
+            words: "toolchain: devenv print-dev-env exited 1".into(),
+            since: "2026-12-05T10:00:00Z".into(),
+            runs: 3,
+        };
+        assert_eq!(
+            start_failed("main", &failure),
+            "could not start: 3 runs of main on deneb since 2026-12-05T10:00:00Z, its equip \
+             failing, so nobody is blamed and its submissions wait to be tried again: \
+             toolchain: devenv print-dev-env exited 1"
         );
     }
 

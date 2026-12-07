@@ -108,7 +108,11 @@ own CI workflow beside sluice.
 
 A combination whose tests could not run is tested again and blames
 nobody. After three runs in a row in which its tests could not run, its
-newest submission is blamed, and each test is named with why. A command
+newest submission is blamed, and each test is named with why. A run
+whose tests could not start counts toward none of the three: its
+checkout wasn't equipped, or its executor refused it. It blames nobody
+however often it's tried, and `sluice status` names the host, the step
+that failed and its words. A command
 given to `sluice exec` after `--` is not held to `not_run`.
 
 On a branch whose state is on its remote, a test that passed counts only

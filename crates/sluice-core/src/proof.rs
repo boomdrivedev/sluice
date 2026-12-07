@@ -73,7 +73,7 @@ pub fn note(
 
 /// Whole seconds from `since` to `now`, none where either is no record
 /// time or `now` is earlier.
-fn stood(since: &str, now: &str) -> u64 {
+pub(crate) fn stood(since: &str, now: &str) -> u64 {
     let parse = chrono::DateTime::parse_from_rfc3339;
     match (parse(since), parse(now)) {
         (Ok(since), Ok(now)) => (now - since).num_seconds().max(0) as u64,

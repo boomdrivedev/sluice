@@ -1099,6 +1099,13 @@ pub struct BranchDoc {
     /// round, gate or landing reads it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proof_missing: Vec<ProofMissing>,
+    /// Each host whose runs of the branch could not start, the queue's own
+    /// fault: one entry per host, standing until that host starts a run of
+    /// the branch, each host's written by its own rounds. Nobody is blamed
+    /// for it, and no round, gate or landing reads it
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_failures: Vec<StartFailure>,
     /// The lead's own time of its last write of the branch, by its own
     /// clock; set by every write the lead makes, and written alone every
     /// half lease while a run of the branch is live, so no other
@@ -1115,6 +1122,19 @@ pub struct BranchDoc {
 pub struct ProofMissing {
     pub host: String,
     pub why: String,
+    pub since: String,
+    pub runs: u64,
+}
+
+/// A host whose runs of the branch could not start: the step of the
+/// start that failed last, [`sluice_seams::StartFailed`]'s, and its words,
+/// since the first run that could not start and over how many runs
+/// (`a-run-whose-gate-never-started-blames-no-one`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartFailure {
+    pub host: String,
+    pub step: String,
+    pub words: String,
     pub since: String,
     pub runs: u64,
 }
@@ -1205,6 +1225,7 @@ impl BranchDoc {
             copies: BTreeMap::new(),
             refused_writes: Vec::new(),
             proof_missing: Vec::new(),
+            start_failures: Vec::new(),
             kept: None,
         }
     }
@@ -1689,6 +1710,28 @@ pub enum Event {
     ProofKept {
         host: String,
         why: String,
+        since: String,
+        stood: u64,
+        runs: u64,
+    },
+    /// A run on `host` could not start, failing at `step` with `words`
+    /// before any check ran: the queue's own fault, which blames nobody.
+    /// Logged once as the host's failure begins, and again where its step
+    /// changes, never once per run
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    #[serde(rename = "start-failed")]
+    StartFailed {
+        host: String,
+        step: String,
+        words: String,
+    },
+    /// The first run on `host` that started after runs that could not,
+    /// ending its failure: the step that failed last, when the failure
+    /// began, how many seconds it stood and how many runs could not start.
+    #[serde(rename = "started-again")]
+    StartedAgain {
+        host: String,
+        step: String,
         since: String,
         stood: u64,
         runs: u64,

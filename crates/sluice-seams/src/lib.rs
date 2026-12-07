@@ -22,7 +22,9 @@
 //! before the check seam runs anything. Another error is told apart,
 //! [`Unanswered`]: a remote that could not answer just then, which a waiting
 //! command reads again through. A third, [`ReadRefused`], is a read of a
-//! branch's remote that could not be made, which a round logs.
+//! branch's remote that could not be made, which a round logs. A fourth,
+//! [`StartFailed`], is a start that failed at a step before any check ran,
+//! which the core keeps as the queue's own fault, naming the step.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -111,6 +113,54 @@ impl std::error::Error for ReadRefused {}
 /// The [`ReadRefused`] `e` is, or that caused it.
 pub fn read_refused(e: &anyhow::Error) -> Option<&ReadRefused> {
     e.chain().find_map(|c| c.downcast_ref::<ReadRefused>())
+}
+
+/// A start of a run that failed before any check ran, at the step named:
+/// [`StartFailed::EQUIP`], [`StartFailed::RUNNER`] or
+/// [`StartFailed::EXECUTOR`]. Its words are the step's, as a start that
+/// failed says them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartFailed {
+    pub step: String,
+    pub words: String,
+}
+
+impl StartFailed {
+    /// Equipping the working copy: the toolchain, or the runner's install,
+    /// version check or setup.
+    pub const EQUIP: &'static str = "equip";
+    /// The runner, asked what the run runs.
+    pub const RUNNER: &'static str = "runner";
+    /// The executor, refusing the run or failing to start it.
+    pub const EXECUTOR: &'static str = "executor";
+
+    /// A start that failed at `step` with `e`, its words `e`'s whole chain;
+    /// `e` itself where the core reads it by its type, a start refused at
+    /// the bound or an error it passes on.
+    pub fn at(step: &str, e: anyhow::Error) -> anyhow::Error {
+        if e.is::<AtBound>() || unanswered(&e) || stopped(&e) || read_refused(&e).is_some() {
+            return e;
+        }
+        StartFailed {
+            step: step.into(),
+            words: format!("{e:#}"),
+        }
+        .into()
+    }
+}
+
+impl fmt::Display for StartFailed {
+    /// Its words alone, which a start that failed has always said.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for StartFailed {}
+
+/// The [`StartFailed`] `e` is, or that caused it.
+pub fn start_failed(e: &anyhow::Error) -> Option<&StartFailed> {
+    e.chain().find_map(|c| c.downcast_ref::<StartFailed>())
 }
 
 /// What a reader of the results log asks for: keys, a check's task and the
@@ -1016,7 +1066,9 @@ pub trait Tests {
     /// The run takes `part`, its room in the host's bound that
     /// [`Tests::hold`] gave, and keeps it until it ends; a start that
     /// fails gives it back as the part is dropped. A part the host's room
-    /// no longer honours is refused with [`AtBound`] and nothing runs.
+    /// no longer honours is refused with [`AtBound`] and nothing runs. A
+    /// start that failed at a step it can name, equipping the working
+    /// copy, the runner's plan or the executor, is a [`StartFailed`].
     fn start(&self, request: &RunRequest, part: Part) -> Result<RunHandle>;
 
     /// A run's room in the host's bound, counted and held in one step

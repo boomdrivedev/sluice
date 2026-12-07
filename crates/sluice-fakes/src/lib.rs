@@ -25,8 +25,8 @@ use sluice_seams::{
     LandingCommit, LastResult, Moved, Network, NotRun, Notification, Outcome, Part, Place,
     PreviewPlace, Progress, Proof, ReadRefused, Reading, Reads, ReleaseFailure, ReleasePolicy,
     Released, ResultAsk, Rev, RunHandle, RunKind, RunReport, RunRequest, Running, Session,
-    SessionPlace, Settings, Snapshot, Source, State, Stopped, Submitter, TaskLog, TaskProgress,
-    TaskResult, TaskState, Tests, Unanswered, Written,
+    SessionPlace, Settings, Snapshot, Source, StartFailed, State, Stopped, Submitter, TaskLog,
+    TaskProgress, TaskResult, TaskState, Tests, Unanswered, Written,
 };
 
 /// A lock of the fakes' shared state, which a thread's panic does not
@@ -1070,7 +1070,8 @@ impl World {
 
     /// Starts from now fail with `words` once the host's count admits
     /// them, before any check runs, as a `[tests] toolchain` that fails to
-    /// enter does; `None` lets them start again.
+    /// enter does: equipping the working copy fails, the step the failure
+    /// names; `None` lets them start again.
     pub fn start_fails(&self, words: Option<&str>) {
         self.0.locked().start_fails = words.map(str::to_string);
     }
@@ -2769,7 +2770,11 @@ impl Tests for FakeTests {
             bail!("crashed before starting a run in {}", request.place.name);
         }
         if let Some(words) = &inner.start_fails {
-            bail!("{words}");
+            return Err(StartFailed {
+                step: StartFailed::EQUIP.into(),
+                words: words.clone(),
+            }
+            .into());
         }
         if inner.unanswered_starts > 0 {
             inner.unanswered_starts -= 1;

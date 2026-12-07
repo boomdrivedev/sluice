@@ -519,11 +519,13 @@ fn launched(h: &Harness) -> String {
 
 /// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
 /// `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-run-whose-gate-never-started-blames-no-one`,
 /// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a pool's
 /// job on a machine with no engine runs nothing, and its run ends with no
-/// outcome and counts toward the runs in a row.
+/// outcome, counts toward no runs in a row, and is kept as the machine's
+/// failure to start, at its executor.
 #[test]
-fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_is_counted() {
+fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_counts_toward_nothing() {
     let h = with_pool();
     let claim = launched(&h);
     h.w().be_host("pool-machine");
@@ -542,7 +544,19 @@ fn a_pools_job_on_a_machine_with_no_engine_runs_nothing_and_is_counted() {
         not_run(&h),
         [vec![("#gate".to_string(), NO_ENGINE.to_string())]]
     );
-    assert_eq!(h.doc().candidates[0].not_run_runs, 1, "it counts");
+    assert_eq!(
+        h.doc().candidates[0].not_run_runs,
+        0,
+        "it counts toward nothing"
+    );
+    let failures = h.doc().start_failures;
+    assert_eq!(
+        failures
+            .iter()
+            .map(|f| (f.step.as_str(), f.words.as_str()))
+            .collect::<Vec<_>>(),
+        [("executor", NO_ENGINE)]
+    );
     // The run ends with no outcome, its follow-up the lead's to open.
     let r = &runs(&h)[0];
     assert_eq!(
