@@ -4,7 +4,7 @@
 
 ## 1. The claim
 
-- [ ] 1.1 Propose to Boom, by the boom:proposing-claims skill, a new version of `a-read-of-sluice-changes-nothing@08ee49e27b00` in which `sluice previews` and `sluice wait` start no queue of a repository that has none on the host, and say so (design D5). It names its provenance and rests on `the-host-process-keeps-nothing-the-records-do-not-hold@f3fce0cc01d9`. Check: `boom show a-read-of-sluice-changes-nothing` gives the version as proposed.
+- [x] 1.1 Propose to Boom, by the boom:proposing-claims skill, a new version of `a-read-of-sluice-changes-nothing@08ee49e27b00` in which `sluice previews` and `sluice wait` start no queue of a repository that has none on the host, and say so (design D5). It names its provenance and rests on `the-host-process-keeps-nothing-the-records-do-not-hold@f3fce0cc01d9`. Check: `boom show a-read-of-sluice-changes-nothing` gives the version as proposed.
 
 ## 2. sluice host starts no queue for a listing or a wait
 
@@ -18,4 +18,4 @@
 
 ## 4. The spec
 
-- [ ] 4.1 The change validates and archives. Check: `sluice exec main -- moon run root:changes`.
+- [x] 4.1 The change validates and archives. Check: `sluice exec main -- moon run root:changes`.
