@@ -1,11 +1,10 @@
-# The host-settings-module spec's file (record 0098), over options.nix
-# evaluated alone: each of the spec's settings renders the text of its
-# file under nix/tests/files, byte for byte; a key the module does not
-# declare is written as given; a value the file cannot hold fails,
-# naming its option; a key in the store, a key's text or a key given as a
-# Nix path fails evaluation; so does a forge credential given as a string
-# or holding a token's text (record 0108); and each telemetry option says
-# its unit and values (principle 13; record 0106).
+# The host settings module's file, over options.nix evaluated alone: each of
+# settings.nix's cases renders the text of its file under nix/tests/files,
+# byte for byte; a key the module does not declare is written as given; a
+# value the file cannot hold fails, naming its option; a key in the store, a
+# key's text or a key given as a Nix path fails evaluation; so does a forge
+# credential given as a string or holding a token's text; and each telemetry
+# option says its unit and values.
 t:
 let
   inherit (t) lib;

@@ -1,12 +1,14 @@
 _: {
   # A tracked file no formatter claims and no exclude names fails the check
-  # (core.21): a new file type is decided in the change that adds it.
+  # (`each-tracked-file-has-a-formatter`): a new file type is decided in the
+  # change that adds it.
   settings.on-unmatched = "fatal";
 
-  # What no formatter owns, each with its reason (core.21).
+  # What no formatter owns, each with its reason
+  # (`each-tracked-file-has-a-formatter`).
   settings.excludes = [
-    # Markdown: no task reads it (principle 16; core.21; record 0127), and
-    # no formatter here rewraps prose.
+    # Markdown: no task reads it (`no-task-reads-markdown`), and no
+    # formatter here rewraps prose.
     "*.md"
     "*.mdx"
     # Written by cargo, devenv and bun in their own layouts.
@@ -21,7 +23,7 @@ _: {
     # Test keys, kept byte for byte.
     "*.pem"
     # Sigstore bundles recorded as their signers' tools wrote them, kept
-    # byte for byte (record 0119; design D13).
+    # byte for byte.
     "crates/sluice/tests/profiles/forge/*.sigstore.json"
     # The page the social image is rendered from, kept as drawn; Biome's
     # HTML support is experimental.
@@ -58,8 +60,7 @@ _: {
     "*.allium"
     # The store's events as `weir schema gen` writes them, laid out by
     # weir's own printer: rustfmt would lay them out again, and the store's
-    # test compares them byte for byte with what weir writes (the change
-    # `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D2).
+    # test compares them byte for byte with what weir writes.
     "crates/sluice-store/src/events/**"
   ];
 
@@ -124,18 +125,16 @@ _: {
   # actionlint reads the workflows' keys and expressions, which yamlfmt
   # only lays out.
   programs.actionlint.enable = true;
-  # The workflows `sluice init actions` writes, from their templates
-  # (record 0119; design D11).
+  # The workflows `sluice init actions` writes, from their templates.
   settings.formatter.actionlint.includes = [
     ".github/workflows/*.yml"
     ".github/workflows/*.yaml"
     "crates/sluice/src/profiles/github/workflows/*.yml"
   ];
 
-  # cfn-lint reads the CodeBuild pool's template's resources, properties
-  # and functions, which yamlfmt only lays out (record 0119; design D10 of
-  # the change `a-codebuild-fleet-runs-a-queues-checks`); its command is
-  # the build devenv.nix pins.
+  # cfn-lint reads the CodeBuild pool's template's resources, properties and
+  # functions, which yamlfmt only lays out; its command is the build
+  # devenv.nix pins.
   settings.formatter.cfn-lint.includes = [
     "crates/sluice/src/profiles/codebuild/templates/*.yml"
   ];
