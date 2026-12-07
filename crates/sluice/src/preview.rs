@@ -210,7 +210,7 @@ impl Ask<'_> {
         if existing.is_none() {
             let (place, preview) = {
                 let _lock = seams.state.wait_lock(&self.branch)?;
-                s.make_preview(&plan)?
+                s.make_preview(&plan, None)?
             };
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it

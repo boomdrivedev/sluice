@@ -266,6 +266,16 @@ struct Made {
     /// started then: never started again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gone_release: Option<String>,
+    /// A preview's drive, as its caller named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drive: Option<String>,
+    /// A preview's id, a UUID of version 4 made with its record; none on a
+    /// record an earlier sluice wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    /// When a preview was first read up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    up: Option<String>,
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
     /// where its checkout or the repository is.
@@ -290,9 +300,31 @@ impl Made {
             last_result: None,
             release_failed: None,
             gone_release: None,
+            drive: None,
+            id: None,
+            up: None,
             scratch,
         }
     }
+}
+
+/// A UUID of version 4 from the system's random source, hyphenated and in
+/// lower case: a preview's id.
+fn new_id() -> String {
+    use rand_core::RngCore as _;
+    let mut bytes = [0u8; 16];
+    rand_core::OsRng.fill_bytes(&mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
 }
 
 /// The name of the scratch directory of the place `name`, the first 10 hex
@@ -834,6 +866,9 @@ impl Places {
             run: made.run.clone().map(RunHandle),
             failed: made.failed.clone(),
             release_failed: made.release_failed.clone(),
+            drive: made.drive.clone(),
+            id: made.id.clone(),
+            up: made.up.clone(),
         })
     }
 
@@ -1873,6 +1908,7 @@ impl Checkout for Places {
         name: &str,
         rev: &Rev,
         branch: &str,
+        drive: Option<&str>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -1905,6 +1941,8 @@ impl Checkout for Places {
             branch: Some(branch.into()),
             last_run: Some(at.into()),
             revision: Some(rev.clone()),
+            drive: drive.map(str::to_owned),
+            id: Some(new_id()),
             ..Made::new(Kind::Preview, METHOD, self.new_scratch(name)?)
         };
         // Written before its ports are held, so a hold names a record that
@@ -1941,6 +1979,19 @@ impl Checkout for Places {
         };
         made.run = Some(run.0.clone());
         self.write_record(name, &made)
+    }
+
+    fn preview_up(&self, name: &str, at: &str) -> Result<bool> {
+        let mut made = match self.read_record(name)? {
+            Some(m) if m.kind == Kind::Preview => m,
+            _ => bail!("no preview {name}"),
+        };
+        if made.up.is_some() {
+            return Ok(false);
+        }
+        made.up = Some(at.into());
+        self.write_record(name, &made)?;
+        Ok(true)
     }
 
     fn previews(&self) -> Result<Vec<PreviewPlace>> {
@@ -1988,6 +2039,8 @@ impl Checkout for Places {
                     names: made.names.clone(),
                     addresses: made.addresses.clone(),
                     failed: Some(output.into()),
+                    drive: made.drive.clone(),
+                    id: made.id.clone(),
                     ..Made::new(Kind::Preview, &made.method, made.scratch.clone())
                 },
             )?,

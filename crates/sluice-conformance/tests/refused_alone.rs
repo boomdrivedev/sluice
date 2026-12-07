@@ -200,7 +200,7 @@ fn an_unusable_preview_on_a_branch_that_cannot_be_read_waits_for_it() {
     let rev = h.w().tip(REFUSED);
     h.w().preview_fails(true);
     let plan = s.preview_plan(REFUSED, &rev).unwrap().unwrap();
-    let (place, made) = s.make_preview(&plan).unwrap();
+    let (place, made) = s.make_preview(&plan, None).unwrap();
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
     h.w().fail_state_reads(REFUSED, Some(WORDS));

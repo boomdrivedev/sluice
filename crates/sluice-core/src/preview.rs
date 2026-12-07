@@ -159,13 +159,19 @@ impl Sluice<'_> {
             .find(|p| p.name == name))
     }
 
-    /// Make the preview `plan` names, or give back the one there is, with
-    /// its place.
-    pub fn make_preview(&self, plan: &PreviewPlan) -> Result<(Place, PreviewPlace)> {
+    /// Make the preview `plan` names, of the drive `drive` its caller
+    /// named, or give back the one there is, with its place and the drive
+    /// it was made with (`a-previews-drive-is-the-one-its-caller-names`).
+    pub fn make_preview(
+        &self,
+        plan: &PreviewPlan,
+        drive: Option<&str>,
+    ) -> Result<(Place, PreviewPlace)> {
         self.seams.checkout.preview(
             &Sluice::preview_name(&plan.revision),
             &plan.revision,
             &plan.branch,
+            drive,
             &plan.policy.checkout,
             &plan.preview.addresses,
             &self.now(),

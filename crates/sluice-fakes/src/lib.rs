@@ -392,6 +392,9 @@ struct Inner {
     fail_release: bool,
     /// Previews made and not yet released, by name.
     previews: BTreeMap<String, PreviewPlace>,
+    /// How many previews' ids were made: each id is the next number, so a
+    /// test can name it.
+    preview_ids: u64,
     /// Each preview released, and whether it was kept as failed.
     preview_releases: Vec<(String, bool)>,
     /// Preview commands started from now fail.
@@ -3661,11 +3664,15 @@ impl Checkout for FakeCheckout {
         }
     }
 
+    /// A preview as the places profile makes one, its ports and names the
+    /// world's own; its id the next of `00000000-0000-4000-8000-000000000001`
+    /// and on, so a test can name it.
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
+        drive: Option<&str>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -3716,6 +3723,14 @@ impl Checkout for FakeCheckout {
             gone: false,
             failed: None,
             release_failed: None,
+            drive: drive.map(str::to_owned),
+            id: None,
+            up: None,
+        };
+        inner.preview_ids += 1;
+        let preview = PreviewPlace {
+            id: Some(fake_preview_id(inner.preview_ids)),
+            ..preview
         };
         inner.places.insert(name.into(), rev.clone());
         inner.made.push(name.into());
@@ -3731,6 +3746,19 @@ impl Checkout for FakeCheckout {
             .ok_or_else(|| anyhow!("no preview {name}"))?;
         p.run = Some(run.clone());
         Ok(())
+    }
+
+    fn preview_up(&self, name: &str, at: &str) -> Result<bool> {
+        let mut inner = self.0 .0.locked();
+        let p = inner
+            .previews
+            .get_mut(name)
+            .ok_or_else(|| anyhow!("no preview {name}"))?;
+        if p.up.is_some() {
+            return Ok(false);
+        }
+        p.up = Some(at.into());
+        Ok(true)
     }
 
     fn previews(&self) -> Result<Vec<PreviewPlace>> {
@@ -3772,6 +3800,12 @@ impl Checkout for FakeCheckout {
         }
         Ok(true)
     }
+}
+
+/// The fake checkout's `n`th preview id, from 1: a UUID of version 4 in
+/// form, `00000000-0000-4000-8000-00000000000n`.
+pub fn fake_preview_id(n: u64) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
 }
 
 impl Driver for FakeDriver {
