@@ -1,7 +1,7 @@
-//! A run's life, written in its branch's home before anything acts on it
-//! (record 0122; the run-life spec): its five states, each act's proof,
-//! the limit from its own start, follow-up runs, a change of lead, and a
-//! pool's run through the same states.
+//! A run's life, written in its branch's home before anything acts on it:
+//! its five states, each act's proof, the limit from its own start,
+//! follow-up runs, a change of lead, and a pool's run through the
+//! same states.
 //!
 //! Two harnesses: [`signed`], a branch whose records are on its remote and
 //! whose policy names `[signers.box]`, as `peers.rs` has it, and [`local`],
@@ -67,9 +67,9 @@ fn runs_of(h: &Harness, ids: &[u64]) -> Vec<SystemRun> {
         .unwrap_or_default()
 }
 
-/// satisfies: record 0122; rule core.14; the run-life spec's "Nothing acts
-/// on a run before the state naming the act is written", a host that stops
-/// after starting the checks
+/// satisfies: `a-stopped-lead-loses-no-entry`: nothing acts on a run before
+/// the state naming the act is written: a run whose host stopped after
+/// starting its checks is found by the next round, and not started again.
 #[test]
 fn a_run_started_before_its_running_was_written_is_not_started_again() {
     let h = local();
@@ -104,9 +104,9 @@ fn a_run_started_before_its_running_was_written_is_not_started_again() {
     assert_eq!(h.w().started().len(), 1);
 }
 
-/// satisfies: record 0122; rule core.16; the run-life spec's "Nothing acts
-/// on a run before the state naming the act is written", a host that stops
-/// after making the checkout
+/// satisfies: `a-stopped-lead-loses-no-entry`: nothing acts on a run before
+/// the state naming the act is written: a checkout made by a host that
+/// stopped before the run's start is used once.
 #[test]
 fn a_checkout_made_before_the_start_is_used_once() {
     let h = local();
@@ -153,8 +153,9 @@ fn life(h: &Harness) -> Vec<(&'static str, Option<usize>)> {
         .collect()
 }
 
-/// satisfies: record 0122; 75, 88; the run-life spec's "A run is in one of
-/// five states, written in its branch's home"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`,
+/// `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a run is in one of
+/// five states, each written in its branch's home in order.
 #[test]
 fn a_runs_states_are_written_in_order() {
     let h = local();
@@ -186,9 +187,10 @@ fn a_runs_states_are_written_in_order() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: record 0122; rule core.7; the run-life spec's "Each act leaves
-/// a proof the next reader checks", a host that stops after recording the
-/// results
+/// satisfies: `a-stopped-lead-loses-no-entry`,
+/// `every-check-run-is-recorded-before-the-verdict-is-read`: each act leaves
+/// a proof the next reader checks: results that a host recorded before it
+/// stopped, with the run's end unwritten, are not recorded again.
 #[test]
 fn results_recorded_before_the_end_was_written_are_not_recorded_again() {
     let h = local();
@@ -217,9 +219,9 @@ fn results_recorded_before_the_end_was_written_are_not_recorded_again() {
     assert_eq!(h.results(), recorded);
 }
 
-/// satisfies: record 0122; 123; rule core.16; the run-life spec's "Each act
-/// leaves a proof the next reader checks", a host that stops after
-/// releasing
+/// satisfies: `a-stopped-lead-loses-no-entry`: each act leaves a proof the
+/// next reader checks: a release that a host made before it stopped is found
+/// done, the run is closed, and the release is not run again.
 #[test]
 fn a_release_found_done_is_closed_and_not_run_again() {
     let h = local();
@@ -253,20 +255,19 @@ fn a_release_found_done_is_closed_and_not_run_again() {
 /// before any check of it runs.
 #[derive(Clone, Copy, Debug)]
 enum Unstarted {
-    /// Its start is refused at the host's bound (71).
+    /// Its start is refused at the host's bound.
     AtBound,
-    /// Its start fails, as a toolchain that does not enter (114).
+    /// Its start fails, as a toolchain that does not enter.
     StartFails,
-    /// A step that made its checkout stopped, and the next cannot make it
-    /// (record 0118).
+    /// A step that made its checkout stopped, and the next cannot make it.
     Unmade,
 }
 
-/// satisfies: record 0122; rule core.65; the run-life spec's "Nothing acts
-/// on a run before the state naming the act is written", its checkout
-/// released only once the run is written ended: a start refused at the
-/// bound, a start that fails, and a checkout a stopped step made that
-/// cannot be made again, each stopped right after the release
+/// satisfies: `a-stopped-lead-loses-no-entry`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run's checkout is
+/// released only once the run is written ended: a start refused at the bound,
+/// a start that fails, and a checkout a stopped step made that cannot be made
+/// again, each stopped right after the release.
 #[test]
 fn a_checkout_is_released_only_once_its_run_is_written_ended() {
     for how in [Unstarted::AtBound, Unstarted::StartFails, Unstarted::Unmade] {
@@ -333,8 +334,8 @@ fn written_by(h: &Harness, s: Sluice<'_>) -> Vec<&'static str> {
     life(h)[before..].iter().map(|(w, _)| *w).collect()
 }
 
-/// satisfies: record 0122; 75, 77; rule core.14; the run-life spec's "A
-/// run's state is written by its claim holder or the lead that opened it"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`: a run's state is
+/// written by its claim holder, or by the lead that opened it.
 #[test]
 fn a_claim_holder_writes_its_own_runs_states() {
     let h = signed();
@@ -358,9 +359,9 @@ fn a_claim_holder_writes_its_own_runs_states() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: record 0122; 60, 114; the run-life spec's "A run's report is
-/// read only once the run has ended": its runner's word that a check
-/// passed, there to read while the run goes, is neither recorded nor read
+/// satisfies: `a-runners-own-figures-are-shown-and-never-read`: a run's
+/// report is read only once the run has ended: its runner's word that a check
+/// passed, there to read while the run goes, is neither recorded nor read.
 #[test]
 fn a_report_is_not_read_while_its_run_goes() {
     use sluice_seams::{TaskProgress, TaskState};
@@ -403,9 +404,9 @@ fn a_report_is_not_read_while_its_run_goes() {
 }
 
 /// `bolt/y`, its runs held to a container engine, so the passes `bolt/x`'s
-/// runs record, held to none, prove none of its keys (19, 83); `bolt/x`
-/// has landed work in `a/`, so a run on `bolt/y` replays `b:test` and
-/// `c:test` from the runner's cache, with no counted pass behind them.
+/// runs record, held to none, prove none of its keys; `bolt/x` has landed
+/// work in `a/`, so a run on `bolt/y` replays `b:test` and `c:test` from
+/// the runner's cache, with no counted pass behind them.
 fn replaying(h: &Harness) -> &'static str {
     let other = "bolt/y";
     let docker = format!("{}\n[executor]\ndocker = true\n", policy(false, "fail", 4));
@@ -468,8 +469,9 @@ fn events_on(h: &Harness, branch: &str) -> Vec<Event> {
         .collect()
 }
 
-/// satisfies: record 0122; 108, S42; the run-life spec's "A follow-up run
-/// holds only what a run left undecided"
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a
+/// follow-up run holds only what a run left undecided: an unproven replay
+/// runs again alone.
 #[test]
 fn an_unproven_replay_runs_again_alone() {
     let h = local();
@@ -511,14 +513,15 @@ fn an_unproven_replay_runs_again_alone() {
     );
 }
 
-/// satisfies: record 0122; 108, 17, 36, 70; the run-life spec's "A
-/// follow-up run runs every check it holds"
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a
+/// follow-up run runs every check it holds, after the work ahead lands, even
+/// one that work did not change.
 #[test]
 fn a_follow_up_run_runs_its_checks_after_the_work_ahead_lands() {
     let h = local();
     let other = replaying(&h);
     // A landing gives `bolt/y` a verdict, so its runs read what changed
-    // since its revision (70).
+    // since its revision.
     let first = submit_from(&h, "unit/y", other, &[("c/lib", Some("c2"))]);
     let s = h.sluice();
     for _ in 0..10 {
@@ -582,9 +585,10 @@ fn candidates_or_landed(h: &Harness, _branch: &str, id: u64) -> sluice_seams::Re
     h.sub(id).tested.expect("tested").combination
 }
 
-/// satisfies: record 0122; 108, 17; the run-life spec's "A combination's
-/// verdict is read over a run and its follow-ups", a fail beside an
-/// unproven replay
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`:
+/// a combination's verdict is read over a run and its follow-ups: a fail
+/// beside an unproven replay is read at once.
 #[test]
 fn a_fail_beside_an_unproven_replay_is_read_at_once() {
     let h = local();
@@ -606,8 +610,8 @@ fn a_fail_beside_an_unproven_replay_is_read_at_once() {
     );
 }
 
-/// satisfies: record 0122; 60, 114; rule core.22; the run-life spec's "A
-/// check the report holds no outcome for has none"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a check that
+/// the run's report holds no outcome for has none, and is never failed.
 #[test]
 fn a_check_the_report_holds_no_outcome_for_is_never_failed() {
     let h = local();
@@ -640,10 +644,10 @@ fn a_check_the_report_holds_no_outcome_for_is_never_failed() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 60, 114, 115; record 0122 (design D8);
-/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`; the
-/// run-life spec's "A check the report holds no outcome for has none",
-/// three runs in a row
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: a check
+/// that no report holds an outcome for, three runs in a row, is blamed
+/// with why.
 #[test]
 fn a_check_no_report_holds_three_runs_in_a_row_is_blamed_with_why() {
     let h = local();
@@ -667,8 +671,9 @@ fn a_check_no_report_holds_three_runs_in_a_row_is_blamed_with_why() {
     assert!(h.results().iter().any(|r| r.task == "a:test"));
 }
 
-/// satisfies: record 0122; 66; the run-life spec's "A run's time limit
-/// counts from its own running", a follow-up run's limit
+/// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`: a run's
+/// time limit counts from its own running: a follow-up run has a limit of
+/// its own.
 #[test]
 fn a_follow_up_run_has_a_limit_of_its_own() {
     let h = local();
@@ -710,8 +715,10 @@ fn a_follow_up_run_has_a_limit_of_its_own() {
     )));
 }
 
-/// satisfies: record 0122; 78; rule core.22; the run-life spec's "A run's
-/// written end stands", a passed run with no signed result
+/// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a run's written end
+/// stands: a run written ended passed with no signed result behind it lands
+/// nothing, and is followed up.
 #[test]
 fn a_passed_run_with_no_signed_result_stands_and_is_followed_up() {
     use sluice_core::records::{CandidateState, Ended};
@@ -790,8 +797,8 @@ fn beats(h: &Harness, host: &str) {
     h.f.state.beat(host, b"{}").unwrap();
 }
 
-/// satisfies: record 0122; 73, 77; the run-claims spec's "Every claim
-/// holder shows its sign of life", the lead among them
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
+/// every claim holder shows its sign of life, the lead among them.
 #[test]
 fn a_lead_shows_its_sign_of_life_as_any_claim_holder() {
     let h = signed();
@@ -808,8 +815,10 @@ fn a_lead_shows_its_sign_of_life_as_any_claim_holder() {
     assert_ne!(first, second, "written each round");
 }
 
-/// satisfies: record 0122; 72, 73, 77; the run-life spec's "A change of
-/// lead changes no run", the lead moves under a running claim
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a change of
+/// lead changes no run: the lead moves under a running claim, which stands.
 #[test]
 fn a_change_of_lead_keeps_a_live_claim() {
     let h = signed();
@@ -857,12 +866,11 @@ fn beat_doc(h: &Harness, host: &str) -> serde_json::Value {
     serde_json::from_slice(&beat).unwrap()
 }
 
-/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`
-/// (the fix `a-hosts-sign-of-life-keeps-its-own-clock`): a claim holder
-/// whose rounds stop for longer than the bound, as a host's do while its
-/// pass waits on a long release or round, keeps its claim while it shows
-/// its sign of life again between them, as its last round showed it; once
-/// it shows none, its claim lapses at the bound.
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a
+/// claim holder whose rounds stop for longer than the bound, as a host's do
+/// while its pass waits on a long release or round, keeps its claim while it
+/// shows its sign of life again between them, as its last round showed it;
+/// once it shows none, its claim lapses at the bound.
 #[test]
 fn a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds() {
     let h = signed();
@@ -905,8 +913,10 @@ fn a_claim_holds_while_its_holder_shows_its_sign_of_life_between_rounds() {
         .any(|e| matches!(e, Event::Lapsed { host, .. } if host == "a")));
 }
 
-/// satisfies: record 0122; 73, 77; the run-life spec's "A change of lead
-/// changes no run", a lead that stops
+/// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a change of
+/// lead changes no run: the claim of a lead that stops lapses by its own sign
+/// of life, from the new lead's own reading of it.
 #[test]
 fn a_stopped_leads_claim_lapses_by_its_own_sign_of_life() {
     let h = signed();
@@ -977,8 +987,10 @@ fn taking<'a>(h: &'a Harness, name: &str, systems: &[&str]) -> Sluice<'a> {
     })
 }
 
-/// satisfies: record 0122; 66, 87; the run-life spec's "A run's time limit
-/// counts from its own running", a run that waited for room
+/// satisfies: `a-run-past-its-time-limit-ends-and-reads-as-failed`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`: a run's time limit
+/// counts from its own running: a run that waited for room has its
+/// whole limit.
 #[test]
 fn a_run_that_waited_for_room_has_its_whole_limit() {
     let h = on_macos();
@@ -1015,11 +1027,11 @@ fn a_run_that_waited_for_room_has_its_whole_limit() {
     )));
 }
 
-/// satisfies: record 0122; 26; the run-progress spec's "A combination with
-/// no run running reads each run's state" and the run-life spec's "A status
-/// reads each run's state": a run naming a system reads waiting for room
-/// while a live host of that system may take it, and waiting for a host of
-/// it once none may, by the lead's reading, from the records alone
+/// satisfies: `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`: a run naming a
+/// system reads waiting for room while a live host of that system may take
+/// it, and waiting for a host of it once none may, by the lead's reading,
+/// from the records alone.
 #[test]
 fn a_waiting_run_reads_whether_a_live_executor_may_take_it() {
     let h = on_macos();
@@ -1061,9 +1073,10 @@ fn a_waiting_run_reads_whether_a_live_executor_may_take_it() {
     assert_eq!(read(&h), format!("waiting for room since {opened}"));
 }
 
-/// satisfies: record 0122; 66, 87, 115; rule core.22; the run-life spec's
-/// "A run no live executor may take ends with no outcome" and "A
-/// combination whose run no executor took is not passed and blames no one"
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run that no live
+/// executor may take ends with no outcome, and a combination whose run no
+/// executor took is not passed and blames no one.
 #[test]
 fn a_run_no_live_executor_may_take_blames_no_one() {
     use sluice_core::records::CandidateState;
@@ -1138,8 +1151,9 @@ fn pool_run(h: &Harness) -> SystemRun {
     candidates(h)[0].runs.last().cloned().expect("a run")
 }
 
-/// satisfies: record 0122; 88, 107; the actions-pool spec's "A pool's run is
-/// claimed before its job is dispatched"
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-pool-gets-a-run-only-when-no-live-host-has-room`: a pool's run is
+/// claimed before its job is dispatched.
 #[test]
 fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
     let h = with_pool();
@@ -1162,8 +1176,9 @@ fn a_pools_run_is_claimed_before_its_job_is_dispatched() {
     assert!(run.claim.as_ref().unwrap().dispatched.is_some());
 }
 
-/// satisfies: record 0122; 88, 134; rule core.29; the actions-pool spec's
-/// "A dispatch found done is not made again"
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `every-call-to-a-remote-runs-under-one-retry-policy`: a pool's dispatch
+/// found done is not made again.
 #[test]
 fn a_pools_dispatch_found_done_is_not_made_again() {
     let h = with_pool();
@@ -1180,8 +1195,8 @@ fn a_pools_dispatch_found_done_is_not_made_again() {
     assert!(pool_run(&h).claim.unwrap().dispatched.is_some());
 }
 
-/// satisfies: record 0122; 88; the actions-pool spec's "A pool's run is
-/// running from its run job's start"
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a
+/// pool's run is running from its run job's start.
 #[test]
 fn a_pools_run_is_running_from_its_run_jobs_start() {
     let h = with_pool();
@@ -1205,10 +1220,11 @@ fn a_pools_run_is_running_from_its_run_jobs_start() {
     assert!(life(&h).contains(&("running", Some(0))));
 }
 
-/// satisfies: record 0122; 77, 88; the actions-pool spec's "A cancelled
-/// workflow run": its sign job skipped, the workflow run ended with no
-/// record of the run, which ends with no outcome saying so, nothing of it
-/// recorded and nobody blamed, its follow-up claimed for the pool again
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a cancelled
+/// workflow run, its sign job skipped, ended with no record of the run, which
+/// ends with no outcome saying so, nothing of it recorded and nobody blamed,
+/// its follow-up claimed for the pool again.
 #[test]
 fn a_pools_job_ended_with_no_record_is_a_lapsed_claim() {
     let h = with_pool();
@@ -1248,13 +1264,14 @@ fn a_pools_job_ended_with_no_record_is_a_lapsed_claim() {
     assert_eq!(launches[1].claim, again.by);
 }
 
-/// satisfies: 115 as amended 2026-11-18, 77, 88; record 0031 as amended
-/// 2026-11-18; the run-life spec's "A pool's job lost in runs in a row":
-/// each job lost counts toward the runs in a row, and at the bound the
-/// combination reads not passed, each check named with the job's words,
-/// nothing recorded under a key and no job dispatched again
-/// (boomdrivedev/sluice-actions-trial on 0.97.1, 2026-11-18: pool/forge/1
-/// lost, and dispatched again as 3, 4 and 5 until withdrawn)
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: each job lost
+/// counts toward the runs in a row, and at the bound the combination reads
+/// not passed, each check named with the job's words, nothing recorded under
+/// a key and no job dispatched again (boomdrivedev/sluice-actions-trial on
+/// 0.97.1, 2026-11-18: pool/forge/1 lost, and dispatched again as 3, 4 and 5
+/// until withdrawn).
 #[test]
 fn a_pools_jobs_lost_in_a_row_read_the_combination_not_passed() {
     let h = with_pool();
@@ -1298,10 +1315,10 @@ fn a_pools_jobs_lost_in_a_row_read_the_combination_not_passed() {
     assert!(h.results().is_empty(), "nothing of it recorded");
 }
 
-/// satisfies: record 0122; 77, 88; the codebuild-pool spec's "The lead's
-/// lapse gives the pool's why": a pool's job that ended with no record
-/// and says why ends its run with no outcome under the pool's words,
-/// nobody blamed, and a follow-up run holds its checks
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a pool's job
+/// that ended with no record and says why ends its run with no outcome under
+/// the pool's words, nobody blamed, and a follow-up run holds its checks.
 #[test]
 fn a_pools_job_ended_with_its_why_lapses_with_it() {
     let h = with_pool();
@@ -1336,11 +1353,11 @@ fn a_pools_job_ended_with_its_why_lapses_with_it() {
     assert!(runs[1].claim.is_some());
 }
 
-/// satisfies: 77, 133; rule core.28; the codebuild-pool spec's "The pool
-/// refuses every read for a while": a lead's reads of a running pool run's
-/// job fail for three rounds with one cause, then answer; the branch's log
-/// holds one line of the cause and one of its end, and the run is still
-/// running under its claim
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a lead's
+/// reads of a running pool run's job fail for three rounds with one cause,
+/// then answer; the branch's log holds one line of the cause and one of its
+/// end, and the run is still running under its claim.
 #[test]
 fn a_pools_read_refused_is_logged_once_and_lapses_nothing() {
     let h = with_pool();
@@ -1444,12 +1461,13 @@ fn leading<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
     })
 }
 
-/// satisfies: 71, 79, 87, 107; record 0119; the codebuild-pool spec's "A
-/// lead with room beside a pool": a gate trusting a pool's signer and the
-/// lead's, which may claim no system, has every run of its combinations
-/// claimed by the pool; the lead, of the run's system and with room, leads
-/// the branch and claims none, holding no part of its bound for them
-/// (boomdrive-design's ruling of 2026-11-16)
+/// satisfies: `a-claim-counts-only-when-its-signer-may-make-it`,
+/// `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-pool-gets-a-run-only-when-no-live-host-has-room`: a gate trusting a
+/// pool's signer and the lead's, which may claim no system, has every run of
+/// its combinations claimed by the pool; the lead, of the run's system and
+/// with room, leads the branch and claims none, holding no part of its bound
+/// for them (boomdrive-design's ruling of 2026-11-16).
 #[test]
 fn a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool() {
     let h = on_a_fleet();
@@ -1486,6 +1504,6 @@ fn a_gate_trusting_only_a_pools_signer_runs_every_run_on_its_pool() {
     }
     assert!(h.w().started().is_empty(), "neither host started one");
     // A host that leads nothing holds a part only to look for a run it may
-    // claim, and gives it back at once (rule core.49): none stays held.
+    // claim, and gives it back at once: none stays held.
     assert_eq!(h.w().parts_held(), 0, "no part of a bound held for them");
 }

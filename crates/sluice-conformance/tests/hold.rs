@@ -1,5 +1,6 @@
 //! A landing hold: a passed candidate waits for a deeper one holding it,
-//! so entries passing close together land in one move (117).
+//! so entries passing close together land in one move
+//! (`a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`).
 
 use chrono::Duration as Span;
 use sluice_conformance::{policy, Harness, Rig};
@@ -53,7 +54,10 @@ fn staggered(h: &Harness) -> [u64; 3] {
     [a, b, c]
 }
 
-/// satisfies: 117, 22, 23, 24, S45
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`
 #[test]
 fn s45_a_passed_candidate_waits_and_all_three_land_in_one_move() {
     let h = holding(false, 4);
@@ -72,7 +76,7 @@ fn s45_a_passed_candidate_waits_and_all_three_land_in_one_move() {
     assert_eq!(landings(&h), vec![vec![a, b, c]]);
     assert_eq!(h.moves(), 1);
     assert_eq!(h.sub(a).held, None);
-    // One commit per entry, each naming its own verdict (23).
+    // One commit per entry, each naming its own verdict.
     for (id, ids) in [(a, vec![a]), (b, vec![a, b]), (c, vec![a, b, c])] {
         let s = h.sub(id);
         assert_eq!(s.state, State::Landed);
@@ -83,7 +87,9 @@ fn s45_a_passed_candidate_waits_and_all_three_land_in_one_move() {
     }
 }
 
-/// satisfies: 117, 17, 22, S46
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn s46_the_deeper_candidate_fails_and_what_passed_lands_in_one_move() {
     let h = holding(false, 4);
@@ -101,7 +107,7 @@ fn s46_the_deeper_candidate_fails_and_what_passed_lands_in_one_move() {
     assert_eq!(h.sub(c).state, State::Failed);
 }
 
-/// satisfies: 117, S47
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`
 #[test]
 fn s47_the_hold_runs_out_and_the_passed_candidate_lands_alone() {
     let h = holding(false, 4);
@@ -121,7 +127,8 @@ fn s47_the_hold_runs_out_and_the_passed_candidate_lands_alone() {
     assert_eq!(h.moves(), 2);
 }
 
-/// satisfies: 117, 14, S48
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`
 #[test]
 fn s48_deepest_first_with_a_hold_tests_the_deepest_beside_the_first() {
     let h = holding(true, 3);
@@ -135,7 +142,8 @@ fn s48_deepest_first_with_a_hold_tests_the_deepest_beside_the_first() {
     assert_eq!(h.moves(), 1);
 }
 
-/// satisfies: 117, 14, S47
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`
 #[test]
 fn a_hold_run_out_beside_a_longer_combination_with_a_new_arrival_lands_the_pass() {
     let h = holding(true, 3);
@@ -176,7 +184,8 @@ fn a_hold_run_out_beside_a_longer_combination_with_a_new_arrival_lands_the_pass(
     assert_eq!(h.moves(), 2);
 }
 
-/// satisfies: 117, 14
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`
 #[test]
 fn deepest_first_without_a_hold_starts_nothing_beside_a_candidate_under_test() {
     let h = Harness::new(&policy(true, "fail", 3));
@@ -189,7 +198,8 @@ fn deepest_first_without_a_hold_starts_nothing_beside_a_candidate_under_test() {
     assert_eq!(landings(&h), vec![vec![a], vec![b, c]]);
 }
 
-/// satisfies: 117, S10, S49
+/// satisfies: `a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`,
+/// `a-stopped-lead-loses-no-entry`
 #[test]
 fn s49_a_hold_run_out_while_sluice_was_stopped_lands_without_a_check_again() {
     let h = holding(false, 4);

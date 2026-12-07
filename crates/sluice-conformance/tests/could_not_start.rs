@@ -1,11 +1,13 @@
 //! A run whose tests could not be started: recorded with why, its
 //! checkout released, nothing under any key and nobody blamed, ended with
-//! no outcome and followed up by a run open to any host (record 0122;
-//! design D7), and counted toward the runs in a row after which its
-//! combination is not passed (16, 114, 115; design D1). A run whose
-//! checkout could not be made never began, and counts toward nothing; a
-//! claimed run's checkout is made at its combination, fetched first where
-//! the host lacks it (60, 82, C.6; record 0118).
+//! no outcome and followed up by a run open to any host, and counted
+//! toward the runs in a row after which its combination is not passed
+//! (`a-check-the-run-did-not-judge-has-no-outcome`,
+//! `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`). A run
+//! whose checkout could not be made never began, and counts toward
+//! nothing; a claimed run's checkout is made at its combination, fetched
+//! first where the host lacks it
+//! (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
 
 use std::time::Duration;
 
@@ -60,8 +62,8 @@ fn gate_not_run(why: &str) -> Vec<(String, String)> {
     vec![("#gate".to_string(), why.to_string())]
 }
 
-/// Record 0122 (design D7): whether `r` ended with no outcome for `check`,
-/// for `why`, nothing of it left to do: what a run that never ran comes to.
+/// Whether `r` ended with no outcome for `check`, for `why`, nothing of it
+/// left to do: what a run that never ran comes to.
 fn ended_with_none(r: &SystemRun, check: &str, why: &str) -> bool {
     use sluice_core::records::CheckOutcome;
     r.state == RunState::Closed
@@ -70,8 +72,9 @@ fn ended_with_none(r: &SystemRun, check: &str, why: &str) -> bool {
             .is_some_and(|e| e.outcomes.get(check) == Some(&CheckOutcome::None { why: why.into() }))
 }
 
-/// satisfies: 16, 114; the run-outcome spec's "The toolchain fails to
-/// enter"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a run whose
+/// toolchain fails to enter is recorded with its words, its checkout
+/// released, and its follow-up holds its checks.
 #[test]
 fn a_run_whose_toolchain_fails_to_enter_is_recorded_with_its_words() {
     let h = Harness::bolt();
@@ -90,7 +93,7 @@ fn a_run_whose_toolchain_fails_to_enter_is_recorded_with_its_words() {
         ended_with_none(r, "#gate", &could_not_start(TOOLCHAIN)),
         "{r:?}"
     );
-    // Record 0122 (design D3): released once its end was written, then closed.
+    // Released once its end was written, then closed.
     assert_eq!(r.state, RunState::Closed);
     assert!(h.doc().release.is_empty(), "nothing left to release");
     // Its follow-up, open to any host, holds its checks.
@@ -107,8 +110,9 @@ fn a_run_whose_toolchain_fails_to_enter_is_recorded_with_its_words() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 16, 60, 114, 18; the run-outcome spec's "The checkout
-/// cannot be made" (record 0118)
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a run whose
+/// checkout cannot be made never began: its record says why, and it counts
+/// toward nothing.
 #[test]
 fn a_run_whose_checkout_cannot_be_made_is_recorded_with_why() {
     let h = Harness::bolt();
@@ -138,8 +142,10 @@ fn a_run_whose_checkout_cannot_be_made_is_recorded_with_why() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 60, 114, 115; the run-outcome spec's "Checkouts that cannot
-/// be made, run after run" (record 0118)
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: checkouts
+/// that cannot be made, run after run, blame no one and count toward no runs
+/// in a row.
 #[test]
 fn checkouts_that_cannot_be_made_run_after_run_blame_no_one() {
     let h = Harness::bolt();
@@ -166,8 +172,10 @@ fn checkouts_that_cannot_be_made_run_after_run_blame_no_one() {
     assert_eq!(h.w().requests().len(), 1, "its tests ran once");
 }
 
-/// satisfies: 84, 114, 139; the run-outcome spec's "The executor turns
-/// the run down at its start"
+/// satisfies: `a-run-is-recorded-with-what-its-executor-enforced`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run its executor turns
+/// down at its start, as one that cannot hold a memory limit does, is
+/// recorded with its words.
 #[test]
 fn a_run_its_executor_turns_down_at_its_start_is_recorded_with_its_words() {
     let h = Harness::new(&(policy(false, "fail", 4) + "\n[executor]\nmemory = \"4G\"\n"));
@@ -194,9 +202,9 @@ fn peers() -> Harness {
     h
 }
 
-/// Design D8: the instance that keeps the branch, `lead`, signing as
-/// `box`, which the branch accepts, with no room of its own, so other
-/// hosts and pools take the runs.
+/// The instance that keeps the branch, `lead`, signing as `box`, which the
+/// branch accepts, with no room of its own, so other hosts and pools take
+/// the runs.
 fn keeper<'a>(h: &'a Harness) -> Sluice<'a> {
     let s = on(h, "lead", Some("box"));
     h.w().no_room();
@@ -248,8 +256,10 @@ fn launched(h: &Harness) -> (String, String, sluice_seams::Rev) {
     (claim, c.id, c.revision)
 }
 
-/// satisfies: 82, 88, C.6; the run-claims spec's "A pool's job on a
-/// machine that lacks the combination" (record 0118)
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a pool's job on a
+/// machine that lacks the combination fetches it by its own ref and makes its
+/// place at it.
 #[test]
 fn a_pools_job_makes_its_place_at_a_combination_only_the_remote_holds() {
     let h = with_pool();
@@ -278,8 +288,10 @@ fn a_pools_job_makes_its_place_at_a_combination_only_the_remote_holds() {
     assert!(not_run(&h).is_empty());
 }
 
-/// satisfies: 60, 82, 114; the run-outcome spec's "The checkout cannot be
-/// made" (record 0118)
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a claimed run whose combination the remote no longer holds never began,
+/// and the lead opens its follow-up.
 #[test]
 fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     let h = with_pool();
@@ -311,8 +323,8 @@ fn a_claimed_run_whose_combination_the_remote_no_longer_holds_never_began() {
     assert!(follow.holder().is_some_and(|h| h != claim), "{follow:?}");
 }
 
-/// satisfies: 82; the run-claims spec's "A host that holds the
-/// combination" (record 0118)
+/// satisfies: `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`:
+/// a host that holds the combination fetches nothing more.
 #[test]
 fn a_host_that_holds_the_combination_fetches_nothing_more() {
     let h = peers();
@@ -337,15 +349,16 @@ fn claims(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// satisfies: 75, 77, 114; the run-outcome spec's "Another host takes the
-/// run"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a run one signing host
+/// could not start is followed up by a run that another host takes.
 #[test]
 fn a_run_one_signing_host_could_not_start_is_taken_by_another() {
     let h = peers();
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
-    // A lead with no room of its own opens the run (design D8).
+    // A lead with no room of its own opens the run.
     keeper(&h).step(BRANCH).unwrap();
     h.w().start_fails(Some(TOOLCHAIN));
     on(&h, "a", Some("box")).step(BRANCH).unwrap();
@@ -369,8 +382,9 @@ fn a_run_one_signing_host_could_not_start_is_taken_by_another() {
     assert_eq!(h.w().requests().len(), 1);
 }
 
-/// satisfies: 71, 114; the run-outcome spec's "The host's last run is
-/// taken"
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a run the host
+/// had no room for at its start is recorded as nothing and counts toward no
+/// runs in a row.
 #[test]
 fn a_run_refused_at_the_bound_is_recorded_as_nothing_and_counts_for_nothing() {
     let h = Harness::bolt();
@@ -389,8 +403,11 @@ fn a_run_refused_at_the_bound_is_recorded_as_nothing_and_counts_for_nothing() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 115, 17, 20, 50; the run-outcome spec's "Three starts that
-/// fail"
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `only-the-culprits-session-is-told-of-a-failure`,
+/// `a-notice-goes-to-the-submitting-session-alone`: three starts that fail
+/// leave the combination not passed, with why.
 #[test]
 fn three_starts_that_fail_leave_the_combination_not_passed_with_why() {
     let h = Harness::bolt();
@@ -426,7 +443,9 @@ fn three_starts_that_fail_leave_the_combination_not_passed_with_why() {
     );
 }
 
-/// satisfies: 115, 114; the run-outcome spec's "Causes mixed"
+/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: starts that fail and
+/// checks that could not run count together toward the runs in a row.
 #[test]
 fn starts_that_fail_and_checks_that_could_not_run_count_together() {
     let h = Harness::bolt();
@@ -460,8 +479,7 @@ fn starts_that_fail_and_checks_that_could_not_run_count_together() {
         .iter()
         .map(|f| (f.task.clone(), f.not_run.clone()))
         .collect();
-    // Record 0122 (design D7): the follow-up held only the check the run
-    // before left not run.
+    // The follow-up held only the check the run before left not run.
     assert_eq!(
         named,
         [("a:test".to_string(), Some(could_not_start(TOOLCHAIN)))],

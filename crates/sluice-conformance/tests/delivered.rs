@@ -1,6 +1,7 @@
 //! An outcome's notice pushed into the session that submitted it, and each
-//! hand-over recorded on its carrier's word, confirming nothing: B.5, 50,
-//! 51; ADR 0068; record 0102.
+//! hand-over recorded on its carrier's word, confirming nothing
+//! (`a-notice-goes-to-the-submitting-session-alone`,
+//! `a-hand-over-confirms-nothing-by-itself`).
 
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::line::Line;
@@ -44,9 +45,10 @@ fn owed_to(h: &Harness, key: &str, reader: &str) -> bool {
 }
 
 /// herdr took the prompt: one hand-over by `notice`, and the outcome stays
-/// owed; the log says it reached the pane (weir 103, 109).
+/// owed; the log says it reached the pane.
 ///
-/// satisfies: 51, 50
+/// satisfies: `a-hand-over-confirms-nothing-by-itself`,
+/// `a-notice-goes-to-the-submitting-session-alone`
 #[test]
 fn a_notice_taken_into_the_pane_is_a_hand_over_that_confirms_nothing() {
     let h = Harness::bolt();
@@ -76,7 +78,8 @@ fn a_notice_taken_into_the_pane_is_a_hand_over_that_confirms_nothing() {
 /// owed with none, one `pending` line saying why in its words, and no later
 /// round pushes it.
 ///
-/// satisfies: 51
+/// satisfies: `a-hand-over-confirms-nothing-by-itself`,
+/// `the-round-pushes-an-outcome-at-most-once`
 #[test]
 fn a_refused_push_records_nothing_and_is_not_pushed_again() {
     let h = Harness::bolt();
@@ -109,7 +112,7 @@ fn a_refused_push_records_nothing_and_is_not_pushed_again() {
 /// An outcome another way handed to its reader before the round could
 /// record its own push is pushed no more, and holds that one hand-over.
 ///
-/// satisfies: 51
+/// satisfies: `the-round-pushes-an-outcome-at-most-once`
 #[test]
 fn an_outcome_already_handed_over_is_not_pushed() {
     let h = Harness::bolt();
@@ -157,7 +160,7 @@ fn an_outcome_already_handed_over_is_not_pushed() {
 /// Each hand-over is one `handed` line naming the submission, the key, the
 /// way and where it reached.
 ///
-/// satisfies: 51
+/// satisfies: `a-hand-over-confirms-nothing-by-itself`
 #[test]
 fn the_log_says_where_each_hand_over_reached() {
     let h = Harness::bolt();
@@ -189,7 +192,8 @@ fn the_log_says_where_each_hand_over_reached() {
     );
 }
 
-/// satisfies: 50, 20
+/// satisfies: `a-notice-goes-to-the-submitting-session-alone`,
+/// `only-the-culprits-session-is-told-of-a-failure`
 #[test]
 fn of_two_tested_together_only_the_blamed_ones_session_hears_of_the_failure() {
     let h = Harness::bolt();
@@ -213,8 +217,8 @@ fn of_two_tested_together_only_the_blamed_ones_session_hears_of_the_failure() {
         .all(|n| n.submission == one && n.decided.word() == "landed"));
 }
 
-/// 124: a branch sluice lands on submitted by name, from no worktree,
-/// whose outcome no carrier takes (design D5; rule core.50).
+/// A branch sluice lands on submitted by name, from no worktree, whose
+/// outcome no carrier takes (`a-submission-by-name-is-the-branchs-own-work`).
 mod by_name {
     use sluice_conformance::{Harness, Rig, BRANCH};
     use sluice_core::line::Line;
@@ -253,7 +257,8 @@ mod by_name {
         })
     }
 
-    /// satisfies: 124, 51, 50, 20, core.50, core.31
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`,
+    /// `a-notice-goes-to-the-submitting-session-alone`
     #[test]
     fn a_submission_by_name_is_delivered_by_nothing() {
         let h = Harness::bolt();
@@ -289,7 +294,8 @@ mod by_name {
         assert!(delivery_lines(&h, id).is_empty());
     }
 
-    /// satisfies: 124, 130, 51, core.41, core.50
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`,
+    /// `a-finished-submission-leaves-the-live-records-unchanged-in-form`
     #[test]
     fn a_landed_submission_by_name_leaves_the_live_records() {
         let h = Harness::bolt();

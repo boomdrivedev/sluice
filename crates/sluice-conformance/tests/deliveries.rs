@@ -1,6 +1,6 @@
 //! A decided outcome recorded once as a weir delivery in the branch's
-//! records, owed to the submission's work: 51, 124; weir 100, 101, 104,
-//! 107, 108; record 0102.
+//! records, owed to the submission's work
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 
 use chrono::DateTime;
 use sluice_conformance::{Harness, Rig, BRANCH};
@@ -94,9 +94,11 @@ fn readers(d: &weir_delivery::Delivery) -> Vec<&str> {
     d.readers().iter().map(|r| r.as_str()).collect()
 }
 
-/// weir 100, 104, 108.
+/// A landing from a worktree is one delivery under its key, its reader the
+/// worktree, with sluice's words and a week's span where the host
+/// sets none.
 ///
-/// satisfies: 51
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn a_landing_from_a_worktree_is_recorded_as_its_delivery() {
     let h = Harness::bolt();
@@ -124,9 +126,10 @@ fn a_landing_from_a_worktree_is_recorded_as_its_delivery() {
     );
 }
 
-/// weir 101.
+/// A round stopped once its decision is written records the outcome's
+/// delivery once, never again.
 ///
-/// satisfies: 51
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn a_round_stopped_after_its_write_records_one_delivery() {
     let h = Harness::bolt();
@@ -148,7 +151,7 @@ fn a_round_stopped_after_its_write_records_one_delivery() {
     assert_eq!(under(&h, &format!("{one}:failed")).len(), 1);
 }
 
-/// satisfies: 51, 124, C.5
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn a_requests_outcome_is_owed_to_the_request() {
     let h = Harness::bolt();
@@ -162,7 +165,7 @@ fn a_requests_outcome_is_owed_to_the_request() {
     assert_eq!(readers(&held[0]), ["pull/41"]);
 }
 
-/// satisfies: 124, 51, core.50
+/// satisfies: `a-submission-by-name-is-the-branchs-own-work`
 #[test]
 fn a_blame_by_name_records_no_delivery() {
     let h = Harness::bolt();
@@ -176,7 +179,8 @@ fn a_blame_by_name_records_no_delivery() {
     assert!(of(&h, id).is_empty(), "{:?}", of(&h, id));
 }
 
-/// satisfies: 51, 67
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
 #[test]
 fn a_withdrawal_records_no_delivery() {
     let h = Harness::bolt();
@@ -254,13 +258,13 @@ fn landed_and_held(h: &Harness) -> u64 {
     one
 }
 
-/// a-delivery-moves-to-the-finished-records-with-its-submission: a
-/// delivery leaves the branch's live deliveries in the write that moves
+/// A delivery leaves the branch's live deliveries in the write that moves
 /// its submission to the finished records, whole, with its hand-overs,
 /// whatever its reader's position, and stays among the finished records;
 /// the position sluice holds for its reader and a known name stay live.
 ///
-/// satisfies: 51, 130, core.41
+/// satisfies: `a-delivery-moves-to-the-finished-records-with-its-submission`,
+/// `a-finished-submission-leaves-the-live-records-unchanged-in-form`
 #[test]
 fn a_delivery_moves_to_the_finished_records_whole() {
     // A landing confirmed while its submission is live.
@@ -322,11 +326,11 @@ fn a_delivery_moves_to_the_finished_records_whole() {
     assert!(known(&h, "unit/a"));
 }
 
-/// 67, weir 102: a worktree that submits again has acted on the blame it
-/// withdraws, so the same write confirms it for its reader, logged by
-/// `resubmission` (design D16).
+/// A worktree that submits again has acted on the blame it withdraws, so
+/// the same write confirms it for its reader, logged by `resubmission`.
 ///
-/// satisfies: 51, 67
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
 #[test]
 fn a_resubmission_confirms_the_outcome_it_withdraws() {
     use sluice_core::records::{Event, State};

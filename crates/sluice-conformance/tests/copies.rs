@@ -1,7 +1,7 @@
 //! The host's copy of a branch kept on a remote: levelled by the rounds
 //! that read the branch to the landing its records hold, a copy left
-//! behind kept in the records until a round levels it (124), over the
-//! fakes.
+//! behind kept in the records until a round levels it, over the fakes
+//! (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
 
 use std::time::Duration;
 
@@ -53,7 +53,7 @@ fn copy_lines(h: &Harness) -> Vec<Event> {
         .collect()
 }
 
-/// satisfies: 124, 1
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn a_copy_two_landings_behind_is_levelled_by_the_next_round() {
     let (h, made, _) = landed_once();
@@ -72,7 +72,8 @@ fn a_copy_two_landings_behind_is_levelled_by_the_next_round() {
     );
 }
 
-/// satisfies: 124, 121, S8
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`,
+/// `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn a_hands_commit_on_the_landing_leaves_the_copy_at_the_landing() {
     let (h, _, landing) = landed_once();
@@ -83,7 +84,7 @@ fn a_hands_commit_on_the_landing_leaves_the_copy_at_the_landing() {
     assert!(h.doc().copies.is_empty());
 }
 
-/// satisfies: 124, S64, 26
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn rounds_failing_to_level_for_one_reason_write_one_line() {
     let (h, made, landing) = landed_once();
@@ -119,7 +120,8 @@ fn rounds_failing_to_level_for_one_reason_write_one_line() {
     );
 }
 
-/// satisfies: 124, 121, S57
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`,
+/// `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn a_held_branchs_copy_is_left_until_the_operator_accepts() {
     let (h, made, landing) = landed_once();
@@ -141,7 +143,7 @@ fn a_held_branchs_copy_is_left_until_the_operator_accepts() {
     assert_eq!(h.w().copy_of(BRANCH), Some(made));
 }
 
-/// satisfies: 124
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn a_branch_in_this_hosts_own_refs_is_never_levelled() {
     let h = Harness::bolt();
@@ -154,7 +156,8 @@ fn a_branch_in_this_hosts_own_refs_is_never_levelled() {
     assert!(copy_lines(&h).is_empty());
 }
 
-/// satisfies: 124, 122
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`,
+/// `a-landing-stands-once-the-branch-holds-its-work`
 #[test]
 fn a_landing_whose_levelling_fails_reads_landed_and_the_next_round_levels_it() {
     let h = bolt_on_origin();
@@ -212,7 +215,7 @@ fn on<'a>(h: &'a Harness, name: &str) -> Sluice<'a> {
     })
 }
 
-/// satisfies: 124, 72, 75
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn a_led_hosts_copy_follows_the_leads_landings() {
     let h = peers();
@@ -278,7 +281,8 @@ fn head_of(h: &Harness, id: u64) -> Rev {
     h.sluice().state(id).unwrap().expect("a submission").head
 }
 
-/// satisfies: 124, 1, 2
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`,
+/// `a-session-submits-a-head-and-never-moves-a-branch`
 #[test]
 fn a_worktree_on_a_bolt_behind_submits_the_remotes_revision() {
     let (h, made, _) = landed_once();
@@ -310,7 +314,7 @@ fn a_worktree_on_a_bolt_behind_submits_the_remotes_revision() {
     assert_eq!(h.moves(), moves);
 }
 
-/// satisfies: 124
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`
 #[test]
 fn a_worktree_on_a_bolt_level_with_the_remote_says_nothing_of_it() {
     let (h, _, landing) = landed_once();
@@ -321,7 +325,7 @@ fn a_worktree_on_a_bolt_level_with_the_remote_says_nothing_of_it() {
     assert_eq!(accepted.copy, None);
 }
 
-/// satisfies: 124
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`
 #[test]
 fn a_copy_ahead_or_apart_is_said_so_and_submits_the_remotes_revision() {
     let (h, made, landing) = landed_once();
@@ -342,7 +346,8 @@ fn a_copy_ahead_or_apart_is_said_so_and_submits_the_remotes_revision() {
     assert_eq!(accepted.copy.map(|c| c.how), Some(CopyHow::Apart));
 }
 
-/// satisfies: 124, 125
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`,
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`
 #[test]
 fn a_group_naming_a_bolts_worktree_submits_the_remotes_revision_for_it() {
     let (h, made, landing) = landed_once();
@@ -381,7 +386,7 @@ fn a_group_naming_a_bolts_worktree_submits_the_remotes_revision_for_it() {
     );
 }
 
-/// satisfies: 124, 47
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`
 #[test]
 fn a_worktree_on_a_branch_of_its_own_submits_its_head() {
     let h = bolt_on_origin();

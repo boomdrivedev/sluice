@@ -1,8 +1,9 @@
 //! A write the protection refused: logged once per cause and host, counted
 //! in the branch's state while it stands, shown by status and the overview
 //! until a day passes with none, and its end logged by the next write that
-//! changes something (124, 148; rule core.47), over the fakes, each refusal
-//! recorded as the hook records it.
+//! changes something, over the fakes, each refusal recorded as the hook
+//! records it
+//! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
@@ -106,8 +107,8 @@ fn written(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// The log's lines moved aside, as a part's close moves them (132): the
-/// live records keep no line of the log.
+/// The log's lines moved aside, as a part's close moves them: the live
+/// records keep no line of the log.
 fn close_log(h: &Harness) {
     let s = h.sluice();
     let state = s.seams().state;
@@ -140,8 +141,9 @@ fn on_origin() -> Harness {
     h
 }
 
-/// satisfies: 148; rule core.47: a timer's command with new full
-/// revisions each run is one cause, its revisions read as `<revision>`.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a timer's command with new full revisions each run is one cause, its
+/// revisions read as `<revision>`.
 #[test]
 fn the_same_command_with_other_revisions_is_one_cause() {
     let h = Harness::bolt();
@@ -171,8 +173,9 @@ fn the_same_command_with_other_revisions_is_one_cause() {
     );
 }
 
-/// satisfies: 148; rule core.47: the same command refused on two hosts of
-/// a branch whose records are on its remote is a cause for each.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// the same command refused on two hosts of a branch whose records are on its
+/// remote is a cause for each.
 #[test]
 fn two_hosts_are_two_causes() {
     let h = on_origin();
@@ -194,8 +197,9 @@ fn two_hosts_are_two_causes() {
     );
 }
 
-/// satisfies: 148; rule core.47: a cause refused three times is one line,
-/// its count, its first and last, and its last write's revisions.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a cause refused three times is one line, its count, its first and last,
+/// and its last write's revisions.
 #[test]
 fn one_line_for_a_cause_refused_three_times() {
     let h = Harness::bolt();
@@ -218,8 +222,9 @@ fn one_line_for_a_cause_refused_three_times() {
     assert_eq!(overview(&h), std::slice::from_ref(c));
 }
 
-/// satisfies: 148; rule core.47: a cause refused again 23 hours after its
-/// last still stands, counted with no line.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a cause refused again 23 hours after its last still stands, counted with
+/// no line.
 #[test]
 fn a_cause_refused_within_its_day_still_stands() {
     let h = Harness::bolt();
@@ -231,10 +236,10 @@ fn a_cause_refused_within_its_day_still_stands() {
     assert_eq!(status(&h).len(), 1);
 }
 
-/// satisfies: 148; rule core.47: a caller that stops is shown no more a
-/// day after its last refusal; a write that changes nothing logs no end,
-/// and the next write that changes something logs it at its last and a
-/// day, with its count.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a caller that stops is shown no more a day after its last refusal; a write
+/// that changes nothing logs no end, and the next write that changes
+/// something logs it at its last and a day, with its count.
 #[test]
 fn a_fixed_caller_ends_a_day_after_its_last() {
     let h = Harness::bolt();
@@ -280,8 +285,9 @@ fn a_fixed_caller_ends_a_day_after_its_last() {
     assert!(causes(&h).is_empty());
 }
 
-/// satisfies: 148; rule core.47: a command refused after its cause ended
-/// opens it anew, logged as its first was.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a command refused after its cause ended opens it anew, logged as its
+/// first was.
 #[test]
 fn a_cause_refused_after_its_end_opens_anew() {
     let h = Harness::bolt();
@@ -307,8 +313,9 @@ fn a_cause_refused_after_its_end_opens_anew() {
     assert_eq!(c.first, c.last);
 }
 
-/// satisfies: 148; rule core.47: a host's twenty-first cause on a branch
-/// ends at once its cause refused longest ago.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a host's twenty-first cause on a branch ends at once its cause refused
+/// longest ago.
 #[test]
 fn a_twenty_first_cause_ends_the_oldest() {
     let h = Harness::bolt();
@@ -342,9 +349,10 @@ fn a_twenty_first_cause_ends_the_oldest() {
     assert_eq!(status(&h).len(), 20);
 }
 
-/// satisfies: 148, 131, 132; rule core.47: the count is the state's, so a
-/// part's close that takes the log's lines away changes nothing status or
-/// the overview give, and the count goes on with no line.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`,
+/// `live-reads-take-the-live-records-and-the-index-alone`: the count is the
+/// state's, so a part's close that takes the log's lines away changes nothing
+/// status or the overview give, and the count goes on with no line.
 #[test]
 fn the_count_is_read_with_the_logs_lines_taken_away() {
     let h = Harness::bolt();
@@ -364,9 +372,9 @@ fn the_count_is_read_with_the_logs_lines_taken_away() {
     );
 }
 
-/// satisfies: 148; rules core.47, core.14: a round beside a standing cause
-/// forms, tests and lands as it would with none, and the cause is left
-/// as it stood.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a round beside a standing cause forms, tests and lands as it would with
+/// none, and the cause is left as it stood.
 #[test]
 fn a_round_beside_a_standing_cause_is_unchanged() {
     let land = |refused: bool| {

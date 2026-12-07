@@ -1,4 +1,4 @@
-//! The statement's scenarios (section 11), for a bolt's branch on one host.
+//! The merge queue's scenarios, for a bolt's branch on one host.
 
 use std::sync::{Arc, Mutex};
 
@@ -8,32 +8,54 @@ use sluice_core::{Forecast, Step};
 use sluice_fakes::Fakes;
 use sluice_seams::{Decided, Outcome};
 
-/// satisfies: S1, 1, 10, 11, 22, 23, 33, 34, 37, 42, 43, 44, 45, 47, 50
+/// satisfies: `a-session-submits-a-head-and-never-moves-a-branch`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`,
+/// `an-entry-is-judged-only-as-a-candidate-with-the-entries-ahead-of-it`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`,
+/// `a-place-holds-exactly-its-revision`,
+/// `a-release-ends-everything-started-in-its-place`,
+/// `a-candidate-is-its-head-merged-onto-its-revision`,
+/// `a-landing-commit-holds-the-tested-tree`,
+/// `a-branch-moves-only-from-the-revision-it-expects`,
+/// `a-notice-goes-to-the-submitting-session-alone`
 #[test]
 fn s1_two_heads_pass_and_land_in_order() {
     shared::s1_two_heads_pass_and_land_in_order(&Harness::bolt());
 }
 
-/// satisfies: S2, 12, 43, 65, 20, 50
+/// satisfies: `a-conflict-is-found-at-forming-and-removes-only-its-entry`,
+/// `a-candidate-is-its-head-merged-onto-its-revision`,
+/// `a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`,
+/// `only-the-culprits-session-is-told-of-a-failure`,
+/// `a-notice-goes-to-the-submitting-session-alone`
 #[test]
 fn s2_a_conflict_is_told_before_any_check_runs() {
     shared::s2_a_conflict_is_told_before_any_check_runs(&Harness::bolt());
 }
 
-/// satisfies: S3, 16, 17, 18, 20, 22
+/// satisfies: `every-check-run-is-recorded-before-the-verdict-is-read`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `no-entry-is-blamed-or-landed-before-the-candidates-ahead-have-verdicts`,
+/// `only-the-culprits-session-is-told-of-a-failure`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn s3_the_second_fails_and_only_its_session_hears() {
     shared::s3_the_second_fails_and_only_its_session_hears(&Harness::bolt());
 }
 
-/// satisfies: S4, 10, 11, 17, 21, 22
+/// satisfies: `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`,
+/// `an-entry-is-judged-only-as-a-candidate-with-the-entries-ahead-of-it`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `a-removed-entry-leaves-the-chain`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn s4_the_first_fails_and_the_second_is_formed_again_without_it() {
     shared::s4_the_first_fails_and_the_second_is_formed_again_without_it(&Harness::bolt());
 }
 
-/// satisfies: S6, 8, 10
-/// satisfies: S6, 8, 10
+/// satisfies: `every-entry-is-in-the-branchs-one-chain-and-lands-in-its-order`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`
 #[test]
 fn s6_unrelated_work_is_tested_in_one_chain_and_not_again() {
     let h = Harness::bolt();
@@ -43,7 +65,7 @@ fn s6_unrelated_work_is_tested_in_one_chain_and_not_again() {
     let one = h.submit("unit/a");
     let two = h.submit("unit/b");
     h.step();
-    // The second is tested on top of the first (8, 10).
+    // The second is tested on top of the first.
     assert_eq!(h.tested(), vec![vec![one], vec![one, two]]);
 
     // The second finishing first lands nothing: it lands after the first.
@@ -67,7 +89,8 @@ fn s6_unrelated_work_is_tested_in_one_chain_and_not_again() {
     );
 }
 
-/// satisfies: S7, 19, 69
+/// satisfies: `a-flaky-key-reads-as-the-policy-says-whatever-came-first`,
+/// `a-result-belongs-to-its-key-and-its-system`
 #[test]
 fn s7_a_flaky_key_reads_as_the_bolt_policy_says() {
     for (flaky, lands) in [("pass", true), ("fail", false)] {
@@ -95,7 +118,9 @@ fn s7_a_flaky_key_reads_as_the_bolt_policy_says() {
     }
 }
 
-/// satisfies: S8, 24, 42, 45, 46, 11
+/// satisfies: `a-landing-moves-the-branch-only-from-the-revision-it-expects`,
+/// `a-branch-moves-only-from-the-revision-it-expects`,
+/// `an-entry-is-judged-only-as-a-candidate-with-the-entries-ahead-of-it`
 #[test]
 fn s8_a_hand_move_refuses_the_landing_and_forms_again() {
     let h = Harness::bolt();
@@ -123,11 +148,14 @@ fn s8_a_hand_move_refuses_the_landing_and_forms_again() {
     assert_eq!(s.state, State::Landed);
     assert_eq!(s.tested.unwrap().on, by_hand);
     assert_eq!(h.w().parents(&h.tip())[0], by_hand);
-    // No move from the stale revision ever succeeded (45, 46).
+    // No move from the stale revision ever succeeded.
     assert!(h.w().moves().iter().all(|m| m.from != expected));
 }
 
-/// satisfies: S9, 14, 17, 18, 23
+/// satisfies: `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `no-entry-is-blamed-or-landed-before-the-candidates-ahead-have-verdicts`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`
 #[test]
 fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped() {
     shared::s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped(&Harness::new(&policy(
@@ -135,7 +163,13 @@ fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped() {
     )));
 }
 
-/// satisfies: S59, 125, 6, 12, 17, 18, 5, 50
+/// satisfies: `several-heads-submitted-as-one-act-are-taken-all-or-none`,
+/// `entries-are-ordered-by-priority-then-by-submission`,
+/// `a-conflict-is-found-at-forming-and-removes-only-its-entry`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `no-entry-is-blamed-or-landed-before-the-candidates-ahead-have-verdicts`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`,
+/// `a-notice-goes-to-the-submitting-session-alone`
 #[test]
 fn s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own() {
     shared::s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own(&Harness::new(
@@ -143,7 +177,8 @@ fn s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own() {
     ));
 }
 
-/// satisfies: 125, 62, 26
+/// satisfies: `several-heads-submitted-as-one-act-are-taken-all-or-none`,
+/// `a-records-write-is-all-or-nothing-from-the-version-it-read`
 #[test]
 fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
     let h = Harness::new(&policy(true, "fail", 4));
@@ -180,7 +215,8 @@ fn a_round_between_an_acts_numbering_and_its_write_sees_none_of_it() {
     assert_eq!(h.tested(), vec![ids]);
 }
 
-/// satisfies: S10, 26, 49, 59
+/// satisfies: `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`,
+/// `a-stopped-lead-loses-no-entry`
 #[test]
 fn s10_stopped_and_started_again_it_runs_nothing_already_judged() {
     let h = Harness::bolt();
@@ -196,7 +232,7 @@ fn s10_stopped_and_started_again_it_runs_nothing_already_judged() {
     // The first has a verdict; the second is still under test.
     let observed = h.w().observed().len();
 
-    // sluice stops: every state is readable with no step running (26).
+    // sluice stops: every state is readable with no step running.
     let files = h.w().files(BRANCH);
     let doc: serde_json::Value =
         serde_json::from_slice(&files[&format!("submissions/{two}.json")]).unwrap();
@@ -213,33 +249,40 @@ fn s10_stopped_and_started_again_it_runs_nothing_already_judged() {
     assert_eq!(h.w().started().len(), 2);
 }
 
-/// satisfies: S11, 23, 25, 34
+/// satisfies: `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `a-release-ends-everything-started-in-its-place`
 #[test]
 fn s11_a_landing_names_its_verdict_and_leaves_the_session_place() {
     shared::s11_a_landing_names_its_verdict_and_leaves_the_session_place(&Harness::bolt());
 }
 
-/// satisfies: S12, 56, 27, 15
+/// satisfies: `a-branchs-gate-is-read-from-its-current-revision`,
+/// `a-branchs-gate-is-its-policys`,
+/// `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects`
 #[test]
 fn s12_a_submission_cannot_loosen_the_gate_it_is_judged_by() {
     shared::s12_a_submission_cannot_loosen_the_gate_it_is_judged_by(&Harness::bolt());
 }
 
-/// satisfies: S16, 64, 65, 47a
+/// satisfies: `a-forecast-forms-what-a-submit-would-and-changes-nothing`,
+/// `a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`
 #[test]
 fn s16_a_forecast_names_the_file_and_the_work_and_writes_nothing() {
     shared::s16_a_forecast_names_the_file_and_the_work_and_writes_nothing(&Harness::bolt());
 }
 
-/// satisfies: 64, 65, 47a, 67
+/// satisfies: `a-forecast-forms-what-a-submit-would-and-changes-nothing`,
+/// `a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`
 #[test]
 fn a_branch_is_forecast_with_no_place_of_it() {
     shared::a_branch_is_forecast_with_no_place_of_it(&Harness::bolt());
 }
 
-/// satisfies: 64, 10
-/// A forecast takes the candidates a round formed on the branch's
-/// revision, and forms only the head on them.
+/// satisfies: `a-forecast-forms-what-a-submit-would-and-changes-nothing`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`: a
+/// forecast takes the candidates a round formed on the branch's revision, and
+/// forms only the head on them.
 #[test]
 fn a_forecast_takes_the_candidates_a_round_formed() {
     let h = Harness::bolt();
@@ -263,31 +306,34 @@ fn a_forecast_takes_the_candidates_a_round_formed() {
     assert_eq!(h.w().forms() - before, 1);
 }
 
-/// satisfies: S26, 69, 92, 93, 16, 38
+/// satisfies: `a-result-belongs-to-its-key-and-its-system`,
+/// `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`,
+/// `an-outcome-is-observed-and-a-replay-says-it-is-one`
 #[test]
 fn s26_a_clean_session_run_is_replayed_by_its_submission() {
     shared::s26_a_clean_session_run_is_replayed_by_its_submission(&Harness::bolt());
 }
 
-/// satisfies: 92, 97, core.18
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`,
+/// `a-sessions-place-keeps-its-last-runs-result`
 #[test]
 fn a_session_runs_last_result_says_whether_it_was_recorded() {
     shared::a_session_runs_last_result_says_whether_it_was_recorded(&Harness::bolt());
 }
 
-/// satisfies: 92, 97, core.18
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`
 #[test]
 fn a_worktree_that_changes_while_its_run_runs_records_nothing() {
     shared::a_worktree_that_changes_while_its_run_runs_records_nothing(&Harness::bolt());
 }
 
-/// satisfies: 37, 93, 97, core.18
+/// satisfies: `a-sessions-place-keeps-its-last-runs-result`
 #[test]
 fn a_last_result_decides_nothing() {
     shared::a_last_result_decides_nothing(&Harness::bolt());
 }
 
-/// satisfies: 66, 92, 97, core.7
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`
 #[test]
 fn a_timed_out_lost_or_stopped_run_leaves_its_result_unrecorded() {
     use sluice_seams::{RunOutcome, SessionRunKind};
@@ -329,13 +375,13 @@ fn a_timed_out_lost_or_stopped_run_leaves_its_result_unrecorded() {
     }
 }
 
-/// satisfies: S28, 92
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`
 #[test]
 fn s28_a_dirty_session_run_records_nothing() {
     shared::s28_a_dirty_session_run_records_nothing(&Harness::bolt());
 }
 
-/// satisfies: S25, 71, 89, 91
+/// satisfies: `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`
 #[test]
 fn s25_sessions_runs_wait_and_a_submissions_run_starts_first() {
     // Four sessions on a host whose bound is two, two kept for
@@ -385,53 +431,63 @@ fn s25_sessions_runs_wait_and_a_submissions_run_starts_first() {
     assert_eq!(h.w().started().len(), 1);
 }
 
-/// satisfies: S27, 25, 94, 95
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`
 #[test]
 fn s27_a_sessions_place_stays_until_it_is_released() {
     shared::s27_a_sessions_place_stays_until_it_is_released(&Harness::bolt());
 }
 
-/// satisfies: 25, 123; session-runs-1 95, 97
+/// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`
 #[test]
 fn a_removed_worktrees_place_is_freed_by_the_next_round() {
     shared::a_removed_worktrees_place_is_freed_by_the_next_round(&Harness::bolt());
 }
 
-/// satisfies: 123
+/// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`
 #[test]
 fn a_removed_worktrees_failing_release_is_freed_and_never_run_again() {
     shared::a_removed_worktrees_failing_release_is_freed_and_never_run_again(&Harness::bolt());
 }
 
-/// satisfies: 25, 32, 81, 5, 67; the obsolete-combinations spec's
-/// "Withdrawn while under test" and "Its run still going"
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `nothing-started-in-a-candidates-place-outlives-it`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`:
+/// a submission withdrawn while its combination is under test, its run still
+/// going: the run is ended and its checkout released.
 #[test]
 fn a_withdrawn_combinations_run_is_ended_and_its_checkout_released() {
     shared::a_withdrawn_combinations_run_is_ended_and_its_checkout_released(&Harness::bolt());
 }
 
-/// satisfies: 25, 81, 16; the obsolete-combinations spec's "Its run had
-/// finished"
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`: a run that passed,
+/// its submission withdrawn before any round read it, is read for nothing.
 #[test]
 fn a_withdrawn_combinations_passed_run_is_read_for_nothing() {
     shared::a_withdrawn_combinations_passed_run_is_read_for_nothing(&Harness::bolt());
 }
 
-/// satisfies: 17, 20, 25, 81; the obsolete-combinations spec's "Its run
-/// had failed"
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `a-host-claims-no-run-while-a-place-it-left-stands`: a run that failed,
+/// its submission withdrawn before any round read it, blames no one.
 #[test]
 fn a_withdrawn_combinations_failed_run_blames_no_one() {
     shared::a_withdrawn_combinations_failed_run_blames_no_one(&Harness::bolt());
 }
 
-/// satisfies: 123, 25; the obsolete-combinations spec's "Its release
-/// fails"
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`:
+/// the checkout of a withdrawn submission's combination whose release fails
+/// is held.
 #[test]
 fn a_withdrawn_combinations_failed_release_holds_its_checkout() {
     shared::a_withdrawn_combinations_failed_release_holds_its_checkout(&Harness::bolt());
 }
 
-/// satisfies: S57, 121, 22, 45
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn s57_a_branch_read_from_an_older_copy_is_held_until_restored_or_accepted() {
     for accept in [false, true] {
@@ -485,7 +541,8 @@ fn s57_a_branch_read_from_an_older_copy_is_held_until_restored_or_accepted() {
     }
 }
 
-/// satisfies: S64, 124, 122
+/// satisfies: `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`,
+/// `a-landing-stands-once-the-branch-holds-its-work`
 #[test]
 fn s64_a_levelling_git_holds_the_lock_on_is_tried_again_by_the_next_round() {
     let h = Harness::bolt();
@@ -522,7 +579,8 @@ fn s64_a_levelling_git_holds_the_lock_on_is_tried_again_by_the_next_round() {
     assert_eq!(h.sluice().status(BRANCH).unwrap().copy, None);
 }
 
-/// satisfies: S58, 124, 1
+/// satisfies: `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`,
+/// `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`
 #[test]
 fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
     let h = Harness::new(&policy(false, "fail", 4).replace(
@@ -582,12 +640,12 @@ fn s58_a_bolts_landing_worktree_submits_the_bolt_as_its_remote_holds_it() {
     assert_eq!(h.w().copy_of(BRANCH), Some(remote));
 }
 
-/// satisfies: S73, 124, 132, 148; rule core.47: a timer that sets this
-/// host's copy of the branch itself every five minutes for two hours is
-/// one command, logged once and counted 25 times; status and the overview
-/// give it from the branch's state, a part's close that takes the log's
-/// lines away changes nothing of it, and a day after its last refusal
-/// neither gives it and the next write logs its end with its count.
+/// satisfies: `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a timer that sets this host's copy of the branch itself every five minutes
+/// for two hours is one command, logged once and counted 25 times; status and
+/// the overview give it from the branch's state, a part's close that takes
+/// the log's lines away changes nothing of it, and a day after its last
+/// refusal neither gives it and the next write logs its end with its count.
 #[test]
 fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_after_the_last() {
     use chrono::Duration;
@@ -685,7 +743,9 @@ fn s73_a_timers_refused_writes_are_one_command_counted_and_shown_until_a_day_aft
     );
 }
 
-/// satisfies: S74, 15, 16, 20, 114, 149; record 0084
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `only-the-culprits-session-is-told-of-a-failure`,
+/// `every-check-run-is-recorded-before-the-verdict-is-read`
 #[test]
 fn s74_a_check_that_runs_nothing_is_failed_by_the_task_it_depends_on() {
     let h = Harness::new(&policy(false, "fail", 4).replace(

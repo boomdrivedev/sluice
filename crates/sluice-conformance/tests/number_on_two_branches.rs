@@ -1,8 +1,8 @@
 //! A number more than one branch holds names none of them alone: a
 //! lookup by it reads every branch, and is refused naming each branch that
 //! holds it, in the records' order, and each that could not be read, with
-//! nothing done; a number one branch holds is found as before (26; record
-//! 0114; rule core.11), over the fakes.
+//! nothing done; a number one branch holds is found as before, over the
+//! fakes (`a-number-two-branches-hold-names-neither-alone`).
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{State, Submission};
@@ -85,7 +85,7 @@ fn both(unread: Vec<Unread>) -> Several {
     }
 }
 
-/// satisfies: 26, record 0114, rule core.11
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`
 #[test]
 fn a_number_two_branches_hold_is_refused_naming_both() {
     let h = landed_and_queued();
@@ -111,7 +111,8 @@ fn a_number_two_branches_hold_is_refused_naming_both() {
     assert_eq!(on(&h, BRANCH, N).state, State::Landed);
 }
 
-/// satisfies: 26, record 0114, rule core.11
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`,
+/// `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_branch_that_cannot_be_read_is_named_beside_them() {
     let h = landed_and_queued();
@@ -138,7 +139,7 @@ fn a_branch_that_cannot_be_read_is_named_beside_them() {
     assert_eq!(on(&h, OTHER, N).state, State::Queued);
 }
 
-/// satisfies: 26, rule core.11
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`
 #[test]
 fn a_number_one_branch_holds_is_found_as_before() {
     let h = landed_and_queued();
@@ -163,10 +164,11 @@ fn a_number_one_branch_holds_is_found_as_before() {
     assert_eq!(on(&h, OTHER, N).state, State::Queued);
 }
 
-/// satisfies: 26, record 0114, record 0122 (design D5): #41 carried on
-/// each of two branches under another number, each record naming `was` 41
-/// and the home it came from, is followed on neither alone: the lookup by
-/// it is refused naming both, as for any number two branches hold.
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`,
+/// `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`: #41
+/// carried on each of two branches under another number, each record naming
+/// `was` 41 and the home it came from, is followed on neither alone: the
+/// lookup by it is refused naming both, as for any number two branches hold.
 #[test]
 fn a_number_two_branches_carried_elsewhere_is_refused() {
     use sluice_seams::Changes;
@@ -198,7 +200,7 @@ fn a_number_two_branches_carried_elsewhere_is_refused() {
     assert_eq!(s.state(41).unwrap(), None);
 }
 
-/// satisfies: 26, record 0114
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`
 #[test]
 fn the_branch_named_is_read_alone() {
     let h = landed_and_queued();
@@ -240,7 +242,8 @@ fn the_branch_named_is_read_alone() {
     assert_eq!(on(&h, BRANCH, N).state, State::Landed);
 }
 
-/// satisfies: 26, record 0114, rule core.11
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`,
+/// `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_branch_named_that_cannot_be_read_is_named_alone() {
     let h = landed_and_queued();
@@ -271,7 +274,7 @@ fn a_branch_named_that_cannot_be_read_is_named_alone() {
     );
 }
 
-/// satisfies: 26, record 0114
+/// satisfies: `a-number-two-branches-hold-names-neither-alone`
 #[test]
 fn a_branch_named_that_holds_no_such_number_holds_none() {
     let h = landed_and_queued();

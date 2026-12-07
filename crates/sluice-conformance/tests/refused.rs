@@ -1,7 +1,8 @@
 //! A read of the branch's remote a round could not make: the round forms,
 //! starts and lands nothing and says why, and the read is logged on the
 //! branch once per cause and host, with its end, kept on the host until
-//! the records can be written (133), over the fakes.
+//! the records can be written, over the fakes
+//! (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
 
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
@@ -77,7 +78,7 @@ fn kept(h: &Harness) -> Option<Refusal> {
         .map(|d| Refusal::parse(d.as_bytes()).expect("the refusal parses"))
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn a_refused_round_forms_starts_and_lands_nothing_and_says_why() {
     let (h, id) = queued();
@@ -104,7 +105,8 @@ fn a_refused_round_forms_starts_and_lands_nothing_and_says_why() {
     assert_eq!(h.sub(id).state, State::Landed);
 }
 
-/// satisfies: 133, 80
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`,
+/// `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`
 #[test]
 fn a_round_whose_state_read_was_answered_stale_does_nothing() {
     let (h, id) = queued();
@@ -125,7 +127,7 @@ fn a_round_whose_state_read_was_answered_stale_does_nothing() {
     assert_eq!(status.submissions[0].id, id);
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn a_busy_round_or_another_error_counts_as_no_round() {
     let (h, _) = queued();
@@ -147,7 +149,7 @@ fn a_busy_round_or_another_error_counts_as_no_round() {
     assert_eq!((r.rounds, r.ended), (2, None));
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn forty_rounds_refused_alike_log_one_line() {
     let (h, _) = queued();
@@ -159,7 +161,7 @@ fn forty_rounds_refused_alike_log_one_line() {
     assert_eq!(kept(&h).unwrap().rounds, 40);
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn words_that_change_and_change_back_log_one_line_each() {
     let (h, _) = queued();
@@ -180,9 +182,9 @@ fn words_that_change_and_change_back_log_one_line_each() {
     assert_eq!(kept(&h).unwrap().rounds, 9);
 }
 
-/// satisfies: 133; record 0122 (design D2): a branch in the hosts' own
-/// files has one home on each host, so each host's refusals are logged in
-/// its own, once, with its own count of rounds.
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`: a
+/// branch in the hosts' own files has one home on each host, so each host's
+/// refusals are logged in its own, once, with its own count of rounds.
 #[test]
 fn two_hosts_refused_log_their_own() {
     let (h, _) = queued();
@@ -203,7 +205,7 @@ fn two_hosts_refused_log_their_own() {
     }
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn the_end_is_logged_with_how_long_and_how_many_rounds() {
     let (h, _) = queued();
@@ -239,7 +241,7 @@ fn the_end_is_logged_with_how_long_and_how_many_rounds() {
     assert_eq!(refusal_lines(&h).len(), 2, "the end is logged once");
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn a_refusal_after_an_end_opens_anew() {
     let (h, _) = queued();
@@ -267,7 +269,7 @@ fn a_refusal_after_an_end_opens_anew() {
     );
 }
 
-/// satisfies: 133, 80, 73
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn with_the_state_on_the_refusing_remote_both_lines_land_in_the_first_write_after() {
     let (h, id) = queued();
@@ -339,7 +341,7 @@ fn ended_unwritten() -> Harness {
     h
 }
 
-/// satisfies: 133, 80, 73
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn an_end_whose_write_failed_is_kept_when_the_state_is_then_refused() {
     let h = ended_unwritten();
@@ -376,7 +378,7 @@ fn an_end_whose_write_failed_is_kept_when_the_state_is_then_refused() {
     assert_eq!(kept(&h), None);
 }
 
-/// satisfies: 133
+/// satisfies: `a-refused-remote-read-is-logged-once-per-cause-and-host`
 #[test]
 fn a_refused_round_is_counted_when_its_write_fails() {
     let h = ended_unwritten();

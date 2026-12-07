@@ -1,5 +1,5 @@
 //! The scenarios that need no fault, written once over any [`Rig`]: each
-//! test that runs one cites the clauses it exercises, here on the fakes
+//! test that runs one names the claims it proves, here on the fakes
 //! (`tests/`) and in the `sluice` crate on the real profiles.
 
 use sluice_core::line::Line;
@@ -18,7 +18,7 @@ use sluice_seams::{
 
 use crate::{Rig, BRANCH};
 
-/// S1: two heads pass and land in order, each told only its own landing.
+/// Two heads pass and land in order, each told only its own landing.
 pub fn s1_two_heads_pass_and_land_in_order(h: &impl Rig) {
     let base = h.tip();
     let a = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -26,7 +26,7 @@ pub fn s1_two_heads_pass_and_land_in_order(h: &impl Rig) {
     let one = h.submit("unit/a");
     let two = h.submit("unit/b");
 
-    // Submitting moves nothing and runs nothing (1).
+    // Submitting moves nothing and runs nothing.
     assert_eq!(h.tip(), base);
     assert!(h.started().is_empty());
 
@@ -34,9 +34,9 @@ pub fn s1_two_heads_pass_and_land_in_order(h: &impl Rig) {
 
     assert_eq!(h.sub(one).state, State::Landed);
     assert_eq!(h.sub(two).state, State::Landed);
-    // Each tested exactly as it would land: the branch, then A, then B (10).
+    // Each tested exactly as it would land: the branch, then A, then B.
     assert_eq!(h.tested(), vec![vec![one], vec![one, two]]);
-    // One commit per submission, in order, the head as second parent (23).
+    // One commit per submission, in order, the head as second parent.
     let history = h.first_parents();
     let (k2, k1) = (&history[0], &history[1]);
     assert_eq!(history[2], base);
@@ -45,7 +45,7 @@ pub fn s1_two_heads_pass_and_land_in_order(h: &impl Rig) {
     assert!(h
         .message(k1)
         .starts_with(&format!("chore(land): #{one} unit/a\n")));
-    // Each session learns its own landing, and only its own (50).
+    // Each session learns its own landing, and only its own.
     let ta = h.delivered_to("agent-a");
     assert_eq!(ta.len(), 1);
     assert_eq!(
@@ -57,12 +57,12 @@ pub fn s1_two_heads_pass_and_land_in_order(h: &impl Rig) {
         }
     );
     assert_eq!(h.delivered_to("agent-b")[0].submission, two);
-    // Every place made was released (33, 34).
+    // Every place made was released.
     assert_eq!(h.made_places().len(), 2);
     assert!(h.live_places().is_empty());
 }
 
-/// S2: a conflict is told at forming, before any check runs on it.
+/// A conflict is told at forming, before any check runs on it.
 pub fn s2_a_conflict_is_told_before_any_check_runs(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("from a"))]);
     h.work("unit/b", "agent-b", &[("a/lib", Some("from b"))]);
@@ -93,8 +93,7 @@ pub fn s2_a_conflict_is_told_before_any_check_runs(h: &impl Rig) {
         .all(|n| n.decided.word() == "landed"));
 }
 
-/// S3: the second of three fails; only its session hears, and the third
-/// lands.
+/// The second of three fails; only its session hears, and the third lands.
 pub fn s3_the_second_fails_and_only_its_session_hears(h: &impl Rig) {
     h.fails_with("a:test", "a/bad", "yes");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -121,8 +120,8 @@ pub fn s3_the_second_fails_and_only_its_session_hears(h: &impl Rig) {
         } => {
             assert_eq!(tasks, &vec!["a:test".to_string()]);
             assert_eq!(submissions, &vec![one, two]);
-            // 20: told where the failed task's output is kept, readable
-            // with no sluice running, and so is its record.
+            // Told where the failed task's output is kept, readable with no
+            // sluice running, and so is its record.
             assert_eq!(logs.len(), 1);
             assert_eq!(logs[0].task, "a:test");
             assert_eq!(failed.failed[0].log.as_deref(), Some(logs[0].text.as_str()));
@@ -130,7 +129,7 @@ pub fn s3_the_second_fails_and_only_its_session_hears(h: &impl Rig) {
         }
         other => panic!("delivered {other:?}"),
     }
-    // No other session hears of the failure (20).
+    // No other session hears of the failure.
     for agent in ["agent-a", "agent-c"] {
         assert!(h
             .delivered_to(agent)
@@ -140,7 +139,7 @@ pub fn s3_the_second_fails_and_only_its_session_hears(h: &impl Rig) {
     assert_eq!(h.sub(three).state, State::Landed);
 }
 
-/// S4: the first fails; the second is formed again without it and lands.
+/// The first fails; the second is formed again without it and lands.
 pub fn s4_the_first_fails_and_the_second_is_formed_again_without_it(h: &impl Rig) {
     let base = h.tip();
     h.fails_with("a:test", "a/lib", "broken");
@@ -155,7 +154,7 @@ pub fn s4_the_first_fails_and_the_second_is_formed_again_without_it(h: &impl Rig
     assert_eq!(h.delivered_to("agent-a")[0].decided.word(), "failed");
     let landed = h.sub(two);
     assert_eq!(landed.state, State::Landed);
-    // Tested again as the branch and B alone (10, 21).
+    // Tested again as the branch and B alone.
     assert_eq!(landed.tested.as_ref().unwrap().submissions, vec![two]);
     assert!(h.tested().contains(&vec![two]));
     let tip = h.tip();
@@ -165,8 +164,8 @@ pub fn s4_the_first_fails_and_the_second_is_formed_again_without_it(h: &impl Rig
     assert_eq!(h.parents(&tip)[0], base);
 }
 
-/// S9: deepest first; on its failure the skipped candidates are tested
-/// before any blame. The rig's policy batches.
+/// Deepest first; on its failure the skipped candidates are tested before
+/// any blame. The rig's policy batches.
 pub fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped(h: &impl Rig) {
     h.fails_with("a:test", "a/two", "bad");
     h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
@@ -179,7 +178,7 @@ pub fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped(h: &impl Ri
     assert_eq!(h.tested(), vec![vec![one, two, three]]);
     h.settle();
 
-    // It failed; the skipped ones were tested before any blame (14, 18).
+    // It failed; the skipped ones were tested before any blame.
     let tested = h.tested();
     assert!(tested.contains(&vec![one]));
     assert!(tested.contains(&vec![one, two]));
@@ -197,8 +196,8 @@ pub fn s9_deepest_first_finds_the_culprit_by_testing_what_it_skipped(h: &impl Ri
     assert_eq!(h.sub(three).state, State::Landed);
 }
 
-/// S11: a landing names its verdict, and sluice releases its own place,
-/// never the session's.
+/// A landing names its verdict, and sluice releases its own place, never
+/// the session's.
 pub fn s11_a_landing_names_its_verdict_and_leaves_the_session_place(h: &impl Rig) {
     let head = h.work("unit/touches", "crw-1-unit-1", &[("a/lib", Some("a2"))]);
     let id = h.submit("unit/touches");
@@ -217,16 +216,16 @@ pub fn s11_a_landing_names_its_verdict_and_leaves_the_session_place(h: &impl Rig
              Sluice-Result: passed (3 run, 0 replayed)\n"
         )
     );
-    // The branch had no verdict, so every required check ran (70).
-    // The landed tree is the tested tree (I1).
+    // The branch had no verdict, so every required check ran.
+    // The landed tree is the tested tree.
     assert_eq!(h.tree(&landed), h.tree(&tested));
-    // sluice released its own places and never the session's (25).
+    // sluice released its own places and never the session's.
     assert!(!h.made_places().is_empty());
     assert!(h.live_places().is_empty());
     assert!(!h.made_places().contains(&h.place("unit/touches")));
 }
 
-/// S12: a submission is judged by the gate on the branch, not by the one
+/// A submission is judged by the gate on the branch, not by the one
 /// it carries.
 pub fn s12_a_submission_cannot_loosen_the_gate_it_is_judged_by(h: &impl Rig) {
     h.fails_with("a:test", "a/lib", "broken");
@@ -246,20 +245,19 @@ pub fn s12_a_submission_cannot_loosen_the_gate_it_is_judged_by(h: &impl Rig) {
     assert_eq!(h.requests()[0].required, vec!["#gate".to_string()]);
 }
 
-/// S59, 125: three heads submitted as one act on a branch that batches
-/// are formed and tested once, as one combination, and land in one move
-/// in the order given; thereafter each is its own submission: the middle
-/// one conflicting with the first is set aside alone, naming it (12, 65),
-/// the middle one failing is blamed alone (17, 18), one withdrawn leaves
-/// alone (5), and each session is told its own outcome (50). The rig's
-/// policy batches.
+/// Three heads submitted as one act on a branch that batches are formed
+/// and tested once, as one combination, and land in one move in the order
+/// given; thereafter each is its own submission: the middle one
+/// conflicting with the first is set aside alone, naming it, the middle
+/// one failing is blamed alone, one withdrawn leaves alone, and each
+/// session is told its own outcome. The rig's policy batches.
 pub fn s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own(h: &impl Rig) {
     let base = h.tip();
     h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
     h.work("unit/2", "agent-2", &[("b/two", Some("2"))]);
     h.work("unit/3", "agent-3", &[("c/three", Some("3"))]);
     let ids = h.submit_group(&["unit/1", "unit/2", "unit/3"]);
-    // Numbered in the order given, none after another of the act (6).
+    // Numbered in the order given, none after another of the act.
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
     for id in &ids {
         assert!(h.sub(*id).after.is_empty());
@@ -356,11 +354,10 @@ pub fn s59_heads_submitted_as_one_act_are_formed_together_and_each_its_own(h: &i
     assert!(h.tested()[tested..].iter().all(|c| !c.contains(&ids[0])));
 }
 
-/// 64, 65, 47a: a branch no place holds, a bolt's, is forecast against
-/// the branch it lands on: the file, the submission it meets, the
-/// revision it was formed on and those ahead of it, and nothing written.
-/// Its own submission is left out, as submitting it again would withdraw
-/// it (67).
+/// A branch no place holds, a bolt's, is forecast against the branch it
+/// lands on: the file, the submission it meets, the revision it was formed
+/// on and those ahead of it, and nothing written. Its own submission is
+/// left out, as submitting it again would withdraw it.
 pub fn a_branch_is_forecast_with_no_place_of_it(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("from a"))]);
     let one = h.submit("unit/a");
@@ -400,8 +397,8 @@ pub fn a_branch_is_forecast_with_no_place_of_it(h: &impl Rig) {
     );
 }
 
-/// S16: a forecast names the file and the work it would conflict with,
-/// and writes nothing.
+/// A forecast names the file and the work it would conflict with, and
+/// writes nothing.
 pub fn s16_a_forecast_names_the_file_and_the_work_and_writes_nothing(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("from a"))]);
     let one = h.submit("unit/a");
@@ -422,7 +419,7 @@ pub fn s16_a_forecast_names_the_file_and_the_work_and_writes_nothing(h: &impl Ri
         }
         other => panic!("forecast {other:?}"),
     }
-    // A forecast creates no entry and changes nothing (64).
+    // A forecast creates no entry and changes nothing.
     assert_eq!(h.version(), version);
     assert!(h.started().is_empty());
 
@@ -444,7 +441,7 @@ pub fn s16_a_forecast_names_the_file_and_the_work_and_writes_nothing(h: &impl Ri
     assert_eq!(h.file(&h.tip(), "a/lib").as_deref(), Some("from a and b"));
 }
 
-/// 8, 10: every submission is tested on top of every one ahead of it.
+/// Every submission is tested on top of every one ahead of it.
 pub fn every_submission_is_tested_on_top_of_every_one_ahead(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
@@ -460,7 +457,7 @@ pub fn every_submission_is_tested_on_top_of_every_one_ahead(h: &impl Rig) {
     h.settle();
 }
 
-/// 49, 26: state and status read the records, with no step running.
+/// State and status read the records, with no step running.
 pub fn state_and_status_read_the_records_with_no_step_running(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
@@ -468,7 +465,7 @@ pub fn state_and_status_read_the_records_with_no_step_running(h: &impl Rig) {
     let status = h.sluice().status(BRANCH).unwrap();
     assert_eq!(status.at, Some(h.tip()));
     assert_eq!(status.parallel, Some(4));
-    // Landed, it is among the finished records, read by its number (130, 131).
+    // Landed, it is among the finished records, read by its number.
     assert!(status.submissions.is_empty());
     assert_eq!(status.finished, 1);
     assert_eq!(h.sluice().history(BRANCH).unwrap().len(), 1);
@@ -478,14 +475,13 @@ pub fn state_and_status_read_the_records_with_no_step_running(h: &impl Rig) {
     assert!(s.tested.is_some());
 }
 
-/// 67, 54, 5: a resubmission withdraws the earlier one, which stays
-/// readable.
+/// A resubmission withdraws the earlier one, which stays readable.
 pub fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable(h: &impl Rig) {
     h.fails_with("a:test", "a/lib", "broken");
     h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
     let first = h.submit("unit/a");
     h.settle();
-    // Blamed, it stays in the records until withdrawn (5).
+    // Blamed, it stays in the records until withdrawn.
     assert_eq!(h.sub(first).state, State::Failed);
 
     h.work("unit/a", "agent-a", &[("a/lib", Some("fixed"))]);
@@ -494,7 +490,7 @@ pub fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable(h: &
     let old = h.sub(first);
     assert_eq!(old.state, State::Withdrawn);
     assert_eq!(old.result.as_deref(), Some("failed"));
-    // The count of earlier submissions is the record's; never bounded (54).
+    // The count of earlier submissions is the record's; never bounded.
     assert_eq!(h.sub(again.id).attempt, 2);
     h.work("unit/a", "agent-a", &[("a/lib", Some("fixed again"))]);
     let third = h.submit("unit/a");
@@ -504,10 +500,10 @@ pub fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable(h: &
     assert_eq!(h.sub(third).state, State::Landed);
 }
 
-/// 122, 5, 6: a submission whose work the branch took by a landing not its
-/// own, as another queue of the branch lands it, and then moved on past, is
-/// landed as the commit that landed it, logged as found so and delivered as
-/// any landing; nothing is formed, run or landed of it, and it is never
+/// A submission whose work the branch took by a landing not its own, as
+/// another queue of the branch lands it, and then moved on past, is landed
+/// as the commit that landed it, logged as found so and delivered as any
+/// landing; nothing is formed, run or landed of it, and it is never
 /// withdrawn.
 pub fn work_another_landing_took_is_landed_as_the_commit_that_landed_it(h: &impl Rig) {
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -541,7 +537,7 @@ pub fn work_another_landing_took_is_landed_as_the_commit_that_landed_it(h: &impl
     );
 }
 
-/// 7: a submission waits for its `after`, and holds no one behind it.
+/// A submission waits for its `after`, and holds no one behind it.
 pub fn a_submission_waits_for_its_after_and_holds_no_one(h: &impl Rig) {
     h.fails_with("a:test", "a/lib", "broken");
     h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
@@ -561,8 +557,8 @@ pub fn a_submission_waits_for_its_after_and_holds_no_one(h: &impl Rig) {
     assert_eq!(h.sub(three).state, State::Landed);
 }
 
-/// 1, 3, 30, 47: a submission names its after, priority and submitter,
-/// and does nothing more.
+/// A submission names its after, priority and submitter, and does
+/// nothing more.
 pub fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more(h: &impl Rig) {
     let base = h.tip();
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -579,14 +575,14 @@ pub fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more
     );
     assert_eq!(h.sub(one).head, head);
     assert_eq!(s.state, State::Queued);
-    // Nothing formed, run, committed or moved (1; rule core.4).
+    // Nothing formed, run, committed or moved.
     assert_eq!(h.tip(), base);
     assert_eq!(h.moves(), 0);
     assert!(h.started().is_empty());
     assert!(h.tested().is_empty());
 
     // Every run sluice starts is the gate's required checks, through the
-    // check seam: none of its own (30).
+    // check seam: none of its own.
     h.settle();
     assert!(h
         .requests()
@@ -594,7 +590,7 @@ pub fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more
         .all(|r| r.required == vec!["#gate".to_string()]));
 }
 
-/// 2: a place holding more than its commits is refused, and what it holds
+/// A place holding more than its commits is refused, and what it holds
 /// named.
 pub fn a_place_holding_more_than_its_commits_is_refused_and_named(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -612,8 +608,7 @@ pub fn a_place_holding_more_than_its_commits_is_refused_and_named(h: &impl Rig) 
     assert_eq!(h.version(), 0);
 }
 
-/// 16, 37, 38: every run is recorded before its verdict, a fail exactly
-/// as a pass.
+/// Every run is recorded before its verdict, a fail exactly as a pass.
 pub fn every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass(h: &impl Rig) {
     h.fails_with("b:test", "b/lib", "broken");
     h.work("unit/a", "agent-a", &[("b/lib", Some("broken"))]);
@@ -644,7 +639,7 @@ pub fn every_run_is_recorded_before_its_verdict_a_fail_exactly_as_a_pass(h: &imp
         .any(|l| l.task == "b:test" && l.outcome == Outcome::Fail));
 }
 
-/// 84, 16: every observed result records what its executor enforced.
+/// Every observed result records what its executor enforced.
 pub fn every_observed_result_records_what_its_executor_enforced(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
@@ -663,8 +658,8 @@ pub fn every_observed_result_records_what_its_executor_enforced(h: &impl Rig) {
     }
 }
 
-/// 55, 70, 56: a landed change to the gate runs every check it now
-/// requires. The rig's policy requires `a:test` alone.
+/// A landed change to the gate runs every check it now requires. The rig's
+/// policy requires `a:test` alone.
 pub fn a_landed_change_to_the_gate_runs_every_check_it_now_requires(h: &impl Rig) {
     // b:test fails on the branch as it is.
     let wide = crate::policy(false, "fail", 4).replace("[\"#gate\"]", "[\"a:test\", \"b:test\"]");
@@ -687,8 +682,8 @@ pub fn a_landed_change_to_the_gate_runs_every_check_it_now_requires(h: &impl Rig
     assert_eq!(h.sub(two).failed[0].task, "b:test");
 }
 
-/// 14, 22, 23, 55: deepest first, the longest passes and all land on its
-/// verdict. The rig's policy batches.
+/// Deepest first, the longest passes and all land on its verdict. The
+/// rig's policy batches.
 pub fn deepest_first_the_longest_passes_and_all_land_on_its_verdict(h: &impl Rig) {
     h.work("unit/1", "agent-1", &[("a/one", Some("1"))]);
     h.work("unit/2", "agent-2", &[("a/two", Some("2"))]);
@@ -710,7 +705,7 @@ pub fn deepest_first_the_longest_passes_and_all_land_on_its_verdict(h: &impl Rig
     }
 }
 
-/// 65, 12: a conflict names every submission it is contested with.
+/// A conflict names every submission it is contested with.
 pub fn a_conflict_names_every_submission_it_is_contested_with(h: &impl Rig) {
     h.work("unit/1", "agent-1", &[("a/f", Some("one"))]);
     h.work("unit/2", "agent-2", &[("a/g", Some("two"))]);
@@ -738,14 +733,13 @@ pub fn a_conflict_names_every_submission_it_is_contested_with(h: &impl Rig) {
         other => panic!("delivered {other:?}"),
     }
     assert_eq!(h.sub(four).conflict.unwrap().with.len(), 2);
-    // The chain continued without it (12).
+    // The chain continued without it.
     for id in [one, two, three] {
         assert_eq!(h.sub(id).state, State::Landed);
     }
 }
 
-/// 53, 26, 49: every record written is the real format and names its
-/// schema.
+/// Every record written is the real format and names its schema.
 pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig) {
     h.fails_with("a:test", "a/lib", "broken");
     h.work("unit/a", "agent-a", &[("a/lib", Some("broken"))]);
@@ -758,7 +752,7 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
     let doc: BranchDoc = serde_json::from_slice(&files["branch.json"]).unwrap();
     assert_eq!(doc.schema, BRANCH_SCHEMA);
     for id in [one, two] {
-        // Live, or among the finished records in the same form (130, 53).
+        // Live, or among the finished records in the same form.
         let bytes = match files.get(&format!("submissions/{id}.json")) {
             Some(b) => b.clone(),
             None => h
@@ -777,12 +771,12 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
     }
     let log: Vec<LogLine> = parse_lines(&files["log.jsonl"]).unwrap();
     assert!(!log.is_empty());
-    // Every check of #1, and of #2 alone once #1 is blamed (21); #1 + #2
-    // too, unless #1's failure was read first and its run ended unfinished.
-    // A runner's cache the checkouts share (35) may hand #2 alone a replay
-    // of what #1 + #2 ran and never recorded; no recorded pass proves it,
-    // so #2's checks run again with no replay (108), and a check it had
-    // replayed is recorded once more, as run, for the same combination.
+    // Every check of #1, and of #2 alone once #1 is blamed; #1 + #2 too,
+    // unless #1's failure was read first and its run ended unfinished. A
+    // runner's cache the checkouts share may hand #2 alone a replay of what
+    // #1 + #2 ran and never recorded; no recorded pass proves it, so #2's
+    // checks run again with no replay, and a check it had replayed is
+    // recorded once more, as run, for the same combination.
     let results = h.results();
     let checks: std::collections::BTreeSet<_> =
         results.iter().map(|r| (&r.task, &r.combination)).collect();
@@ -796,11 +790,11 @@ pub fn every_record_written_is_the_real_format_and_names_its_schema(h: &impl Rig
     );
 }
 
-/// S26: a session runs the checks in a clean place, edits nothing, and
-/// submits. The candidate's required checks are covered under their keys
-/// by the session's run, recorded as an open run; the gate trusts open
-/// runs and the cache, so the candidate replays them and lands without
-/// running them again (69, 92, 93; session-runs-1).
+/// A session runs the checks in a clean place, edits nothing, and submits.
+/// The candidate's required checks are covered under their keys by the
+/// session's run, recorded as an open run; the gate trusts open runs and
+/// the cache, so the candidate replays them and lands without running
+/// them again.
 pub fn s26_a_clean_session_run_is_replayed_by_its_submission(h: &impl Rig) {
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let (report, recorded) = h.session_run("unit/a");
@@ -825,7 +819,7 @@ pub fn s26_a_clean_session_run_is_replayed_by_its_submission(h: &impl Rig) {
     h.settle();
     assert_eq!(h.sub(one).state, State::Landed);
     // The candidate's checks under the session's keys were replays, and
-    // recorded as replays, never as runs (16, 38).
+    // recorded as replays, never as runs.
     let candidate: Vec<_> = h.results().into_iter().skip(before).collect();
     for r in &session {
         assert!(
@@ -842,9 +836,9 @@ pub fn s26_a_clean_session_run_is_replayed_by_its_submission(h: &impl Rig) {
         .all(|c| c.kind == ResultKind::Replayed));
 }
 
-/// S28: a session runs its checks with a file beyond its commits. The run
-/// gives its outcome and records nothing; the candidate formed later runs
-/// the checks itself (92; session-runs-1).
+/// A session runs its checks with a file beyond its commits. The run gives
+/// its outcome and records nothing; the candidate formed later runs the
+/// checks itself.
 pub fn s28_a_dirty_session_run_records_nothing(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.dirty("unit/a", &["a/scratch"]);
@@ -855,10 +849,10 @@ pub fn s28_a_dirty_session_run_records_nothing(h: &impl Rig) {
     assert_eq!(h.results(), before, "a dirty run records nothing");
 }
 
-/// S27: a session runs its checks twice; its place stays equipped between
-/// the runs and through its landing, which leaves it alone; its release,
-/// under the policy read from the branch now, ends it, and a second
-/// release finds nothing (25, 94, 95; core.16; session-runs-1).
+/// A session runs its checks twice; its place stays equipped between the
+/// runs and through its landing, which leaves it alone; its release, under
+/// the policy read from the branch now, ends it, and a second release
+/// finds nothing.
 pub fn s27_a_sessions_place_stays_until_it_is_released(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let place = h.place("unit/a");
@@ -940,11 +934,10 @@ fn expect_last(
     );
 }
 
-/// Session-runs-1 clauses 92, 97, rule core.18: every session run leaves
-/// on its place the head and outcome of its last run, and says recorded
-/// only of a clean run of the checks whose results are under their keys;
-/// a command's run and an unclean run never; the next run's start drops
-/// it, its end replaces it, and the release removes it.
+/// Every session run leaves on its place the head and outcome of its last
+/// run, and says recorded only of a clean run of the checks whose results
+/// are under their keys; a command's run and an unclean run never; the next
+/// run's start drops it, its end replaces it, and the release removes it.
 pub fn a_session_runs_last_result_says_whether_it_was_recorded(h: &impl Rig) {
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     assert_eq!(held(h, "unit/a"), None);
@@ -1054,9 +1047,9 @@ fn last_result_of(head: &Rev) -> LastResult {
     }
 }
 
-/// Session-runs-1 clause 92, rule core.18: a worktree whose head or files
-/// change while its run of the checks runs records nothing under keys,
-/// and its result names the head the run started on, not recorded.
+/// A worktree whose head or files change while its run of the checks runs
+/// records nothing under keys, and its result names the head the run
+/// started on, not recorded.
 pub fn a_worktree_that_changes_while_its_run_runs_records_nothing(h: &impl Rig) {
     for (worktree, change) in [("unit/a", "commit"), ("unit/b", "edit")] {
         let head = h.work(worktree, "agent", &[("a/lib", Some("a2"))]);
@@ -1117,9 +1110,9 @@ pub fn a_worktree_that_changes_while_its_run_runs_records_nothing(h: &impl Rig) 
     }
 }
 
-/// Session-runs-1 clause 97, rule core.18: a worktree's last result
-/// decides nothing. A clean run's recorded pass is replayed by its
-/// submission as it would be whatever the place says of a later run.
+/// A worktree's last result decides nothing. A clean run's recorded pass
+/// is replayed by its submission as it would be whatever the place says of
+/// a later run.
 pub fn a_last_result_decides_nothing(h: &impl Rig) {
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let (report, _) = h.session_run("unit/a");
@@ -1145,13 +1138,12 @@ pub fn a_last_result_decides_nothing(h: &impl Rig) {
     }
 }
 
-/// Session-runs-1 clause 97, 123: a session's place whose worktree no
-/// longer exists is no session's, and the next round on the host runs the
-/// release its runs stored, once, frees it and logs it `gone`, with its
-/// release run, where the branch's releases are; no round runs its release
-/// or names it again. A place whose worktree exists stays, however long
-/// since its last run, and is listed with the time of that run (25, 95;
-/// core.16).
+/// A session's place whose worktree no longer exists is no session's, and
+/// the next round on the host runs the release its runs stored, once, frees
+/// it and logs it `gone`, with its release run, where the branch's releases
+/// are; no round runs its release or names it again. A place whose worktree
+/// exists stays, however long since its last run, and is listed with the
+/// time of that run.
 pub fn a_removed_worktrees_place_is_freed_by_the_next_round(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
@@ -1189,9 +1181,9 @@ pub fn a_removed_worktrees_place_is_freed_by_the_next_round(h: &impl Rig) {
     assert_eq!(h.gone_releases_of(&gone.name), 1);
 }
 
-/// 123: a removed worktree whose stored release fails is freed all the
-/// same and logged `gone` with what its release printed; its release is
-/// never run again, and no round counts it as a failed release.
+/// A removed worktree whose stored release fails is freed all the same and
+/// logged `gone` with what its release printed; its release is never run
+/// again, and no round counts it as a failed release.
 pub fn a_removed_worktrees_failing_release_is_freed_and_never_run_again(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
@@ -1292,10 +1284,9 @@ fn preview_up(h: &impl Rig, rev: &sluice_seams::Rev) -> sluice_seams::PreviewPla
     panic!("the preview's command never ended")
 }
 
-/// S30, S35: a landed revision is previewed at addresses filled in with
-/// its names and ports, known before its command runs; a head the branch
-/// has not landed is refused and nothing is made (previews-1 clauses 98,
-/// 99).
+/// A landed revision is previewed at addresses filled in with its names and
+/// ports, known before its command runs; a head the branch has not landed
+/// is refused and nothing is made.
 pub fn s30_a_landed_revision_is_previewed_at_its_addresses(h: &impl Rig) {
     let s = h.sluice();
     let head = h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1323,7 +1314,7 @@ pub fn s30_a_landed_revision_is_previewed_at_its_addresses(h: &impl Rig) {
     s.release_preview(&made.name).unwrap();
     let up = preview_up(h, &landed);
     assert_eq!(up.revision, landed);
-    // 103: nothing of it is a result.
+    // Nothing of it is a result.
     let results = String::from_utf8(
         s.seams()
             .state
@@ -1335,9 +1326,8 @@ pub fn s30_a_landed_revision_is_previewed_at_its_addresses(h: &impl Rig) {
     assert!(s.release_preview(&up.name).unwrap());
 }
 
-/// S31: the next landing's preview is made beside the last, sharing no
-/// port and no name, and the last is released at its caller's asking
-/// (previews-1 clauses 99, 101).
+/// The next landing's preview is made beside the last, sharing no port and
+/// no name, and the last is released at its caller's asking.
 pub fn s31_the_next_landings_preview_replaces_the_last(h: &impl Rig) {
     let s = h.sluice();
     let r1 = h.tip();
@@ -1370,9 +1360,8 @@ pub fn s31_the_next_landings_preview_replaces_the_last(h: &impl Rig) {
     assert!(!s.release_preview(&second.name).unwrap());
 }
 
-/// S32: a caller that asks again gets the preview it asked for the first
-/// time, and finds every preview the host holds by listing them
-/// (previews-1 clauses 100, 101).
+/// A caller that asks again gets the preview it asked for the first time,
+/// and finds every preview the host holds by listing them.
 pub fn s32_asking_again_gives_back_the_same_preview(h: &impl Rig) {
     let s = h.sluice();
     let rev = h.tip();
@@ -1384,13 +1373,14 @@ pub fn s32_asking_again_gives_back_the_same_preview(h: &impl Rig) {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].place, up);
     assert_eq!(listed[0].state, PreviewState::Up);
-    // A round leaves a preview that is up alone (rule core.16).
+    // A round leaves a preview that is up alone.
     h.step();
     assert_eq!(s.preview_of(&rev).unwrap(), Some(up.clone()));
     assert!(s.release_preview(&up.name).unwrap());
 }
 
-/// What a failing release command prints, in the scenarios of 123.
+/// What a failing release command prints, in the scenarios of a
+/// failed release.
 pub const RELEASE_FAILS: &str = "usage: scripts/preview up";
 
 /// Step until `done`, a round at a time, as a waiting submit does: at once
@@ -1438,10 +1428,9 @@ fn failed_tries(h: &impl Rig, place: &str) -> Vec<(u32, bool)> {
         .collect()
 }
 
-/// 123, 122: a combination's checkout whose release command fails stays,
-/// and the branch's state names it with what failed and one try; the log
-/// holds `release_failed` naming it, and its submission landed all the
-/// same.
+/// A combination's checkout whose release command fails stays, and the
+/// branch's state names it with what failed and one try; the log holds
+/// `release_failed` naming it, and its submission landed all the same.
 pub fn a_failed_release_is_held_with_what_failed(h: &impl Rig) {
     let place = landed_with_its_release_failing(h);
     assert!(h.live_places().contains(&place), "{place} was removed");
@@ -1453,9 +1442,9 @@ pub fn a_failed_release_is_held_with_what_failed(h: &impl Rig) {
     assert_eq!(failed_tries(h, &place), [(1, false)]);
 }
 
-/// 123: with no `release_retries`, a release that fails on every try is
-/// run four times in all, one a round, held on the fourth, and run no
-/// more by the rounds after.
+/// With no `release_retries`, a release that fails on every try is run
+/// four times in all, one a round, held on the fourth, and run no more by
+/// the rounds after.
 pub fn a_failed_release_is_tried_a_bounded_number_of_times(h: &impl Rig) {
     let place = landed_with_its_release_failing(h);
     step_until(h, "the hold", || h.releases_of(&place) >= 4);
@@ -1472,8 +1461,8 @@ pub fn a_failed_release_is_tried_a_bounded_number_of_times(h: &impl Rig) {
     assert!(h.live_places().contains(&place));
 }
 
-/// 123, 56: with `release_retries = 1`, a release that fails twice holds
-/// its checkout after the second failure, with what failed.
+/// With `release_retries = 1`, a release that fails twice holds its
+/// checkout after the second failure, with what failed.
 pub fn a_failed_release_is_held_after_the_retries_its_branch_names(h: &impl Rig) {
     let place = landed_with_its_release_failing(h);
     step_until(h, "the hold", || h.releases_of(&place) >= 2);
@@ -1482,8 +1471,8 @@ pub fn a_failed_release_is_held_after_the_retries_its_branch_names(h: &impl Rig)
     assert_eq!(failed_tries(h, &place), [(1, false), (2, true)]);
 }
 
-/// 123: a release that fails once and succeeds on the next round leaves
-/// no checkout and no failure in the branch's state, and the log holds
+/// A release that fails once and succeeds on the next round leaves no
+/// checkout and no failure in the branch's state, and the log holds
 /// `released` naming it.
 pub fn a_release_that_succeeds_on_a_retry_is_listed_no_more(h: &impl Rig) {
     let place = landed_with_its_release_failing(h);
@@ -1506,8 +1495,8 @@ pub fn a_release_that_succeeds_on_a_retry_is_listed_no_more(h: &impl Rig) {
     assert!(failed < released && failed.is_some(), "{events:?}");
 }
 
-/// 123, 122: a held checkout never holds its branch: the round that tries
-/// its release again starts a waiting submission's combination in a new
+/// A held checkout never holds its branch: the round that tries its
+/// release again starts a waiting submission's combination in a new
 /// checkout, and that submission lands when it passes.
 pub fn a_held_checkout_never_holds_its_branch(h: &impl Rig) {
     let first = landed_with_its_release_failing(h);
@@ -1524,7 +1513,7 @@ pub fn a_held_checkout_never_holds_its_branch(h: &impl Rig) {
 }
 
 /// The runs going on on the host for the queue, by the check seam's count:
-/// a run ended is no longer among them (71).
+/// a run ended is no longer among them.
 fn running(h: &impl Rig) -> usize {
     let s = h.sluice();
     s.seams().tests.running().expect("the host's count").queue
@@ -1558,7 +1547,7 @@ fn finished(h: &impl Rig) {
 }
 
 /// Nothing of `combination`'s runs was read: no check of it recorded and
-/// no result for it (25, 81; rule core.7).
+/// no result for it.
 fn read_for_nothing(h: &impl Rig, combination: &Rev) {
     let recorded: Vec<_> = h
         .results()
@@ -1580,12 +1569,11 @@ fn under_test(h: &impl Rig, id: u64) -> Rev {
     h.sub(id).tested.expect("under test").combination
 }
 
-/// The obsolete-combinations spec's "Withdrawn while under test" and "Its
-/// run still going" (25, 32, 81; rules core.10, core.16, core.23): the
-/// round after a withdrawal drops the combination, ends its run and
-/// releases its checkout, and starts the combination of the submission
-/// behind it; the records hold no combination with the withdrawn one, and
-/// nothing of the run is recorded.
+/// A submission withdrawn while its combination is under test, its run
+/// still going: the round after the withdrawal drops the combination, ends
+/// its run and releases its checkout, and starts the combination of the
+/// submission behind it; the records hold no combination with the withdrawn
+/// one, and nothing of the run is recorded.
 pub fn a_withdrawn_combinations_run_is_ended_and_its_checkout_released(h: &impl Rig) {
     h.hangs("a:test");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1620,10 +1608,9 @@ pub fn a_withdrawn_combinations_run_is_ended_and_its_checkout_released(h: &impl 
     assert_eq!(h.moves(), 0);
 }
 
-/// The obsolete-combinations spec's "Its run had finished" (25, 81; rule
-/// core.7): a run that passed every check, its submission withdrawn
-/// before any round read it, is read by no round: no check of it is
-/// recorded, no result written, nothing landed and nothing told.
+/// A run that passed every check, its submission withdrawn before any round
+/// read it, is read by no round: no check of it is recorded, no result
+/// written, nothing landed and nothing told.
 pub fn a_withdrawn_combinations_passed_run_is_read_for_nothing(h: &impl Rig) {
     let base = h.tip();
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1644,10 +1631,9 @@ pub fn a_withdrawn_combinations_passed_run_is_read_for_nothing(h: &impl Rig) {
     assert!(h.delivered_to("agent-a").is_empty());
 }
 
-/// The obsolete-combinations spec's "Its run had failed" (17, 20, 25, 81;
-/// rule core.8): runs that failed a check, their combinations holding a
-/// submission withdrawn before any round read them, blame no one and tell
-/// no session; the submission behind it is tested without it and lands.
+/// Runs that failed a check, their combinations holding a submission
+/// withdrawn before any round read them, blame no one and tell no session;
+/// the submission behind it is tested without it and lands.
 pub fn a_withdrawn_combinations_failed_run_blames_no_one(h: &impl Rig) {
     h.fails_with("a:test", "a/bad", "yes");
     h.work("unit/a", "agent-a", &[("a/bad", Some("yes"))]);
@@ -1681,10 +1667,9 @@ pub fn a_withdrawn_combinations_failed_run_blames_no_one(h: &impl Rig) {
         .all(|n| n.decided.word() == "landed"));
 }
 
-/// The obsolete-combinations spec's "Its release fails" (123): the
-/// checkout of a withdrawn submission's combination whose release fails is
-/// held, named with what failed, and tried again the next round as any
-/// failed release is, until it is released.
+/// The checkout of a withdrawn submission's combination whose release
+/// fails is held, named with what failed, and tried again the next round as
+/// any failed release is, until it is released.
 pub fn a_withdrawn_combinations_failed_release_holds_its_checkout(h: &impl Rig) {
     h.hangs("a:test");
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
@@ -1712,10 +1697,10 @@ pub fn a_withdrawn_combinations_failed_release_holds_its_checkout(h: &impl Rig) 
     assert_eq!(running(h), 0);
 }
 
-/// 129, 124: what a reader that decides nothing reads of the branch is the
-/// branch as the host holds it: in the host's own refs, as a read reads
-/// it; on a remote, its revision as last fetched, with nothing fetched,
-/// until a read fetches what another host landed there.
+/// What a reader that decides nothing reads of the branch is the branch as
+/// the host holds it: in the host's own refs, as a read reads it; on a
+/// remote, its revision as last fetched, with nothing fetched, until a read
+/// fetches what another host landed there.
 pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     let s = h.sluice();
     let b = s.seams().branch;
@@ -1733,8 +1718,8 @@ pub fn a_branch_is_held_as_the_host_last_read_it(h: &impl Rig) {
     assert_eq!(b.held(BRANCH).unwrap(), Some(moved));
 }
 
-/// 129: a branch's records as the host holds them after a tick's ask are
-/// the records a read reads, before and after a round writes them.
+/// A branch's records as the host holds them after a tick's ask are the
+/// records a read reads, before and after a round writes them.
 pub fn records_held_after_a_refresh_are_the_records_read(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.submit("unit/a");
@@ -1753,11 +1738,11 @@ pub fn records_held_after_a_refresh_are_the_records_read(h: &impl Rig) {
 }
 
 /// A `[[checkout.cache]]` table, which this sluice refuses wherever a
-/// policy holds it (S64; ADR 0049).
+/// policy holds it.
 const CACHE: &str = "\n[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n";
 
 /// The branch's records as a sluice that read `at`'s policy left them: a
-/// round stood on `at` last, and none has run since (129).
+/// round stood on `at` last, and none has run since.
 fn last_saw(h: &impl Rig, at: &Rev) {
     let s = h.sluice();
     let lock = s.seams().state.lock(BRANCH).unwrap().expect("the lock");
@@ -1775,7 +1760,7 @@ fn last_saw(h: &impl Rig, at: &Rev) {
 /// A quiet branch mended outside sluice: one submission landed, a commit
 /// on the branch adding a `[[checkout.cache]]` table, `r1`, the branch's
 /// records last seeing it, and a commit taking the table out again, `r2`,
-/// which this host holds and no round has read (124, 129).
+/// which this host holds and no round has read.
 struct Mended {
     landed: u64,
     r1: Rev,
@@ -1821,7 +1806,7 @@ fn before(h: &impl Rig) -> Before {
 }
 
 /// That no round ran since `before`: the records are as they were, their
-/// `base` still `at`, and no `moved` is logged (129).
+/// `base` still `at`, and no `moved` is logged.
 fn no_round_since(h: &impl Rig, before: &Before, at: &Rev) {
     assert!(
         h.files() == before.files,
@@ -1831,10 +1816,9 @@ fn no_round_since(h: &impl Rig, before: &Before, at: &Rev) {
     assert_eq!(moved(h), before.moved, "a round moved the branch's base");
 }
 
-/// branch-refusal's "A quiet branch mended outside sluice" (26, 56, 124,
-/// 129; rule core.15): status and the overview read the branch's policy
-/// at the revision this host holds, so the branch is read whole, its gate
-/// the mended revision's, with no round run.
+/// A quiet branch mended outside sluice: status and the overview read the
+/// branch's policy at the revision this host holds, so the branch is read
+/// whole, its gate the mended revision's, with no round run.
 pub fn a_quiet_branch_mended_outside_sluice_is_read_whole(h: &impl Rig) {
     let m = mended(h);
     let was = before(h);
@@ -1859,9 +1843,9 @@ pub fn a_quiet_branch_mended_outside_sluice_is_read_whole(h: &impl Rig) {
     no_round_since(h, &was, &m.r1);
 }
 
-/// branch-refusal's "Status of a submission on the mended branch" (26,
-/// 56, 124): `sluice status <n>` finds the submission and reads its
-/// branch's status, which says nothing of the refusal the mend ended.
+/// The status of a submission on the mended branch: `sluice status <n>`
+/// finds the submission and reads its branch's status, which says nothing
+/// of the refusal the mend ended.
 pub fn status_of_a_submission_on_a_mended_branch_answers_for_it(h: &impl Rig) {
     let m = mended(h);
     let s = h.sluice();
@@ -1877,11 +1861,10 @@ pub fn status_of_a_submission_on_a_mended_branch_answers_for_it(h: &impl Rig) {
     assert_eq!(status.refused, None);
 }
 
-/// branch-refusal's "The refusal names the revision this host holds" (26,
-/// 56, 124; record 0069): the records last saw a revision whose policy
-/// reads, the branch moved outside sluice to one adding a
-/// `[[checkout.cache]]` table, and status and the overview refuse it
-/// naming the revision this host holds, never the records'.
+/// The refusal names the revision this host holds: the records last saw a
+/// revision whose policy reads, the branch moved outside sluice to one
+/// adding a `[[checkout.cache]]` table, and status and the overview refuse
+/// it naming the revision this host holds, never the records'.
 pub fn a_refusal_names_the_revision_this_host_holds(h: &impl Rig) {
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let landed = h.submit("unit/a");
@@ -1913,10 +1896,10 @@ pub fn a_refusal_names_the_revision_this_host_holds(h: &impl Rig) {
     no_round_since(h, &was, &r1);
 }
 
-/// branch-refusal's "The state is left as it was" (26, 129; record 0046):
-/// status of a mended branch still names the revision its records last
-/// saw as `at`, and a status, an overview and a view of it fetch nothing
-/// and leave its records, their version and its log as they were.
+/// A read leaves the state as it was: status of a mended branch still names
+/// the revision its records last saw as `at`, and a status, an overview and
+/// a view of it fetch nothing and leave its records, their version and its
+/// log as they were.
 pub fn a_read_of_a_mended_branch_leaves_its_state_as_it_was(h: &impl Rig) {
     let m = mended(h);
     let was = before(h);
@@ -1933,7 +1916,7 @@ pub fn a_read_of_a_mended_branch_leaves_its_state_as_it_was(h: &impl Rig) {
 /// The cases of this file the fakes run here, the real profiles in the
 /// `sluice` crate's conformance tests.
 /// A session's part of the host's bound, as `sluice exec` holds it before
-/// its run starts (71, 150; rule core.49).
+/// its run starts.
 pub fn session_part(s: &sluice_core::Sluice<'_>) -> sluice_seams::Part {
     s.seams()
         .tests
@@ -1957,19 +1940,19 @@ mod tests {
         h
     }
 
-    /// satisfies: 129, 124
+    /// satisfies: `a-read-of-sluice-changes-nothing`
     #[test]
     fn a_branch_in_the_hosts_refs_is_held_as_read() {
         a_branch_is_held_as_the_host_last_read_it(&Harness::bolt());
     }
 
-    /// satisfies: 129, 124, C.7
+    /// satisfies: `a-read-of-sluice-changes-nothing`
     #[test]
     fn a_branch_on_a_remote_is_held_as_last_fetched() {
         a_branch_is_held_as_the_host_last_read_it(&on_origin());
     }
 
-    /// satisfies: 129
+    /// satisfies: `a-read-of-sluice-changes-nothing`
     #[test]
     fn reading_a_branch_as_held_fetches_nothing() {
         let h = on_origin();
@@ -1984,7 +1967,7 @@ mod tests {
         assert_eq!(h.w().fetches(), fetched + 1);
     }
 
-    /// satisfies: 129, 26
+    /// satisfies: `reads-go-through-the-resident`
     #[test]
     fn records_held_after_a_refresh_are_the_records_read_on_the_fakes() {
         records_held_after_a_refresh_are_the_records_read(&Harness::bolt());

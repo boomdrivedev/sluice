@@ -2,10 +2,11 @@
 //! number, an amend and a withdrawal go on past it to every branch that
 //! reads, and say which branches were not read only when the number is on
 //! none of those that were; a round of another branch runs past it, and
-//! leaves its places for a later pass (26, rule core.14), over the fakes.
-//! A branch whose policy is mended outside sluice is read whole at the
-//! revision this host holds, with no round run, and one refused there is
-//! refused naming that revision (56, 124, 129; rule core.15).
+//! leaves its places for a later pass, over the fakes
+//! (`a-branch-that-cannot-be-read-is-refused-alone`). A branch whose policy
+//! is mended outside sluice is read whole at the revision this host holds,
+//! with no round run, and one refused there is refused naming that
+//! revision (`a-branchs-gate-is-read-from-its-current-revision`).
 
 use sluice_conformance::{policy, previewed, shared, Harness, Rig, BRANCH};
 use sluice_core::records::State;
@@ -66,7 +67,7 @@ fn unread() -> Vec<Unread> {
     }]
 }
 
-/// satisfies: 26, S64
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_submission_is_found_past_a_branch_that_cannot_be_read() {
     let (h, x, _) = two_queued();
@@ -93,7 +94,7 @@ fn a_submission_is_found_past_a_branch_that_cannot_be_read() {
     assert_eq!(h.sub(gone).state, State::Withdrawn);
 }
 
-/// satisfies: 26
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_submission_on_the_branch_that_cannot_be_read_is_unfound_naming_it() {
     let (h, _, b) = two_queued();
@@ -119,7 +120,7 @@ fn a_submission_on_the_branch_that_cannot_be_read_is_unfound_naming_it() {
     }
 }
 
-/// satisfies: 26
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_number_on_no_branch_when_every_branch_reads_names_none() {
     let (h, _, _) = two_queued();
@@ -135,7 +136,7 @@ fn a_number_on_no_branch_when_every_branch_reads_names_none() {
     );
 }
 
-/// satisfies: 26, 71, rule core.14
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn a_round_runs_past_a_branch_that_cannot_be_read() {
     let (h, x, _) = two_queued();
@@ -156,7 +157,8 @@ fn logged_on_refused(h: &Harness, place: &str) -> bool {
         .is_some_and(|log| log.contains(&format!("\"place\":\"{place}\"")))
 }
 
-/// satisfies: 26, 123, rule core.14
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,
+/// `a-place-whose-working-copy-is-gone-is-released-once-and-freed`
 #[test]
 fn a_removed_worktrees_checkout_on_a_branch_that_cannot_be_read_waits_for_it() {
     let (h, x, _) = two_queued();
@@ -190,7 +192,7 @@ fn a_removed_worktrees_checkout_on_a_branch_that_cannot_be_read_waits_for_it() {
     assert!(logged_on_refused(&h, &name));
 }
 
-/// satisfies: 26, previews-1 101, rule core.14
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn an_unusable_preview_on_a_branch_that_cannot_be_read_waits_for_it() {
     let (h, x, _) = two_queued_under(&previewed(&policy(false, "fail", 4), "make preview"));
@@ -218,25 +220,28 @@ fn an_unusable_preview_on_a_branch_that_cannot_be_read_waits_for_it() {
     assert!(logged_on_refused(&h, &made.name));
 }
 
-/// satisfies: 26, 56, 124, 129, rule core.15
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,
+/// `a-branchs-gate-is-read-from-its-current-revision`
 #[test]
 fn a_quiet_branch_mended_outside_sluice_is_read_whole() {
     shared::a_quiet_branch_mended_outside_sluice_is_read_whole(&Harness::bolt());
 }
 
-/// satisfies: 26, 56, 124
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`
 #[test]
 fn status_of_a_submission_on_a_mended_branch_answers_for_it() {
     shared::status_of_a_submission_on_a_mended_branch_answers_for_it(&Harness::bolt());
 }
 
-/// satisfies: 26, 56, 124, S64
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,
+/// `a-branchs-gate-is-read-from-its-current-revision`
 #[test]
 fn a_refusal_names_the_revision_this_host_holds() {
     shared::a_refusal_names_the_revision_this_host_holds(&Harness::bolt());
 }
 
-/// satisfies: 26, 129
+/// satisfies: `a-branch-that-cannot-be-read-is-refused-alone`,
+/// `a-read-of-sluice-changes-nothing`
 #[test]
 fn a_read_of_a_mended_branch_leaves_its_state_as_it_was() {
     shared::a_read_of_a_mended_branch_leaves_its_state_as_it_was(&Harness::bolt());
