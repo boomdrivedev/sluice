@@ -53,12 +53,16 @@ fn the_generated_rust_is_what_weir_writes() {
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
-    let v1 = copy.path().join("v1");
-    std::fs::create_dir(&v1).unwrap();
-    for entry in std::fs::read_dir(schema().join("v1")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), v1.join(entry.file_name())).unwrap();
+    for version in std::fs::read_dir(schema()).unwrap() {
+        let version = version.unwrap();
+        let to = copy.path().join(version.file_name());
+        std::fs::create_dir(&to).unwrap();
+        for entry in std::fs::read_dir(version.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
     }
+    let v1 = copy.path().join("v1");
     std::fs::write(
         v1.join("Withdrawn.schema.json"),
         r##"{
