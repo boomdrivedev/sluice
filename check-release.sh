@@ -1,13 +1,13 @@
 #!/bin/sh
 # shellcheck disable=SC2016 # The workflow's lines name their own $TAG.
-# The workflow releases as record 0111 and rule core.55 have it, read from
+# The workflow releases as `a-release-tags-a-release-commit-off-main` and
+# `a-build-takes-its-version-from-its-tree` have it, read from
 # .github/workflows/ci.yml's text, job by job:
 #   binaries      writes the release's version (set-version.sh), builds by
 #                 cargo for its target, given nothing, and fails unless the
 #                 binary says that version; installs and runs no Nix, so
 #                 that run is on a runner with nothing in /nix/store, and
-#                 builds Linux's against musl alone (record 0111 as amended
-#                 2026-11-18);
+#                 builds Linux's against musl alone;
 #   release       writes the version, commits the files set-version.sh lists
 #                 by path as `chore(release): $TAG`, tags that commit,
 #                 pushes the tag alone, with no branch and no force, and

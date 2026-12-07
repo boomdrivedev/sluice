@@ -1,4 +1,4 @@
-# The words a user sees, where the statement's design words would leak in.
+# The words a user sees, where sluice's design words would leak in.
 extends: substitution
 message: "Use '%s' instead of '%s': the pages use the words a user sees."
 description: "The pages use the words a user sees in sluice's own output. The statement's design words are for the statement and the rules page, which maps them."
@@ -27,7 +27,7 @@ swap:
   'work-tree': 'worktree'
   'merge queue bot': 'merge queue'
   # The host that moves a branch's queue, and the role it starts builds
-  # with, in the reader's words (record 0058 as amended 2026-11-18).
+  # with, in the reader's words.
   'the lead role': 'the start role'
   'lead role': 'start role'
   'the lead': 'the host that runs the queue'

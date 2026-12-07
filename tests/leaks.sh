@@ -1,8 +1,6 @@
 #!/bin/sh
 # Run a test task and fail it where it leaves a process
-# (`a-leaked-child-fails-its-test@9a82a5147ba6`; the change
-# `sluice-host-owns-its-workers`, design D10; the change
-# `a-test-stops-the-hosts-it-starts`, design D2):
+# (`a-leaked-child-fails-its-test@9a82a5147ba6`):
 #
 #   leaks.sh <command> [<argument>]...
 #

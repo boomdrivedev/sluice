@@ -1,6 +1,5 @@
 #!/bin/sh
-# The cases of tests/leaks.sh (the change `sluice-host-owns-its-workers`,
-# design D10; the change `a-test-stops-the-hosts-it-starts`, design D2):
+# The cases of tests/leaks.sh:
 # a test that leaves a watcher fails, names it and leaves nothing; a test
 # that leaves a host process fails, names it and leaves nothing, whether
 # it ends or is stopped; a host process that ends by itself a moment

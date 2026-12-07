@@ -10,7 +10,7 @@
 # every file or none: a file it finds no version in is refused, naming
 # it, before any file is moved. root:versions holds each file to the
 # workspace's version, and runs this on a scratch copy of them
-# (check-versions.sh). Record 0111; rule core.55.
+# (check-versions.sh; `a-release-tags-a-release-commit-off-main`).
 #
 #   sh set-version.sh <major.minor.patch> [<root>]
 #   sh set-version.sh --files

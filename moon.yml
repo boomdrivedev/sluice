@@ -5,17 +5,18 @@ $schema: 'https://moonrepo.dev/schemas/project.json'
 tasks:
   # Every formatter treefmt.nix configures, writing nothing it would change
   # and keeping no cache outside the tree. It reads every tracked file: one
-  # that no formatter claims and no exclude names fails it (core.21).
-  # Its inputs take in no file git ignores (boomdrive-design, 2026-11-19):
-  # a key that names a file the tree does not hold is one no signer bears
-  # out (C.6). moon 2.6.1 has no setting for it: a root project's globs
-  # walk the disk whatever hasher.walkStrategy says, and it hashes ignored
-  # files (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files).
-  # So the inputs leave out each line of .gitignore, in its order, a line
-  # added there added here, and ruff's cache, which ignores itself; the
-  # walk drops .DS_Store itself. The rules page, Markdown, is read by no
-  # formatter whether the tree holds it or not. A host's own excludes
-  # name files no place sluice makes for a run is given.
+  # that no formatter claims and no exclude names fails it
+  # (`each-tracked-file-has-a-formatter`). Its inputs take in no file git
+  # ignores (`a-tasks-key-names-only-files-the-commit-holds`): a key that
+  # names a file the tree does not hold is one no signer bears out. moon
+  # 2.6.1 has no setting for it: a root project's globs walk the disk
+  # whatever hasher.walkStrategy says, and it hashes ignored files
+  # (task_hasher.rs, aggregate_inputs; app_context.rs, hash_files). So the
+  # inputs leave out each line of .gitignore, in its order, a line added
+  # there added here, and ruff's cache, which ignores itself; the walk drops
+  # .DS_Store itself. The rules page, Markdown, is read by no formatter
+  # whether the tree holds it or not. A host's own excludes name files no
+  # place sluice makes for a run is given.
   format:
     command: 'treefmt --ci'
     inputs:
@@ -44,8 +45,8 @@ tasks:
     tags: [check-fast, check-static]
     options: {runFromWorkspaceRoot: true}
   # rustc, cargo, clippy and rustfmt are the build .prototools pins, on
-  # whichever host runs the gate (core.24). It reads the tools it checks
-  # from outside the tree, so it never replays.
+  # whichever host runs the gate (`tools-at-their-pinned-versions`). It
+  # reads the tools it checks from outside the tree, so it never replays.
   toolchain:
     command: 'sh check-toolchain.sh'
     tags: [check-fast]
@@ -58,22 +59,25 @@ tasks:
     inputs: ['/.claude-plugin/**/*', '/plugins/*/.claude-plugin/plugin.json', '/plugins/check-marketplace.sh', '/plugins/claude.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # Every file that carries sluice's version gives the workspace's, 0.0.0
-  # on main; the marketplace names none; every plugin manifest is among the
-  # files set-version.sh writes; and the writer, run on a scratch copy,
-  # writes a release's version into each and changes nothing else
-  # (check-versions.sh; record 0111; core.55). jq is devenv's.
+  # Every file that carries sluice's version gives the workspace's,
+  # 0.0.0 on main; the marketplace names none; every plugin manifest is
+  # among the files set-version.sh writes; and the writer, run on a
+  # scratch copy, writes a release's version into each and changes
+  # nothing else (check-versions.sh;
+  # `a-release-tags-a-release-commit-off-main`). jq is devenv's.
   versions:
     command: 'sh check-versions.sh'
     inputs: ['/Cargo.toml', '/Cargo.lock', '/.claude-plugin/marketplace.json', '/plugins/*/.claude-plugin/plugin.json', '/plugins/*/herdr-plugin.toml', '/set-version.sh', '/check-versions.sh', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # The workflow releases as record 0111 has it: the binaries built from
-  # the release's tree with nothing given, by cargo, and run on a runner
-  # with no Nix, Linux's against musl; the release commit and its tag
+  # The workflow releases as a release must
+  # (`a-release-tags-a-release-commit-off-main`): the binaries built from
+  # the release's tree with nothing given
+  # (`a-build-takes-its-version-from-its-tree`), by cargo, and run on a
+  # runner with no Nix, Linux's against musl; the release commit and its tag
   # pushed alone, and the next version reckoned from the newest tag
-  # (check-release.sh; core.55). actionlint, under format, reads the
-  # workflow's keys and shell; this reads what a release's steps must be.
+  # (check-release.sh). actionlint, under format, reads the workflow's keys
+  # and shell; this reads what a release's steps must be.
   release:
     command: 'sh check-release.sh'
     inputs: ['/.github/workflows/ci.yml', '/check-release.sh']
@@ -81,17 +85,19 @@ tasks:
     options: {runFromWorkspaceRoot: true}
   # The next version, reckoned by next-version.sh on scratch repositories
   # laid out as the releases lay out sluice's: a second push reckoned once
-  # the first's tag is pushed is the next version, a run its release
-  # already holds releases nothing (check-next-version.sh). git-cliff is
-  # devenv's (core.24).
+  # the first's tag is pushed is the next version, a run its release already
+  # holds releases nothing (check-next-version.sh). git-cliff is devenv's
+  # (`tools-at-their-pinned-versions`).
   next-version:
     command: 'sh check-next-version.sh'
     inputs: ['/next-version.sh', '/check-next-version.sh', '/cliff.toml', '/devenv.nix', '/devenv.lock']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # Every spec under openspec/specs passes openspec validate --strict, which
-  # fails a warning as an error, by the openspec devenv.nix pins (core.24).
-  # It sends no usage statistics and asks for no newer release.
+  # Every spec under openspec/specs passes openspec validate --strict
+  # (`the-gate-validates-specs-strictly`), which fails a warning as an
+  # error, by the openspec devenv.nix pins
+  # (`tools-at-their-pinned-versions`). It sends no usage statistics and
+  # asks for no newer release.
   specs:
     command: 'openspec validate --specs --strict --no-interactive'
     env: {OPENSPEC_TELEMETRY: '0', OPENSPEC_NO_UPDATE_CHECK: '1'}
@@ -99,12 +105,13 @@ tasks:
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
   # Every open change under openspec/changes passes the same strict
-  # validation, and archives cleanly: openspec archive applies its deltas,
-  # alone, to a scratch copy of the specs, and each spec it writes passes
-  # openspec validate --strict (check-changes.sh; record 0128, core.61). So
-  # a change archive would refuse, or archive into a spec root:specs fails,
-  # fails the unit's own checks and not first at its merge. The specs are
-  # read and rebuilt, so they are inputs too; the archived changes are not.
+  # validation, and archives cleanly (`open-changes-archive-cleanly`):
+  # openspec archive applies its deltas, alone, to a scratch copy of the
+  # specs, and each spec it writes passes openspec validate --strict
+  # (check-changes.sh). So a change archive would refuse, or archive into a
+  # spec root:specs fails, fails the unit's own checks and not first at its
+  # merge. The specs are read and rebuilt, so they are inputs too; the
+  # archived changes are not.
   changes:
     command: 'sh check-changes.sh'
     inputs: ['/openspec/changes/**/*', '!/openspec/changes/archive/**/*', '/openspec/specs/**/*', '/openspec/config.yaml', '/check-changes.sh', '/devenv.nix', '/devenv.lock']
@@ -119,12 +126,11 @@ tasks:
     inputs: ['/tests/leaks.sh', '/tests/leaks-cases.sh']
     tags: [check-fast]
     options: {runFromWorkspaceRoot: true}
-  # check-changes.sh does what core.61 asks of each open change: its cases,
-  # each a scratch tree of its own holding the changes a scenario of
-  # repository-gate's requirement names, a requirement past OpenSpec's 500
-  # characters among them, check its exit and its words
-  # (check-changes-cases.sh; record 0128 as amended 2026-11-16, core.61).
-  # It reads no file of the tree but the two scripts.
+  # check-changes.sh does what `open-changes-archive-cleanly` asks of each
+  # open change: its cases, each a scratch tree of its own holding the open
+  # changes of one case, a requirement past OpenSpec's 500 characters among
+  # them, check its exit and its words (check-changes-cases.sh). It reads no
+  # file of the tree but the two scripts.
   changes-cases:
     command: 'sh check-changes-cases.sh'
     inputs: ['/check-changes.sh', '/check-changes-cases.sh', '/devenv.nix', '/devenv.lock']

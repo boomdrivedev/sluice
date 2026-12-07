@@ -2,7 +2,7 @@
 # conventional commits since the last v* tag. CI releases with it on each
 # push to main; `devenv shell -- release-preview` shows what would be
 # released. The version lives in the release commit its tag names, written
-# by set-version.sh; main's tree names 0.0.0 (record 0111).
+# by set-version.sh; main's tree names 0.0.0 (`main-names-version-0-0-0`).
 
 [changelog]
 header = ""

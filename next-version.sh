@@ -7,11 +7,10 @@
 # why on standard error, where git-cliff's version is tagged already:
 # where no commit since the newest tag bumps it, and where the commit
 # checked out is in that tag's release, which a later push made, when the
-# range is empty and git-cliff gives that tag. The version job runs it
-# in the workflow's one release group, after the release before it pushed
-# its tag, so two pushes never reckon one tag (.github/workflows/ci.yml;
-# record 0111; rule core.55). root:next-version runs it on scratch repositories
-# (check-next-version.sh).
+# range is empty and git-cliff gives that tag. The version job runs it in the
+# workflow's one release group, after the release before it pushed its tag, so
+# two pushes never reckon one tag (.github/workflows/ci.yml). root:next-version
+# runs it on scratch repositories (check-next-version.sh).
 #
 #   sh next-version.sh
 set -eu

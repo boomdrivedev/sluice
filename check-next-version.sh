@@ -9,9 +9,9 @@
 #                 holds it, has nothing to release;
 #   no bump       chores alone since the newest tag release nothing.
 # git-cliff is the one devenv.nix pins and reads the tree's cliff.toml
-# (core.24). Each repository is under a scratch folder, with no
-# configuration of the host's or the user's, and no remote. Each failure
-# is one line, next-version: <case>: <what>.
+# (`tools-at-their-pinned-versions`). Each repository is under a scratch
+# folder, with no configuration of the host's or the user's, and no
+# remote. Each failure is one line, next-version: <case>: <what>.
 set -u
 root=$(cd "$(dirname "$0")" && pwd)
 scratch=$(mktemp -d)
