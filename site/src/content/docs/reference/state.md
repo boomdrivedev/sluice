@@ -509,6 +509,17 @@ counts that host's runs it touched. A reason leaves the list with its
 `proof-kept` event. No round, gate or landing reads it. The field is
 left out when it is empty, and an older sluice passes over it.
 
+`start_failures` holds each host whose runs of the branch could not
+start, the queue's own fault, while it stands, one for each host:
+`[{"host": "build-1", "step": "equip", "words": "toolchain: devenv
+print-dev-env exited 1: error: no such file", "since":
+"2026-12-05T10:00:00Z", "runs": 7}]`. `step` and `words` are the last
+such run's, `since` is when the first failed, and `runs` counts them.
+`sluice status <branch>` shows each. A host leaves the list with its
+`started-again` event, when it starts a run of the branch. No round,
+gate or landing reads it, and nobody is blamed for it. The field is
+left out when it is empty, and an older sluice passes over it.
+
 ## A combination and its runs
 
 `candidates` in `branch.json` holds each combination under test, with
@@ -960,6 +971,22 @@ nothing:
 ```json
 {"schema":"sluice/log@1","event":"proof-missing","host":"build-1","why":"it passed, but nothing the run kept proves it ran: moon's manifest of it is not in /home/me/app/.moon/cache, where moon kept none of the run's manifests"}
 {"schema":"sluice/log@1","event":"proof-kept","host":"build-1","why":"it passed, but nothing the run kept proves it ran: moon's manifest of it is not in /home/me/app/.moon/cache, where moon kept none of the run's manifests","since":"2026-11-09T09:16:40Z","stood":1800,"runs":3}
+```
+
+`start-failed` is logged when a host could not start a run of the
+branch: its tests' start failed before any test ran. It names the host,
+the step that failed (`equip`, the runner, the executor, or `start`
+where the step isn't known) and what the step said. Nobody is blamed
+for it, and the run counts toward no runs in a row. It's logged once
+when the host's runs begin failing, and again when the failing step
+changes, never once a run. The first run that host starts logs
+`started-again`, with the step that failed last, `since` when the first
+such run failed, `stood` how many seconds since then, and `runs` how
+many of that host's runs could not start:
+
+```json
+{"schema":"sluice/log@1","event":"start-failed","host":"build-1","step":"equip","words":"toolchain: devenv print-dev-env exited 1: error: no such file"}
+{"schema":"sluice/log@1","event":"started-again","host":"build-1","step":"equip","since":"2026-12-05T10:00:00Z","stood":1800,"runs":7}
 ```
 
 `protected` is logged once for each command a host's protection
