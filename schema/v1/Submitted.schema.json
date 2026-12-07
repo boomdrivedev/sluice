@@ -47,12 +47,14 @@
     },
     "priority": {
       "description": "Its priority on the branch: a higher number lands sooner.",
-      "type": "integer"
+      "type": "integer",
+      "maximum": 9007199254740991
     },
     "attempt": {
       "description": "How many times its work has been submitted to the branch, this time counted.",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9007199254740991
     },
     "submitted_at": {
       "description": "When it was submitted.",
