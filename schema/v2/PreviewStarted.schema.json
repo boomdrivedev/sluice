@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A preview started",
+  "description": "sluice started the command of a preview of a revision that a branch has landed, at addresses a person opens.",
+  "x-permission": "sluice.preview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["repository", "branch", "preview", "revision", "addresses", "started_at"],
+  "properties": {
+    "repository": {
+      "description": "The repository the preview is of.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "branch": {
+      "description": "The branch the preview was asked through.",
+      "$ref": "shared.schema.json#/$defs/branch"
+    },
+    "preview": {
+      "description": "The preview's id.",
+      "$ref": "shared.schema.json#/$defs/preview"
+    },
+    "revision": {
+      "description": "The commit the preview holds, one the branch has landed.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "addresses": {
+      "description": "Each address a person opens, by the label the branch's policy gives it, filled in as sluice preview prints it.",
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "started_at": {
+      "description": "When the preview's command started.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "repository": "o/r",
+      "branch": "main",
+      "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+      "addresses": {
+        "api": "http://localhost:20001/docs",
+        "web": "https://web-9e8d7c6--main--r.localhost"
+      },
+      "started_at": "2026-11-30T09:26:10Z"
+    },
+    {
+      "repository": "shop",
+      "branch": "bolt/checkout",
+      "preview": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "revision": "5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d",
+      "addresses": {},
+      "started_at": "2026-11-30T10:02:41+01:00"
+    }
+  ]
+}

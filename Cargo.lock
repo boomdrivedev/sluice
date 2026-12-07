@@ -5645,6 +5645,7 @@ name = "sluice-store"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "livestore",
  "livestore-schema",
  "livestore-sync",

@@ -299,9 +299,10 @@ impl Released {
 /// whose worktree is gone and each preview nobody can use, released by `s`,
 /// each taking its own branch's lock, so a long release holds no round of
 /// another branch and no sign of life
-/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`). A listing
-/// it could not make is said with its words, and the next release
-/// tries again.
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); then each
+/// preview read up recorded so, which a preview asked for without `--wait`
+/// needs when no command of sluice runs after it. A listing it could not
+/// make is said with its words, and the next release tries again.
 pub fn release(s: &Sluice<'_>) -> Released {
     let mut released = Released::default();
     match s.release_abandoned() {
@@ -315,6 +316,11 @@ pub fn release(s: &Sluice<'_>) -> Released {
         Err(e) => released.refused.push(format!(
             "releasing the previews nobody can use failed: {e:#}"
         )),
+    }
+    if let Err(e) = s.record_previews_up() {
+        released
+            .refused
+            .push(format!("recording the previews that are up failed: {e:#}"));
     }
     released
 }
@@ -449,4 +455,37 @@ pub fn step(
         "warnings": warnings,
         "line": line,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use sluice_core::Sluice;
+    use sluice_fakes::Fakes;
+    use sluice_seams::{Checkout, RunKind, Tests};
+
+    const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\n\n\
+                          [preview]\ncommand = \"make preview\"\n";
+
+    /// The release apart from the passes records up a preview whose command
+    /// ended well, asked for with no command of sluice run after it.
+    #[test]
+    fn the_release_records_a_preview_up() {
+        let f = Fakes::new();
+        f.world.hold_runs(true);
+        let rev = f.world.init("main", &[(".config/sluice.toml", POLICY)]);
+        let s = Sluice::new(f.seams(), &f.clock);
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None).unwrap();
+        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap();
+        f.world.complete_all();
+
+        let released = super::release(&s);
+        assert!(released.refused.is_empty(), "{:?}", released.refused);
+        let up = f.checkout.previews().unwrap();
+        assert_eq!(up.len(), 1);
+        assert_eq!(up[0].name, made.name);
+        assert!(up[0].up.is_some(), "{up:?}");
+    }
 }

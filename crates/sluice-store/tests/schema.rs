@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::v1;
+use sluice_store::events::{v1, v2};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -53,12 +53,16 @@ fn the_generated_rust_is_what_weir_writes() {
 #[test]
 fn an_event_added_to_the_schema_alone_fails_the_check() {
     let copy = tempfile::tempdir().unwrap();
-    let v1 = copy.path().join("v1");
-    std::fs::create_dir(&v1).unwrap();
-    for entry in std::fs::read_dir(schema().join("v1")).unwrap() {
-        let entry = entry.unwrap();
-        std::fs::copy(entry.path(), v1.join(entry.file_name())).unwrap();
+    for version in std::fs::read_dir(schema()).unwrap() {
+        let version = version.unwrap();
+        let to = copy.path().join(version.file_name());
+        std::fs::create_dir(&to).unwrap();
+        for entry in std::fs::read_dir(version.path()).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
     }
+    let v1 = copy.path().join("v1");
     std::fs::write(
         v1.join("Withdrawn.schema.json"),
         r##"{
@@ -88,7 +92,12 @@ fn an_event_added_to_the_schema_alone_fails_the_check() {
 
 /// An event's file of version 1, read as JSON.
 fn file(event: &str) -> Value {
-    let path = schema().join(format!("v1/{event}.schema.json"));
+    file_of(1, event)
+}
+
+/// An event's file of version `version`, read as JSON.
+fn file_of(version: u32, event: &str) -> Value {
+    let path = schema().join(format!("v{version}/{event}.schema.json"));
     serde_json::from_slice(&std::fs::read(&path).unwrap())
         .unwrap_or_else(|error| panic!("{} is no JSON: {error}", path.display()))
 }
@@ -107,7 +116,13 @@ fn files() -> Vec<String> {
 
 /// Reads each of an event's examples through `T` and writes it back.
 fn reads_and_writes_back<T: Event>(event: &str) {
-    let examples = file(event)["examples"]
+    reads_and_writes_back_of::<T>(1, event);
+}
+
+/// Reads each of an event's examples of version `version` through `T`
+/// and writes it back.
+fn reads_and_writes_back_of<T: Event>(version: u32, event: &str) {
+    let examples = file_of(version, event)["examples"]
         .as_array()
         .cloned()
         .unwrap_or_default();
@@ -153,6 +168,15 @@ fn each_example_reads_and_writes_back() {
     reads_and_writes_back::<v1::Judged>("Judged");
     reads_and_writes_back::<v1::Landed>("Landed");
     reads_and_writes_back::<v1::Submitted>("Submitted");
+}
+
+/// Each preview event's examples, in version 2, read as its schema gives
+/// them, and write back the same.
+#[test]
+fn each_preview_events_examples_read_back() {
+    reads_and_writes_back_of::<v2::PreviewStarted>(2, "PreviewStarted");
+    reads_and_writes_back_of::<v2::PreviewUp>(2, "PreviewUp");
+    reads_and_writes_back_of::<v2::PreviewEnded>(2, "PreviewEnded");
 }
 
 #[test]

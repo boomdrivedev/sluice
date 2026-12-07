@@ -66,6 +66,14 @@ fn help(args: &[&str]) -> String {
     }
 }
 
+/// The preview command's help names the drive the preview belongs to.
+#[test]
+fn preview_help_names_its_drive() {
+    let text = help(&["preview", "--help"]);
+    assert!(text.contains("--drive <ID>"), "{text}");
+    assert!(text.contains("The drive the preview belongs to"), "{text}");
+}
+
 #[test]
 fn submit_help_lists_the_exits_and_not_the_telemetry_flags() {
     let text = help(&["submit", "--help"]);

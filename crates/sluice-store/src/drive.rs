@@ -756,4 +756,63 @@ mod tests {
             stores.shut().await;
         });
     }
+
+    /// A store that a sluice of version 1 made, with its five tables,
+    /// opens with the table of previews added: LiveStore makes its tables
+    /// again from its event log, and every row stays.
+    #[test]
+    fn a_store_of_version_1_opens_with_the_previews_table() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let submitted = Event::Submitted(v1::Submitted {
+                repository: v1::Repository("o/r".into()),
+                branch: v1::Branch("main".into()),
+                submission: v1::Submission(4),
+                head: v1::Revision("3f2a9c1e5b7d4f6a8c0e2b4d6f8a0c2e4b6d8f0a".into()),
+                work: "feature/store".into(),
+                agent: "claude".into(),
+                subject: None,
+                after: Vec::new(),
+                priority: 0,
+                attempt: 1,
+                submitted_at: "2026-11-30T09:15:00Z".into(),
+            });
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_1()),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            earlier
+                .commit(vec![submitted.into(), landed("o/r").into()])
+                .await
+                .unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let s = stores.clone();
+            let read = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    let count = |table: &str| {
+                        s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
+                            .map(|rows| rows[0]["n"].as_i64().unwrap())
+                    };
+                    Ok::<_, anyhow::Error>((
+                        count("submissions")?,
+                        count("landings")?,
+                        count("previews")?,
+                    ))
+                })
+                .await
+                .unwrap();
+            assert_eq!(read, (1, 1, 0), "submissions, landings and previews");
+            stores.shut().await;
+        });
+    }
 }

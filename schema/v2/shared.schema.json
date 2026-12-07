@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "What version 2's events share: the repository and branch each names, a commit, and a preview's id.",
+  "$defs": {
+    "repository": {
+      "description": "The repository, as sluice names it: owner/name from the address of its origin, else its folder's name.",
+      "type": "string",
+      "pattern": "^[^/]+(/[^/]+)?$"
+    },
+    "branch": {
+      "description": "The branch that sluice lands work on, by its name in git.",
+      "type": "string",
+      "minLength": 1
+    },
+    "revision": {
+      "description": "A commit, by its full id: 40 hexadecimal digits for SHA-1, or 64 for SHA-256.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "preview": {
+      "description": "A preview, by the id sluice gives it when it makes the preview: a UUID of version 4, hyphenated and in lower case.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

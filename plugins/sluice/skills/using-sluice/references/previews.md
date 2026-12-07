@@ -20,6 +20,9 @@ preview/2eb676c8e45d of feature/x at 2eb676c: starting
   kept.
 - Asking again for the same revision returns the same preview and starts
   nothing.
+- `--drive <id>` names the drive the preview belongs to, as its caller names
+  it; its start, up and end go to that drive's store. With none, they go to
+  `local`. Asking again keeps the drive it was made with.
 - `--wait` returns once the command has ended (exit `1` if it failed);
   `--json` prints one document with `name`, `state`, `addresses`, `ports`,
   `names`, and `output` when failed.

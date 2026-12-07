@@ -279,8 +279,20 @@ combination under test, a combination's result, a blame or a landing.
 Each names its repository and its branch, in the log's order. A
 submission and its blame go to its own drive's store. A combination, its
 result and its landing go once to the store of each drive among its
-submissions. The store holds nothing else: no path on the host, no
-session, no task's output and no file of the repository.
+submissions.
+
+Each preview that sluice starts belongs to the drive that its
+`sluice preview --drive <id>` names, and its events go to that drive's
+store, or to `sluice_local` where it names none. The host process adds a
+start once the preview's command starts, an up once sluice first reads
+that the command exited 0, and an end once sluice lets the preview go,
+naming how: `released`, `failed`, `gone` or `accepted`. Each names the
+repository and the preview's id, which sluice gives the preview when it
+makes it. No event holds the preview's checkout, its ports or what its
+command printed.
+
+The store holds nothing else: no path on the host, no session, no task's
+output and no file of the repository.
 
 The host process alone opens each store, and keeps it open for as long
 as it runs. It shuts each store before it ends and before it hands over
@@ -303,8 +315,9 @@ and the next write tries again. `sluice_local` never syncs, and reads no
 Every reader still reads the branch's state, and each round still
 decides from it. A write to the store that fails leaves the branch's
 write standing, and the host process says so in `host/log`, naming the
-store and the branch. Removing `host/stores/` loses nothing sluice
-reads.
+store and the branch; for a preview's event, it leaves the preview as it
+is, and names the store and the preview. Removing `host/stores/` loses
+nothing sluice reads.
 
 ## A branch whose state is on its remote
 

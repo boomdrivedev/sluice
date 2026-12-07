@@ -294,6 +294,7 @@ pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::
         Some(Command::Preview {
             branch,
             revision,
+            drive,
             wait,
             json,
         }) => Request::Preview {
@@ -303,6 +304,7 @@ pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::
             otel: otel.clone(),
             branch: branch.clone(),
             revision: revision.clone(),
+            drive: drive.clone(),
             wait: *wait,
             json: *json,
         },
