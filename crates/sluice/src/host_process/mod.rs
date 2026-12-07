@@ -60,6 +60,7 @@ pub mod environment;
 pub mod folder;
 pub mod index;
 pub mod joined;
+pub mod no_queue;
 pub mod pass;
 pub mod protection;
 pub mod protocol;
@@ -2479,6 +2480,12 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
                 pass: None,
             });
         return send(&mut writer, &Answer::Output(output)).await;
+    }
+    // A listing of previews and a wait start no queue: of a repository
+    // that has none on this host, each is answered so before any hook is
+    // put back or anything bound (`a-read-of-sluice-changes-nothing`).
+    if let Some(answer) = no_queue::answer(hosting, &request).await {
+        return send(&mut writer, &answer).await;
     }
     // `sluice host` puts back the hook in each repository it binds for a
     // change, by its own path; a read has it put back none.

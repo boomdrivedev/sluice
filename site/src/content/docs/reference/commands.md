@@ -26,7 +26,7 @@ sidebar:
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
 | `sluice release` | Release this worktree: run the policy's release command, end what its runs left running, and free its ports. The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
 | `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--wait` returns once its command has ended; `--json` for scripts. |
-| `sluice previews` | Every preview on the host, with its addresses and state, as sluice's host process answers it ([below](#changes)). `--json` for scripts. |
+| `sluice previews` | Every preview on the host, with its addresses and state, as sluice's host process answers it ([below](#changes)). In a repository with no queue on this host, it says so and starts none. `--json` for scripts. |
 | `sluice release <name>` | Release a preview, by its name or its revision: its release command runs, its checkout goes, its ports and names are free. Given a checkout held because its release failed, `sluice/try/<branch>/<n>`, run its release once more. `--accept-failure` frees either without running the release command. `--json` for scripts. |
 | `sluice branch create <branch> --from <branch>` | Make a branch sluice lands on, such as a feature branch, at another such branch's current revision: on its remote when its policy names one. `--json` for scripts. |
 | `sluice branch delete <branch>` | Delete it once its work has landed into `main`, or the branch `--into` names, and nothing is queued on it. `--json` for scripts. |
@@ -2073,7 +2073,13 @@ sluice's host process makes each change: a submit, `sluice amend`,
 a checkout held because its release failed, `sluice branch create`,
 `accept` and `delete`, and `sluice protect`. It answers `sluice
 previews` the same way, since listing the previews frees each one whose
-checkout is gone. The command sends
+checkout is gone. Neither `sluice previews` nor `sluice wait` starts a
+queue. In a repository whose queue the host process doesn't hold, the
+listing says `no previews: this repository has no queue on this host`
+and exits `0`, printing `[]` with `--json`, and a wait says there is
+nothing to wait for and exits `1`. Neither changes anything there. A
+submit, `sluice exec`, `sluice preview` or another change starts the
+queue. The command sends
 its folder, its arguments, `SLUICE_AGENT`, the terminal pane it runs in
 and `TRACEPARENT` to the host process, starting it where none answers,
 and prints what the host process answers, with its exit code, as a
