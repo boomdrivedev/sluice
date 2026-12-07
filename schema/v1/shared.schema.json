@@ -20,7 +20,8 @@
     "submission": {
       "description": "A submission, by the number that the branch's records give it.",
       "type": "integer",
-      "minimum": 1
+      "minimum": 1,
+      "maximum": 9007199254740991
     }
   }
 }
