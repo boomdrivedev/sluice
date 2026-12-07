@@ -1,0 +1,4 @@
+{"format": "weir-delivery/1", "key": "6:landed", "readers": ["change/a-preview-is-recorded-in-sluices-store"], "message": "[sluice] #6 landed on bolt/sluice-records-each-preview-in-its-store as 9580d10.", "recorded_at": "2026-12-07T22:47:59Z", "expires_at": "2026-12-14T22:47:59Z"}
+{"format": "weir-handover/1", "key": "6:landed", "reader": "change/a-preview-is-recorded-in-sluices-store", "by": "inbox", "at": "2026-12-07T22:48:07Z"}
+{"format": "weir-confirmation/1", "key": "6:landed", "reader": "change/a-preview-is-recorded-in-sluices-store", "at": "2026-12-07T22:48:14Z"}
+{"format": "weir-known/1", "reader": "change/a-preview-is-recorded-in-sluices-store", "known_at": "2026-12-07T22:48:14Z"}

@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 6,
+  "branch": "bolt/sluice-records-each-preview-in-its-store",
+  "head": "cfca4b3772d1704a4b07da94420cf46ab2b1393b",
+  "from": {
+    "agent": "change/a-preview-is-recorded-in-sluices-store",
+    "worktree": "change/a-preview-is-recorded-in-sluices-store",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--a-preview-is-recorded-in-sluices-store",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-07T22:45:31Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "372e0c963c83655b5d5028331df07151108cd89a",
+    "on": "cb626b81bd6b513829ca02d5b28a011cf20aa574",
+    "submissions": [
+      6
+    ]
+  },
+  "result": "passed",
+  "landed_as": "9580d10e0d487699beb948e2b9c531ee20fad593",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 124000
+}
