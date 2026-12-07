@@ -114,6 +114,7 @@ fn call_of(request: Request) -> Option<Call> {
             otel,
             branch,
             revision,
+            drive,
             wait,
             json,
         } => (
@@ -126,6 +127,7 @@ fn call_of(request: Request) -> Option<Call> {
             Command::Preview {
                 branch,
                 revision,
+                drive,
                 wait,
                 json,
             },

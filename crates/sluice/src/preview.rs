@@ -20,6 +20,9 @@ use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED};
 pub struct Ask<'a> {
     pub branch: String,
     pub revision: String,
+    /// The drive the preview belongs to, as its caller named it
+    /// (`a-previews-drive-is-the-one-its-caller-names`).
+    pub drive: Option<String>,
     /// Return once the command has ended, not once it has started.
     pub wait: bool,
     pub json: bool,
@@ -210,7 +213,7 @@ impl Ask<'_> {
         if existing.is_none() {
             let (place, preview) = {
                 let _lock = seams.state.wait_lock(&self.branch)?;
-                s.make_preview(&plan, None)?
+                s.make_preview(&plan, self.drive.as_deref())?
             };
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it

@@ -62,6 +62,7 @@ fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
 fn the_arguments() {
     assert!(Cli::try_parse_from(["sluice", "preview", BRANCH]).is_err());
     assert!(Cli::try_parse_from(["sluice", "preview", BRANCH, "abc", "--wait", "--json"]).is_ok());
+    assert!(Cli::try_parse_from(["sluice", "preview", BRANCH, "abc", "--drive", "d1"]).is_ok());
     assert!(Cli::try_parse_from(["sluice", "previews", "--json"]).is_ok());
     assert!(Cli::try_parse_from(["sluice", "release", "preview/abc"]).is_ok());
     assert!(Cli::try_parse_from(["sluice", "release", "--worktree", "w"]).is_ok());
@@ -368,4 +369,66 @@ fn a_waited_preview_is_recorded_up() {
     assert_eq!(code, LANDED, "{out}");
     assert!(out.contains(": up\n"), "{out}");
     assert!(f.world.live_previews()[0].up.is_some());
+}
+
+/// The preview's record names the drive its asking names, as it was given
+/// (`a-previews-drive-is-the-one-its-caller-names`).
+#[test]
+fn a_preview_keeps_the_drive_it_names() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    let drive = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--drive", drive]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.live_previews()[0].drive.as_deref(), Some(drive));
+}
+
+/// A preview asked for with no drive names none.
+#[test]
+fn a_preview_with_no_drive_names_none() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.live_previews()[0].drive, None);
+}
+
+/// A preview asked for again with another drive, once its command has
+/// started, is the same preview, whose record still names its first drive.
+#[test]
+fn asking_again_keeps_the_first_drive() {
+    let f = setup();
+    f.world.hold_runs(true);
+    let rev = f.world.tip(BRANCH);
+    sluice(&f, &["preview", BRANCH, rev.as_str(), "--drive", "d1"]);
+    let first = f.world.live_previews()[0].clone();
+    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--drive", "d2"]);
+    assert_eq!(code, LANDED, "{out}");
+    let previews = f.world.live_previews();
+    assert_eq!(previews.len(), 1);
+    assert_eq!(previews[0].drive.as_deref(), Some("d1"));
+    assert_eq!(previews[0].id, first.id);
+}
+
+/// A drive that is not of a drive's form is a command line sluice cannot
+/// read: the binary exits 64 with weir's words, which name the drive, and
+/// no checkout is made and no port taken.
+#[test]
+fn a_preview_drive_not_of_a_drives_form_is_refused() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    for drive in ["a/b", ""] {
+        let args = ["sluice", "preview", BRANCH, rev.as_str(), "--drive", drive];
+        let refused = match Cli::try_parse_from(args) {
+            Ok(_) => panic!("{args:?} read"),
+            Err(e) => e,
+        };
+        // The binary exits USAGE for any line it cannot read that asks for
+        // no help and no version.
+        assert_ne!(refused.exit_code(), 0, "{refused}");
+        let named = format!("the drive `{drive}` is not a drive's id");
+        assert!(refused.to_string().contains(&named), "{named} in {refused}");
+    }
+    assert!(f.world.live_previews().is_empty());
+    assert!(f.world.requests().is_empty());
 }
