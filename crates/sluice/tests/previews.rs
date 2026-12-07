@@ -339,3 +339,33 @@ fn a_removed_checkout_is_freed_by_the_next_listing() {
     assert_eq!(f.world.gone_releases().len(), 1);
     assert!(f.world.preview_releases().is_empty());
 }
+
+/// A preview asked for without `--wait` returns while its command runs; the
+/// next `sluice previews` after its command ends well records it up, once
+/// (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
+#[test]
+fn a_preview_up_is_recorded_by_the_next_listing() {
+    let f = setup();
+    f.world.hold_runs(true);
+    let rev = f.world.tip(BRANCH);
+    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    assert_eq!(f.world.live_previews()[0].up, None, "still starting");
+    f.world.complete(&rev);
+    let (_, out) = sluice(&f, &["previews"]);
+    assert!(out.contains(": up\n"), "{out}");
+    let up = f.world.live_previews()[0].up.clone().expect("recorded up");
+    sluice(&f, &["previews"]);
+    assert_eq!(f.world.live_previews()[0].up, Some(up), "recorded once");
+}
+
+/// A preview waited for is recorded up before `sluice preview` prints it.
+#[test]
+fn a_waited_preview_is_recorded_up() {
+    let f = setup();
+    let rev = f.world.tip(BRANCH);
+    let (code, out) = sluice(&f, &["preview", BRANCH, rev.as_str(), "--wait"]);
+    assert_eq!(code, LANDED, "{out}");
+    assert!(out.contains(": up\n"), "{out}");
+    assert!(f.world.live_previews()[0].up.is_some());
+}
