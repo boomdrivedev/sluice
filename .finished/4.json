@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 4,
+  "branch": "bolt/sluices-comments-say-their-point-plainly",
+  "head": "321389167fbff34166b2b330c8f317bc9fa2bc78",
+  "from": {
+    "agent": "chore/sluices-comments-say-their-point",
+    "worktree": "chore/sluices-comments-say-their-point",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/chore--sluices-comments-say-their-point",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-07T00:31:12Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "23db499a27b6e1aaea3437cf8f6485ab22fe1554",
+    "on": "ca08f2a97a5dab23a86baa9f8ffa4a0e535062cc",
+    "submissions": [
+      4
+    ]
+  },
+  "result": "passed",
+  "landed_as": "6fa4dc7abd00b04c77fef1458842fe63ae314937",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 123000
+}
