@@ -1,17 +1,17 @@
 //! sluice's store against the cloud, served in its local stage from a
-//! checkout of the cloud by `cloud.sh`, which `store:cloud` runs (the change
-//! `sluices-store-syncs-a-landing-live`, design decision 8; spec "A landing
-//! reaches the cloud"). The test is ignored unless named, and reads the
-//! cloud's origin from `SLUICE_STORE_ORIGIN`. The stage's stand-in member
-//! makes a drive and takes two attach codes through the cloud's own routes,
-//! and each host's key is kept in a store in memory, so the run needs no
-//! credential and touches no keychain.
+//! checkout of the cloud by `cloud.sh`, which `store:cloud` runs: a landing
+//! reaches the cloud, and a second host's store holds it. The test is
+//! ignored unless named, and reads the cloud's origin from
+//! `SLUICE_STORE_ORIGIN`. The stage's stand-in member makes a drive and
+//! takes two attach codes through the cloud's own routes, and each host's
+//! key is kept in a store in memory, so the run needs no credential and
+//! touches no keychain.
 //!
 //! It keeps a harness of its own, its runtime and its temporary folders,
-//! and does not take weir's test kit: it needs real time and a store that
-//! syncs with the cloud over real sockets, and the kit's clock is paused and
-//! its store never syncs (the change `sluice-runs-on-the-residents-skeleton`,
-//! design "Each test takes the kit").
+//! and does not take weir's test kit, as sluice's other tests do
+//! (`weir-residents-kit-makes-a-unit-test-the-easy-test`): it needs real
+//! time and a store that syncs with the cloud over real sockets, and the
+//! kit's clock is paused and its store never syncs.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

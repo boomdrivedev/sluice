@@ -1,12 +1,9 @@
 //! Whole lives of submissions through sluice's core over the fakes, its
 //! records `Recorded` with the stores of a host folder in the kit's state
-//! folder, on the kit's tasks: the store holds
-//! each life's events in order, each as the branch's records hold it (the
-//! change `sluice-keeps-a-store-for-each-drive-its-host-serves`, spec "A
-//! whole life in order" and each event's requirement), and each drive's
-//! store the events of the submissions that name it (the change
-//! `sluices-store-syncs-a-landing-live`, spec "One drive" and "Two drives
-//! in one combination").
+//! folder, on the kit's tasks: the store holds each life's events in order,
+//! each as the branch's records hold it, and each drive's store the events
+//! of the submissions that name it, a combination's events in the store of
+//! each drive its submissions name.
 
 use std::sync::Arc;
 
@@ -173,10 +170,9 @@ fn pair(name: &str, named: Value) -> (String, Value) {
     (name.to_string(), named)
 }
 
-/// Spec "One drive": two submissions that name the drive `d1`, tested
-/// together and landed, put each one's `v1.Submitted`, then one
-/// `v1.Combined`, one `v1.Judged` and one `v1.Landed`, in `sluice_d1`, and
-/// nothing in `sluice_local`.
+/// Two submissions that name the drive `d1`, tested together and landed,
+/// put each one's `v1.Submitted`, then one `v1.Combined`, one `v1.Judged`
+/// and one `v1.Landed`, in `sluice_d1`, and nothing in `sluice_local`.
 #[test]
 fn two_submissions_of_one_drive_land_in_its_store() {
     in_life(BATCHED, |life| {
@@ -198,10 +194,9 @@ fn two_submissions_of_one_drive_land_in_its_store() {
     });
 }
 
-/// Spec "Two drives in one combination": a submission that names `d1` and
-/// one that names none, tested together and landed, put each one's
-/// `v1.Submitted` in its own drive's store, and the combination's three
-/// events once in each.
+/// A submission that names `d1` and one that names none, tested together
+/// and landed, put each one's `v1.Submitted` in its own drive's store, and
+/// the combination's three events once in each.
 #[test]
 fn a_combination_of_two_drives_lands_in_both_stores() {
     in_life(BATCHED, |life| {
