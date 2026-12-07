@@ -1,18 +1,16 @@
-# One line a source printed, read whole by the one jq the reader runs for it
-# (D8), with the repository's told list and learned worktrees as it found
+# One line a source printed, read whole by the one jq the reader runs for
+# it, with the repository's told list and learned worktrees as it found
 # them. Run with -R on the line, and:
 #   $hr      the host and repository, tab between, whose files these are,
 #            or "" before the reader knows;
 #   $told    the told list's text, "" where there is none: a first sight;
 #   $paths   the learned worktrees' text.
 # Prints `worktree` with the folder, its repository ("" for none) and the
-# line's worktree as JSON, for the line of a worktree the source follows
-# (the change `sluices-clients-reach-sluice-host-alone`);
+# line's worktree as JSON, for the line of a worktree the source follows;
 # `forecast` with the worktree, the branch, the result (`clean`,
 # `conflicts` or `none`), the head forecast and the conflict's entries
-# and paths as JSON, for a forecast the source sent (the change
-# `sluices-herdr-plugin-leaves-no-process-and-forecasts-from-its-subscription`,
-# D2); `bad` for a line it cannot read as sluice/overview@1; `folder`
+# and paths as JSON, for a forecast the source sent; `bad` for a line it
+# cannot read as sluice/overview@1; `folder`
 # with the line's folder and how its repository stands for a line of a
 # source that names its folders (`unset` where sluice is not set up there
 # or the repository is gone, which takes the folder off the subscription;
@@ -24,8 +22,7 @@
 #   conflict <id> <branch> <paths>
 #   landed <id> <branch> <worktree> <revision>
 # A submission's worktree and a blame's tests come from the document:
-# `submissions[].from.path`, `recent_paths` and `recent_failed` (the
-# change `the-plugins-hold-one-subscription-each`, D3).
+# `submissions[].from.path`, `recent_paths` and `recent_failed`.
 # Fields are tab-separated; no field holds a control character.
 include "words";
 
@@ -35,8 +32,8 @@ def last_line: if type == "string"
   then ([splits("\n") | select(test("\\S"))] | last // "") | sub("^\\s+"; "") | sub("\\s+$"; "")
   else "" end;
 
-# Each run of control characters in a subject made one space (26), before
-# control characters go, which would join its lines into one.
+# Each run of control characters in a subject made one space, before control
+# characters go, which would join its lines into one.
 def spaced: if type == "string" then gsub("\\p{Cc}+"; " ") else . end;
 
 def release_failed: if (.release_failed | type) == "object" then .release_failed.failed |= last_line else del(.release_failed) end;
@@ -73,7 +70,7 @@ def records: (.branches | length) + (.sessions | length) > 0;
 | ($raw | if type == "object" and (.folder | type) == "string" then .folder | gsub("[[:cntrl:]]"; "") else null end) as $folder
 | ($raw | [normalized] | first) as $d
 # A folder sluice is not set up in, or whose repository is gone: no
-# document to keep (D4).
+# document to keep.
 | if ($raw | type) == "object" and ($raw.worktree | type) == "object" and ($raw.worktree.folder | type) == "string" then
     $raw.worktree as $w
     | ["worktree", $w.folder, ($w.repository | if type == "string" then . else "" end), ($w | tojson)] | row

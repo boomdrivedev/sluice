@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # PreToolUse on Bash: refuse a push, merge or ref update onto a branch
-# sluice protects, naming `sluice submit` instead (rule core.4). sluice's
-# own git hook refuses local updates already; this says why before git
-# does, and covers a push to the remote and `gh pr merge`, which the local
-# hook never sees. sluice's host process judges the call, through `sluice
-# guard`; anything it cannot read is let through, and the git hook and the
-# forge's ruleset still stand (the change
-# `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
-# asks sluice host through `sluice guard`").
+# sluice protects, naming `sluice submit` instead
+# (`a-session-submits-a-head-and-never-moves-a-branch`). sluice's own git
+# hook refuses local updates already; this says why before git does, and
+# covers a push to the remote and `gh pr merge`, which the local hook never
+# sees. sluice's host process judges the call, through `sluice guard`
+# (`the-guards-judgment-runs-in-sluice-host`); anything it cannot read is
+# let through, and the git hook and the forge's ruleset still stand.
 #
 # bash 3.2. A call that names no push, merge, ref update or pull request
 # merge starts no program: the input is read and tested with the shell's

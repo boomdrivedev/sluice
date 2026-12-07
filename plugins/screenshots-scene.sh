@@ -41,10 +41,9 @@ teardown() {
     kill "$(cat "$dir/$p.pid")" 2>/dev/null || true
     rm -f "$dir/$p.pid"
   done
-  # sluice's host process for the scene's state (135), which the commands
-  # above started: while the queue has work in play it lives on and
-  # starts runs, so it ends before anything is removed. Its pid is in its
-  # version file.
+  # sluice's host process for the scene's state, which the commands above
+  # started: while the queue has work in play it lives on and starts runs,
+  # so it ends before anything is removed. Its pid is in its version file.
   local pid
   pid=$(jq -r '.pid // empty' "$dir/state/sluice/host/version" 2>/dev/null || true)
   if [ -n "$pid" ]; then
@@ -116,8 +115,8 @@ export GIT_CONFIG_GLOBAL=$ROOT/gitconfig GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROM
 unset GIT_ASKPASS SSH_ASKPASS
 export XDG_STATE_HOME=$ROOT/state XDG_CONFIG_HOME=$ROOT/config
 # The directory standing for the user's, where each checkout's scratch is
-# made (35), inside the scene: the gate's sandbox lets --check write no
-# other, and --teardown removes it with the scene.
+# made, inside the scene: the gate's sandbox lets --check write no other,
+# and --teardown removes it with the scene.
 export SLUICE_USER_SCRATCH=$ROOT/scratch
 # The host's bound, the same on every machine the scene is built on: two runs, one of them the agent's check.
 mkdir -p "$XDG_CONFIG_HOME/sluice"
@@ -218,7 +217,8 @@ until_done() { # until_done <id>: rounds until the submission has landed or fail
   done
 }
 
-# History: one blamed, then one landed, which widens the window the blame narrowed back to two (13).
+# History: one blamed, then one landed, which widens the window the blame narrowed back to two
+# (`a-branchs-window-grows-on-a-pass-and-shrinks-on-a-failure`).
 A=$(submit coupon-codes "api: coupon codes" sh -c 'echo "coupons" >>api/README.md; echo "expected 10.00, got 9.99" >fail/api-test')
 until_done "$A"
 B=$(submit cart-totals "web: cart totals round to the cent" sh -c 'echo "totals" >>web/README.md')
@@ -272,8 +272,8 @@ done) </dev/null >>"$ROOT/driver.log" 2>&1 &
 echo $! >"$ROOT/driver.pid"
 
 # Ready: the check as above; #C under test alone with three tasks passed and one running, #D queued, so the agent's
-# check holds the queue back; the blame and the landing recent. The room is read by its four counts alone, beside
-# which it names the runs waiting, the turn and each repository's runs (150).
+# check holds the queue back; the blame and the landing recent. The room is read by its four counts alone, beside which
+# it names the runs waiting, the turn and each repository's runs.
 ready() {
   checking && sluice overview --json | jq -e --argjson c "$C" --argjson d "$D" --argjson a "$A" --argjson b "$B" '
     (.room | {bound, queue, sessions, reserve}) == {bound: 2, queue: 1, sessions: 1, reserve: 0} and

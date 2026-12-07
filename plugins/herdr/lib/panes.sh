@@ -2,12 +2,11 @@
 # herdr's panes as the plugin needs them: each with its folder, the top of
 # the worktree it is in, that worktree's repository, and the branch its
 # `sluice_branch` token names, which any source may set; with --front,
-# whether it is the pane in front of the user (it, its tab and its
-# workspace all focused). A folder's top and repository come from its
-# worktree's line, which the source that follows it sends and the reader
-# keeps in the state's worktrees/; a folder whose line has not come has
-# neither, and the next line fills them in. No git runs (the change
-# `sluices-clients-reach-sluice-host-alone`). Sourced.
+# whether it is the pane in front of the user (it, its tab and its workspace
+# all focused). A folder's top and repository come from its worktree's line,
+# which the source that follows it sends and the reader keeps in the state's
+# worktrees/; a folder whose line has not come has neither, and the next
+# line fills them in. No git runs. Sourced.
 
 nl_p='
 '
@@ -72,7 +71,7 @@ put_panes() {
 }
 
 # Read the panes of the server in the environment and keep them in its
-# folder $1 (D6), replaced only when they changed; 1, and nothing kept,
+# folder $1, replaced only when they changed; 1, and nothing kept,
 # when herdr does not list them.
 keep_panes() {
   kp_p=$(panes_json) || return 1

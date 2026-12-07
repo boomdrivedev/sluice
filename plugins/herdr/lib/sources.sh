@@ -5,7 +5,7 @@
 # each source {name, command, folders}; a line outside the subset is
 # logged with its number and the default is printed instead. A file that
 # names the former key `each_repository` is refused: it prints no source,
-# and {"refused": "<the error>"} for the watcher to say (D5). Sourced,
+# and {"refused": "<the error>"} for the watcher to say. Sourced,
 # never run.
 
 default_sources='{"ahead_check":true,"sources":[{"name":"local","command":["sluice","overview","--json","--watch","--stdin"],"folders":true}]}'

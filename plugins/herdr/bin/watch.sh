@@ -1,29 +1,26 @@
 #!/bin/sh
 # shellcheck disable=SC1091,SC2154,SC2016 # jq programs; common.sh, sourced, sets root, lib, state, server and config.
-# The plugin's one watcher for all of a user's herdr servers on a host
-# (0094). `--ensure` registers the server in its environment and wakes the
+# The plugin's one watcher for all of a user's herdr servers on a host.
+# `--ensure` registers the server in its environment and wakes the
 # lease's watcher where it lives and runs this plugin folder and version,
 # else becomes the watcher itself: the command herdr started, herdr's own
 # child for its life, which ends when that herdr server ends, and asks
-# another server it serves to start the next watcher (the change
-# `sluices-herdr-plugin-leaves-no-process-and-forecasts-from-its-subscription`,
-# D1; `nothing-detached@f807c7f5fcea`). `--register`, a popup's, registers
+# another server it serves to start the next watcher
+# (`nothing-detached@f807c7f5fcea`). `--register`, a popup's, registers
 # and wakes the watcher, and where none runs has the herdr server start
-# one by the plugin's action `watch`; it never becomes the watcher. Running, it
-# finds the repositories every server's panes
-# are in, and runs each source once, its command and its reader,
-# document.sh (D7). A source that names its folders, the default one among
-# them, is told each repository's folder on its input, `add <folder>`, and
-# `remove <folder>` once no pane of any server is in it: one subscription
-# for every repository (the change `the-plugins-hold-one-subscription-each`,
-# D1, D2). The first such source also follows the worktree of each folder
-# a pane is in, `worktree <folder>`, and its reader keeps each worktree's
-# line, from which the panes' repositories, tops and heads are read; no git
-# runs (the change `sluices-clients-reach-sluice-host-alone`). It keeps
-# each server's sidebar, the forecasts and the tab-bar segment's lines
-# current, until it serves no server.
+# one by the plugin's action `watch`; it never becomes the watcher.
+# Running, it finds the repositories every server's panes are in, and
+# runs each source once, its command and its reader, document.sh. A
+# source that names its folders, the default one among them, is told each
+# repository's folder on its input, `add <folder>`, and `remove <folder>`
+# once no pane of any server is in it: one subscription for every
+# repository. The first such source also follows the worktree of each
+# folder a pane is in, `worktree <folder>`, and its reader keeps each
+# worktree's line, from which the panes' repositories, tops and heads are
+# read; no git runs. It keeps each server's sidebar, the forecasts and the
+# tab-bar segment's lines current, until it serves no server.
 # Between changes it waits on its tick's one sleep, and a tick forks
-# nothing unless the shell's own tests find a change (D4, D5); it tests no
+# nothing unless the shell's own tests find a change; it tests no
 # worktree's head, which moves as a worktree's line.
 # `--ticks N` stops it after N ticks, the first at its start (the tests).
 set -u
@@ -41,7 +38,7 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/herdr-plugin.toml")
 
 # The lease, read by the shell alone: the pid of the watcher holding it,
 # that process's identity (lib/procs.sh), and the plugin folder and version
-# it runs, so a reinstall replaces it (D1). Nothing renews it.
+# it runs, so a reinstall replaces it. Nothing renews it.
 read_lease() {
   lpid=
   lid=
@@ -73,15 +70,14 @@ ours() {
   held && [ "$lroot" = "$root" ] && [ "$lversion" = "$version" ]
 }
 
-# Register the server in the environment (D2): its socket's path, its
+# Register the server in the environment: its socket's path, its
 # herdr, and a hard link to its socket where the filesystem allows one,
 # which tells a server started later at the same path from it. A server is
 # served while its folder holds `socket`. One registered at a socket other
 # than its link's is another server, which starts with nothing set, so the
 # watcher sets every token in it. Under the lock, so a watcher dropping
 # the server at that moment cannot remove what is written. `due`, written
-# after `socket`, is the watcher's marker that the server asked to be read
-# (D4).
+# after `socket`, is the watcher's marker that the server asked to be read.
 register() {
   take_lock || return 1
   mkdir -p "$server"
@@ -99,7 +95,7 @@ register() {
 
 # The tab-bar segment runs from the host's state, which outlives a
 # reinstall; the plugin's own directory does not. The watcher refreshes the
-# copy as it starts, and an ensure leaves it (D12). The segment reads the
+# copy as it starts, and an ensure leaves it. The segment reads the
 # folders and the lines the watcher writes beside it, and runs nothing.
 # Each file replaced in one step, since herdr may be running it.
 copy_segment() {
@@ -113,7 +109,7 @@ case ${1:-} in
 --ensure | --register)
   register
   touch "$state/nudge"
-  # The lease's watcher, woken, reads this server's panes at once (D4).
+  # The lease's watcher, woken, reads this server's panes at once.
   if ours && kill -USR1 "$lpid" 2>/dev/null; then exit 0; fi
   if [ "$1" = --register ]; then
     # None runs: the herdr server starts one as its own child, by the
@@ -238,11 +234,11 @@ mkdir -p "$runs"
 
 # A former version's state of the host: the reads of whether a repository
 # had records, and the blamed tests it learned from sluice, which the
-# documents carry now (D3, D4).
+# documents carry now.
 rm -rf "$state/probe" "$state/failed"
 
 # A former version's watchers, one for each server, each with its lease
-# and state in its server's folder (D11). Their leases go now, each under
+# and state in its server's folder. Their leases go now, each under
 # its own lock, so each gives way within its second; once every holder has
 # ended, or after two ticks, the sources a killed one listed are ended by
 # their identity and each server's former folders go, its watch.log kept.
@@ -329,7 +325,7 @@ unregister() {
 # What a reading of the panes of the server in folder $1, made through
 # `as`, said of it, by its status $2: 3, no answer (herdr did not list
 # them), else an answer. One that has not answered twice in a row is
-# dropped, under the lock where it can be had, and 1 returned (D2).
+# dropped, under the lock where it can be had, and 1 returned.
 answered() {
   an_k=${1##*/}
   if [ "$2" -ne 3 ]; then
@@ -351,7 +347,7 @@ answered() {
 # another's is dropped under the lock, if it still is, so a server
 # registered again at that moment is kept. A server with no socket's path,
 # the tests' stand-in run outside herdr, is asked for its panes, since
-# nothing else can tell it gone (D2).
+# nothing else can tell it gone.
 check_servers() {
   for c in "$state"/servers/*; do
     [ -f "$c/socket" ] || continue
@@ -370,7 +366,7 @@ check_servers() {
 }
 
 # The watcher lives while it serves a server: once every server's socket
-# is gone or another's, or none answers, it stops, with its sources (D2).
+# is gone or another's, or none answers, it stops, with its sources.
 enough() {
   for en_f in "$state"/servers/*/socket; do
     [ -f "$en_f" ] && return 0
@@ -380,7 +376,7 @@ enough() {
 }
 
 # Set the tokens of the server in folder $1 by tokens.sh with its flags,
-# from its panes as kept (D9). With --read it reads them first, and that
+# from its panes as kept. With --read it reads them first, and that
 # pane list is the call that tells whether the server answers.
 tokens_of() {
   tk_d=$1
@@ -398,7 +394,7 @@ each_tokens() {
   return 0
 }
 
-# Read the panes of the server in folder $1 and keep them there (D6),
+# Read the panes of the server in folder $1 and keep them there,
 # counting a list herdr did not give.
 read_of() {
   if as "$1" keep_panes "$1"; then answered "$1" 0; else answered "$1" 3; fi
@@ -424,7 +420,7 @@ shows() {
 # Whether the server in folder $1 keeps a pane in one of the repositories
 # in $dirty_repos, by the shell on its one line of panes: a repository
 # whose path JSON would escape, or none named, is taken as one it has a
-# pane in (D9).
+# pane in.
 in_repos() {
   line_of "$1"
   [ -n "$line_v" ] || return 1
@@ -460,17 +456,17 @@ take_dirty() {
 }
 
 # Run one source, as one pipeline of two processes, both the watcher's
-# children (D7): its command, in the plugin's config directory, and its
+# children: its command, in the plugin's config directory, and its
 # reader, document.sh, which keeps each document it prints, wakes the
 # watcher for each kept, and marks the source ended at its input's end, for
-# the next tick to start it again (D4). The command's pid is kept as it
+# the next tick to start it again. The command's pid is kept as it
 # starts, so a stop before its identity is read still ends it, and its
 # identity is read by the watcher itself at its next tick
 # (settle_started), with no process started for it; the reader's, as the
 # watcher's child. A source that names its folders
 # reads a named pipe beside its run file, which the watcher holds open for
 # writing on the descriptor $4 while the source runs, so its input stays
-# open between looks (D2); any other's input is closed. Neither process
+# open between looks; any other's input is closed. Neither process
 # holds another source's descriptor.
 start() {
   # $1 run file, $2 source name, $3 argv as JSON, $4 descriptor, "" for none
@@ -508,7 +504,7 @@ start() {
 # Write the line $2 on the input of the source of run file $1, in a
 # subshell, so a source that ended ends that subshell and not the watcher;
 # where the write fails, the source is marked ended for the next tick to
-# start it again (D2).
+# start it again.
 send() {
   eval "sd_fd=\${fd_${1##*/}:-}"
   if [ -n "$sd_fd" ] && (eval "printf '%s\\n' \"\$2\" >&$sd_fd") 2>/dev/null; then return 0; fi
@@ -562,7 +558,7 @@ put_follows() {
   { printf '%s' "$2" >"$1.follows.tmp.$$" && mv -f "$1.follows.tmp.$$" "$1.follows"; } 2>/dev/null
 }
 
-# What a look found no pane of any server in (D7): each repository's
+# What a look found no pane of any server in: each repository's
 # folder is removed from the source that serves it, and its documents,
 # learned worktrees and told list go with it, so its return is a first
 # sight; a source is never stopped for want of panes.
@@ -584,7 +580,7 @@ gone_by() {
 # Remove the folder $2 of repository $3 from the source whose file of it
 # is $1, which ends that folder's follow too, with its line, and forget the
 # repository: every host's documents of it, by the key document.sh keeps
-# them under, and its segment line (D2).
+# them under, and its segment line.
 leave() {
   lv_f=$1
   lv_t=$2
@@ -611,7 +607,7 @@ leave() {
 }
 
 # Whether the repository $1 is to be added: unless sluice said it has no
-# records there less than five minutes since, with no nudge after (D4).
+# records there less than five minutes since, with no nudge after.
 due_add() {
   da_m=$state/marks/$(sum "$1")
   da_l=
@@ -629,8 +625,7 @@ due_add() {
 # folder of $follow, `worktree <folder>`, and end the follow of each it
 # followed that is not among them, `remove <folder>`, unless a repository
 # was added by that folder: that follow ends with the repository (leave).
-# The folders followed are kept before the lines are sent (the change
-# `sluices-clients-reach-sluice-host-alone`).
+# The folders followed are kept before the lines are sent.
 follow_on() {
   fo_run=$1
   follows_of "$fo_run"
@@ -668,7 +663,7 @@ follow_on() {
 }
 
 # Sources, repositories and the worktrees followed, from every server's
-# panes as kept and the worktree lines kept (D6, D7): when a server's panes
+# panes as kept and the worktree lines kept: when a server's panes
 # read changed, a worktree's line came, at the popup's asking, and at a
 # tick after a source ended. A folder a pane is in, or the popup asked
 # for, is followed until its line comes; the line gives its repository,
@@ -771,7 +766,7 @@ look() {
   IFS=$old_ifs
   [ "$lk_n" -gt 0 ] && [ "$lk_all" = true ] && gone_by
   # A sources.toml refused is said in the log and the popup, and no
-  # source runs from it (D5).
+  # source runs from it.
   problem=$(printf '%s' "$cfg" | jq -r '.refused // empty')
   n=$(printf '%s' "$cfg" | jq '.sources | length')
   i=0
@@ -805,7 +800,7 @@ look() {
       rm -f "$run.pids" "$run.ended"
       start "$run" "$name" "$argv" "$fd" || continue
       # The new subscription holds no folder: each the former one served
-      # is added again, and each worktree it followed followed again (D1).
+      # is added again, and each worktree it followed followed again.
       for f in "$run".*.folder; do
         [ -e "$f" ] || continue
         IFS= read -r ft 2>/dev/null <"$f"
@@ -871,7 +866,7 @@ among() {
 
 # Ask each forecast of the lines $1, a repository, a branch and a
 # worktree each, on the input of the source that serves the repository:
-# `forecast <branch> <worktree>`, whose answer its reader keeps (D2). One
+# `forecast <branch> <worktree>`, whose answer its reader keeps. One
 # no source serves, or whose source has ended, has its forecast's record
 # removed, so the next forecast asks it again.
 ask_forecasts() {
@@ -900,10 +895,10 @@ ask_forecasts() {
 
 # Write the line the tab-bar segment prints for each repository of the
 # lines $1, from its documents of every host, by the key document.sh keeps
-# them under (D12): replaced where it changed, gone where there is none to
+# them under: replaced where it changed, gone where there is none to
 # show. A repository whose line shows a combination's time under test is
 # kept in $timed, for each tick to write it again, so the time moves
-# within a tick (the change `sluices-clients-reach-sluice-host-alone`).
+# within a tick.
 write_segments() {
   ws_done=
   ws_ifs=$IFS
@@ -947,7 +942,7 @@ write_segments() {
   return 0
 }
 
-# Do what the reads and the markers ask (D4, D5, D6, D9, D10). The panes of
+# Do what the reads and the markers ask. The panes of
 # each server in $rd are read and kept; each server in $shown, the minute's
 # pass, has its panes read and every token it shows set again, in one
 # tokens.sh. Where a worktree's line came, every server's panes are given
@@ -1054,7 +1049,7 @@ settle_started() {
 # Whether the herdr server that started this watcher still runs. Where it
 # has ended, the watcher stops with its sources, and, where it serves
 # another server, asks the first that answers to start the next watcher by
-# the plugin's action `watch`, as that server's own child (D1).
+# the plugin's action `watch`, as that server's own child.
 owned() {
   kill -0 "$started_by" 2>/dev/null && return 0
   say "the herdr server that started this watcher has ended; stopping"
@@ -1072,7 +1067,7 @@ owned() {
 }
 
 # Whether the lease names this watcher still: one that reads another pid
-# there stops with its sources (D1).
+# there stops with its sources.
 mine() {
   read_lease
   [ "$lpid" = $$ ] && return 0
@@ -1083,7 +1078,7 @@ mine() {
 # Whether an ensure or the popup asked for a reading since the last, their
 # markers taken up: the folders of the servers whose ensure left `due`, a
 # line each in $due, and whether the popup left a `want/<sum>`, in
-# $ak_want, which the look reads (D4).
+# $ak_want, which the look reads.
 asked() {
   due=
   ak_want=false
@@ -1102,10 +1097,10 @@ asked() {
   [ -n "$due" ] || [ "$ak_want" = true ]
 }
 
-# A wake (D4). The servers whose ensure asked are read now, and again at
+# A wake. The servers whose ensure asked are read now, and again at
 # each of the next two ticks, so that what herdr is told of a pane just
 # after it opens is read a whole tick after the ensure however soon the
-# next tick comes (D6); the popup's repository is looked for now; a
+# next tick comes; the popup's repository is looked for now; a
 # document or a worktree's line kept has the tokens of the servers with a
 # pane in its repository set, and what moved forecast. A source's end
 # waits for the tick.
@@ -1125,7 +1120,7 @@ wake() {
   if [ -n "$rd" ] || [ "$ac_look" = true ] || [ -e "$state/dirty" ] || [ -e "$state/worktrees.new" ]; then act; fi
 }
 
-# A tick (D5). The shell's own tests read its folder's manifest, the
+# A tick. The shell's own tests read its folder's manifest, the
 # lease, each server's socket, the sources' ends and the markers; it forks
 # for what they found changed, for the servers whose ensure asked to be
 # read again at this tick, every fourth tick for the minute's pass of each
@@ -1135,7 +1130,7 @@ wake() {
 tock() {
   # Its folder's manifest gone or newer than its lease: the plugin was
   # reinstalled there, or a former version put back. The next server's
-  # event starts the watcher of the folder installed (D1).
+  # event starts the watcher of the folder installed.
   if [ ! -e "$root/herdr-plugin.toml" ] || [ "$root/herdr-plugin.toml" -nt "$lease" ]; then
     say "the plugin in $root was replaced or removed; stopping"
     exit 0
@@ -1147,7 +1142,7 @@ tock() {
   check_servers
   enough
   # A server read at a tick is read again at the next; one read at a wake,
-  # at the next two (D6).
+  # at the next two.
   rd=$next1
   next1=$next2
   next2=
@@ -1203,7 +1198,7 @@ while :; do
   fi
   # The tick's one sleep, waited on until it ends: a signal ends the wait
   # at once, the markers say what changed, and the wait is taken up again
-  # on the same sleep (D4).
+  # on the same sleep.
   sleep "$tick" &
   timer=$!
   while :; do

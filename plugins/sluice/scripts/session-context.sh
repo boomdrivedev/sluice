@@ -3,12 +3,10 @@
 # session which, and how work lands on them; say so when sluice is missing
 # or too old for this plugin. Silent everywhere else.
 #
-# bash 3.2. It starts `jq` to read its input, `sluice protect --list
-# --json` once for the patterns, which sluice's host process reads, and
-# `jq` to print the note; it finds the worktree and builds the note's list
-# with the shell's own tests, loops and expansions (the change
-# `sluices-clients-reach-sluice-host-alone`, design "The session start note
-# takes the patterns from `sluice protect --list --json`").
+# bash 3.2. It starts `jq` to read its input, `sluice protect --list --json`
+# once for the patterns, which sluice's host process reads, and `jq` to
+# print the note; it finds the worktree and builds the note's list with the
+# shell's own tests, loops and expansions.
 
 set -u
 command -v jq >/dev/null 2>&1 || exit 0
@@ -48,9 +46,9 @@ case $doc in
     # shellcheck disable=SC2016 # backticks are the text
     say 'This repository may land work through sluice, a merge queue, but the installed sluice is older than this plugin, which needs `sluice protect --list`: the setting-up-sluice skill upgrades it.'
   fi
-  # A read starts no sluice host (the change `a-read-changes-nothing`,
-  # design D7): with none running, the patterns cannot be read, and the
-  # session is still told how work lands.
+  # A read starts no sluice host (`a-read-of-sluice-changes-nothing`): with
+  # none running, the patterns cannot be read, and the session is still told
+  # how work lands.
   case $doc in
   *'no sluice host runs'*)
     if [ "$code" -eq 3 ] && [ -f "$top/.config/sluice.toml" ]; then
