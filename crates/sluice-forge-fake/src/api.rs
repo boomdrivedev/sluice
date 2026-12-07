@@ -667,7 +667,7 @@ fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Requ
         return json(200, json!({ "id": APP, "slug": SLUG }));
     }
     // The app's bot, which every landing and records commit pushed as the
-    // app names (record 0019 as amended 2026-11-18).
+    // app names.
     if path == "/users/sluice%5Bbot%5D" && m == "GET" {
         return json(
             200,
@@ -681,7 +681,7 @@ fn answer(forge: &FileForge, sync: Option<&Syncing>, failing: &Failing, r: &Requ
                     "permissions": { "contents": "write", "checks": "write", "pull_requests": "write" } }),
         );
     }
-    // What a token reaches, as GitHub answers its holder (record 0108).
+    // What a token reaches, as GitHub answers its holder.
     if path == "/installation/repositories" && m == "GET" {
         return json(
             200,

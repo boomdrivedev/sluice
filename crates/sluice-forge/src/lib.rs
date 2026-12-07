@@ -1,10 +1,10 @@
-//! What the pull request driver asks of GitHub (C.5 pull request), behind
-//! one interface: sluice's GitHub App asks GitHub's API, and a fake that
-//! keeps the repository in a file answers its tests. The pull requests,
-//! reviews and checks GitHub holds, as sluice reads them, and the
-//! repository they are in, are this crate's, so that the fake, a crate of
-//! its own that only tests take, is one fake for sluice's unit tests and
-//! for its end-to-end set.
+//! What the pull request driver asks of GitHub, behind one interface:
+//! sluice's GitHub App asks GitHub's API, and a fake that keeps the
+//! repository in a file answers its tests. The pull requests, reviews and
+//! checks GitHub holds, as sluice reads them, and the repository they are
+//! in, are this crate's, so that the fake, a crate of its own that only
+//! tests take, is one fake for sluice's unit tests and for its end-to-end
+//! set (`the-fake-github-is-a-crate-that-only-tests-take`).
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -78,7 +78,7 @@ pub struct Pull {
     /// The branch it is into.
     pub base: String,
     /// When GitHub last changed it: a push, a review, a comment, a draft
-    /// or ready mark, an edit; never another system's check (136).
+    /// or ready mark, an edit; never another system's check.
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
     /// Merged, which a closed pull request sluice landed is.
@@ -105,7 +105,7 @@ pub struct Review {
 
 /// How many reviewers approve `head`: each reviewer's last review that
 /// decides anything, approving and given on `head` itself. A review on an
-/// earlier head does not count (C.7 `reviews`).
+/// earlier head does not count toward the policy's `reviews`.
 pub fn approvals(reviews: &[Review], head: &str) -> u32 {
     let mut last: Vec<(&str, &Review)> = Vec::new();
     for r in reviews.iter().filter(|r| r.state != "COMMENTED") {
@@ -155,8 +155,7 @@ pub struct Posting {
     pub status: Status,
     pub title: String,
     pub summary: String,
-    /// ADR 0044: the check's text, the submission's report; `None` posts
-    /// none.
+    /// The check's text, the submission's report; `None` posts none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
@@ -165,7 +164,8 @@ pub struct Posting {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Posted {
     pub id: u64,
-    /// Its name: `sluice`, or `sluice / <check> (<system>)` (ADR 0044).
+    /// Its name: `sluice`, or `sluice / <check> (<system>)` for one
+    /// required check on one system.
     #[serde(default = "sluice_check")]
     pub name: String,
     pub posting: Posting,
@@ -186,7 +186,7 @@ pub struct Comment {
 
 /// A branch's open pull requests as their list gave them, and whether the
 /// list changed since the host last read it: `false` only when GitHub
-/// answered that what the host keeps of it stands (136).
+/// answered that what the host keeps of it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub pulls: Vec<Pull>,
@@ -194,7 +194,7 @@ pub struct Listed {
 }
 
 /// An open pull request read whole, as one query reads every one of a
-/// branch's (136): its reviews that decide anything, the checks other
+/// branch's: its reviews that decide anything, the checks other
 /// systems posted on its head, sluice's own check runs there and when it
 /// was marked ready for review.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +212,7 @@ pub struct Request {
     pub readied: Vec<DateTime<Utc>>,
 }
 
-/// ADR 0044: the name of sluice's check of `task` on `system`.
+/// The name of sluice's check of `task` on `system`.
 pub fn check_name(task: &str, system: Option<&str>) -> String {
     match system {
         Some(s) => format!("{SLUICE_CHECK} / {task} ({s})"),
@@ -223,7 +223,7 @@ pub fn check_name(task: &str, system: Option<&str>) -> String {
 pub trait Forge: Send + Sync {
     /// Who GitHub names as the author of a pull request sluice opens: a
     /// request whose author it is, sluice opened. Read with `repo`'s token
-    /// where nothing else tells it (record 0108).
+    /// where nothing else tells it.
     fn login(&self, repo: &Repo) -> Result<String>;
 
     /// Every open pull request of the repository, into any branch: one
@@ -252,7 +252,7 @@ pub trait Forge: Send + Sync {
     }
 
     /// Every open pull request into `base` read whole, in one query where
-    /// the forge answers one (136; rule core.32).
+    /// the forge answers one.
     fn requests(&self, repo: &Repo, base: &str) -> Result<Vec<Request>>;
 
     /// Pull request `number`, open or closed; `None` when there is none.
@@ -354,7 +354,8 @@ mod tests {
         }
     }
 
-    /// C.7 `reviews`: each reviewer's last say counts, on the head alone.
+    /// Each reviewer's last say counts toward the policy's `reviews`, on
+    /// the head alone.
     #[test]
     fn approvals_count_on_the_head_alone() {
         let rs = [
