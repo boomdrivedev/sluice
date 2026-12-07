@@ -1943,6 +1943,16 @@ impl World {
         self.0.locked().preview_fails = fails;
     }
 
+    /// A preview's record as an earlier sluice wrote it: no drive, no id
+    /// and no up.
+    pub fn earlier_preview(&self, name: &str) {
+        if let Some(p) = self.0.locked().previews.get_mut(name) {
+            p.drive = None;
+            p.id = None;
+            p.up = None;
+        }
+    }
+
     /// A preview's checkout is removed by hand, with nothing released.
     pub fn remove_preview_checkout(&self, name: &str) {
         if let Some(p) = self.0.locked().previews.get_mut(name) {
