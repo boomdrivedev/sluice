@@ -5525,4 +5525,76 @@ mod tests {
             .unwrap();
         assert!(f.checkout.ran("candidate-1", &last(Pass)).is_err());
     }
+
+    /// A fake preview keeps the drive it was made with and an id made in
+    /// order, both given back when it is asked again, and is recorded up
+    /// once, as the places profile does; a name that is no preview's is an
+    /// error.
+    #[test]
+    fn a_fake_preview_keeps_its_drive_its_id_and_its_up() {
+        let f = Fakes::new();
+        let first = f.world.init("main", &[("x", "1")]);
+        let second = f.world.hand_commit("main", &[("x", Some("2"))]);
+        let none = BTreeMap::new();
+        let (_, one) = f
+            .checkout
+            .preview(
+                "preview/one",
+                &first,
+                "main",
+                Some("d1"),
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        let (_, two) = f
+            .checkout
+            .preview(
+                "preview/two",
+                &second,
+                "main",
+                None,
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!(one.drive.as_deref(), Some("d1"));
+        assert_eq!(
+            one.id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000001")
+        );
+        assert_eq!(two.drive, None);
+        assert_eq!(
+            two.id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000002")
+        );
+        let (_, again) = f
+            .checkout
+            .preview(
+                "preview/one",
+                &first,
+                "main",
+                Some("d2"),
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!((again.drive, again.id), (one.drive, one.id));
+
+        assert!(f
+            .checkout
+            .preview_up("preview/one", "2026-11-30T09:26:48Z")
+            .unwrap());
+        assert!(!f
+            .checkout
+            .preview_up("preview/one", "2026-11-30T09:30:00Z")
+            .unwrap());
+        let up = f.checkout.previews().unwrap();
+        assert_eq!(up[0].up.as_deref(), Some("2026-11-30T09:26:48Z"));
+        assert_eq!(up[1].up, None);
+        assert!(f.checkout.preview_up("preview/none", "t").is_err());
+    }
 }
