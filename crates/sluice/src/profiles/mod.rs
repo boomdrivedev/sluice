@@ -41,7 +41,7 @@ pub use github::app::Tokens;
 /// The stores of the drives the host serves, which sluice's host process
 /// holds and each binding it makes commits its writes through.
 pub use sluice_store::drive::Stores;
-use sluice_store::Recorded;
+use sluice_store::{Previewed, Recorded};
 
 /// The variables a multiplexer's pane names its session by, as the
 /// driver profile reads them: what nothing started outside a pane
@@ -54,7 +54,10 @@ pub fn session_variables() -> [&'static str; 2] {
 /// The profiles the walkthrough's setup names, for the repository holding
 /// a directory.
 pub struct Bound {
-    pub checkout: places::Places,
+    /// The places profile, which a binding sluice host makes commits each
+    /// preview's start, up and end through to the store of the preview's
+    /// drive; a binding with no stores has the profile alone.
+    pub checkout: Previewed<places::Places>,
     pub tests: checks::Checks,
     pub branch: branches::Branches,
     pub driver: Drivers,
@@ -316,9 +319,14 @@ impl Bound {
                 }));
                 // The tests' directory standing for the user's, where they
                 // name one.
-                match std::env::var_os(places::USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
-                    Some(dir) => places.with_scratch_root(dir.into()),
-                    None => places,
+                let places =
+                    match std::env::var_os(places::USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
+                        Some(dir) => places.with_scratch_root(dir.into()),
+                        None => places,
+                    };
+                match stores {
+                    Some(stores) => Previewed::new(places, &repository, stores.clone()),
+                    None => Previewed::alone(places),
                 }
             },
             tests: {
