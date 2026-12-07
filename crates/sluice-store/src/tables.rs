@@ -10,7 +10,7 @@
 use std::sync::{Arc, LazyLock};
 
 use livestore_schema::query_builder::{Filter, OnConflict, QueryBuilderError, SqlQuery};
-use livestore_schema::{Column, MaterializeError, Schema, SqlStatement, Table};
+use livestore_schema::{Column, MaterializeError, Schema, SchemaBuilder, SqlStatement, Table};
 use serde_json::{json, Value};
 
 use crate::events::{v1, v2};
@@ -93,21 +93,32 @@ pub static PREVIEWS: LazyLock<Table> = LazyLock::new(|| {
 /// The store's LiveStore schema: its six tables, and the materializer of
 /// each event.
 pub fn schema() -> Arc<Schema> {
-    let (submissions, combinations, results, blames, landings, previews) = (
+    previews(records(Schema::builder())).build()
+}
+
+/// The schema of a store that sluice made before version 2: the five
+/// tables of a branch's records, and their materializers.
+#[cfg(test)]
+pub(crate) fn schema_of_version_1() -> Arc<Schema> {
+    records(Schema::builder()).build()
+}
+
+/// The five tables of a branch's records, and the materializer of each
+/// event of version 1.
+fn records(builder: SchemaBuilder) -> SchemaBuilder {
+    let (submissions, combinations, results, blames, landings) = (
         &*SUBMISSIONS,
         &*COMBINATIONS,
         &*RESULTS,
         &*BLAMES,
         &*LANDINGS,
-        &*PREVIEWS,
     );
-    Schema::builder()
+    builder
         .table(submissions.clone())
         .table(combinations.clone())
         .table(results.clone())
         .table(blames.clone())
         .table(landings.clone())
-        .table(previews.clone())
         .materialize::<v1::Submitted, _>(move |e, _| {
             row(
                 submissions,
@@ -181,6 +192,13 @@ pub fn schema() -> Arc<Schema> {
                 ],
             )
         })
+}
+
+/// The table of previews, and the materializer of each event of version 2.
+fn previews(builder: SchemaBuilder) -> SchemaBuilder {
+    let previews = &*PREVIEWS;
+    builder
+        .table(previews.clone())
         // A start writes its row by its key, and a start read again keeps
         // the row's up and end.
         .materialize::<v2::PreviewStarted, _>(move |e, _| {
@@ -217,7 +235,6 @@ pub fn schema() -> Arc<Schema> {
                 .where_eq("preview", json!(e.preview.0))
                 .as_sql())
         })
-        .build()
 }
 
 /// The statement that writes `values` as `table`'s row under `key`,
