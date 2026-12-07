@@ -1,11 +1,10 @@
 # The Rust that rustup runs anywhere in this tree: the version .prototools
 # pins, with the tools the gate runs. Without it a tool the pinned
 # toolchain lacks is found further along PATH, in rustup's default
-# toolchain, at whatever version that host has (rule core.24).
-# check-toolchain.sh holds the channel to .prototools. 1.99.1 is the least
-# release that builds LiveStore's Rust client, which the drive's store
-# takes (the change `sluice-keeps-a-store-for-each-drive-its-host-serves`,
-# design D8).
+# toolchain, at whatever version that host has
+# (`tools-at-their-pinned-versions`). check-toolchain.sh holds the channel
+# to .prototools. 1.99.1 is the least release that builds LiveStore's Rust
+# client, which the drive's store takes.
 [toolchain]
 channel = "1.99.1"
 components = ["clippy", "rustfmt"]

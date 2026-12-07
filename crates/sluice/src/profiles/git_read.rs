@@ -1,9 +1,8 @@
 //! What `sluice host` reads of a folder's repository with gix, in its own
 //! process, where it read with a git process: a worktree's head, branch,
 //! top and uncommitted paths, and whether a place holds anything beyond
-//! its commits (the change `sluices-clients-reach-sluice-host-alone`,
-//! design "sluice host reads a worktree, a branch, a head and a remote's
-//! address with gix"; `sluice-host-reads-git-in-process-and-starts-git-only-to-reach-a-remote-or-change-the-repository`).
+//! its commits
+//! (`sluice-host-reads-git-in-process-and-starts-git-only-to-reach-a-remote-or-change-the-repository`).
 
 use std::path::{Path, PathBuf};
 

@@ -1,10 +1,10 @@
-//! What sluice's exporters send to a collector, OTLP over HTTP: the
-//! seam's contract with the real OpenTelemetry exporters, against a
-//! collector served in the test's process (ADRs 0014, 0022). Which
-//! signals go, where, and what each carries are units in
-//! `src/telemetry.rs` and in `tests/telemetry_logs.rs`, over exporters in
-//! memory. Telemetry, once on, is on for the whole process: the test
-//! needs nextest's one process for each test.
+//! What sluice's exporters send to a collector, OTLP over HTTP: the seam's
+//! contract with the real OpenTelemetry exporters, against a collector
+//! served in the test's process. Which signals go, where, and what each
+//! carries are units in `src/telemetry.rs` and in
+//! `tests/telemetry_logs.rs`, over exporters in memory. Telemetry, once
+//! on, is on for the whole process: the test needs nextest's one process
+//! for each test.
 
 use std::cell::Cell;
 use std::process::Command;
@@ -29,11 +29,11 @@ impl Pause for Rounds {
     }
 }
 
-/// 151: the table's collector takes each signal sluice sends, protobuf
-/// over HTTP at `/v1/<signal>`, as the service the table names and at
-/// sluice's release; none of the caller's OTLP settings reach it, and the
-/// caller's collector is sent nothing (record 0106; rule core.53; design
-/// D4).
+/// The table's collector takes each signal sluice sends, protobuf over HTTP
+/// at `/v1/<signal>`, as the service the table names and at sluice's
+/// release; none of the caller's OTLP settings reach it, and the caller's
+/// collector is sent nothing
+/// (`sluices-telemetry-is-the-hosts-own-setting`).
 #[test]
 fn telemetry_goes_to_the_tables_collector_as_otlp_over_http() {
     support::in_kit(|kit| {

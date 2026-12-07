@@ -10,7 +10,7 @@ root=$HERDR_PLUGIN_ROOT
 # each repository's documents and learned worktrees, the events told,
 # forecasts, the marks of which repositories have records, the popup's
 # asks, the line of each worktree followed, the problem with sluice, and
-# the tab-bar copy with its folders and lines, at a path that lasts (D3).
+# the tab-bar copy with its folders and lines, at a path that lasts.
 state=$HERDR_PLUGIN_STATE_DIR
 # The folder of the herdr server in the environment, told apart by its
 # socket: what is that server's alone, the tokens last set in it and their
@@ -37,7 +37,7 @@ hd() {
 }
 
 # Run a command as the server registered in folder $1 runs one: with that
-# server's socket and herdr in its environment (D2). The socket read is
+# server's socket and herdr in its environment. The socket read is
 # left in as_s, for what the caller says of the server.
 as() {
   as_d=$1
@@ -111,7 +111,7 @@ set_problem() {
 # Have the host's watcher serve the herdr server in the environment, where
 # a lease stands and that server is not served, or is served at a socket
 # another server has since taken: the popup's or the setup action's server
-# the watcher dropped, or never heard from (D2). The environment's socket is
+# the watcher dropped, or never heard from. The environment's socket is
 # read as the process was given it: as() changes it only in its subshell.
 # shellcheck disable=SC2031
 enlist() {

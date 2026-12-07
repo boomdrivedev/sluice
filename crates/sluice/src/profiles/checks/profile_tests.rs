@@ -109,8 +109,8 @@ fn placed(dir: &Path, revision: &str, name: &str, tests: Settings) -> RunRequest
     }
 }
 
-/// 35: a declared cache that is the run's checkout, holds it or lies
-/// inside it refuses the run before anything of it runs, naming the cache.
+/// A declared cache that is the run's checkout, holds it or lies inside it
+/// refuses the run before anything of it runs, naming the cache.
 #[test]
 fn a_cache_holding_the_checkout_is_refused() {
     crate::in_kit(|kit, programs| {
@@ -148,7 +148,8 @@ fn a_cache_holding_the_checkout_is_refused() {
     })
 }
 
-/// 71: the bound is the instance's.
+/// The bound is the instance's, from the host's own settings
+/// (`what-is-the-hosts-is-set-in-the-hosts-own-settings`).
 #[test]
 fn the_bound_is_the_instances() {
     crate::in_kit(|kit, _| {
@@ -172,7 +173,7 @@ fn an_unknown_runner_is_refused() {
     })
 }
 
-/// 84: a run that asks for no engine is met, with no socket looked at.
+/// A run that asks for no engine is met, with no socket looked at.
 #[test]
 fn a_run_that_asks_for_no_engine_is_met_with_none() {
     crate::in_kit(|kit, _| {
@@ -192,7 +193,7 @@ fn local(port: u16, tls: Option<EngineTls>) -> Endpoint {
     }
 }
 
-/// Design D5: `DOCKER_HOST` read as the engine's client reads it.
+/// `DOCKER_HOST` read as the engine's client reads it.
 #[test]
 fn docker_host_names_a_unix_socket_or_a_tcp_address() {
     let tls = Some(EngineTls {
@@ -248,9 +249,9 @@ fn supervised(dir: &Path, name: &str) -> (PathBuf, std::fs::File) {
     (run_dir, lock)
 }
 
-/// 71, 89: the check seam reports the host's running checks by kind,
-/// every repository's, from the host's registry of them: the count the
-/// core subtracts from the bound.
+/// The check seam reports the host's running checks by kind, every
+/// repository's, from the host's registry of them: the count the core
+/// subtracts from the bound.
 #[test]
 fn the_check_seam_counts_the_hosts_running_checks() {
     crate::in_kit(|kit, programs| {

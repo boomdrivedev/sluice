@@ -1,12 +1,10 @@
-//! A key-service signer's records (78, 141; record 0119; design D7 of the
-//! change `a-codebuild-fleet-runs-a-queues-checks`), as timber's
-//! key-service signer signs its claims (timber C.7, timber record 0017):
-//! an `ECC_NIST_P256` key in AWS KMS signs, by `ECDSA_SHA_256`, the
-//! SHA-256 of a DSSE envelope's pre-authentication encoding, sent as a
-//! digest; the envelope carries KMS's DER signature as answered, under the
-//! key's ARN as its `keyid`. Every host verifies one with the public half
-//! the policy lists, its S made low first, since KMS does not promise a low
-//! S and timber reads it so, calling no service.
+//! A key-service signer's records, as timber's key-service signer signs
+//! its claims: an `ECC_NIST_P256` key in AWS KMS signs, by
+//! `ECDSA_SHA_256`, the SHA-256 of a DSSE envelope's pre-authentication
+//! encoding, sent as a digest; the envelope carries KMS's DER signature as
+//! answered, under the key's ARN as its `keyid`. Every host verifies one
+//! with the public half the policy lists, its S made low first, since KMS
+//! does not promise a low S and timber reads it so, calling no service.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD;
@@ -45,10 +43,10 @@ pub fn envelope_of(
     Ok(envelope)
 }
 
-/// timber record 0017 (design D7): `statement`'s envelope signed by `key`,
-/// a key in KMS by its ARN, through `aws`: one `Sign` of `ECDSA_SHA_256`
-/// over the 32 bytes of the encoding's SHA-256, sent as a digest, so
-/// nothing of the statement leaves the host.
+/// `statement`'s envelope signed by `key`, a key in KMS by its ARN,
+/// through `aws`: one `Sign` of `ECDSA_SHA_256` over the 32 bytes of the
+/// encoding's SHA-256, sent as a digest, so nothing of the statement
+/// leaves the host.
 pub fn sign(
     aws: &dyn crate::profiles::codebuild::aws::Aws,
     key: &str,
@@ -67,8 +65,8 @@ pub fn public_half(listed: &str) -> Result<VerifyingKey> {
         .map_err(|e| anyhow!("the public half is no P-256 public key: {e}"))
 }
 
-/// 78, 79: whether `envelope` is signed by `key`, a key's ARN, whose public
-/// half is `public`: one of its signatures names the ARN as its `keyid` and
+/// Whether `envelope` is signed by `key`, a key's ARN, whose public half
+/// is `public`: one of its signatures names the ARN as its `keyid` and
 /// verifies, its S made low, over exactly its payload and payload type.
 /// Otherwise why it counts for nothing.
 pub fn verify(envelope: &Envelope, key: &str, public: &VerifyingKey) -> Result<()> {
@@ -141,10 +139,10 @@ pub(crate) mod tests {
         [PREFIX, point.as_bytes()].concat()
     }
 
-    /// Record 0119 (design D7): a `kms` signer's envelope holds the run's
-    /// statement, its `keyid` the key's ARN and its `sig` the DER bytes the
-    /// key answered over the encoding's digest, and verifies by the listed
-    /// half alone; another statement under the same signature does not.
+    /// A `kms` signer's envelope holds the run's statement, its `keyid` the
+    /// key's ARN and its `sig` the DER bytes the key answered over the
+    /// encoding's digest, and verifies by the listed half alone; another
+    /// statement under the same signature does not.
     #[test]
     fn a_kms_envelope_holds_the_runs_statement() {
         let key = SigningKey::random(&mut rand_core::OsRng);
@@ -180,10 +178,9 @@ pub(crate) mod tests {
         assert!(envelope_of(&statement, KEY, |_| Ok(b"not der".to_vec())).is_err());
     }
 
-    /// timber record 0017 (design D7): the sign asks KMS for one signature
-    /// of the key, by its ARN, over the 32 bytes of the encoding's SHA-256,
-    /// and the envelope carries the answer under that ARN, verifying by the
-    /// key's public half.
+    /// The sign asks KMS for one signature of the key, by its ARN, over the
+    /// 32 bytes of the encoding's SHA-256, and the envelope carries the
+    /// answer under that ARN, verifying by the key's public half.
     #[test]
     fn a_kms_sign_sends_the_encodings_digest() {
         use crate::profiles::codebuild::aws::Aws as _;
@@ -211,8 +208,8 @@ pub(crate) mod tests {
         .is_err());
     }
 
-    /// timber record 0017: KMS does not promise a low S; a signature with a
-    /// high S verifies once it is normalized, as timber reads it.
+    /// KMS does not promise a low S; a signature with a high S verifies
+    /// once it is normalized, as timber reads it.
     #[test]
     fn a_high_s_signature_verifies_once_normalized() {
         let key = SigningKey::random(&mut rand_core::OsRng);

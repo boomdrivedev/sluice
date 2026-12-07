@@ -1,7 +1,7 @@
-//! `sluice exec` over the fakes (session-runs-1 clauses 89 to 92): what it
-//! tells before it runs, what it refuses, what it records of a check that
-//! did not pass, and its run stopped. Its main path through the real
-//! `sluice host` is `tests/end_to_end/commands.rs`'s.
+//! `sluice exec` over the fakes: what it tells before it runs, what it
+//! refuses, what it records of a check that did not pass, and its run
+//! stopped. Its main path through the real `sluice host` is
+//! `tests/end_to_end/commands.rs`'s.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -98,9 +98,9 @@ fn recorded(f: &Fakes) -> Vec<(String, Outcome)> {
     got
 }
 
-/// 64: before it runs, exec says whether the head would form if
-/// submitted now; a conflict is told first and the run goes on, and
-/// `--json` carries the forecast.
+/// Before it runs, exec says whether the head would form if submitted now;
+/// a conflict is told first and the run goes on, and `--json` carries the
+/// forecast (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
 #[test]
 fn exec_tells_a_conflict_before_it_runs_and_runs_anyway() {
     let f = setup(POLICY);
@@ -126,11 +126,11 @@ fn exec_tells_a_conflict_before_it_runs_and_runs_anyway() {
     );
 }
 
-/// 84, record 0074 (design D6); the host-requirements spec's "The tests
-/// are refused" and "A command runs": on a host whose container engine
-/// does not answer, the tests of a branch that asks for one are refused
-/// in the words of where the host looked, a socket or a TCP address, and
-/// nothing runs or is recorded; a command after `--` runs.
+/// The tests are refused, and a command runs
+/// (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`): on a host
+/// whose container engine does not answer, the tests of a branch that asks
+/// for one are refused in the words of where the host looked, a socket or a
+/// TCP address, and nothing runs or is recorded; a command after `--` runs.
 #[test]
 fn exec_refuses_the_tests_of_a_branch_whose_engine_does_not_answer() {
     let f = setup(&format!("{POLICY}\n[executor]\ndocker = true\n"));
@@ -156,10 +156,9 @@ fn exec_refuses_the_tests_of_a_branch_whose_engine_does_not_answer() {
     assert_eq!(code, LANDED, "{out}");
 }
 
-/// Record 0074; the host-requirements spec's "A test that says docker is
-/// down": the engine is read from the host after the run, and never from
-/// what a check printed; while the engine answers then, a check's fail is
-/// recorded under its key beside the pass.
+/// A test that says docker is down: the engine is read from the host after
+/// the run, and never from what a check printed; while the engine answers
+/// then, a check's fail is recorded under its key beside the pass.
 #[test]
 fn a_check_that_fails_while_the_engine_answers_is_recorded_as_failed() {
     let f = setup(&format!("{POLICY}\n[executor]\ndocker = true\n"));
@@ -179,10 +178,10 @@ fn a_check_that_fails_while_the_engine_answers_is_recorded_as_failed() {
     );
 }
 
-/// 84; rules core.37, core.38; record 0097; the host-requirements spec's
-/// "A test that says the host was switched": the host's system is read
-/// from its link after the run, and never from what a check printed;
-/// while it stood, a check's fail is recorded under its key.
+/// A test that says the host was switched
+/// (`a-run-the-hosts-system-switched-under-has-no-outcome`): the host's
+/// system is read from its link after the run, and never from what a check
+/// printed; while it stood, a check's fail is recorded under its key.
 #[test]
 fn a_check_that_fails_while_the_system_stood_is_recorded_as_failed() {
     let f = setup(POLICY);
@@ -203,13 +202,11 @@ fn a_check_that_fails_while_the_system_stood_is_recorded_as_failed() {
     );
 }
 
-/// resident-workers, "Ctrl-C on a session's checks" and "A client killed
-/// while its checks run" (the change `sluice-host-runs-a-sessions-checks`,
-/// design D4), exec's part: a run stopped while it goes, as `sluice host`
-/// stops it when its client's side closes or its client is gone, is
-/// ended, its slot given back, nothing recorded, and the worktree's last
-/// result says that it stopped. The host's part is
-/// `host_process::commands`'s units.
+/// Ctrl-C on a session's checks, or a client killed while its checks run,
+/// exec's part: a run stopped while it goes, as `sluice host` stops it when
+/// its client's side closes or its client is gone, is ended, its slot given
+/// back, nothing recorded, and the worktree's last result says that it
+/// stopped. The host's part is `host_process::commands`'s units.
 #[test]
 fn a_stopped_run_is_ended_and_left_on_the_worktree_as_stopped() {
     let f = setup(POLICY);

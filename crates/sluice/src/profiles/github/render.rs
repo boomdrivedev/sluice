@@ -1,10 +1,9 @@
-//! A submission's report as a pull request shows it (ADR 0044): one
-//! comment, the `sluice` check's text, and a check per required check per
-//! system. Drawn from the core's [`VerdictView`] alone, the same whatever
-//! task runner wrote the results, in the layout CI reports on pull
-//! requests have taught their readers: a head line, the totals, and one
-//! row per check. Deterministic, so a report that has not changed is not
-//! posted again.
+//! A submission's report as a pull request shows it: one comment, the
+//! `sluice` check's text, and a check per required check per system. Drawn
+//! from the core's [`VerdictView`] alone, the same whatever task runner
+//! wrote the results, in the layout CI reports on pull requests have taught
+//! their readers: a head line, the totals, and one row per check.
+//! Deterministic, so a report that has not changed is not posted again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,7 +53,7 @@ pub fn marker(branch: &str) -> String {
 
 /// Whether `view` shows anything a comment carries: a combination tested,
 /// one formed again after it was, or a landing beside the result that
-/// covers it (140; record 0083).
+/// covers it.
 pub fn has_report(view: &VerdictView) -> bool {
     !view.rows.is_empty()
         || !view.tasks.is_empty()
@@ -95,7 +94,7 @@ pub fn head(view: &VerdictView, cx: &Context) -> String {
             beside: false,
             ..
         } => format!("landed on {b} as {}", landed_as.short()),
-        // 140: nothing was run, so the report has no rows.
+        // Landed beside the chain: nothing was run, so the report has no rows.
         Standing::Landed {
             landed_as,
             beside: true,
@@ -147,9 +146,9 @@ fn draw(view: &VerdictView, cx: &Context, fit: Fit) -> String {
         );
         return s;
     }
-    // 23, 140: a landing beside names the result that covers it, as its
+    // A landing beside the chain names the result that covers it, as its
     // landing commit does, and no row, since no check was run or replayed
-    // on it (118; record 0083).
+    // on it (`a-landing-beside-names-its-own-verdict-passed-with-nothing-run`).
     if let Standing::Landed {
         beside: true,
         covered_by: Some(c),
@@ -346,15 +345,13 @@ fn info(r: &Row, markdown: bool) -> String {
     if let Some(why) = &r.not_run {
         parts.push(cell(why));
     }
-    // C.6, 20 (design D5 of the change
-    // `a-signed-run-without-a-sandbox-proves-its-passes`): a check failed
-    // under a key the combination's tree does not bear out, with the
-    // check profile's words for why, as `sluice wait` says it.
+    // A check failed under a key the combination's tree does not bear out,
+    // with the check profile's words for why, as `sluice wait` says it.
     if let Some(why) = &r.unsigned {
         parts.push(cell(&crate::words::key_not_borne_out(why)));
     }
-    // 149: the tasks it depends on that failed it, each with a row of its
-    // own; in a check's title, which GitHub shows as it is, unquoted.
+    // The tasks it depends on that failed it, each with a row of its own;
+    // in a check's title, which GitHub shows as it is, unquoted.
     if !r.failed_by.is_empty() {
         let named: Vec<String> = r
             .failed_by
@@ -369,9 +366,10 @@ fn info(r: &Row, markdown: bool) -> String {
     parts.join(" · ")
 }
 
-/// A combination under test: each task as it stands. A task that ended
-/// shows no outcome until the combination's results are read, so no pull
-/// request is told of a failure before it is attributed (20).
+/// A combination under test: each task as it stands. A task that ended shows
+/// no outcome until the combination's results are read, so no pull request
+/// is told of a failure before it is attributed
+/// (`only-the-culprits-session-is-told-of-a-failure`).
 fn live(tasks: &[TaskProgress]) -> String {
     let mut s = String::from("\n|  | Check | Time | State |\n|---|---|---|---|\n");
     let mut ordered: Vec<&TaskProgress> = tasks.iter().collect();
@@ -704,9 +702,9 @@ mod tests {
         assert_eq!(s, with(None, |cx| report(&blamed(), cx)));
     }
 
-    /// 149; the verdict-report spec's "The pull request's check": a check
-    /// failed by a task it depends on is drawn failed, saying which task,
-    /// with no key, and the task failed with its key and its log.
+    /// A check failed by a task it depends on is drawn failed, saying
+    /// which task, with no key, and the task failed with its key and its
+    /// log (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
     #[test]
     fn a_check_failed_by_a_dependency() {
         let mut dep = row("api:integration", RowResult::Failed);
@@ -755,10 +753,9 @@ mod tests {
         );
     }
 
-    /// C.6, 20; the pull-request-status spec's "A key the tree does not
-    /// bear out": a check failed under a key the combination's tree does
-    /// not bear out is drawn failed with its key, saying why in the check
-    /// profile's words, on the report's row and on its own check.
+    /// A check failed under a key the combination's tree does not bear
+    /// out is drawn failed with its key, saying why in the check profile's
+    /// words, on the report's row and on its own check.
     #[test]
     fn a_check_whose_key_the_tree_does_not_bear_out_says_why() {
         let why = "a:test: the manifest under its key does not hash to it";
@@ -815,9 +812,9 @@ mod tests {
         let s = with(None, |cx| report(&v, cx));
         assert!(s.contains("## sluice: landed on main as 0cef58d\n"), "{s}");
 
-        // 140: landed beside the queue: no check ran, no row is shown,
-        // and the report names the result that covers it, its revision
-        // linked to its commit (23; record 0083).
+        // Landed beside the queue: no check ran, no row is shown, and the
+        // report names the result that covers it, its revision linked to
+        // its commit.
         let at = "e25fea4c0ffee0000000000000000000000000ab";
         let mut beside = view(
             Standing::Landed {

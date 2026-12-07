@@ -1,7 +1,7 @@
-//! An SSH key's signature over a DSSE envelope (78; ADR 0032): `SSHSIG`
-//! over the envelope's pre-authentication encoding, in the `sluice-run`
-//! namespace, checked against the allowed-signers lines a signer's
-//! policy table names.
+//! An SSH key's signature over a DSSE envelope: `SSHSIG` over the
+//! envelope's pre-authentication encoding, in the `sluice-run` namespace,
+//! checked against the allowed-signers lines a signer's policy table
+//! names.
 
 use std::path::Path;
 

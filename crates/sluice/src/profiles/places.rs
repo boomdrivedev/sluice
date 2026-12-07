@@ -1,21 +1,22 @@
-//! The place seam (B.1): a checkout of exactly the candidate, and its
-//! removal with everything started in it ended (C.1; 25, 32 to 35; rules
-//! core.10, core.16; `docs/plans/phase-1-integrations.md` section 5).
+//! The place seam: a checkout of exactly the candidate, and its removal with
+//! everything started in it ended (`a-place-holds-exactly-its-revision`,
+//! `a-release-ends-everything-started-in-its-place`).
 //!
-//! The one method, a git worktree (ADR 0013): `git worktree add
-//! --detach` under `<common>/sluice/.places/`, with no hook run, since
+//! The one method, a git worktree
+//! (`a-place-is-a-detached-git-worktree-with-no-hook-run`): `git worktree
+//! add --detach` under `<common>/sluice/.places/`, with no hook run, since
 //! nothing of the candidate's may run outside the executor. `[checkout]`
 //! names no method, and a policy that names one is refused.
 //!
-//! A place holds its candidate and nothing restored from another place:
-//! the caches its runs share are the host's, which the check seam gives
-//! them (35; ADR 0049). A policy that still declares `[[checkout.cache]]`
-//! is refused when it is read, so none reaches a place (ADR 0049), and
-//! the caches an earlier sluice saved under `<common>/sluice/.caches/`
-//! are removed when a place is made.
+//! A place holds its candidate and nothing restored from another place: the
+//! caches its runs share are the host's, which the check seam gives them
+//! (`shared-caches-are-the-hosts-and-change-no-outcome`). A policy that
+//! still declares `[[checkout.cache]]` is refused when it is read, so none
+//! reaches a place, and the caches an earlier sluice saved under
+//! `<common>/sluice/.caches/` are removed when a place is made.
 //!
 //! A place holds its ports themselves when `[checkout] ports` names any
-//! (31, 32; record 0016 as amended 2026-11-13; rule core.10): the host
+//! (`each-place-holds-its-own-ports-for-its-whole-life`): the host
 //! holds each port a live place holds, by the port and across every
 //! repository, under `$XDG_STATE_HOME/sluice/ports/held/<port>` (else
 //! `~/.local/state`), each naming the record of the place that holds it,
@@ -32,55 +33,55 @@
 //! `SLUICE_PLACE`, a short name unique to it, and `SLUICE_PORT_<NAME>`
 //! for each name.
 //!
-//! A session's own worktree is adopted, never made (session-runs-1
-//! clauses 90, 94, 95): its record, `kind: "session"`, names the worktree
-//! and its branch and holds its ports from its first run
-//! until `sluice release`, which ends its runs, runs the release command
-//! once, removes its scratch directory and lets its ports go, and never
-//! removes the worktree. Its record keeps when its last run started, and
-//! `session_places` lists every such record with whether its worktree
-//! still exists, so the core can release one whose worktree is gone:
-//! its stored release run once from its scratch directory, then freed
-//! (clause 97; 123).
+//! A session's own worktree is adopted, never made: its record, `kind:
+//! "session"`, names the worktree and its branch and holds its ports from
+//! its first run until `sluice release`, which ends its runs, runs the
+//! release command once, removes its scratch directory and lets its ports
+//! go, and never removes the worktree. Its record keeps when its last run
+//! started, and `session_places` lists every such record with whether its
+//! worktree still exists, so the core can release one whose worktree is
+//! gone: its stored release run once from its scratch directory, then freed
+//! (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 //!
 //! A release of a session's place or of a preview that fails keeps the
-//! place's record, with what failed, how many times it was tried and
-//! whether it is held (123): a session's place at once, since no round
-//! releases it, and a preview once it has been tried more than its
-//! branch's `release_retries`. [`Checkout::free`] lets go of a place
-//! with nothing run in its name. A place whose working copy is gone has
-//! the release its last run stored run once, in its scratch directory,
-//! with the ports and environment stored with it, and is then freed
-//! whatever it did ([`Checkout::release_gone`]); its record notes the
-//! release started first, so a free that fails part way and is tried
-//! again runs nothing.
+//! place's record, with what failed, how many times it was tried and whether
+//! it is held (`a-failed-release-holds-its-place-and-never-its-branch`): a
+//! session's place at once, since no round releases it, and a preview once
+//! it has been tried more than its branch's `release_retries`.
+//! [`Checkout::free`] lets go of a place with nothing run in its name. A
+//! place whose working copy is gone has the release its last run stored run
+//! once, in its scratch directory, with the ports and environment stored
+//! with it, and is then freed whatever it did ([`Checkout::release_gone`]);
+//! its record notes the release started first, so a free that fails part way
+//! and is tried again runs nothing.
 //!
-//! A candidate's or a preview's place is gone too where git no longer
-//! lists its folder as a worktree of the repository, as git leaves a
-//! folder whose removal it stopped part way; git's list is read from the
-//! repository's files, the folder matched by what it is on disk and not
-//! by how its path is spelled, with no process started. sluice removes
-//! what is left of such a folder itself, since git refuses to; a folder
-//! git lists goes by `git worktree remove`. A session's place is gone
-//! only once its worktree is no directory (record 0115; rules core.16,
-//! core.20).
+//! A candidate's or a preview's place is gone too where git no longer lists
+//! its folder as a worktree of the repository, as git leaves a folder whose
+//! removal it stopped part way; git's list is read from the repository's
+//! files, the folder matched by what it is on disk and not by how its path
+//! is spelled, with no process started. sluice removes what is left of such
+//! a folder itself, since git refuses to; a folder git lists goes by `git
+//! worktree remove`. A session's place is gone only once its worktree is no
+//! directory
+//! (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
 //!
-//! A preview (previews-1 clauses 98 to 101) is a place made as a
-//! candidate's is, at a revision its branch has landed, and released only
-//! when asked, or by the core when its command failed; one whose checkout
-//! is gone is freed. Its record, `kind: "preview"`, is kept apart from the others, at
-//! `<common>/sluice/.previews/<name>.json` beside its checkout, so a
-//! sluice that predates previews never reads one. Each port it holds is
-//! given a name too, `SLUICE_NAME_<NAME>`: one DNS label made of the
-//! port's name, the revision, the branch and the repository, unique among
-//! the repository's previews (99). A preview released because its
+//! A preview is a place made as a candidate's is, at a revision its branch
+//! has landed
+//! (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`), and
+//! released only when asked, or by the core when its command failed; one
+//! whose checkout is gone is freed. Its record, `kind: "preview"`, is kept
+//! apart from the others, at `<common>/sluice/.previews/<name>.json` beside
+//! its checkout, so a sluice that predates previews never reads one. Each
+//! port it holds is given a name too, `SLUICE_NAME_<NAME>`: one DNS label
+//! made of the port's name, the revision, the branch and the repository,
+//! unique among the repository's previews. A preview released because its
 //! command failed keeps its record, holding nothing, with what the command
 //! printed, until it is released again.
 //!
 //! However a preview is let go, released or freed, the containers the
 //! host's engine holds for it end between its release command, where one
 //! runs, and its checkout's removal, while it still holds its ports and
-//! names (34; previews-1 clause 101; record 0121; rule core.10): those
+//! names (`a-release-ends-everything-started-in-its-place`): those
 //! that mount its checkout or scratch, publish one of its ports, or carry
 //! its `SLUICE_PLACE` as their `sluice.place` label. The end is the check
 //! seam's, a [`ContainerEnd`] the binding hands this profile. A container
@@ -93,20 +94,21 @@
 //! `<common>/sluice/.places/<name>.json`, so `release` needs no policy and
 //! touches only what that record names: every path and branch it touches
 //! is derived from the place's name or read from its record, never
-//! searched for (rule core.16).
+//! searched for.
 //!
-//! A place's scratch directory, its checks' `SLUICE_TMP`, is under the
-//! host user's own directory, `/tmp` resolved and `sluice-<uid>`, apart
-//! from every repository: 10 hex digits of the SHA-1 of the repository's
-//! common directory, then 10 of the place's name, the same length for
-//! every place of every repository on the host whatever its name, its
-//! worktree's location or the repository's (35 as amended). The user's
-//! directory and the repository's under it are made readable, writable
-//! and searchable by the user alone, and one that is a link, another
-//! user's or open to others is refused and left as it is. A place's record
-//! names its scratch before it is made, and every run, release and gone
-//! release reads it from there, making it again where the system emptied
-//! it (rule core.30). A record that names no scratch does not read.
+//! A place's scratch directory, its checks' `SLUICE_TMP`, is under the host
+//! user's own directory, `/tmp` resolved and `sluice-<uid>`, apart from
+//! every repository: 10 hex digits of the SHA-1 of the repository's common
+//! directory, then 10 of the place's name, the same length for every place
+//! of every repository on the host whatever its name, its worktree's
+//! location or the repository's. The user's directory and the repository's
+//! under it are made readable, writable and searchable by the user alone,
+//! and one that is a link, another user's or open to others is refused and
+//! left as it is. A place's record names its scratch before it is made, and
+//! every run, release and gone release reads it from there, making it again
+//! where the system emptied it
+//! (`a-places-scratch-has-a-short-path-that-its-record-names`). A record
+//! that names no scratch does not read.
 //!
 //! Every tree sluice removes of a place, what is left of its folder and
 //! its scratch, goes by [`remove_tree`]: each folder in it its owner
@@ -137,25 +139,24 @@ mod worktrees;
 pub use worktrees::{GitWorktrees, Worktrees};
 
 /// Builds a session's place's release command from the policy's `[tests]`
-/// and limits, under the executor its runs had, writing what the
-/// toolchain and the executor need in the directory given: the check
-/// seam's, handed to this profile by the binding (rule core.2).
+/// and limits, under the executor its runs had, writing what the toolchain
+/// and the executor need in the directory given: the check seam's, handed to
+/// this profile by the binding (`each-seam-is-bound-by-naming-one-profile`).
 pub type ReleaseBuilder =
     Box<dyn Fn(&Place, &Settings, &Limits, &Path) -> Result<Option<Request>> + Send + Sync>;
 
 /// Whether the policy's `[tests]` name a release command, read from them
 /// alone, with nothing made: the check seam's, handed to this profile by
-/// the binding beside its [`ReleaseBuilder`] (rule core.2; record 0120 as
-/// amended 2026-11-17).
+/// the binding beside its [`ReleaseBuilder`].
 pub type ReleaseNamed = Box<dyn Fn(&Settings) -> Result<bool> + Send + Sync>;
 
 /// Ends what the engine holds for a place: the check seam's, handed to
-/// this profile by the binding (rule core.2; record 0121).
+/// this profile by the binding.
 pub type ContainerEnd = Box<dyn Fn(&Place) -> Result<()> + Send + Sync>;
 
 /// The runs of a repository's places as this profile ends and releases
 /// them: [`Runs`], whose supervisors and release commands are processes
-/// of their own (34, 95, 123; rule core.10).
+/// of their own.
 pub trait PlaceRuns: Send + Sync {
     /// [`Runs::discard`].
     fn discard(&self, name: &str) -> Result<()>;
@@ -206,7 +207,7 @@ impl PlaceRuns for Runs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
-    /// A candidate's, made by sluice and removed on release (25).
+    /// A candidate's, made by sluice and removed on release.
     #[default]
     Made,
     /// A session's own worktree, adopted for its runs and never removed.
@@ -224,9 +225,8 @@ struct Made {
     /// A session's place: the branch whose policy its runs are held to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
-    /// The ports it holds, `SLUICE_PORT_<NAME>` and its port, given when
-    /// it was made, or a session's at its first run, and held until its
-    /// release (31, 90; record 0016 as amended 2026-11-13).
+    /// The ports it holds, `SLUICE_PORT_<NAME>` and its port, given when it
+    /// was made, or a session's at its first run, and held until its release.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     ports: BTreeMap<String, String>,
     /// The checkout, once it exists.
@@ -234,20 +234,20 @@ struct Made {
     path: Option<PathBuf>,
     /// The checkout cache an older sluice kept on the record: read, and
     /// ignored; a policy that still declares one is refused before any
-    /// place is made (35; ADR 0049).
+    /// place is made.
     #[serde(rename = "caches", default, skip_serializing)]
     _caches: serde::de::IgnoredAny,
-    /// A session's place: when its last run started (session-runs-1
-    /// clause 97); a preview: when it was made.
+    /// A session's place: when its last run started; a preview: when it
+    /// was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_run: Option<String>,
     /// A preview's revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<Rev>,
-    /// A preview's `SLUICE_NAME_<NAME>` for each port (99).
+    /// A preview's `SLUICE_NAME_<NAME>` for each port.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     names: BTreeMap<String, String>,
-    /// A preview's addresses, filled in (99).
+    /// A preview's addresses, filled in.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     addresses: BTreeMap<String, String>,
     /// A preview's command's run, once started.
@@ -256,21 +256,19 @@ struct Made {
     /// A preview released because its command failed: what it printed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failed: Option<String>,
-    /// A session's place: how its last run ended (session-runs-1 clause
-    /// 97).
+    /// A session's place: how its last run ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_result: Option<LastResult>,
-    /// A session's place or a preview: its release failed, and how (123).
+    /// A session's place or a preview: its release failed, and how.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     release_failed: Option<ReleaseFailure>,
     /// Its working copy was gone, and the release its runs stored was
-    /// started then: never started again (123).
+    /// started then: never started again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gone_release: Option<String>,
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
-    /// where its checkout or the repository is (35 as amended, rule
-    /// core.30).
+    /// where its checkout or the repository is.
     scratch: PathBuf,
 }
 
@@ -297,9 +295,9 @@ impl Made {
     }
 }
 
-/// 35, rule core.30: the name of the scratch directory of the place
-/// `name`, the first 10 hex digits of the SHA-1 of its name, so its path
-/// is the same length for every place of the repository.
+/// The name of the scratch directory of the place `name`, the first 10 hex
+/// digits of the SHA-1 of its name, so its path is the same length for every
+/// place of the repository.
 pub fn scratch_name(name: &str) -> String {
     let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
     hasher.update(name.as_bytes());
@@ -310,12 +308,11 @@ pub fn scratch_name(name: &str) -> String {
         .to_string()
 }
 
-/// 35 as amended, rule core.30: the host user's own directory, which
-/// holds the scratch of every repository's checkouts: `/tmp` resolved,
-/// then `sluice-` and the effective user's id, `/private/tmp/sluice-501`
-/// on macOS. Resolved, since the sandbox matches resolved paths; made from
-/// nothing a process's environment says, so every process of the user on
-/// the host finds the same directory.
+/// The host user's own directory, which holds the scratch of every
+/// repository's checkouts: `/tmp` resolved, then `sluice-` and the effective
+/// user's id, `/private/tmp/sluice-501` on macOS. Resolved, since the
+/// sandbox matches resolved paths; made from nothing a process's environment
+/// says, so every process of the user on the host finds the same directory.
 pub fn user_scratch() -> Result<PathBuf> {
     let tmp = std::fs::canonicalize("/tmp").context("resolving /tmp")?;
     Ok(tmp.join(format!("sluice-{}", nix::unistd::geteuid())))
@@ -329,7 +326,7 @@ pub fn user_scratch() -> Result<PathBuf> {
 pub const USER_SCRATCH_VAR: &str = "SLUICE_USER_SCRATCH";
 
 /// git's hash of `text` as a blob, as `git hash-object --stdin` gives it,
-/// computed with no process started (129), so a place's names stay what
+/// computed with no process started, so a place's names stay what
 /// they were across sluice's builds.
 fn blob_hash(text: &str) -> Result<String> {
     let id = gix::objs::compute_hash(
@@ -341,10 +338,9 @@ fn blob_hash(text: &str) -> Result<String> {
     Ok(id.to_string())
 }
 
-/// 35 as amended, rule core.30: the repository's key, the first 10 hex
-/// digits of the SHA-1 of its common directory's path, so two copies of a
-/// repository keep their scratch apart, and no process is started for it
-/// (129).
+/// The repository's key, the first 10 hex digits of the SHA-1 of its common
+/// directory's path, so two copies of a repository keep their scratch apart,
+/// and no process is started for it.
 pub fn repository_key(common: &Path) -> String {
     use std::os::unix::ffi::OsStrExt as _;
     let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
@@ -356,11 +352,10 @@ pub fn repository_key(common: &Path) -> String {
         .to_string()
 }
 
-/// 35 as amended, rule core.30: why a directory of `kind`, owned by
-/// `owner` with `mode`, is not one the user `uid` may keep a scratch
-/// under: a link, not a directory, another user's, or one others may
-/// enter. sluice changes nothing it finds, a mode the user widened among
-/// it.
+/// Why a directory of `kind`, owned by `owner` with `mode`, is not one the
+/// user `uid` may keep a scratch under: a link, not a directory, another
+/// user's, or one others may enter. sluice changes nothing it finds, a mode
+/// the user widened among it.
 fn own_dir(
     kind: std::fs::FileType,
     owner: u32,
@@ -380,9 +375,9 @@ fn own_dir(
     }
 }
 
-/// `dir`, read as `meta`, refused with its path unless it is a directory
-/// of the user's own, closed to everyone else (35 as amended, rule
-/// core.30), in the words both the making and the sweep say it in.
+/// `dir`, read as `meta`, refused with its path unless it is a directory of
+/// the user's own, closed to everyone else, in the words both the making and
+/// the sweep say it in.
 fn is_own(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
     use std::os::unix::fs::MetadataExt as _;
     own_dir(
@@ -399,10 +394,10 @@ fn is_own(dir: &Path, meta: &std::fs::Metadata) -> Result<()> {
     })
 }
 
-/// `dir` made readable, writable and searchable by the user alone, or,
-/// where it is there, refused with its path unless it is so (35 as
-/// amended, rule core.30): nothing of one refused is changed or removed.
-/// One another process of the user made first is no error.
+/// `dir` made readable, writable and searchable by the user alone, or, where
+/// it is there, refused with its path unless it is so: nothing of one
+/// refused is changed or removed. One another process of the user made first
+/// is no error.
 pub(crate) fn make_own(dir: &Path) -> Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -441,9 +436,8 @@ fn is_scratch_name(dir: &OsString) -> bool {
 
 /// What the records under `.places/` and `.previews/` name of the
 /// repository's directory under the user's, so [`Places::remove_unnamed`]
-/// removes nothing a record may name (35 as amended, rule core.30). Names
-/// alone are compared: whole paths would need every process to spell a
-/// record's path alike.
+/// removes nothing a record may name. Names alone are compared: whole paths
+/// would need every process to spell a record's path alike.
 #[derive(Default)]
 struct Named {
     /// The file names of the scratch directories records name.
@@ -523,7 +517,7 @@ fn env_name(name: &str) -> String {
     format!("SLUICE_PORT_{}", env_part(name))
 }
 
-/// `SLUICE_NAME_<NAME>`: a preview's name for the port `name` (99).
+/// `SLUICE_NAME_<NAME>`: a preview's name for the port `name`.
 fn name_env(name: &str) -> String {
     format!("SLUICE_NAME_{}", env_part(name))
 }
@@ -550,11 +544,11 @@ fn slug(text: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// Previews-1 clause 99: a preview's name for its port `port`, one DNS
-/// label: `<port>-<rev>--<branch>--<repository>`, the port and the
-/// revision kept whole; past 63 characters the rest is cut, and `hash`,
-/// six characters of a hash of the whole, added so two long names that
-/// share a beginning stay apart.
+/// A preview's name for its port `port`, one DNS label:
+/// `<port>-<rev>--<branch>--<repository>`, the port and the revision kept
+/// whole; past 63 characters the rest is cut, and `hash`, six characters
+/// of a hash of the whole, added so two long names that share a beginning
+/// stay apart.
 fn label(port: &str, rev: &str, branch: &str, repository: &str, hash: &str) -> String {
     let head = format!("{}-{rev}--", slug(port));
     let tail = format!("{}--{}", slug(branch), slug(repository));
@@ -652,10 +646,10 @@ fn held_by_another(held: &Path, port: u32, record: &Path) -> Result<bool> {
     }
 }
 
-/// 31, 32, record 0016 as amended 2026-11-13: hold, for the place whose
-/// record is `record`, the lowest run of as many ports as `ports` names,
-/// from its `ports_from`, in which no port is held by a live place and
-/// each port is free; each name's `SLUICE_PORT_<NAME>` and its port.
+/// Hold, for the place whose record is `record`, the lowest run of as many
+/// ports as `ports` names, from its `ports_from`, in which no port is held
+/// by a live place and each port is free; each name's `SLUICE_PORT_<NAME>`
+/// and its port.
 fn hold_ports(
     dir: &Path,
     ports: &Ports,
@@ -727,8 +721,7 @@ pub struct Places {
     /// Whether a policy names a session's place's release command, and
     /// how that command is built from it.
     release: Option<(ReleaseNamed, ReleaseBuilder)>,
-    /// How a preview's containers are ended (record 0121); none ended when
-    /// `None`.
+    /// How a preview's containers are ended; none ended when `None`.
     containers: Option<ContainerEnd>,
     /// The repository's worktrees, as git keeps them.
     worktrees: Arc<dyn Worktrees>,
@@ -772,17 +765,15 @@ impl Places {
         self
     }
 
-    /// End a preview's containers with `end` whenever it is let go
-    /// (record 0121).
+    /// End a preview's containers with `end` whenever it is let go.
     pub fn with_containers(mut self, end: ContainerEnd) -> Self {
         self.containers = Some(end);
         self
     }
 
-    /// 34, previews-1 clause 101, record 0121: end the containers the
-    /// preview `name`, as its record `made` holds it, left, by the place
-    /// its command was given; nothing where no end was handed this
-    /// profile.
+    /// End the containers the preview `name`, as its record `made` holds it,
+    /// left, by the place its command was given; nothing where no end was
+    /// handed this profile.
     fn end_containers(&self, name: &str, made: &Made) -> Result<()> {
         match &self.containers {
             Some(end) => end(&self.preview_run_place(name, made)?),
@@ -906,8 +897,8 @@ impl Places {
         Ok(out)
     }
 
-    /// Previews-1 clause 99: a name for each of `ports` of a preview of
-    /// `rev` on `branch`, none the same as another preview's.
+    /// A name for each of `ports` of a preview of `rev` on `branch`, none
+    /// the same as another preview's.
     fn preview_names(
         &self,
         ports: &Ports,
@@ -941,7 +932,7 @@ impl Places {
     /// Let go of what a place held beyond its checkout: the scratch
     /// directory its record `made` names, the ports it names and its
     /// record. With no record, no scratch is removed: one no record names
-    /// is [`Checkout::remove_unnamed_scratch`]'s (123, rule core.30).
+    /// is [`Checkout::remove_unnamed_scratch`]'s.
     fn let_go(&self, name: &str, made: Option<&Made>) -> Result<()> {
         if let Some(made) = made {
             remove_scratch(name, &made.scratch)?;
@@ -961,7 +952,7 @@ impl Places {
         }
     }
 
-    /// 123: keep on the place `name`'s record, while it is there, that its
+    /// Keep on the place `name`'s record, while it is there, that its
     /// release failed with `e`: one more try, held once `stop` says so of
     /// its tries, and held still once held.
     fn keep_failure(&self, name: &str, e: &anyhow::Error, stop: impl Fn(u32) -> bool) {
@@ -988,11 +979,11 @@ impl Places {
         }
     }
 
-    /// Session-runs-1 clause 95: release the session's place `name`, held
-    /// as its record `made` says: every run in it ended, the release
-    /// command run once, as `policy` states it or, given none, as its last
-    /// run carried it, then its scratch, ports and record let go. A release
-    /// that fails keeps the place, held (123).
+    /// Release the session's place `name`, held as its record `made` says:
+    /// every run in it ended, the release command run once, as `policy`
+    /// states it or, given none, as its last run carried it, then its
+    /// scratch, ports and record let go. A release that fails keeps the
+    /// place, held (`a-failed-release-holds-its-place-and-never-its-branch`).
     fn release_held(
         &self,
         name: &str,
@@ -1003,9 +994,8 @@ impl Places {
             bail!("place {name} is a candidate's, not a session's");
         }
         let released = (|| {
-            // 95: the policy's release command, built now, under the
-            // executor its runs had; the last run's only when no policy is
-            // given.
+            // The policy's release command, built now, under the executor
+            // its runs had; the last run's only when no policy is given.
             let (with, released) = match policy {
                 None => (ReleaseWith::LastRun, Released::LastRun),
                 Some(p) => {
@@ -1018,26 +1008,26 @@ impl Places {
             self.let_go(name, Some(made))?;
             Ok(released)
         })();
-        // 123: held at once: no round releases a session's place (25).
+        // Held at once: no round releases a session's place
+        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
         if let Err(e) = &released {
             self.keep_failure(name, e, |_| true);
         }
         released
     }
 
-    /// Session-runs-1 clause 95, rule core.10, record 0120: release `name`,
-    /// a session's place with no record, under `policy`, where its folder
-    /// is a worktree of the repository: by the path a held place's release
-    /// takes, with a record and a scratch of the release's own, the
-    /// policy's branch on it and no ports, so the scratch is named while it
-    /// exists (rule core.30) and the release is given the `SLUICE_PLACE` a
-    /// run there is. Both are let go once the release ends, whether it
-    /// passed or failed, so nothing is kept for the worktree and a release
-    /// asked again runs again. A policy that names no release command, a
-    /// folder that has gone and one that is no worktree of the repository,
-    /// another repository's among them, have nothing to release, and the
-    /// release reads only: no record, lock, scratch or folder is made for
-    /// it (record 0120 as amended 2026-11-17).
+    /// Release `name`, a session's place with no record, under `policy`,
+    /// where its folder is a worktree of the repository: by the path a held
+    /// place's release takes, with a record and a scratch of the release's
+    /// own, the policy's branch on it and no ports, so the scratch is named
+    /// while it exists and the release is given the `SLUICE_PLACE` a run
+    /// there is. Both are let go once the release ends, whether it passed or
+    /// failed, so nothing is kept for the worktree and a release asked again
+    /// runs again. A policy that names no release command, a folder that has
+    /// gone and one that is no worktree of the repository, another
+    /// repository's among them, have nothing to release, and the release
+    /// reads only: no record, lock, scratch or folder is made for it
+    /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`).
     fn release_unheld(&self, name: &str, policy: &ReleasePolicy) -> Result<Released> {
         if !self.names_release(&policy.tests)? {
             return Ok(Released::Nothing);
@@ -1076,8 +1066,8 @@ impl Places {
                 .remove_all_with(name, ReleaseWith::Fresh(Some(request)))?;
             Ok(Released::Policy)
         })();
-        // Record 0120: nothing kept for it, passed or failed; a failed
-        // release's run is no hold either.
+        // Nothing kept for it, passed or failed; a failed release's run is
+        // no hold either.
         if released.is_err() {
             if let Err(e) = self.runs.discard_all(name) {
                 tracing::warn!(
@@ -1099,8 +1089,8 @@ impl Places {
         }
     }
 
-    /// Record 0120 as amended 2026-11-17: whether `tests` name a release
-    /// command, read by the check seam's binding with nothing made.
+    /// Whether `tests` name a release command, read by the check seam's
+    /// binding with nothing made.
     fn names_release(&self, tests: &Settings) -> Result<bool> {
         let (named, _) = self
             .release
@@ -1109,7 +1099,7 @@ impl Places {
         named(tests)
     }
 
-    /// 95: the release of `place`, the session's place `name`, as `policy`
+    /// The release of `place`, the session's place `name`, as `policy`
     /// states it, built by the check seam's builder; `None` where the
     /// policy names no release command.
     fn build_release(
@@ -1130,9 +1120,9 @@ impl Places {
         )
     }
 
-    /// 123, record 0115: whether the folder `path` of a place sluice made,
-    /// a candidate's or a preview's, is gone: no directory, or one git no
-    /// longer lists as a worktree, whatever is left in it.
+    /// Whether the folder `path` of a place sluice made, a candidate's or a
+    /// preview's, is gone: no directory, or one git no longer lists as a
+    /// worktree, whatever is left in it.
     fn folder_gone(&self, path: &Path) -> Result<bool> {
         Ok(!path.is_dir() || !self.worktrees.listed(path)?)
     }
@@ -1199,17 +1189,16 @@ impl Places {
         self.root().join(places_dir(name)).join(dir_name(name))
     }
 
-    /// 35 as amended, rule core.30: where a place made now keeps its
-    /// scratch, which its record names before the directory is made: the
-    /// repository's directory under the user's, then [`scratch_name`].
+    /// Where a place made now keeps its scratch, which its record names
+    /// before the directory is made: the repository's directory under the
+    /// user's, then [`scratch_name`].
     fn new_scratch(&self, name: &str) -> Result<PathBuf> {
         Ok(self.repository_dir()?.join(scratch_name(name)))
     }
 
-    /// 35 as amended, rule core.30: make the scratch `path` its record
-    /// names. Under the user's directory, that directory and each under it
-    /// above the scratch, the repository's, are made the user's own first,
-    /// or refused.
+    /// Make the scratch `path` its record names. Under the user's directory,
+    /// that directory and each under it above the scratch, the repository's,
+    /// are made the user's own first, or refused.
     fn make_scratch(&self, path: &Path) -> Result<()> {
         self.make_parents(path)?;
         std::fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))
@@ -1234,14 +1223,13 @@ impl Places {
         Ok(())
     }
 
-    /// 35 as amended, 123, rule core.30: every directory in the
-    /// repository's directory under the user's as it is now, what
-    /// [`Places::remove_unnamed`] may remove. The user's directory is read
-    /// before anything under it is listed, and where it is not the user's
-    /// own, closed to everyone else, it is warned of in the words its
-    /// making refuses it in and nothing under it is listed. The user's
-    /// directory itself is never listed, so no other repository's scratch
-    /// is weighed.
+    /// Every directory in the repository's directory under the user's as it
+    /// is now, what [`Places::remove_unnamed`] may remove. The user's
+    /// directory is read before anything under it is listed, and where it is
+    /// not the user's own, closed to everyone else, it is warned of in the
+    /// words its making refuses it in and nothing under it is listed. The
+    /// user's directory itself is never listed, so no other repository's
+    /// scratch is weighed.
     fn list_scratch(&self) -> Result<Vec<PathBuf>> {
         let mut out = Vec::new();
         let user = self.user_dir()?;
@@ -1257,12 +1245,11 @@ impl Places {
     }
 
     /// What every record under `.places/` or `.previews/` names of the
-    /// repository's directory under the user's: its `scratch`. A record
-    /// that exists and cannot be read, one that names no scratch among
-    /// them, names its scratch still (35, rule core.30): it is warned of
-    /// with the reader's words, and the place its file name reads back as
-    /// keeps its scratch, or, for a file name cut short, every scratch
-    /// directory is kept.
+    /// repository's directory under the user's: its `scratch`. A record that
+    /// exists and cannot be read, one that names no scratch among them,
+    /// names its scratch still: it is warned of with the reader's words, and
+    /// the place its file name reads back as keeps its scratch, or, for a
+    /// file name cut short, every scratch directory is kept.
     fn named_scratch(&self) -> Result<Named> {
         let mut named = Named::default();
         for dir in [".places", ".previews"] {
@@ -1312,15 +1299,14 @@ impl Places {
         Ok(named)
     }
 
-    /// 123, rule core.30: remove each of `listed`, the directories as
-    /// [`Places::list_scratch`] found them, that no record names now, and
-    /// return those removed. Records are read after the listing, and a
-    /// place's record names its scratch before the directory is made, so a
-    /// listed directory's record, if it has one, is read, and a directory
-    /// made since is in no listing: no lock is held against a place being
-    /// made. While a record that cannot be read cannot be named, no
-    /// scratch directory is removed. One that cannot be removed is warned
-    /// of and the rest go on.
+    /// Remove each of `listed`, the directories as [`Places::list_scratch`]
+    /// found them, that no record names now, and return those removed.
+    /// Records are read after the listing, and a place's record names its
+    /// scratch before the directory is made, so a listed directory's record,
+    /// if it has one, is read, and a directory made since is in no listing:
+    /// no lock is held against a place being made. While a record that
+    /// cannot be read cannot be named, no scratch directory is removed. One
+    /// that cannot be removed is warned of and the rest go on.
     fn remove_unnamed(&self, listed: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         let named = self.named_scratch()?;
         let mut removed = Vec::new();
@@ -1362,11 +1348,10 @@ impl Places {
         Ok(())
     }
 
-    /// Record 0122 (design D3): the place `name`, where its record names a
-    /// checkout this host made that git lists, unlocked, holding exactly
-    /// `rev`: the proof a step that stopped before its run started made it.
-    /// Its scratch is made again where the system emptied it. `None`
-    /// otherwise.
+    /// The place `name`, where its record names a checkout this host made
+    /// that git lists, unlocked, holding exactly `rev`: the proof a step
+    /// that stopped before its run started made it. Its scratch is made
+    /// again where the system emptied it. `None` otherwise.
     fn made_at(&self, name: &str, rev: &Rev) -> Result<Option<Place>> {
         let Some(made) = self.read_record(name)?.filter(|m| m.kind == Kind::Made) else {
             return Ok(None);
@@ -1409,7 +1394,7 @@ impl Places {
         Ok(path)
     }
 
-    /// 35: the checkout cache is gone, and so are the caches an earlier
+    /// The checkout cache is gone, and so are the caches an earlier
     /// sluice saved, under a dotted name no branch's records can take. A
     /// directory another process is removing at once, or one that cannot
     /// be removed, leaves the place to be made all the same.
@@ -1425,13 +1410,12 @@ impl Places {
         }
     }
 
-    /// 34, record 0115: remove the folder `path` of a place sluice made, a
-    /// candidate's or a preview's, which is all it is ever given (rule
-    /// core.20). A folder git lists goes by `git worktree remove --force`,
-    /// whether or not it is still there. One git no longer lists, as git
-    /// leaves a folder whose removal it stopped part way and then refuses,
-    /// goes by sluice's own removal ([`remove_tree`]); nothing where it
-    /// is not there either.
+    /// Remove the folder `path` of a place sluice made, a candidate's or a
+    /// preview's, which is all it is ever given. A folder git lists goes by
+    /// `git worktree remove --force`, whether or not it is still there. One
+    /// git no longer lists, as git leaves a folder whose removal it stopped
+    /// part way and then refuses, goes by sluice's own removal
+    /// ([`remove_tree`]); nothing where it is not there either.
     fn remove_worktree(&self, path: &Path) -> Result<()> {
         if !self.worktrees.listed(path)? {
             return remove_tree(path).with_context(|| {
@@ -1441,12 +1425,12 @@ impl Places {
                 )
             });
         }
-        // 123, rule core.16, record 0122 (design D4): `git worktree add`
-        // locks the checkout `initializing` until it is done, and an add
-        // stopped part way leaves the lock, which every removal refuses.
-        // A checkout sluice made, locked so, is unlocked, removed and
-        // pruned; one locked for any other reason is a hold sluice keeps,
-        // and its release fails naming the lock and git's words.
+        // `git worktree add` locks the checkout `initializing` until it
+        // is done, and an add stopped part way leaves the lock, which
+        // every removal refuses. A checkout sluice made, locked so, is
+        // unlocked, removed and pruned; one locked for any other reason
+        // is a hold sluice keeps, and its release fails naming the lock
+        // and git's words.
         let locked = self.worktrees.entry(path)?.and_then(|l| l.locked);
         if locked.as_deref() == Some(INITIALIZING) {
             self.worktrees.unlock(path)?;
@@ -1471,22 +1455,22 @@ impl Places {
     }
 }
 
-/// 35, 123, rule core.30: remove the scratch directory `tmp` of the place
-/// `name` by [`remove_tree`], a failure naming the scratch and, within
-/// it, the path that refused it; nothing where it is not there.
+/// Remove the scratch directory `tmp` of the place `name` by
+/// [`remove_tree`], a failure naming the scratch and, within it, the path
+/// that refused it; nothing where it is not there.
 fn remove_scratch(name: &str, tmp: &Path) -> Result<()> {
     remove_tree(tmp)
         .with_context(|| format!("removing the scratch directory {} of {name}", tmp.display()))
 }
 
-/// Record 0115: remove `path` and all it holds, what is left of a folder
-/// git no longer lists or a place's scratch, walked without following
-/// links: each directory its owner cannot write, read or search is made
-/// so first, since a check can leave a tree read-only (a copy out of the
-/// Nix store, a module cache, bun's install cache) and git's removal and
-/// `remove_dir_all` both fail on it; then each entry is removed, and the
-/// folder. A failure names the entry and what refused it. Nothing where
-/// `path`, or an entry of it, is not there.
+/// Remove `path` and all it holds, what is left of a folder git no longer
+/// lists or a place's scratch, walked without following links: each
+/// directory its owner cannot write, read or search is made so first, since
+/// a check can leave a tree read-only (a copy out of the Nix store, a module
+/// cache, bun's install cache) and git's removal and `remove_dir_all` both
+/// fail on it; then each entry is removed, and the folder. A failure names
+/// the entry and what refused it. Nothing where `path`, or an entry of it,
+/// is not there.
 fn remove_tree(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
@@ -1521,16 +1505,16 @@ fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
-/// Record 0122 (design D3, D4): what `git worktree list --porcelain -z`
-/// says of one worktree: the revision it holds, and the reason git keeps
-/// it locked, empty for a lock given none.
+/// What `git worktree list --porcelain -z` says of one worktree: the
+/// revision it holds, and the reason git keeps it locked, empty for a lock
+/// given none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub head: Option<Rev>,
     pub locked: Option<String>,
 }
 
-/// The names of a preview begin so (previews-1 clause 98).
+/// The names of a preview begin so.
 pub const PREVIEW: &str = "preview/";
 
 /// Where a place's record and checkout are kept: a preview's apart, in
@@ -1538,12 +1522,11 @@ pub const PREVIEW: &str = "preview/";
 /// What a place's record says made it.
 const METHOD: &str = "git-worktree";
 
-/// Record 0122 (design D4): the reason `git worktree add` locks a checkout
-/// with until it is done.
+/// The reason `git worktree add` locks a checkout with until it is done.
 const INITIALIZING: &str = "initializing";
 
 /// `[checkout] method`: a policy names none, and one that names any, the
-/// one there is among them, is refused with the reason (ADR 0013).
+/// one there is among them, is refused with the reason.
 fn one_method(checkout: &Settings) -> Result<()> {
     match checkout.get("method") {
         None => Ok(()),
@@ -1567,8 +1550,8 @@ impl Checkout for Places {
         one_method(checkout)?;
         let ports = Ports::read(checkout)?;
         self.remove_saved_caches();
-        // Record 0122 (design D3): a checkout this host made at `rev`, by a
-        // step that stopped before its run started, is the place.
+        // A checkout this host made at `rev`, by a step that stopped before
+        // its run started, is the place.
         if let Some(place) = self.made_at(name, rev)? {
             return Ok(place);
         }
@@ -1648,8 +1631,8 @@ impl Checkout for Places {
             self.release_preview(name, None, 0)?;
             return Ok(());
         }
-        // 34: everything started in it ends first, its release command
-        // included (ADR 0016).
+        // Everything started in it ends first, its release command
+        // included (`a-release-ends-everything-started-in-its-place`).
         self.runs.remove(name)?;
         let made = self.read_record(name)?;
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Made) {
@@ -1675,8 +1658,8 @@ impl Checkout for Places {
             return Ok(false);
         };
         match made.kind {
-            // Record 0115: a session's worktree is no place sluice made, and
-            // is gone only once it is no directory (rule core.16).
+            // A session's worktree is no place sluice made, and
+            // is gone only once it is no directory.
             Kind::Session => Ok(!path.is_dir()),
             Kind::Made | Kind::Preview => self.folder_gone(path),
         }
@@ -1684,10 +1667,10 @@ impl Checkout for Places {
 
     fn free(&self, name: &str) -> Result<()> {
         let made = self.read_record(name)?;
-        // 123: everything started in it ends, and nothing runs in its
-        // name: no release command. Record 0121: a preview's containers
-        // end once its run has, while it holds its ports; one left keeps
-        // the preview whole, its run's directory with it.
+        // Everything started in it ends, and nothing runs in its name: no
+        // release command. A preview's containers end once its run has,
+        // while it holds its ports; one left keeps the preview whole, its
+        // run's directory with it.
         if let Some(made) = made.as_ref().filter(|m| m.kind == Kind::Preview) {
             self.runs.end_keeping(name)?;
             self.end_containers(name, made)?;
@@ -1701,13 +1684,14 @@ impl Checkout for Places {
                 }
             }
         }
-        // A session's worktree stays (25, rule core.16).
+        // A session's worktree stays
+        // (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
         self.let_go(name, made.as_ref())
     }
 
     fn release_gone(&self, name: &str) -> Result<GoneRelease> {
-        // 123: noted before it starts, so it never starts twice; it runs in
-        // the scratch the record names (rule core.30).
+        // Noted before it starts, so it never starts twice; it runs in
+        // the scratch the record names.
         let start = {
             let _lock = self.lock_records()?;
             match self.read_record(name)? {
@@ -1737,7 +1721,7 @@ impl Checkout for Places {
 
     fn remove_unnamed_scratch(&self) -> Result<Vec<PathBuf>> {
         let listed = self.list_scratch()?;
-        // 129: nothing in either scratch root to name, and no record read.
+        // Nothing in either scratch root to name, and no record read.
         if listed.is_empty() {
             return Ok(Vec::new());
         }
@@ -1763,8 +1747,8 @@ impl Checkout for Places {
             if crate::runs::is_session(name) {
                 self.runs.remove_all_with(name, ReleaseWith::Fresh(None))?;
             }
-            // Record 0120: a worktree sluice holds nothing for is released
-            // by the policy's release command all the same.
+            // A worktree sluice holds nothing for is released by the
+            // policy's release command all the same.
             return match policy {
                 Some(p) => self.release_unheld(name, p),
                 None => Ok(Released::Nothing),
@@ -1805,7 +1789,7 @@ impl Checkout for Places {
                     .to_str()
                     .ok_or_else(|| anyhow!("{} is not UTF-8", worktree.display()))?
             );
-            // 97: a worktree that no longer exists is no session's.
+            // A worktree that no longer exists is no session's.
             let gone = !worktree.is_dir();
             out.push(SessionPlace {
                 name,
@@ -1829,7 +1813,7 @@ impl Checkout for Places {
         let _lock = self.lock_records()?;
         let mut made = match self.read_record(name)? {
             Some(m) if m.kind == Kind::Session => m,
-            // Released meanwhile: there is no place to keep it on (95).
+            // Released meanwhile: there is no place to keep it on.
             None => return Ok(()),
             Some(_) => bail!("place {name} is no session's"),
         };
@@ -1865,7 +1849,7 @@ impl Checkout for Places {
             }
         };
         made.last_run = Some(at.into());
-        // 97: a run under way, or one whose starter was killed, has no
+        // A run under way, or one whose starter was killed, has no
         // result; the one before is not this run's.
         made.last_result = None;
         self.write_record(&name, &made)?;
@@ -1894,7 +1878,7 @@ impl Checkout for Places {
         at: &str,
     ) -> Result<(Place, PreviewPlace)> {
         assert!(name.starts_with(PREVIEW), "{name} is no preview's name");
-        // 100: one preview of a revision, given back as it is.
+        // One preview of a revision, given back as it is.
         if let Some(made) = self.read_record(name)? {
             if made.kind != Kind::Preview {
                 bail!("place {name} is not a preview");
@@ -1906,7 +1890,7 @@ impl Checkout for Places {
         }
         one_method(checkout)?;
         let ports = Ports::read(checkout)?;
-        // 99: each address checked against the ports before anything is
+        // Each address checked against the ports before anything is
         // made, with stand-in names and ports.
         let (mut names, mut env_ports) = (BTreeMap::new(), BTreeMap::new());
         for p in ports.iter().flat_map(|p| &p.names) {
@@ -1975,12 +1959,11 @@ impl Checkout for Places {
         if made.kind != Kind::Preview {
             bail!("place {name} is not a preview");
         }
-        // 34: everything started in it ends, its release command included
-        // (ADR 0016), then the containers it left (record 0121), before its
-        // run's directory, its checkout and its ports go; 123: a release
-        // command that fails, or a container left, keeps the preview, held
-        // once its tries are spent, and a later try runs no release command
-        // that finished.
+        // Everything started in it ends, its release command included, then
+        // the containers it left, before its run's directory, its checkout
+        // and its ports go; a release command that fails, or a container
+        // left, keeps the preview, held once its tries are spent, and a
+        // later try runs no release command that finished.
         if let Err(e) = self
             .runs
             .release_keeping(name)
@@ -1995,7 +1978,7 @@ impl Checkout for Places {
         remove_scratch(name, &tmp)?;
         free_ports(&self.ports()?, &made.ports, &self.record(name))?;
         match failed {
-            // 101: kept, holding nothing, with what its command printed.
+            // Kept, holding nothing, with what its command printed.
             Some(output) if made.failed.is_none() => self.write_record(
                 name,
                 &Made {
@@ -2077,9 +2060,8 @@ mod tests {
         ports.values().map(|p| p.parse().unwrap()).collect()
     }
 
-    /// 31, 32, record 0016 as amended 2026-11-13: a place of a policy that
-    /// names 19 ports, made beside one of a policy that names 21, holds no
-    /// port the first holds.
+    /// A place of a policy that names 19 ports, made beside one of a policy
+    /// that names 21, holds no port the first holds.
     #[test]
     fn policies_of_different_lengths_hold_no_port_twice() {
         crate::in_kit(|kit, _| {
@@ -2094,8 +2076,8 @@ mod tests {
         })
     }
 
-    /// 31, record 0016 as amended 2026-11-13: the ports of a place whose
-    /// record is gone are free again, and freed ports too.
+    /// The ports of a place whose record is gone are free again, and freed
+    /// ports too.
     #[test]
     fn a_gone_places_ports_are_free_again() {
         crate::in_kit(|kit, _| {
@@ -2127,8 +2109,8 @@ mod tests {
         })
     }
 
-    /// 31, record 0016 as amended 2026-11-13: a port no place holds that a
-    /// process listens on is passed by, with the run it would begin.
+    /// A port no place holds that a process listens on is passed by, with
+    /// the run it would begin.
     #[test]
     fn a_port_in_use_is_passed_by() {
         crate::in_kit(|kit, _| {
@@ -2173,7 +2155,7 @@ mod tests {
         })
     }
 
-    /// 95, 97: a result kept as a release removes the place's record waits
+    /// A result kept as a release removes the place's record waits
     /// for the host's lock, and writes nothing once the record is gone, so a
     /// released place is never written again.
     #[test]
@@ -2226,7 +2208,7 @@ mod tests {
         })
     }
 
-    /// 35: a record an older sluice wrote with the caches it kept reads,
+    /// A record an older sluice wrote with the caches it kept reads,
     /// and is written back without them.
     #[test]
     fn an_older_records_caches_are_read_and_dropped() {
@@ -2254,8 +2236,8 @@ mod tests {
         );
     }
 
-    /// 35, rule core.30: a scratch's name is 10 lower-case hex digits, one
-    /// name's always the same and two names' different.
+    /// A scratch's name is 10 lower-case hex digits, one name's always the
+    /// same and two names' different.
     #[test]
     fn a_scratch_name_is_ten_hex_digits_of_the_name() {
         let names = [
@@ -2276,11 +2258,10 @@ mod tests {
         assert_ne!(scratch_name(&names[0]), scratch_name(&names[1]));
     }
 
-    /// 35 as amended, rule core.30: a repository's key is 10 lower-case
-    /// hex digits of where the repository is, one path's always the same
-    /// and two paths' different; a place's scratch is the user's
-    /// directory, the key and the place's own 10, 22 bytes past the
-    /// directory whatever the place is called.
+    /// A repository's key is 10 lower-case hex digits of where the
+    /// repository is, one path's always the same and two paths' different; a
+    /// place's scratch is the user's directory, the key and the place's own
+    /// 10, 22 bytes past the directory whatever the place is called.
     #[test]
     fn a_scratch_is_the_users_directory_the_repositorys_key_and_its_name() {
         crate::in_kit(|_kit, programs| {
@@ -2317,8 +2298,8 @@ mod tests {
         })
     }
 
-    /// 35 as amended, rule core.30: the user's directory is `/tmp`
-    /// resolved and `sluice-<uid>`, as the sandbox matches paths.
+    /// The user's directory is `/tmp` resolved and `sluice-<uid>`, as the
+    /// sandbox matches paths.
     #[test]
     fn the_users_scratch_directory_is_resolved() {
         let dir = user_scratch().unwrap();
@@ -2334,10 +2315,10 @@ mod tests {
         assert!(dir.starts_with("/private/tmp"), "{}", dir.display());
     }
 
-    /// 35 as amended, rule core.30: a scratch is kept only under a
-    /// directory, not a link, of the user's own and closed to everyone
-    /// else; a link, a file, another user's directory and one with any
-    /// permission for others are each refused with what is wrong.
+    /// A scratch is kept only under a directory, not a link, of the user's
+    /// own and closed to everyone else; a link, a file, another user's
+    /// directory and one with any permission for others are each refused
+    /// with what is wrong.
     #[test]
     fn only_the_users_own_closed_directory_holds_a_scratch() {
         crate::in_kit(|kit, _| {
@@ -2367,9 +2348,9 @@ mod tests {
         })
     }
 
-    /// 35 as amended, 123, rule core.30: a place made after the scratch
-    /// was listed keeps its scratch, its record written first; a directory
-    /// the listing held that no record names is removed.
+    /// A place made after the scratch was listed keeps its scratch, its
+    /// record written first; a directory the listing held that no record
+    /// names is removed.
     #[test]
     fn a_scratch_made_after_the_listing_is_kept() {
         crate::in_kit(|kit, programs| {
@@ -2402,7 +2383,7 @@ mod tests {
         })
     }
 
-    /// 99: a name is one label of lower-case letters, digits and hyphens.
+    /// A preview's name is one label of lower-case letters, digits and hyphens.
     #[test]
     fn a_slug_is_part_of_a_label() {
         assert_eq!(slug("Bolt/The_Edge--signs"), "bolt-the-edge-signs");
@@ -2410,7 +2391,7 @@ mod tests {
         assert_eq!(slug("API_Server"), "api-server");
     }
 
-    /// 99: a short name is whole; a long one keeps the port and the
+    /// A preview's short name is whole; a long one keeps the port and the
     /// revision and is cut to 63 with a hash; a slash and capitals fold.
     #[test]
     fn a_name_is_one_label_of_at_most_63() {
@@ -2444,7 +2425,7 @@ mod tests {
         assert_eq!(caps, "web-server-ABC1234--unit-x--repo-name");
     }
 
-    /// 99: the repository's name, from its common directory.
+    /// The repository's name in a preview's names, from its common directory.
     #[test]
     fn the_repository_is_named_from_its_common_directory() {
         assert_eq!(repository(Path::new("/c/sluice/sluice.git")), "sluice");
@@ -2453,7 +2434,7 @@ mod tests {
         assert_eq!(repository(Path::new("/c/shop/git")), "shop");
     }
 
-    /// 99: an address is filled in with the names and ports; a port the
+    /// An address is filled in with the names and ports; a port the
     /// policy does not list is refused, naming the address.
     #[test]
     fn an_address_is_filled_in() {
@@ -2581,10 +2562,10 @@ mod tests {
         Places::new(&dir.0, kept.clone(), Arc::new(NoRuns)).with_scratch_root(dir.0.join("u"))
     }
 
-    /// 123, record 0122 (design D4): a candidate's checkout locked for any
-    /// reason but git's own `initializing` is a hold sluice keeps: its
-    /// release fails naming the lock, or that it gives no reason, and
-    /// git's words; the checkout stays, and once unlocked it is released.
+    /// A candidate's checkout locked for any reason but git's own
+    /// `initializing` is a hold sluice keeps: its release fails naming the
+    /// lock, or that it gives no reason, and git's words; the checkout
+    /// stays, and once unlocked it is released.
     #[test]
     fn a_checkout_locked_for_another_reason_is_held() {
         crate::in_kit(|kit, _| {
@@ -2618,9 +2599,9 @@ mod tests {
         })
     }
 
-    /// 97, 123, record 0115; rule core.16: a worktree's place is no place
-    /// sluice made, and is gone only once its folder is: git listing no
-    /// such worktree leaves it held.
+    /// A worktree's place is no place sluice made, and is gone only once its
+    /// folder is: git listing no such worktree leaves it held
+    /// (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
     #[test]
     fn a_worktrees_place_is_gone_only_with_its_folder() {
         crate::in_kit(|kit, _| {

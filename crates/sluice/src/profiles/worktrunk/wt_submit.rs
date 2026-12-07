@@ -1,27 +1,28 @@
-//! `wt-submit`: `wt submit <branch> [args]` is `sluice submit <branch>
-//! [args]`, with the same output and exit; once a waiting submit exits as
-//! landed and sluice's record says its submission landed, the session's
-//! worktree is released with `sluice release` and then removed as `wt
-//! merge` removes it (C.4; session-runs-1 clause 95), unless `--no-remove`
-//! is given or worktrunk's `[merge] remove` is false. A landing whose
-//! worktree it removes is confirmed on receipt, since its reader goes with
-//! the worktree; any other outcome it reports stays owed (51; record 0102,
-//! design D5).
+//! `wt-submit`: `wt submit <branch> [args]` is
+//! `sluice submit <branch> [args]`, with the same output and exit; once a
+//! waiting submit exits as landed and sluice's record says its submission
+//! landed, the session's worktree is released with `sluice release` and
+//! then removed as `wt merge` removes it
+//! (`wt-submit-is-sluice-submit-and-removes-the-worktree-on-landing`),
+//! unless `--no-remove` is given or worktrunk's `[merge] remove` is false.
+//! A landing whose worktree it removes is confirmed on receipt, since its
+//! reader goes with the worktree; any other outcome it reports stays owed
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 //!
 //! A submit from one worktree first reads what stands: the worktree's last
 //! submission to the branch, at the revision sluice says a submit from it
-//! would send now (124), undecided or landed, or its pull request open and
-//! ready there, or landed there. A pull request sent back, failed or in
-//! conflict, stands nowhere, on whichever host takes the branch's pull
-//! requests in, as a failed submission does (137; record 0096). Where one
-//! stands it submits nothing: a waiting run follows
-//! it with `sluice wait <branch>`, whose output and exit are its own, and
-//! removes the worktree on the same terms once it lands; a `--no-wait` run
-//! answers with `sluice submit <branch> --status`; a run naming `--after`
-//! or `--priority` is refused, since only a new head submits again. Where
-//! none stands it submits; under `--timeout`, without waiting, and then
-//! follows the new submission under that limit (C.5 worktrunk; record
-//! 0065). Where what stands cannot be read, it submits nothing.
+//! would send now, the remote's on a branch sluice lands on, undecided or
+//! landed, or its pull request open and ready there, or landed there. A
+//! pull request sent back, failed or in conflict, stands nowhere, on
+//! whichever host takes the branch's pull requests in, as a failed
+//! submission does. Where one stands it submits nothing: a waiting run
+//! follows it with `sluice wait <branch>`, whose output and exit are its
+//! own, and removes the worktree on the same terms once it lands; a
+//! `--no-wait` run answers with `sluice submit <branch> --status`; a run
+//! naming `--after` or `--priority` is refused, since only a new head
+//! submits again. Where none stands it submits; under `--timeout`, without
+//! waiting, and then follows the new submission under that limit. Where
+//! what stands cannot be read, it submits nothing.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -39,11 +40,9 @@ fn main() {
     std::process::exit(flow::run(&submit, &InProcess));
 }
 
-/// [`Tools`] in this process: `sluice`'s asks of `sluice host` run here,
-/// as `sluice` runs them, and `wt remove` alone started; this process's
-/// own standard output and error (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
-/// `main` moves into the library").
+/// [`Tools`] in this process: `sluice`'s asks of `sluice host` run here, as
+/// `sluice` runs them, and `wt remove` alone started; this process's own
+/// standard output and error.
 struct InProcess;
 
 impl Tools for InProcess {

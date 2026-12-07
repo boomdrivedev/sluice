@@ -1,7 +1,6 @@
-//! Every call a CodeBuild pool makes to AWS, behind one trait (record 0119;
-//! design D9 of the change `a-codebuild-fleet-runs-a-queues-checks`): the
-//! SDK's in [`super::sdk`], and a fake's in [`super::fake`] for tests, so
-//! no test reaches AWS. What each answers is only what the profile reads.
+//! Every call a CodeBuild pool makes to AWS, behind one trait: the SDK's in
+//! [`super::sdk`], and a fake's in [`super::fake`] for tests, so no test
+//! reaches AWS. What each answers is only what the profile reads.
 
 use std::collections::BTreeMap;
 
@@ -37,7 +36,7 @@ pub struct Build {
 
 /// A build's artifact: where CodeBuild says it put it, an S3 ARN
 /// `arn:aws:s3:::<bucket>/<key>`, and the SHA-256 it recorded of it, hex,
-/// which it records for a `ZIP` (design D6).
+/// which it records for a `ZIP`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Artifact {
     pub location: String,
@@ -64,7 +63,7 @@ impl Artifact {
 }
 
 /// A project as `BatchGetProjects` answers it, as far as `sluice pool
-/// check` reads it (design D11).
+/// check` reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Project {
     pub name: String,
@@ -83,7 +82,7 @@ pub struct Project {
     pub artifacts: (String, Option<String>),
 }
 
-/// A fleet as `BatchGetFleets` answers it (design D11).
+/// A fleet as `BatchGetFleets` answers it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fleet {
     pub arn: String,
@@ -109,10 +108,10 @@ pub struct PublicKey {
 }
 
 /// Every call the profile makes, each under sluice's one retry policy in
-/// the SDK's (rule core.29). A read AWS refuses, or cannot answer, fails
-/// in AWS's words; a start whose answer was not read fails
-/// [`sluice_seams::Unanswered`], never sent again, for its caller to
-/// settle by reading.
+/// the SDK's (`every-call-to-a-remote-runs-under-one-retry-policy`). A read
+/// AWS refuses, or cannot answer, fails in AWS's words; a start whose
+/// answer was not read fails [`sluice_seams::Unanswered`], never sent
+/// again, for its caller to settle by reading.
 pub trait Aws: Send + Sync {
     /// `StartBuild` of `project` with `variables` overridden, and nothing
     /// else, under `token`, CodeBuild's idempotency token.

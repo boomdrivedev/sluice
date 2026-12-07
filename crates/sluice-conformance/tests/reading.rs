@@ -1,6 +1,6 @@
 //! Reading a branch: a round forms only on a revision holding the
-//! branch's last landing, and holds a branch read without it (121), over
-//! the fakes.
+//! branch's last landing, and holds a branch read without it, over the
+//! fakes (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
 
 use sluice_conformance::{Harness, Rig, BRANCH};
 use sluice_core::branches::{AcceptRefusal, Acceptance};
@@ -40,7 +40,8 @@ fn work_done(h: &Harness) -> (usize, usize, usize) {
     (h.w().forms(), h.started().len(), h.moves())
 }
 
-/// satisfies: 121, 22
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn a_revision_behind_the_last_landing_holds_the_branch() {
     let (h, made, landing) = landed_once();
@@ -59,7 +60,7 @@ fn a_revision_behind_the_last_landing_holds_the_branch() {
     assert!(!h.events().iter().any(|e| matches!(e, Event::Moved { .. })));
 }
 
-/// satisfies: 121
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn a_revision_beside_the_last_landing_holds_the_branch() {
     let (h, made, landing) = landed_once();
@@ -74,7 +75,8 @@ fn a_revision_beside_the_last_landing_holds_the_branch() {
     assert_eq!(held_lines(&h), vec![(beside, landing)]);
 }
 
-/// satisfies: 121, 22, 45, S8
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn a_commit_on_top_of_the_last_landing_is_formed_on() {
     let (h, _, landing) = landed_once();
@@ -92,7 +94,7 @@ fn a_commit_on_top_of_the_last_landing_is_formed_on() {
     assert_eq!(h.doc().landed, Some(h.tip()));
 }
 
-/// satisfies: 121, 26
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn rounds_held_at_one_revision_write_one_line() {
     let (h, made, landing) = landed_once();
@@ -124,7 +126,7 @@ fn rounds_held_at_one_revision_write_one_line() {
     );
 }
 
-/// satisfies: 121, 17, 10
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn a_run_under_test_finishes_and_lands_once_the_landing_is_back() {
     let (h, made, landing) = landed_once();
@@ -174,7 +176,7 @@ fn written_before(h: &Harness, base: Option<&Rev>) {
     assert_eq!(h.doc().landed, None);
 }
 
-/// satisfies: 121, 26
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn an_older_branchs_records_hold_it_by_their_last_landing() {
     let (h, made, landing) = landed_once();
@@ -188,7 +190,9 @@ fn an_older_branchs_records_hold_it_by_their_last_landing() {
     assert_eq!(h.doc().landed, Some(landing), "taken and written");
 }
 
-/// satisfies: 121, 104, 105
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `sluice-makes-a-branch-only-from-a-branch-it-lands-on`,
+/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`
 #[test]
 fn an_older_branch_removed_and_made_again_stands_on_its_new_revision() {
     let (h, made, landing) = landed_once();
@@ -220,7 +224,7 @@ fn held_at_made() -> (Harness, Rev, Rev, u64) {
     (h, made, landing, two)
 }
 
-/// satisfies: 121, C.5, S8
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn the_operator_accepts_the_revision_a_branch_is_held_at() {
     let (h, made, landing, two) = held_at_made();
@@ -240,7 +244,7 @@ fn the_operator_accepts_the_revision_a_branch_is_held_at() {
         lacked: landing.clone(),
     }));
     // The next round finds the branch moved from what it formed on, and
-    // forms the queue on the accepted revision (S8).
+    // forms the queue on the accepted revision.
     assert_eq!(h.step(), Step::Stepped);
     assert!(h.events().contains(&Event::Moved {
         from: landing,
@@ -253,7 +257,7 @@ fn the_operator_accepts_the_revision_a_branch_is_held_at() {
     assert_eq!(h.w().parents(&h.tip())[0], made);
 }
 
-/// satisfies: 121, C.5
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn an_acceptance_names_the_revision_the_branch_is_held_and_read_at() {
     let (h, made, landing, _) = held_at_made();
@@ -286,7 +290,7 @@ fn an_acceptance_names_the_revision_the_branch_is_held_and_read_at() {
     h.w().hold_lock(BRANCH, false);
 }
 
-/// satisfies: 121, C.5
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`
 #[test]
 fn a_branch_that_is_not_held_has_nothing_to_accept() {
     let (h, _, landing) = landed_once();
@@ -298,11 +302,11 @@ fn a_branch_that_is_not_held_has_nothing_to_accept() {
     assert_eq!(h.version(), version, "nothing recorded");
 }
 
-/// satisfies: 129; design D16: a status read held, once the host
-/// process's reading is current, reads every branch as the host holds it
-/// and asks no remote: no fetch of the branch and no read of its records
-/// afresh. One that is not held reads them afresh, and a round never reads
-/// held.
+/// satisfies: `a-read-of-sluice-changes-nothing`: a status read held, once
+/// the host process's reading is current, reads every branch as the host
+/// holds it and asks no remote: no fetch of the branch and no read of its
+/// records afresh. One that is not held reads them afresh, and a round never
+/// reads held.
 #[test]
 fn a_held_status_asks_no_remote() {
     let h = Harness::bolt();
@@ -323,11 +327,10 @@ fn a_held_status_asks_no_remote() {
     assert!(h.sluice().holding().round(BRANCH).is_err());
 }
 
-/// satisfies: record 0122, 26 (design D11); the queue-home spec's "A move
-/// waiting": the overview's branch and a branch's status name its home, `in
-/// this host's own files` and `on origin`, and, while a move is written,
-/// where it goes, since when, and how many combinations under test it
-/// waits for.
+/// satisfies: `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+/// the overview's branch and a branch's status name its home, `in this host's
+/// own files` and `on origin`, and, while a move is written, where it goes,
+/// since when, and how many combinations under test it waits for.
 #[test]
 fn the_overview_names_each_branchs_home_and_its_move() {
     use sluice_core::overview::{HomeView, MovingView};
@@ -409,7 +412,7 @@ fn the_overview_names_each_branchs_home_and_its_move() {
 
 /// A branch whose records are on its remote, trusting the signer `box`,
 /// led by `a`, which signs as `box`; and `a` itself, with no room, so the
-/// run it opens waits open (design D8 of `peers`).
+/// run it opens waits open.
 fn led_with_no_room(h: &Harness) -> sluice_core::Sluice<'_> {
     h.w().be_host("a");
     let s = h.sluice().as_peer(sluice_core::Peer {
@@ -436,8 +439,8 @@ fn signed() -> Harness {
     h
 }
 
-/// satisfies: record 0122; 26; the run-life spec's "A status reads each
-/// run's state", a run waiting for room
+/// satisfies: `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
+/// a status reads each run's state: a run waiting for room says since when.
 #[test]
 fn a_run_waiting_for_room_says_since_when() {
     let h = signed();
@@ -464,8 +467,9 @@ fn a_run_waiting_for_room_says_since_when() {
     assert!(!said.contains(" of "), "no time against its limit: {said}");
 }
 
-/// satisfies: record 0122; 26, 66; the run-life spec's "A status reads
-/// each run's state", a running run
+/// satisfies: `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
+/// a status reads each run's state: a running run's time runs from its own
+/// start, against its time limit.
 #[test]
 fn a_running_runs_time_is_its_own() {
     let h = signed();

@@ -3,9 +3,7 @@
 //! combination's tree does not hold blames no submission. The branch holds
 //! with the check and the file named, its entries stay queued, and they
 //! are formed again at the first revision of the branch that changes the
-//! check's inputs (the decision
-//! `a-key-the-tree-does-not-bear-out-holds-the-branch`; C.6, 17, 20, 114;
-//! rule core.7).
+//! check's inputs (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
 
 use std::time::Duration;
 
@@ -96,9 +94,9 @@ fn held(h: &Harness) -> u64 {
     one
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// C.6, 17, 20; rule core.7; the key-hold spec's "A file the tree does not
-/// hold"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`: a key that
+/// names a file the combination's tree does not hold blames no one, and holds
+/// the branch.
 #[test]
 fn a_key_naming_a_file_the_tree_lacks_blames_no_one_and_holds_the_branch() {
     let h = rig();
@@ -124,8 +122,8 @@ fn a_key_naming_a_file_the_tree_lacks_blames_no_one_and_holds_the_branch() {
     assert_eq!(status.key_held.map(|k| k.ids), Some(vec![one]));
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// 114; the key-hold spec's "Rounds while it holds"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`: a held
+/// entry is not run again while the branch holds.
 #[test]
 fn a_held_entry_is_not_run_again_while_the_branch_holds() {
     let h = rig();
@@ -139,8 +137,9 @@ fn a_held_entry_is_not_run_again_while_the_branch_holds() {
     assert_eq!(held_lines(&h).len(), 1, "the hold is logged once");
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// 140; the key-hold spec's "A move that does not change its inputs"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`: a move of
+/// the branch that does not change the check's inputs keeps the hold, and
+/// nothing is formed again.
 #[test]
 fn a_move_that_does_not_change_the_checks_inputs_keeps_the_hold() {
     let h = rig();
@@ -154,8 +153,9 @@ fn a_move_that_does_not_change_the_checks_inputs_keeps_the_hold() {
     assert!(ended_lines(&h).is_empty());
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// 10, 140; the key-hold spec's "A revision that changes its inputs"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`: a revision
+/// of the branch that changes the check's inputs ends the hold, and the held
+/// entries are formed again and land.
 #[test]
 fn a_revision_that_changes_the_checks_inputs_takes_the_entries_again() {
     let h = rig();
@@ -167,8 +167,9 @@ fn a_revision_that_changes_the_checks_inputs_takes_the_entries_again() {
     assert_eq!(h.doc().key_held, None);
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// 6, 10; rule core.6; the key-hold spec's "Work that changes its inputs"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`,
+/// `work-submitted-while-a-branch-holds-on-a-key-is-tested-once`: an entry
+/// that changes the check's inputs lands first and ends the hold.
 #[test]
 fn an_entry_that_changes_the_checks_inputs_lands_and_ends_the_hold() {
     let h = rig();
@@ -194,8 +195,9 @@ fn an_entry_that_changes_the_checks_inputs_lands_and_ends_the_hold() {
     assert_eq!(ended_lines(&h).len(), 1);
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// the key-hold spec's "Work refused alike"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`,
+/// `work-submitted-while-a-branch-holds-on-a-key-is-tested-once`: an entry
+/// refused alike joins the hold, and nobody is blamed.
 #[test]
 fn an_entry_refused_alike_joins_the_hold() {
     let h = rig();
@@ -210,8 +212,10 @@ fn an_entry_refused_alike_joins_the_hold() {
     assert_eq!(held_lines(&h).len(), 1);
 }
 
-/// satisfies: the decision `a-key-the-tree-does-not-bear-out-holds-the-branch`;
-/// 5, 67; the key-hold spec's "Its entries are their submitters'"
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`:
+/// a held entry stays its submitter's to withdraw, and the hold ends with its
+/// last entry.
 #[test]
 fn a_held_entry_is_withdrawn_and_the_hold_ends_with_its_last() {
     let h = rig();
@@ -226,9 +230,10 @@ fn a_held_entry_is_withdrawn_and_the_hold_ends_with_its_last() {
     assert_eq!(ended_lines(&h), [("a:test".to_string(), None)]);
 }
 
-/// satisfies: C.6, 20; the pass-proof spec's "A forged key": a key the
-/// tree does not bear out for any cause but a file it does not hold is
-/// blamed as before, and holds nothing
+/// satisfies: `a-key-the-tree-does-not-bear-out-holds-the-branch`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`:
+/// a key the tree does not bear out for any cause but a file it does not hold
+/// is blamed as before, and holds nothing.
 #[test]
 fn a_forged_key_holds_nothing() {
     let h = rig();

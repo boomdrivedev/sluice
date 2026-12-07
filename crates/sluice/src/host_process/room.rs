@@ -1,7 +1,6 @@
-//! The host's room (71, 150, S75; rule core.49; records 0087 and 0123 as
-//! record 0093 amends them; design D12, D13): the one value in sluice's
-//! host process that decides whether a run may start, held behind a mutex
-//! by every repository's task and every session's or preview's ask.
+//! The host's room: the one value in sluice's host process that decides
+//! whether a run may start, held behind a mutex by every repository's task
+//! and every session's or preview's ask.
 //!
 //! It counts the runs going on the host and the parts held for runs about
 //! to start, through the host's registry where it is given one, so a room
@@ -14,12 +13,12 @@
 //!   waits, and the turn is the sessions'. Held in room a waiting session
 //!   could have taken, the turn becomes the sessions'.
 //! - A combination's part is held only for the repository the share puts
-//!   first (record 0123; D13): among the repositories with a combination
-//!   waiting and the one asking, the one with the fewest runs under test,
-//!   its runs holding a part of any kind, and among equals the one whose
-//!   combination has waited longest. Where more runs are free than one,
-//!   as many repositories are first as runs are free. Nothing under test
-//!   is stopped for the share.
+//!   first: among the repositories with a combination waiting and the one
+//!   asking, the one with the fewest runs under test, its runs holding a
+//!   part of any kind, and among equals the one whose combination has
+//!   waited longest. Where more runs are free than one, as many
+//!   repositories are first as runs are free. Nothing under test is
+//!   stopped for the share.
 //! - A session's or a preview's part is held where a run of the bound less
 //!   the reserve is free and owed to no one: no session's or preview's run
 //!   waits ahead of it, and either the turn is the sessions' or the
@@ -34,9 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-// The host process's clock (design D5 of the change
-// `sluice-host-runs-on-a-tokio-edge`): tokio's, which a test can pause.
-// Outside a runtime it reads the system's clock.
+// The host process's clock: tokio's, which a test can pause. Outside a
+// runtime it reads the system's clock.
 use tokio::time::Instant;
 
 use anyhow::Result;
@@ -46,10 +44,10 @@ use sluice_seams::{Part, RunKind, Running};
 use crate::host_count::{self, Admission, HostCount};
 
 /// How long a combination's wait counts after its round last asked for
-/// room (record 0087): ten of a pass's ticks.
+/// room: ten of a pass's ticks.
 pub const QUEUE_WAIT: Duration = Duration::from_secs(30);
 
-/// Whose the next run a combination and a session both want is (150).
+/// Whose the next run a combination and a session both want is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Turn {
@@ -83,7 +81,7 @@ impl Why {
 }
 
 /// The reasons a waiting `sluice exec` or `sluice preview` has said: each
-/// once, whatever order the host process answers them in (150).
+/// once, whatever order the host process answers them in.
 #[derive(Debug, Default)]
 pub struct Told(Vec<Why>);
 
@@ -98,16 +96,15 @@ impl Told {
     }
 }
 
-/// The runs waiting for room, by kind: what the overview's `room` shows
-/// (150).
+/// The runs waiting for room, by kind: what the overview's `room` shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub queue: usize,
     pub sessions: usize,
 }
 
-/// One repository's share of the host's bound (record 0123): its runs
-/// under test, a part of any kind held for each, and its runs waiting.
+/// One repository's share of the host's bound: its runs under test, a part
+/// of any kind held for each, and its runs waiting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Share {
     pub under_test: usize,
@@ -144,8 +141,7 @@ pub enum Asked {
 struct Held {
     kind: RunKind,
     repository: PathBuf,
-    /// 154: the branch it is held for; `None` for an ask that names none
-    /// (design D6 of `each-submission-shows-its-wait-and-its-test`).
+    /// The branch it is held for; `None` for an ask that names none.
     branch: Option<String>,
     /// Its entry in the host's registry, where the room keeps one.
     admission: Option<Admission>,
@@ -165,16 +161,15 @@ struct QueueWait {
 struct SessionWait {
     id: u64,
     repository: PathBuf,
-    /// 154: the branch its run is held to, where its ask names one.
+    /// The branch its run is held to, where its ask names one.
     branch: Option<String>,
-    /// 154: when it came to wait, which its wait for room is timed from
-    /// (design D7 of `each-submission-shows-its-wait-and-its-test`).
+    /// When it came to wait, which its wait for room is timed from.
     since: Instant,
 }
 
-/// 154: how long a run whose part the room held waited for room, from
-/// the ask first refused to the hold, zero where none was, by repository
-/// and branch (design D7 of `each-submission-shows-its-wait-and-its-test`).
+/// How long a run whose part the room held waited for room, from the ask
+/// first refused to the hold, zero where none was, by repository
+/// and branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wait {
     pub repository: PathBuf,
@@ -203,11 +198,10 @@ pub struct Room {
     queue_waits: BTreeMap<PathBuf, QueueWait>,
     /// Sessions' and previews' waits in the order they came to wait.
     session_waits: Vec<SessionWait>,
-    /// 154: combinations' waits by repository and branch, which time each
-    /// run's wait and decide nothing; they lapse as `queue_waits` do
-    /// (design D7 of `each-submission-shows-its-wait-and-its-test`).
+    /// Combinations' waits by repository and branch, which time each run's
+    /// wait and decide nothing; they lapse as `queue_waits` do.
     waited_since: BTreeMap<(PathBuf, Option<String>), QueueWait>,
-    /// 154: each part held since the last [`Room::waits`], with its wait.
+    /// Each part held since the last [`Room::waits`], with its wait.
     waits: Vec<Wait>,
     turn: Turn,
     next: u64,
@@ -249,8 +243,8 @@ impl Room {
         self.bound
     }
 
-    /// The bound and the reserve as the host's settings say them now,
-    /// from the next admission (record 0107; D19).
+    /// The bound and the reserve as the host's settings say them now, from
+    /// the next admission.
     pub fn bounds(&mut self, bound: usize, reserved: usize) {
         self.bound = bound;
         self.reserved = reserved;
@@ -280,7 +274,7 @@ impl Room {
     }
 
     /// Each repository's runs under test: its runs going and its parts
-    /// held, of any kind (record 0123; D13).
+    /// held, of any kind.
     fn under_test(&self) -> Result<BTreeMap<PathBuf, usize>> {
         let mut out: BTreeMap<PathBuf, usize> = match &self.count {
             // The registry holds the room's own parts among its entries.
@@ -308,11 +302,10 @@ impl Room {
         }
     }
 
-    /// 154: the runs the room counts against the bound, by repository and
+    /// The runs the room counts against the bound, by repository and
     /// branch: the registry's live entries, or the room's own count, and
     /// the parts it holds. An ask or an entry naming no branch counts
-    /// toward the bound and in no branch's row (design D6 of
-    /// `each-submission-shows-its-wait-and-its-test`).
+    /// toward the bound and in no branch's row.
     pub fn running_by_branch(&self) -> Result<BTreeMap<(PathBuf, String), usize>> {
         let mut out = match &self.count {
             // The registry holds the room's own parts among its entries.
@@ -336,8 +329,8 @@ impl Room {
         Ok(out)
     }
 
-    /// Each repository with a run under test or waiting, and its share, at
-    /// `now` (record 0123; D13).
+    /// Each repository with a run under test or waiting, and its share,
+    /// at `now`.
     pub fn repositories(&mut self, now: Instant) -> Result<BTreeMap<PathBuf, Share>> {
         self.lapse(now);
         let mut out: BTreeMap<PathBuf, Share> = BTreeMap::new();
@@ -372,9 +365,8 @@ impl Room {
         id
     }
 
-    /// 154: each part held since the last call, with its repository, its
-    /// branch and how long its run waited for room, taken from the room
-    /// (design D7 of `each-submission-shows-its-wait-and-its-test`).
+    /// Each part held since the last call, with its repository, its branch
+    /// and how long its run waited for room, taken from the room.
     pub fn waits(&mut self) -> Vec<Wait> {
         std::mem::take(&mut self.waits)
     }
@@ -387,8 +379,8 @@ impl Room {
 
     /// The repositories whose combinations come before `repository`'s for
     /// the next free run at `now`: those waiting with fewer runs under
-    /// test, and among equals those that have waited longer (record 0123;
-    /// D13). One that asks with no wait recorded waits from its ask.
+    /// test, and among equals those that have waited longer. One that asks
+    /// with no wait recorded waits from its ask.
     fn ahead_of(&self, repository: &Path, now: Instant) -> Result<usize> {
         let under = self.under_test()?;
         let rank = |r: &Path| {
@@ -408,7 +400,7 @@ impl Room {
     }
 
     /// The repository whose combination the next free run is owed to at
-    /// `now`, where one waits: the one the share puts first (D13).
+    /// `now`, where one waits: the one the share puts first.
     pub fn owed(&mut self, now: Instant) -> Result<Option<PathBuf>> {
         self.lapse(now);
         for r in self.queue_waits.keys() {
@@ -421,8 +413,8 @@ impl Room {
 
     /// Ask for a part for `asker`'s run at `now`, the run's repository
     /// named for the share and the registry's entry, and its branch, where
-    /// the ask names one, for its row (154): held, or refused with its wait
-    /// recorded or renewed (records 0087, 0123).
+    /// the ask names one, for its row: held, or refused with its wait
+    /// recorded or renewed.
     pub fn ask(
         &mut self,
         asker: &Asker,
@@ -448,7 +440,7 @@ impl Room {
             .saturating_sub(self.reserved)
             .saturating_sub(count);
         let kind = asker.kind();
-        // 154 (design D7): when a session's or a preview's run came to wait.
+        // When a session's or a preview's run came to wait.
         let mut session_since = None;
         let refused = match asker {
             Asker::Queue(repo) => {
@@ -538,8 +530,8 @@ impl Room {
             }
             Count::Own(_) => None,
         };
-        // 154 (design D7): the run's wait for room, from the ask first
-        // refused to this hold, zero where none was.
+        // The run's wait for room, from the ask first refused to this hold,
+        // zero where none was.
         let since = match asker {
             Asker::Queue(repo) => self
                 .waited_since
@@ -565,8 +557,8 @@ impl Room {
         Ok(Asked::Held(id))
     }
 
-    /// 154: `repository`'s combination of `branch` waits from `now`, or
-    /// still waits (design D7).
+    /// `repository`'s combination of `branch` waits from `now`, or
+    /// still waits.
     fn branch_wait(&mut self, repository: &Path, branch: Option<&str>, now: Instant) {
         self.waited_since
             .entry((repository.to_path_buf(), branch.map(str::to_string)))
@@ -614,8 +606,8 @@ impl Room {
     }
 
     /// The part `id` dropped unstarted, by a start that failed, a refused
-    /// write or a connection that closed: its room is free at once, and
-    /// the repository it is owed to is answered, where one waits (D13).
+    /// write or a connection that closed: its room is free at once, and the
+    /// repository it is owed to is answered, where one waits.
     pub fn give_back(&mut self, id: u64) -> Option<PathBuf> {
         self.held.remove(&id)?;
         self.last = self.running().ok().map(|r| r.total());
@@ -623,8 +615,8 @@ impl Room {
     }
 
     /// The repository a run that ended since the last look is owed to, at
-    /// `now`, where a run ended and one waits (D13): the runs counted now
-    /// are fewer than at the last look.
+    /// `now`, where a run ended and one waits: the runs counted now are
+    /// fewer than at the last look.
     pub fn freed(&mut self, now: Instant) -> Result<Option<PathBuf>> {
         let total = self.running()?.total();
         let was = self.last.replace(total);
@@ -642,7 +634,7 @@ impl Room {
     }
 
     /// Whether any part is held or any run waits: what keeps the host
-    /// process from ending (D6).
+    /// process from ending.
     pub fn busy(&mut self, now: Instant) -> bool {
         self.lapse(now);
         !self.held.is_empty() || !self.queue_waits.is_empty() || !self.session_waits.is_empty()
@@ -674,7 +666,7 @@ impl Room {
 }
 
 /// What a freed part's repository is told: the host process's task of it
-/// passes at once (D13).
+/// passes at once.
 pub type Owed = Arc<dyn Fn(&Path) + Send + Sync>;
 
 /// The room as every holder in one process shares it, with whom it tells
@@ -685,8 +677,8 @@ pub struct Shared {
     owed: Arc<Mutex<Option<Owed>>>,
     /// Moved each time a part is given back or taken by its run, a run
     /// ends, a wait goes or the bounds change: a session's or a preview's
-    /// wait asks again then, and the host process looks at whether it is
-    /// idle (the change `sluice-host-runs-on-a-tokio-edge`).
+    /// wait asks again then, and the host process looks at whether it
+    /// is idle.
     changed: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
@@ -714,7 +706,7 @@ impl Shared {
         self.room.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Tell `owed` of each repository a part that frees is owed to (D13).
+    /// Tell `owed` of each repository a part that frees is owed to.
     pub fn on_free(&self, owed: impl Fn(&Path) + Send + Sync + 'static) {
         *self.owed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(owed));
     }
@@ -729,9 +721,8 @@ impl Shared {
 
     /// A part of `kind` for a run of `repository` on `branch`, as the check
     /// seam's `hold` gives it; `None` where the room refuses it, a
-    /// combination's wait recorded (71; rule core.49). A session's or a
-    /// preview's ask here waits for nothing: its wait is let go as it is
-    /// refused.
+    /// combination's wait recorded. A session's or a preview's ask here
+    /// waits for nothing: its wait is let go as it is refused.
     pub fn hold(&self, kind: RunKind, repository: &Path, branch: &str) -> Result<Option<Part>> {
         let mut room = self.lock();
         let asked = match kind {
@@ -859,8 +850,8 @@ mod tests {
         id
     }
 
-    /// 150, S75: where a combination's run and a session's both wait for
-    /// one free run, the combination's starts, whichever asks first.
+    /// Where a combination's run and a session's both wait for one free
+    /// run, the combination's starts, whichever asks first.
     #[test]
     fn a_combination_takes_a_free_run_before_a_waiting_session() {
         let now = Instant::now();
@@ -882,8 +873,8 @@ mod tests {
         assert_eq!(room.turn(), Turn::Sessions);
     }
 
-    /// 150: once a combination's run started in room a waiting session
-    /// could have taken, the next such room is the session's.
+    /// Once a combination's run started in room a waiting session could
+    /// have taken, the next such room is the session's.
     #[test]
     fn the_next_contested_run_is_a_waiting_sessions_after_a_combination_took_one() {
         let now = Instant::now();
@@ -905,10 +896,10 @@ mod tests {
         assert_eq!(room.waiting(now).sessions, 0);
     }
 
-    /// S75: two agents' checks hold both runs of a bound of two, a third
-    /// waits, and a combination falls due; the combination takes the
-    /// first run to end, and the third agent the second, though the
-    /// branch's next combination waits.
+    /// Two agents' checks hold both runs of a bound of two, a third waits,
+    /// and a combination falls due; the combination takes the first run to
+    /// end, and the third agent the second, though the branch's next
+    /// combination waits.
     #[test]
     fn s75_turns_on_a_bound_of_two() {
         let now = Instant::now();
@@ -948,8 +939,8 @@ mod tests {
         assert_eq!(room.turn(), Turn::Queue);
     }
 
-    /// 150: sessions' and previews' runs start in the order they came to
-    /// wait, whatever repository they are for.
+    /// Sessions' and previews' runs start in the order they came to wait,
+    /// whatever repository they are for.
     #[test]
     fn sessions_start_in_the_order_they_came_to_wait() {
         let now = Instant::now();
@@ -970,9 +961,10 @@ mod tests {
         assert_eq!(room.waiting(now).sessions, 1);
     }
 
-    /// run-bound, "A check waiting for room says why" (150): a check whose
-    /// wait is at the bound, then owed to a combination, then at the bound
-    /// again, as S75's third agent's is, says each reason once.
+    /// A check waiting for room says why: a check whose wait is at the
+    /// bound, then owed to a combination, then at the bound again, as a
+    /// third agent's is while two agents' checks hold a bound of two, says
+    /// each reason once.
     #[test]
     fn a_waiting_check_says_each_reason_once() {
         let mut told = Told::default();
@@ -994,8 +986,8 @@ mod tests {
         );
     }
 
-    /// 91, 102: the part of the bound kept for combinations is never a
-    /// session's or a preview's; the free run is left for a combination.
+    /// The part of the bound kept for combinations is never a session's or
+    /// a preview's; the free run is left for a combination.
     #[test]
     fn the_reserve_is_never_a_sessions() {
         let now = Instant::now();
@@ -1010,8 +1002,8 @@ mod tests {
         held(&mut room, &queue(), now);
     }
 
-    /// Record 0087: a combination's wait counts thirty seconds after its
-    /// round last asked, and no longer.
+    /// A combination's wait counts thirty seconds after its round last
+    /// asked, and no longer.
     #[test]
     fn a_combinations_wait_lapses_thirty_seconds_after_its_last_ask() {
         let now = Instant::now();
@@ -1030,7 +1022,7 @@ mod tests {
         held(&mut room, &Asker::Session(agent), lapsed);
     }
 
-    /// Rule core.49: a part dropped unstarted frees its run at once.
+    /// A part dropped unstarted frees its run at once.
     #[test]
     fn a_part_dropped_unstarted_frees_its_run_at_once() {
         let shared = Shared::new(Room::new(1, 0));
@@ -1051,9 +1043,8 @@ mod tests {
             .is_some());
     }
 
-    /// 154, design D6 of `each-submission-shows-its-wait-and-its-test`: a
-    /// room over the host's registry holds two parts for `main` and one for
-    /// `bolt/x` of one repository, beside one held for no branch; each
+    /// A room over the host's registry holds two parts for `main` and one
+    /// for `bolt/x` of one repository, beside one held for no branch; each
     /// branch counts its own, and all four count against the bound.
     #[test]
     fn the_host_s_running_checks_are_counted_by_branch() {
@@ -1079,8 +1070,7 @@ mod tests {
         })
     }
 
-    /// 154, design D7 of `each-submission-shows-its-wait-and-its-test`: a
-    /// combination of `main` refused at 0 s and held at 20 s waited 20 s,
+    /// A combination of `main` refused at 0 s and held at 20 s waited 20 s,
     /// one of `bolt/x` held at its first ask none, and a session's run that
     /// waited from 5 s and was held at 12 s, 7 s; each given once.
     #[test]
@@ -1137,11 +1127,11 @@ mod tests {
         )
     }
 
-    /// 71, record 0123 (D13): a run that frees goes to the repository with
-    /// a combination waiting and the fewest runs under test, whichever asks
-    /// first: the busy repository holding the host's other runs, a
-    /// session's among them, asks first and is refused, its wait recorded,
-    /// and the idle one takes the run.
+    /// A run that frees goes to the repository with a combination waiting
+    /// and the fewest runs under test, whichever asks first: the busy
+    /// repository holding the host's other runs, a session's among them,
+    /// asks first and is refused, its wait recorded, and the idle one takes
+    /// the run.
     #[test]
     fn a_freed_part_goes_to_the_repository_with_the_fewest_under_test() {
         let now = Instant::now();
@@ -1179,11 +1169,11 @@ mod tests {
         assert_eq!(room.repositories(after).unwrap()[&idle].under_test, 1);
     }
 
-    /// Rule core.49 (71): three repositories share the host's bound of
-    /// three runs. Four combinations, two of one repository and one of
-    /// each other, never have more than three under test at once: the
-    /// fourth waits at the bound, takes the first run that frees, and so
-    /// each of the four is tested.
+    /// Three repositories share the host's bound of three runs. Four
+    /// combinations, two of one repository and one of each other, never
+    /// have more than three under test at once: the fourth waits at the
+    /// bound, takes the first run that frees, and so each of the four
+    /// is tested.
     #[test]
     fn three_repositories_share_the_hosts_bound_and_each_combination_is_tested() {
         let now = Instant::now();
@@ -1224,9 +1214,9 @@ mod tests {
         assert_eq!(room.owed(after).unwrap(), None);
     }
 
-    /// Record 0123 (D13): among repositories with as many runs under test,
-    /// the one whose combination has waited longest takes the run that
-    /// frees, though the other asks first.
+    /// Among repositories with as many runs under test, the one whose
+    /// combination has waited longest takes the run that frees, though the
+    /// other asks first.
     #[test]
     fn among_equals_the_longest_waiting_goes_first() {
         let now = Instant::now();
@@ -1248,9 +1238,8 @@ mod tests {
         assert_eq!(room.owed(after).unwrap(), Some(second));
     }
 
-    /// Record 0123 (D13): the share never stops a run under test: a
-    /// repository holding every run keeps them, and the idle one waits for
-    /// the first to end.
+    /// The share never stops a run under test: a repository holding every
+    /// run keeps them, and the idle one waits for the first to end.
     #[test]
     fn nothing_under_test_is_stopped_for_the_share() {
         let now = Instant::now();

@@ -1,6 +1,6 @@
 //! The conformance suite's harness. Every scenario under `tests/` is a
-//! `#[test]` whose doc comment names, in a `satisfies:` line, the clauses
-//! and scenarios of the statement it exercises.
+//! `#[test]` whose doc comment names, in a `satisfies:` line, the claims in
+//! Boom whose rules it proves.
 //!
 //! A scenario runs on a [`Rig`]: what every scenario needs of a world, a
 //! branch to land on, sessions with work, and what sluice did. The
@@ -40,7 +40,7 @@ pub fn policy(batch: bool, flaky: &str, parallel: usize) -> String {
 }
 
 /// `policy` with two ports and a preview table whose command is
-/// `command` (previews-1 clauses 98, 99).
+/// `command`.
 pub fn previewed(policy: &str, command: &str) -> String {
     policy.replace(
         "[checkout]\n",
@@ -90,8 +90,8 @@ pub trait Rig {
     /// goes on so.
     fn hangs(&self, task: &str);
 
-    /// 123: every release of a combination's checkout from now fails, as
-    /// a release command that exits 2 printing [`shared::RELEASE_FAILS`]
+    /// Every release of a combination's checkout from now fails, as a
+    /// release command that exits 2 printing [`shared::RELEASE_FAILS`]
     /// does, or succeeds again.
     fn release_fails(&self, fails: bool);
 
@@ -100,8 +100,8 @@ pub trait Rig {
     /// command run, or refused.
     fn releases_of(&self, name: &str) -> usize;
 
-    /// 123: how many times the release command the runs of the place
-    /// `name` stored was run because its working copy was gone.
+    /// How many times the release command the runs of the place `name`
+    /// stored was run because its working copy was gone.
     fn gone_releases_of(&self, name: &str) -> usize;
 
     /// A policy written for the fakes, as this rig's own: its runner in
@@ -131,12 +131,12 @@ pub trait Rig {
     /// The number of times the branch was moved.
     fn moves(&self) -> usize;
 
-    /// Whether the branch is kept on a remote (C.7).
+    /// Whether the branch is kept on a remote.
     fn on_remote(&self) -> bool;
 
     /// Another host's commit applying `changes` on the branch where it is
     /// kept, its remote or the host's own refs, with nothing fetched to
-    /// this host: the branch's new revision (129).
+    /// this host: the branch's new revision.
     fn elsewhere(&self, changes: &[(&str, Option<&str>)]) -> Rev;
 
     /// The places made, and those not yet released.
@@ -202,7 +202,7 @@ pub trait Rig {
         self.try_submit(worktree, &[], 0).expect("accepted").id
     }
 
-    /// 124: the branch `branch` submitted by name, from no worktree.
+    /// The branch `branch` submitted by name, from no worktree.
     fn try_submit_by_name(&self, branch: &str) -> Result<Accepted, SubmitRefusal> {
         self.sluice()
             .submit(&SubmitRequest {
@@ -221,7 +221,7 @@ pub trait Rig {
         self.try_submit_by_name(branch).expect("accepted").id
     }
 
-    /// 125: the places' heads submitted as one act, in the order given.
+    /// The places' heads submitted as one act, in the order given.
     fn try_submit_group(
         &self,
         worktrees: &[&str],
@@ -253,10 +253,10 @@ pub trait Rig {
         self.sluice().step(BRANCH).expect("a step runs")
     }
 
-    /// Session-runs-1 clause 89: a session's run of its checks in its own
-    /// place, against the branch, to its end, as the core read its report,
-    /// and what it recorded. The caller stands for the run `sluice exec`
-    /// would count against the bound.
+    /// A session's run of its checks in its own place, against the branch,
+    /// to its end, as the core read its report, and what it recorded. The
+    /// caller stands for the run `sluice exec` would count against
+    /// the bound.
     fn session_run(&self, worktree: &str) -> (RunReport, Recorded) {
         self.session_exec(worktree, None)
     }
@@ -318,7 +318,7 @@ pub trait Rig {
     }
 
     /// The repository's results log, as the branch's gate reads it, every
-    /// line: the test's inspection of it, which no step makes (design D17).
+    /// line: the test's inspection of it, which no step makes.
     fn results(&self) -> Vec<ResultLine> {
         let s = self.sluice();
         let bytes = s
@@ -329,9 +329,9 @@ pub trait Rig {
         parse_lines(&bytes).expect("the results log parses")
     }
 
-    /// 51: the branch's deliveries, weir's records, the finished ones
-    /// first and then the live ones, each in the order added (record 0102;
-    /// a-delivery-moves-to-the-finished-records-with-its-submission).
+    /// The branch's deliveries, weir's records, the finished ones first and
+    /// then the live ones, each in the order added
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
     fn deliveries(&self) -> Vec<weir_delivery::Record> {
         let s = self.sluice();
         let state = s.seams().state;
@@ -346,7 +346,7 @@ pub trait Rig {
             .to_vec()
     }
 
-    /// 51: the hand-overs of the outcome under `key`, by their ways, in the
+    /// The hand-overs of the outcome under `key`, by their ways, in the
     /// order recorded.
     fn handed(&self, key: &str) -> Vec<String> {
         self.deliveries()
@@ -360,7 +360,7 @@ pub trait Rig {
             .collect()
     }
 
-    /// 51: the readers that have confirmed the outcome under `key`.
+    /// The readers that have confirmed the outcome under `key`.
     fn confirmed(&self, key: &str) -> Vec<String> {
         self.deliveries()
             .into_iter()
@@ -412,7 +412,7 @@ pub trait Rig {
 /// The rig over the fakes.
 pub struct Harness {
     pub f: Fakes,
-    /// The peer every sluice it makes is, where it is one (72, 78).
+    /// The peer every sluice it makes is, where it is one.
     peer: Option<Peer>,
 }
 
@@ -436,7 +436,7 @@ impl Harness {
     }
 
     /// The same rig, each sluice it makes the peer `peer`, as a host
-    /// whose branch's records are on its remote binds it (72, 78).
+    /// whose branch's records are on its remote binds it.
     pub fn as_peer(self, peer: Peer) -> Harness {
         Harness {
             peer: Some(peer),

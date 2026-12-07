@@ -13,16 +13,17 @@
 //! - tower's `TimeoutLayer`: no try waits longer for its answer than any
 //!   try of a call to a remote may, [`crate::retry::TRY_FOR`].
 //! - [`BudgetLayer`], sluice's own: it reads what GitHub says of its
-//!   allowance with each answer into a [`Budget`] on the answer, which
-//!   the app keeps as a pause where it says the allowance is spent (134;
-//!   rule core.29).
+//!   allowance with each answer into a [`Budget`] on the answer, which the
+//!   app keeps as a pause where it says the allowance is spent
+//!   (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
 //!
 //! Under them, hyper's client speaks HTTP/1 over rustls on ring with the
 //! webpki roots, and follows no redirect: GitHub answers a renamed
 //! repository's old address with one, and a call followed there would go
-//! without its token. Each try runs under sluice's one retry policy, which
-//! the app holds around the call (rule core.29): it reads answers the
-//! stack does not, a token GitHub refused among them.
+//! without its token. Each try runs under sluice's one retry policy
+//! (`every-call-to-a-remote-runs-under-one-retry-policy`), which the app
+//! holds around the call: it reads answers the stack does not, a token
+//! GitHub refused among them.
 //!
 //! The app is synchronous, so each [`Client`] holds a current-thread
 //! runtime that it enters for each call alone, as the calls to AWS do.
@@ -336,11 +337,11 @@ fn judged(e: &(dyn std::error::Error + 'static)) -> Judged {
 mod tests {
     use super::*;
 
-    /// forge-client, "Six calls at one time": six threads, each with a
-    /// client of its own, call at one time a GitHub in this process, under
-    /// the stack's layers as a connection's calls are. GitHub holds each
-    /// call it takes until four are in flight, so a fifth would show beside
-    /// them; four reach it at one time at most, and all six are answered.
+    /// Six threads, each with a client of its own, call at one time a
+    /// GitHub in this process, under the stack's layers as a connection's
+    /// calls are. GitHub holds each call it takes until four are in flight,
+    /// so a fifth would show beside them; four reach it at one time at
+    /// most, and all six are answered.
     #[test]
     fn six_calls_at_one_time_reach_github_four_at_a_time() {
         use std::sync::{Condvar, Mutex};
@@ -390,9 +391,9 @@ mod tests {
         assert_eq!(GITHUB.available_permits(), AT_ONCE);
     }
 
-    /// A call that made no connection was never judged, so any call is
-    /// made again; one whose connection was cut once it was sent may have
-    /// been taken (134; rule core.29).
+    /// A call that made no connection was never judged, so any call is made
+    /// again; one whose connection was cut once it was sent may have been
+    /// taken (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
     #[test]
     fn a_call_with_no_connection_was_never_judged() {
         let answering = |answered: fn() -> Answered| {

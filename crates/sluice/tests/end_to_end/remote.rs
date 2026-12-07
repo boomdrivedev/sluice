@@ -149,19 +149,18 @@ impl Silent {
     }
 }
 
-/// The way to a remote's contract with real git (C.4; 134): each call's
-/// answer as the profile reads it and as the units' fake way gives it. A
-/// fetch brings each ref a refspec names, exact or a pattern, with its
-/// objects, prunes a pattern's destination of what the remote lost, and
-/// fetches nothing where an exact ref is not there, saying `couldn't find
-/// remote ref`; it brings a commit asked for by its id, and fetches nothing
-/// where the remote does not hold it, saying `not our ref`. A leased push
-/// makes a ref and moves it; one whose lease is stale is `[rejected]
-/// (stale info)` at its ref; a removal is done whether the remote holds
-/// the ref or not; one a hook declines is `[remote rejected]` with the
-/// hook's words. A listing names each ref a
-/// pattern matches across `/`. A remote not there is git's words for
-/// every call. Over HTTP, a forge's 404, 503 and a credential asked for
+/// The way to a remote's contract with real git: each call's answer as the
+/// profile reads it and as the units' fake way gives it. A fetch brings
+/// each ref a refspec names, exact or a pattern, with its objects, prunes a
+/// pattern's destination of what the remote lost, and fetches nothing where
+/// an exact ref is not there, saying `couldn't find remote ref`; it brings
+/// a commit asked for by its id, and fetches nothing where the remote does
+/// not hold it, saying `not our ref`. A leased push makes a ref and moves
+/// it; one whose lease is stale is `[rejected] (stale info)` at its ref; a
+/// removal is done whether the remote holds the ref or not; one a hook
+/// declines is `[remote rejected]` with the hook's words. A listing names
+/// each ref a pattern matches across `/`. A remote not there is git's words
+/// for every call. Over HTTP, a forge's 404, 503 and a credential asked for
 /// that the host cannot give are git's words the profile reads, with no
 /// prompt; and a try whose remote never answers ends at its limit with
 /// every process it started.
@@ -399,13 +398,14 @@ fn the_pushed_refs_against_real_git() {
     });
 }
 
-/// The records on a remote, against real git (C.6; 62, 63, 80, 129): the
-/// state's commits, which sluice writes itself, are taken by git's push
-/// and read from git's fetch on another host; git refuses the second of
-/// two writes from one version at its lease; a tick's ask is one fetch
-/// that brings the records, the branch, the work another host submitted
-/// and the combinations formed on it; and once the remote lost the branch,
-/// the ask still brings its records and prunes its tracking ref.
+/// The records on a remote, against real git
+/// (`a-records-write-is-all-or-nothing-from-the-version-it-read`): the
+/// state's commits, which sluice writes itself, are taken by git's push and
+/// read from git's fetch on another host; git refuses the second of two
+/// writes from one version at its lease; a tick's ask is one fetch that
+/// brings the records, the branch, the work another host submitted and the
+/// combinations formed on it; and once the remote lost the branch, the ask
+/// still brings its records and prunes its tracking ref.
 #[test]
 fn the_records_on_a_remote_against_real_git() {
     crate::support::in_kit(|kit| {
@@ -625,15 +625,14 @@ fn denied() -> Answer {
 }
 
 /// `sluice credential`, git's credential helper for sluice's identity,
-/// against real git (C.4; record 0019 as amended 2026-11-18): git asks the
-/// helper its command line names for each call's credentials, and for
-/// fresh ones once the forge refused them; nothing of sluice's is stored,
-/// and a session's own git reaches the forge with none of it. A header
-/// git's configuration stores for the forge's address is never sent as the
-/// identity. Where the host's configuration rewrites the address to one
-/// that carries a credential, or to one it stores a header for, git sends
-/// that and never asks the helper, and sluice names it by where git found
-/// it, never blaming the identity.
+/// against real git: git asks the helper its command line names for each
+/// call's credentials, and for fresh ones once the forge refused them;
+/// nothing of sluice's is stored, and a session's own git reaches the forge
+/// with none of it. A header git's configuration stores for the forge's
+/// address is never sent as the identity. Where the host's configuration
+/// rewrites the address to one that carries a credential, or to one it
+/// stores a header for, git sends that and never asks the helper, and
+/// sluice names it by where git found it, never blaming the identity.
 #[test]
 fn sluices_credential_helper_against_real_git() {
     crate::support::in_kit(|kit| {
@@ -839,9 +838,8 @@ fn states(od: &OnDisk, branch: &str) -> Vec<String> {
 }
 
 /// `sluice submit`'s main path, on a branch whose shared copy is on a
-/// remote (C.4): a session submits to `main` and waits, `sluice host`
-/// lands the submission on the remote's `main`, and nothing else reaches
-/// the remote.
+/// remote: a session submits to `main` and waits, `sluice host` lands the
+/// submission on the remote's `main`, and nothing else reaches the remote.
 #[test]
 fn sluice_submit_lands_on_the_remote() {
     crate::support::in_kit(|kit| {
@@ -863,10 +861,12 @@ fn sluice_submit_lands_on_the_remote() {
 }
 
 /// `sluice branch create` and `sluice branch delete` on a remote
-/// (branches-1 104, 105): sluice makes a bolt on its remote at `main`'s
-/// revision and says so, a submission lands on it there, and once the
-/// bolt has landed on `main` sluice deletes it on the remote, with its
-/// copy and its tracking ref here.
+/// (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`,
+/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`):
+/// sluice makes a bolt on its remote at `main`'s revision and says so,
+/// a submission lands on it there, and once the bolt has landed on
+/// `main` sluice deletes it on the remote, with its copy and its
+/// tracking ref here.
 #[test]
 fn a_bolt_is_made_landed_on_and_deleted_on_its_remote() {
     crate::support::in_kit(|kit| {

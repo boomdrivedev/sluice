@@ -1,10 +1,9 @@
-//! sluice's host process (135, 129, 71, 150; rules core.31, core.25,
-//! core.49; records 0093, 0123): the one process for each user on a host that
-//! moves every repository's queues, each apart, holds the host's bound on
-//! runs, and reads each repository it holds for the watches and waits
-//! that follow it. A command that needs the host's queues moved reaches it
-//! or starts it; it ends once nothing is in play and nothing follows it,
-//! and keeps nothing the records and the host's state do not hold.
+//! sluice's host process: the one process for each user on a host that moves
+//! every repository's queues, each apart, holds the host's bound on runs, and
+//! reads each repository it holds for the watches and waits that follow it. A
+//! command that needs the host's queues moved reaches it or starts it; it ends
+//! once nothing is in play and nothing follows it, and keeps nothing the
+//! records and the host's state do not hold.
 //!
 //! ```text
 //! $XDG_STATE_HOME/sluice/host/        (default ~/.local/state)
@@ -25,37 +24,32 @@
 //! <the user's directory>/host-<digest>.sock
 //! ```
 //!
-//! The socket is in the user's own short directory (record 0063), named by
-//! a digest of the state folder's real path, so each state folder has its
-//! own process and a socket's path stays within the 104 bytes macOS binds,
-//! however deep the state folder (design D1).
+//! The socket is in the user's own short directory, named by a digest of
+//! the state folder's real path, so each state folder has its own process
+//! and a socket's path stays within the 104 bytes macOS binds, however deep
+//! the state folder.
 //!
-//! The host process runs a tokio runtime at its edge (the change
-//! `sluice-host-runs-on-a-tokio-edge`; `tokio-streams-before-rxrust@0b9fc11cda8b`):
-//! the socket, the connections, the signals, the timers, the file events
-//! and each repository's scheduler are tokio tasks. The core and its seams
-//! stay synchronous: the host process calls them on tokio's pool for
-//! blocking work. It waits on events and timers, on tokio's clock, and no
-//! wait of it sleeps and looks again. `SIGTERM` and `SIGINT` stop each host
-//! process.
+//! The host process runs a tokio runtime at its edge
+//! (`tokio-streams-before-rxrust@0b9fc11cda8b`): the socket, the connections,
+//! the signals, the timers, the file events and each repository's scheduler are
+//! tokio tasks. The core and its seams stay synchronous: the host process calls
+//! them on tokio's pool for blocking work. It waits on events and timers, on
+//! tokio's clock, and no wait of it sleeps and looks again. `SIGTERM` and
+//! `SIGINT` stop each host process.
 //!
 //! Each worker of the host process, a run's supervisor, a git command, a
 //! credential command, an equip step or a release command, is its child in
-//! a process group of its own, started through weir-resident's
-//! `Children` and recorded in `host/children/` (the change
-//! `sluice-runs-on-the-residents-skeleton`). A stop ends the children, and
-//! a run that ends so has no outcome. A hand-over starts the newer image
-//! afresh in place, with the same pid, so the children stay its own. A
-//! host process that starts ends the groups that a killed host process
-//! left.
+//! a process group of its own, started through weir-resident's `Children`
+//! and recorded in `host/children/`. A stop ends the children, and a run
+//! that ends so has no outcome. A hand-over starts the newer image afresh
+//! in place, with the same pid, so the children stay its own. A host
+//! process that starts ends the groups that a killed host process left.
 //!
-//! `sluice daemon` is the same process with its idle end off, on a machine
-//! that chooses to keep it running (137; record 0093 as amended 2026-11-08
-//! and 2026-11-18). It takes the host's place from a host process that ends
-//! when idle, which ends for it, and waits behind another daemon. Every
-//! host process hands over by starting afresh in its own process, keeping
-//! its pid and its socket, so whatever keeps it running keeps the new image
-//! (design D1 to D7 of `sluice-runs-as-a-daemon`).
+//! `sluice daemon` is the same process with its idle end off, on a machine that
+//! chooses to keep it running. It takes the host's place from a host process
+//! that ends when idle, which ends for it, and waits behind another daemon.
+//! Every host process hands over by starting afresh in its own process, keeping
+//! its pid and its socket, so whatever keeps it running keeps the new image.
 
 pub mod ask;
 pub mod changes;
@@ -105,19 +99,18 @@ use folder::{Folder, How};
 use protocol::{Answer, FollowKind, Hello, Named, Request, RoomView};
 use room::{Room, Shared};
 
-/// Set to `record` in tests: the host process takes no pass of its own,
-/// and passes only when a command asks (design D14).
+/// Set to `record` in tests: the host process takes no pass of its own, and
+/// passes only when a command asks.
 pub const ROUND_SLEEP_VAR: &str = "SLUICE_ROUND_SLEEP";
 
 /// The variable a daemon starting afresh in place names its start lock's
-/// descriptor in, so the image started afresh holds it until its socket
-/// answers (design D6 of `sluice-runs-as-a-daemon`).
+/// descriptor in, so the image started afresh holds it until its
+/// socket answers.
 pub const START_LOCK_FD_VAR: &str = "SLUICE_START_LOCK_FD";
 
 /// The variable a daemon starting afresh in place names its socket's
 /// descriptor in, so the image started afresh answers on the same socket,
-/// and a command that connects meanwhile waits in its queue (design D6 of
-/// `sluice-host-runs-on-a-tokio-edge`).
+/// and a command that connects meanwhile waits in its queue.
 pub const SOCKET_FD_VAR: &str = "SLUICE_SOCKET_FD";
 
 /// The variable a host process starting afresh in place names the host's
@@ -127,26 +120,24 @@ pub const SOCKET_FD_VAR: &str = "SLUICE_SOCKET_FD";
 pub const LOCK_FD_VAR: &str = "SLUICE_LOCK_FD";
 
 /// The variable a host process that hands over names a descriptor in, to
-/// which its successor writes once its socket answers (design D20).
+/// which its successor writes once its socket answers.
 pub const READY_FD_VAR: &str = "SLUICE_READY_FD";
 
-/// How often a repository with nothing in play has its remote asked, at
-/// most, by the host process's look or a pass of its task, a watched one's
-/// among them; a submit or another command that tells of a change, a
-/// watch's opening and a forecast's second ask have the next reading ask
-/// at once, and a repository with work in play is asked at every pass
-/// (129 as amended 2026-11-19). It is also the minute's backstop: a
-/// reading of each idle repository at least this often, for a change no
-/// event reported, the resident's one backstop
+/// How often a repository with nothing in play has its remote asked, at most,
+/// by the host process's look or a pass of its task, a watched one's among
+/// them; a submit or another command that tells of a change, a watch's opening
+/// and a forecast's second ask have the next reading ask at once, and a
+/// repository with work in play is asked at every pass. It is also the minute's
+/// backstop: a reading of each idle repository at least this often, for a
+/// change no event reported, the resident's one backstop
 /// (`residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`).
 pub const IDLE_ASK: Duration = weir_resident::wait::BACKSTOP;
 
-/// The tick a reading is current within for a one-shot read (64, 129;
-/// design D16).
+/// The tick a reading is current within for a one-shot read.
 pub const READ_TICK: Duration = Duration::from_secs(3);
 
 /// How long a one-shot read waits for a current reading: the round's retry
-/// bound and a tick (design D16).
+/// bound and a tick.
 pub fn read_for() -> Duration {
     crate::retry::COMMAND_FOR + READ_TICK
 }
@@ -204,7 +195,7 @@ impl Paths {
 
     /// As [`Paths::from_env`] finds them, where a host process has had
     /// them, making nothing: `None` where the state folder's `host/` or the
-    /// user's directory is not there (record 0120 as amended 2026-11-17).
+    /// user's directory is not there.
     pub fn found_from_env(
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Option<Paths>> {
@@ -239,8 +230,8 @@ impl Paths {
     }
 
     /// As a process whose environment `var` reads finds them: its state
-    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory
-    /// (record 0063), or the one the tests name in its stead.
+    /// folder `$XDG_STATE_HOME/sluice`, and the user's own short directory,
+    /// or the one the tests name in its stead.
     pub fn from_env(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Paths> {
         let state = Paths::state_from_env(&var)?;
         let user = match var(USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
@@ -282,9 +273,8 @@ impl Paths {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// `host/newest`: the newest sluice that has run as this state
-    /// folder's host process (the change
-    /// `an-older-client-starts-no-older-host`, design D1).
+    /// `host/newest`: the newest sluice that has run as this state folder's
+    /// host process.
     pub fn newest(&self) -> PathBuf {
         self.dir.join(NEWEST)
     }
@@ -296,9 +286,9 @@ impl Paths {
         Newest::from_bytes(&std::fs::read(self.newest()).ok()?)
     }
 
-    /// Why sluice `version` starts no host process: the words of design D2
-    /// of `an-older-client-starts-no-older-host`, where a newer sluice has
-    /// run as the host process; `None` where none has.
+    /// Why sluice `version` starts no host process, where a newer sluice
+    /// has run as the host process: the newer version and its executable,
+    /// the sluice to run, and the file to remove; `None` where none has.
     pub fn refused_start(&self, version: &str) -> Option<String> {
         let newest = self.newest_run()?;
         version::older(version, &newest.version).then(|| {
@@ -320,8 +310,7 @@ impl Paths {
 }
 
 /// The newest sluice that has run as a state folder's host process, as
-/// `host/newest` keeps it (the change `an-older-client-starts-no-older-host`,
-/// design D1).
+/// `host/newest` keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Newest {
     pub version: String,
@@ -336,9 +325,8 @@ impl Newest {
     }
 }
 
-/// Design D1 of `an-older-client-starts-no-older-host`: `host/newest`
-/// raised to `own` where it names no version, or one older than `own`;
-/// never lowered.
+/// `host/newest` raised to `own` where it names no version, or one older
+/// than `own`; never lowered.
 fn raise_newest(folder: &Folder, own: &Newest) -> Result<()> {
     let held = folder
         .read(NEWEST)
@@ -353,9 +341,9 @@ fn raise_newest(folder: &Folder, own: &Newest) -> Result<()> {
     Ok(())
 }
 
-/// Design D3 of `an-older-client-starts-no-older-host`: why a host
-/// process of sluice `own`, in `folder`, hands over to no sluice `by`: the
-/// newest that has run, or its own, is newer; `None` where neither is.
+/// Why a host process of sluice `own`, in `folder`, hands over to no sluice
+/// `by`: the newest that has run, or its own, is newer; `None` where
+/// neither is.
 fn refused_hand_over(folder: &Folder, own: &str, by: &str) -> Option<String> {
     let recorded = folder
         .read(NEWEST)
@@ -373,15 +361,14 @@ fn refused_hand_over(folder: &Folder, own: &str, by: &str) -> Option<String> {
     })
 }
 
-/// Whether passes are taken only when asked (design D14), as this
-/// process's environment says: a command's own setting.
+/// Whether passes are taken only when asked, as this process's environment
+/// says: a command's own setting.
 pub fn asked_only() -> bool {
     std::env::var(ROUND_SLEEP_VAR).as_deref() == Ok("record")
 }
 
-/// Whether passes are taken only when asked (design D14), as the
-/// environment `env` says: a host process's, from the environment it
-/// started with.
+/// Whether passes are taken only when asked, as the environment `env` says:
+/// a host process's, from the environment it started with.
 pub fn asked_only_in(env: &[(OsString, OsString)]) -> bool {
     env.iter()
         .any(|(k, v)| k == ROUND_SLEEP_VAR && v.as_os_str() == "record")
@@ -417,50 +404,42 @@ pub(crate) struct Hosting {
     /// and each read runs as its task, and its stop ends every connection
     /// as the host process ends.
     pub connected: Resident,
-    /// Its folder, `host/`, held open since it started: every file it
-    /// opens or moves there is named through it, and its device and inode
-    /// tell a folder made again at that path, which is not its own
-    /// (design D6).
+    /// Its folder, `host/`, held open since it started: every file it opens
+    /// or moves there is named through it, and its device and inode tell a
+    /// folder made again at that path, which is not its own.
     pub folder: Arc<Folder>,
-    /// The host's settings it holds, which every binding it makes is of
-    /// (record 0107; design D19).
+    /// The host's settings it holds, which every binding it makes is of.
     pub settings: Arc<tasks::Settings>,
     /// The tokens of sluice's identity it holds, one for each repository,
     /// which every binding it makes holds its own in, on every thread, so
     /// no git call or API call of its gets a repository's token while one
-    /// it holds lasts (record 0108 as amended 2026-11-19).
+    /// it holds lasts.
     pub tokens: crate::profiles::Tokens,
     /// The stores of the drives the host serves, in `host/stores/`, which
     /// every binding it makes commits each write of its records to, and
     /// which it shuts after every task's last round, before it ends or
-    /// hands over (the change
-    /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D6).
+    /// hands over.
     pub stores: Arc<crate::profiles::Stores>,
     /// The child call each program of its bindings runs through, and its
-    /// name, which each git command of theirs carries to the git hook
-    /// (the change `sluice-runs-on-the-residents-skeleton`).
+    /// name, which each git command of theirs carries to the git hook.
     pub programs: crate::programs::Programs,
     /// Its children: each worker it starts, a run's supervisor and each
     /// core call's child, and the count of those that run, which its idle
     /// check reads and its loop wakes on.
     pub children: weir_resident::children::Children,
-    /// The reads joined: a folder's repository, and each read of a
-    /// repository (the change `sluice-host-answers-every-read`, design D5).
+    /// The reads joined: a folder's repository, and each read of
+    /// a repository.
     pub reads: reads::Reads,
     /// What the pull request driver remembers of the requests each
-    /// repository's waits follow, from one step to the next (136; the
-    /// change `sluice-host-makes-each-change`, design D2).
+    /// repository's waits follow, from one step to the next.
     pub followed: std::sync::Mutex<
         std::collections::BTreeMap<PathBuf, crate::profiles::github::pulls::Remembered>,
     >,
     /// The hooks folder of each folder a request named, which branch
-    /// protection's hook is put back in (the change
-    /// `the-git-hook-asks-sluice-host`, design D4).
+    /// protection's hook is put back in.
     pub hooks: protection::Hooks,
-    /// The file events of each repository whose worktrees are followed,
-    /// and each folder's follow (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-    /// follows a worktree").
+    /// The file events of each repository whose worktrees are followed, and
+    /// each folder's follow.
     pub worktree_events: worktrees::Events,
     pub worktree_follows: worktrees::Follows,
 }
@@ -515,8 +494,7 @@ impl Drop for Open {
 /// accept until its answer is sent, or until it becomes a subscription or
 /// a session's command, which go on past a start afresh. A start afresh
 /// waits until none is left, so a command whose request the image took in
-/// is answered and not cut off by the new image (host-daemon, "A command
-/// during a daemon's start afresh reaches the daemon").
+/// is answered and not cut off by the new image.
 pub(crate) struct Unanswered(tokio::sync::watch::Sender<usize>);
 
 impl Unanswered {
@@ -575,10 +553,9 @@ impl Hosting {
 /// What a connection asks of the host process itself.
 pub(crate) enum Control {
     /// A newer command asked it to hand over: it starts afresh in place as
-    /// the executable the asker named, or as its own where it named none
-    /// (design D3 of `sluice-runs-as-a-daemon` and of
-    /// `sluice-host-owns-its-workers`). Where the asker takes the host's
-    /// place itself, as a daemon does, it ends.
+    /// the executable the asker named, or as its own where it named none.
+    /// Where the asker takes the host's place itself, as a daemon does,
+    /// it ends.
     HandOver {
         program: Option<PathBuf>,
         /// The asker's version, as its `hello` said it.
@@ -592,30 +569,30 @@ pub(crate) enum Control {
 }
 
 impl Hosting {
-    /// 135 (design D6): whether its folder is gone, or is another made
-    /// again at its path since it started.
+    /// Whether its folder is gone, or is another made again at its path
+    /// since it started.
     fn folder_gone(&self) -> bool {
         folder_gone(&self.paths.dir, &self.folder)
     }
 
-    /// Its index, of the folder it holds (design D4, D6).
+    /// Its index, of the folder it holds.
     fn index(&self) -> index::Index {
         index::Index::held(self.folder.clone())
     }
 }
 
-/// 135 (design D6): whether the folder at `dir` is gone, or is another
-/// made again at that path since `held` was opened there: not the host
-/// process's own, which then ends.
+/// Whether the folder at `dir` is gone, or is another made again at that
+/// path since `held` was opened there: not the host process's own, which
+/// then ends.
 fn folder_gone(dir: &Path, held: &Folder) -> bool {
     use std::os::unix::fs::MetadataExt;
     !std::fs::metadata(dir).is_ok_and(|m| m.is_dir() && (m.dev(), m.ino()) == held.id())
 }
 
-/// The host process as it started, which its successor starts as
-/// (record 0107 as amended 2026-11-13; design D20): its environment
-/// before telemetry took anything out of it, and the executable it
-/// started as resolved through every link, or why that could not be read.
+/// The host process as it started, which its successor starts as: its
+/// environment before telemetry took anything out of it, and the executable
+/// it started as resolved through every link, or why that could not
+/// be read.
 #[derive(Clone)]
 struct Successor {
     env: Vec<(OsString, OsString)>,
@@ -653,12 +630,12 @@ enum Ending {
 #[derive(Default)]
 pub struct Carried {
     /// The start lock a daemon started afresh in place was handed, held
-    /// until its socket answers (design D6 of `sluice-runs-as-a-daemon`).
+    /// until its socket answers.
     pub start: Option<File>,
     /// The socket a daemon started afresh in place was handed, which it
-    /// answers on as it is (design D6 of `sluice-host-runs-on-a-tokio-edge`).
+    /// answers on as it is.
     pub socket: Option<std::os::unix::net::UnixListener>,
-    /// Where a successor says that its socket answers (design D20).
+    /// Where a successor says that its socket answers.
     pub ready: Option<File>,
     /// The host's lock a host process started afresh in place was handed,
     /// which it holds as its last image held it.
@@ -724,19 +701,19 @@ pub fn close_inherited() -> Vec<RawFd> {
     closed
 }
 
-/// `sluice host`: run as the host process of this user's state folder,
-/// or, where another holds its lock, end at once and move nothing (135;
-/// design D1). `choices` are the telemetry its own command line and
-/// sluice's variables choose (151; rule core.53). Its exit.
+/// `sluice host`: run as the host process of this user's state folder, or,
+/// where another holds its lock, end at once and move nothing. `choices`
+/// are the telemetry its own command line and sluice's variables choose.
+/// Its exit.
 pub fn run(choices: crate::telemetry::Choices, carried: Carried) -> Result<i32> {
     run_in(std::env::vars_os().collect(), choices, carried)
 }
 
-/// [`run`] in the environment `env`, the one this host process starts
-/// with: its state folder, its settings file and its telemetry are those
-/// `env` names, and the environment its workers and a successor start
-/// from is `env`'s (design D3), so a host process a test serves on a
-/// thread of its own is held apart from the test's own environment.
+/// [`run`] in the environment `env`, the one this host process starts with:
+/// its state folder, its settings file and its telemetry are those `env`
+/// names, and the environment its workers and a successor start from is
+/// `env`'s, so a host process a test serves on a thread of its own is held
+/// apart from the test's own environment.
 pub fn run_in(
     env: Vec<(OsString, OsString)>,
     choices: crate::telemetry::Choices,
@@ -755,9 +732,8 @@ pub fn run_in(
     // image handed it, until its socket answers.
     let start = carried.start.take();
     let afresh = start.is_some();
-    // Design D2 of `an-older-client-starts-no-older-host`: an older sluice
-    // than the newest that has run starts no host process; an image
-    // started afresh in place was asked for (D3).
+    // An older sluice than the newest that has run starts no host process;
+    // an image started afresh in place was asked for.
     if !afresh {
         if let Some(why) = paths.refused_start(crate::VERSION) {
             anyhow::bail!(why);
@@ -778,8 +754,8 @@ pub fn run_in(
         },
     };
     // The resident's one runtime, of many threads, with its pool for
-    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
-    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    // blocking work bounded
+    // (`the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
     let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
         .context("starting the host process's runtime")?;
     run_holding(
@@ -798,29 +774,27 @@ pub fn run_in(
     )
 }
 
-/// `sluice daemon`: run as the host process of this user's state folder,
-/// in the foreground, never ending for being idle (135, 137; record 0093
-/// as amended 2026-11-08; design D1 of `sluice-runs-as-a-daemon`). It
-/// notes the repository it is started in where that has sluice (D8),
-/// takes the host's place from a host process that ends when idle, or
-/// waits behind another daemon (D2), and stops on `SIGTERM` or `SIGINT`
-/// (D7). The start lock its last image handed it is held until its socket
-/// answers (D6). Its exit.
+/// `sluice daemon`: run as the host process of this user's state folder, in
+/// the foreground, never ending for being idle. It notes the repository it
+/// is started in where that has sluice, takes the host's place from a host
+/// process that ends when idle, or waits behind another daemon, and stops
+/// on `SIGTERM` or `SIGINT`. The start lock its last image handed it is
+/// held until its socket answers. Its exit.
 pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Result<i32> {
     // The resident's one runtime, of many threads, with its pool for
-    // blocking work bounded (design D1 of `sluice-host-runs-on-a-tokio-edge`;
-    // `the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
+    // blocking work bounded
+    // (`the-runtime-flavour-is-chosen-in-main-and-tests-pause-tokios-clock@aed40c61e3b7`).
     let runtime = weir_resident::tasks::runtime(BLOCKING_THREADS)
         .context("starting the host process's runtime")?;
     let successor = Successor::now();
     let paths = Paths::host()?;
     // Its last image noted it: one started afresh notes nothing, so it
-    // takes no lock on the start lock it holds (D6).
+    // takes no lock on the start lock it holds.
     let start = carried.start.take();
     let afresh = start.is_some();
     if !afresh {
-        // Design D2 of `an-older-client-starts-no-older-host`: before it
-        // takes the host's lock or asks a host process to hand over.
+        // Before it takes the host's lock or asks a host process to
+        // hand over.
         if let Some(why) = paths.refused_start(crate::VERSION) {
             anyhow::bail!(why);
         }
@@ -835,9 +809,9 @@ pub fn daemon(choices: crate::telemetry::Choices, mut carried: Carried) -> Resul
     let (lock, start) = match handed.map_or_else(|| folder.try_lock(LOCK), |l| Ok(Some(l)))? {
         Some(lock) => (lock, start),
         None => {
-            // D6: a start lock it was handed is let go before it waits, so
-            // the host process that holds the host can start afresh itself;
-            // a socket it was handed is no longer the host's.
+            // A start lock it was handed is let go before it waits, so the
+            // host process that holds the host can start afresh itself; a
+            // socket it was handed is no longer the host's.
             drop(start);
             drop(carried.socket.take());
             // The wait is a core call of the wait's own tasks, whose stop
@@ -891,8 +865,7 @@ fn repository_of_run(dir: &Path) -> Option<PathBuf> {
 
 /// The programs of the `sluice host` of `paths`: each run through a child
 /// call on its folder, `host/`, each git command naming this host, by its
-/// pid and its start time, to the git hook (the change
-/// `the-git-hook-asks-sluice-host`, design D3).
+/// pid and its start time, to the git hook.
 fn host_programs(paths: &Paths) -> Result<crate::programs::Programs> {
     let pid = std::process::id();
     let name =
@@ -922,10 +895,10 @@ async fn signalled_to_stop() {
     }
 }
 
-/// D8 of `sluice-runs-as-a-daemon`: the repository of the folder the
-/// daemon is started in noted in the host's index where it has sluice, as
-/// every command notes its own (135). A folder in no repository, or one
-/// with no sluice, notes nothing, and the daemon starts all the same.
+/// The repository of the folder the daemon is started in noted in the
+/// host's index where it has sluice, as every command notes its own. A
+/// folder in no repository, or one with no sluice, notes nothing, and the
+/// daemon starts all the same.
 fn note_here(paths: &Paths, programs: &crate::programs::Programs) {
     if let Ok(dir) = std::env::current_dir() {
         note_in(&dir, paths, programs);
@@ -951,24 +924,23 @@ fn note_in(dir: &Path, paths: &Paths, programs: &crate::programs::Programs) {
     drop(noted);
 }
 
-/// How often a daemon looks again at the host's lock while another holds
-/// it (design D2 of `sluice-runs-as-a-daemon`).
+/// How often a daemon looks again at the host's lock while another
+/// holds it.
 const PLACE_LOOK: Duration = Duration::from_millis(100);
 
-/// D2 of `sluice-runs-as-a-daemon`: the host's place, where another holds
-/// its lock as the daemon starts: its lock, and the start lock where it
-/// holds that too, until its socket answers; `None` where it was stopped
-/// first. A holder that is no daemon, whatever its version, is asked to
-/// hand over, as a newer command asks, and waited for as long; the start
-/// lock is held meanwhile, so a command that meets neither reaches the
-/// daemon. Where the holder still lives then, the daemon fails, naming the
-/// log. A holder that is a daemon is asked nothing: this one says once on
-/// stderr which daemon it waits for, and takes the host's place once its
-/// lock goes, never while a start holds the start lock, so a daemon
-/// starting afresh in place keeps its place (D6). The daemon is not the
-/// host process while it waits: it looks again every 100 ms on a thread of
-/// tokio's pool for blocking work, and `SIGTERM` or `SIGINT` ends the wait
-/// through `stop`.
+/// The host's place, where another holds its lock as the daemon starts: its
+/// lock, and the start lock where it holds that too, until its socket
+/// answers; `None` where it was stopped first. A holder that is no daemon,
+/// whatever its version, is asked to hand over, as a newer command asks,
+/// and waited for as long; the start lock is held meanwhile, so a command
+/// that meets neither reaches the daemon. Where the holder still lives
+/// then, the daemon fails, naming the log. A holder that is a daemon is
+/// asked nothing: this one says once on stderr which daemon it waits for,
+/// and takes the host's place once its lock goes, never while a start holds
+/// the start lock, so a daemon starting afresh in place keeps its place.
+/// The daemon is not the host process while it waits: it looks again every
+/// 100 ms on a thread of tokio's pool for blocking work, and `SIGTERM` or
+/// `SIGINT` ends the wait through `stop`.
 fn take_place(
     paths: &Paths,
     folder: &Folder,
@@ -1030,8 +1002,7 @@ fn take_place(
     }
 }
 
-/// What a daemon that finds the host held does with its holder (design
-/// D2 of `sluice-runs-as-a-daemon`).
+/// What a daemon that finds the host held does with its holder.
 #[derive(Debug, PartialEq, Eq)]
 enum Placing {
     /// The holder is a daemon: this one asks it nothing and waits for it
@@ -1042,9 +1013,9 @@ enum Placing {
     AskHandOver,
 }
 
-/// D2 of `sluice-runs-as-a-daemon`: a daemon waits behind a holder that is
-/// a daemon, saying once which, by its pid and version, where `said` names
-/// no other pid; it asks any other holder to hand over.
+/// A daemon waits behind a holder that is a daemon, saying once which, by
+/// its pid and version, where `said` names no other pid; it asks any other
+/// holder to hand over.
 fn placing(holder: Option<&Named>, said: Option<u32>) -> Placing {
     match holder {
         Some(named) if named.daemon => Placing::Behind(
@@ -1061,9 +1032,8 @@ fn placing(holder: Option<&Named>, said: Option<u32>) -> Placing {
     }
 }
 
-/// D2 of `sluice-runs-as-a-daemon`: what a daemon asks a host process that
-/// is no daemon: to end, its place the daemon's, naming the daemon's own
-/// executable where it knows it.
+/// What a daemon asks a host process that is no daemon: to end, its place
+/// the daemon's, naming the daemon's own executable where it knows it.
 fn daemons_hand_over(successor: &Successor) -> Request {
     Request::HandOver {
         program: successor.program.as_ref().ok().cloned(),
@@ -1073,7 +1043,7 @@ fn daemons_hand_over(successor: &Successor) -> Request {
 
 /// Why a daemon fails where the host process `last` that it asked to hand
 /// over, or the one `host/version` names, has not ended within the
-/// hand-over's wait: naming the log (D2 of `sluice-runs-as-a-daemon`).
+/// hand-over's wait: naming the log.
 fn not_handed_over(last: Option<&Named>, log: &Path) -> String {
     let holder = match last {
         Some(n) => format!("sluice's host process {} (pid {})", n.version, n.pid),
@@ -1097,9 +1067,9 @@ enum Handed {
     Stopped,
 }
 
-/// D2 of `sluice-runs-as-a-daemon`: under the start lock, have each host
-/// process that is no daemon and holds the host hand over, and wait for
-/// its lock as long as a newer command waits ([`client::HAND_OVER_WAIT`]).
+/// Under the start lock, have each host process that is no daemon and holds
+/// the host hand over, and wait for its lock as long as a newer command
+/// waits ([`client::HAND_OVER_WAIT`]).
 fn handed_over(
     paths: &Paths,
     folder: &Folder,
@@ -1181,7 +1151,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         program: successor.program.as_ref().ok().cloned(),
     };
     folder.write(VERSION, &serde_json::to_vec(&named)?)?;
-    // Design D1 of `an-older-client-starts-no-older-host`.
+    // The newest sluice that has run as the host process is kept, so no
+    // older sluice starts a host process after it.
     raise_newest(
         &folder,
         &Newest {
@@ -1189,30 +1160,28 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             program: named.program.clone(),
         },
     )?;
-    // D6 of `sluice-host-runs-on-a-tokio-edge`: a daemon started afresh in
-    // place answers on the socket it was handed, so a command that
-    // connected meanwhile is answered.
+    // A daemon started afresh in place answers on the socket it was handed,
+    // so a command that connected meanwhile is answered.
     let listener = match carried.socket {
         Some(socket) => socket,
         None => bind(&paths.socket)?,
     };
     listener.set_nonblocking(true)?;
-    // D6 of `sluice-runs-as-a-daemon`: its socket answers, so a command
-    // that waited on the start lock its last image or its taking of the
-    // host's place held reaches it.
+    // Its socket answers, so a command that waited on the start lock its
+    // last image or its taking of the host's place held reaches it.
     drop(start);
-    // D20: a host process that handed over to this one is told that its
+    // A host process that handed over to this one is told that its
     // socket answers.
     if let Some(mut ready) = carried.ready {
         let _ = std::io::Write::write_all(&mut ready, b"ready\n");
     }
-    // Record 0107 (design D19): the host's settings, held with the sign of
-    // their file, which it looks at when the file's folder changes.
+    // The host's settings, held with the sign of their file, which it looks
+    // at when the file's folder changes.
     let host_settings = HostSettings::read_in(&successor.env)?;
     let instance = host_settings.held().clone();
-    // 151 (record 0106; rule core.53): its rounds' telemetry, as the host's
-    // settings and its own choices say, started before any thread of its
-    // own; a change of `[telemetry]` goes to a successor (design D20).
+    // Its rounds' telemetry, as the host's settings and its own choices
+    // say, started before any thread of its own; a change of `[telemetry]`
+    // goes to a successor.
     let chosen = crate::telemetry::Settings::choose(
         choices,
         instance.telemetry.as_ref(),
@@ -1238,21 +1207,16 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         instance.bound,
         instance.reserved,
     ));
-    // Record 0108 as amended 2026-11-19: one token for each repository,
-    // held for the process's life and shared by its workers and its looks.
+    // One token for each repository, held for the process's life and shared
+    // by its workers and its looks.
     let tokens = crate::profiles::Tokens::default();
-    // Each drive's store, opened through weir-resident at its first commit,
-    // its client id kept in its folder (design D5, D6 of the change
-    // `sluice-keeps-a-store-for-each-drive-its-host-serves`, and design
-    // decision 4 of `sluices-store-syncs-a-landing-live`).
-    // What fails of a store is said on the host's log, whatever thread
-    // the write ran on, and through `tracing::warn!`.
-    // Each drive's store but `local`'s syncs while an account's
-    // `host.toml` in flume's accounts folder, as the host's start
-    // environment names it, names the drive, its tokens signed by the key
-    // the host's credential store keeps (design decision 5 of
-    // `sluices-store-syncs-a-landing-live`).
-    // The host process's tasks, of which the stores' are a scope.
+    // Each drive's store, opened through weir-resident at its first commit, its
+    // client id kept in its folder. What fails of a store is said on the host's
+    // log, whatever thread the write ran on, and through `tracing::warn!`. Each
+    // drive's store but `local`'s syncs while an account's `host.toml` in
+    // flume's accounts folder, as the host's start environment names it, names
+    // the drive, its tokens signed by the key the host's credential store
+    // keeps. The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
     let stores = {
         let _entered = runtime.enter();
@@ -1298,8 +1262,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 .await
                 .with_context(|| format!("owning the children of {}", paths.dir.display()))?;
         // Each run's supervisor is started on its edge, as a task of the
-        // runs' scope, and the run's scheduler is told how its start went
-        // (design "The core answers that a run's supervisor starts").
+        // runs' scope, and the run's scheduler is told how its start went.
         let told_to: Arc<std::sync::OnceLock<tasks::Tasks>> = Arc::default();
         let telling = told_to.clone();
         let supervisors = Arc::new(crate::runs::EdgeSupervisors::new(
@@ -1316,8 +1279,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         ));
         // Each program of its bindings runs through its children, served
         // from its pool for blocking work, each git command of theirs
-        // naming this host to the git hook (the change
-        // `the-git-hook-asks-sluice-host`, design D3).
+        // naming this host to the git hook.
         let owner = children.owner_of();
         let programs = crate::programs::Programs::new(
             Arc::new(children.clone()),
@@ -1360,7 +1322,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             false => tasks,
         };
         let _ = told_to.set(tasks.clone());
-        // D13: a freed part has the repository it is owed to pass at once.
+        // A freed part has the repository it is owed to pass at once.
         let told = tasks.clone();
         room.on_free(move |r| told.owed(r));
         let (control, controls) = mpsc::unbounded_channel();
@@ -1387,8 +1349,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             programs: programs.clone(),
             children,
         });
-        // Design D6: each repository's document is the one-shot overview's
-        // read, joined with it.
+        // Each repository's document is the one-shot overview's read,
+        // joined with it.
         let documenting = Arc::downgrade(&hosting);
         hosting
             .tasks
@@ -1415,8 +1377,8 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 ""
             }
         ));
-        // 135 (design D4): the repositories it holds, found again; a gone
-        // one, or one with no sluice, leaves the index.
+        // The repositories it holds, found again; a gone one, or one with
+        // no sluice, leaves the index.
         let index = hosting.index();
         match index.prune(|r| !index::has_sluice(r, &hosting.programs).unwrap_or(true)) {
             Ok(gone) => {
@@ -1447,9 +1409,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let _ = tokio::time::timeout(tasks::FINISH_FOR, owning.stop()).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), hosting.connected.stop()).await;
         // Every task has had its last round: each drive's store it opened
-        // is shut, so the process after it finds every event committed
-        // (design D6 of the change
-        // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+        // is shut, so the process after it finds every event committed.
         hosting.stores.shut().await;
         // Every task left of the host process is stopped and waited for.
         let _ = tokio::time::timeout(tasks::FINISH_FOR, hosting.resident.stop()).await;
@@ -1504,9 +1464,8 @@ fn take_log(folder: &Folder) -> Result<()> {
 }
 
 /// The host's settings as the host process holds them, and a change being
-/// bound on tokio's pool for blocking work (record 0107; rule core.54;
-/// design D19). It looks at the file when its folder changes, and at the
-/// minute's backstop.
+/// bound on tokio's pool for blocking work. It looks at the file when its
+/// folder changes, and at the minute's backstop.
 struct TakeUp {
     settings: HostSettings,
     /// When it looks once more after a file event: a look that met the
@@ -1527,8 +1486,8 @@ struct TakeUp {
 enum Taken {
     /// Nothing more: taken up in place, refused, or nothing changed.
     Done,
-    /// A change it takes up only by handing over, bound: the tables it
-    /// moves (design D20).
+    /// A change it takes up only by handing over, bound: the tables
+    /// it moves.
     HandOver(Vec<&'static str>),
 }
 
@@ -1553,7 +1512,7 @@ impl TakeUp {
     /// Never within a pass: a change found is bound on tokio's pool for
     /// blocking work against the repositories it holds, the host's systems
     /// checked. A file gone, unreadable or refused leaves it on what it
-    /// holds, said once by the sign kept (design D19).
+    /// holds, said once by the sign kept.
     fn look(&mut self, hosting: &Hosting) {
         if self.binding.is_some() {
             return;
@@ -1596,9 +1555,8 @@ impl TakeUp {
     }
 
     /// A change bound: held for every worker's next pass and the room's
-    /// next admission, said once in its log; or handed to a successor
-    /// where it moves a table no binding takes up in place (design D19,
-    /// D20).
+    /// next admission, said once in its log; or handed to a successor where
+    /// it moves a table no binding takes up in place.
     fn landed(
         &mut self,
         room: &Shared,
@@ -1610,8 +1568,8 @@ impl TakeUp {
         };
         let afresh = tables.iter().any(|t| crate::instance::AFRESH.contains(t));
         match bound {
-            // D20: the successor reads the file itself; this process keeps
-            // what it holds until it ends.
+            // The successor reads the file itself; this process keeps what
+            // it holds until it ends.
             Ok(()) if afresh => {
                 (self.say)(&format!(
                     "sluice: {} changed {}, which the host process takes up by starting afresh \
@@ -1639,7 +1597,7 @@ impl TakeUp {
     }
 
     /// A change it takes up only by handing over that it could not hand
-    /// over for, said once with the tables (rule core.54; design D20).
+    /// over for, said once with the tables.
     fn not_handed(&self, tables: &[&str], cause: &str, why: &str) {
         (self.say)(&format!(
             "sluice: warning: {} changed {}, which the host process takes up only by handing \
@@ -1660,8 +1618,7 @@ impl TakeUp {
 
 /// Whether `instance` binds: sluice's identity on the forge where it names
 /// one, and each of `repositories` bound with it, holding its tokens in
-/// `tokens`, the host's systems checked against its policies (87; design
-/// D19; record 0108 as amended 2026-11-19).
+/// `tokens`, the host's systems checked against its policies.
 fn binds(
     instance: &Instance,
     repositories: &[PathBuf],
@@ -1708,20 +1665,18 @@ fn flush(telemetry: Option<&crate::telemetry::Telemetry>) {
     }
 }
 
-/// D3, D5 and D6 of `sluice-runs-as-a-daemon`, and D3 of
-/// `sluice-host-owns-its-workers`: a host process starts afresh in its own
-/// process as `program`, running `daemon` or `host` as it does, with the
-/// environment it started with. It keeps its pid, so its workers stay its
-/// children, and whatever keeps it running keeps the image started afresh
+/// A host process starts afresh in its own process as `program`, running
+/// `daemon` or `host` as it does, with the environment it started with. It
+/// keeps its pid, so its workers stay its children, and whatever keeps it
+/// running keeps the image started afresh
 /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`). Every scheduler
-/// finishes its reading and lets its worker go, and each request it took
-/// in is answered, within [`tasks::FINISH_FOR`]; its telemetry sends what
-/// it holds. Then, under the start lock, it replaces its image, the
-/// start lock, its socket and the host's lock each handed to the image
-/// started afresh by its descriptor, so no other process takes the host's
-/// lock between the two images. A command that connects meanwhile waits in
-/// the socket's queue for the new image (D6 of
-/// `sluice-host-runs-on-a-tokio-edge`). It returns only where the start
+/// finishes its reading and lets its worker go, and each request it took in
+/// is answered, within [`tasks::FINISH_FOR`]; its telemetry sends what it
+/// holds. Then, under the start lock, it replaces its image, the start
+/// lock, its socket and the host's lock each handed to the image started
+/// afresh by its descriptor, so no other process takes the host's lock
+/// between the two images. A command that connects meanwhile waits in the
+/// socket's queue for the new image. It returns only where the start
 /// failed: its schedulers going on, and why.
 async fn start_afresh(
     hosting: &Arc<Hosting>,
@@ -1753,9 +1708,8 @@ async fn start_afresh(
     flush(telemetry);
     // Every task has had its last round: each drive's store it opened is
     // shut before the image is replaced, so the newer sluice finds every
-    // event committed. A start that fails opens each again at its next
-    // commit (design D6 of the change
-    // `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+    // event committed. A start that fails opens each again at its
+    // next commit.
     hosting.stores.shut().await;
     let socket = listener.as_raw_fd();
     let inherit = |fd: RawFd, flag: nix::fcntl::FdFlag| {
@@ -1806,12 +1760,11 @@ async fn start_afresh(
     why
 }
 
-/// The image a host process starts afresh as, in place (D3, D6 of
-/// `sluice-runs-as-a-daemon`; D3 of `sluice-host-owns-its-workers`):
-/// `program`, running `role`, `daemon` or `host` as it does, with the
-/// environment `env` it started with, the start lock, the socket and the
-/// host's lock where it holds it each named by its descriptor in place of
-/// any such name `env` carried.
+/// The image a host process starts afresh as, in place: `program`, running
+/// `role`, `daemon` or `host` as it does, with the environment `env` it
+/// started with, the start lock, the socket and the host's lock where it
+/// holds it each named by its descriptor in place of any such name
+/// `env` carried.
 fn afresh_command(
     program: &Path,
     role: &str,
@@ -1853,10 +1806,9 @@ pub struct EdgeWakes {
 }
 
 /// Accept connections, each answered on a task of its own, and take file
-/// events, signals and the room's changes, until the process should end
-/// or hands over (design D6, D8, D19, D20; the change
-/// `sluice-host-runs-on-a-tokio-edge`, design D1 to D6). It waits on each
-/// of these at once: nothing sleeps and looks again.
+/// events, signals and the room's changes, until the process should end or
+/// hands over. It waits on each of these at once: nothing sleeps and
+/// looks again.
 async fn serve(
     hosting: &Arc<Hosting>,
     mut listener: UnixListener,
@@ -1880,8 +1832,7 @@ async fn serve(
         w.state(&hosting.paths.state, &hosting.paths.dir);
         w.settings(take_up.settings.path());
     }
-    // 135 (design D4): each repository in its index is watched and looked
-    // at as it starts.
+    // Each repository in its index is watched and looked at as it starts.
     scan_with(hosting, watch.as_mut());
     watch_runs(&registry, watch.as_mut());
     // What the streams' starts may have missed, the scan above read.
@@ -1890,7 +1841,7 @@ async fn serve(
     }
     // When a stream the system would not start is started again.
     let mut revive_at: Option<Instant> = None;
-    // 135 (design D6): the folder held tells of its own removal or move.
+    // The folder held tells of its own removal or move.
     let mut moves = hosting.folder.moves().unwrap_or_else(|e| {
         log(&format!(
             "sluice host: watching its folder: {e}; its file events and the minute's backstop read it"
@@ -1905,8 +1856,7 @@ async fn serve(
     let mut room = hosting.room.subscribe();
     let mut backstop = tokio::time::interval_at(Instant::now() + IDLE_ASK, IDLE_ASK);
     backstop.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // 154 (design D8 of `each-submission-shows-its-wait-and-its-test`): the
-    // rows of the room last sent, and each repository's name as its
+    // The rows of the room last sent, and each repository's name as its
     // binding names it, read once.
     let mut sent = std::collections::BTreeSet::new();
     let mut names = std::collections::BTreeMap::new();
@@ -1914,10 +1864,10 @@ async fn serve(
     // When a host process that is no daemon, idle since, ends.
     let mut ends_at: Option<Instant> = None;
     loop {
-        // D6: a host process that is no daemon ends once it has been idle
-        // for [`IDLE_LINGER`], decided under the start lock after taking
-        // every connection already queued. Where another holds the start
-        // lock, the holder connects to it, and its connection's end has it
+        // A host process that is no daemon ends once it has been idle for
+        // [`IDLE_LINGER`], decided under the start lock after taking every
+        // connection already queued. Where another holds the start lock,
+        // the holder connects to it, and its connection's end has it
         // look again.
         let idle_now = !hosting.named.daemon && idle(hosting);
         ends_at = ending(hosting.named.daemon, idle_now, ends_at, Instant::now());
@@ -1990,11 +1940,10 @@ async fn serve(
                     }
                     None => continue,
                 };
-                // D3 of `sluice-runs-as-a-daemon` and of
-                // `sluice-host-owns-its-workers`: a host process that a newer
-                // command asked to hand over starts afresh as the executable
-                // the asker named, or as its own, and keeps its workers;
-                // where it cannot, it goes on as it was, said once.
+                // A host process that a newer command asked to hand over
+                // starts afresh as the executable the asker named, or as
+                // its own, and keeps its workers; where it cannot, it goes
+                // on as it was, said once.
                 let role = if hosting.named.daemon { "daemon" } else { "host" };
                 log(&format!(
                     "sluice {role}: sluice {by} asked this one to hand over; it starts afresh in \
@@ -2106,11 +2055,11 @@ fn count(n: &std::sync::atomic::AtomicU64) {
     n.fetch_add(1, Ordering::Relaxed);
 }
 
-/// D6: when a host process ends for being idle, `ends_at` as it stood: a
+/// When a host process ends for being idle, `ends_at` as it stood: a
 /// moment, [`IDLE_LINGER`], after it became `idle`, so a command that
-/// closes one connection and opens the next meets it; never while
-/// anything keeps it; and never for a `daemon`, which a host keeps running
-/// by its own choice (D1 of `sluice-runs-as-a-daemon`).
+/// closes one connection and opens the next meets it; never while anything
+/// keeps it; and never for a `daemon`, which a host keeps running by its
+/// own choice.
 fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> Option<Instant> {
     match (!daemon && idle, ends_at) {
         (false, _) => None,
@@ -2119,10 +2068,10 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
     }
 }
 
-/// Whether nothing keeps a host process that is no daemon: no scheduler
-/// busy, no connection open, no part held or run waiting (D6), and no
-/// child of its own running, which would end with it: a run's supervisor
-/// that a hand-over owned again counts (`an-idle-host-process-ends@6928bb83d559`).
+/// Whether nothing keeps a host process that is no daemon: no scheduler busy,
+/// no connection open, no part held or run waiting, and no child of its own
+/// running, which would end with it: a run's supervisor that a hand-over owned
+/// again counts (`an-idle-host-process-ends@6928bb83d559`).
 fn idle(hosting: &Hosting) -> bool {
     *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
@@ -2176,7 +2125,7 @@ async fn act(
     seen: watch::Seen,
 ) -> Option<Result<Ending>> {
     if seen.state {
-        // 135: a state folder removed ends it, its socket with it, though
+        // A state folder removed ends it, its socket with it, though
         // another made a folder at its path again since; it reads no
         // repository after, so nothing of it writes there again.
         if hosting.folder_gone() {
@@ -2218,9 +2167,8 @@ async fn taken(
     let Taken::HandOver(tables) = take_up.landed(&hosting.room, &hosting.settings, bound) else {
         return None;
     };
-    // D5 of `sluice-runs-as-a-daemon` and D3 of
-    // `sluice-host-owns-its-workers`: a host process starts afresh in place
-    // as the executable it started as, and keeps its workers.
+    // A host process starts afresh in place as the executable it started
+    // as, and keeps its workers.
     let why = match &successor.program {
         Ok(program) => start_afresh(hosting, listener, lock, successor, telemetry, program).await,
         Err(why) => why.clone(),
@@ -2230,8 +2178,8 @@ async fn taken(
 }
 
 /// A run ended or began, or the registry changed: the run that ended frees
-/// its part for the repository it is owed to (D13), each run the registry
-/// counts now is watched, and the room says it changed.
+/// its part for the repository it is owed to, each run the registry counts
+/// now is watched, and the room says it changed.
 fn runs_changed(
     hosting: &Hosting,
     registry: &crate::host_count::HostCount,
@@ -2254,12 +2202,11 @@ fn watch_runs(registry: &crate::host_count::HostCount, watch: Option<&mut watch:
     w.runs(registry.dir(), &dirs);
 }
 
-/// The minute's backstop of each repository something follows whose
-/// files `watch` does not see, or of every one where the host process
-/// holds no watch: read as a file event has it read, so its followers get
-/// the change no event told of (design D6 of the change
-/// `sluice-host-answers-every-read`). A repository the watch sees is read
-/// at its own events alone.
+/// The minute's backstop of each repository something follows whose files
+/// `watch` does not see, or of every one where the host process holds no
+/// watch: read as a file event has it read, so its followers get the change
+/// no event told of. A repository the watch sees is read at its own
+/// events alone.
 fn unwatched(hosting: &Hosting, watch: Option<&watch::Watch>) {
     for repository in hosting.tasks.followed() {
         if !watch.is_some_and(|w| w.sees(&repository)) {
@@ -2268,17 +2215,17 @@ fn unwatched(hosting: &Hosting, watch: Option<&watch::Watch>) {
     }
 }
 
-/// 135 (design D4): [`scan_with`], with no watch to keep.
+/// [`scan_with`], with no watch to keep.
 fn scan(hosting: &Hosting) {
     scan_with(hosting, None);
 }
 
-/// 135 (design D4): each repository in the index whose directory is gone
-/// leaves it, and is watched no longer; each other is watched, and looked
-/// at where nothing holds it and its remote is due to be asked, so work
-/// another host wrote to its records is found and an idle repository
-/// costs that read alone (129). Each read runs on tokio's pool for
-/// blocking work, so the edge never waits on a remote.
+/// Each repository in the index whose directory is gone leaves it, and is
+/// watched no longer; each other is watched, and looked at where nothing
+/// holds it and its remote is due to be asked, so work another host wrote
+/// to its records is found and an idle repository costs that read alone.
+/// Each read runs on tokio's pool for blocking work, so the edge never
+/// waits on a remote.
 fn scan_with(hosting: &Hosting, watch: Option<&mut watch::Watch>) {
     let index = hosting.index();
     match index.prune(crate::profiles::repository_gone) {
@@ -2292,7 +2239,7 @@ fn scan_with(hosting: &Hosting, watch: Option<&mut watch::Watch>) {
     }
     let repositories = index.list().unwrap_or_default();
     // The files of each repository something follows stay watched beside
-    // the index's (design D5 of the change `a-read-changes-nothing`).
+    // the index's.
     if let Some(w) = watch {
         let mut watched = repositories.clone();
         for followed in hosting.tasks.followed() {
@@ -2335,11 +2282,10 @@ fn connect(hosting: &Arc<Hosting>, stream: UnixStream) {
     });
 }
 
-/// 154, 71 (design D8 of `each-submission-shows-its-wait-and-its-test`;
-/// rule core.66): at each scan the room's waits are drained, whether or
-/// not anything is sent, so they never gather; and while `telemetry`
-/// sends metrics, the room is measured by repository and branch, each
-/// repository named once as its binding names it, `names` keeping it.
+/// At each scan the room's waits are drained, whether or not anything is
+/// sent, so they never gather; and while `telemetry` sends metrics, the
+/// room is measured by repository and branch, each repository named once as
+/// its binding names it, `names` keeping it.
 fn send_room(
     hosting: &Hosting,
     telemetry: Option<&crate::telemetry::Telemetry>,
@@ -2377,8 +2323,8 @@ fn send_room(
     );
 }
 
-/// The name `repository`'s binding gives it in its metrics (rule core.66);
-/// `None` where it cannot be opened, said in the host process's log.
+/// The name `repository`'s binding gives it in its metrics; `None` where it
+/// cannot be opened, said in the host process's log.
 fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     let bound = crate::profiles::Bound::open_holding(
         &tasks::open_dir(repository),
@@ -2401,11 +2347,10 @@ fn name_of(hosting: &Hosting, repository: &Path) -> Option<String> {
     }
 }
 
-/// 154, 71 (design D8 of `each-submission-shows-its-wait-and-its-test`;
-/// rule core.66): for each repository and branch with runs counted now
-/// (`running`) or at the last sending (`sent`), `sluice.host.running`, its
-/// runs, and `sluice.host.bound`, the host's bound, a row whose runs ended
-/// reading 0 once; and for each of `waits` that names a branch,
+/// For each repository and branch with runs counted now (`running`) or at
+/// the last sending (`sent`), `sluice.host.running`, its runs, and
+/// `sluice.host.bound`, the host's bound, a row whose runs ended reading 0
+/// once; and for each of `waits` that names a branch,
 /// `sluice.run.waited_for_room` in seconds. Each carries the repository as
 /// `name` gives it, and the branch, and nothing else; a repository `name`
 /// gives none is passed by. `sent` becomes the rows with runs now.
@@ -2505,9 +2450,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
-    // The change `the-git-hook-asks-sluice-host`, design D1: the hook's
-    // transaction is judged before any read or change, from the state the
-    // host keeps, with no wait for a round or a reading.
+    // The hook's transaction is judged before any read or change, from the
+    // state the host keeps, with no wait for a round or a reading.
     if let Request::ReferenceTransaction {
         folder,
         git_dir,
@@ -2518,9 +2462,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         let output = transaction::answer(hosting, folder, git_dir, by, lines).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
-    // The change `sluices-clients-reach-sluice-host-alone`: the guard's
-    // judgment and the policy's patterns, read with gix and the forge
-    // state the host keeps, with no binding and no wait for a reading.
+    // The guard's judgment and the policy's patterns, read with gix and the
+    // forge state the host keeps, with no binding and no wait for
+    // a reading.
     if let Request::Guard { .. } | Request::Protected { .. } = &request {
         let state = hosting.paths.state.clone();
         let asked = request.clone();
@@ -2536,22 +2480,19 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             });
         return send(&mut writer, &Answer::Output(output)).await;
     }
-    // Design D4: `sluice host` puts back the hook in each repository it
-    // binds for a change, by its own path; a read has it put back none
-    // (design D4 of the change `a-read-changes-nothing`).
+    // `sluice host` puts back the hook in each repository it binds for a
+    // change, by its own path; a read has it put back none.
     protection::put(hosting, &request).await;
     if reads::is_read(&request) {
         let output = reads::answer(hosting, request).await;
         return send(&mut writer, &Answer::Output(output)).await;
     }
-    // The change `sluice-host-runs-a-sessions-checks`, design D1: a
-    // session's command runs here, its output sent as it comes.
+    // A session's command runs here, its output sent as it comes.
     if commands::is_command(&request) {
         drop(asking);
         return commands::answer(hosting, request, &mut lines, &mut writer).await;
     }
-    // The change `sluice-host-makes-each-change`, design D1: `sluice host`
-    // makes each change.
+    // `sluice host` makes each change.
     if changes::is_change(&request) {
         let answer = changes::answer(hosting, request).await;
         return send(&mut writer, &answer).await;
@@ -2596,7 +2537,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         }
         Request::Serve { repository } => {
             note(hosting, &repository);
-            // D16: no reading begun before the change is current.
+            // No reading begun before the change is current.
             hosting.tasks.told(&repository);
             // Where passes are taken only when asked, the repository is
             // held for the next ask; otherwise it is passed at once.
@@ -2607,8 +2548,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             send(&mut writer, &Answer::Ok).await
         }
         Request::Pass { folder, at } => {
-            // A follower names its folder (the change
-            // `sluice-host-makes-each-change`, design D5).
+            // A follower names its folder.
             let repository = match reads::resolved(hosting, &folder).await {
                 Ok(r) => r,
                 Err(words) => return send(&mut writer, &Answer::Error(words)).await,
@@ -2622,7 +2562,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             send(&mut writer, &answer).await
         }
         Request::Step { folder, branch } => {
-            // `sluice step` names its folder (design D5).
+            // `sluice step` names its folder.
             let repository = match reads::resolved(hosting, &folder).await {
                 Ok(r) => r,
                 Err(words) => return send(&mut writer, &Answer::Error(words)).await,
@@ -2651,12 +2591,11 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
             };
             send(&mut writer, &answer).await
         }
-        // D3 of `sluice-runs-as-a-daemon` and of
-        // `sluice-host-owns-its-workers`: the host process starts afresh in
-        // place, or ends where the asker takes its place.
+        // The host process starts afresh in place, or ends where the asker
+        // takes its place.
         Request::HandOver { program, ends } => {
-            // Design D3 of `an-older-client-starts-no-older-host`: it hands
-            // over to no sluice older than the newest that has run.
+            // It hands over to no sluice older than the newest that
+            // has run.
             if let Some(why) =
                 refused_hand_over(&hosting.folder, &hosting.named.version, &hello.hello)
             {
@@ -2682,10 +2621,8 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
 
 /// The answer to `request`, a `guard` or a `protected` request, of a host
 /// whose state folder is `state`: the guard's refusal, or nothing; or the
-/// policy's patterns, one a line or as one document (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
-/// asks sluice host through `sluice guard`" and "The session start note
-/// takes the patterns from `sluice protect --list --json`").
+/// policy's patterns, one a line or as one document, which the session
+/// start note takes from `sluice protect --list --json`.
 fn guarded(state: &Path, request: Request) -> protocol::Output {
     let output = |stdout: String| protocol::Output {
         stdout,
@@ -2724,11 +2661,10 @@ fn guarded(state: &Path, request: Request) -> protocol::Output {
     }
 }
 
-/// The request `line` of a client of sluice `hello`, as this host
-/// process, sluice `own`, reads it; or, for a request it does not know,
-/// the words that say so and name the sluice to run. It answers only the
-/// requests of its own release (the change
-/// `sluice-host-answers-every-read`, design D9).
+/// The request `line` of a client of sluice `hello`, as this host process,
+/// sluice `own`, reads it; or, for a request it does not know, the words
+/// that say so and name the sluice to run. It answers only the requests of
+/// its own release.
 fn request_of(line: &str, hello: &str, own: &str) -> std::result::Result<Request, String> {
     let line = line.trim_end();
     serde_json::from_str(line).map_err(|_| {
@@ -2739,10 +2675,9 @@ fn request_of(line: &str, hello: &str, own: &str) -> std::result::Result<Request
     })
 }
 
-/// sluice's part in a subscription (the change
-/// `sluice-host-answers-every-read`, design D6): a folder resolves to its
-/// repository's document channel, a follower of the kind its `add` line
-/// names, and, for `sluice run`, the follower's reports.
+/// sluice's part in a subscription: a folder resolves to its repository's
+/// document channel, a follower of the kind its `add` line names, and, for
+/// `sluice run`, the follower's reports.
 struct Subscribed(Arc<Hosting>);
 
 impl subscription::Serves for Subscribed {
@@ -2770,9 +2705,9 @@ impl subscription::Serves for Subscribed {
         };
         let repository = resolved.map_err(|words| gone(&words))?;
         // A watch is a read: it notes nothing, and a repository no change
-        // noted is read by looks alone (`a-read-of-sluice-changes-nothing`;
-        // design D5 of the change `a-read-changes-nothing`). A wait and
-        // `sluice run` note it as a change does.
+        // noted is read by looks alone
+        // (`a-read-of-sluice-changes-nothing`). A wait and `sluice run`
+        // note it as a change does.
         match kind {
             FollowKind::Watch => {
                 hosting.tasks.watched(&repository);
@@ -2796,7 +2731,7 @@ impl subscription::Serves for Subscribed {
         let reports = reports_kept.then(|| follower.reports());
         // Where passes are taken only when asked, the follower's first
         // document is of a reading afresh, which its coming asks for: the
-        // repository is read before its first document is sent (D14).
+        // repository is read before its first document is sent.
         if hosting.named.asked_only && kind != FollowKind::Run {
             let tasks = hosting.tasks.clone();
             let read = repository.clone();
@@ -2835,9 +2770,7 @@ impl subscription::Serves for Subscribed {
         })
     }
 
-    /// The worktree that holds `folder`, followed (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-    /// follows a worktree").
+    /// The worktree that holds `folder`, followed.
     async fn follow(
         &self,
         folder: PathBuf,
@@ -2853,8 +2786,8 @@ impl subscription::Serves for Subscribed {
     }
 }
 
-/// Serve a subscription on the connection (design D6), until the client
-/// closes it or the host process stops.
+/// Serve a subscription on the connection, until the client closes it or
+/// the host process stops.
 async fn subscribe(
     hosting: &Arc<Hosting>,
     folders: Vec<protocol::Added>,
@@ -2878,7 +2811,7 @@ async fn subscribe(
 /// The results `ask` names of `repository`, as `branch`'s gate reads them,
 /// from the host process's index, on the connection's own thread and with
 /// no wait on the repository's task: its binding reads every remote as the
-/// last ask fetched it (design D17).
+/// last ask fetched it.
 fn results_of(
     hosting: &Hosting,
     repository: &Path,
@@ -2901,8 +2834,8 @@ fn results_of(
     sluice_seams::State::results_for(&state, branch, ask)
 }
 
-/// Note `repository` in the index (design D4), for a change: the host
-/// serves it from now (design D5 of the change `a-read-changes-nothing`).
+/// Note `repository` in the index, for a change: the host serves it
+/// from now.
 pub(crate) fn note(hosting: &Hosting, repository: &Path) {
     hosting.tasks.served(repository);
     // The edge watches it at once, where it does not yet: a change made
@@ -2916,17 +2849,16 @@ pub(crate) fn note(hosting: &Hosting, repository: &Path) {
     }
 }
 
-/// Have the edge watch `repository`'s files at once, where it does not
-/// yet, noting nothing: a watch's repository, which the minute's scan keeps
-/// watched while something follows it (design D5 of the change
-/// `a-read-changes-nothing`).
+/// Have the edge watch `repository`'s files at once, where it does not yet,
+/// noting nothing: a watch's repository, which the minute's scan keeps
+/// watched while something follows it.
 pub(crate) fn watch_files(hosting: &Hosting, repository: &Path) {
     let _ = hosting
         .control
         .send(Control::Noted(repository.to_path_buf()));
 }
 
-/// `room` as a person reads it (150).
+/// `room` as a person reads it.
 pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
     let mut room = room.lock();
     let running = room.running()?;
@@ -2945,10 +2877,10 @@ pub(crate) fn view_of(room: &Shared) -> Result<RoomView> {
 #[cfg(test)]
 mod tests {
 
-    /// host-daemon, "A command during a daemon's start afresh reaches the
-    /// daemon": a start afresh waits while a connection it took in has no
-    /// answer, ends its wait once the last one has its answer, and waits
-    /// for nothing where none asked.
+    /// A command during a daemon's start afresh reaches the daemon: a start
+    /// afresh waits while a connection it took in has no answer, ends its
+    /// wait once the last one has its answer, and waits for nothing where
+    /// none asked.
     #[test]
     fn a_start_afresh_waits_for_each_request_it_took_in() {
         weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
@@ -3000,9 +2932,8 @@ mod tests {
         });
     }
 
-    /// Design D14: a host process passes only when asked as the
-    /// environment it started with says, whatever the environment of the
-    /// process it runs in.
+    /// A host process passes only when asked as the environment it started
+    /// with says, whatever the environment of the process it runs in.
     #[test]
     fn passes_are_asked_only_as_the_start_environment_says() {
         use std::ffi::OsString;
@@ -3012,9 +2943,9 @@ mod tests {
         assert!(!asked_only_in(&[]));
     }
 
-    /// Design D14: a follower over a given client, before any host process
-    /// said how it passes, passes only when asked as its client's
-    /// environment says, whatever the environment of the process it runs in.
+    /// A follower over a given client, before any host process said how it
+    /// passes, passes only when asked as its client's environment says,
+    /// whatever the environment of the process it runs in.
     #[test]
     fn a_follower_over_a_given_client_reads_its_clients_environment() {
         crate::in_kit(|kit, _| {
@@ -3035,15 +2966,11 @@ mod tests {
         })
     }
 
-    /// resident-reads, "An older one-shot read" and "An older watch",
-    /// resident-workers, "An older hold", and resident-changes, "An older
-    /// step" (the change `sluice-host-answers-every-read`, design D9; the
-    /// change `sluice-host-makes-each-change`, design D5): each request an
-    /// older client sends that this release does not know, a `read`, a
-    /// `follow`, a `hold` or a `step` naming a repository, is refused
-    /// before anything is read or held, its words naming both versions,
-    /// the request, and the sluice to run; a request of its own release
-    /// reads.
+    /// Each request an older client sends that this release does not know,
+    /// a `read`, a `follow`, a `hold` or a `step` naming a repository, is
+    /// refused before anything is read or held, its words naming both
+    /// versions, the request, and the sluice to run; a request of its own
+    /// release reads.
     #[test]
     fn a_request_of_another_release_is_refused_naming_both_versions() {
         for line in [
@@ -3108,10 +3035,9 @@ mod tests {
         }
     }
 
-    /// 154, 71, design D8 of `each-submission-shows-its-wait-and-its-test`
-    /// (rule core.66): two runs for `main` under a bound of 4, with a wait
-    /// of 20 s drained, are sent as such; then none, as 0 once; then nothing
-    /// for it; each with the repository and the branch.
+    /// Two runs for `main` under a bound of 4, with a wait of 20 s drained,
+    /// are sent as such; then none, as 0 once; then nothing for it; each
+    /// with the repository and the branch.
     #[test]
     fn the_host_s_room_is_measured_by_branch() {
         let seen = Seen::default();
@@ -3188,9 +3114,9 @@ mod tests {
         }
     }
 
-    /// 135 (design D6): the host process's folder removed, or made again
-    /// at its path by another, is no longer its own, so it ends; the
-    /// folder it holds is its own while it stands.
+    /// The host process's folder removed, or made again at its path by
+    /// another, is no longer its own, so it ends; the folder it holds is
+    /// its own while it stands.
     #[test]
     fn a_folder_gone_or_made_again_is_not_the_host_processs() {
         crate::in_kit(|kit, _| {
@@ -3207,11 +3133,9 @@ mod tests {
         })
     }
 
-    /// host-process, "A host process records the newest sluice that has
-    /// run" (design D1 of `an-older-client-starts-no-older-host`): a host
-    /// process writes its own version and executable in `host/newest`
-    /// where the file cannot be read or names an older sluice, and never
-    /// lowers it.
+    /// A host process writes its own version and executable in
+    /// `host/newest` where the file cannot be read or names an older
+    /// sluice, and never lowers it.
     #[test]
     fn the_newest_sluice_is_raised_and_never_lowered() {
         crate::in_kit(|kit, _| {
@@ -3232,12 +3156,9 @@ mod tests {
         })
     }
 
-    /// host-process, "An older command finds no host process answering"
-    /// and "An older `sluice host` or `sluice daemon` starts" (design D2
-    /// of `an-older-client-starts-no-older-host`): a sluice older than the
-    /// newest that has run starts no host process, and says why: the
-    /// newer version and its executable, the sluice to run, and the file
-    /// to remove; the newest, or a newer one, starts one.
+    /// A sluice older than the newest that has run starts no host process,
+    /// and says why: the newer version and its executable, the sluice to
+    /// run, and the file to remove; the newest, or a newer one, starts one.
     #[test]
     fn a_sluice_older_than_the_newest_starts_no_host_process_and_says_why() {
         crate::in_kit(|kit, _| {
@@ -3263,11 +3184,9 @@ mod tests {
         })
     }
 
-    /// host-process, "An older sluice asks a host process to hand over"
-    /// (design D3 of `an-older-client-starts-no-older-host`): a host
-    /// process answers a hand-over that a sluice older than the newest
-    /// that has run, or older than itself, asks with words naming both
-    /// versions and the sluice to run; a newer asker is answered.
+    /// A host process answers a hand-over that a sluice older than the
+    /// newest that has run, or older than itself, asks with words naming
+    /// both versions and the sluice to run; a newer asker is answered.
     #[test]
     fn a_host_process_hands_over_to_no_sluice_older_than_the_newest() {
         crate::in_kit(|kit, _| {
@@ -3297,14 +3216,12 @@ mod tests {
         })
     }
 
-    /// host-daemon, "A second daemon", "A host process a wait started" and
-    /// "A host process that does not hand over" (design D2 of
-    /// `sluice-runs-as-a-daemon`): a daemon that finds the host held by a
-    /// daemon asks it nothing and waits for it, saying once which daemon,
-    /// by its pid and version; any other holder, whatever its version, is
-    /// asked to end, its place the daemon's, naming the daemon's own
-    /// executable; one that has not ended within the hand-over's wait
-    /// fails the daemon, naming the holder and the log.
+    /// A daemon that finds the host held by a daemon asks it nothing and
+    /// waits for it, saying once which daemon, by its pid and version; any
+    /// other holder, whatever its version, is asked to end, its place the
+    /// daemon's, naming the daemon's own executable; one that has not ended
+    /// within the hand-over's wait fails the daemon, naming the holder and
+    /// the log.
     #[test]
     fn a_daemon_waits_behind_a_daemon_and_has_any_other_holder_end() {
         let first = named_as("0.72.0", 41, true);
@@ -3354,9 +3271,7 @@ mod tests {
         );
     }
 
-    /// host-daemon, "The daemon is asked to hand over" (D3, D6 of
-    /// `sluice-runs-as-a-daemon`; D3 of `sluice-host-owns-its-workers`): a
-    /// host process starts afresh in place as the executable named,
+    /// A host process starts afresh in place as the executable named,
     /// running its own role, with the environment it started with, and
     /// hands the image its start lock, its socket and the host's lock by
     /// their descriptors, in place of any it was handed itself.
@@ -3388,10 +3303,9 @@ mod tests {
         assert!(host.get_envs().all(|(k, _)| k != LOCK_FD_VAR));
     }
 
-    /// host-daemon, "Idle, it keeps running", and 135 (design D6): a host
-    /// process that is no daemon ends a moment after it became idle, and
-    /// not while anything keeps it; `sluice daemon` never ends for being
-    /// idle.
+    /// A host process that is no daemon ends a moment after it became idle,
+    /// and not while anything keeps it; `sluice daemon` never ends for
+    /// being idle.
     #[test]
     fn only_a_host_process_that_is_no_daemon_ends_when_idle() {
         let now = Instant::now();
@@ -3408,10 +3322,8 @@ mod tests {
         assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
     }
 
-    /// host-daemon, "Started in no repository" (design D8 of
-    /// `sluice-runs-as-a-daemon`): a daemon started in a folder that is in
-    /// no repository notes nothing in the host's index, and starts all the
-    /// same.
+    /// A daemon started in a folder that is in no repository notes nothing
+    /// in the host's index, and starts all the same.
     #[test]
     fn a_daemon_started_in_no_repository_notes_nothing() {
         crate::in_kit(|kit, _| {
@@ -3447,14 +3359,12 @@ mod tests {
         Some((instance, tables, tokio::spawn(async move { bound })))
     }
 
-    /// settings-take-up, "The bound grows while the host process runs" and
-    /// "The host process says what it took up" (135; record 0107; rule
-    /// core.54; design D19): a change that binds is taken up between
-    /// passes: the room's bound is the new one at its next admission, every
-    /// worker binds the new settings at its next pass, the settings are
-    /// held as the file's, and the take-up is said once, naming the file
-    /// and the tables. "A key that holds no private key": settings that do
-    /// not bind leave all it holds, said once with the file and why.
+    /// A change that binds is taken up between passes: the room's bound is
+    /// the new one at its next admission, every worker binds the new
+    /// settings at its next pass, the settings are held as the file's, and
+    /// the take-up is said once, naming the file and the tables. Settings
+    /// that do not bind, a key that holds no private key among them, leave
+    /// all it holds, said once with the file and why.
     #[test]
     fn a_change_that_binds_is_taken_up_between_passes_and_said_once() {
         weir_resident::kit::run(crate::kit_setup(), |kit| async move {
@@ -3523,10 +3433,7 @@ mod tests {
         });
     }
 
-    /// settings-take-up, "The host process sends to the collector it is
-    /// changed to" and "Settings it would hand over for that do not bind"
-    /// (135; record 0107 as amended 2026-11-13; rule core.54; design D20):
-    /// a change of `[telemetry]` that binds is handed to an image started
+    /// A change of `[telemetry]` that binds is handed to an image started
     /// afresh, which reads the file itself, said once; this process takes
     /// up nothing of it. One that does not bind, or whose image could not
     /// start, leaves all it holds, said once with the file, the tables and

@@ -2,7 +2,7 @@
 # Lays a plain clone out as the worktrees skill's layout: the git directory
 # bare in the folder as <name>.git, the working copy moved into main/ and
 # registered as a worktree; then carries Claude Code's history to the keys
-# of the new paths (126, S61).
+# of the new paths.
 #
 #   lay-out.sh plan <folder> [--session-pid <pid>]
 #       print the plan, change nothing
@@ -26,11 +26,11 @@
 #
 # The session is the process --session-pid names, and, named none, the
 # process that started this script; --session names the session's
-# transcript, left for the session to carry itself. It moves nothing while
-# a process has its working directory or a file open at or under the
-# folder, other than this script, the session, the session's ancestors and
-# every process whose parent chain reaches the session (126, record 0057),
-# and refuses when it cannot tell. It overwrites and deletes nothing.
+# transcript, left for the session to carry itself. It moves nothing while a
+# process has its working directory or a file open at or under the folder,
+# other than this script, the session, the session's ancestors and every
+# process whose parent chain reaches the session, and refuses when it cannot
+# tell. It overwrites and deletes nothing.
 # bash 3.2 (macOS's own).
 
 set -u

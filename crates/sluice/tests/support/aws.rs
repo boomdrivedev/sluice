@@ -1,7 +1,6 @@
 //! AWS as a CodeBuild pool's commands reach it: CodeBuild, S3, KMS and STS
 //! each answering as it answers, holding builds, projects, fleets, objects
-//! and a P-256 key the test holds, so no test reaches AWS (design D9 of
-//! the change `a-codebuild-fleet-runs-a-queues-checks`).
+//! and a P-256 key the test holds, so no test reaches AWS.
 //!
 //! A command reaches it through the AWS SDK, the tests' host on the test's
 //! thread making every call through a client the fake answers in the

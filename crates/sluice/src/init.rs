@@ -1,13 +1,10 @@
-//! `sluice init actions` (record 0119; design D14 of the change
-//! `a-runs-life-is-written-first-and-actions-runs-its-checks`): the pool
-//! on GitHub Actions set up in a working copy: both workflows written, the
-//! signer and the pool appended to the policy where it names no pool on
-//! GitHub, and what to set on GitHub said. It writes files and nothing
-//! else; they land as any change does.
+//! `sluice init actions`: the pool on GitHub Actions set up in a working
+//! copy: both workflows written, the signer and the pool appended to the
+//! policy where it names no pool on GitHub, and what to set on GitHub said.
+//! It writes files and nothing else; they land as any change does.
 //!
-//! `sluice init codebuild` (record 0119; design D10 of the change
-//! `a-codebuild-fleet-runs-a-queues-checks`): the pool on a CodeBuild fleet,
-//! its CloudFormation template written and how to deploy it said; and, with
+//! `sluice init codebuild`: the pool on a CodeBuild fleet, its
+//! CloudFormation template written and how to deploy it said; and, with
 //! `--stack`, the deployed stack's key read and its signer and pool
 //! appended to the policy where it names neither.
 
@@ -55,7 +52,8 @@ enum Pool {
 /// `forge` signer and pool: the signer's workflow at `git_ref`, the pool's
 /// runners for each system `[systems]` names that GitHub hosts, each it
 /// hosts none for named, and, where it names none, a `linux-x64` system
-/// appended with them (85).
+/// appended with them, since a run's result is its system's
+/// (`a-result-belongs-to-its-key-and-its-system`).
 fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
     let table: toml::Table = policy
         .parse()
@@ -128,11 +126,11 @@ fn pool_of(policy: &str, git_ref: &str) -> Result<Pool> {
 
 /// The ref the signer's workflow runs from: the remote's default branch as
 /// the working copy holds it, else `main`'s, never the branch the working
-/// copy has checked out, which may be a feature branch's (design D14).
+/// copy has checked out, which may be a feature branch's.
 ///
-/// Read with gix in `sluice host`, with no git (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
-/// are asks of sluice host").
+/// Read with gix in `sluice host`, with no git
+/// (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`,
+/// `sluice-host-reads-git-in-process-and-starts-git-only-to-reach-a-remote-or-change-the-repository`).
 fn signer_ref(dir: &Path) -> String {
     let named = crate::profiles::git_read::open(dir).ok().and_then(|repo| {
         let found = repo.try_find_reference("refs/remotes/origin/HEAD").ok()??;
@@ -178,10 +176,11 @@ pub fn actions(dir: &Path, force: bool, out: &mut dyn Write) -> Result<i32> {
     for (name, wants) in &files {
         let path = at.join(name);
         let shown = format!("{}/{name}", workflows::DIR);
-        // Record 0119 as amended 2026-11-18 (design D3, D4): the
-        // repository's own steps, and its run job's `packages: write`, are
-        // its own; a line of them that leaves the run job's steps is left,
-        // `--force` or not, since carrying them would carry it.
+        // The repository's own steps, and its run job's `packages: write`,
+        // are its own; a line of them that leaves the run job's steps is
+        // left, `--force` or not, since carrying them would carry it, and
+        // the job that signs runs none of the repository's code
+        // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
         let had = match std::fs::read_to_string(&path) {
             Ok(had) => had,
             Err(_) => {
@@ -372,11 +371,11 @@ fn read_policy(dir: &Path, command: &str) -> Result<(std::path::PathBuf, String,
     Ok((path, text, table))
 }
 
-/// `sluice init codebuild` in the working copy at `dir` (design D10): the
-/// template written for `systems`, else each its policy's `[systems]`
-/// names that CodeBuild runs on Linux, each it leaves out said; one that
-/// differs left unless `force`, saying how and exiting 1; and how to
-/// deploy it, the secret to fill and the next step said.
+/// `sluice init codebuild` in the working copy at `dir`: the template
+/// written for `systems`, else each its policy's `[systems]` names that
+/// CodeBuild runs on Linux, each it leaves out said; one that differs left
+/// unless `force`, saying how and exiting 1; and how to deploy it, the
+/// secret to fill and the next step said.
 pub fn codebuild(dir: &Path, systems: &[String], force: bool, out: &mut dyn Write) -> Result<i32> {
     let (_, _, policy) = read_policy(dir, "codebuild")?;
     let mut left = Vec::new();
@@ -390,10 +389,11 @@ pub fn codebuild(dir: &Path, systems: &[String], force: bool, out: &mut dyn Writ
     let shown = template::PATH;
     let mut differing = false;
     let names: Vec<&str> = systems.iter().map(|s| s.name.as_str()).collect();
-    // Record 0119 as amended 2026-11-18 (design D3, D5): each run
-    // project's own commands are the repository's, carried by its system;
-    // a line of them that leaves its buildspec's commands is left, `--force`
-    // or not, since carrying them would carry it.
+    // Each run project's own commands are the repository's, carried by its
+    // system; a line of them that leaves its buildspec's commands is left,
+    // `--force` or not, since carrying them would carry it, and the build
+    // that signs runs none of the repository's code
+    // (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
     let written = match std::fs::read_to_string(&path) {
         Err(_) => Some(Carry::Carried {
             text: wants.clone(),
@@ -480,10 +480,10 @@ pub fn codebuild(dir: &Path, systems: &[String], force: bool, out: &mut dyn Writ
     Ok(if differing { FAILED } else { 0 })
 }
 
-/// `sluice init codebuild --stack <stack>` in the working copy at `dir`
-/// (design D10): the stack's key read by its alias with `GetPublicKey`,
-/// through `chain`, the operator's own AWS chain, in `region`, else the
-/// chain's; a key of another spec or usage refused;
+/// `sluice init codebuild --stack <stack>` in the working copy at `dir`:
+/// the stack's key read by its alias with `GetPublicKey`, through `chain`,
+/// the operator's own AWS chain, in `region`, else the chain's; a key of
+/// another spec or usage refused;
 /// and `[signers.codebuild]`, naming the ARN KMS answers and the public
 /// half, and `[pools.codebuild]`, naming the region, the stack's sign
 /// project and its run project for each system, appended as text where the

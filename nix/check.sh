@@ -1,5 +1,5 @@
 #!/bin/sh
-# The nix project's type check and test (record 0098): the nix devenv.nix
+# The nix project's type check and test: the nix devenv.nix
 # pins evaluates nix/tests, offline and read-only, against a dummy store
 # whose store directory is none of the host's. So it computes every path
 # and writes none, reads the flake's inputs where the devenv shell fetched
@@ -32,7 +32,7 @@ unset NIX_CONFIG NIX_PATH
 # A version no release has, in the evaluation's environment: the eval is
 # --impure, so a flake that read the builder's environment for its version
 # would give this one and fail "The package's version is the tree's"
-# (nix/tests/version.nix; record 0111; core.55).
+# (nix/tests/version.nix; `a-build-takes-its-version-from-its-tree`).
 SLUICE_VERSION=98.76.54
 export SLUICE_VERSION
 NIX_CONF_DIR="$scratch/conf"

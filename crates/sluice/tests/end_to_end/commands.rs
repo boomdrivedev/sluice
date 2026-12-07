@@ -100,12 +100,13 @@ mod moon {
         }
     }
 
-    /// The moon runner's contract with real moon (C.2 moon row; 36, 38,
-    /// 140; design D8, D9 of `peers`): moon, asked as the runner asks it,
-    /// prints the project graph the runner reads, runs and replays what it
-    /// plans, and keeps the manifests its proofs read where the runner
-    /// looks for them. Each step checks what moon prints or does; what the
-    /// runner decides of it is the profile's units'.
+    /// The moon runner's contract with real moon
+    /// (`the-moon-runner-runs-the-affected-tasks-in-ci-mode`): moon,
+    /// asked as the runner asks it, prints the project graph the runner
+    /// reads, runs and replays what it plans, and keeps the manifests
+    /// its proofs read where the runner looks for them. Each step
+    /// checks what moon prints or does; what the runner decides of it
+    /// is the profile's units'.
     #[test]
     fn the_moon_runner_against_real_moon() {
         crate::support::in_kit(|kit| {
@@ -230,9 +231,9 @@ mod moon {
             );
             assert_eq!(tasks(&own), [("beta:test".into(), Outcome::Pass, false)]);
 
-            // ADR 0050: asking moon, with the repository's toolchain set up,
-            // leaves the worktree as it was, and the toolchain's script is gone
-            // from sluice's state once moon has answered.
+            // Asking moon, with the repository's toolchain set up, leaves the
+            // worktree as it was, and the toolchain's script is gone from
+            // sluice's state once moon has answered.
             let mut tests = moon();
             tests.insert(
                 "toolchain".into(),
@@ -248,12 +249,12 @@ mod moon {
             );
             assert_eq!(left(&runs, "kept-out-"), Vec::<String>::new());
 
-            // Design D8 on the fleet's layout, a bare repository with its
-            // worktree beside it: a toolchain that gives moon a home and its
-            // shared worktree setting has moon keep the run's manifests under
-            // that home, of a task moon does not cache and of a check that
-            // depends on it, which names it `ignored`; the profile finds them
-            // there and proves both. moon fetched nothing into its fresh home.
+            // On the fleet's layout, a bare repository with its worktree
+            // beside it: a toolchain that gives moon a home and its shared
+            // worktree setting has moon keep the run's manifests under that
+            // home, of a task moon does not cache and of a check that depends
+            // on it, which names it `ignored`; the profile finds them there
+            // and proves both. moon fetched nothing into its fresh home.
             change(
                 &repo,
                 &[(
@@ -411,15 +412,14 @@ mod exec {
         [branches.main]\ntimeout = \"1m\"\n";
 
     /// `sluice exec`'s main path against the real `sluice host`
-    /// (session-runs-1 89 to 92; resident-workers, "A session's checks",
-    /// "The output reaches the client as it comes" and "The caller's
-    /// PATH"; 135, record 0126; 153, design D1, D8): a session's checks
-    /// run as a worker of `sluice host`, which raised its limit on open
-    /// files as it started, with the caller's `PATH` and a `TRACEPARENT`
-    /// in the caller's trace beneath the exec's own span; what they print
-    /// reaches the client as it comes; the client runs no git but the
-    /// branch protection's upkeep; and their result is recorded under the
-    /// open executor's grant.
+    /// (`every-sluice-process-raises-its-open-files-limit`,
+    /// `a-command-nests-its-span-under-its-callers-trace-context`): a
+    /// session's checks run as a worker of `sluice host`, which raised its
+    /// limit on open files as it started, with the caller's `PATH` and a
+    /// `TRACEPARENT` in the caller's trace beneath the exec's own span;
+    /// what they print reaches the client as it comes; the client runs no
+    /// git but the branch protection's upkeep; and their result is recorded
+    /// under the open executor's grant.
     #[test]
     fn sluice_exec_runs_a_sessions_checks_in_sluice_host() {
         crate::support::in_kit(|kit| {
@@ -590,12 +590,12 @@ mod release {
         out
     }
 
-    /// A worktree's release asks only a `sluice host` that answers (the
-    /// change `sluices-clients-reach-sluice-host-alone`, design "A
-    /// worktree's release asks sluice host alone"): where none answers, it
-    /// says so, frees nothing and exits 0, in words or, with `--json`, as
-    /// the release's document with `released` false and why. It starts no
-    /// host process, and makes no folder, the user's scratch among them.
+    /// A worktree's release asks only a `sluice host` that answers
+    /// (`a-worktrees-release-with-no-sluice-host-answering-frees-nothing-and-succeeds`):
+    /// where none answers, it says so, frees nothing and exits 0, in words
+    /// or, with `--json`, as the release's document with `released` false
+    /// and why. It starts no host process, and makes no folder, the user's
+    /// scratch among them.
     #[test]
     fn a_release_with_no_host_frees_nothing() {
         crate::support::in_kit(|kit| {
@@ -636,24 +636,21 @@ mod release {
     }
 
     /// `sluice release`'s main path against the real `sluice host`
-    /// (session-runs-1 95; rule core.10; record 0120 as amended
-    /// 2026-11-17; resident-workers, "A worktree's release"): with `sluice
-    /// host` serving, in a worktree sluice holds nothing for, under a
-    /// policy that names no release command, it says `nothing to release`,
-    /// exits 0, and makes nothing, no record, lock or folder under the
-    /// repository's `sluice/`, and starts no other host process. Once the policy names a release
-    /// command, a list, and a run
-    /// of the checks holds the worktree's place, the command runs as a
-    /// worker of `sluice host`, and the client runs no git but the branch
-    /// protection's upkeep. The script's parent is read after the release
-    /// ended: only a parent that still runs, `sluice host`, has a parent to
-    /// read.
+    /// (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`):
+    /// with `sluice host` serving, in a worktree sluice holds nothing for,
+    /// under a policy that names no release command, it says `nothing to
+    /// release`, exits 0, and makes nothing, no record, lock or folder under
+    /// the repository's `sluice/`, and starts no other host process. Once the
+    /// policy names a release command, a list, and a run of the checks holds
+    /// the worktree's place, the command runs as a worker of `sluice host`, and
+    /// the client runs no git but the branch protection's upkeep. The script's
+    /// parent is read after the release ended: only a parent that still runs,
+    /// `sluice host`, has a parent to read.
     ///
-    /// 89, 26, rule core.11: the worktree's path, written as one file name,
-    /// is longer than any file name may be: its checks run and are
-    /// recorded, it is listed by its whole path, every file name sluice
-    /// keeps for it fits the file system, and its release finds it by its
-    /// record.
+    /// The worktree's path, written as one file name, is longer than any file
+    /// name may be: its checks run and are recorded, it is listed by its whole
+    /// path, every file name sluice keeps for it fits the file system, and its
+    /// release finds it by its record.
     #[test]
     fn a_worktrees_release_runs_in_sluice_host() {
         crate::support::in_kit(|kit| {
@@ -799,7 +796,7 @@ mod previews {
     }
 
     /// The binary in `d`'s repository given `args`, its container engine
-    /// `engine`, never the host's (record 0121).
+    /// `engine`, never the host's.
     fn command(d: &OnDisk, engine: &Engine, args: &[&str]) -> Command {
         let mut c = d.command(d.repo.dir());
         c.env("SLUICE_ROUND_SLEEP", "record")
@@ -811,14 +808,13 @@ mod previews {
         c
     }
 
-    /// `sluice preview`'s main path against the real `sluice host`
-    /// (previews-1 98, 101; 35; resident-workers, "A preview's command";
-    /// record 0121): the preview's command is given the host's caches as
-    /// any run is, runs as a worker of `sluice host`, and stays after the
-    /// client that asked for it ended, until `sluice release` ends it and
-    /// ends its containers at the engine sluice was given. The command
-    /// says its pid on a pipe it holds open, so the test waits on the pipe
-    /// for the command's start and for its end.
+    /// `sluice preview`'s main path against the real `sluice host`: the
+    /// preview's command is given the host's caches as any run is, runs as
+    /// a worker of `sluice host`, and stays after the client that asked for
+    /// it ended, until `sluice release` ends it and ends its containers at
+    /// the engine sluice was given. The command says its pid on a pipe it
+    /// holds open, so the test waits on the pipe for the command's start
+    /// and for its end.
     #[test]
     fn a_previews_command_runs_in_sluice_host_until_its_release() {
         crate::support::in_kit(|kit| {
@@ -882,11 +878,9 @@ mod previews {
         });
     }
 
-    /// `sluice previews`' main path against the real `sluice host` (the
-    /// change `sluice-host-makes-each-change`, design D1; resident-reads,
-    /// "The previews"): with a preview of `main` up, `sluice previews
-    /// --json` prints it as `sluice host` answers it, which its log names,
-    /// and exits 0.
+    /// `sluice previews`' main path against the real `sluice host`: with a
+    /// preview of `main` up, `sluice previews --json` prints it as `sluice
+    /// host` answers it, which its log names, and exits 0.
     #[test]
     fn the_previews_are_answered_by_sluice_host() {
         crate::support::in_kit(|kit| {
@@ -945,17 +939,18 @@ mod equip {
             .collect()
     }
 
-    /// `sluice equip`'s main path against the real `sluice host` (147, S72;
-    /// rule core.46; resident-workers, "sluice equip with no tools of its
-    /// own"): run in a folder below the top of a worktree sluice never ran
-    /// in, whose pins nothing has installed, with no toolchain and no task
-    /// runner on its own PATH, `sluice equip main` equips the top, says so
-    /// first, runs the check profile's one sequence there in order, each
-    /// step passing, exits 0, and runs no git but the branch protection's
+    /// `sluice equip`'s main path against the real `sluice host`, with no
+    /// tools of its own
+    /// (`every-working-copy-is-equipped-by-one-sequence`): run in a
+    /// folder below the top of a worktree sluice never ran in, whose pins
+    /// nothing has installed, with no toolchain and no task runner on its
+    /// own PATH, `sluice equip main` equips the top, says so first, runs
+    /// the check profile's one sequence there in order, each step
+    /// passing, exits 0, and runs no git but the branch protection's
     /// upkeep. Stand-ins for proto and moon log each call; the policy's
     /// toolchain, outside the repository, puts them on the path, and the
-    /// stand-in `moon` is there only once the stand-in `proto install` has
-    /// written it.
+    /// stand-in `moon` is there only once the stand-in `proto install`
+    /// has written it.
     #[test]
     fn sluice_equip_equips_a_worktree_in_sluice_host() {
         crate::support::in_kit(|kit| {
@@ -1054,16 +1049,14 @@ mod overview {
         "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n";
 
     /// `sluice overview`'s main path against the real `sluice host`, the
-    /// watch a pane keeps (resident-subscriptions, "Two folders from the
-    /// input", "A forecast asked on the subscription" and "The watch
-    /// command serves the folders named on its input"; the change
-    /// `sluice-host-answers-every-read`, design D7): `sluice overview
-    /// --json --watch --stdin` reads `add` for worktrees of two
-    /// repositories and prints a line for each with its `folder`; a line
-    /// `forecast main <worktree>` prints the worktree's forecast with its
-    /// `folder` and `branch`; once both folders are removed and its input
-    /// ends, it ends, 0. It holds one connection to `sluice host`
-    /// throughout. Each line is read as it comes, with no bound on when.
+    /// watch a pane keeps, which serves the folders named on its input:
+    /// `sluice overview --json --watch --stdin` reads `add` for worktrees
+    /// of two repositories and prints a line for each with its `folder`; a
+    /// line `forecast main <worktree>`, a forecast asked on the
+    /// subscription, prints the worktree's forecast with its `folder` and
+    /// `branch`; once both folders are removed and its input ends, it ends
+    /// with 0. It holds one connection to `sluice host` throughout. Each
+    /// line is read as it comes, with no bound on when.
     #[test]
     fn the_watch_serves_the_folders_on_its_input() {
         crate::support::in_kit(|kit| {
@@ -1076,8 +1069,8 @@ mod overview {
             let at = work.join("w");
             d.repo
                 .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
-            // A watch is a read, which starts no host process (the change
-            // `a-read-changes-nothing`).
+            // A watch is a read, which starts no host process
+            // (`a-read-of-sluice-changes-nothing`).
             let _daemon = d.daemon(d.repo.dir());
             let errors = work.join("stderr");
             let (given, mut input) = std::io::pipe().unwrap();
@@ -1150,13 +1143,11 @@ mod overview {
         });
     }
 
-    /// `sluice overview --json --watch --stdin` follows a worktree named
-    /// on its input (the change `sluices-clients-reach-sluice-host-alone`,
-    /// design "The watch command takes `worktree <folder>`"): a line
-    /// `worktree <folder>` prints the worktree's line, with its folder, its
-    /// branch and its head, and a commit there prints the new line; once
-    /// the folder is removed and its input ends, it ends, 0, having held
-    /// one connection to `sluice host`.
+    /// `sluice overview --json --watch --stdin` follows a worktree named on
+    /// its input: a line `worktree <folder>` prints the worktree's line,
+    /// with its folder, its branch and its head, and a commit there prints
+    /// the new line; once the folder is removed and its input ends, it
+    /// ends, 0, having held one connection to `sluice host`.
     #[test]
     fn the_watch_follows_a_worktree_named_on_its_input() {
         crate::support::in_kit(|kit| {
@@ -1167,8 +1158,8 @@ mod overview {
             let at = work.join("w");
             d.repo
                 .git(&["worktree", "add", "-q", at.to_str().unwrap(), "work"]);
-            // A watch is a read, which starts no host process (the change
-            // `a-read-changes-nothing`).
+            // A watch is a read, which starts no host process
+            // (`a-read-of-sluice-changes-nothing`).
             let _daemon = d.daemon(d.repo.dir());
             let errors = work.join("stderr");
             let (given, mut input) = std::io::pipe().unwrap();
@@ -1226,8 +1217,8 @@ mod overview {
     }
 }
 
-/// spec host-process, "No host process": `sluice host --stop` where no
-/// host process runs exits 0 at once, and no host process runs after it.
+/// No host process: `sluice host --stop` where no host process runs exits 0
+/// at once, and no host process runs after it.
 #[test]
 fn host_stop_with_no_host_exits_at_once() {
     weir_resident::kit::run(crate::support::setup(), |kit| async move {
@@ -1270,11 +1261,11 @@ fn files_named(folder: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> 
         .collect()
 }
 
-/// spec host-process, "A stop while a combination is under test": while
-/// `sluice host` runs a combination's check, `sluice host --stop` exits 0
-/// once the host process has exited, and no process of the check runs.
-/// The stop comes in the run's first minute, and leaves the run with no
-/// result (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
+/// A stop while a combination is under test: while `sluice host` runs a
+/// combination's check, `sluice host --stop` exits 0 once the host process
+/// has exited, and no process of the check runs. The stop comes in the
+/// run's first minute, and leaves the run with no result
+/// (`sluices-runs-end-with-its-host-process@e814b716f3b1`).
 #[cfg(feature = "tools")]
 #[test]
 fn host_stop_waits_for_the_host_and_its_checks() {
@@ -1311,10 +1302,9 @@ fn host_stop_waits_for_the_host_and_its_checks() {
     });
 }
 
-/// `wt-submit` in its own process (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
-/// `main` moves into the library" and "wt-submit reads worktrunk's setting
-/// from its file").
+/// `wt-submit` in its own process, a client of `sluice host` that reads
+/// worktrunk's setting from its file
+/// (`clients-never-fetch-or-start-a-tool`).
 #[cfg(feature = "tools")]
 mod wt_submit {
     use std::path::Path;
@@ -1366,9 +1356,8 @@ mod wt_submit {
     }
 }
 
-/// The Claude Code guard's command (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
-/// guard asks sluice host through `sluice guard`").
+/// The Claude Code guard's command, which asks `sluice host` through
+/// `sluice guard` (`the-guards-judgment-runs-in-sluice-host`).
 #[cfg(feature = "tools")]
 mod guard {
     use std::path::Path;
@@ -1429,9 +1418,8 @@ mod guard {
     }
 }
 
-/// `sluice protect --list` (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The session start
-/// note takes the patterns from `sluice protect --list --json`").
+/// `sluice protect --list`, from whose `--json` the session start note
+/// takes the patterns.
 #[cfg(feature = "tools")]
 mod protect_list {
     use super::workers::text;
@@ -1454,8 +1442,8 @@ mod protect_list {
             let d = OnDisk::new(&kit, "e2e-protect-list", POLICY);
             d.repo.bare_origin();
             let a = d.session("a");
-            // A list is a read, which starts no host process (the change
-            // `a-read-changes-nothing`).
+            // A list is a read, which starts no host process
+            // (`a-read-of-sluice-changes-nothing`).
             let _daemon = d.daemon(&support::folder(&kit, "e2e-protect-list-daemon"));
             d.repo.write(
                 ".config/sluice.toml",
@@ -1495,9 +1483,8 @@ mod protect_list {
     }
 }
 
-/// `sluice init actions` (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
-/// are asks of sluice host").
+/// `sluice init actions`, an ask of `sluice host`
+/// (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
 #[cfg(feature = "tools")]
 mod init_actions {
     use super::workers::text;
@@ -1538,8 +1525,7 @@ mod init_actions {
     }
 }
 
-/// A usage that `sluice` refuses before it asks anything (the change
-/// `sluices-clients-reach-sluice-host-alone`).
+/// A usage that `sluice` refuses before it asks `sluice host` anything.
 #[cfg(feature = "tools")]
 mod clients {
     use super::workers::text;
@@ -1577,8 +1563,7 @@ mod clients {
     }
 }
 
-/// A read changes nothing (`a-read-of-sluice-changes-nothing`; the change
-/// `a-read-changes-nothing`).
+/// A read changes nothing (`a-read-of-sluice-changes-nothing`).
 #[cfg(feature = "tools")]
 mod reads {
     use std::collections::BTreeMap;
@@ -1645,13 +1630,12 @@ mod reads {
         hooks
     }
 
-    /// host-clients, "Each read with no host" (the change
-    /// `a-read-changes-nothing`, design D2, D3): with no `sluice host`
-    /// running, each read in a worktree says that no sluice host runs and
-    /// exits 3, a reader of JSON getting the error document. No read starts
-    /// a host process: the host's state folder and the user's scratch hold
-    /// what they held, the hook that names another sluice is as it was,
-    /// and so are the repository's refs.
+    /// Each read with no host (`a-read-of-sluice-changes-nothing`): with no
+    /// `sluice host` running, each read in a worktree says that no sluice
+    /// host runs and exits 3, a reader of JSON getting the error document.
+    /// No read starts a host process: the host's state folder and the
+    /// user's scratch hold what they held, the hook that names another
+    /// sluice is as it was, and so are the repository's refs.
     #[test]
     fn a_read_with_no_host_starts_none_and_changes_nothing() {
         crate::support::in_kit(|kit| {
@@ -1695,14 +1679,14 @@ mod reads {
         });
     }
 
-    /// resident-reads, "A read beside a hook of another sluice" (the change
-    /// `a-read-changes-nothing`, design D4, D5): with `sluice host` running
-    /// and the repository in no index of its, each read, a watch's
-    /// subscription and a worktree's follow leave sluice's hook for another
-    /// sluice as it was, the repository's refs as they were, and the host's
-    /// index as it was: a read adds no repository to the index. A change,
-    /// `sluice exec`, then puts the hook back for the host's own sluice and
-    /// adds the repository to the index.
+    /// A read beside a hook of another sluice
+    /// (`a-read-of-sluice-changes-nothing`): with `sluice host` running and
+    /// the repository in no index of its, each read, a watch's subscription
+    /// and a worktree's follow leave sluice's hook for another sluice as it
+    /// was, the repository's refs as they were, and the host's index as it
+    /// was: a read adds no repository to the index. A change, `sluice
+    /// exec`, then puts the hook back for the host's own sluice and adds
+    /// the repository to the index.
     #[test]
     fn a_read_beside_a_host_changes_nothing() {
         use sluice::host_process::protocol::{

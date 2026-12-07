@@ -1,7 +1,7 @@
-//! The Claude Code plugin's skills keep up with the command and the policy
-//! (ADR 0023): every command a person runs is named in the skills, and
-//! every policy key is named in the setup skill's references. A command or
-//! a key added without a word in the plugin fails here.
+//! The Claude Code plugin's skills keep up with the command and the policy:
+//! every command a person runs is named in the skills, and every policy key
+//! is named in the setup skill's references. A command or a key added
+//! without a word in the plugin fails here.
 
 use std::path::{Path, PathBuf};
 
@@ -86,9 +86,9 @@ fn every_policy_key_is_named_in_the_setup_references() {
     ] {
         keys.extend(keys_of(table));
     }
-    // The [tests] and [checkout] tables are the runner's and the place's
-    // own settings, which the core passes on unread (52): their keys are
-    // the profiles'.
+    // The [tests] and [checkout] tables are the runner's and the
+    // place's own settings, which the core passes on unread: their keys
+    // are the profiles'.
     for k in [
         "runner",
         "command",

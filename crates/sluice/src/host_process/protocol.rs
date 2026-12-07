@@ -1,6 +1,6 @@
-//! What a command and the host process say to each other on its socket
-//! (design D2): lines of JSON. A command says `hello` with its version, the
-//! process answers with its own, and the command asks one request on the
+//! What a command and the host process say to each other on its socket:
+//! lines of JSON. A command says `hello` with its version, the process
+//! answers with its own, and the command asks one request on the
 //! connection; a subscription and a session's command keep their connection
 //! open, the command's output sent as it comes.
 
@@ -27,28 +27,26 @@ pub struct Named {
     pub pid: u32,
     /// When it started, RFC 3339, to the millisecond, so an image started
     /// afresh in place within the second its pid's last image started is
-    /// told apart (design D4 of `sluice-runs-as-a-daemon`).
+    /// told apart.
     pub since: String,
-    /// Whether it passes only when asked (design D14): a follower of it
-    /// asks a pass at each of its own ticks, whatever its own setting.
+    /// Whether it passes only when asked: a follower of it asks a pass at
+    /// each of its own ticks, whatever its own setting.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked_only: bool,
     /// Whether it is `sluice daemon`, which never ends for being idle and
-    /// hands over by starting afresh in place (137; design D1 of
-    /// `sluice-runs-as-a-daemon`). An older process says nothing of it.
+    /// hands over by starting afresh in place. An older process says
+    /// nothing of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub daemon: bool,
     /// The executable it runs, resolved through every link: what a service
-    /// manager's activation compares with the program it installs (the
-    /// change `sluice-host-owns-its-workers`, design D5). An older process
-    /// says nothing of it.
+    /// manager's activation compares with the program it installs. An older
+    /// process says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<PathBuf>,
 }
 
-/// What follows the host process's passes of a repository (D7, D11), and
-/// how a subscription follows a folder (the change
-/// `sluice-host-answers-every-read`, design D6).
+/// What follows the host process's passes of a repository, and how a
+/// subscription follows a folder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FollowKind {
@@ -62,8 +60,7 @@ pub enum FollowKind {
     Run,
 }
 
-/// A folder that `subscribe` names, and how the client follows it (the
-/// change `sluice-host-answers-every-read`, design D6).
+/// A folder that `subscribe` names, and how the client follows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Added {
     pub folder: PathBuf,
@@ -71,17 +68,14 @@ pub struct Added {
     pub kind: FollowKind,
 }
 
-/// A line a client sends on a subscription: `add` or `remove` (design D6).
+/// A line a client sends on a subscription: `add` or `remove`.
 pub type SubscriptionAsk = super::subscription::Ask<FollowKind>;
 
 /// A line `sluice host` sends on a subscription: a folder's `document`, a
-/// folder's `pass`, a forecast, a followed worktree's line, or an error
-/// (design D6).
+/// folder's `pass`, a forecast, a followed worktree's line, or an error.
 pub type SubscriptionLine = super::subscription::Sent<serde_json::Value, Report, WorktreeLine>;
 
-/// A followed worktree, as `sluice host` reads it with gix (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-/// follows a worktree").
+/// A followed worktree, as `sluice host` reads it with gix.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorktreeLine {
     /// The folder the client follows, as it named it.
@@ -121,9 +115,8 @@ pub struct Followed {
     pub branch: String,
 }
 
-/// What a wait asks of `sluice host` (the change
-/// `sluice-host-answers-every-read`, design D8): its command's arguments,
-/// the submission it waits on and the one it follows, where it knows them.
+/// What a wait asks of `sluice host`: its command's arguments, the
+/// submission it waits on and the one it follows, where it knows them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitAsk {
     /// `sluice wait`'s target: a submission's number or a branch.
@@ -151,16 +144,14 @@ pub struct WaitAsk {
     /// A waiting submit's copy, which its record's document carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<sluice_core::ops::CopyDiffers>,
-    /// The pull request it follows, as its last step left it (the change
-    /// `sluice-host-makes-each-change`, design D2).
+    /// The pull request it follows, as its last step left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull: Option<Box<PullWait>>,
-    /// The act of several worktrees it waits on, in their order (125;
-    /// design D2).
+    /// The act of several worktrees it waits on, in their order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<GroupWait>,
-    /// The act of several pull requests it waits on, as its last step left
-    /// it (125; design D2).
+    /// The act of several pull requests it waits on, as its last step
+    /// left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pulls: Option<Box<PullGroupWait>>,
     /// The wait stops with this exit, out of time or stopped: `sluice host`
@@ -168,31 +159,31 @@ pub struct WaitAsk {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<i32>,
     /// When the wait's `--timeout` runs out, RFC 3339: a forge read of its
-    /// step is tried again until then (134).
+    /// step is tried again until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline: Option<String>,
     /// The wait's time as it asks this step. Where `sluice host` passes
     /// only when asked, the step is at this time, as a pass is at the time
-    /// of the command that asks it (design D14).
+    /// of the command that asks it.
     pub at: chrono::DateTime<chrono::Utc>,
 }
 
-/// A pull request a wait follows, as its last step left it (C.5; the
-/// change `sluice-host-makes-each-change`, design D2): `sluice host` reads
-/// the forge for each step, and the wait carries what it said.
+/// A pull request a wait follows, as its last step left it: `sluice host`
+/// reads the forge for each step, and the wait carries what it said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullWait {
     pub branch: String,
     pub number: u64,
     /// The worktree whose branch opened it, which its outcome is handed
-    /// over to; none for a branch named (124).
+    /// over to; none for a branch named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_to: Option<String>,
-    /// Record 0100 D4: the submission the wait follows the request for.
+    /// The submission the wait follows the request
+    /// for (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follows_for: Option<sluice_core::records::Submission>,
-    /// Record 0100 D4: a waiting submit's and `sluice wait <branch>`'s own
-    /// is the first submission of the request it reads.
+    /// A waiting submit's and `sluice wait <branch>`'s own is the first
+    /// submission of the request it reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_own: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,8 +191,8 @@ pub struct PullWait {
     /// Its state and the lines beneath it, as last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<(String, Vec<String>)>,
-    /// 137: where it stands on the host that takes it in, as last read,
-    /// and as last said, where that is another host.
+    /// Where it stands on the host that takes it in, as last read, and as
+    /// last said, where that is another host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub there: Option<crate::There>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,13 +200,13 @@ pub struct PullWait {
     /// The submission it was last read taken in as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<u64>,
-    /// 134: the end of the spent allowance the wait has said, which no
-    /// later step says again.
+    /// The end of the spent allowance the wait has said, which no later
+    /// step says again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// One worktree of an act a wait follows (125).
+/// One worktree of an act a wait follows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupItem {
     pub id: u64,
@@ -223,19 +214,19 @@ pub struct GroupItem {
     pub worktree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<sluice_core::ops::CopyDiffers>,
-    /// What carries its work, where its wait follows another (record 0100).
+    /// What carries its work, where its wait follows another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<Followed>,
 }
 
-/// An act of several worktrees a wait follows, each in turn (125).
+/// An act of several worktrees a wait follows, each in turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupWait {
     pub branch: String,
     pub items: Vec<GroupItem>,
 }
 
-/// One pull request of an act a wait follows (125).
+/// One pull request of an act a wait follows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullItem {
     pub number: u64,
@@ -260,20 +251,19 @@ pub struct PullItem {
     pub said_there: Option<String>,
 }
 
-/// An act of several pull requests a wait follows, as its last step left
-/// it (125).
+/// An act of several pull requests a wait follows, as its last step
+/// left it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullGroupWait {
     pub branch: String,
     pub items: Vec<PullItem>,
-    /// 134: the end of the spent allowance the wait has said, which no
-    /// later step says again.
+    /// The end of the spent allowance the wait has said, which no later
+    /// step says again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-/// What `sluice submit` asks of `sluice host`: its command's arguments
-/// (the change `sluice-host-makes-each-change`, design D2).
+/// What `sluice submit` asks of `sluice host`: its command's arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubmitAsk {
     pub branch: String,
@@ -309,8 +299,8 @@ fn is_zero(n: &i64) -> bool {
     *n == 0
 }
 
-/// How `sluice host` answers a submit (design D2): what the submit
-/// printed, and, for a waiting submit, the wait it follows next.
+/// How `sluice host` answers a submit: what the submit printed, and, for a
+/// waiting submit, the wait it follows next.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Submitted {
     pub output: Output,
@@ -322,7 +312,7 @@ pub struct Submitted {
     pub queued: bool,
 }
 
-/// How `sluice host` answers a wait's step (design D8).
+/// How `sluice host` answers a wait's step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WaitStep {
@@ -341,8 +331,8 @@ pub enum WaitStep {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stderr: Vec<String>,
     },
-    /// The wait follows a pull request, as this step left it, and says
-    /// `said` (the change `sluice-host-makes-each-change`, design D2).
+    /// The wait follows a pull request, as this step left it, and
+    /// says `said`.
     Pull {
         pull: Box<PullWait>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -350,8 +340,7 @@ pub enum WaitStep {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stderr: Vec<String>,
     },
-    /// The wait follows an act's pull requests, as this step left them
-    /// (125; design D2).
+    /// The wait follows an act's pull requests, as this step left them.
     Pulls {
         pulls: Box<PullGroupWait>,
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -363,21 +352,18 @@ pub enum WaitStep {
 
 /// A request, after `hello`.
 ///
-/// The reads (`status`, `overview`, `home`, `forecast`, `inbox`,
-/// `outcomes` and `previews`) each name the client's folder, an absolute path, and the
-/// command's own arguments; `sluice host` answers each with `output` (the
-/// change `sluice-host-answers-every-read`, design D1, D2). So does each
-/// change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
-/// and `protect`), naming its caller's session and trace context too (the
-/// change `sluice-host-makes-each-change`, design D1).
+/// The reads (`status`, `overview`, `home`, `forecast`, `inbox`, `outcomes` and
+/// `previews`) each name the client's folder, an absolute path, and the
+/// command's own arguments; `sluice host` answers each with `output`. So does
+/// each change (`submit`, `amend`, `withdraw`, `confirm`, `release`, `branch`
+/// and `protect`), naming its caller's session and trace context too.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "kebab-case")]
 pub enum Request {
     /// `sluice status`, in each form.
     Status {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,8 +378,7 @@ pub enum Request {
     /// `sluice overview` without `--watch`.
     Overview {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -403,8 +388,7 @@ pub enum Request {
     /// `worktree`.
     Home {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         worktree: PathBuf,
@@ -415,8 +399,7 @@ pub enum Request {
     /// branch `head`, on `branch`.
     Forecast {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         branch: String,
@@ -431,8 +414,7 @@ pub enum Request {
     /// `sluice inbox` of the worktree at `worktree`.
     Inbox {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         worktree: PathBuf,
@@ -447,8 +429,7 @@ pub enum Request {
     /// text (`sluice-outcomes-reads-every-delivery-after-a-position`).
     Outcomes {
         folder: PathBuf,
-        /// The caller's session variables (the change
-        /// `sluice-host-answers-every-read`, design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -456,7 +437,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
-    /// A wait's step: where its submission stands, as `wait` (design D8).
+    /// A wait's step: where its submission stands, as `wait`.
     Wait {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -466,19 +447,17 @@ pub enum Request {
     },
     /// `sluice exec` from `folder`: a session's checks, or the command
     /// after `--`, in the worktree `worktree`, which `sluice host` runs as
-    /// its worker, its output sent as it comes (the change
-    /// `sluice-host-runs-a-sessions-checks`, design D1 to D4).
+    /// its worker, its output sent as it comes.
     Exec {
         folder: PathBuf,
-        /// The caller's session variables (design D1).
+        /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
-        /// The variables of the caller's environment that a run keeps
-        /// (design D2).
+        /// The variables of the caller's environment that a run keeps.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         run_env: BTreeMap<String, String>,
         /// The command's own telemetry choices, `--otel` among them, which
-        /// choose its telemetry alone (rule core.53).
+        /// choose its telemetry alone.
         #[serde(default, skip_serializing_if = "crate::telemetry::Choices::is_empty")]
         otel: crate::telemetry::Choices,
         branch: String,
@@ -491,8 +470,7 @@ pub enum Request {
         release: bool,
     },
     /// `sluice preview` from `folder`: its command a worker of `sluice
-    /// host`, which stays after the connection closes, until its release
-    /// (design D1).
+    /// host`, which stays after the connection closes, until its release.
     Preview {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -500,7 +478,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         run_env: BTreeMap<String, String>,
         /// The command's own telemetry choices, `--otel` among them, which
-        /// choose its telemetry alone (rule core.53).
+        /// choose its telemetry alone.
         #[serde(default, skip_serializing_if = "crate::telemetry::Choices::is_empty")]
         otel: crate::telemetry::Choices,
         branch: String,
@@ -511,7 +489,7 @@ pub enum Request {
         json: bool,
     },
     /// `sluice equip` from `folder`, its steps workers of `sluice host`,
-    /// the worktree's top found from the folder (design D1).
+    /// the worktree's top found from the folder.
     Equip {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -519,7 +497,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         run_env: BTreeMap<String, String>,
         /// The command's own telemetry choices, `--otel` among them, which
-        /// choose its telemetry alone (rule core.53).
+        /// choose its telemetry alone.
         #[serde(default, skip_serializing_if = "crate::telemetry::Choices::is_empty")]
         otel: crate::telemetry::Choices,
         branch: String,
@@ -529,7 +507,7 @@ pub enum Request {
         json: bool,
     },
     /// `sluice release` of the worktree `worktree`, its release command a
-    /// worker of `sluice host` (design D1).
+    /// worker of `sluice host`.
     ReleaseWorktree {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -537,7 +515,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         run_env: BTreeMap<String, String>,
         /// The command's own telemetry choices, `--otel` among them, which
-        /// choose its telemetry alone (rule core.53).
+        /// choose its telemetry alone.
         #[serde(default, skip_serializing_if = "crate::telemetry::Choices::is_empty")]
         otel: crate::telemetry::Choices,
         worktree: PathBuf,
@@ -547,9 +525,7 @@ pub enum Request {
         json: bool,
     },
     /// `sluice forge check`, run in `sluice host` with the caller's
-    /// `GH_TOKEN` or `GITHUB_TOKEN` as the operator's token (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "The setup
-    /// commands are asks of sluice host").
+    /// `GH_TOKEN` or `GITHUB_TOKEN` as the operator's token.
     ForgeCheck {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -578,9 +554,7 @@ pub enum Request {
         profile: Option<String>,
     },
     /// `sluice guard`: why the Claude Code guard refuses the Bash call
-    /// `command`, run in `folder`, as `sluice host` judges it (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
-    /// guard asks sluice host through `sluice guard`").
+    /// `command`, run in `folder`, as `sluice host` judges it.
     Guard { folder: PathBuf, command: String },
     /// `sluice protect --list`: the patterns of the policy committed at
     /// `folder`'s head.
@@ -597,7 +571,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         json: bool,
     },
-    /// `sluice submit`, but `--check`, which is a forecast (design D2).
+    /// `sluice submit`, but `--check`, which is a forecast.
     Submit {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -674,7 +648,7 @@ pub enum Request {
         json: bool,
     },
     /// Serve `folders`, and the folders that the client adds after on the
-    /// connection, each with its newest overview (design D6).
+    /// connection, each with its newest overview.
     Subscribe {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         folders: Vec<Added>,
@@ -682,13 +656,12 @@ pub enum Request {
     /// The repository has work: hold it, and pass it at once.
     Serve { repository: PathBuf },
     /// One round of `branch` of the repository that holds `folder`,
-    /// answered with the step's document (D10; the change
-    /// `sluice-host-makes-each-change`, design D5).
+    /// answered with the step's document.
     Step { folder: PathBuf, branch: String },
     /// A pass of the repository that holds `folder` now, answered once it
-    /// ends (D14; design D5). `at`, RFC 3339, is the asker's time: where
-    /// passes are taken only when asked, the pass is at that time, so the
-    /// host process's time is its askers', however many ask.
+    /// ends. `at`, RFC 3339, is the asker's time: where passes are taken
+    /// only when asked, the pass is at that time, so the host process's
+    /// time is its askers', however many ask.
     Pass {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -696,7 +669,7 @@ pub enum Request {
     },
     /// The results `wants` names, as `branch`'s gate reads them, answered
     /// from the host process's index of the repository on the connection's
-    /// own thread (D17).
+    /// own thread.
     Results {
         repository: PathBuf,
         branch: String,
@@ -704,10 +677,9 @@ pub enum Request {
     },
     /// Whether to let the git transaction `lines`, in git's `prepared`
     /// state, go: what branch protection's hook sends, answered with
-    /// `output`, its refusal on standard error and its exit (the change
-    /// `the-git-hook-asks-sluice-host`, design D1). `folder` is where git
-    /// ran the hook, `git_dir` git's `GIT_DIR` there where it set one,
-    /// and `by` the command line of the git that ran it.
+    /// `output`, its refusal on standard error and its exit. `folder` is
+    /// where git ran the hook, `git_dir` git's `GIT_DIR` there where it set
+    /// one, and `by` the command line of the git that ran it.
     ReferenceTransaction {
         folder: PathBuf,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -715,14 +687,12 @@ pub enum Request {
         by: String,
         lines: String,
     },
-    /// Hand over, for a newer sluice (D8). `program` is the asker's
-    /// executable, resolved through every link, which the host process
-    /// starts afresh in place as; an older command sends none, and the host
-    /// process starts afresh as its own (design D3 of
-    /// `sluice-runs-as-a-daemon` and of `sluice-host-owns-its-workers`).
-    /// `ends` says that the asker takes the host's place itself, as a
-    /// daemon does: the host process ends, and its runs end with it. A host
-    /// process of an older sluice ends on any `hand-over`.
+    /// Hand over, for a newer sluice. `program` is the asker's executable,
+    /// resolved through every link, which the host process starts afresh in
+    /// place as; an older command sends none, and the host process starts
+    /// afresh as its own. `ends` says that the asker takes the host's place
+    /// itself, as a daemon does: the host process ends, and its runs end
+    /// with it. A host process of an older sluice ends on any `hand-over`.
     HandOver {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         program: Option<PathBuf>,
@@ -731,9 +701,9 @@ pub enum Request {
     },
 }
 
-/// A repository's reading, as the host process holds it for a read (129;
-/// design D16): whether it was current, when it ended, and the words a
-/// remote refused it with, where one did.
+/// A repository's reading, as the host process holds it for a read: whether
+/// it was current, when it ended, and the words a remote refused it with,
+/// where one did.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
     pub current: bool,
@@ -744,19 +714,17 @@ pub struct Reading {
     pub refused: Option<String>,
     /// Whether the look made it, which writes no reader's document: a
     /// one-shot overview then renders the records as the host holds them,
-    /// never a document an earlier pass wrote (design D16).
+    /// never a document an earlier pass wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub looked: bool,
     /// The branches the reading's last ask read as last fetched, each with
     /// the remote's refusal: what a read's call binds the repository with,
-    /// as the host holds it (the change `sluice-host-answers-every-read`,
-    /// design D3). It stays in the host process.
+    /// as the host holds it. It stays in the host process.
     #[serde(skip)]
     pub stale: std::collections::BTreeMap<String, sluice_seams::ReadRefused>,
 }
 
-/// The room as the process holds it, for a person to read (150, 71;
-/// record 0123).
+/// The room as the process holds it, for a person to read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomView {
     pub bound: usize,
@@ -772,7 +740,7 @@ pub struct RoomView {
 }
 
 /// A read's answer: what the command prints on standard output, the lines
-/// it says on standard error, and its exit code (design D1).
+/// it says on standard error, and its exit code.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Output {
     pub stdout: String,
@@ -781,8 +749,8 @@ pub struct Output {
     pub code: i32,
     /// A wait's step that ends the wait: the number of the repository's
     /// last pass whose report went to its followers once the passes in
-    /// flight as it read had ended, which the wait says before it prints
-    /// this (122, 123).
+    /// flight as it read had ended, which the wait says before it
+    /// prints this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass: Option<u64>,
 }
@@ -791,19 +759,17 @@ pub struct Output {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Answer {
-    /// What a session's command writes on standard output, as it writes
-    /// it, before its `output` (the change
-    /// `sluice-host-runs-a-sessions-checks`, design D1).
+    /// What a session's command writes on standard output, as it writes it,
+    /// before its `output`.
     Stdout(String),
     /// A line that a session's command says on standard error, as it says
-    /// it, before its `output` (design D1).
+    /// it, before its `output`.
     Stderr(String),
-    /// A read's output (design D1).
+    /// A read's output.
     Output(Output),
-    /// A wait's step (design D8).
+    /// A wait's step.
     Waited(WaitStep),
-    /// A submit's output, and the wait it follows next (the change
-    /// `sluice-host-makes-each-change`, design D2).
+    /// A submit's output, and the wait it follows next.
     Submitted(Submitted),
     /// Done, for a serve or a hand-over.
     Ok,
@@ -812,7 +778,7 @@ pub enum Answer {
     /// A pass's report: for a pass, and each pass of a followed
     /// repository.
     Pass(Report),
-    /// The results asked for, one JSON document per line (D17).
+    /// The results asked for, one JSON document per line.
     Results(String),
     /// The request could not be answered, in these words.
     Error(String),
@@ -848,12 +814,11 @@ mod tests {
         HandOver,
     }
 
-    /// host-daemon, "A newer sluice's command has a daemon start afresh in
-    /// place" (design D3 of `sluice-runs-as-a-daemon`): a `hand-over`
-    /// naming the asker's executable reads as a hand-over naming it; one
-    /// from an older command, which names none, reads as one naming none;
-    /// and a host process of an older sluice reads the one naming it as its
-    /// own bare `hand-over`, so it ends on it as before.
+    /// A newer sluice's command has a daemon start afresh in place: a
+    /// `hand-over` naming the asker's executable reads as a hand-over
+    /// naming it; one from an older command, which names none, reads as one
+    /// naming none; and a host process of an older sluice reads the one
+    /// naming it as its own bare `hand-over`, so it ends on it as before.
     #[test]
     fn a_hand_over_naming_a_program_reads_as_a_hand_over() {
         let named = Request::HandOver {
@@ -900,8 +865,8 @@ mod tests {
         );
     }
 
-    /// design D1, D2: each read names its folder and its command's
-    /// arguments, and reads back as it was sent; a read's output reads back.
+    /// Each read names its folder and its command's arguments, and reads
+    /// back as it was sent; a read's output reads back.
     #[test]
     fn the_reads_read_back() {
         let reads = [
@@ -979,9 +944,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Answer>(&line).unwrap(), output);
     }
 
-    /// The change `the-git-hook-asks-sluice-host`, design D1: the hook's
-    /// request names the transaction, the folder, `GIT_DIR` and git's
-    /// command line, and reads back as it was sent.
+    /// The hook's request names the transaction, the folder, `GIT_DIR` and
+    /// git's command line, and reads back as it was sent.
     #[test]
     fn a_reference_transaction_reads_back() {
         let asked = Request::ReferenceTransaction {
@@ -1010,10 +974,9 @@ mod tests {
         );
     }
 
-    /// The change `sluice-host-makes-each-change`, design D1, D2, D5: each
-    /// change names its folder, its command's arguments and its caller,
-    /// and reads back as it was sent; a step and a pass name a folder; a
-    /// submit's answer and a pull request's step read back.
+    /// Each change names its folder, its command's arguments and its
+    /// caller, and reads back as it was sent; a step and a pass name a
+    /// folder; a submit's answer and a pull request's step read back.
     #[test]
     fn the_changes_read_back() {
         let caller = BTreeMap::from([
@@ -1118,8 +1081,8 @@ mod tests {
                 branch: None,
             }
         );
-        // D5: a step that names a repository and no folder is no request
-        // of this release.
+        // A step that names a repository and no folder is no request of
+        // this release.
         assert!(serde_json::from_str::<Request>(
             r#"{"ask":"step","repository":"/w/app.git","branch":"main"}"#
         )
@@ -1197,8 +1160,8 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), wait);
     }
 
-    /// design D6: `subscribe` with its folders, its `add` and `remove`
-    /// lines, and its `document` and `pass` lines read back.
+    /// `subscribe` with its folders, its `add` and `remove` lines, and its
+    /// `document` and `pass` lines read back.
     #[test]
     fn a_subscription_reads_back() {
         let subscribe = Request::Subscribe {
@@ -1266,7 +1229,7 @@ mod tests {
     }
 
     /// A process's `hello` from before a daemon says nothing of one, and
-    /// reads as no daemon (design D1 of `sluice-runs-as-a-daemon`).
+    /// reads as no daemon.
     #[test]
     fn a_hello_that_names_no_daemon_is_no_daemon() {
         let named: Named =
@@ -1275,7 +1238,6 @@ mod tests {
         assert!(!named.daemon);
     }
 
-    /// The change `sluice-host-runs-a-sessions-checks`, design D1, D2:
     /// `exec`, `preview`, `equip` and a worktree's `release` each name the
     /// folder, the command's arguments, the caller and the caller's run
     /// variables, and read back as they were sent; the streamed `stdout`
@@ -1363,7 +1325,7 @@ mod tests {
         }
     }
 
-    /// Design D5: `hold` is no request of this release.
+    /// `hold` is no request of this release.
     #[test]
     fn a_hold_is_no_request() {
         let older = br#"{"ask":"hold","kind":"session","repository":"/host/repo.git","place":"unit/a","branch":"main"}"#;

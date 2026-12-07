@@ -1,20 +1,19 @@
-//! sluice's own identity on a forge (C.4 pushed refs: the forge's rules,
-//! which only sluice's identity bypasses). A profile of the forge gives
-//! credentials for a remote; the pushed refs profile hands them to its own
-//! git calls through `sluice credential`, a helper named on that call's
-//! command line and given the secret in that call's environment alone.
+//! sluice's own identity on a forge, the one identity the forge's rules let
+//! move a branch sluice lands on
+//! (`only-sluices-identity-moves-a-branch-on-its-remote`). A profile of the
+//! forge gives credentials for a remote; the pushed refs profile hands them
+//! to its own git calls through `sluice credential`, a helper named on that
+//! call's command line and given the secret in that call's environment alone.
 //! Nothing is written to a git config, so an agent's git never finds the
 //! helper and never holds the secret.
 //!
 //! sluice speaks git's credential-helper protocol from the other end too:
 //! a host may name in `[forge] credential` a command that gives the app's
-//! token, which sluice asks as git asks a helper, [`CredentialCommand`]
-//! (134, C.8; record 0108). The client names no forge and no tool, so any
-//! host's secrets manager can stand behind it (rules core.1, core.26). The
-//! words a command's failure gives, its standard error, go through the
-//! scrub first, every shape it knows of a secret and no variable's value,
-//! so no reader of the failure finds a token in them (record 0108 as
-//! amended 2026-11-10; rule core.28).
+//! token, which sluice asks as git asks a helper, [`CredentialCommand`].
+//! The client names no forge and no tool, so any host's secrets manager can
+//! stand behind it. The words a command's failure gives, its standard
+//! error, go through the scrub first, every shape it knows of a secret and
+//! no variable's value, so no reader of the failure finds a token in them.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -54,13 +53,11 @@ pub trait Identity: Send + Sync {
     /// The author and committer a commit pushed as this identity to `url`,
     /// one [`Identity::url`] gave, names: the identity's own account where
     /// the forge links commits to one. A failure is the commit's, which is
-    /// then not written, under this name or sluice's (record 0019 as
-    /// amended 2026-11-18; rule core.43).
+    /// then not written, under this name or sluice's.
     fn author(&self, url: &str) -> Result<Author>;
 }
 
-/// Who a commit sluice writes names as its author and committer (record
-/// 0019 as amended 2026-11-18; rule core.43).
+/// Who a commit sluice writes names as its author and committer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Author {
     pub name: String,
@@ -87,7 +84,7 @@ impl std::fmt::Display for Author {
 
 /// The forge's answer refusing an identity credentials for a remote: a
 /// read that needed them is a read of the remote refused, in the forge's
-/// words (133; rule core.28).
+/// words (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Withheld {
     /// The forge's words: what was asked of it and its answer, whole.
@@ -124,8 +121,8 @@ pub const PASSWORD_VAR: &str = "SLUICE_CREDENTIAL_PASSWORD";
 /// helper to mark once it gives git the credentials: git asks a helper
 /// only when the remote asks for credentials, and sends one of its own
 /// configuration's without asking, so a call the remote refused is told
-/// as refusing sluice's credentials only where git asked for them (record
-/// 0019 as amended 2026-11-18). The file holds no secret.
+/// as refusing sluice's credentials only where git asked for them. The
+/// file holds no secret.
 pub const ASKED_VAR: &str = "SLUICE_CREDENTIAL_ASKED";
 
 /// `sluice credential <operation>`, git's credential helper protocol: a
@@ -161,14 +158,13 @@ pub fn helper(operation: &str, input: &mut dyn BufRead, out: &mut dyn Write) -> 
 }
 
 /// How long a credential command has to answer before it is stopped: as
-/// long as a try of any call to a remote has (record 0108).
+/// long as a try of any call to a remote has.
 pub const COMMAND_LIMIT: Duration = crate::retry::TRY_FOR;
 
 /// The most of a command's standard output, and of its standard error,
 /// that is read; what it writes past it is passed over. Standard error cut
 /// there is given to its last whole line, so a token cut at the limit,
-/// too short for its shape, leaves none of itself (record 0108 as amended
-/// 2026-11-10).
+/// too short for its shape, leaves none of itself.
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
 /// What a credential command is asked for, in git's words: the protocol,
@@ -190,7 +186,7 @@ pub struct Given {
 /// A command the host names that gives a credential, asked as git asks a
 /// credential helper (`gitcredentials(7)`, `git-credential(1)`): run with
 /// its arguments and then the operation, with no shell, in a process group
-/// of its own, what is asked written on its standard input (record 0108).
+/// of its own, what is asked written on its standard input.
 /// Each operation runs through the child call that its caller is given.
 #[derive(Clone)]
 pub struct CredentialCommand {
@@ -259,11 +255,10 @@ impl CredentialCommand {
     /// error, never its standard output, which may hold a token; at the
     /// limit its process group is asked to end and then killed by the
     /// child call `run` it runs through, so a child it started ends with
-    /// it. The standard error is given as the scrub leaves
-    /// it, every string shaped as a secret it knows replaced by
-    /// `[redacted]` before any failure is made, so the failure, and every
-    /// report, log line, kept state and status made from it, holds no token
-    /// (record 0108 as amended 2026-11-10).
+    /// it. The standard error is given as the scrub leaves it, every string
+    /// shaped as a secret it knows replaced by `[redacted]` before any
+    /// failure is made, so the failure, and every report, log line, kept
+    /// state and status made from it, holds no token.
     pub fn get(&self, run: &dyn Run, asked: &Asked) -> Result<Given> {
         let input = format!(
             "protocol={}\nhost={}\npath={}\n\n",
@@ -379,11 +374,10 @@ impl CredentialCommand {
     /// The command run for `operation` through the child call `run`, to
     /// its limit, in a process group of its own, `input` on its standard
     /// input and the first `kept` bytes of its standard output and error
-    /// kept (record 0109 as amended 2026-11-11). The child call gives its
-    /// input from an unnamed temporary file, so a command that reads none
-    /// of it, or ends first, holds nothing up. Started again for a moment
-    /// while the system calls the program busy, as it does while another
-    /// process still holds it open for writing.
+    /// kept. The child call gives its input from an unnamed temporary file,
+    /// so a command that reads none of it, or ends first, holds nothing up.
+    /// Started again for a moment while the system calls the program busy,
+    /// as it does while another process still holds it open for writing.
     fn run(&self, run: &dyn Run, operation: &str, input: &str, kept: u64) -> Result<Ended> {
         let failed =
             |e: std::io::Error| anyhow!("[forge] credential {self} could not be started: {e}");
@@ -462,10 +456,9 @@ mod tests {
         format!("{:#}", command.given(answer.ended()).err().unwrap())
     }
 
-    /// The forge-identity spec's "The command refuses", "The command prints
-    /// no password" and "The command hangs" (record 0108): each fails,
-    /// naming the command and what it said, and never what it printed on
-    /// its output, which may hold a token.
+    /// A command that refuses, prints no password or hangs fails, naming
+    /// the command and what it said, and never what it printed on its
+    /// output, which may hold a token.
     #[test]
     fn a_credential_command_that_gives_no_token_says_why() {
         let e = failure(Answer::exits(
@@ -495,10 +488,8 @@ mod tests {
         assert!(e.contains("gave nothing in 300ms and was stopped"), "{e}");
     }
 
-    /// The forge-identity spec's "The command's words hold a token" and "A
-    /// command that prints no password names a token" (record 0108 as
-    /// amended 2026-11-10): a token in what the command said is scrubbed
-    /// from its failure.
+    /// A token in what the command said, whether it failed or printed no
+    /// password, is scrubbed from its failure.
     #[test]
     fn a_credential_commands_words_carry_no_token() {
         let e = failure(Answer::exits(
@@ -518,9 +509,8 @@ mod tests {
         assert!(!e.contains("0123456789abcdefghij"), "{e}");
     }
 
-    /// The forge-identity spec's "A token across the limit" (record 0108 as
-    /// amended 2026-11-10): what the command said, cut at its limit, ends
-    /// at its last whole line, so a token the cut split is no part of it.
+    /// What the command said, cut at its limit, ends at its last whole
+    /// line, so a token the cut split across the limit is no part of it.
     #[test]
     fn a_credential_commands_words_cut_at_their_limit_end_at_a_whole_line() {
         let cut = Answer {
@@ -536,7 +526,7 @@ mod tests {
     }
 
     /// `erase` tells the command the refused token as git tells a helper,
-    /// its exit not read (record 0108), through the child call it is given.
+    /// its exit not read, through the child call it is given.
     #[test]
     fn erase_tells_the_command_the_refused_token() {
         crate::in_kit(|kit, _| {
@@ -560,10 +550,9 @@ mod tests {
         });
     }
 
-    /// The forge-identity spec's "The command asked as a credential helper"
-    /// (record 0108): `get` writes what is asked on the command's standard
-    /// input as git writes it to a helper, and reads the password and its
-    /// end from what the command printed, passing every other key over;
+    /// `get` writes what is asked on the command's standard input as git
+    /// writes it to a helper, and reads the password and its end from what
+    /// the command printed, passing every other key over;
     /// the command is started as git starts a helper, its program with no
     /// shell, its arguments, then the operation. That a real program so
     /// started is asked so is the end-to-end set's

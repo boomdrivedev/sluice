@@ -1,39 +1,43 @@
 //! Branch protection on one host: a `reference-transaction` hook refuses
 //! any update to a branch the policy names that sluice did not make, and
-//! reports it in the branch's records (1, 124; C.4 local refs; rule
-//! core.4; `docs/plans/phase-1-integrations.md` section 2).
+//! reports it in the branch's records, since a session never moves a branch
+//! (`a-session-submits-a-head-and-never-moves-a-branch`).
 //!
 //! A refusal is recorded once per cause, the command that tried it on
 //! this host with each full revision in it read as `<revision>`: its
-//! first is a `protected` line in the branch's log, and every later one
-//! of a cause that stands is counted in the branch's state, with no line
-//! (148; rule core.47). What the caller is told of each refusal is the
-//! same, the first or the thousandth.
+//! first is a `protected` line in the branch's log, and every later
+//! one of a cause that stands is counted in the branch's state, with
+//! no line
+//! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+//! What the caller is told of each refusal is the same, the first or
+//! the thousandth.
 //!
 //! The hook asks `sluice host`, which judges each transaction from the
 //! state that it keeps and writes each refusal; the hook reads no file of
 //! the repository, no record and none of the host's settings, starts a
 //! `sluice host` where none answers, and refuses the write where none
-//! answers within ten seconds (the change `the-git-hook-asks-sluice-host`,
-//! design D1, D2). A git command of `sluice host`'s own carries its name,
-//! and the hook lets its transaction go with no ask, so a fetch of
-//! `sluice host` whose packing runs the hook waits on nothing (record
-//! 0110; design D3).
+//! answers within ten seconds. A git command of `sluice host`'s own carries
+//! its name, and the hook lets its transaction go with no ask, so a fetch
+//! of `sluice host` whose packing runs the hook waits on nothing
+//! (`the-git-hook-asks-sluice-host`).
 //!
-//! `sluice host` judges a write by the value the branch's ref holds on
-//! this host, never by a fetch of its remote: for a branch kept on a
-//! remote that ref is sluice's copy, which only sluice's rounds level
-//! (124). Judging fetches nothing: git's own packing passes before any
-//! record is read, and what still needs a branch is read from its records
-//! as last fetched (S64). It judges the repository git names, wherever
-//! the command ran, and lets through, said once, a transaction it cannot
-//! read for a reason of its own.
+//! `sluice host` judges a write by the value the branch's ref holds on this
+//! host, never by a fetch of its remote: for a branch kept on a remote that
+//! ref is sluice's copy, which only sluice's rounds level
+//! (`the-protection-refuses-a-change-of-a-guarded-refs-value`). Judging
+//! fetches nothing: git's own packing, which leaves every ref's value as it
+//! was, passes before any record is read, and what still needs a branch is
+//! read from its records as last fetched. It judges the repository git
+//! names, wherever the command ran, and lets through, said once, a
+//! transaction it cannot read for a reason of its own.
 //!
-//! It reads of the host's settings and the policy only what guarding
-//! needs, and passes over every other field, known to it or not. The hook
-//! runs the sluice that installed it, by its path, and `sluice host` puts
-//! it back for itself, by its own path, in each repository it binds for a
-//! request, where it stands for another (124; ADR 0059; design D4).
+//! It reads of the host's settings and the policy only what guarding needs,
+//! and passes over every other field, known to it or not
+//! (`the-protection-passes-what-it-cannot-read-said-once`). The hook runs
+//! the sluice that installed it, by its path, and `sluice host` puts it
+//! back for itself, by its own path, in each repository it binds for a
+//! request, where it stands for another
+//! (`the-hook-runs-the-sluice-that-installed-it`).
 //!
 //! sluice moves branches through gix, which runs no hooks, so its own
 //! moves never reach the hook. Everything that runs git does. This guards
@@ -56,11 +60,11 @@ const HOOK: &str = "reference-transaction";
 const CHAINED: &str = "reference-transaction.pre-sluice";
 
 /// One write of a hooks folder at a time in this process. `sluice host`
-/// puts back or installs the hook for each request, and for a `sluice
-/// protect` beside them, on its pool for blocking work: two at once would
-/// write one temporary file, which the first moves into place and the
-/// second then cannot find, or both move the hook found there aside, so
-/// the second moves sluice's over the hook the first kept (124).
+/// puts back or installs the hook for each request, and for a
+/// `sluice protect` beside them, on its pool for blocking work: two at once
+/// would write one temporary file, which the first moves into place and the
+/// second then cannot find, or both move the hook found there aside, so the
+/// second moves sluice's over the hook the first kept.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// This process's turn to write a hooks folder.
@@ -92,11 +96,10 @@ fn tracked(hooks: &Path, worktree: &Path, program: &Path) -> anyhow::Error {
 }
 
 /// The repository's hook directory, as git finds it from `dir`, and the
-/// worktree it is inside, where it is a tracked one: read with gix, with
-/// no git (the change `sluices-clients-reach-sluice-host-alone`). It is
-/// `core.hooksPath`, a relative one from the folder hooks run in, the
-/// worktree's top or a bare repository's git folder; else the common
-/// folder's `hooks`.
+/// worktree it is inside, where it is a tracked one: read with gix, with no
+/// git. It is `core.hooksPath`, a relative one from the folder hooks run
+/// in, the worktree's top or a bare repository's git folder; else the
+/// common folder's `hooks`.
 fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let repo = crate::profiles::git_read::open(dir)
@@ -128,14 +131,12 @@ fn located(dir: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
     Ok((hooks, worktree))
 }
 
-/// The hook sluice installs for the sluice at `program`: it reads its
-/// input and finds its folder with the shell's own `read` and parameter
+/// The hook sluice installs for the sluice at `program`: it reads its input
+/// and finds its folder with the shell's own `read` and parameter
 /// expansion, starts `program` only in the `prepared` state, where git asks
 /// for a decision, and only where the transaction names a branch, the one
 /// kind of ref the protection judges; and it gives the hook it chains the
-/// whole transaction in every state (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The git hook's
-/// script starts sluice only to decide"). git runs a hook by its path, so
+/// whole transaction in every state. git runs a hook by its path, so
 /// `${0%/*}` is the hooks folder.
 fn shim(program: &Path) -> String {
     let p = program.display().to_string().replace('\'', "'\\''");
@@ -201,13 +202,14 @@ pub fn install_at(hooks: &Path, program: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// 124: put sluice's hook for `program` in the hooks folder `hooks` where
-/// the hook in place is sluice's for another, keeping the hook it chains,
-/// so a host whose sluice was upgraded is guarded by the newer one from its
+/// Put sluice's hook for `program` in the hooks folder `hooks` where the
+/// hook in place is sluice's for another, keeping the hook it chains, so a
+/// host whose sluice was upgraded is guarded by the newer one from its
 /// next request in the repository. Writes nothing where there is no hook,
 /// or where it is someone else's or already `program`'s: a hook is
 /// installed only by `sluice protect` and the requests that run sluice's
-/// work (ADR 0059). `true` when it wrote the hook.
+/// work (`the-hook-runs-the-sluice-that-installed-it`). `true` when it
+/// wrote the hook.
 pub fn reinstall_at(hooks: &Path, program: &Path) -> Result<bool> {
     let _turn = writing();
     let hook = hooks.join(HOOK);
@@ -300,7 +302,8 @@ fn refusal(r: &Refused, by: &str) -> String {
     said
 }
 
-/// 124: what the hook says when it lets a transaction through unread.
+/// What the hook says when it lets a transaction through unread
+/// (`the-protection-passes-what-it-cannot-read-said-once`).
 pub fn unread(why: &anyhow::Error) -> String {
     format!("warning: sluice's branch protection let this through unread: {why:#}")
 }
@@ -339,20 +342,20 @@ fn pruned(common: &Path, branch: &str, cur: &Rev) -> Result<bool> {
 }
 
 /// The variable that names the `sluice host` whose git commands carry it,
-/// `<pid> <start>`: its pid and its start time in seconds (the change
-/// `the-git-hook-asks-sluice-host`, design D3). The hook lets a
+/// `<pid> <start>`: its pid and its start time in seconds. The hook lets a
 /// transaction whose git carries the name of a live `sluice host` go with
-/// no ask (record 0110).
+/// no ask (`the-git-hook-asks-sluice-host`), so a fetch of `sluice host`
+/// whose packing runs the hook waits on nothing.
 pub const HOST_VAR: &str = "SLUICE_HOST_PROCESS";
 
 /// How long the hook waits for `sluice host`'s answer, its start or a
 /// hand-over's wait for the rounds to end among it, before it refuses the
-/// transaction (design D2).
+/// transaction (`the-git-hook-asks-sluice-host`).
 pub const ASK_FOR: Duration = Duration::from_secs(10);
 
-/// How long `sluice host` waits for a branch's lock to write a refusal of
-/// a write to it, within the hook's [`ASK_FOR`]: a round of the branch
-/// holds its lock while it lands or starts its runs (148).
+/// How long `sluice host` waits for a branch's lock to write a refusal of a
+/// write to it, within the hook's [`ASK_FOR`]: a round of the branch holds
+/// its lock while it lands or starts its runs.
 pub const RECORD_WAIT: Duration = Duration::from_secs(5);
 
 /// The value of [`HOST_VAR`] for the process `pid` that started at
@@ -362,9 +365,8 @@ pub fn host_name(pid: u32, start: u64) -> String {
 }
 
 /// Whether `value`, as [`HOST_VAR`] holds it, names a `sluice host` that
-/// runs: its pid runs and started at the time it names (design D3). A
-/// value an ended `sluice host` gave names none, whatever runs at its pid
-/// now.
+/// runs: its pid runs and started at the time it names. A value an ended
+/// `sluice host` gave names none, whatever runs at its pid now.
 pub fn names_a_live_host(value: &str) -> bool {
     let mut parts = value.split_whitespace();
     let (Some(pid), Some(start), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -424,8 +426,9 @@ fn process<T>(
         .map(read)
 }
 
-/// What the hook says where `sluice host` did not judge the transaction
-/// in time, or could not be reached: the write is refused (design D2).
+/// What the hook says where `sluice host` did not judge the transaction in
+/// time, or could not be reached: the write is refused
+/// (`the-git-hook-asks-sluice-host`).
 pub fn no_answer(why: Option<&anyhow::Error>) -> String {
     let mut said = match why {
         Some(e) => format!(
@@ -444,12 +447,12 @@ pub fn no_answer(why: Option<&anyhow::Error>) -> String {
 
 /// `sluice hook reference-transaction prepared`, with the transaction
 /// `lines` read whole from its standard input: let a transaction whose git
-/// carries the name of a live `sluice host` go, and otherwise ask `sluice
-/// host` whether it goes, starting one where none answers, and say what it
-/// says (design D1 to D3). Returns the exit: 0 allows, 1 refuses. Where
-/// `sluice host` does not answer within [`ASK_FOR`], the transaction is
-/// refused. It reads no file of the repository, no record and none of the
-/// host's settings.
+/// carries the name of a live `sluice host` go, and otherwise ask
+/// `sluice host` whether it goes, starting one where none answers, and say
+/// what it says (`the-git-hook-asks-sluice-host`). Returns the exit: 0
+/// allows, 1 refuses. Where `sluice host` does not answer within
+/// [`ASK_FOR`], the transaction is refused. It reads no file of the
+/// repository, no record and none of the host's settings.
 pub fn ask(lines: String) -> i32 {
     if std::env::var(HOST_VAR).is_ok_and(|v| names_a_live_host(&v)) {
         return 0;
@@ -475,13 +478,13 @@ pub fn ask(lines: String) -> i32 {
 }
 
 /// `sluice hook <name> <state>`, the transaction read from `input`, its
-/// exit: decide nothing unless git asks for the decision, and then
-/// [`ask`] it with `ask`. Whatever it decides, it reads the whole
-/// transaction first: git runs it with `SIGPIPE` ignored, so a writer
-/// that met the pipe closed, the shim's `printf` among them, would say
-/// so on the caller's terminal (124). A transaction it cannot read is
-/// refused where git asks for the decision; a hook sluice runs none of
-/// passes, said once, as a transaction the protection cannot read does.
+/// exit: decide nothing unless git asks for the decision, and then [`ask`]
+/// it with `ask`. Whatever it decides, it reads the whole transaction
+/// first: git runs it with `SIGPIPE` ignored, so a writer that met the pipe
+/// closed, the shim's `printf` among them, would say so on the caller's
+/// terminal. A transaction it cannot read is refused where git asks for the
+/// decision; a hook sluice runs none of passes, said once, as a transaction
+/// the protection cannot read does.
 pub fn hook(
     name: &str,
     state: &str,
@@ -509,9 +512,9 @@ pub fn hook(
     }
 }
 
-/// The hook's request of `sluice host` (design D1): the transaction
-/// `lines`, the folder git ran the hook in, git's `GIT_DIR` where it set
-/// one, and `by`, git's command line.
+/// The hook's request of `sluice host`: the transaction `lines`, the folder
+/// git ran the hook in, git's `GIT_DIR` where it set one, and `by`, git's
+/// command line.
 fn transaction(
     folder: PathBuf,
     git_dir: Option<std::ffi::OsString>,
@@ -526,9 +529,9 @@ fn transaction(
     }
 }
 
-/// What the hook says and its exit: `request` asked by `asking` on a
-/// thread of its own, and its answer, where it comes within `wait`; else
-/// the write is refused, saying why (design D2).
+/// What the hook says and its exit: `request` asked by `asking` on a thread
+/// of its own, and its answer, where it comes within `wait`; else the write
+/// is refused, saying why.
 fn asked_within(
     request: crate::host_process::protocol::Request,
     asking: impl FnOnce(crate::host_process::protocol::Request) -> Result<Output> + Send + 'static,
@@ -553,13 +556,16 @@ fn asked_within(
 
 /// Judge the transaction `text`, in git's `prepared` state, that `by` ran:
 /// refuse any update to a protected branch that is not a creation or
-/// leaves its value on this host as it was (1, 124), as `sluice host`
-/// judges what the hook sends (design D1). Returns the exit: 0 allows, 1
+/// leaves its value on this host as it was
+/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`), as
+/// `sluice host` judges what the hook sends. Returns the exit: 0 allows, 1
 /// refuses. A transaction it cannot read for a reason of its own passes,
-/// said once. Each refusal is said, then recorded under the branch's lock:
-/// logged where its cause does not stand, and otherwise counted with its
-/// cause (148). One whose lock does not come within [`RECORD_WAIT`] is said
-/// and recorded nowhere.
+/// said once. Each refusal is said, then recorded under the branch's lock,
+/// logged where its cause does not stand and otherwise counted with its
+/// cause: a refusal is logged once per cause
+/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+/// One whose lock does not come within [`RECORD_WAIT`] is said and
+/// recorded nowhere.
 pub fn judged(s: &Sluice<'_>, host: &dyn Host, text: &str, by: &str) -> i32 {
     judged_in(s, &|| host.repository(), text, by)
 }
@@ -648,7 +654,8 @@ fn judge(
         }
         let needing = if deleting {
             // git's own packing, which a fetch's maintenance runs, is let
-            // through before the records are read (S64; record 0110).
+            // through before the records are read, since it leaves the
+            // branch's value as it was.
             if pruned(Path::new(&repository()?), branch, &cur)? {
                 continue;
             }
@@ -675,9 +682,9 @@ fn judge(
 mod tests {
     use super::*;
 
-    /// 124: installs of one hooks folder at once, as `sluice host` makes
-    /// for a subscription and a `sluice protect` beside it, each end well,
-    /// and the hook that was there before is kept, chained.
+    /// Installs of one hooks folder at once, as `sluice host` makes for a
+    /// subscription and a `sluice protect` beside it, each end well, and
+    /// the hook that was there before is kept, chained.
     #[test]
     fn installs_at_once_each_end_and_keep_the_hook_there() {
         crate::in_kit(|kit, _| {
@@ -720,9 +727,8 @@ mod tests {
         dir
     }
 
-    /// The protect spec's "Installing twice": installing sluice's hook
-    /// again for the same sluice writes nothing and says so; for another
-    /// sluice, the hook follows the binary.
+    /// Installing sluice's hook again for the same sluice writes nothing
+    /// and says so; for another sluice, the hook follows the binary.
     #[test]
     fn installing_is_idempotent_and_follows_the_binary() {
         crate::in_kit(|kit, _| {
@@ -739,10 +745,10 @@ mod tests {
         })
     }
 
-    /// 124 (ADR 0059): the next request of a newer sluice puts its hook in
-    /// place of another sluice's, keeping the hook it chains; it writes
-    /// nothing where no hook is, where the hook is someone else's, or
-    /// where it is already this sluice's.
+    /// `the-hook-runs-the-sluice-that-installed-it`: the next request of a
+    /// newer sluice puts its hook in place of another sluice's, keeping the
+    /// hook it chains; it writes nothing where no hook is, where the hook
+    /// is someone else's, or where it is already this sluice's.
     #[test]
     fn a_newer_sluice_puts_back_its_hook_and_no_other() {
         crate::in_kit(|kit, _| {
@@ -775,8 +781,8 @@ mod tests {
         })
     }
 
-    /// The protect spec's "A sluice on the caller's path": the hook runs
-    /// the sluice that installed it, by its absolute path, never the first
+    /// `the-hook-runs-the-sluice-that-installed-it`: the hook runs the
+    /// sluice that installed it, by its absolute path, never the first
     /// `sluice` on whatever path git's caller has.
     #[test]
     fn the_hook_runs_the_sluice_that_installed_it() {
@@ -788,10 +794,10 @@ mod tests {
         assert!(!hook.contains("| sluice "), "{hook}");
     }
 
-    /// The change `the-git-hook-asks-sluice-host`, design D3: the name a
-    /// `sluice host` gives its git commands names it while it runs; one an
-    /// ended `sluice host` gave names none, whatever runs at its pid now,
-    /// and a value that is no name names none.
+    /// `the-git-hook-asks-sluice-host`: the name a `sluice host` gives its
+    /// git commands names it while it runs; one an ended `sluice host` gave
+    /// names none, whatever runs at its pid now, and a value that is no
+    /// name names none.
     #[test]
     fn a_host_is_named_only_while_it_runs() {
         let me = std::process::id();
@@ -835,8 +841,8 @@ mod tests {
     const ZERO: &str = "0000000000000000000000000000000000000000";
 
     /// What the protection refuses of `text`, the repository's common
-    /// directory `common`, its sluice guarding as `sluice host` judges a
-    /// transaction (124).
+    /// directory `common`, its sluice guarding as `sluice host` judges
+    /// a transaction.
     fn judging(f: &sluice_fakes::Fakes, common: &Path, text: &str) -> Vec<Refused> {
         let common = common.to_string_lossy().into_owned();
         judge(&f.sluice().guarding(), &|| Ok(common.clone()), text).unwrap()
@@ -854,10 +860,11 @@ mod tests {
         }
     }
 
-    /// 1, S1, rule core.4: a move of a protected branch is refused, told
-    /// before git's own error that the branch is protected, the command,
-    /// both revisions and what the worktree may hold; a branch in this
-    /// host's own refs is told no line of a copy.
+    /// `the-protection-refuses-a-change-of-a-guarded-refs-value`: a move of
+    /// a protected branch is refused, told before git's own error that the
+    /// branch is protected, the command, both revisions and what the
+    /// worktree may hold; a branch in this host's own refs is told no line
+    /// of a copy.
     #[test]
     fn a_move_of_a_protected_branch_is_refused_saying_the_command() {
         crate::in_kit(|kit, _| {
@@ -921,8 +928,9 @@ mod tests {
         })
     }
 
-    /// 56: a branch whose own revision's policy does not name it is not
-    /// protected, whatever another branch's policy says.
+    /// `a-branchs-gate-is-read-from-its-current-revision`: a branch whose
+    /// own revision's policy does not name it is not protected, whatever
+    /// another branch's policy says.
     #[test]
     fn the_branchs_own_revision_decides() {
         crate::in_kit(|kit, _| {
@@ -939,8 +947,7 @@ mod tests {
     /// naming it, and passes once none does; git's own packing, which
     /// writes the branch into `packed-refs` at its value and prunes its
     /// loose file, passes all the same, and one beside a lock on
-    /// `packed-refs`, as every other deletion takes, does not (S64; record
-    /// 0110).
+    /// `packed-refs`, as every other deletion takes, does not.
     #[test]
     fn a_branch_still_needed_is_not_deleted_but_git_may_pack_it() {
         crate::in_kit(|kit, _| {
@@ -994,9 +1001,10 @@ mod tests {
         })
     }
 
-    /// 124: on a branch kept on a remote, a write is judged by this host's
-    /// own copy: one that leaves the copy where it stands passes, one that
-    /// moves it is refused, told that sluice levels the copy itself.
+    /// `the-protection-refuses-a-change-of-a-guarded-refs-value`: on a
+    /// branch kept on a remote, a write is judged by this host's own copy:
+    /// one that leaves the copy where it stands passes, one that moves it
+    /// is refused, told that sluice levels the copy itself.
     #[test]
     fn a_copy_is_judged_by_its_own_value() {
         crate::in_kit(|kit, _| {
@@ -1031,8 +1039,9 @@ mod tests {
         })
     }
 
-    /// 124: a policy field and table the protection does not know change
-    /// nothing it guards: the move is refused.
+    /// `the-protection-passes-what-it-cannot-read-said-once`: a policy
+    /// field and table the protection does not know change nothing it
+    /// guards: the move is refused.
     #[test]
     fn a_policy_field_the_protection_does_not_know_changes_nothing_it_guards() {
         crate::in_kit(|kit, _| {
@@ -1055,9 +1064,10 @@ mod tests {
         })
     }
 
-    /// 124: a transaction the protection cannot read for a reason of its
-    /// own, two branches whose policy cannot be parsed, is one error, which
-    /// the hook lets through with one warning saying why.
+    /// `the-protection-passes-what-it-cannot-read-said-once`: a transaction
+    /// the protection cannot read for a reason of its own, two branches
+    /// whose policy cannot be parsed, is one error, which the hook lets
+    /// through with one warning saying why.
     #[test]
     fn a_transaction_the_protection_cannot_read_is_let_through_said_once() {
         crate::in_kit(|kit, _| {
@@ -1092,11 +1102,12 @@ mod tests {
         })
     }
 
-    /// 1, S1, 148: `sluice host`'s judgment of a transaction says each
-    /// refusal and records it in the branch's log, one `protected` line
-    /// with the ref, both revisions, the command and the host that judged
-    /// it, and refuses; one that moves no protected branch is let go with
-    /// nothing said or recorded; one it cannot read is let go, said once.
+    /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+    /// `sluice host`'s judgment of a transaction says each refusal and
+    /// records it in the branch's log, one `protected` line with the ref,
+    /// both revisions, the command and the host that judged it, and
+    /// refuses; one that moves no protected branch is let go with nothing
+    /// said or recorded; one it cannot read is let go, said once.
     #[test]
     fn a_refusal_is_said_and_recorded_in_the_branchs_log() {
         crate::in_kit(|kit, _| {
@@ -1181,8 +1192,8 @@ mod tests {
         })
     }
 
-    /// 3: removing sluice's hook puts back the hook it chained; with no
-    /// hook it removes nothing, and a hook that is not sluice's it leaves,
+    /// Removing sluice's hook puts back the hook it chained; with no hook
+    /// it removes nothing, and a hook that is not sluice's it leaves,
     /// saying so.
     #[test]
     fn removing_sluices_hook_puts_back_the_one_it_chained() {
@@ -1218,13 +1229,12 @@ mod tests {
         );
     }
 
-    /// 124: the hook reads the whole transaction git hands it before it
-    /// leaves, in every state, whether git asks for a decision or not, one
-    /// larger than a pipe holds among them, so whatever writes it to the
-    /// hook, the shim's `printf` among them, never meets a closed pipe.
-    /// Only `prepared` asks; a hook sluice runs none of passes; bytes that
-    /// are no text are refused where git asks, and read to their end all
-    /// the same.
+    /// The hook reads the whole transaction git hands it before it leaves,
+    /// in every state, whether git asks for a decision or not, one larger
+    /// than a pipe holds among them, so whatever writes it to the hook, the
+    /// shim's `printf` among them, never meets a closed pipe. Only
+    /// `prepared` asks; a hook sluice runs none of passes; bytes that are no
+    /// text are refused where git asks, and read to their end all the same.
     #[test]
     fn the_hook_reads_its_whole_transaction_before_it_leaves() {
         let zero = "0".repeat(40);
@@ -1265,9 +1275,9 @@ mod tests {
         assert_eq!(input.position() as usize, bytes.len());
     }
 
-    /// Design D1 of the change `the-git-hook-asks-sluice-host`: the hook's
-    /// request names the transaction, the folder git ran it in, git's
-    /// `GIT_DIR` where it set one, and git's command line.
+    /// `the-git-hook-asks-sluice-host`: the hook's request names the
+    /// transaction, the folder git ran it in, git's `GIT_DIR` where it set
+    /// one, and git's command line.
     #[test]
     fn the_hooks_request_names_its_transaction_folder_and_command() {
         let asked = |git_dir: Option<&str>| {
@@ -1290,8 +1300,8 @@ mod tests {
         assert_eq!(asked(None), request(None));
     }
 
-    /// Design D1: the hook says what `sluice host` answers, its output and
-    /// its errors, and exits with its code.
+    /// `the-git-hook-asks-sluice-host`: the hook says what `sluice host`
+    /// answers, its output and its errors, and exits with its code.
     #[test]
     fn the_hook_says_what_sluice_host_answers() {
         let answer = Output {
@@ -1315,10 +1325,10 @@ mod tests {
         assert_eq!(asked.recv().unwrap(), request);
     }
 
-    /// Design D2: where `sluice host` does not answer within the hook's
-    /// wait, or cannot be reached, the write is refused, saying that
-    /// sluice's host process did not answer and naming `sluice protect
-    /// --remove`.
+    /// `the-git-hook-asks-sluice-host`: where `sluice host` does not answer
+    /// within the hook's wait, or cannot be reached, the write is refused,
+    /// saying that sluice's host process did not answer and naming
+    /// `sluice protect --remove`.
     #[test]
     fn a_hook_whose_sluice_host_does_not_answer_refuses() {
         let request = transaction("/w".into(), None, "git branch y".into(), String::new());

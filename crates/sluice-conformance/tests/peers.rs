@@ -1,5 +1,7 @@
 //! A branch whose records are on its remote, kept by one instance at a
-//! time and taken by another after the lease (72 to 74; S17).
+//! time and taken by another after the lease
+//! (`a-lead-keeps-a-branch-only-by-writing-its-records`,
+//! `a-taker-measures-the-lease-by-its-own-observation`).
 
 use std::time::Duration;
 
@@ -51,8 +53,8 @@ fn took(h: &Harness) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// satisfies: 72; the peer-lead spec's "A host keeps a branch only by
-/// writing its state"
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`: the first
+/// instance takes the branch by writing its records, and another is led.
 #[test]
 fn the_first_instance_takes_the_branch_and_another_is_led() {
     let h = peers();
@@ -85,8 +87,11 @@ fn an_instance_asked_outside_a_round_takes_the_lead_under_the_branchs_lock() {
     assert_eq!(took(&h), [("a".to_string(), None)]);
 }
 
-/// satisfies: 72, 73, 58; the peer-lead spec's "A lead that went quiet"
-/// and "The former lead stops after a takeover"
+/// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `one-lead-advances-a-branch-at-a-time`: a lead that went quiet is taken
+/// after the lease, by the taker's own observation, and the former lead
+/// writes nothing more for the branch.
 #[test]
 fn a_quiet_lead_is_taken_after_the_lease_by_the_takers_own_observation() {
     let h = peers();
@@ -112,7 +117,9 @@ fn a_quiet_lead_is_taken_after_the_lease_by_the_takers_own_observation() {
     assert_eq!(h.w().moves().len(), 1);
 }
 
-/// satisfies: 73; a version written meanwhile starts the lease again
+/// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-lead-keeps-a-branch-only-by-writing-its-records`: a version written
+/// meanwhile starts the lease again.
 #[test]
 fn a_lead_that_writes_keeps_the_branch() {
     let h = peers();
@@ -145,7 +152,10 @@ fn a_quiet_branch_with_nothing_to_do_is_not_taken() {
     assert_eq!(took(&h).len(), 1);
 }
 
-/// satisfies: 72, 73, 24, 59; S17
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`,
+/// `a-stopped-lead-loses-no-entry`
 #[test]
 fn s17_a_landing_left_by_a_quiet_lead_lands_once_by_the_next() {
     let h = peers();
@@ -204,9 +214,8 @@ fn claims(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-/// Design D8: the instance that keeps the branch, `lead`, signing as
-/// `box`, which the branch accepts, with no room of its own, so other
-/// hosts take the runs.
+/// The instance that keeps the branch, `lead`, signing as `box`, which the
+/// branch accepts, with no room of its own, so other hosts take the runs.
 fn keeper<'a>(h: &'a Harness) -> Sluice<'a> {
     let s = as_signer(h, "lead", Some("box"));
     h.w().no_room();
@@ -224,7 +233,8 @@ fn opened(h: &Harness) -> u64 {
     one
 }
 
-/// satisfies: 75; the run-claims spec's "Two hosts reach for one run"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`: two hosts reach for
+/// one run, and one claim takes it.
 #[test]
 fn a_run_is_taken_by_one_claim() {
     let h = peers();
@@ -235,7 +245,8 @@ fn a_run_is_taken_by_one_claim() {
     assert_eq!(h.w().requests().len(), 1);
 }
 
-/// satisfies: 71, 75; the run-claims spec's "A full host claims nothing"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`: a host with no room
+/// claims nothing.
 #[test]
 fn a_full_host_claims_nothing() {
     let h = peers();
@@ -245,9 +256,10 @@ fn a_full_host_claims_nothing() {
     assert!(claims(&h).is_empty());
 }
 
-/// satisfies: 71, 75; record 0122: a claim whose start the host refuses
-/// at its bound runs nothing and ends with no outcome, and its follow-up,
-/// which the lead opens, is open to another host
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a claim whose start the
+/// host refuses at its bound runs nothing and ends with no outcome, and its
+/// follow-up, which the lead opens, is open to another host.
 #[test]
 fn a_claim_refused_at_the_bound_is_open_to_another_host() {
     use sluice_core::records::RunState;
@@ -275,8 +287,9 @@ fn a_claim_refused_at_the_bound_is_open_to_another_host() {
     assert_eq!(h.w().requests().len(), 1);
 }
 
-/// satisfies: 79, 107: a host whose signer the gate does not trust takes
-/// no run of it
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a host whose signer
+/// the gate does not trust takes no run of it.
 #[test]
 fn a_host_the_gate_does_not_trust_claims_nothing() {
     let h = peers();
@@ -286,7 +299,7 @@ fn a_host_the_gate_does_not_trust_claims_nothing() {
     assert!(claims(&h).is_empty());
 }
 
-/// satisfies: 76; the run-claims spec's "The first combination first"
+/// satisfies: `runs-are-claimed-earliest-first`
 #[test]
 fn runs_are_claimed_earliest_first() {
     let h = peers();
@@ -312,9 +325,10 @@ fn runs_are_claimed_earliest_first() {
     assert_eq!(started[0].revision, first.revision);
 }
 
-/// satisfies: 77, 60; record 0122; the run-claims spec's "A host stops
-/// mid-run" and "A late report"; S20: the lapsed run ends with no outcome,
-/// its follow-up passes elsewhere, and the late report writes nothing
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`,
+/// `a-run-whose-executor-stopped-has-no-outcome`: a host stops mid-run: the
+/// lapsed run ends with no outcome, its follow-up passes elsewhere, and the
+/// host's late report writes nothing.
 #[test]
 fn s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written() {
     let h = peers();
@@ -351,7 +365,7 @@ fn s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written() 
     as_signer(&h, "c", Some("box")).step(BRANCH).unwrap();
     as_signer(&h, "c", Some("box")).step(BRANCH).unwrap();
     // b returns: its run finished meanwhile; nothing of it is written, and
-    // its place goes before it claims again (81).
+    // its place goes before it claims again.
     h.w().complete_all();
     let places_before = h.w().live_places().len();
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
@@ -364,11 +378,13 @@ fn s20_a_lapsed_claim_runs_again_elsewhere_and_its_late_report_is_not_written() 
     assert_eq!(claims(&h), ["b", "c"], "b's late report took nothing back");
 }
 
-/// satisfies: 81, 123, 72, 73; the run-claims spec's "Back after a
-/// lapse", the host back as the lead: its claim lapsed, it asks whether it
-/// keeps the branch as intake does (137), with no round, and takes the
-/// branch once the quiet lead's lease is out; that round releases the
-/// place its lapsed claim left before it claims the run again.
+/// satisfies: `a-host-claims-no-run-while-a-place-it-left-stands`,
+/// `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `a-taker-measures-the-lease-by-its-own-observation`: a host back after a
+/// lapse, as the lead: its claim lapsed, it asks whether it keeps the branch
+/// as intake does, with no round, and takes the branch once the quiet lead's
+/// lease is out; that round releases the place its lapsed claim left before
+/// it claims the run again.
 #[test]
 fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
     use sluice_core::records::RunState;
@@ -414,7 +430,8 @@ fn a_place_left_by_a_lapsed_claim_is_released_by_its_host_as_the_lead() {
     );
 }
 
-/// satisfies: 74, 77; the run-claims spec's "A long run keeps its claim"
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: a
+/// long run keeps its claim while its host shows it is alive.
 #[test]
 fn a_long_run_keeps_its_claim_while_its_host_shows_it_is_alive() {
     let h = peers();
@@ -456,7 +473,8 @@ fn with_systems<'a>(h: &'a Harness, name: &str, systems: &[&str]) -> Sluice<'a> 
     })
 }
 
-/// satisfies: 87; the standing-executor spec's "A box for one system"
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`: a host
+/// claims only the runs of its systems.
 #[test]
 fn a_host_claims_only_runs_of_its_systems() {
     let h = two_systems();
@@ -486,7 +504,8 @@ fn a_host_claims_only_runs_of_its_systems() {
     );
 }
 
-/// satisfies: 87; the standing-executor spec's "A system the host is not"
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`: a host
+/// that names a system it is not is refused.
 #[test]
 fn a_host_naming_a_system_it_is_not_is_refused() {
     let h = two_systems();
@@ -501,7 +520,9 @@ fn a_host_naming_a_system_it_is_not_is_refused() {
         .unwrap();
 }
 
-/// satisfies: 77, 107; the standing-executor spec's "A host gone quiet"
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
+/// the overview shows each host, the lead among them, with its room, and a
+/// host gone quiet past the bound as lapsed.
 #[test]
 fn the_overview_shows_hosts_their_room_and_a_lapse() {
     let h = peers();
@@ -510,7 +531,7 @@ fn the_overview_shows_hosts_their_room_and_a_lapse() {
     as_signer(&h, "b", Some("box")).step(BRANCH).unwrap();
     let lead = keeper(&h);
     let hosts = lead.hosts().unwrap();
-    // Record 0122 (design D5): the lead shows its sign of life too.
+    // The lead shows its sign of life too.
     let names: Vec<&str> = hosts.iter().map(|x| x.host.as_str()).collect();
     assert_eq!(names, ["b", "lead"]);
     assert_eq!(hosts[0].signer.as_deref(), Some("box"));
@@ -526,7 +547,7 @@ fn the_overview_shows_hosts_their_room_and_a_lapse() {
     assert_eq!(hosts[0].room, 0);
 }
 
-/// satisfies: C.4, C.7; the overview spec's "A branch on origin"
+/// The overview of a branch kept on origin names origin.
 #[test]
 fn the_overview_names_the_remote_a_branch_lands_on() {
     let h = peers();
@@ -535,8 +556,8 @@ fn the_overview_names_the_remote_a_branch_lands_on() {
     assert_eq!(view.remote.as_deref(), Some("origin"));
 }
 
-/// satisfies: 71, 75; the run-claims spec's "A host full with another
-/// repository's runs claims nothing"
+/// satisfies: `a-run-is-taken-only-by-a-written-claim`: a host full with
+/// another repository's runs claims nothing.
 #[test]
 fn a_host_full_with_another_repositorys_runs_claims_nothing() {
     let h = peers();
@@ -548,8 +569,8 @@ fn a_host_full_with_another_repositorys_runs_claims_nothing() {
     assert!(claims(&h).is_empty());
 }
 
-/// satisfies: 71, 107; the run-claims spec's "Another repository's runs
-/// leave less room"
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`: another
+/// repository's runs leave less room in a host's sign of life.
 #[test]
 fn another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life() {
     let h = peers();
@@ -565,9 +586,10 @@ fn another_repositorys_runs_leave_less_room_in_a_hosts_sign_of_life() {
     assert_eq!((hosts[0].held, hosts[0].room), (2, 2));
 }
 
-/// Design D8, rule core.22: a passing verdict written into the state with
-/// no signed results behind it lands nothing; the combination is tested
-/// again.
+/// satisfies: `a-landing-reads-its-verdict-again-from-the-signed-runs`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a passing verdict
+/// written into the state with no signed results behind it lands nothing; the
+/// combination is tested again.
 #[test]
 fn a_verdict_the_state_alone_holds_lands_nothing() {
     let h = peers();
@@ -616,9 +638,11 @@ fn a_verdict_the_state_alone_holds_lands_nothing() {
     assert!(h.w().moves().is_empty());
 }
 
-/// satisfies: 87, 78; rule core.22: a host that signs as a signer the
-/// gate trusts, with a key the branch's policy does not list, takes no
-/// run; a host whose key it lists takes it, and the submission lands.
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a host that signs as
+/// a signer the gate trusts, with a key the branch's policy does not list,
+/// takes no run; a host whose key it lists takes it, and the
+/// submission lands.
 #[test]
 fn a_host_whose_key_the_branch_does_not_list_takes_no_run() {
     let h = peers();
@@ -641,9 +665,10 @@ fn a_host_whose_key_the_branch_does_not_list_takes_no_run() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 87, 66: a run no host whose key the branch lists takes,
-/// its lead turning it down for what its host lacks (record 0074), stays
-/// open, and the candidate's time limit reads it not passed.
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`: a run
+/// that no host whose key the branch lists takes, its lead turning it down
+/// for what its host lacks, stays open, and the candidate's time limit reads
+/// it not passed.
 #[test]
 fn a_run_no_listed_host_takes_is_not_passed_at_the_time_limit() {
     let h = peers_with("\n[executor]\ndocker = true\n");
@@ -662,8 +687,8 @@ fn a_run_no_listed_host_takes_is_not_passed_at_the_time_limit() {
     h.w().advance(chrono::Duration::minutes(2));
     on(&h, "a").step(BRANCH).unwrap();
     keeper(&h).step(BRANCH).unwrap();
-    // Record 0122 (design D6): not passed, nobody blamed and no check
-    // failed, each check naming the hosts that turned the run down.
+    // Not passed, nobody blamed and no check failed, each check naming the
+    // hosts that turned the run down.
     let sub = h.sub(one);
     assert_ne!(sub.state, State::Failed);
     assert!(sub.failed.is_empty(), "{:?}", sub.failed);
@@ -683,10 +708,11 @@ fn a_run_no_listed_host_takes_is_not_passed_at_the_time_limit() {
     assert!(h.w().requests().is_empty());
 }
 
-/// satisfies: 87, 28; S18; record 0122: a run whose result its host signed
-/// with a key the branch's policy no longer lists, read when it reports, is
-/// missing, never failed: the run ends with no outcome for it, its
-/// follow-up is open, and a host whose key the branch lists settles it.
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a run whose result
+/// its host signed with a key the branch's policy no longer lists, read when
+/// it reports, is missing, never failed: the run ends with no outcome for it,
+/// its follow-up is open, and a host whose key the branch lists settles it.
 #[test]
 fn s18_a_result_signed_with_a_key_the_branch_does_not_list_is_missing() {
     let h = peers();
@@ -712,9 +738,9 @@ fn s18_a_result_signed_with_a_key_the_branch_does_not_list_is_missing() {
     );
     assert_ne!(h.sub(one).state, State::Failed);
     assert!(h.sub(one).failed.is_empty());
-    // Design D8: a, which the branch no longer accepts, leads no more; b,
-    // with no room as it first sees the state, takes the branch once the
-    // state has stood for the lease.
+    // a, which the branch no longer accepts, leads no more; b, with no room
+    // as it first sees the state, takes the branch once the state has stood
+    // for the lease.
     h.w().refuse_next_hold();
     on(&h, "b").step(BRANCH).unwrap();
     h.w().advance(chrono::Duration::minutes(6));
@@ -729,8 +755,10 @@ fn s18_a_result_signed_with_a_key_the_branch_does_not_list_is_missing() {
         .any(|e| matches!(e, Event::Opened { run: 1, .. })));
 }
 
-/// satisfies: 108, 78; S42: a key whose only pass was signed by a signer
-/// the gate does not trust replays for nothing, and the check runs.
+/// satisfies: `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a key whose only
+/// pass was signed by a signer the gate does not trust replays for nothing,
+/// and the check runs.
 #[test]
 fn s42_a_replay_no_trusted_signer_proved_runs_again() {
     let p = policy(false, "fail", 4).replace(
@@ -795,7 +823,7 @@ fn s42_a_replay_no_trusted_signer_proved_runs_again() {
         .events()
         .iter()
         .any(|e| matches!(e, Event::Unproven { .. })));
-    // Record 0122 (design D7): a follow-up ran the unproven checks.
+    // A follow-up ran the unproven checks.
     assert!(h
         .events()
         .iter()
@@ -835,8 +863,9 @@ fn signer<'a>(h: &'a Harness, name: &str, signer: &str) -> Sluice<'a> {
     })
 }
 
-/// satisfies: 107, 88; S41; the run-claims spec's "The box has room" and
-/// "The box is full"
+/// satisfies: `a-pool-gets-a-run-only-when-no-live-host-has-room`,
+/// `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a box with room
+/// comes before the pool, and a full box leaves the run to the pool.
 #[test]
 fn s41_a_box_with_room_comes_before_the_pool() {
     let h = with_pool();
@@ -872,9 +901,11 @@ fn s41_a_box_with_room_comes_before_the_pool() {
     assert_eq!(h.w().launches().len(), 2);
 }
 
-/// satisfies: 88, 111, 77; S19: every host of the submitter is off; the
-/// pool's jobs run each system and the work lands; a job its pool lost
-/// lapses and the run is started again.
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`,
+/// `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: every host of
+/// the submitter is off; the pool's jobs run each system and the work lands;
+/// a job its pool lost lapses and the run is started again.
 #[test]
 fn s19_a_pools_jobs_land_the_work_with_no_box() {
     let h = with_pool();
@@ -894,7 +925,7 @@ fn s19_a_pools_jobs_land_the_work_with_no_box() {
         .any(|e| matches!(e, Event::Lapsed { host, .. } if *host == first[1])));
     assert_eq!(h.w().launches().len(), 3);
     // Each job the pool is given runs under its claim and reports; a
-    // macOS job that replays keys only Linux proved runs them again (108).
+    // macOS job that replays keys only Linux proved runs them again.
     h.w().hold_runs(false);
     for _ in 0..6 {
         let jobs: Vec<String> = h
@@ -918,11 +949,11 @@ fn s19_a_pools_jobs_land_the_work_with_no_box() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 71, 88; records 0119, 0123; the run-bound spec's "A
-/// repository on a pool": with the host's one run another repository's,
-/// this repository's combination is launched on its pool with no part of
-/// the host's bound held, and counts in no repository's runs: the other
-/// repository's next run waits only for its own to end.
+/// satisfies: `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: with
+/// the host's one run another repository's, this repository's combination is
+/// launched on its pool with no part of the host's bound held, and counts in
+/// no repository's runs: the other repository's next run waits only for its
+/// own to end.
 #[test]
 fn a_pools_launch_holds_no_part() {
     let h = with_pool();
@@ -966,12 +997,13 @@ fn claimed(h: &Harness) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-/// satisfies: 134, 77, 88; the remote-retry spec's "A run's dispatch
-/// answered 502" and "The dispatch was not taken": a run whose dispatch
-/// went unanswered is claimed after one launch, never launched again under
-/// that claim, its claim's event holding the forge's words; when no job of
-/// the claim runs, the next round lapses it and launches the run once
-/// more, under a new claim.
+/// satisfies: `every-call-to-a-remote-runs-under-one-retry-policy`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`,
+/// `a-pools-job-start-is-its-claim-and-a-lost-job-lapses`: a run whose
+/// dispatch went unanswered, as one the forge answered 502, is claimed after
+/// one launch, never launched again under that claim, its claim's event
+/// holding the forge's words; when no job of the claim runs, the next round
+/// lapses it and launches the run once more, under a new claim.
 #[test]
 fn a_run_whose_dispatch_went_unanswered_is_claimed_once() {
     let h = with_pool();
@@ -994,8 +1026,7 @@ fn a_run_whose_dispatch_went_unanswered_is_claimed_once() {
         .iter()
         .any(|(host, state)| host.as_deref() == Some(first[0].as_str())
             && *state == sluice_core::records::RunState::Claimed));
-    // Record 0122 (design D3, D12): each claim was written before its
-    // dispatch, which is marked on it.
+    // Each claim was written before its dispatch, which is marked on it.
     let written = {
         let s = h.sluice();
         let line =
@@ -1029,9 +1060,10 @@ fn a_run_whose_dispatch_went_unanswered_is_claimed_once() {
     assert_eq!(claimed(&h).last(), Some(&(again.clone(), None)));
 }
 
-/// satisfies: 134; record 0122 (design D3, D12): a launch the forge
-/// refused fails the round, and nothing is claimed by a dispatch: the claim
-/// written before it ends with no outcome, naming the refusal.
+/// satisfies: `every-call-to-a-remote-runs-under-one-retry-policy`,
+/// `a-run-is-taken-only-by-a-written-claim`: a launch the forge refused fails
+/// the round, and nothing is claimed by a dispatch: the claim written before
+/// it ends with no outcome, naming the refusal.
 #[test]
 fn a_refused_launch_fails_the_round_with_nothing_claimed() {
     let h = with_pool();
@@ -1059,9 +1091,10 @@ fn a_refused_launch_fails_the_round_with_nothing_claimed() {
     assert!(why.contains("404 Not Found"), "{why}");
 }
 
-/// satisfies: 78, 79, 28, 29; S18: results signed by a signer the shared
-/// branch does not name settle nothing there; a confinement claim counts
-/// only from a signer that may make it.
+/// satisfies: `a-run-counts-only-through-a-signer-the-gate-trusts`,
+/// `a-claim-counts-only-when-its-signer-may-make-it`: results signed by a
+/// signer the shared branch does not name settle nothing there; a confinement
+/// claim counts only from a signer that may make it.
 #[test]
 fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
     let p = policy(false, "fail", 4).replace(
@@ -1129,12 +1162,12 @@ fn s18_a_signer_the_gate_does_not_trust_settles_nothing() {
     assert_eq!(sessions().state(y).unwrap().unwrap().state, State::Landed);
 }
 
-/// satisfies: 137, record 0093 as amended 2026-11-08, 58, 72 (design D8);
-/// the peer-lead spec's "A session host submits to a bolt held on origin":
-/// `bolt/x`'s home is origin, its policy trusts only `box`, host s signs as
-/// no one and submits while no host leads it; s writes its submission and
-/// no lead, its rounds are led, and a host signing as `box` with its key
-/// listed takes the lead at its next round and tests the submission.
+/// satisfies: `one-lead-advances-a-branch-at-a-time`,
+/// `a-lead-keeps-a-branch-only-by-writing-its-records`: `bolt/x`'s home is
+/// origin, its policy trusts only `box`, host s signs as no one and submits
+/// while no host leads it; s writes its submission and no lead, its rounds
+/// are led, and a host signing as `box` with its key listed takes the lead at
+/// its next round and tests the submission.
 #[test]
 fn a_host_whose_signature_the_branch_does_not_accept_never_leads() {
     let h = peers();
@@ -1157,10 +1190,10 @@ fn a_host_whose_signature_the_branch_does_not_accept_never_leads() {
     assert_eq!(h.w().requests().len(), 1, "a tests the submission");
 }
 
-/// satisfies: 137, 87 (design D8); the peer-lead spec's "A host with an
-/// unlisted key": host k signs as `box` with a key `bolt/x`'s policy does
-/// not list, and `bolt/x`'s lead has been quiet past the lease; k does not
-/// take it, and keeps nothing, so takes none of its pull requests in.
+/// satisfies: `a-run-is-taken-only-by-its-system-and-a-listed-key`: host k
+/// signs as `box` with a key `bolt/x`'s policy does not list, and `bolt/x`'s
+/// lead has been quiet past the lease; k does not take it, and keeps nothing,
+/// so takes none of its pull requests in.
 #[test]
 fn a_host_with_an_unlisted_key_never_leads() {
     let h = peers();
@@ -1177,11 +1210,11 @@ fn a_host_with_an_unlisted_key_never_leads() {
     assert_eq!(h.doc().lead.as_deref(), Some("lead"));
 }
 
-/// satisfies: 73, 137 (design D8); the peer-lead spec's "A lead the branch
-/// no longer accepts": `bolt/x`'s lead is host a; a's key is no longer
-/// listed, and host b, which `bolt/x` accepts, has a submission waiting; a
-/// writes nothing more as lead, and b takes the branch once it has seen
-/// its state stand for the lease.
+/// satisfies: `a-taker-measures-the-lease-by-its-own-observation`,
+/// `one-lead-advances-a-branch-at-a-time`: `bolt/x`'s lead is host a; a's key
+/// is no longer listed, and host b, which `bolt/x` accepts, has a submission
+/// waiting; a writes nothing more as lead, and b takes the branch once it has
+/// seen its state stand for the lease.
 #[test]
 fn a_lead_the_branch_no_longer_accepts_is_taken_after_the_lease() {
     let h = peers();
@@ -1205,10 +1238,12 @@ fn a_lead_the_branch_no_longer_accepts_is_taken_after_the_lease() {
     assert_eq!(on(&h, "a").step(BRANCH).unwrap(), Step::Led);
 }
 
-/// satisfies: 72, 73, record 0122 (design D4, D8); the peer-lead spec's "A
-/// bolt whose signers went": `bolt/x`'s home is origin and a landing brings
-/// a policy naming no signers; host s, which signs as no one, steps it
-/// while no host leads it, takes the lead, and writes its move home.
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `a-taker-measures-the-lease-by-its-own-observation`,
+/// `a-queues-home-is-read-from-its-records-and-moves-in-written-steps`:
+/// `bolt/x`'s home is origin and a landing brings a policy naming no signers;
+/// host s, which signs as no one, steps it while no host leads it, takes the
+/// lead, and writes its move home.
 #[test]
 fn any_host_leads_a_remote_home_whose_policy_names_no_signer() {
     let h = peers();
@@ -1237,11 +1272,11 @@ fn lapses(h: &Harness) -> usize {
         .count()
 }
 
-/// satisfies: 72, 58, record 0122 (design D9); the peer-lead spec's "A run
-/// longer than the lease": host a leads `bolt/x` and runs a combination
-/// that takes 25 minutes against a five-minute lease, while host b, which
-/// `bolt/x` accepts, steps every minute; a writes `kept` every half lease,
-/// so b never takes `bolt/x`, the run's claim stands, and a lands the
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`,
+/// `one-lead-advances-a-branch-at-a-time`: host a leads `bolt/x` and runs a
+/// combination that takes 25 minutes against a five-minute lease, while host
+/// b, which `bolt/x` accepts, steps every minute; a writes `kept` every half
+/// lease, so b never takes `bolt/x`, the run's claim stands, and a lands the
 /// combination once its run passes.
 #[test]
 fn a_lead_keeps_its_branch_through_a_run_longer_than_the_lease() {
@@ -1278,9 +1313,9 @@ fn a_lead_keeps_its_branch_through_a_run_longer_than_the_lease() {
     assert_eq!(took(&h), [("a".to_string(), None)]);
 }
 
-/// satisfies: 72, record 0122 (design D9); the peer-lead spec's "Nothing
-/// live": host a leads `bolt/x` and no run of it is claimed, under test or
-/// open; a's rounds write nothing that changes nothing, however long.
+/// satisfies: `a-lead-keeps-a-branch-only-by-writing-its-records`: host a
+/// leads `bolt/x` and no run of it is claimed, under test or open; a's rounds
+/// write nothing that changes nothing, however long.
 #[test]
 fn a_lead_with_no_live_run_writes_nothing_to_keep_it() {
     let h = peers();
@@ -1299,8 +1334,8 @@ fn a_lead_with_no_live_run_writes_nothing_to_keep_it() {
     assert_eq!(h.version(), version, "nothing written to keep it");
 }
 
-/// Record 0119 (design D11; 113): a branch whose gate trusts `trust`, its
-/// signers `box`, this rig's hosts, and `forge`, a pool's on GitHub.
+/// A branch whose gate trusts `trust`, its signers `box`, this rig's hosts,
+/// and `forge`, a pool's on GitHub.
 fn with_forge_signer(trust: &str) -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
@@ -1312,10 +1347,10 @@ fn with_forge_signer(trust: &str) -> Harness {
     h
 }
 
-/// Record 0119 (design D11; 113): `head`, a pull request's head onto the
-/// branch, run as `sluice-pr`'s run job runs it, on host `job`, under no
-/// claim, and its results recorded signed by `signer`, as the records read
-/// back the bundle `sluice job record --head` adds.
+/// `head`, a pull request's head onto the branch, run as `sluice-pr`'s run
+/// job runs it, on host `job`, under no claim, and its results recorded
+/// signed by `signer`, as the records read back the bundle `sluice job
+/// record --head` adds.
 fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     use sluice_core::records::{to_line, ResultLine};
     h.w().be_host("job");
@@ -1347,7 +1382,8 @@ fn head_run(h: &Harness, head: &sluice_seams::Rev, signer: &str) {
     h.w().signs_as("box");
 }
 
-/// satisfies: 15, 113, 108; record 0119 (design D11); S40: a pull
+/// satisfies: `a-pull-requests-head-run-counts-by-its-key`,
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a pull
 /// request's head run, signed by a signer the gate trusts, counts for a
 /// combination by key: its replay is proven, and nothing runs again.
 #[test]
@@ -1372,9 +1408,11 @@ fn s40_a_pull_requests_head_runs_count_by_key() {
         .any(|e| matches!(e, Event::Opened { run: 1, .. })));
 }
 
-/// satisfies: 15, 113, 108, 78; record 0119 (design D11): a head run
-/// signed by a signer the gate does not trust proves no replay, and its
-/// checks run again.
+/// satisfies: `a-pull-requests-head-run-counts-by-its-key`,
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a head run signed by
+/// a signer the gate does not trust proves no replay, and its checks
+/// run again.
 #[test]
 fn a_head_run_by_an_untrusted_signer_counts_for_nothing() {
     let h = with_forge_signer("[\"box\"]");
@@ -1395,7 +1433,7 @@ fn a_head_run_by_an_untrusted_signer_counts_for_nothing() {
 
 /// [`peers`], each sluice it makes the instance `name` signing as `box`,
 /// with the branch itself kept on origin, as a host binds a branch whose
-/// policy names `remote` and signers (C.6, C.7; 78).
+/// policy names `remote` and signers.
 fn peer_host(name: &str) -> Harness {
     let h = peers().as_peer(Peer {
         name: name.into(),
@@ -1407,7 +1445,8 @@ fn peer_host(name: &str) -> Harness {
     h
 }
 
-/// satisfies: S1, C.6, 78, 109 (ADR 0037): the walkthrough's two heads
+/// satisfies: `a-run-counts-only-through-a-signer-the-gate-trusts`,
+/// `a-signers-run-records-are-only-added-to`: the walkthrough's two heads
 /// pass and land in order with the branch and its records on its remote,
 /// every result signed by this host.
 #[test]
@@ -1415,11 +1454,13 @@ fn s1_two_heads_pass_and_land_in_order_with_the_records_on_the_remote() {
     sluice_conformance::shared::s1_two_heads_pass_and_land_in_order(&peer_host("box-host"));
 }
 
-/// satisfies: 111, 82, 78: a session's host submits, publishing its head,
-/// and goes away; another host, with no session of its own, keeps the
-/// branch, tests the submission and lands it, naming it; the first host
-/// reads it landed from the records. The head leaves the remote with the
-/// write of its finished record
+/// satisfies: `a-submission-reaches-its-outcome-with-its-submitters-host-off`,
+/// `a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a session's host
+/// submits, publishing its head, and goes away; another host, with no session
+/// of its own, keeps the branch, tests the submission and lands it, naming
+/// it; the first host reads it landed from the records. The head leaves the
+/// remote with the write of its finished record
 /// (`remote_refs::tests::a_finished_submissions_head_leaves_the_remote_with_its_write`).
 #[test]
 fn a_submission_one_host_made_lands_by_another() {
@@ -1442,13 +1483,13 @@ fn a_submission_one_host_made_lands_by_another() {
     assert_eq!(h.sub(id).state, State::Landed, "read landed on a");
 }
 
-/// satisfies: rule core.14; 25, 34 (swb-1, 2026-11-12: every round of a
-/// branch on its remote refused at its tasks, so a host's tries stayed
-/// with their places): with the branch's records on its remote, the
-/// round after one of the host's runs ended, while another of its runs
-/// still tests and says what its tasks are, keeps those tasks under the
-/// lock it took, lands what passed and releases the ended run's try in
-/// that round.
+/// satisfies: `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`,
+/// `a-release-ends-everything-started-in-its-place`: with the branch's
+/// records on its remote, the round after one of the host's runs ended, while
+/// another of its runs still tests and says what its tasks are, keeps those
+/// tasks under the lock it took, lands what passed and releases the ended
+/// run's try in that round. On 2026-11-12 every round of such a branch was
+/// refused at its tasks, so a host's tries stayed with their places.
 #[test]
 fn a_finished_try_is_released_while_another_run_tests() {
     use sluice_core::records::RunState;
@@ -1504,10 +1545,11 @@ fn a_finished_try_is_released_while_another_run_tests() {
     assert!(h.live_places().is_empty(), "{:?}", h.live_places());
 }
 
-/// satisfies: 80, 129, 133: with the branch's records on its remote, a
-/// read the remote refuses leaves the branch's view as last fetched,
-/// saying it is stale in the remote's words and naming no revision of it;
-/// once the remote answers, it names one again.
+/// satisfies: `each-host-reads-a-shared-branchs-records-while-another-is-unreachable`,
+/// `a-refused-remote-read-is-logged-once-per-cause-and-host`: with the
+/// branch's records on its remote, a read the remote refuses leaves the
+/// branch's view as last fetched, saying it is stale in the remote's words
+/// and naming no revision of it; once the remote answers, it names one again.
 #[test]
 fn a_branch_read_stale_is_shown_as_last_fetched_naming_no_revision() {
     let h = peer_host("box-host");

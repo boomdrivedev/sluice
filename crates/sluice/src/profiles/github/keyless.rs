@@ -1,6 +1,5 @@
 //! A GitHub Actions job's keyless signature, verified on any host from the
-//! records alone (78, 79, 141; record 0119; design D13 of the change
-//! `a-runs-life-is-written-first-and-actions-runs-its-checks`).
+//! records alone.
 //!
 //! A pool's sign job signs its run's statement with the job's own identity,
 //! a short-lived certificate for the workflow and ref it ran from; the
@@ -68,12 +67,11 @@ pub fn statement_of(bundle: &str) -> Result<Value> {
     serde_json::from_slice(&bytes).context("reading the bundle's statement")
 }
 
-/// 78, 79, record 0119 (design D13): `bundle` verified against the roots
-/// sluice carries, its certificate's identity `identity`: its statement,
-/// where it verifies; otherwise why it counts for nothing, naming the
-/// identity it carried. A bundle with a transparency log entry is verified
-/// against the public-good instance's root, one with none, timestamped,
-/// against GitHub's.
+/// `bundle` verified against the roots sluice carries, its certificate's
+/// identity `identity`: its statement, where it verifies; otherwise why it
+/// counts for nothing, naming the identity it carried. A bundle with a
+/// transparency log entry is verified against the public-good instance's
+/// root, one with none, timestamped, against GitHub's.
 pub fn verify(bundle: &str, identity: &Identity) -> Result<Value> {
     let statement = statement_of(bundle)?;
     let parsed = Bundle::from_json(bundle).map_err(|e| anyhow!("reading a bundle: {e}"))?;
@@ -161,9 +159,9 @@ mod tests {
         .to_string()
     }
 
-    /// Record 0119 (design D13): a keyless bundle's envelope holds the
-    /// run's statement as sluice signs it, read back whole; an envelope of
-    /// anything but an in-toto statement holds none.
+    /// A keyless bundle's envelope holds the run's statement as sluice
+    /// signs it, read back whole; an envelope of anything but an in-toto
+    /// statement holds none.
     #[test]
     fn a_keyless_bundle_holds_the_runs_statement() {
         let statement = serde_json::json!({

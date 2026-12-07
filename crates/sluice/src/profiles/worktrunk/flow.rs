@@ -1,9 +1,9 @@
 //! What `wt submit` does once its command line is read ([`Submit`]): it
-//! reads what stands of the worktree's last submission, submits or
-//! follows, and removes the worktree once sluice records it landed (C.4,
-//! C.5 worktrunk; record 0065). It reaches sluice, worktrunk and the
-//! terminal through [`Tools`] alone, which the `wt-submit` binary gives as
-//! processes.
+//! reads what stands of the worktree's last submission, submits or follows,
+//! and removes the worktree once sluice records it landed
+//! (`wt-submit-is-sluice-submit-and-removes-the-worktree-on-landing`). It
+//! reaches sluice, worktrunk and the terminal through [`Tools`] alone,
+//! which the `wt-submit` binary gives as processes.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -57,13 +57,16 @@ pub fn run(submit: &Submit, tools: &dyn Tools) -> i32 {
     let Some(one) = &submit.single else {
         return sluice(tools, &submit.sluice);
     };
-    // 51, D5: a landing whose worktree goes is confirmed on receipt.
+    // A landing whose worktree goes is confirmed on receipt, since the
+    // worktree is not there to confirm it later; the call says so
+    // (`a-hand-over-confirms-nothing-by-itself`).
     let confirms = one.waits && one.remove && tools.removes_on_landing(one.worktree.as_path());
     let mut sluice_args = submit.sluice.clone();
     if confirms {
         sluice_args.push("--confirm-landing".into());
     }
-    // Never a guess: a submit at the revision standing withdraws it (67).
+    // Never a guess: a submit at the revision standing withdraws it
+    // (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
     let standing = match tools.standing(&one.branch, &one.worktree) {
         Ok(standing) => standing,
         Err(e) => {
@@ -173,10 +176,9 @@ fn sluice(tools: &dyn Tools, args: &[OsString]) -> i32 {
 }
 
 /// Whether sluice records `worktree`'s submission to `branch` as landed:
-/// its last submission from the worktree, or its pull request another
-/// host took in (137; record 0096), has landed, and is of the revision a
-/// submit from the worktree would send now. A worktree is removed on
-/// this, never on an exit alone.
+/// its last submission from the worktree, or its pull request another host
+/// took in, has landed, and is of the revision a submit from the worktree
+/// would send now. A worktree is removed on this, never on an exit alone.
 fn landed(tools: &dyn Tools, branch: &str, worktree: &Path) -> bool {
     matches!(
         tools.standing(branch, worktree),
@@ -345,10 +347,11 @@ mod tests {
         Ok(Standing::Submission { id, landed: false })
     }
 
-    /// 1, 47, C.4, clause 95, 51 (record 0102, D5): a waiting submit where
-    /// nothing stands submits, confirming a landing whose worktree goes on
-    /// receipt; once sluice records the landing it releases the worktree,
-    /// then removes it (`wt_submit_lands_or_fails_by_its_exit`,
+    /// `wt-submit-is-sluice-submit-and-removes-the-worktree-on-landing`: a
+    /// waiting submit where nothing stands submits, confirming a landing
+    /// whose worktree goes on receipt; once sluice records the landing it
+    /// releases the worktree, then removes it
+    /// (`wt_submit_lands_or_fails_by_its_exit`,
     /// `wt_submit_releases_before_it_removes`,
     /// `wt_submit_confirms_a_landing_it_removes_the_worktree_of`).
     #[test]
@@ -370,9 +373,9 @@ mod tests {
         );
     }
 
-    /// C.4: under `--no-remove`, or where worktrunk's `[merge] remove` is
-    /// false, a landing removes nothing, releases nothing, and confirms
-    /// nothing on receipt (`run_again_once_landed_keeps_under_no_remove`).
+    /// Under `--no-remove`, or where worktrunk's `[merge] remove` is false,
+    /// a landing removes nothing, releases nothing, and confirms nothing on
+    /// receipt (`run_again_once_landed_keeps_under_no_remove`).
     #[test]
     fn a_kept_worktree_is_neither_released_nor_removed() {
         for (args, keeps) in [(&["--no-remove"][..], false), (&[][..], true)] {
@@ -396,8 +399,8 @@ mod tests {
         }
     }
 
-    /// 47, S3: a blame exits as sluice's submit does, and keeps the
-    /// worktree (`wt_submit_lands_or_fails_by_its_exit`).
+    /// A blame exits as sluice's submit does, and keeps the worktree
+    /// (`wt_submit_lands_or_fails_by_its_exit`).
     #[test]
     fn a_blame_keeps_the_worktree() {
         let f = Fake {
@@ -408,9 +411,9 @@ mod tests {
         assert_eq!(f.calls().len(), 2, "{:?}", f.calls());
     }
 
-    /// Record 0065: run again where a submission stands, it submits
-    /// nothing, follows that submission with `sluice wait <branch>` from
-    /// the worktree, says so, and removes the worktree once it lands
+    /// Run again where a submission stands, it submits nothing, follows
+    /// that submission with `sluice wait <branch>` from the worktree, says
+    /// so, and removes the worktree once it lands
     /// (`run_again_follows_its_submission_and_removes_on_landing`,
     /// `run_again_once_landed_removes_at_once`).
     #[test]
@@ -512,8 +515,8 @@ mod tests {
         assert_eq!(*f.out.borrow(), b"{\"error\":{}}");
     }
 
-    /// 67: blamed, the same head submitted again stands nowhere, so a run
-    /// again submits it anew (`run_again_after_a_blame_submits_the_same_head`).
+    /// Blamed, the same head submitted again stands nowhere, so a run again
+    /// submits it anew (`run_again_after_a_blame_submits_the_same_head`).
     #[test]
     fn nothing_standing_submits_anew() {
         let f = Fake {
@@ -525,7 +528,7 @@ mod tests {
         assert!(f.calls()[1].starts_with("sluice submit"), "{:?}", f.calls());
     }
 
-    /// Record 0065: a `--no-wait` run again answers with what stands, by
+    /// A `--no-wait` run again answers with what stands, by
     /// `sluice submit --status`, and removes nothing
     /// (`a_no_wait_run_again_answers_with_what_stands`,
     /// `a_no_wait_run_again_once_landed_keeps_the_worktree`).
@@ -561,8 +564,9 @@ mod tests {
         );
     }
 
-    /// 67: where what stands cannot be read, nothing is submitted, and the
-    /// run exits 3 with sluice's words (`an_unread_status_submits_nothing`).
+    /// Where what stands cannot be read, nothing is submitted, so nothing
+    /// is withdrawn by a guess, and the run exits 3 with sluice's words
+    /// (`an_unread_status_submits_nothing`).
     #[test]
     fn an_unread_status_submits_nothing() {
         let f = Fake::standing(vec![Err("sluice submit --status exited 3: no".into())]);

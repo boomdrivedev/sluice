@@ -1,14 +1,15 @@
-// sluice's queue inside a Claude Code session: a band above the prompt, a
-// pane on /sluice, a status line, and a turn that delivers an idle session its
+// sluice's queue inside a Claude Code session: a band above the prompt, a pane
+// on /sluice, a status line, and a turn that delivers an idle session its
 // submission's outcome in sluice's words, or that its work has come to
 // conflict. Everything is read from `sluice overview --json --watch --stdin`
-// (sluice/overview@1; ADR 0023), the board's one subscription, which follows
-// the session's worktree too, never from a one-shot read of the records in
-// its place (129), nor from git; from `sluice submit --check` for its own
-// worktree, and from `sluice inbox`, which alone records an outcome handed
-// over to the session, owed until its agent confirms it (51; record 0102):
-// the board decides nothing, keeps no list of what it handed over, and
-// writes nothing of sluice's but through a sluice command.
+// (sluice/overview@1), the board's one subscription, which follows the
+// session's worktree too, never from a one-shot read of the records in its
+// place, nor from git; from `sluice submit --check` for its own worktree, and
+// from `sluice inbox`, which alone records an outcome handed over to the
+// session, owed until its agent confirms it
+// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`): the
+// board decides nothing, keeps no list of what it handed over, and writes
+// nothing of sluice's but through a sluice command.
 
 import type { EngineInterface, Register } from "claude-code";
 import { atom, read, update } from "claude-code";
@@ -130,7 +131,7 @@ const error = atom({ plugin: "sluice-board", key: "error" } as const, null);
 const unread = atom({ plugin: "sluice-board", key: "unread" } as const, null);
 // The host's sluice has no watch, and the version it names itself by.
 const cannot = atom({ plugin: "sluice-board", key: "cannot" } as const, null);
-// The last watch said the repository has no sluice (129).
+// The last watch said the repository has no sluice.
 const absent = atom({ plugin: "sluice-board", key: "absent" } as const, false);
 // What the board said where the host's sluice is outside the releases it runs
 // with, said once a session.
@@ -195,7 +196,8 @@ async function flip($: $, key: string) {
 
 /**
  * The failed tests of a blamed submission, from sluice, read on the branch
- * that blamed it: another branch may hold its number too (record 0114).
+ * that blamed it: another branch may hold its number too
+ * (`a-number-two-branches-hold-names-neither-alone`).
  */
 async function blamedTests($: $, id: number, branch: string): Promise<OverviewFailed[]> {
   const cwd = (await read($, mine)).root ?? undefined;
@@ -215,11 +217,11 @@ type $ = EngineInterface;
 type How = { wake: boolean; forecast: boolean };
 
 /**
- * A new overview: learn this session's submissions, and raise each outcome
- * of theirs the overview before it did not show. The board keeps no list of
- * its own of what the session was given (51): it asks sluice, at its first
- * overview, the first this load takes, and on each new outcome of the
- * session's.
+ * A new overview: learn this session's submissions, and raise each
+ * outcome of theirs the overview before it did not show. The board keeps
+ * no list of its own of what the session was given: it asks sluice, at
+ * its first overview, the first this load takes, and on each new outcome
+ * of the session's.
  */
 async function take($: $, next: Overview, cwd: string, how: How, loaded: boolean) {
   await update($, error, () => null);
@@ -237,10 +239,10 @@ async function take($: $, next: Overview, cwd: string, how: How, loaded: boolean
   // What happened before the first overview is sluice's to tell, not news.
   const found = prev === null ? [] : outcomes(prev, next, known);
   for (const o of found) raise($, o);
-  // 51, D14: the first overview collects everything still owed, so a
-  // restarted session or a reload is handed again what was never
-  // confirmed; a new outcome only what no way has handed over yet, so a
-  // notice the round pushed is not handed over twice.
+  // The first overview collects everything still owed, so a restarted
+  // session or a reload is handed again what was never confirmed; a new
+  // outcome only what no way has handed over yet, so a notice the round
+  // pushed is not handed over twice.
   const first = prev === null || loaded;
   if (how.wake && (first || found.length > 0)) void collect($, cwd, first);
 }
@@ -274,13 +276,13 @@ let collectAgain = false;
 let collectAll = false;
 
 /**
- * Collect the session's outcomes from sluice (51; ADR 0068, records 0070,
- * 0102), and start a turn with its words, as printed: `sluice inbox` in the
- * session's worktree hands over every outcome still owed to it, each ending
- * with the key its agent confirms it by; with `all` false, `sluice inbox
- * --new` hands over only those no way has handed over yet, and prints
- * nothing for one the round's notice or an earlier collect handed over. A
- * branch it could not read, or a collect it refused, is a toast.
+ * Collect the session's outcomes from sluice, and start a turn with its
+ * words, as printed: `sluice inbox` in the session's worktree hands over
+ * every outcome still owed to it, each ending with the key its agent
+ * confirms it by; with `all` false, `sluice inbox --new` hands over only
+ * those no way has handed over yet, and prints nothing for one the round's
+ * notice or an earlier collect handed over. A branch it could not read, or
+ * a collect it refused, is a toast.
  */
 async function collect($: $, cwd: string, all: boolean) {
   collectAll ||= all;
@@ -388,9 +390,9 @@ async function forecastOnce($: $, wake: boolean) {
 }
 
 /**
- * An outcome of the session's, for the user on the host: a toast, and for a
- * blame the host's notification. Neither tells the session, and neither
- * marks anything (51).
+ * An outcome of the session's, for the user on the host: a toast, and
+ * for a blame the host's notification. Neither tells the session, and
+ * neither marks anything.
  */
 function raise($: $, o: Outcome) {
   const word =
@@ -416,9 +418,9 @@ let stopped = false;
 
 /**
  * Where the host's sluice is outside the releases `.claude-plugin/sluice.json`
- * names, what the board says, else null: a board older than the sluice it
- * runs against would hand outcomes over its own way (rule core.31), and one
- * newer would ask for an `inbox --new` that is not there.
+ * names, what the board says, else null: a board older than the sluice it runs
+ * against would hand outcomes over its own way, and one newer would ask for an
+ * `inbox --new` that is not there.
  */
 async function refusal($: $, cwd: string): Promise<string | null> {
   const text = await $.fs.read(`${$.plugin.root}/.claude-plugin/sluice.json`).catch(() => null);
@@ -454,7 +456,7 @@ async function see($: $, next: unknown, cwd: string, chosen: How): Promise<boole
     return false;
   }
   if (notSetUp(next)) {
-    // 129: nothing of sluice's where it isn't set up: no queue, no line, no
+    // Nothing of sluice's where it isn't set up: no queue, no line, no
     // forecast, no turn, and no further watch until /sluice.
     await update($, doc, () => null);
     await update($, error, () => null);
@@ -541,9 +543,8 @@ async function watch($: $, cwd: string, chosen: How) {
  * ends or can't be started, it is started again after a wait that grows
  * (`rewatchWait`), never replaced by a read of the records in its place. A
  * watch ends only when killed, replaced, its repository is gone, or where the
- * repository has no sluice, and a new one follows the host's reader (129; ADR
- * 0056). After one that said the repository has no sluice, only `/sluice`
- * starts the next.
+ * repository has no sluice, and a new one follows the host's reader. After
+ * one that said the repository has no sluice, only `/sluice` starts the next.
  */
 async function feed($: $, cwd: string, chosen: How) {
   let wait: number | null = null;
@@ -631,10 +632,10 @@ export const register: Register = (on, options) => {
   on("session.start", async ($, e, next) => {
     const started = await next(e);
     await $.command.register({ name: "sluice", description: "Show sluice's queue in a pane" });
-    // A later start is a load of the mod, a reload, an enable or a respawn:
-    // its next overview is a first overview, which collects everything still
-    // owed to the session (51, D14), whether or not this module's state was
-    // made afresh.
+    // A later start is a load of the mod, a reload, an enable or a
+    // respawn: its next overview is a first overview, which collects
+    // everything still owed to the session, whether or not this module's
+    // state was made afresh.
     following = null;
     if (!watching) {
       watching = true;

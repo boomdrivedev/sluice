@@ -1,18 +1,18 @@
 //! Work no required check reads lands beside the chain at once, and the
-//! combinations under test keep their runs and land with it (140, S68;
-//! record 0075; rule core.39).
+//! combinations under test keep their runs and land with it
+//! (`work-no-required-check-reads-lands-beside-the-chain`).
 
 use sluice_conformance::{policy, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Beside, BesideWhy, Event, State};
 use sluice_seams::{Changes, Decided, Rev, Written};
 
 /// What a landing beside's `Sluice-Result` says before the result that
-/// covers it (23, 140; record 0083).
+/// covers it.
 const BESIDE: &str =
     "passed (0 run, 0 replayed) beside the queue: no required check reads its changes";
 
-/// A branch whose revision is covered by a verdict (70): one submission
-/// landed through the chain first.
+/// A branch whose revision is covered by a verdict: one submission landed
+/// through the chain first.
 fn verified() -> Harness {
     let h = Harness::bolt();
     h.work("unit/w", "agent-w", &[("c/lib", Some("c2"))]);
@@ -34,7 +34,7 @@ fn result_of(h: &Harness, rev: &Rev) -> String {
 }
 
 /// The `Sluice-Result` of a landing beside covered by the result at `at`,
-/// in full, with that landing's own words (23, 140; record 0083).
+/// in full, with that landing's own words.
 fn covered_by(h: &Harness, at: &Rev) -> String {
     format!(
         "{BESIDE}; covered by the result at {at}, {}",
@@ -55,9 +55,12 @@ fn two_under_test(h: &Harness) -> (u64, u64) {
     (a, b)
 }
 
-/// satisfies: 140, S68, 10, 23, 24; rule core.39: the docs name the
-/// result that covers them, the combination's landing its own, and docs
-/// after it are covered by the combination's.
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`,
+/// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`: the docs
+/// name the result that covers them, the combination's landing its own, and
+/// docs after it are covered by the combination's.
 #[test]
 fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them() {
     let h = verified();
@@ -114,7 +117,7 @@ fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them(
     assert_eq!(h.file(&lb, "a/lib").as_deref(), Some("a2"));
     assert_eq!(h.file(&lb, "b/lib").as_deref(), Some("b2"));
     assert_eq!(h.file(&la, "docs/guide.md").as_deref(), Some("guide"));
-    // Named as the docs' revision extended by its entries (core.17).
+    // Named as the docs' revision extended by its entries.
     assert_eq!(h.sub(b).tested.unwrap().on, docs);
     // Each names its own combination and its own result.
     for l in [&la, &lb] {
@@ -145,10 +148,11 @@ fn docs_land_beside_two_code_submissions_under_test_and_they_land_carrying_them(
     assert_eq!(result_of(&h, &le), covered_by(&h, &lb));
 }
 
-/// satisfies: 23, 140, S68; rule core.39: the docs' landing opens with its
-/// own result, passed with nothing run, names no combination, and names
-/// the result that covers it by the revision it landed as, in full, and
-/// that landing's own words.
+/// satisfies: `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`,
+/// `work-no-required-check-reads-lands-beside-the-chain`: the docs' landing
+/// opens with its own result, passed with nothing run, names no combination,
+/// and names the result that covers it by the revision it landed as, in full,
+/// and that landing's own words.
 #[test]
 fn a_landing_beside_names_its_result_and_the_result_that_covers_it() {
     let h = verified();
@@ -170,9 +174,11 @@ fn a_landing_beside_names_its_result_and_the_result_that_covers_it() {
     assert_eq!(h.doc().covered_by.map(|c| c.at), Some(l));
 }
 
-/// satisfies: 23, 140, 70; rule core.39: a covered branch whose state
-/// names no covering result, as an older sluice wrote it, lands the docs
-/// through the queue once, and the docs after are covered by that landing.
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`: a
+/// covered branch whose state names no covering result, as an older sluice
+/// wrote it, lands the docs through the queue once, and the docs after are
+/// covered by that landing.
 #[test]
 fn state_that_names_no_covering_result_takes_the_queue_once() {
     let h = verified();
@@ -202,8 +208,8 @@ fn state_that_names_no_covering_result_takes_the_queue_once() {
     assert_eq!(result_of(&h, &le), covered_by(&h, &ld));
 }
 
-/// `branch.json` as a sluice from before record 0083 left it: covered,
-/// naming no result.
+/// `branch.json` as an older sluice left it, before a landing beside named
+/// the result that covers it: covered, naming no result.
 fn forget_covering(h: &Harness) {
     let s = h.sluice();
     let _lock = s
@@ -227,8 +233,9 @@ fn forget_covering(h: &Harness) {
     assert!(matches!(written, Ok(Written::Written(_))), "{written:?}");
 }
 
-/// satisfies: 140, 23; rule core.39: both name the one result that
-/// covers them, never the landing beside before.
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-landing-beside-names-its-own-verdict-passed-with-nothing-run`: both
+/// name the one result that covers them, never the landing beside before.
 #[test]
 fn two_landings_beside_in_a_row_both_land_with_the_combination() {
     let h = verified();
@@ -257,7 +264,9 @@ fn two_landings_beside_in_a_row_both_land_with_the_combination() {
     assert_eq!(h.started().len(), started);
 }
 
-/// satisfies: 140, 12, 65
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-conflict-is-found-at-forming-and-removes-only-its-entry`,
+/// `a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`
 #[test]
 fn docs_that_conflict_with_an_entry_ahead_wait_behind_it() {
     let h = verified();
@@ -290,7 +299,7 @@ fn docs_that_conflict_with_an_entry_ahead_wait_behind_it() {
     assert_eq!(h.sub(b).state, State::Landed);
 }
 
-/// satisfies: 140, S68
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`
 #[test]
 fn docs_a_combinations_checks_would_read_wait_behind_it_and_land_after() {
     let h = verified();
@@ -325,7 +334,8 @@ fn docs_a_combinations_checks_would_read_wait_behind_it_and_land_after() {
     assert!(h.tested().iter().any(|t| t.contains(&d)));
 }
 
-/// satisfies: 140, 15
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-verdict-is-the-gate-read-over-the-checks-the-candidate-affects`
 #[test]
 fn work_a_check_reads_at_the_branchs_revision_takes_the_chain_whole() {
     let h = verified();
@@ -343,7 +353,8 @@ fn work_a_check_reads_at_the_branchs_revision_takes_the_chain_whole() {
     assert!(h.tested().iter().any(|t| *t == [m]));
 }
 
-/// satisfies: 140, 56
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-branchs-gate-is-read-from-its-current-revision`
 #[test]
 fn the_policy_never_lands_beside() {
     let h = verified();
@@ -361,7 +372,8 @@ fn the_policy_never_lands_beside() {
     assert_eq!(h.sub(p).beside, None);
 }
 
-/// satisfies: 140, 70
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `an-uncovered-revision-runs-every-required-check`
 #[test]
 fn nothing_lands_beside_on_a_revision_no_verdict_covers() {
     let h = Harness::bolt();
@@ -379,7 +391,8 @@ fn nothing_lands_beside_on_a_revision_no_verdict_covers() {
     assert_eq!(h.sub(d).beside, None);
 }
 
-/// satisfies: 140, 36
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-run-runs-the-checks-its-candidate-affects`
 #[test]
 fn a_runner_that_reads_every_check_lands_nothing_beside() {
     let h = verified();
@@ -393,7 +406,7 @@ fn a_runner_that_reads_every_check_lands_nothing_beside() {
     assert_eq!(h.sub(d).state, State::Landed);
 }
 
-/// satisfies: 140
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`
 #[test]
 fn a_reading_that_fails_takes_the_chain_and_the_round_goes_on() {
     let h = verified();
@@ -407,7 +420,8 @@ fn a_reading_that_fails_takes_the_chain_and_the_round_goes_on() {
     assert_eq!(h.sub(d).beside, None);
 }
 
-/// satisfies: 140, 125
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`
 #[test]
 fn a_groups_leading_docs_heads_land_beside_in_the_acts_order() {
     let h = verified();
@@ -424,7 +438,9 @@ fn a_groups_leading_docs_heads_land_beside_in_the_acts_order() {
     assert!(h.tested().iter().all(|t| !t.contains(&ids[0])));
 }
 
-/// satisfies: 140, 125, 6
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`,
+/// `entries-are-ordered-by-priority-then-by-submission`
 #[test]
 fn a_docs_head_after_a_code_head_takes_the_chain() {
     let h = verified();
@@ -442,7 +458,9 @@ fn a_docs_head_after_a_code_head_takes_the_chain() {
     assert_eq!(h.sub(ids[1]).beside, None);
 }
 
-/// satisfies: 140, 24, 45, core.5
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`,
+/// `a-branch-moves-only-from-the-revision-it-expects`
 #[test]
 fn a_landing_beside_that_finds_the_branch_moved_is_refused_and_read_again() {
     let h = verified();
@@ -469,7 +487,8 @@ fn a_landing_beside_that_finds_the_branch_moved_is_refused_and_read_again() {
     );
 }
 
-/// satisfies: 140, 13, 71
+/// satisfies: `work-no-required-check-reads-lands-beside-the-chain`,
+/// `a-branchs-window-grows-on-a-pass-and-shrinks-on-a-failure`
 #[test]
 fn a_landing_beside_takes_no_window_and_no_run_on_a_one_wide_branch() {
     let h = Harness::new(&policy(false, "fail", 1));

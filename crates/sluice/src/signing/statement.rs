@@ -1,7 +1,7 @@
 //! A run's results as an in-toto statement (v1): one subject per check
 //! and system, named `<check>@<system>` with the task runner's key as its
 //! digest, and a predicate holding each outcome and the claims the
-//! signer makes of the run (79; C.6).
+//! signer makes of the run.
 
 use std::collections::BTreeMap;
 
@@ -33,32 +33,32 @@ pub struct Subject {
 }
 
 /// The run's predicate: what it observed and what its signer claims of
-/// it (16, 79, 85).
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub results: Vec<RunResult>,
     pub claims: Claims,
     pub branch: String,
     pub combination: Rev,
-    /// The claim it ran under (75); `None` for a run on a pull request's
-    /// head (113) or a session's (89).
+    /// The claim it ran under; `None` for a run on a pull request's head
+    /// or a session's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claim: Option<String>,
     /// When it finished, RFC 3339, as the signer's host read its clock.
     pub at: String,
-    /// What the executor held the run to beyond its claims (19, 83, 138;
-    /// design D3); `None` on a statement signed before it, whose results
-    /// read with no limits and no grant.
+    /// What the executor held the run to beyond its claims; `None` on a
+    /// statement signed before sluice recorded it, whose results read with
+    /// no limits and no grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<Held>,
 }
 
-/// 19, 83, 138 (design D3): what the executor held a run to beyond the
-/// claims, each absent where it held none: its memory, network, container
-/// engine and grant. It is what the executor observed, as the system is,
-/// so it needs no allowance of the signer's, and a signed result's limits
-/// and grant are read from it alone (rule core.22). One statement holds
-/// one executor's limits and grant.
+/// What the executor held a run to beyond the claims, each absent where
+/// it held none: its memory, network, container engine and grant
+/// (`a-run-is-recorded-with-what-its-executor-enforced`). It is what the
+/// executor observed, as the system is, so it needs no allowance of the
+/// signer's, and a signed result's limits and grant are read from it
+/// alone. One statement holds one executor's limits and grant.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
     /// The most memory the run could use, in bytes.
@@ -67,10 +67,10 @@ pub struct Held {
     /// The network the executor held the run to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<Network>,
-    /// The run could reach the host's container engine (ADR 0016).
+    /// The run could reach the host's container engine.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker: bool,
-    /// What the executor let the run reach (138; record 0072).
+    /// What the executor let the run reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
 }
@@ -82,23 +82,23 @@ pub struct RunResult {
     pub outcome: Outcome,
     /// Answered from the task runner's cache, not run: no observation of
     /// the signer's, which counts only through a pass signed for its key
-    /// (108; rule core.9).
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replayed: bool,
-    /// Clause 119: how long the task runner says it
-    /// took, in milliseconds, and how often it tried it. Shown with the
-    /// result; no verifier or verdict reads them.
+    /// How long the task runner says it took, in milliseconds, and how
+    /// often it tried it. Shown with the result; no verifier or verdict
+    /// reads them (`a-runners-own-figures-are-shown-and-never-read`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub took_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempts: Option<u32>,
 }
 
-/// 79: what the signer claims of the run; each counts only when the
-/// policy lets the signer make it.
+/// What the signer claims of the run; each counts only when the policy
+/// lets the signer make it (`a-claim-counts-only-when-its-signer-may-make-it`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Claims {
-    /// The executor's kind (C.2).
+    /// The executor's kind.
     pub executor: String,
     pub confined: bool,
     pub system: String,
@@ -140,7 +140,7 @@ impl Statement {
 
     /// `s`, checked for being a run's statement as [`Statement::from_envelope`]
     /// checks an envelope's: a keyless bundle's statement is held to the
-    /// same (record 0119; design D13).
+    /// same.
     pub fn checked(s: Statement) -> Result<Statement> {
         if s.type_ != STATEMENT_TYPE {
             bail!("the statement is {}, not {STATEMENT_TYPE}", s.type_);
@@ -195,9 +195,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// 138, design D3 (the check-grant spec's "An older statement"): a
-    /// statement signed with no limits and no grant reads with none and is
-    /// written without them; one with limits and a grant reads them back.
+    /// A statement signed with no limits and no grant reads with none and
+    /// is written without them; one with limits and a grant reads them
+    /// back.
     #[test]
     fn a_statement_with_no_grant_reads_with_none() {
         let s = Statement::of(run());

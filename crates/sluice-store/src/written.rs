@@ -1,9 +1,7 @@
-//! The events of one write of a branch's records (design D3 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`): one for each
-//! line the write appends to the branch's log of a kind the schema names,
-//! in the log's order, read from the write and nothing else, each beside
-//! the numbers of the submissions it names, whose drives it goes to
-//! (design decision 3 of the change `sluices-store-syncs-a-landing-live`).
+//! The events of one write of a branch's records: one for each line the
+//! write appends to the branch's log of a kind the schema names, in the
+//! log's order, read from the write and nothing else, each beside the
+//! numbers of the submissions it names, whose drives it goes to.
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
@@ -647,8 +645,7 @@ mod tests {
         )
     }
 
-    /// Design decision 3 of `sluices-store-syncs-a-landing-live`: a
-    /// submission's own events name it, a combination's and a landing's
+    /// A submission's own events name it, a combination's and a landing's
     /// name each submission of it, and a result names its candidate's.
     #[test]
     fn each_event_names_its_submissions() {

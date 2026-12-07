@@ -1,7 +1,6 @@
-//! AWS as the profile's tests need it (design D9 of the change
-//! `a-codebuild-fleet-runs-a-queues-checks`): builds started and read,
-//! projects, fleets, objects and a P-256 key in place of CodeBuild's, S3's
-//! and KMS's, so no test reaches AWS.
+//! AWS as the profile's tests need it: builds started and read, projects,
+//! fleets, objects and a P-256 key in place of CodeBuild's, S3's and KMS's,
+//! so no test reaches AWS.
 
 use crate::Locked as _;
 use std::collections::BTreeMap;

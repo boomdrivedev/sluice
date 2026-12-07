@@ -1,24 +1,23 @@
-//! A subscription: one connection that serves many folders (the change
-//! `sluice-host-answers-every-read`, design D6, D10;
-//! `one-subscription-per-plugin@dcc7b7fec9ee`).
+//! A subscription: one connection that serves many
+//! folders (`one-subscription-per-plugin@dcc7b7fec9ee`).
 //!
 //! The client sends `{"add":"<folder>"}` and `{"remove":"<folder>"}` lines.
 //! An `add` line can name how the client follows the folder, as `as`. The
 //! resident sends a `document` line for a folder when the folder is added,
 //! and after that each time the folder's document changes. A folder that
 //! the client follows so that it gets reports gets a `pass` line for each
-//! report, in order. A `{"forecast":"<worktree>","branch":"<branch>"}`
-//! line asks for one forecast of the worktree's head on the branch, which
-//! the resident sends as a `forecast` line when it is made; the documents
-//! and the reports go on while it is made. A `{"worktree":"<folder>"}`
-//! line follows the worktree that holds the folder: the resident sends a
+//! report, in order. A `{"forecast":"<worktree>","branch":"<branch>"}` line
+//! asks for one forecast of the worktree's head on the branch, which the
+//! resident sends as a `forecast` line when it is made; the documents and
+//! the reports go on while it is made. A `{"worktree":"<folder>"}` line
+//! follows the worktree that holds the folder: the resident sends a
 //! `worktree` line when it is asked, and again each time the line it reads
-//! differs from the last one it sent on the connection, until a `remove`
-//! of the folder, or a line that ends the follow (the change
-//! `sluices-clients-reach-sluice-host-alone`, design "A subscription
-//! follows a worktree"). The folder's documents and its worktree are two
-//! follows: an `add` of the folder, and a document that ends it, replace
-//! or end its documents alone, and a `remove` ends both.
+//! differs from the last one it sent on the connection, until a `remove` of
+//! the folder, or a line that ends the
+//! follow (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`).
+//! The folder's documents and its worktree are two follows: an `add` of the
+//! folder, and a document that ends it, replace or end its documents alone,
+//! and a `remove` ends both.
 //!
 //! The connection's task holds a `StreamMap` of `WatchStream`s of the
 //! documents and a `StreamMap` of the reports, each keyed by folder, and a
@@ -563,7 +562,7 @@ mod tests {
 
     /// A pass's report and the document read after it, both ready when
     /// the loop next looks: the report goes first, every time, so a wait
-    /// that ends on the document has read the report (122, 123).
+    /// that ends on the document has read the report.
     #[tokio::test(start_paused = true)]
     async fn a_report_goes_before_the_document_read_after_it() {
         let fake = Arc::new(Fake::default());
@@ -731,14 +730,13 @@ mod tests {
         assert_eq!(c.next().await, None, "one line for each forecast");
     }
 
-    /// A worktree is followed on the subscription (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "A subscription
-    /// follows a worktree"): `{"worktree":"<folder>"}` reads as the ask
-    /// to follow it, and a `worktree` line is written as the resident's
-    /// line itself. The line read when asked is sent, then each line that
-    /// differs from the last one sent, and none that does not; a `remove`
-    /// ends the follow, and a line that says the folder is in no
-    /// repository is sent and ends it too.
+    /// A worktree is followed on the subscription:
+    /// `{"worktree":"<folder>"}` reads as the ask to follow it, and a
+    /// `worktree` line is written as the resident's line itself. The line
+    /// read when asked is sent, then each line that differs from the last
+    /// one sent, and none that does not; a `remove` ends the follow, and a
+    /// line that says the folder is in no repository is sent and ends
+    /// it too.
     #[tokio::test(start_paused = true)]
     async fn a_worktree_ask_and_line_read_as_written() {
         let ask: Ask<Kind> = serde_json::from_str(r#"{"worktree":"/w/a"}"#).unwrap();

@@ -14,7 +14,8 @@ members = [
 [workspace.package]
 # main gives 0.0.0. A release's tag names a release commit that writes the
 # release's version here and into every file that carries sluice's
-# (set-version.sh), and root:versions holds them equal (record 0111).
+# (set-version.sh), and root:versions holds them equal
+# (`a-release-tags-a-release-commit-off-main`).
 version = "0.0.0"
 edition = "2021"
 license = "MIT"
@@ -25,16 +26,17 @@ gix = { version = "0.89", default-features = false, features = [
   "sha1",
   "basic",
   "revision",
-  # A worktree's uncommitted paths and a place's cleanness, read in sluice
-  # host's own process (the change `sluices-clients-reach-sluice-host-alone`,
-  # design "sluice host reads a worktree, a branch, a head and a remote's
-  # address with gix").
+  # A worktree's uncommitted paths and a place's cleanness, read with gix in
+  # sluice host's own process, which starts git only to reach a remote or to
+  # change the repository.
   "status",
 ] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.9"
-# Signed run records (ADR 0032): DSSE digests and moon's keys.
+# Signed run records, each an in-toto statement in a DSSE envelope
+# (`a-run-record-is-an-in-toto-statement-in-a-dsse-envelope`): DSSE digests
+# and moon's keys.
 sha2 = "0.10"
 base64 = "0.22"
 ssh-key = { version = "0.6", features = ["ed25519", "std", "rand_core"] }
@@ -48,8 +50,8 @@ chrono = { version = "0.4", default-features = false, features = [
 clap = { version = "4", features = ["derive", "env"] }
 # A command starts sluice's host process in a session of its own, through
 # process-wrap (`each-worker-starts-through-process-wrap@025fae162990`).
-# Each other process starts through weir-resident's child call (the change
-# `sluice-runs-on-the-residents-skeleton`).
+# Each other process starts through weir-resident's child call
+# (`each-process-a-tool-starts-goes-through-weir-residents-child-call`).
 process-wrap = { version = "11", default-features = false, features = [
   "std",
   "process-session",
@@ -65,7 +67,7 @@ nix = { version = "0.31", default-features = false, features = [
   "fs",
   "event",
 ] }
-# Telemetry (ADRs 0014, 0022): the core emits tracing spans and events;
+# Telemetry: the core emits tracing spans and events;
 # the binary exports them over OTLP/HTTP when asked to.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
@@ -93,7 +95,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = [
   "http-proto",
   "reqwest-blocking-client",
 ] }
-# What a failure's output is scrubbed of before it is sent (ADR 0022).
+# What a failure's output is scrubbed of before it is sent.
 regex = "1"
 
 # sluice's identity on a forge: a JWT signed with the app's key (RS256).
@@ -129,29 +131,28 @@ hyper-rustls = { version = "0.27", default-features = false, features = [
 ] }
 http-body-util = "0.1"
 
-# Every call to a remote runs under one retry policy (ADR 0062): a
-# maintained crate's backoff, blocking, with no async runtime.
+# Every call to a remote runs under one retry policy
+# (`every-call-to-a-remote-runs-under-one-retry-policy`): a maintained
+# crate's backoff, blocking, with no async runtime.
 backon = { version = "1.6", default-features = false, features = [
   "std",
   "std-blocking-sleep",
 ] }
 
-# A submission's outcome is a weir delivery (record 0102): weir's form,
-# its calls and its pack, at the revision a change names (D1). A call to
-# a remote runs to the family's limit for a try, ended with everything it
-# started, through weir's crate for it (record 0109 as amended 2026-11-11;
-# boomdrivedev/weir record 0008). Every weir crate is taken at one
+# A submission's outcome is a weir delivery
+# (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`):
+# weir's form, its calls and its pack. A try of a call to a remote runs no
+# longer than the family's limit, and is ended with everything it started,
+# through weir's crate for it. Every weir crate is taken at one
 # revision of weir's main, 184d9747, the landing of
 # `bolt/weirs-readers-keep-their-own-positions`, which lands weir's change
 # `weirs-deliveries-are-owed-past-each-readers-position`: each
 # deliverer's deliveries numbered in one log, pending for a reader while
 # they lie after its position, and the calls `record`, `deliver`,
-# `confirm`, `pending`, `read_after`, `prune` and `upgrade` (sluice's
-# change `sluices-inbox-is-each-readers-own-position`). It comes after
+# `confirm`, `pending`, `read_after`, `prune` and `upgrade`. It comes after
 # `fix/a-core-call-can-answer-its-panic-as-words` and
 # `fix/a-stores-end-lets-its-locks-go`. At it weir-resident holds the
-# resident's skeleton that sluice runs on (the change
-# `sluice-runs-on-the-residents-skeleton`): the child call through which
+# resident's skeleton that sluice runs on: the child call through which
 # sluice host, a run's supervisor and a pool's job start their processes,
 # `Children` on sluice host's edge and `Direct` in a process with no
 # runtime, a direct child's look and end with its grace,
@@ -169,15 +170,14 @@ weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470
 weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
 weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
 # The check that the store's committed Rust is what weir's generator writes
-# from `schema/`, with no weir binary and no Node (design D9 of the change
-# `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+# from `schema/`, with no weir binary and no Node.
 weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive
 # (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
-# host's attachment that names the drives and signs the store's sync
-# tokens (the change `sluices-store-syncs-a-landing-live`, design
-# decisions 4 and 5).
+# host's attachment that names the drives and signs the store's
+# sync tokens
+# (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
 weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
 weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
 
@@ -197,12 +197,11 @@ livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "
 livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
 livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
 
-# Keyless signatures (record 0119; design D13 of the change
-# `a-runs-life-is-written-first-and-actions-runs-its-checks`): a GitHub
-# Actions job's bundle verified against the trusted roots the crate carries,
-# the public-good instance's and GitHub's, with no TUF fetching, so a host
-# verifies from the records alone (78). Pinned exactly, two weeks old at the
-# least.
+# Keyless signatures: a GitHub Actions job's bundle verified against the
+# trusted roots the crate carries, the public-good instance's and GitHub's,
+# with no TUF fetching, so a host verifies from the records alone
+# (`a-run-counts-only-through-a-signer-the-gate-trusts`). Pinned exactly,
+# two weeks old at the least.
 sigstore-verify = { version = "=0.15.1", default-features = false, features = [
   "aws-lc-rs",
 ] }
@@ -210,22 +209,19 @@ sigstore-trust-root = { version = "=0.15.1", default-features = false, features 
   "aws-lc-rs",
 ] }
 
-# A key-service signer's records (record 0119; design D7 of the change
-# `a-codebuild-fleet-runs-a-queues-checks`): ECDSA P-256 over a DSSE
-# envelope's encoding, as timber's key-service signer signs (timber record
-# 0017), verified from the public half the policy lists. Pinned exactly,
-# two weeks old at the least.
+# A key-service signer's records: ECDSA P-256 over a DSSE envelope's
+# encoding, as timber's key-service signer signs, verified from the public
+# half the policy lists. Pinned exactly, two weeks old at the least.
 p256 = { version = "=0.13.2", default-features = false, features = [
   "ecdsa",
   "pkcs8",
 ] }
 
-# A CodeBuild pool (record 0119; design D9 of the change
-# `a-codebuild-fleet-runs-a-queues-checks`): CodeBuild, S3, KMS and STS
-# reached through the AWS SDK's own chain at each call, as timber's KMS
-# signer reaches KMS (timber record 0017), at the versions timber pins and
-# the services' of the same release, over rustls on ring, on a
-# current-thread runtime the profile enters for each call alone.
+# A CodeBuild pool: CodeBuild, S3, KMS and STS reached through the AWS
+# SDK's own chain at each call, as timber's KMS signer reaches KMS, at the
+# versions timber pins and the services' of the same release, over rustls
+# on ring, on a current-thread runtime the profile enters for each
+# call alone.
 aws-config = { version = "1.13", default-features = false, features = [
   "rt-tokio",
   "behavior-version-latest",
@@ -266,14 +262,13 @@ tokio = { version = "1", default-features = false, features = [
   "io-util",
   "process",
 ] }
-# sluice host's edge (the change `sluice-host-runs-on-a-tokio-edge`): its
-# tasks and stops, its socket's lines, and the file events that start a
-# reading. The core stays synchronous.
+# sluice host's edge: its tasks and stops, its socket's lines, and the file
+# events that start a reading. The core stays synchronous.
 tokio-util = { version = "0.7", features = ["rt", "codec"] }
-# A subscription's streams, keyed by folder, and a `watch` channel as a
-# stream (the change `sluice-host-answers-every-read`, design D6).
+# A subscription's streams, keyed by folder, and a `watch` channel as
+# a stream.
 tokio-stream = { version = "0.1", features = ["sync"] }
-# A subscription's lines sent to a `FramedWrite` (design D6).
+# A subscription's lines sent to a `FramedWrite`.
 futures-util = { version = "0.3", default-features = false, features = [
   "alloc",
   "sink",
@@ -281,27 +276,24 @@ futures-util = { version = "0.3", default-features = false, features = [
 notify-debouncer-full = "=0.6.0"
 
 # A CodeBuild run build's hand-over, a zip CodeBuild uploads, read and
-# never written by sluice (design D6 of the change
-# `a-codebuild-fleet-runs-a-queues-checks`). Pinned exactly, two weeks old
-# at the least.
+# never written by sluice. Pinned exactly, two weeks old at the least.
 zip = { version = "=9.2.1", default-features = false, features = [
   "deflate-flate2-zlib-rs",
 ] }
 
 # Every sluice process raises its soft limit on open files to its hard
 # limit as it starts, as far as the system lets one process open (macOS's
-# kern.maxfilesperproc), through a maintained crate (135; record 0126).
+# kern.maxfilesperproc), through a maintained crate
+# (`every-sluice-process-raises-its-open-files-limit`).
 rlimit = "0.11"
 
-# A worker's record, written by the child between its fork and its exec
-# (the change `sluice-host-owns-its-workers`).
+# A worker's record, written by the child between its fork and its exec.
 libc = "0.2"
 
 # A process's start time, parent and arguments, read from the system
 # through a maintained crate, never by hand-written calls. The tests'
 # guard lists the processes of a test by their working folder and their
-# environment through it too (the change `sluice-host-owns-its-workers`,
-# design D6).
+# environment through it too.
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 # The tests' container engine over TLS: its certificates, made in each

@@ -1,8 +1,7 @@
 //! A combination under test as a person reads it: how many of its tasks
-//! have ended of how many, the tasks running and for how long, and its
-//! time against its limit (ADR 0042). Read from what the overview reads
-//! (ADR 0028); it decides nothing and writes nothing (rules core.11,
-//! core.14).
+//! have ended of how many, the tasks running and for how long, and its time
+//! against its limit (`a-runs-output-is-timed-as-it-arrives`). Read from
+//! what the overview reads; it decides nothing and writes nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -46,18 +45,18 @@ pub fn lines(
         .collect())
 }
 
-/// 66, 87, record 0122 (design D6): the combinations of a branch read not
-/// passed for a run no live executor took, shown until they form again.
+/// The combinations of a branch read not passed for a run no live executor
+/// took within their time limit, shown until they form again.
 fn not_passed(view: &BranchView) -> impl Iterator<Item = &CandidateView> {
     view.candidates
         .iter()
         .filter(|c| c.state == CandidateState::NotPassed)
 }
 
-/// 66, 87, record 0122 (design D6): `not passed main + #3 · no run took its
-/// checks: macos-arm64: no host that may take it was live`, each such run
-/// by its system, where it names one, with why; its submissions are queued
-/// and form again, and nobody is blamed.
+/// `not passed main + #3 · no run took its checks: macos-arm64: no host
+/// that may take it was live`, each such run by its system, where it
+/// names one, with why; its submissions are queued and form again, and
+/// nobody is blamed.
 pub fn not_passed_line(branch: &str, c: &CandidateView, names: Option<&Names>) -> String {
     let named = combination(branch, &c.submissions, names, &mut BTreeSet::new());
     let whys: Vec<String> = c
@@ -120,8 +119,8 @@ pub type Moved = (
     Vec<LostRun>,
 );
 
-/// 84, 87, record 0074: `waiting for a host that can run its tests as its
-/// policy asks: build-box: no container engine answers: no socket at
+/// `waiting for a host that can run its tests as its policy asks:
+/// build-box: no container engine answers: no socket at
 /// /var/run/docker.sock`, for a combination with a run some host turned
 /// down, for its engine or a limit its executor cannot hold, and none has
 /// taken; `None` for one that waits for nothing.
@@ -136,13 +135,12 @@ pub fn waiting(c: &CandidateView) -> Option<String> {
     ))
 }
 
-/// 114, record 0105 (design D7 of the change
-/// `a-pass-nothing-proves-blames-no-one`): `its last run, on build-1, had
-/// no outcome: a:test, b:test, c:test and 25 more could not run: <why>;
-/// d:test could not run: <other>`, for each run of a combination tested
-/// again after a run that left checks not run and judged nothing, whatever
-/// the cause, its system after its host where the policy names one, the
-/// runs joined by ` · `; `None` for one whose runs each had an outcome.
+/// `its last run, on build-1, had no outcome: a:test, b:test, c:test and 25
+/// more could not run: <why>; d:test could not run: <other>`, for each run
+/// of a combination tested again after a run that left checks not run and
+/// judged nothing, whatever the cause, its system after its host where the
+/// policy names one, the runs joined by ` · `; `None` for one whose runs
+/// each had an outcome.
 pub fn lost(c: &CandidateView) -> Option<String> {
     if c.lost.is_empty() {
         return None;
@@ -186,9 +184,9 @@ pub fn lost(c: &CandidateView) -> Option<String> {
     Some(runs.join(" · "))
 }
 
-/// 84, record 0074: what each combination of `view` under test waits for,
-/// for `--json`: its submissions, its revision and the hosts that turned
-/// its run down, each with why.
+/// What each combination of `view` under test waits for, for `--json`: its
+/// submissions, its revision and the hosts that turned its run down, each
+/// with why.
 pub fn waiting_json(view: &BranchView) -> serde_json::Value {
     under_test(view)
         .filter(|c| !c.waiting.is_empty())
@@ -203,8 +201,8 @@ pub fn waiting_json(view: &BranchView) -> serde_json::Value {
 }
 
 /// `testing <combination>`, and its progress where there is any; the
-/// combination's submissions by `names`, where given (26), and by their
-/// numbers alone otherwise, as `sluice wait` says them.
+/// combination's submissions by `names`, number and subject, where given,
+/// and by their numbers alone otherwise, as `sluice wait` says them.
 pub fn testing_line(
     branch: &str,
     c: &CandidateView,
@@ -256,8 +254,9 @@ pub fn line(c: &CandidateView, now: DateTime<Utc>) -> String {
             parts.push(format!("running {}", named.join(", ")));
         }
     }
-    // Record 0122 (design D6): the time of its runs' own, where its runs
-    // say it; from its testing line in a document from before them.
+    // The time of its runs' own, each counted from its run's own start,
+    // where its runs say it; from its testing line in a document from
+    // before them.
     if let Some(t) = sluice_core::overview::run_time(c, now) {
         parts.push(t);
     } else if let Some(s) = since(c.started.as_deref().filter(|_| c.runs.is_empty()), now) {
@@ -376,8 +375,8 @@ mod tests {
         assert_eq!(testing_line("main", &c, now(), None), "testing main + #12");
     }
 
-    /// 84, record 0074: a combination whose run a host turned down for
-    /// its engine says what it waits for, after its time.
+    /// A combination whose run a host turned down for its engine says what
+    /// it waits for, after its time.
     #[test]
     fn a_run_turned_down_for_its_engine_says_what_it_waits_for() {
         let mut c = candidate(None, Some(1800));
@@ -410,11 +409,10 @@ mod tests {
         );
     }
 
-    /// 114, record 0105 (design D7; the run-outcome spec's "Many tests
-    /// under one reason"): a combination tested again after a run that had
-    /// no outcome says on which host, each reason once with up to three of
-    /// its checks in the run's order and how many more, and a run on a
-    /// system names it after its host.
+    /// A combination tested again after a run that had no outcome says on
+    /// which host, each reason once with up to three of its checks in the
+    /// run's order and how many more, and a run on a system names it after
+    /// its host.
     #[test]
     fn a_combination_whose_last_run_had_no_outcome_says_why() {
         let gone = "it passed, but nothing the run kept proves it ran: \
@@ -472,13 +470,12 @@ mod tests {
         assert_ne!(moved(&c), before, "a wait prints the line again");
     }
 
-    /// Record 0122 (design D6; 26): a combination with no run running reads
-    /// by each of its runs: an open run waiting since it opened, for room
-    /// where a live executor may take it and for a host of its system where
-    /// none may, whatever system it names, a claimed run starting on its
-    /// host, and a running run's time from its own start, never from its
-    /// testing line; a combination read not passed says why, and blames no
-    /// one.
+    /// A combination with no run running reads by each of its runs: an open
+    /// run waiting since it opened, for room where a live executor may take
+    /// it and for a host of its system where none may, whatever system it
+    /// names, a claimed run starting on its host, and a running run's time
+    /// from its own start, never from its testing line; a combination read
+    /// not passed says why, and blames no one.
     #[test]
     fn a_waiting_run_reads_waiting_since_it_opened() {
         use sluice_core::overview::RunView;

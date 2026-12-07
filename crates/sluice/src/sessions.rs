@@ -1,6 +1,6 @@
-//! The host's session runs (session-runs-1 clauses 89 to 91): each run a
-//! session asked for in its own place, counting against the host's bound
-//! for as long as its supervisor holds its run directory.
+//! The host's session runs: each run a session asked for in its own
+//! place, counting against the host's bound for as long as its supervisor
+//! holds its run directory.
 //!
 //! A session run is a fact about this host, never about a branch, so it
 //! is kept beside the host's blocks of ports and never in the records, whose
@@ -18,8 +18,8 @@
 //! drops it.
 //!
 //! While its run goes, the `sluice exec` that started it keeps on it the
-//! run's tasks, for a person to read (ADR 0035): no round, gate or replay
-//! reads them.
+//! run's tasks, for a person to read: no round, gate or replay reads
+//! them.
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -148,8 +148,8 @@ impl Sessions {
         self.write(run)
     }
 
-    /// ADR 0035: keep `tasks` on the worktree's session run, under the
-    /// host's lock; nothing when none is recorded.
+    /// Keep `tasks` on the worktree's session run, under the host's lock;
+    /// nothing when none is recorded.
     pub fn keep_tasks(&self, worktree: &str, tasks: &[TaskProgress]) -> Result<()> {
         let _lock = self.lock()?;
         let path = self.path(worktree);

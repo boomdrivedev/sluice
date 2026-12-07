@@ -32,7 +32,7 @@ export type OverviewSubmission = {
 export type OverviewFailed = { task: string; log?: string; system?: string; flaky?: Flaky };
 
 /**
- * A check read as failed for being flaky (19): this run's outcome, when and
+ * A check read as failed for being flaky: this run's outcome, when and
  * where it ran, and the run it contradicts. A time or host is absent from a
  * record made before sluice kept them.
  */
@@ -300,7 +300,7 @@ declare module "claude-code" {
        */
       cannot: { version: string | null } | null;
       /**
-       * The last watch said the repository has no sluice (129): nothing of
+       * The last watch said the repository has no sluice: nothing of
        * sluice's is shown, and only `/sluice` starts the next watch.
        */
       absent: boolean;

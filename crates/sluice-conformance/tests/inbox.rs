@@ -1,6 +1,6 @@
 //! A session collecting what its submissions are owed, as `sluice inbox`
-//! does: each outcome handed over and owed until its reader confirms it:
-//! 51, 135; ADR 0068, records 0070, 0102.
+//! does: each outcome handed over and owed until its reader confirms it
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 
 use anyhow::{bail, Result};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
@@ -90,7 +90,9 @@ fn confirm(h: &Harness, key: &str, reader: &str) {
     assert!(matches!(written, Written::Written(_)));
 }
 
-/// satisfies: 51, 135, S76; scenario "Collecting twice hands over twice"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-hand-over-confirms-nothing-by-itself`: collecting twice hands over
+/// twice, and an outcome once confirmed is collected no more.
 #[test]
 fn each_outcome_collected_is_handed_over_and_stays_owed() {
     let h = Harness::bolt();
@@ -123,8 +125,10 @@ fn each_outcome_collected_is_handed_over_and_stays_owed() {
     assert_eq!(h.handed(&key).len(), 2);
 }
 
-/// satisfies: 51, 135, S76; scenario "A session that stopped before it
-/// acted collects again"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-hand-over-confirms-nothing-by-itself`: a session that stopped before it
+/// acted on an outcome the round pushed collects it again, until it
+/// is confirmed.
 #[test]
 fn an_outcome_the_round_pushed_is_collected_until_it_is_confirmed() {
     let h = Harness::bolt();
@@ -138,7 +142,9 @@ fn an_outcome_the_round_pushed_is_collected_until_it_is_confirmed() {
     assert_eq!(h.handed(&key), ["notice", "inbox"]);
 }
 
-/// satisfies: 51, 135; scenario "A caller that keeps its outcomes"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-hand-over-confirms-nothing-by-itself`: a collect that confirms on
+/// receipt confirms what it hands over, and it is collected no more.
 #[test]
 fn confirm_confirms_what_the_collect_hands_over() {
     let h = Harness::bolt();
@@ -164,8 +170,10 @@ fn confirm_confirms_what_the_collect_hands_over() {
     assert!(collect(&h, "unit/a").is_empty());
 }
 
-/// satisfies: 51, 135; scenarios "A notice already pushed" and "A new
-/// outcome with an older one owed"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-hand-over-confirms-nothing-by-itself`: a collect of what is new hands
+/// over only what no way has handed over: a notice already pushed is not new,
+/// and a new outcome is handed over with an older one still owed.
 #[test]
 fn new_hands_over_only_what_no_way_has_handed_over() {
     let h = Harness::bolt();
@@ -224,7 +232,7 @@ impl Driver for FailsOnce<'_> {
     }
 }
 
-/// satisfies: 51, 135
+/// satisfies: `the-round-pushes-an-outcome-at-most-once`
 #[test]
 fn an_outcome_collected_is_not_pushed_by_the_next_round() {
     let h = Harness::bolt();
@@ -263,7 +271,7 @@ fn an_outcome_collected_is_not_pushed_by_the_next_round() {
     );
 }
 
-/// satisfies: 51, 135
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`
 #[test]
 fn one_collect_finds_the_outcomes_of_every_branch() {
     // `main` requires only `c:test`, which the work leaves passing;
@@ -311,7 +319,8 @@ fn one_collect_finds_the_outcomes_of_every_branch() {
     assert!(collect_as(&h, "unit/a", Collect::New, false).is_empty());
 }
 
-/// satisfies: 51, 135, 67
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-new-submission-from-a-place-withdraws-its-earlier-entry`
 #[test]
 fn a_failure_withdrawn_by_a_resubmission_is_not_found() {
     let h = Harness::bolt();
@@ -359,7 +368,8 @@ impl Driver for NoSession<'_> {
     }
 }
 
-/// satisfies: 51, 135
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `the-round-pushes-an-outcome-at-most-once`
 #[test]
 fn a_submitter_with_no_session_is_notified_once_and_collects_until_it_confirms() {
     let h = Harness::bolt();
@@ -417,7 +427,7 @@ fn a_submitter_with_no_session_is_notified_once_and_collects_until_it_confirms()
 
 /// The fakes' driver, that also gives intake's session of pull request
 /// `pull/9`, opened from the branch `from` at `head`: its branch named as
-/// its head, no path and no session (ADR 0025).
+/// its head, no path and no session.
 struct Requests<'a> {
     inner: &'a dyn Driver,
     from: String,
@@ -489,8 +499,10 @@ fn blamed_request_from(h: &Harness, from: &str, head: &Rev) -> u64 {
     id
 }
 
-/// satisfies: 51, 135; ADR 0025; scenario "A pull request from the
-/// worktree's branch is collected"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`:
+/// a pull request opened from the worktree's branch is collected by
+/// that worktree.
 #[test]
 fn a_request_from_the_worktrees_branch_is_collected() {
     let h = Harness::bolt();
@@ -503,8 +515,9 @@ fn a_request_from_the_worktrees_branch_is_collected() {
     assert_eq!(h.handed(&format!("{id}:failed")), ["inbox"]);
 }
 
-/// satisfies: 51, 124, 1; core.50; scenario "A pull request from a branch
-/// sluice lands on is no worktree's"
+/// satisfies: `a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`:
+/// a pull request opened from a branch sluice lands on is no worktree's,
+/// though a worktree has that branch checked out.
 #[test]
 fn a_request_from_a_branch_sluice_lands_on_is_no_worktrees() {
     let h = Harness::bolt();
@@ -527,8 +540,8 @@ fn a_request_from_a_branch_sluice_lands_on_is_no_worktrees() {
     assert!(handed_lines(&h, BRANCH, id).is_empty());
 }
 
-/// 124: a branch sluice lands on submitted by name, from no worktree,
-/// whose outcome no inbox takes (design D6; rule core.50).
+/// A branch sluice lands on submitted by name, from no worktree, whose
+/// outcome no inbox takes (`a-submission-by-name-is-the-branchs-own-work`).
 mod by_name {
     use sluice_conformance::{Harness, Rig, BRANCH};
     use sluice_core::records::State;
@@ -569,8 +582,8 @@ mod by_name {
         assert!(handed_lines(h, BRANCH, id).is_empty());
     }
 
-    /// satisfies: 124, 51, 135, core.50; scenario "Blamed, and no inbox
-    /// takes it"
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`: blamed, it
+    /// is taken by no inbox.
     #[test]
     fn a_blamed_submission_by_name_is_collected_by_no_worktree() {
         let h = Harness::bolt();
@@ -580,8 +593,9 @@ mod by_name {
         taken_by_none(&h, id);
     }
 
-    /// satisfies: 124, 51, 130, 131, core.50; scenario "A submission by
-    /// name is no worktree's": landed, and read from the finished records.
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`,
+    /// `a-finished-submission-leaves-the-live-records-unchanged-in-form`:
+    /// landed, and read from the finished records, it is no worktree's.
     #[test]
     fn a_landed_submission_by_name_is_collected_by_no_worktree() {
         let h = Harness::bolt();
@@ -601,12 +615,12 @@ mod by_name {
     }
 }
 
-/// satisfies: 51, rule core.11; the outcome-deliveries spec's "A branch
-/// whose state is on its remote" (record 0102, design D3): a submission
-/// from the place `unit/x` on host a lands on a branch whose records are
-/// on origin; on host b, the place on `unit/x` collects its landing, owed
-/// to `unit/x` under its key, since its delivery is among the branch's
-/// records on origin, and has it handed over by `inbox` there.
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
+/// a submission from the place `unit/x` on host a lands on a branch whose
+/// records are on origin; on host b, the place on `unit/x` collects its
+/// landing, owed to `unit/x` under its key, since its delivery is among the
+/// branch's records on origin, and has it handed over by `inbox` there.
 #[test]
 fn an_outcome_on_the_remote_is_collected_on_another_host() {
     let p = policy(false, "fail", 4).replace(

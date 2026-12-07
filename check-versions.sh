@@ -3,12 +3,13 @@
 # workspace's, which each crate takes: the files `set-version.sh --files`
 # lists, Cargo.lock's packages for sluice's own crates among them. main
 # gives 0.0.0 in each, and a release's tag names a release commit in which
-# set-version.sh wrote the release's (record 0111; rule core.55). So a
-# release's plugins carry the release's version, which Claude Code and
-# herdr read, and never drift from its binary's. The marketplace names no
-# version for a plugin, which its manifest says once; and every plugin
-# manifest under plugins/ is among the writer's files, so a new plugin's
-# is refused until the writer writes it.
+# set-version.sh wrote the release's (`main-names-version-0-0-0`,
+# `a-release-tags-a-release-commit-off-main`). So a release's plugins carry
+# the release's version, which Claude Code and herdr read, and never drift
+# from its binary's. The marketplace names no version for a plugin, which
+# its manifest says once; and every plugin manifest under plugins/ is among
+# the writer's files, so a new plugin's is refused until the writer
+# writes it.
 #
 # And set-version.sh, which the release job runs on the commit it
 # releases, run on a scratch copy of those files with a version no release

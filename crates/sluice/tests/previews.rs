@@ -1,5 +1,5 @@
-//! `sluice preview`, `sluice previews` and `sluice release <preview>` over
-//! the fakes (previews-1 clauses 98 to 103).
+//! `sluice preview`, `sluice previews` and `sluice release <preview>`
+//! over the fakes.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -67,8 +67,8 @@ fn the_arguments() {
     assert!(Cli::try_parse_from(["sluice", "release", "--worktree", "w"]).is_ok());
 }
 
-/// 98, 99, S30: the addresses are printed when `sluice preview` returns,
-/// with the command started and not yet ended.
+/// The addresses are printed when `sluice preview` returns, with the
+/// command started and not yet ended.
 #[test]
 fn a_preview_returns_its_addresses_once_its_command_starts() {
     let f = setup();
@@ -98,10 +98,10 @@ fn a_preview_returns_its_addresses_once_its_command_starts() {
     let req = f.world.requests().pop().unwrap();
     assert_eq!(req.place.name, name);
     assert_eq!(req.command.as_deref(), Some("moon run app:preview"));
-    // 147: `[tests]` is the policy's, which names no runner here.
+    // `[tests]` is the policy's, which names no runner here.
     assert!(!req.tests.contains_key("runner") && !req.tests.contains_key("command"));
     assert_eq!(req.place.env["SLUICE_NAME_WEB"], p.names["SLUICE_NAME_WEB"]);
-    // 102: counted while it runs.
+    // Counted toward the host's bound while it runs.
     assert_eq!(sluice_seams::Tests::running(&f.tests).unwrap().sessions, 1);
     f.world.complete(&rev);
     let (_, out) = sluice(&f, &["previews"]);
@@ -116,8 +116,8 @@ fn a_preview_returns_its_addresses_once_its_command_starts() {
     );
 }
 
-/// S35: a revision the branch has not landed is refused, and nothing is
-/// made.
+/// A revision the branch has not landed is refused, and nothing is made
+/// (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`).
 #[test]
 fn an_unlanded_revision_is_refused() {
     let f = setup();
@@ -141,7 +141,7 @@ fn an_unlanded_revision_is_refused() {
     );
 }
 
-/// 100, S32: asking again gives the same preview and starts nothing.
+/// Asking again gives the same preview and starts nothing.
 #[test]
 fn asking_again_gives_the_same_preview() {
     let f = setup();
@@ -157,8 +157,8 @@ fn asking_again_gives_the_same_preview() {
     assert_eq!(f.world.requests().len(), 1);
 }
 
-/// 102: with the bound full, the preview waits and starts when a run
-/// ends; it never takes the reserve.
+/// With the bound full, the preview waits and starts when a run ends; it
+/// never takes the reserve.
 #[test]
 fn a_preview_waits_for_room_and_never_takes_the_reserve() {
     let f = setup();
@@ -182,8 +182,8 @@ fn a_preview_waits_for_room_and_never_takes_the_reserve() {
     assert_eq!(f.world.started().len(), 1);
 }
 
-/// 71, 102: a start the check seam refuses at the host's bound waits as
-/// one the count refused, and starts on the next try.
+/// A start the check seam refuses at the host's bound waits as one the
+/// count refused, and starts on the next try.
 #[test]
 fn a_preview_waits_on_a_start_refused_at_the_bound() {
     let f = setup();
@@ -203,8 +203,8 @@ fn a_preview_waits_on_a_start_refused_at_the_bound() {
     assert_eq!(f.world.started().len(), 1);
 }
 
-/// 102: stopped while it waits, nothing ran; asked again, the same
-/// preview is taken up.
+/// Stopped while it waits, nothing ran; asked again, the same preview
+/// is taken up.
 #[test]
 fn a_preview_stopped_while_waiting_is_taken_up_again() {
     let f = setup();
@@ -229,9 +229,8 @@ fn a_preview_stopped_while_waiting_is_taken_up_again() {
     assert_eq!(f.world.live_previews()[0].names, names);
 }
 
-/// 101, 103, S33: a failed command is reported with what it printed and
-/// released; `--wait` exits 1; nothing is recorded; it stays listed until
-/// released.
+/// A failed command is reported with what it printed and released; `--wait`
+/// exits 1; nothing is recorded; it stays listed until released.
 #[test]
 fn a_failed_preview_is_reported_and_released() {
     let f = setup();
@@ -269,7 +268,7 @@ fn a_failed_preview_is_reported_and_released() {
     );
 }
 
-/// 101: released by its revision; a preview that is up is never released
+/// Released by its revision; a preview that is up is never released
 /// by a step.
 #[test]
 fn a_preview_is_released_only_when_asked() {
@@ -289,9 +288,9 @@ fn a_preview_is_released_only_when_asked() {
     assert!(f.world.live_previews().is_empty());
 }
 
-/// 101: a preview's release is the one its run stored when its command
-/// started, so it is released after its branch is deleted: nothing of
-/// the branch or its policy is read, and it is listed no more.
+/// A preview's release is the one its run stored when its command started,
+/// so it is released after its branch is deleted: nothing of the branch or
+/// its policy is read, and it is listed no more.
 #[test]
 fn a_preview_is_released_after_its_branch_is_gone() {
     let f = setup();
@@ -310,10 +309,11 @@ fn a_preview_is_released_after_its_branch_is_gone() {
     assert_eq!(sluice(&f, &["previews"]).1, "no previews\n");
 }
 
-/// 101, 123: a preview whose checkout is removed by hand has the release
-/// its run stored run once by the next `sluice previews`, which says so,
-/// and is freed with its ports and names; no later listing runs that
-/// release again or asks for another.
+/// A preview whose checkout is removed by hand has the release its run
+/// stored run once by the next `sluice previews`, which says so, and is
+/// freed with its ports and names; no later listing runs that release again
+/// or asks for another
+/// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
 #[test]
 fn a_removed_checkout_is_freed_by_the_next_listing() {
     let f = setup();

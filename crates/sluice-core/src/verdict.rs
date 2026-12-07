@@ -1,4 +1,4 @@
-//! Reading a gate over a run's recorded results (15, 16, 19, 66, 69).
+//! Reading a gate over a run's recorded results.
 
 use sluice_seams::{Enforced, NotRun, Outcome, RunReport, Source};
 
@@ -15,95 +15,100 @@ pub struct Verdict {
     /// What the run's replays saved, in milliseconds: for each replay a
     /// counted pass proves, the time its key took when it last ran, the
     /// `took_ms` of the newest such pass by `at`; nothing for a replay no
-    /// counted pass proves, which runs again (108), or whose newest pass
-    /// recorded no time (rule core.66; design D5).
+    /// counted pass proves, which runs again, or whose newest pass
+    /// recorded no time.
     pub saved_ms: u64,
-    /// 108: the tasks the run replayed with no trusted pass recorded for
-    /// their key, which count for nothing, each with its key and why
-    /// (design D4 of `a-signed-run-without-a-sandbox-proves-its-passes`).
+    /// The tasks the run replayed with no trusted pass recorded for their
+    /// key, which count for nothing, each with its key and why.
     pub unproven: Vec<UnprovenKey>,
-    /// 87, 28, S18: on a branch whose records are on its remote, the tasks
-    /// the run ran with no result the gate counts for their key, the run's
-    /// own signed result among none: missing, never failed.
+    /// On a branch whose records are on its remote, the tasks the run ran
+    /// with no result the gate counts for their key, the run's own signed
+    /// result among none: missing, never failed.
     pub missing: Vec<String>,
-    /// 149, 114: the required checks the runner skipped for tasks they
-    /// depend on that ran and failed, every one of which reads passed
-    /// under its key: never run, judged by nothing, and read as a check
-    /// that could not run, with why.
+    /// The required checks the runner skipped for tasks they depend on
+    /// that ran and failed, every one of which reads passed under its key:
+    /// never run, judged by nothing, and read as a check that could not
+    /// run, with why.
     pub unjudged: Vec<NotRun>,
-    /// 60, 114, record 0122 (design D8): the checks the run's report holds
-    /// no outcome for, each with why: never failed, nobody blamed.
+    /// The checks the run's report holds no outcome for, each with why:
+    /// never failed, nobody blamed.
     pub none: Vec<NotRun>,
 }
 
-/// Record 0122 (design D8): why a check the run's report holds nothing for
-/// has no outcome.
+/// Why a check the run's report holds nothing for has no outcome.
 pub const NO_OUTCOME: &str = "the run's report holds no outcome for it";
 
 /// The gate read over one finished run. `results` is the repository's
 /// results log, which already holds this run's results: a verdict is
-/// read only from what is recorded (16; rule core.7).
+/// read only from what is recorded
+/// (`every-check-run-is-recorded-before-the-verdict-is-read`).
 ///
-/// A check reads as its key reads across every recorded result (69): a
-/// pass only passes, a fail only fails, and both read as the policy's
-/// `flaky` says, the same for every candidate of the branch (19). Only
-/// ran results held to this run's limits and run under its executor's
-/// grant are read with it, on a branch whose records are on its remote as
-/// on one in a host's own files: a fail with no container engine says
-/// nothing of a pass with one (19, 83), a fail under one grant nothing of
-/// a pass under another, and a result recorded with no grant is weighed
-/// only with others recorded with none (138; rule core.34). A run that
-/// hit its time limit reads as failed (66), and so does one that left a
-/// required check without a result (15).
+/// A check reads as its key reads across every recorded result
+/// (`a-result-belongs-to-its-key-and-its-system`): a pass only passes, a
+/// fail only fails, and both read as the policy's `flaky` says, the same
+/// for every candidate of the branch
+/// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`). Only ran
+/// results held to this run's limits and run under its executor's grant
+/// are read with it, on a branch whose records are on its remote as on
+/// one in a host's own files: a fail with no container engine says nothing
+/// of a pass with one, a fail under one grant nothing of a pass under
+/// another, and a result recorded with no grant is weighed only with
+/// others recorded with none
+/// (`a-keys-results-are-weighed-only-under-one-grant`). A run that hit its
+/// time limit reads as failed
+/// (`a-run-past-its-time-limit-ends-and-reads-as-failed`), and so does one
+/// that left a required check without a result.
 ///
-/// Only results the gate trusts are read (28): a ran result by its
-/// recorded executor. A replay is an observation of no one (core.9): it
-/// counts only when a trusted ran pass under this run's limits and grant
-/// is recorded for its key (108, 138), and otherwise is unproven, for the
-/// round to run again with no replay. An unproven replay is named with
-/// its key and why no counted pass proves it, the first that holds of: no
-/// run of its key is recorded; its key ran only on another system (85);
-/// no result of its key is by a signer the branch counts, on a branch
-/// whose records are on its remote, or by a run the branch trusts, on one
-/// in a host's own files (78, 79); no such result of its key was held to
-/// this run's limits (19, 83); none so held was run under this run's
-/// grant (138); and no result the branch counts for its key is a pass
-/// (design D4 of `a-signed-run-without-a-sandbox-proves-its-passes`). A
-/// check left with no trusted result reads as missing: on a
+/// Only results the gate trusts are read: a ran result by its recorded
+/// executor. A replay is an observation of no one
+/// (`an-outcome-is-observed-and-a-replay-says-it-is-one`): it counts only
+/// when a trusted ran pass under this run's limits and grant is recorded
+/// for its key (`a-replay-counts-only-through-a-trusted-pass-for-its-key`),
+/// and otherwise is unproven, for the round to run again with no replay.
+/// An unproven replay is named with its key and why no counted pass
+/// proves it, the first that holds of: no run of its key is recorded; its
+/// key ran only on another system; no result of its key is by a signer
+/// the branch counts, on a branch whose records are on its remote, or by
+/// a run the branch trusts, on one in a host's own files; no such result
+/// of its key was held to this run's limits; none so held was run under
+/// this run's grant; and no result the branch counts for its key is a
+/// pass. A check left with no trusted result reads as missing: on a
 /// branch whose records are on its remote, a check this run ran whose own
 /// result does not count there, signed with a key the branch's policy
 /// does not list, is missing until a result the gate counts settles it
-/// (87, S18), and no pass. There, `proven` names the tasks whose keys the
-/// candidate's tree bears out, the only ones signed (C.6): one it leaves
-/// out was signed by no one, so it is failed under its key, no pass
-/// (15), never missing. A pass the run kept no proof of never reaches
-/// it: the step moves it from the run's checks to those it left not run
-/// before anything is recorded, so it has no outcome here (114; record
-/// 0105; design D5 of the change `a-pass-nothing-proves-blames-no-one`).
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts`), and no pass.
+/// There, `proven` names the tasks whose keys the candidate's tree bears
+/// out, the only ones signed: one it leaves out was signed by no one, so
+/// it is failed under its key, no pass, never missing. A pass the run
+/// kept no proof of never reaches it: the step moves it from the run's
+/// checks to those it left not run before anything is recorded, so it has
+/// no outcome here (`a-check-the-run-did-not-judge-has-no-outcome`).
 ///
 /// A task a required check depends on that ran and failed, which the
 /// runner skipped the check for, is read under its own key exactly as a
-/// check is, and counted among those run (149, 16); the skipped check,
-/// which no run gave a key, is never read under one (38). The check is
+/// check is, and counted among those run
+/// (`a-task-that-failed-a-check-fails-it-under-its-own-key`); the skipped
+/// check, which no run gave a key, is never read under one. The check is
 /// failed by those of its tasks that read failed, named with them and
 /// with no key of its own. Where none reads failed and one is missing, so
-/// is the check's outcome, until the run is counted (87). Where every one
+/// is the check's outcome, until the run is counted. Where every one
 /// reads passed, as `flaky = "pass"` reads a key with a pass and a fail,
 /// nothing judged the check: it is unjudged, read as a check that could
-/// not run (114, 115).
+/// not run.
 ///
 /// Only results on the run's `system` are read, a pass on one system
-/// never standing for another (85, 69); a line that names no system is
-/// read as on `unnamed`, the host's own.
+/// never standing for another
+/// (`a-pass-on-one-system-never-stands-for-another`); a line that names no
+/// system is read as on `unnamed`, the host's own.
 ///
-/// 60, 114, record 0122 (design D8): a check the report leaves missing,
-/// and a check the run was given, of `given`, that the report names
-/// nowhere, has no outcome, [`NO_OUTCOME`], never a failed task; a
-/// required check the runner keeps out of its CI mode, by its own word in
-/// `kept_out`, is left without a result and is no pass, as before (15;
-/// ADR 0050), and so is a check the time limit cut off, in a run read as
-/// timed out (66). A tag of `given` names no check until the runner
-/// expands it, so the report is asked of no tag.
+/// A check the report leaves missing, and a check the run was given, of
+/// `given`, that the report names nowhere, has no outcome, [`NO_OUTCOME`],
+/// never a failed task (`a-check-the-run-did-not-judge-has-no-outcome`);
+/// a required check the runner keeps out of its CI mode, by its own word
+/// in `kept_out`, is left without a result and is no pass, as before, and
+/// so is a check the time limit cut off, in a run read as timed out. A tag
+/// of `given` names no check until the runner expands it, so the report is
+/// asked of no tag.
 pub fn read(
     report: &RunReport,
     results: &[ResultLine],
@@ -116,10 +121,11 @@ pub fn read(
     let flaky = rules.flaky;
     let trusted = |e: &Enforced| rules.trusts_run(&e.kind, e.confined);
     let on_system = |r: &ResultLine| r.system.as_deref().or(unnamed) == system;
-    // 78, 79: on a branch whose records are on its remote, a result counts
-    // through its signer and the claims that signer may make, and this
-    // run's own report counts once it is recorded signed; on one in a
-    // host's own files, through its executor.
+    // On a branch whose records are on its remote, a result counts through
+    // its signer and the claims that signer may make
+    // (`a-claim-counts-only-when-its-signer-may-make-it`), and this run's
+    // own report counts once it is recorded signed; on one in a host's own
+    // files, through its executor.
     let by_trusted = |r: &ResultLine| match (rules.signed, &r.executor) {
         (true, Some(e)) => r
             .signer
@@ -128,14 +134,14 @@ pub fn read(
         (false, Some(e)) => trusted(e),
         (_, None) => false,
     };
-    // 19, 138: on every branch, and only under this run's limits and grant.
+    // On every branch, and only under this run's limits and grant.
     let counts = |r: &ResultLine| {
         by_trusted(r)
             && r.executor
                 .as_ref()
                 .is_some_and(|e| same_limits(e, &report.executor))
     };
-    // Design D4: why no counted pass proves a replay of `task` at `key`.
+    // Why no counted pass proves a replay of `task` at `key`.
     let why_unproven = |task: &str, key: &str| -> &'static str {
         let ran: Vec<&ResultLine> = results
             .iter()
@@ -184,7 +190,7 @@ pub fn read(
     let mut missing = Vec::new();
     let mut passed = Vec::new();
     let (mut ran, mut replayed, mut saved_ms) = (0, 0, 0);
-    // 149: a task a check was failed by is read as the check would be.
+    // A task a check was failed by is read as the check would be.
     for t in report.tasks.iter().chain(&report.dependencies) {
         let recorded: Vec<&ResultLine> = results
             .iter()
@@ -215,8 +221,8 @@ pub fn read(
                     });
                     continue;
                 }
-                // Design D5: the time its key took when it last ran, read
-                // from the newest pass counted for it.
+                // The time its key took when it last ran, read from the
+                // newest pass counted for it.
                 saved_ms += recorded
                     .iter()
                     .filter(|r| r.outcome == Outcome::Pass)
@@ -246,7 +252,7 @@ pub fn read(
         if passes {
             passed.push(t.task.as_str());
         } else {
-            // 19: read as failed for holding both outcomes, so the
+            // Read as failed for holding both outcomes, so the
             // submitter is shown the result that contradicts this run's,
             // with the host that ran it. This run's own time and host are
             // its recorded line's, which the step reads.
@@ -270,7 +276,7 @@ pub fn read(
             failed.push(failed_task(&t.task, &t.hash, flaky));
         }
     }
-    // 149: a check its runner skipped for tasks it depends on that ran and
+    // A check its runner skipped for tasks it depends on that ran and
     // failed is failed by those that read failed.
     let read_failed: Vec<String> = failed.iter().map(|f| f.task.clone()).collect();
     let mut unjudged = Vec::new();
@@ -287,8 +293,8 @@ pub fn read(
                 ..failed_task(&skipped.task, "", None)
             });
         } else if skipped.by.iter().any(|b| missing.contains(b)) {
-            // 87, S18: the run is open again for a host whose results
-            // count, and the check is run again with it.
+            // The run is open again for a host whose results count, and
+            // the check is run again with it.
         } else if let Some(first) = skipped
             .by
             .first()
@@ -303,14 +309,14 @@ pub fn read(
                 key: None,
             });
         } else {
-            // 15: a task the check was failed by that the run gave no
+            // A task the check was failed by that the run gave no
             // result of leaves the check without one.
             failed.push(failed_task(&skipped.task, "", None));
         }
     }
-    // 15, ADR 0050: a required check the runner keeps out of its CI mode
-    // is left without a result, and no pass; so is one the time limit cut
-    // off, named as the limit left it in a run read as timed out (66).
+    // A required check the runner keeps out of its CI mode is left
+    // without a result, and no pass; so is one the time limit cut off,
+    // named as the limit left it in a run read as timed out.
     let mut none = Vec::new();
     for task in &report.missing {
         if report.kept_out.contains(task) || report.timed_out {
@@ -323,8 +329,8 @@ pub fn read(
             });
         }
     }
-    // Record 0122 (design D8): a check given the run that its report names
-    // nowhere has no outcome either.
+    // A check given the run that its report names nowhere has no outcome
+    // either.
     let named = |c: &str| {
         report.tasks.iter().any(|t| t.task == c)
             || report.dependencies.iter().any(|t| t.task == c)
@@ -361,13 +367,14 @@ pub fn read(
     }
 }
 
-/// Whether two runs were held to the same limits (83) and run under one
-/// grant (138): the executor, the memory, the network, the container
-/// engine, and what the executor let the run reach, so a key's results
-/// are weighed together, and a replay proven, only under one grant (19;
-/// rule core.34). Two results recorded with no grant are under one, and a
-/// result with none is under no grant a run records. The cores a run was
-/// given vary with the instance's load, so they are not one of them.
+/// Whether two runs were held to the same limits and run under one
+/// grant: the executor, the memory, the network, the container engine,
+/// and what the executor let the run reach, so a key's results are
+/// weighed together, and a replay proven, only under one grant
+/// (`a-keys-results-are-weighed-only-under-one-grant`). Two results
+/// recorded with no grant are under one, and a result with none is under
+/// no grant a run records. The cores a run was given vary with the
+/// instance's load, so they are not one of them.
 fn same_limits(a: &Enforced, b: &Enforced) -> bool {
     held_alike(a, b) && a.grant == b.grant
 }
@@ -389,11 +396,11 @@ mod tests {
         super::read(report, results, rules, None, None, None, &[])
     }
 
-    /// 60, 114, record 0122 (design D8): a check in the report's missing,
-    /// and a check the run was given that the report names nowhere, has no
-    /// outcome, saying the report holds none for it, and is never a failed
-    /// task; a required check the runner keeps out of its CI mode is left
-    /// without a result, as before; a tag given is asked of no report.
+    /// A check in the report's missing, and a check the run was given that
+    /// the report names nowhere, has no outcome, saying the report holds
+    /// none for it, and is never a failed task; a required check the
+    /// runner keeps out of its CI mode is left without a result, as before;
+    /// a tag given is asked of no report.
     #[test]
     fn a_check_the_report_holds_nothing_for_has_no_outcome() {
         let pass = report(Source::Ran { host: "h".into() }, enforced("open", false));
@@ -437,11 +444,10 @@ mod tests {
         assert!(v.passed && v.none.is_empty(), "{v:?}");
     }
 
-    /// Design D5 (the telemetry spec's "A replay saves its key's last
-    /// time"): a replay saves the time its key took at its newest counted
-    /// pass by `at`, wherever that pass is in the log; one whose counted
-    /// pass recorded no time saves nothing, and one no counted pass proves
-    /// is unproven and saves nothing.
+    /// A replay saves the time its key took at its newest counted pass by
+    /// `at`, wherever that pass is in the log; one whose counted pass
+    /// recorded no time saves nothing, and one no counted pass proves is
+    /// unproven and saves nothing.
     #[test]
     fn a_replay_saves_the_time_its_key_last_took() {
         let replays = ["a:test", "b:test", "c:test"];
@@ -484,7 +490,7 @@ mod tests {
         assert_eq!(v.replayed, 3);
     }
 
-    /// The tasks a verdict reads unproven (108).
+    /// The tasks a verdict reads unproven.
     fn unproven(v: &Verdict) -> Vec<&str> {
         v.unproven.iter().map(|u| u.task.as_str()).collect()
     }
@@ -552,8 +558,8 @@ mod tests {
         }
     }
 
-    /// Clause 119: a runner's time and attempts decide
-    /// nothing; a pass tried twice is a pass, not a flake (19).
+    /// A runner's time and attempts decide nothing; a pass tried twice is
+    /// a pass, not a flake (`a-runners-own-figures-are-shown-and-never-read`).
     #[test]
     fn a_runners_detail_decides_nothing() {
         let plain = report(Source::Ran { host: "h".into() }, enforced("sandbox", false));
@@ -610,13 +616,11 @@ mod tests {
         assert_eq!((back.took_ms, back.attempts), (None, None));
     }
 
-    /// 108 (design D4 of `a-signed-run-without-a-sandbox-proves-its-
-    /// passes`), the run-signing spec's "Each why": five replays read
-    /// against results holding, in turn, no run of the first key, a run of
-    /// the second on another system alone, a run of the third by an
-    /// executor or signer the branch does not count, a trusted run of the
-    /// fourth held to other limits, and a counted fail of the fifth, are
-    /// each unproven with their key and why.
+    /// Five replays read against results holding, in turn, no run of the
+    /// first key, a run of the second on another system alone, a run of
+    /// the third by an executor or signer the branch does not count, a
+    /// trusted run of the fourth held to other limits, and a counted fail
+    /// of the fifth, are each unproven with their key and why.
     #[test]
     fn an_unproven_replay_says_why_by_its_key() {
         let replays = ["a:test", "b:test", "c:test", "d:test", "e:test"];
@@ -707,7 +711,7 @@ mod tests {
 
         // A branch whose records are on its remote, counting `box`'s
         // signed results held to this run's limits, as `d:test`'s pass is
-        // there, so it proves it (19).
+        // there, so it proves it.
         let signed = Rules {
             trust: vec!["box".into()],
             signed: true,
@@ -734,9 +738,10 @@ mod tests {
         );
     }
 
-    /// 28: a result from an executor the gate does not trust never
-    /// satisfies it; a replay counts only through a trusted pass recorded
-    /// for its key (108), and is otherwise unproven.
+    /// A result from an executor the gate does not trust never satisfies
+    /// it; a replay counts only through a trusted pass recorded for its key,
+    /// and is otherwise unproven
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
     #[test]
     fn only_trusted_results_are_read() {
         let ran = |kind| report(Source::Ran { host: "h".into() }, enforced(kind, false));
@@ -755,7 +760,7 @@ mod tests {
         let proven = read(&replay, &[pass("open")], &rules(&["open"]));
         assert!(proven.passed && proven.unproven.is_empty());
         // A pass by an executor the gate does not trust proves nothing,
-        // and neither does an earlier replay (core.9).
+        // and neither does an earlier replay.
         assert_eq!(
             unproven(&read(&replay, &[pass("open")], &rules(&["sandbox"]))),
             ["a:test"]
@@ -767,7 +772,7 @@ mod tests {
         );
 
         // An untrusted fail at the key is not read either; nor is a
-        // trusted one from runs held to other limits (19).
+        // trusted one from runs held to other limits.
         let open_fail = recorded(
             ResultKind::Ran,
             Some(enforced("open", false)),
@@ -797,9 +802,9 @@ mod tests {
         assert!(!read(&ran("sandbox"), &[sandbox_fail], &rules(&["sandbox"])).passed);
     }
 
-    /// 19: a key's fail under one run's limits and its pass under
-    /// another's are not flaky; under the same limits they are, whatever
-    /// cores each was given.
+    /// A key's fail under one run's limits and its pass under another's
+    /// are not flaky; under the same limits they are, whatever cores each
+    /// was given (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`).
     #[test]
     fn a_key_is_flaky_only_under_the_same_limits() {
         let docker = Enforced {
@@ -845,13 +850,11 @@ mod tests {
         }
     }
 
-    /// 19, 138, rule core.34 (the check-grant spec's "A fail under a
-    /// narrower profile", "A fail under the same grant", "A branch whose
-    /// state is on its remote", "An old fail" and "Two old lines"): a key's
-    /// fail is weighed against a run's pass only under the run's grant, on
-    /// a signed branch as on a host's own; a fail recorded with no grant is
-    /// weighed with no run that records one, and two lines recorded with
-    /// none are weighed together as before.
+    /// A key's fail is weighed against a run's pass only under the run's
+    /// grant, on a signed branch as on a host's own; a fail recorded with
+    /// no grant is weighed with no run that records one, and two lines
+    /// recorded with none are weighed together as before
+    /// (`a-keys-results-are-weighed-only-under-one-grant`).
     #[test]
     fn a_key_is_flaky_only_under_the_same_grant() {
         let sandbox = |grant| granted(enforced("sandbox", false), grant);
@@ -909,10 +912,11 @@ mod tests {
         assert!(read(&run(None), &both, &flaky(&["sandbox"], Flaky::Pass)).passed);
     }
 
-    /// 108, 138 (the check-grant spec's "A replay under another grant"):
-    /// on a branch in a host's own files and on a signed one, a replay
+    /// On a branch in a host's own files and on a signed one, a replay
     /// whose only counted pass is under another grant is unproven, and one
-    /// with a pass under its own grant is proven.
+    /// with a pass under its own grant is proven
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key` and
+    /// `a-keys-results-are-weighed-only-under-one-grant`).
     #[test]
     fn a_replay_is_proven_only_by_a_pass_under_its_grant() {
         let open = |grant| granted(enforced("open", false), grant);
@@ -939,12 +943,12 @@ mod tests {
         }
     }
 
-    /// 108, 138 (the check-grant spec's "Another grant" and "Other limits
-    /// on a signed branch"): a replay whose key holds a counted pass held
-    /// to the run's limits under another grant is unproven for its grant,
-    /// on a branch in a host's own files and on a signed one; one whose key
-    /// holds only a counted signer's pass held to other limits, for its
-    /// limits.
+    /// A replay whose key holds a counted pass held to the run's limits
+    /// under another grant is unproven for its grant, on a branch in a
+    /// host's own files and on a signed one; one whose key holds only a
+    /// counted signer's pass held to other limits, for its limits
+    /// (`a-replay-counts-only-through-a-trusted-pass-for-its-key` and
+    /// `a-keys-results-are-weighed-only-under-one-grant`).
     #[test]
     fn an_unproven_replay_names_another_grant() {
         let open = |grant| granted(enforced("open", false), grant);
@@ -983,10 +987,10 @@ mod tests {
         assert_eq!(why(&v), [limits]);
     }
 
-    /// 19, 83, record 0072 (the check-grant spec's "Another network"): on
-    /// a branch whose state is on its remote, a counted signer's fail of a
-    /// key held to no network is not weighed against a run held to
-    /// `network = "localhost"` that passes it.
+    /// On a branch whose state is on its remote, a counted signer's fail of
+    /// a key held to no network is not weighed against a run held to
+    /// `network = "localhost"` that passes it
+    /// (`a-flaky-key-reads-as-the-policy-says-whatever-came-first`).
     #[test]
     fn a_signed_key_is_weighed_only_under_the_runs_limits() {
         let localhost = Enforced {
@@ -1017,9 +1021,9 @@ mod tests {
         assert!(!read(&run, &results, &signed_by_box(Flaky::Fail)).passed);
     }
 
-    /// 19: a task read as failed for its key holding a pass and a fail
-    /// names what this run observed and the newest result that says
-    /// otherwise; one that failed on its own names neither.
+    /// A task read as failed for its key holding a pass and a fail names
+    /// what this run observed and the newest result that says otherwise;
+    /// one that failed on its own names neither.
     #[test]
     fn a_flaky_task_names_the_result_it_contradicts() {
         let rules = rules(&["sandbox"]);
@@ -1059,8 +1063,9 @@ mod tests {
         assert_eq!(v.failed[0].flaky, None);
     }
 
-    /// 85, 86, 69: a pass on one system never stands for another, and a
-    /// line that names no system is the host's own.
+    /// A pass on one system never stands for another
+    /// (`a-pass-on-one-system-never-stands-for-another`), and a line that
+    /// names no system is the host's own.
     #[test]
     fn a_pass_on_one_system_proves_nothing_on_another() {
         let replay = report(
@@ -1130,10 +1135,10 @@ mod tests {
         assert_eq!(v.failed[0].system.as_deref(), Some("linux-arm64"));
     }
 
-    /// 87, 28; S18: on a branch whose records are on its remote, a check
-    /// this run ran whose own result does not count, signed with a key the
-    /// branch does not list, is missing and no pass, never failed; a
-    /// result the gate counts settles it.
+    /// On a branch whose records are on its remote, a check this run ran
+    /// whose own result does not count, signed with a key the branch does
+    /// not list, is missing and no pass, never failed; a result the gate
+    /// counts settles it (`a-run-counts-only-through-a-signer-the-gate-trusts`).
     #[test]
     fn a_check_with_no_counted_result_is_missing_never_failed() {
         let r = Rules {
@@ -1195,9 +1200,9 @@ mod tests {
         }
     }
 
-    /// 149, 16: a task a check was failed by is read under its own key
-    /// and counted among the run's; the check is failed by it, with no
-    /// key of its own.
+    /// A task a check was failed by is read under its own key and counted
+    /// among the run's; the check is failed by it, with no key of its own
+    /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
     #[test]
     fn a_check_is_failed_by_the_task_it_depends_on() {
         let v = read(&failed_by(enforced("open", false)), &[], &rules(&["open"]));
@@ -1217,8 +1222,8 @@ mod tests {
         assert!(v.unjudged.is_empty() && v.missing.is_empty());
     }
 
-    /// 149, 19: a dependency whose key holds a trusted pass, under
-    /// `flaky = "fail"`, is flaky, naming the pass, and fails the check.
+    /// A dependency whose key holds a trusted pass, under `flaky = "fail"`,
+    /// is flaky, naming the pass, and fails the check.
     #[test]
     fn a_flaky_dependency_read_as_failed_fails_the_check() {
         let open = enforced("open", false);
@@ -1230,9 +1235,9 @@ mod tests {
         assert_eq!(v.failed[1].failed_by, ["api:integration"]);
     }
 
-    /// 149, 114: the same under `flaky = "pass"` reads the dependency
-    /// passed, so nothing judged the check: unjudged, saying why, and
-    /// nothing failed.
+    /// The same under `flaky = "pass"` reads the dependency passed, so
+    /// nothing judged the check: unjudged, saying why, and nothing failed
+    /// (`a-check-the-run-did-not-judge-has-no-outcome`).
     #[test]
     fn a_flaky_dependency_read_as_passed_leaves_the_check_unjudged() {
         let open = enforced("open", false);
@@ -1252,8 +1257,8 @@ mod tests {
         );
     }
 
-    /// 149, 19, 83: a dependency's pass under other limits is not
-    /// weighed with its fail, so the check is failed by it.
+    /// A dependency's pass under other limits is not weighed with its
+    /// fail, so the check is failed by it.
     #[test]
     fn a_dependencys_pass_under_other_limits_is_not_weighed() {
         let docker = Enforced {
@@ -1272,10 +1277,10 @@ mod tests {
         assert_eq!(v.failed[1].failed_by, ["api:integration"]);
     }
 
-    /// 149, 87, S18: on a branch whose records are on its remote, a
-    /// dependency whose result no listed key signed is missing, and the
-    /// check is named nowhere until the run is counted; one whose key the
-    /// tree did not bear out is failed under it, and fails the check (C.6).
+    /// On a branch whose records are on its remote, a dependency whose
+    /// result no listed key signed is missing, and the check is named
+    /// nowhere until the run is counted; one whose key the tree did not
+    /// bear out is failed under it, and fails the check.
     #[test]
     fn a_dependency_with_no_counted_result_is_missing_and_names_no_check() {
         let r = Rules {
@@ -1310,7 +1315,7 @@ mod tests {
         assert_eq!(v.failed[1].failed_by, ["api:integration"]);
     }
 
-    /// 149: a check failed by two, one read failed and one read passed,
+    /// A check failed by two, one read failed and one read passed,
     /// is failed by the first alone.
     #[test]
     fn a_check_failed_by_two_names_those_read_failed() {
@@ -1331,8 +1336,8 @@ mod tests {
         assert_eq!(v.failed[1].failed_by, ["api:integration"]);
     }
 
-    /// 149, 38: the skipped check's own key is never read: a pass or a
-    /// fail recorded under its name makes it neither flaky nor passed.
+    /// The skipped check's own key is never read: a pass or a fail
+    /// recorded under its name makes it neither flaky nor passed.
     #[test]
     fn the_skipped_checks_own_key_is_never_read() {
         let open = enforced("open", false);

@@ -1,7 +1,6 @@
-//! 153: the hook that links a span testing a combination to the trace each
-//! of its submissions kept (design D5 of
-//! `a-sluice-command-shows-inside-its-callers-trace`; rule core.53). The
-//! core names no backend (record 0014), so it hands each kept context, as
+//! The hook that links a span testing a combination to the trace each of
+//! its submissions kept (`a-round-links-to-each-submissions-trace-context`).
+//! The core names no telemetry backend, so it hands each kept context, as
 //! the text its record keeps, to a function the binary sets once as its
 //! telemetry starts sending traces. Until one is set it does nothing.
 

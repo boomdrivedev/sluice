@@ -1,9 +1,9 @@
 //! `sluice overview`: every branch's queue at a glance, for a person, a
-//! pane or a status line (26, 49; ADR 0023). A reader only: it releases,
-//! counts and writes nothing (rules core.11, core.14), so `sluice
-//! previews`' own tidying is left to it. A watch writes nothing: it
-//! follows the reader's document sluice's host process writes (129, 135),
-//! and ends where the repository has no sluice (ADR 0056).
+//! pane or a status line. A reader only: it releases, counts and writes
+//! nothing (`a-read-of-sluice-changes-nothing`), so `sluice previews`' own
+//! tidying is left to it. A watch writes nothing: it follows the reader's
+//! document sluice's host process writes, and ends where the repository
+//! has no sluice.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -19,23 +19,22 @@ use crate::exec::Host;
 use crate::preview::preview_json;
 use crate::{hashes, held_line, progress, sessions_json, telemetry, Across, Names, PullRequests};
 
-/// 137, design D5: how the overview reads the pull requests into each
-/// branch this host follows and another host takes in.
+/// How the overview reads the pull requests into each branch this host
+/// follows and another host takes in.
 #[derive(Clone, Copy)]
 pub enum Follows<'a> {
     /// As `sluice status` reads them, each one due asked of GitHub at the
     /// host's one bound: a one-shot overview's.
     Asked(&'a dyn PullRequests),
     /// As the host last kept them, GitHub asked nothing: a reader's
-    /// document's, read again only once what the host keeps of them moved
-    /// (129; rules core.25, core.31).
+    /// document's, read again only once what the host keeps of them moved.
     Kept(&'a dyn PullRequests),
 }
 
 /// Every branch's part, and the whole document as `--json` prints it,
 /// asking no remote: every branch read as the host holds it since the last
-/// ask (129), with the pull requests into it the host follows, read as
-/// `follows` says (137).
+/// ask, with the pull requests into it the host follows, read as
+/// `follows` says.
 fn document_held(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -44,10 +43,10 @@ fn document_held(
 ) -> Result<(Vec<BranchView>, serde_json::Value)> {
     let branches = s.overview(host.default_branch()?.as_ref())?;
     let mut views = serde_json::to_value(&branches)?;
-    // 137, design D5: each branch with pull requests the host follows and
-    // another host takes in carries them, as `sluice status` gives them; one
-    // this host has no records of is listed with its empty queue, as status
-    // shows it, after the others.
+    // Each branch with pull requests the host follows and another host
+    // takes in carries them, as `sluice status` gives them; one this host
+    // has no records of is listed with its empty queue, as status shows it,
+    // after the others.
     let names: Vec<String> = branches.iter().map(|b| b.branch.clone()).collect();
     for (branch, a) in followed(s, clock, follows, &names) {
         let views = views.as_array_mut().expect("the branches are a list");
@@ -65,7 +64,7 @@ fn document_held(
         views[at]["pull_requests"] = serde_json::to_value(&a.pull_requests)?;
     }
     let mut sessions = sessions_json(&s.session_places()?, &s.held()?);
-    // ADR 0035: each worktree's session run going, from the host's state;
+    // Each worktree's session run going, from the host's state;
     // a run in another repository counts only in `room`.
     let runs = s.seams().tests.session_runs()?;
     for w in &mut sessions {
@@ -98,12 +97,11 @@ fn document_held(
     Ok((branches, doc))
 }
 
-/// 71, 150 (record 0123; design D12, D13): the host's room as the overview
-/// gives it, the runs waiting by kind, whose turn the next contested run
-/// is and each repository's runs under test and waiting beside the count,
-/// and sluice's host process, `{version, pid, since, daemon}`, both read from the
-/// host process where one answers: where none does, nothing waits and the
-/// process is `null`.
+/// The host's room as the overview gives it, the runs waiting by kind,
+/// whose turn the next contested run is and each repository's runs under
+/// test and waiting beside the count, and sluice's host process,
+/// `{version, pid, since, daemon}`, both read from the host process where
+/// one answers: where none does, nothing waits and the process is `null`.
 pub(crate) fn room_and_process(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -178,12 +176,12 @@ pub(crate) fn room_line(room: &serde_json::Value) -> Option<String> {
     Some(line)
 }
 
-/// 137, design D5: each branch's pull requests the host follows and
-/// another host takes in, by branch, read as `follows` says: the overview's
-/// branches and every branch the default branch's policy takes pull
-/// requests on. A one-shot read that fails is warned of, as `sluice status`
-/// warns of it, and its branch shown without them; a reader's tick shows
-/// it without them and says nothing, since the next one-shot read says it.
+/// Each branch's pull requests the host follows and another host takes in,
+/// by branch, read as `follows` says: the overview's branches and every
+/// branch the default branch's policy takes pull requests on. A one-shot
+/// read that fails is warned of, as `sluice status` warns of it, and its
+/// branch shown without them; a reader's tick shows it without them and
+/// says nothing, since the next one-shot read says it.
 fn followed(
     s: &Sluice<'_>,
     clock: &dyn Clock,
@@ -219,8 +217,7 @@ fn followed(
     out
 }
 
-/// A one-shot overview (129; the change `sluice-host-answers-every-read`,
-/// design D3, D6): the records as `sluice host` holds them after its
+/// A one-shot overview: the records as `sluice host` holds them after its
 /// current reading, asking no remote, and the pull requests it follows as
 /// it last kept them: the document that a subscription gets too, which
 /// says `"set_up": false` where the repository has no sluice. A watch is
@@ -244,14 +241,13 @@ pub fn run(
 }
 
 /// Whether `doc`, an overview document, says its repository has no
-/// sluice: `"set_up": false` (129).
+/// sluice: `"set_up": false`.
 pub fn no_sluice(doc: &serde_json::Value) -> bool {
     doc.get("set_up") == Some(&serde_json::Value::Bool(false))
 }
 
 /// `doc` but for the time it was read: what `sluice host` sends again,
-/// and a watch prints again, only when it changes (the change
-/// `sluice-host-answers-every-read`, design D6).
+/// and a watch prints again, only when it changes.
 pub fn untimed(doc: &serde_json::Value) -> serde_json::Value {
     let mut doc = doc.clone();
     if let Some(o) = doc.as_object_mut() {
@@ -261,28 +257,27 @@ pub fn untimed(doc: &serde_json::Value) -> serde_json::Value {
 }
 
 /// `doc` as a reader writes it: naming its tick, the pause between its
-/// reads, in whole seconds, so a forecast can tell whether it keeps it
-/// (64, 129).
+/// reads, in whole seconds, so a forecast can tell whether it keeps it.
 pub(crate) fn ticked(mut doc: serde_json::Value, tick: Duration) -> serde_json::Value {
     doc["tick"] = tick.as_secs().into();
     doc
 }
 
 /// What a watch last asked of whether the repository has sluice: the tips
-/// the host held, and whether any held the policy (129).
+/// the host held, and whether any held the policy.
 pub(crate) struct Asked {
     tips: Vec<sluice_seams::Rev>,
     holds: bool,
 }
 
-/// The reader's document of one pass, asking no remote: every branch
-/// read as the host holds it since the pass's own ask (129, 135). The
-/// overview says `"set_up": false` where the records list no branch and
-/// no branch the host holds, its own or a remote's as last fetched, has
-/// the policy. The policy is looked for again only once the tips the host
-/// holds, or the records' list of branches, changed since `asked`: a list
-/// with a branch in it forgets what was asked, so its emptying asks again.
-/// A check of the branches that fails is a read it could not make (133).
+/// The reader's document of one pass, asking no remote: every branch read
+/// as the host holds it since the pass's own ask. The overview says
+/// `"set_up": false` where the records list no branch and no branch the
+/// host holds, its own or a remote's as last fetched, has the policy. The
+/// policy is looked for again only once the tips the host holds, or the
+/// records' list of branches, changed since `asked`: a list with a branch
+/// in it forgets what was asked, so its emptying asks again. A check of
+/// the branches that fails is a read it could not make.
 pub(crate) fn read_held(
     s: &Sluice<'_>,
     host: &dyn Host,
@@ -297,8 +292,8 @@ pub(crate) fn read_held(
     Ok(doc)
 }
 
-/// 129, 137: what a pass reads of what an overview says, with no overview
-/// built: each request this host follows into `records`, the branches the
+/// What a pass reads of what an overview says, with no overview built:
+/// each request this host follows into `records`, the branches the
 /// records list, or a branch the forge's requests name, read as it falls
 /// due, and whether the repository has no sluice, as [`read_held`] reads
 /// it. A pass reads no branch's view, its log or its policy, for it,
@@ -315,10 +310,10 @@ pub(crate) fn pass_reads(
     Ok(!set_up(host, !records.is_empty(), asked)?)
 }
 
-/// 129: whether the repository has sluice: records that list a branch,
-/// else a tip the host holds with the policy, looked for again only once
-/// the tips changed since `asked`. A list with a branch in it forgets what
-/// was asked, so its emptying asks again.
+/// Whether the repository has sluice: records that list a branch, else a
+/// tip the host holds with the policy, looked for again only once the tips
+/// changed since `asked`. A list with a branch in it forgets what was
+/// asked, so its emptying asks again.
 fn set_up(host: &dyn Host, listed: bool, asked: &mut Option<Asked>) -> Result<bool> {
     if listed {
         *asked = None;
@@ -350,8 +345,9 @@ fn write_overview(
         .unwrap_or_default();
     let mut gone = Vec::new();
     for b in branches {
-        // 26: a branch that could not be read is shown with the refusal,
-        // in its words, and nothing read of it.
+        // A branch that could not be read is shown with the refusal, in its
+        // words, and nothing read of it
+        // (`a-branch-that-cannot-be-read-is-refused-alone`).
         if let Some(why) = &b.unread {
             writeln!(
                 out,
@@ -364,8 +360,8 @@ fn write_overview(
             continue;
         }
         let places = held_places(&b.branch, Some(b), doc);
-        // 105, record 0091: a branch gone with nothing of it to watch is
-        // named apart, after the branches it lands on.
+        // A branch gone with nothing of it to watch is named apart, after
+        // the branches it lands on.
         if b.gone && nothing_to_watch(b, &places) {
             gone.push(b.branch.as_str());
             continue;
@@ -388,7 +384,7 @@ fn write_overview(
         if let Some(hold) = &b.held {
             writeln!(out, "  {}", held_line(&b.branch, hold))?;
         }
-        // 80, 129: its records as last fetched, and why.
+        // Its records as last fetched, and why.
         if let Some(why) = &b.stale {
             writeln!(out, "  {why}: shown as last fetched")?;
         }
@@ -399,7 +395,7 @@ fn write_overview(
             if !matches!(c.state, CandidateState::Testing) {
                 continue;
             }
-            // ADR 0042: how far it has got, as of when the overview was read.
+            // How far it has got, as of when the overview was read.
             writeln!(
                 out,
                 "  {}",
@@ -414,15 +410,15 @@ fn write_overview(
     if !gone.is_empty() {
         writeln!(out, "gone, nothing queued or recent: {}", gone.join(", "))?;
     }
-    // 123: a worktree's or a preview's held place whose branch has no
-    // records is named all the same; 137: so are the pull requests into it
-    // the host follows.
+    // A worktree's or a preview's held place whose branch has no records
+    // is named all the same; so are the pull requests into it the host
+    // follows.
     for branch in unlisted_branches(branches, doc) {
         writeln!(out, "{branch} · no records")?;
         write_held_places(&held_places(&branch, None, doc), out)?;
         write_across(doc, &branch, out)?;
     }
-    // 77, 107: the hosts serving a remote, by their last sign of life.
+    // The hosts serving a remote, by their last sign of life.
     for h in doc["hosts"].as_array().map_or(&[][..], Vec::as_slice) {
         let mut line = format!(
             "host {}  {}  {}  {} held",
@@ -439,7 +435,7 @@ fn write_overview(
         writeln!(out, "{line}")?;
     }
     let sessions = doc["sessions"].as_array().map_or(&[][..], Vec::as_slice);
-    // ADR 0035: agents' checks, as load on the host, never as submissions.
+    // Agents' checks, as load on the host, never as submissions.
     for w in sessions {
         let run = &w["run"];
         if run.is_null() {
@@ -487,9 +483,8 @@ fn write_overview(
     Ok(())
 }
 
-/// 137, design D5: the pull requests into `branch` the host follows and
-/// another host takes in, as the document carries them; `None` where it
-/// carries none.
+/// The pull requests into `branch` the host follows and another host
+/// takes in, as the document carries them; `None` where it carries none.
 fn across_in(doc: &serde_json::Value, branch: &str) -> Option<Across> {
     let view = doc["branches"]
         .as_array()?
@@ -501,8 +496,8 @@ fn across_in(doc: &serde_json::Value, branch: &str) -> Option<Across> {
     })
 }
 
-/// 137, design D5: under `branch`, the pull requests the host follows and
-/// another host takes in, as `sluice status <branch>` words them.
+/// Under `branch`, the pull requests the host follows and another host
+/// takes in, as `sluice status <branch>` words them.
 fn write_across(doc: &serde_json::Value, branch: &str, out: &mut dyn Write) -> Result<()> {
     if let Some(a) = across_in(doc, branch) {
         writeln!(out, "  {}", a.heading(branch))?;
@@ -513,8 +508,8 @@ fn write_across(doc: &serde_json::Value, branch: &str, out: &mut dyn Write) -> R
     Ok(())
 }
 
-/// 105, record 0091: a branch that is gone, by the revision its records
-/// last saw, as the overview and `sluice status` head it.
+/// A branch that is gone, by the revision its records last saw, as the
+/// overview and `sluice status` head it.
 pub fn gone_line(branch: &str, at: Option<&sluice_seams::Rev>) -> String {
     match at {
         Some(at) => format!("{branch} is gone, last at {}", at.short()),
@@ -522,9 +517,9 @@ pub fn gone_line(branch: &str, at: Option<&sluice_seams::Rev>) -> String {
     }
 }
 
-/// 105, record 0091: nothing of a branch a person watches its queue for:
-/// nothing queued, under test or recent, no hold, no held place, no
-/// refused write and no read refused.
+/// Nothing of a branch a person watches its queue for: nothing queued,
+/// under test or recent, no hold, no held place, no refused write and no
+/// read refused.
 fn nothing_to_watch(b: &BranchView, places: &[HeldPlace]) -> bool {
     b.depth == 0
         && b.submissions.is_empty()
@@ -536,8 +531,8 @@ fn nothing_to_watch(b: &BranchView, places: &[HeldPlace]) -> bool {
         && places.is_empty()
 }
 
-/// 123: a place of a branch held because its release failed and tried
-/// no more, as the overview names it.
+/// A place of a branch held because its release failed and tried no
+/// more, as the overview names it.
 struct HeldPlace {
     /// `sluice/try/main/48`, `worktree /work/app/unit-a` or `preview docs`.
     name: String,
@@ -628,8 +623,8 @@ fn last_line(text: &str) -> String {
         .to_string()
 }
 
-/// 123: each held place in two lines, as the round says a hold: what
-/// failed, then how to run its release again or free it without.
+/// Each held place in two lines, as the round says a hold: what failed,
+/// then how to run its release again or free it without.
 fn write_held_places(places: &[HeldPlace], out: &mut dyn Write) -> Result<()> {
     for p in places {
         let on = p
@@ -665,9 +660,8 @@ fn write_held_places(places: &[HeldPlace], out: &mut dyn Write) -> Result<()> {
 /// How many of a branch's refused writes the overview shows under it.
 const REFUSED_SHOWN: usize = 3;
 
-/// 148: a line for each of the branch's standing causes of refused writes,
-/// newest first and at most three, then how many more and where they are
-/// (design D6).
+/// A line for each of the branch's standing causes of refused writes,
+/// newest first and at most three, then how many more and where they are.
 fn write_refused_writes(branch: &str, causes: &[RefusedWrite], out: &mut dyn Write) -> Result<()> {
     for c in causes.iter().take(REFUSED_SHOWN) {
         let writes = match c.times {
@@ -695,9 +689,9 @@ fn write_refused_writes(branch: &str, causes: &[RefusedWrite], out: &mut dyn Wri
 /// How many characters of a refused write's command a line shows.
 const COMMAND_SHOWN: usize = 100;
 
-/// 148: a refused write's command as a line shows it: its first line, cut
-/// after a hundred characters, `…` where anything of it is left out
-/// (design D5, D6). `--json` carries it whole.
+/// A refused write's command as a line shows it: its first line, cut
+/// after a hundred characters, `…` where anything of it is left out.
+/// `--json` carries it whole.
 pub(crate) fn command_line(command: &str) -> String {
     let mut lines = command.lines();
     let first = lines.next().unwrap_or_default();
@@ -708,8 +702,8 @@ pub(crate) fn command_line(command: &str) -> String {
     shown
 }
 
-/// ADR 0035: the clause a branch's counts line ends with when agents'
-/// checks hold its queue back; empty otherwise.
+/// The clause a branch's counts line ends with when agents' checks hold
+/// its queue back; empty otherwise.
 pub fn held_back(room: Option<&Room>, b: &BranchView) -> String {
     let queued = b
         .submissions
@@ -730,8 +724,9 @@ pub fn held_clause(room: Option<&Room>, queued: usize, testing: usize, window: u
     }
 }
 
-/// Each submission a branch's lines may name (26): one in its chain by
-/// its record, one its recent lines name by its subject, else the
+/// Each submission a branch's lines may name, beside its number
+/// (`an-entry-is-shown-by-its-number-and-its-subject`): one in its chain
+/// by its record, one its recent lines name by its subject, else the
 /// worktree it came from; one a document gives neither for, by its
 /// number alone.
 fn branch_names(b: &BranchView) -> Names {
@@ -748,7 +743,7 @@ fn branch_names(b: &BranchView) -> Names {
     names
 }
 
-/// One recent log line, as text, its submissions by `names` (26).
+/// One recent log line, as text, its submissions by `names`.
 fn recent_line(r: &serde_json::Value, names: &Names) -> String {
     let at = r["at"].as_str().unwrap_or("");
     let ids = |v: &serde_json::Value| -> Vec<u64> {
@@ -765,7 +760,7 @@ fn recent_line(r: &serde_json::Value, names: &Names) -> String {
             "{at}  landed {} as {}{}",
             named(&ids(&r["ids"])),
             short(&r["to"]),
-            // 140: with no check run.
+            // Landed beside the queue, with no check run.
             if r["beside"] == true {
                 " beside the queue"
             } else {

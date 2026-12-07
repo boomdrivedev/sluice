@@ -1,6 +1,5 @@
-//! `sluice host` runs a session's command (the change
-//! `sluice-host-runs-a-sessions-checks`, design D1 to D4;
-//! `clients-never-fetch-or-start-a-tool@8aa9c57f19b2`,
+//! `sluice host` runs a session's
+//! command (`clients-never-fetch-or-start-a-tool@8aa9c57f19b2`,
 //! `workers-end-with-their-owner@292e869158d6`,
 //! `nothing-detached@f807c7f5fcea`).
 //!
@@ -46,8 +45,8 @@ use super::Hosting;
 use crate::{Cli, Command};
 
 /// How long `sluice exec`'s call waits between two looks at its run: how
-/// soon a run's output reaches its client (design D1). Any other command
-/// pauses as it paused in its own process, its tick ([`crate::tick`]).
+/// soon a run's output reaches its client. Any other command pauses as it
+/// paused in its own process, its tick ([`crate::tick`]).
 const STREAM: Duration = Duration::from_millis(200);
 
 /// Whether `request` is a session's command that `sluice host` runs.
@@ -69,11 +68,11 @@ struct Call {
     folder: PathBuf,
     caller: BTreeMap<String, String>,
     run_env: BTreeMap<String, String>,
-    /// The command's own telemetry choices (rule core.53).
+    /// The command's own telemetry choices.
     otel: crate::telemetry::Choices,
     json: bool,
     /// `sluice equip` equips the worktree that holds its folder, so its
-    /// binding is opened from the worktree's top (147).
+    /// binding is opened from the worktree's top.
     equip: bool,
     cli: Cli,
 }
@@ -172,7 +171,7 @@ fn call_of(request: Request) -> Option<Call> {
         ),
         _ => return None,
     };
-    // 153: the command's span nests in its caller's trace.
+    // The command's span nests in its caller's trace.
     let trace = crate::telemetry::Caller::read(caller.iter());
     Some(Call {
         folder,
@@ -194,10 +193,10 @@ fn call_of(request: Request) -> Option<Call> {
     })
 }
 
-/// Answer the session's command `request` on its connection (design D1
-/// to D4): the lines it writes as they come, then its `output`; nothing
-/// more where the client closed the connection or the host process stops.
-/// A panic of the command answers its words.
+/// Answer the session's command `request` on its connection: the lines it
+/// writes as they come, then its `output`; nothing more where the client
+/// closed the connection or the host process stops. A panic of the command
+/// answers its words.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
@@ -210,7 +209,7 @@ pub(crate) async fn answer(
     };
     let json = call.json;
     // `sluice equip` equips the worktree that holds its folder, from any
-    // folder of it (147): its binding is opened from the worktree's top.
+    // folder of it: its binding is opened from the worktree's top.
     let dir = match call.equip {
         true => {
             let folder = call.folder.clone();
@@ -261,11 +260,11 @@ pub(crate) async fn answer(
 }
 
 /// Send the command's answers to its client as they come, then its
-/// `output` (design D1 to D4). Where the client closed its side, as its
-/// Ctrl-C does, the command's token `stopped` is cancelled, and what it
-/// says of its stop still reaches the client with its `output`. Where the
-/// client is gone, or the host process stops (`stop`, the parent of
-/// `stopped`), the command is stopped and no `output` is sent.
+/// `output`. Where the client closed its side, as its Ctrl-C does, the
+/// command's token `stopped` is cancelled, and what it says of its stop
+/// still reaches the client with its `output`. Where the client is gone, or
+/// the host process stops (`stop`, the parent of `stopped`), the command is
+/// stopped and no `output` is sent.
 async fn relay(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     mut sent: mpsc::UnboundedReceiver<Answer>,
@@ -310,11 +309,10 @@ async fn relay(
     super::send(writer, &Answer::Output(output)).await
 }
 
-/// The command's one call (design D1, D2): bind the folder as the host
-/// holds the repository, and run the command's code with the caller's
-/// folder, session and run variables standing for the host process's own,
-/// each line it writes sent as it comes. The binding is dropped before it
-/// returns.
+/// The command's one call: bind the folder as the host holds the
+/// repository, and run the command's code with the caller's folder, session
+/// and run variables standing for the host process's own, each line it
+/// writes sent as it comes. The binding is dropped before it returns.
 fn run(
     hosting: &Arc<Hosting>,
     repository: &Path,
@@ -341,8 +339,9 @@ fn run(
         sender,
         held: Vec::new(),
     };
-    // Rule core.53: a command's own telemetry choices choose for it
-    // alone; where it chose nothing, the host's telemetry holds.
+    // A command's own telemetry choices choose for it alone; where it chose
+    // nothing, the host's telemetry
+    // holds (`sluices-telemetry-is-the-hosts-own-setting`).
     let telemetry = (!otel.is_empty()).then(|| {
         let settings =
             crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance());
@@ -400,10 +399,9 @@ fn run(
     }
 }
 
-/// The binding a command's call runs in (design D1, D3): the host's
-/// settings as the file holds them now, its runs' parts held of the host's
-/// room, its results from the host process's index, and the host process
-/// as the call asks it.
+/// The binding a command's call runs in: the host's settings as the file
+/// holds them now, its runs' parts held of the host's room, its results
+/// from the host process's index, and the host process as the call asks it.
 fn bind(
     hosting: &Arc<Hosting>,
     repository: &Path,
@@ -411,8 +409,8 @@ fn bind(
     runtime: tokio::runtime::Handle,
     stopped: CancellationToken,
 ) -> Result<crate::profiles::Bound> {
-    // A command reads the host's settings as its command read them as it
-    // started (rule core.54).
+    // A command reads the host's settings as its command read them as
+    // it started.
     let settings =
         crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance());
     let bound = crate::profiles::Bound::open_holding(
@@ -477,9 +475,8 @@ impl Write for Streamed {
 }
 
 /// A command's pause of `every`, ended at once where its client closed the
-/// connection or the host process stops, as Ctrl-C ended the command's own
-/// (design D4): the command's stop token, and the runtime its pause waits
-/// through.
+/// connection or the host process stops, as Ctrl-C ended the command's own:
+/// the command's stop token, and the runtime its pause waits through.
 struct Stopping {
     stopped: CancellationToken,
     every: Duration,
@@ -502,8 +499,8 @@ impl crate::Pause for Stopping {
     }
 }
 
-/// The host process as a command's call asks it (design D1, D3): a slot
-/// of its own room, and the repository's scheduler told of a change.
+/// The host process as a command's call asks it: a slot of its own room,
+/// and the repository's scheduler told of a change.
 struct Running {
     hosting: Arc<Hosting>,
     repository: PathBuf,
@@ -521,7 +518,7 @@ impl HostProcess for Running {
     }
 
     /// The repository's scheduler told of the change, in place of the
-    /// `serve` that the command sent (design D1).
+    /// `serve` that the command sent.
     fn serve(&self, _: &Here<'_, '_>) -> Result<()> {
         let _entered = self.runtime.enter();
         super::note(&self.hosting, &self.repository);
@@ -549,9 +546,9 @@ impl HostProcess for Running {
         Err(anyhow!("a session's command asks no reading"))
     }
 
-    /// A slot of the host's own room, in the order of the run bound (design
-    /// D3): its wait counted from this ask, and let go where it is held,
-    /// or where the call stops.
+    /// A slot of the host's own room, in the order of the run bound: its
+    /// wait counted from this ask, and let go where it is held, or where
+    /// the call stops.
     fn hold<'a>(
         &'a self,
         _: &Here<'a, '_>,
@@ -608,10 +605,10 @@ impl HostProcess for Running {
     }
 }
 
-/// A session's or a preview's wait for a slot of the host's room (design
-/// D3): it asks the room again each time the room changes and when a
-/// combination's wait lapses, says why it waits once for each change, and
-/// lets its wait go when it is held or dropped.
+/// A session's or a preview's wait for a slot of the host's room: it asks
+/// the room again each time the room changes and when a combination's wait
+/// lapses, says why it waits once for each change, and lets its wait go
+/// when it is held or dropped.
 struct Waiting {
     room: Shared,
     repository: PathBuf,
@@ -722,10 +719,9 @@ mod tests {
         })
     }
 
-    /// The change `sluice-host-runs-a-sessions-checks`, design D4: a client
-    /// that closes its side of the connection, as its Ctrl-C does, stops
-    /// its command, and still hears what the command says of its stop and
-    /// its `output`.
+    /// A client that closes its side of the connection, as its Ctrl-C does,
+    /// stops its command, and still hears what the command says of its stop
+    /// and its `output`.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_client_that_closes_its_side_stops_the_command_and_still_hears_it() {
         let (client, mut host) = tokio::io::duplex(1 << 16);
@@ -751,9 +747,9 @@ mod tests {
         );
     }
 
-    /// Design D4: a client that is gone, its connection read by none,
-    /// stops its command at the first answer that cannot reach it, and is
-    /// sent nothing more.
+    /// A client that is gone, its connection read by none, stops its
+    /// command at the first answer that cannot reach it, and is sent
+    /// nothing more.
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_client_that_is_gone_stops_the_command() {
         let (client, mut host) = tokio::io::duplex(1 << 16);
@@ -776,10 +772,9 @@ mod tests {
         assert!(stopped.is_cancelled());
     }
 
-    /// Design D4 (`workers-end-with-their-owner@292e869158d6`): a host
-    /// process that stops stops a session's command and sends it no
-    /// `output`: its client reads the connection closed after what came
-    /// before, and says so
+    /// A host process that stops stops a session's command and sends it no
+    /// `output` (`workers-end-with-their-owner@292e869158d6`): its client
+    /// reads the connection closed after what came before, and says so
     /// (`a_command_whose_host_process_ends_before_its_output_says_so`).
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_host_process_that_stops_stops_the_command_and_sends_no_output() {
@@ -809,8 +804,7 @@ mod tests {
         );
     }
 
-    /// The change `sluice-host-runs-a-sessions-checks`, design D3, D4: a
-    /// session's wait for a slot whose client stopped it lets its wait go
+    /// A session's wait for a slot whose client stopped it lets its wait go
     /// at its next look, so it is counted nowhere.
     #[test]
     fn a_stopped_wait_for_a_slot_lets_its_wait_go() {
@@ -843,10 +837,9 @@ mod tests {
         });
     }
 
-    /// Design D4: a command's pause ends at once at its stop, waiting on the
-    /// stop token, not on a look again and again: a pause of an hour whose
-    /// token is cancelled returns false with no hour passed on the kit's
-    /// clock.
+    /// A command's pause ends at once at its stop, waiting on the stop
+    /// token, not on a look again and again: a pause of an hour whose token
+    /// is cancelled returns false with no hour passed on the kit's clock.
     #[test]
     fn a_commands_pause_ends_at_its_stop() {
         use crate::Pause as _;

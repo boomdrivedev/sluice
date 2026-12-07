@@ -4,6 +4,5 @@
 # them, are devenv.nix's.
 moon = "2.6.1"
 # Rust 1.99.1, the least release that builds LiveStore's Rust client, which
-# the drive's store takes (the change
-# `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D8).
+# the drive's store takes.
 rust = "1.99.1"

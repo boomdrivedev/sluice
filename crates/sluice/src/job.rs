@@ -1,15 +1,13 @@
-//! `sluice job`, a pool's job as `sluice.yml` runs it (record 0119; design
-//! D11 of the change `a-runs-life-is-written-first-and-actions-runs-its-
-//! checks`): `run`, in the run job, starts the run its claim holds, or a
-//! pull request's head, and hands what it reported and what proves its
-//! keys to the sign job in a directory, recording nothing, writing no
-//! state and holding no key, and keeps its checkout for the job's own
-//! steps, which `release` releases after them (record 0119 as amended
-//! 2026-11-18; design D2 of the change
-//! `a-pools-run-job-runs-the-repositorys-own-steps`); `sign`, in the sign
-//! job, keeps of that report
-//! only the keys the combination's tree bears out, running nothing of it,
-//! and writes the subjects and the predicate `actions/attest` signs.
+//! `sluice job`, a pool's job as `sluice.yml` runs it: `run`, in the run
+//! job, starts the run its claim holds, or a pull request's head, and hands
+//! what it reported and what proves its keys to the sign job in a
+//! directory, recording nothing, writing no state and holding no key, and
+//! keeps its checkout for the job's own steps, which `release` releases
+//! after them (`a-pools-job-releases-its-checkout-before-it-ends`); `sign`,
+//! in the sign job, keeps of that report only the keys the combination's
+//! tree bears out, running nothing of it, and writes the subjects and the
+//! predicate `actions/attest` signs
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -116,15 +114,15 @@ pub fn run(
                     }
                 }
             })();
-            // Record 0119 as amended 2026-11-18; rule core.63 (design D2 of
-            // the change `a-pools-run-job-runs-the-repositorys-own-steps`):
-            // the checkout the job made is kept, with its ports and scratch,
+            // The checkout the job made is kept, with its ports and scratch,
             // whatever its run came to, for the job's own steps, and named in
-            // `kept` for `sluice job release`. Stopped, it is released at
-            // once, everything started in it ended first, by the release the
-            // policy names (record 0016, 123; rule core.10), and no file is
-            // written. A release that fails is said, and decides nothing of
-            // the run's outcome.
+            // `kept` for `sluice job release`
+            // (`a-pools-job-releases-its-checkout-before-it-ends`). Stopped,
+            // it is released at once, everything started in it ended first,
+            // by the release the policy names
+            // (`a-release-ends-everything-started-in-its-place`), and no file
+            // is written. A release that fails is said, and decides nothing
+            // of the run's outcome.
             let place = match (&claim, &head) {
                 (Some(claim), _) => s
                     .seams()
@@ -222,9 +220,9 @@ pub fn run(
 }
 
 /// The run a signed record's statement holds, read without verifying it:
-/// the readers of the signer's runs verify it (78). A Sigstore bundle's,
-/// or a `kms` signer's DSSE envelope's (record 0119; design D6 of the
-/// change `a-codebuild-fleet-runs-a-queues-checks`).
+/// the readers of the signer's runs verify it
+/// (`a-run-counts-only-through-a-signer-the-gate-trusts`). A Sigstore
+/// bundle's, or a `kms` signer's DSSE envelope's.
 fn bundled_run(bytes: &[u8]) -> Result<crate::signing::statement::Run> {
     use crate::signing::statement::Statement;
     let text = std::str::from_utf8(bytes).context("the bundle is no JSON")?;
@@ -273,10 +271,10 @@ fn record_path(combination: &Rev, system: Option<&str>, bytes: &[u8]) -> String 
     )
 }
 
-/// 113, record 0119 (design D11): a pull request's head run's bundle,
-/// added among the pool's signer's runs, where its results count by key
-/// once read (15); no state is written, since a head's run is no
-/// combination's.
+/// A pull request's head run's bundle, added among the pool's signer's
+/// runs, where its results count by key once read
+/// (`a-pull-requests-head-run-counts-by-its-key`); no state is written,
+/// since a head's run is no combination's.
 fn record_head(
     s: &Sluice<'_>,
     branch: &str,
@@ -307,13 +305,13 @@ fn record_head(
     Ok(0)
 }
 
-/// Record 0119 (design D11; 77, 109): the sign job's end of the run
-/// `claim` holds: its bundle, where it signed one, added to the pool's
-/// signer's runs, then the run written ended, from the bundle's results,
-/// and closed in one write. Where the claim no longer holds the run,
-/// nothing is written and the record is refused; where it lapses between
-/// the two, the bundle stays among the signer's runs, which a run's keys
-/// count by alone (15).
+/// The sign job's end of the run `claim` holds: its bundle, where it signed
+/// one, added to the pool's signer's runs, then the run written ended,
+/// from the bundle's results, and closed in one write. Where the claim no
+/// longer holds the run, nothing is written and the record is refused
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); where it
+/// lapses between the two, the bundle stays among the signer's runs, which
+/// a run's keys count by alone (`a-signers-run-records-are-only-added-to`).
 fn record(
     s: &Sluice<'_>,
     branch: &str,
@@ -337,10 +335,10 @@ fn record(
         )?;
         return Ok(FAILED);
     };
-    // 78 (the actions-pool spec's "A key the tree does not bear out"): each
-    // check of the run job's report that the sign job left out, judged
-    // again here as it judged it, by the combination's tree alone, so that
-    // check is left without a result rather than lost.
+    // Each check of the run job's report that the sign job left out, since
+    // the combination's tree does not bear out its key, judged again here
+    // as it judged it, by the combination's tree alone, so that check is
+    // left without a result rather than lost.
     let ran = from.map(handed_dir).filter(|d| d.join(REPORT).exists());
     let left = match &ran {
         Some(dir) => kept(s, branch, &claimed(s, branch, claim)?, dir)?.left,
@@ -421,10 +419,10 @@ const NOTHING_SIGNED: &str = "the sign job signed no key the combination's tree 
 /// was left out, where the check profile gave no why of its own.
 const UNPROVEN_KEY: &str = "nothing the run job handed over proves its key";
 
-/// Record 0119 (design D11; 78, 109): what a sign job keeps of a run job's
-/// report, read from `from`, the run job's directory: `results`, each key
-/// the tree of `target.revision` bears out by the proof the job kept, and
-/// `left`, each check of the report it keeps no result of, with why.
+/// What a sign job keeps of a run job's report, read from `from`, the run
+/// job's directory: `results`, each key the tree of `target.revision` bears
+/// out by the proof the job kept, and `left`, each check of the report it
+/// keeps no result of, with why.
 struct Kept {
     report: RunReport,
     results: Vec<crate::signing::statement::RunResult>,
@@ -449,7 +447,8 @@ fn kept(s: &Sluice<'_>, branch: &str, target: &Signed, from: &Path) -> Result<Ke
             .tests
             .proven_from(&from.join(PROOF), &target.revision, &policy.tests, &report)?;
     let proven = |t: &&sluice_seams::TaskResult| proof.proven.contains(&t.task);
-    // 149: a task a check depends on is signed only where it failed it.
+    // A task a check depends on is signed only where it failed it
+    // (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
     let failed_by = |t: &&sluice_seams::TaskResult| t.outcome == sluice_seams::Outcome::Fail;
     let results: Vec<RunResult> = report
         .tasks
@@ -509,8 +508,8 @@ struct Signed {
     claim: Option<String>,
 }
 
-/// `branch`'s current revision, whose gate a head's run is held to (rule
-/// core.15).
+/// `branch`'s current revision, whose gate a head's run is held to
+/// (`a-branchs-gate-is-read-from-its-current-revision`).
 fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
     s.seams()
         .branch
@@ -519,8 +518,7 @@ fn base_of(s: &Sluice<'_>, branch: &str) -> Result<Rev> {
 }
 
 /// The run `claim` holds on `branch`, read from its records, the
-/// combination fetched by its own ref (82): never what the run job says
-/// of it.
+/// combination fetched by its own ref: never what the run job says of it.
 fn claimed(s: &Sluice<'_>, branch: &str, claim: &str) -> Result<Signed> {
     let snap = s.seams().state.read(branch)?;
     let doc = sluice_core::line::Line::load(branch, snap)?.doc;
@@ -568,12 +566,12 @@ fn handed_dir(from: &Path) -> std::path::PathBuf {
     }
 }
 
-/// Record 0119 (design D11; 78, 79, 109): the keys of the run job's report
-/// the tree of `target.revision` bears out, by the proof the job kept,
-/// with nothing of the combination run, written as the subjects and the
-/// run's predicate for `actions/attest`; a report that is missing, or
-/// whose every key is refused, writes no subjects, and the record that
-/// follows ends the run with no outcome or with what was signed.
+/// The keys of the run job's report the tree of `target.revision` bears
+/// out, by the proof the job kept, with nothing of the combination run
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`), written as
+/// the subjects and the run's predicate for `actions/attest`; a report
+/// that is missing, or whose every key is refused, writes no subjects, and
+/// the record that follows ends the run with no outcome or with what was signed.
 fn sign(
     s: &Sluice<'_>,
     branch: &str,
@@ -632,8 +630,8 @@ fn sign(
     Ok(0)
 }
 
-/// Record 0119 (design D11): the statement a pool's job signs of `report`'s
-/// `results` for `target`, as the run's executor held it.
+/// The statement a pool's job signs of `report`'s `results` for `target`,
+/// as the run's executor held it.
 fn statement_of(
     branch: &str,
     target: &Signed,
@@ -666,8 +664,7 @@ fn statement_of(
     })
 }
 
-/// Record 0119 (design D11): the run's report, and what proves its keys,
-/// kept in `dir` for the sign job.
+/// The run's report, and what proves its keys, kept in `dir` for the sign job.
 fn hand_over(
     dir: &Path,
     tests: &dyn sluice_seams::Tests,
@@ -694,10 +691,8 @@ fn hand_over(
     Ok(0)
 }
 
-/// Record 0119 as amended 2026-11-18 (design D2 of the change
-/// `a-pools-run-job-runs-the-repositorys-own-steps`): the checkout `place`
-/// at `path`, kept for the job's own steps, named in `file`, its path on
-/// the first line and its place's name on the second.
+/// The checkout `place` at `path`, kept for the job's own steps, named in
+/// `file`, its path on the first line and its place's name on the second.
 fn keep_checkout(file: &Path, path: &Path, place: &str, out: &mut dyn Write) -> Result<()> {
     if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).with_context(|| format!("making {}", parent.display()))?;
@@ -713,10 +708,9 @@ fn keep_checkout(file: &Path, path: &Path, place: &str, out: &mut dyn Write) -> 
     Ok(())
 }
 
-/// Record 0016, 123 (design D8 of the change
-/// `a-codebuild-fleet-runs-a-queues-checks`): the run's checkout `place`
-/// released, or why it was not, said in `command`'s output and, beside the
-/// report, in the hand-over's `why` where `dir` is given. Whether it was.
+/// The run's checkout `place` released, or why it was not, said in
+/// `command`'s output and, beside the report, in the hand-over's `why`
+/// where `dir` is given. Whether it was.
 fn release_checkout(
     checkout: &dyn sluice_seams::Checkout,
     place: &str,
@@ -746,11 +740,10 @@ fn release_checkout(
     }
 }
 
-/// Record 0119 as amended 2026-11-18; rules core.10, core.16, core.63
-/// (design D2 of the change `a-pools-run-job-runs-the-repositorys-own-
-/// steps`): the checkout `sluice job run` kept, named on `file`'s second
-/// line, released after the job's own steps by the release the policy
-/// names, its ports and scratch freed, and `file` removed. A release that
+/// The checkout `sluice job run` kept, named on `file`'s second line,
+/// released after the job's own steps by the release the policy names, its
+/// ports and scratch freed, and `file` removed
+/// (`a-pools-job-releases-its-checkout-before-it-ends`). A release that
 /// fails is said, and in `dir`'s `why` where given, exiting 1 with `file`
 /// kept, and decides nothing of the run's outcome; with no `file`, nothing
 /// is released.
@@ -785,9 +778,8 @@ fn release(
     Ok(0)
 }
 
-/// Record 0119 (design D11): a run job whose run reported nothing says
-/// why in `dir`, which the sign job records as a run that ended with no
-/// outcome (77).
+/// A run job whose run reported nothing says why in `dir`, which the sign
+/// job records as a run that ended with no outcome.
 fn no_report(dir: &Path, why: &str, out: &mut dyn Write) -> Result<i32> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("making the job's directory {}", dir.display()))?;
@@ -801,10 +793,10 @@ fn no_report(dir: &Path, why: &str, out: &mut dyn Write) -> Result<i32> {
 pub const APP_ID_VAR: &str = "SLUICE_APP_ID";
 pub const APP_KEY_VAR: &str = "SLUICE_APP_KEY";
 
-/// Record 0119 (design D11): `instance`, where it names no app, given the
-/// app the sign job's environment names, its key kept in a file only this
-/// user reads for the command's life, so `sluice job record` writes the
-/// branch's records as sluice; as it was where the environment names none.
+/// `instance`, where it names no app, given the app the sign job's
+/// environment names, its key kept in a file only this user reads for the
+/// command's life, so `sluice job record` writes the branch's records as
+/// sluice; as it was where the environment names none.
 pub fn with_app_from_env(
     mut instance: crate::instance::Instance,
 ) -> Result<crate::instance::Instance> {
@@ -834,11 +826,10 @@ pub fn with_app_from_env(
     Ok(instance)
 }
 
-/// Record 0119 (design D11): a branch's records as a pool's run job reads
-/// them: read through, and written nowhere. What a start writes is held
-/// here for the rest of the command and goes no further, so the job holds
-/// the records only as they were read; whatever is recorded or kept is
-/// dropped.
+/// A branch's records as a pool's run job reads them: read through, and
+/// written nowhere. What a start writes is held here for the rest of the
+/// command and goes no further, so the job holds the records only as they
+/// were read; whatever is recorded or kept is dropped.
 pub struct Unwritten<'a> {
     inner: &'a dyn State,
     written: RefCell<BTreeMap<String, Snapshot>>,

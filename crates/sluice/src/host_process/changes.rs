@@ -1,21 +1,20 @@
-//! `sluice host` makes each change (the change
-//! `sluice-host-makes-each-change`, design D1, D2;
-//! `residents-do-the-network-and-git-work@a2d68cf95ffe`).
+//! `sluice host` makes each
+//! change (`residents-do-the-network-and-git-work@a2d68cf95ffe`).
 //!
 //! A change names its client's folder, its command's arguments and its
 //! caller's session and trace context. The connection's task resolves the
-//! folder to its repository, as a read's is, and the change is one call
-//! on the pool for blocking work: the call binds the repository as the
-//! host holds it, takes the branch's lock where the command took it, runs
-//! the command's own code into a buffer with the caller's variables and
-//! folder in place of the host process's own, keeps what it says on
-//! standard error, and drops the binding before it returns. A change is
-//! joined with no other ask, and takes no slot of `[runs] max`
-//! (`runs-max-counts-checks-only@2409f7ec2f4f`; design D6). Once the call
-//! ends, `sluice host` tells the repository's scheduler that a change was
-//! made, as `serve` told it. `sluice previews` is answered so too: its
-//! listing frees each preview whose checkout is gone, which a read's
-//! binding, which writes nothing, could not.
+//! folder to its repository, as a read's is, and the change is one call on
+//! the pool for blocking work: the call binds the repository as the host
+//! holds it, takes the branch's lock where the command took it, runs the
+//! command's own code into a buffer with the caller's variables and folder
+//! in place of the host process's own, keeps what it says on standard
+//! error, and drops the binding before it returns. A change is joined with
+//! no other ask, and takes no slot of `[runs] max`
+//! (`runs-max-counts-checks-only@2409f7ec2f4f`). Once the call ends,
+//! `sluice host` tells the repository's scheduler that a change was made,
+//! as `serve` told it. `sluice previews` is answered so too: its listing
+//! frees each preview whose checkout is gone, which a read's binding, which
+//! writes nothing, could not.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,9 +48,8 @@ pub fn is_change(request: &Request) -> bool {
 /// Whether `request`, which `sluice host` answers as it answers a change,
 /// is a read: `sluice submit --status`, `sluice forge check` and `sluice
 /// pool check`. For a read, it notes no repository in its index, tells its
-/// scheduler of no change and wakes no pass
-/// (`a-read-of-sluice-changes-nothing`; design D4 of the change
-/// `a-read-changes-nothing`).
+/// scheduler of no change and wakes no
+/// pass (`a-read-of-sluice-changes-nothing`).
 pub fn is_read(request: &Request) -> bool {
     match request {
         Request::Submit { submit, .. } => submit.status,
@@ -142,8 +140,7 @@ fn answered(submit: bool, output: Output) -> Answer {
     }
 }
 
-/// Make the change `request` (design D1). A panic of the change answers
-/// its words.
+/// Make the change `request`. A panic of the change answers its words.
 pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
@@ -178,8 +175,7 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
             )
         });
     // A read changed nothing: the repository is noted nowhere and its
-    // scheduler is told nothing (design D4 of the change
-    // `a-read-changes-nothing`).
+    // scheduler is told nothing (`a-read-of-sluice-changes-nothing`).
     if reads {
         return made;
     }
@@ -203,10 +199,10 @@ enum Made {
     Submitted(crate::Submitted),
 }
 
-/// The change's one call (design D1): bind the folder as the host holds
-/// the repository, run the command's code with the caller's variables and
-/// folder, and give what it printed, what it said on standard error and
-/// its exit code. The binding is dropped before it returns.
+/// The change's one call: bind the folder as the host holds the repository,
+/// run the command's code with the caller's variables and folder, and give
+/// what it printed, what it said on standard error and its exit code. The
+/// binding is dropped before it returns.
 fn make(
     hosting: &Hosting,
     repository: &Path,
@@ -215,15 +211,18 @@ fn make(
 ) -> Answer {
     let (folder, caller, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
-    // 153: the trace context the command was started under, which its
-    // span nests in and its submission keeps (design D1).
+    // The trace context the command was started under, which its span
+    // nests in and its submission keeps
+    // (`a-command-nests-its-span-under-its-callers-trace-context`,
+    // `a-round-links-to-each-submissions-trace-context`).
     let traced = crate::telemetry::Caller::read(caller.iter());
     let within = Some(folder.clone());
     let (ran, mut stderr) = crate::telemetry::capturing(|| {
         crate::caller::in_folder(caller, within, || -> Result<(Made, Vec<u8>)> {
-            // 134: the retry policy its command ran under: a waiting submit
-            // waits out a spent allowance, and one that does not wait stops
-            // on it at once.
+            // The retry policy its command ran under
+            // (`every-call-to-a-remote-runs-under-one-retry-policy`): a
+            // waiting submit waits out a spent allowance, and one that does
+            // not wait stops on it at once.
             let policy = match &request {
                 Request::Submit { submit, .. } if submit.no_wait => {
                     crate::retry::Policy::command().unpaused()
@@ -238,7 +237,7 @@ fn make(
                 std::env::current_exe()?,
                 // A change reads the host's settings as its command read
                 // them as it started; a round takes a change up only
-                // between rounds (rule core.54).
+                // between rounds.
                 crate::instance::Instance::read().unwrap_or_else(|_| hosting.settings.instance()),
                 Arc::new(policy.recording_where_set()),
                 &hosting.tokens,
@@ -260,15 +259,15 @@ fn make(
             };
             let made = match submit {
                 true => {
-                    // 136: a submit's own read of its request is what its
+                    // A submit's own read of its request is what its
                     // wait's first step follows on from. `--status` reads
                     // the forge afresh, as its own command did.
                     let status = matches!(cli.command, Some(Command::Submit { status: true, .. }));
                     if !status {
                         bound.pulls.remember(hosting.followed(repository));
                     }
-                    // 134: a spent allowance the submit said is said by
-                    // none of its wait's steps again.
+                    // A spent allowance the submit said is said by none of
+                    // its wait's steps again.
                     let (made, told) = crate::caller::telling(None, || {
                         crate::submit_run(
                             cli,
@@ -362,9 +361,9 @@ impl crate::Pause for NoPause {
 /// The command a change runs, as `sluice` parses it from its client's
 /// arguments.
 fn cli_of(request: Request) -> Cli {
-    // Record 0114 as amended 2026-11-26: an amend or a withdrawal of a
-    // number more than one branch holds takes the one the folder's
-    // worktree submitted it to.
+    // An amend or a withdrawal of a number more than one branch holds
+    // takes the one the folder's worktree submitted it
+    // to (`a-number-two-branches-hold-names-neither-alone`).
     let worktree = match &request {
         Request::Amend { folder, .. } | Request::Withdraw { folder, .. } => {
             folder.to_string_lossy().into_owned()
@@ -472,10 +471,10 @@ fn cli_of(request: Request) -> Cli {
 mod tests {
     use super::*;
 
-    /// Record 0114 as amended 2026-11-26: an amend and a withdrawal are run
-    /// as from the folder their client ran in, so a number more than one
-    /// branch holds is taken on the one that folder's worktree submitted it
-    /// to; another change is run as from `.`.
+    /// An amend and a withdrawal are run as from the folder their client
+    /// ran in, so a number more than one branch holds is taken on the one
+    /// that folder's worktree submitted it to; another change is run as
+    /// from `.`.
     #[test]
     fn an_amend_and_a_withdrawal_run_as_from_their_clients_folder() {
         let amend = cli_of(Request::Amend {

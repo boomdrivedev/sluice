@@ -1,4 +1,6 @@
-//! The order of a branch's one chain (6 to 8), as a pure function.
+//! The order of a branch's one chain, as a pure function
+//! (`entries-are-ordered-by-priority-then-by-submission`,
+//! `every-entry-is-in-the-branchs-one-chain-and-lands-in-its-order`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,18 +16,19 @@ pub struct Entry {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Order {
-    /// The branch's chain, in landing order (8).
+    /// The branch's chain, in landing order.
     pub chain: Vec<u64>,
-    /// Submissions whose `after` is neither landed nor ahead of them (7).
+    /// Submissions whose `after` is neither landed nor ahead of them, which
+    /// hold no other (`a-waiting-entry-holds-no-other-entry`).
     pub waiting: BTreeSet<u64>,
 }
 
 /// Order `entries` into the branch's chain.
 ///
 /// - The order of submissions in a combination under test or judged
-///   (`pinned`) is kept: priority orders only the rest (6).
-/// - The rest follow by priority, then by order of submission (6), each
-///   only once every `after` is landed or ahead of it in the chain (7).
+///   (`pinned`) is kept: priority orders only the rest.
+/// - The rest follow by priority, then by order of submission, each only
+///   once every `after` is landed or ahead of it in the chain.
 pub fn order(entries: &[Entry], landed: &BTreeSet<u64>, pinned: &[Vec<u64>]) -> Order {
     let by_id: BTreeMap<u64, &Entry> = entries.iter().map(|e| (e.id, e)).collect();
     let mut chain: Vec<u64> = pinned_prefix(pinned)
@@ -56,8 +59,8 @@ pub fn order(entries: &[Entry], landed: &BTreeSet<u64>, pinned: &[Vec<u64>]) -> 
     }
 }
 
-/// The chain of a branch's live submissions `subs` (6 to 8): those still
-/// in its queue, ordered by [`order`] with `landed` and the combinations
+/// The chain of a branch's live submissions `subs`: those still in its
+/// queue, ordered by [`order`] with `landed` and the combinations
 /// `pinned` on the branch's revision, each pinned only while every one of
 /// its submissions is in the queue. What is landing is left out where
 /// `landing` is false, as a round leaves it, its landing under way; a
@@ -87,11 +90,10 @@ pub fn chain<'a>(
 }
 
 /// What is ahead of submission `id` in a branch's queue whose chain is
-/// `chain`, `sub` giving each live submission by its number (6, 7): the
-/// chain's submissions before it; for one waiting on an `after` (7), the
-/// whole chain and then each submission it waits on that is still in the
-/// queue, as a forecast reads it (64); and nothing for one out of the
-/// queue or not in it.
+/// `chain`, `sub` giving each live submission by its number: the chain's
+/// submissions before it; for one waiting on an `after`, the whole chain
+/// and then each submission it waits on that is still in the queue, as a
+/// forecast reads it; and nothing for one out of the queue or not in it.
 pub fn ahead_of<'a>(
     id: u64,
     chain: &[u64],
@@ -118,7 +120,7 @@ pub fn ahead_of<'a>(
 /// The pinned submissions, in order: each pinned list keeps its own
 /// order, and lists that are not prefixes of one another are merged by
 /// order of submission, so no submission under test is put behind one
-/// submitted after it (6).
+/// submitted after it.
 fn pinned_prefix(pinned: &[Vec<u64>]) -> Vec<u64> {
     let mut lists: Vec<&Vec<u64>> = pinned.iter().filter(|l| !l.is_empty()).collect();
     lists.sort_by_key(|l| std::cmp::Reverse(l.len()));
@@ -193,9 +195,9 @@ mod tests {
         .unwrap()
     }
 
-    /// 6 to 8: a round's chain leaves what is landing out, and a reader's
-    /// keeps it; what is out of the queue is in neither, and a combination
-    /// one of whose submissions left the queue pins nothing.
+    /// A round's chain leaves what is landing out, and a reader's keeps it;
+    /// what is out of the queue is in neither, and a combination one of
+    /// whose submissions left the queue pins nothing.
     #[test]
     fn a_chain_of_submissions_keeps_landing_only_where_asked() {
         let subs = [
@@ -210,10 +212,9 @@ mod tests {
         assert_eq!(chain(&subs, &landed, &pinned, true).chain, [1, 4, 3]);
     }
 
-    /// 6, 7, 64: ahead of one in the chain is what precedes it there;
-    /// ahead of one waiting on an `after` is the whole chain and then what
-    /// it waits on that is in the queue; ahead of one out of the queue, or
-    /// unknown, is nothing.
+    /// Ahead of one in the chain is what precedes it there; ahead of one
+    /// waiting on an `after` is the whole chain and then what it waits on that
+    /// is in the queue; ahead of one out of the queue, or unknown, is nothing.
     #[test]
     fn ahead_of_follows_the_chain() {
         let subs = [

@@ -1,14 +1,13 @@
-//! `sluice pool check <branch>` (record 0119; design D11 of the change
-//! `a-codebuild-fleet-runs-a-queues-checks`): each CodeBuild pool the policy
-//! at the branch's revision names, read back from AWS as the host reaches
-//! it: who it reaches AWS as; each run project on a reserved-capacity fleet
-//! of its system's environment, its buildspec as `sluice init codebuild`
-//! writes it for this release, the repository's own commands aside (record
-//! 0119 as amended 2026-11-18), and its timeout longer than the branch's;
-//! the sign project's buildspec; and the key's spec, usage and public half
-//! against the policy's. It exits 1 naming each that fails, and says,
-//! failing nothing, where the branch does not test side by side at the
-//! fleets' size. A GitHub pool is `sluice forge check`'s.
+//! `sluice pool check <branch>`: each CodeBuild pool the policy at the
+//! branch's revision names, read back from AWS as the host reaches it: who
+//! it reaches AWS as; each run project on a reserved-capacity fleet of its
+//! system's environment, its buildspec as `sluice init codebuild` writes
+//! it for this release, the repository's own commands aside, and its
+//! timeout longer than the branch's; the sign project's buildspec; and the
+//! key's spec, usage and public half against the policy's. It exits 1
+//! naming each that fails, and says, failing nothing, where the branch
+//! does not test side by side at the fleets' size. A GitHub pool is
+//! `sluice forge check`'s.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -84,10 +83,11 @@ pub fn check(s: &Sluice<'_>, branch: &str, chain: &Chain, out: &mut dyn Write) -
     if policy.pools.is_empty() {
         lines.push(Line::Failed(format!("{branch}'s policy names no pool")));
     }
-    // Rule core.60 (boomdrive-design's ruling of 2026-11-16): a host leads
-    // a branch held on its remote only signing as a signer its gate trusts,
-    // and a host signs as an `ssh` signer alone; a gate that trusts only
-    // pools' signers has no lead, and its branch forms nothing.
+    // A host leads a branch held on its remote only signing as a signer its
+    // gate trusts, and a host signs as an `ssh` signer alone
+    // (`no-host-signs-as-a-key-service-signer`; boomdrive-design's ruling of
+    // 2026-11-16); a gate that trusts only pools' signers has no lead, and
+    // its branch forms nothing.
     let hosts: Vec<&String> = rules
         .trust
         .iter()
@@ -233,10 +233,9 @@ fn fleet(
             &sys,
         )
         .0;
-        // Record 0119 as amended 2026-11-18 (design D3): read as `sluice
-        // init codebuild` reads its template, the repository's own commands
-        // aside, and failed where they leave the buildspec's `post_build`
-        // commands (rule core.62).
+        // Read as `sluice init codebuild` reads its template, the
+        // repository's own commands aside, and failed where they leave the
+        // buildspec's `post_build` commands.
         let ended = |s: &str| format!("{}\n", s.trim_end());
         match template::read_buildspec(&ended(&had), &ended(&wants), system) {
             Ok(reading @ Reading::AsWritten { .. }) => lines.push(Line::Ok(format!(

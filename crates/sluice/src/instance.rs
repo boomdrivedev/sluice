@@ -1,20 +1,21 @@
 //! The host's own settings, never a policy's: how many checks run on it
-//! at once and how many cores each is given (71, S60; ADR 0012;
-//! `docs/plans/phase-1-integrations.md` section 4), and the identity it
-//! pushes as on a forge (C.4 pushed refs).
+//! at once and how many cores each is given, and the identity it pushes
+//! as on a forge (`what-is-the-hosts-is-set-in-the-hosts-own-settings`).
 //!
 //! `[runs] max` is the host's bound, shared by every repository on it and
 //! every instance of sluice serving them: a run of any of them starts only
 //! while the host's count of running checks, kept in its state
-//! (`crate::host_count`), is under it. Each run is given the cores sluice
-//! may use divided by the bound, so the bound's runs together use what
-//! sluice may use and no more.
+//! (`crate::host_count`), is under it
+//! (`the-hosts-bound-is-one-count-that-sluice-host-keeps`). Each run is
+//! given the cores sluice may use divided by the bound, so the bound's runs
+//! together use what sluice may use and no more
+//! (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).
 //!
 //! What sluice may use is what the host gives it, its affinity or its
 //! cgroup quota on Linux; where the host gives no such limit, as a Mac
 //! never does, `[runs] cores` states it, and stated nowhere it is all the
-//! host's cores (71). With no `max`, the bound is a quarter of what sluice
-//! may use, never fewer than one.
+//! host's cores. With no `max`, the bound is a quarter of what sluice may
+//! use, never fewer than one.
 //!
 //! `$XDG_CONFIG_HOME/sluice/config.toml` (default `~/.config`):
 //!
@@ -68,56 +69,56 @@
 //! ```
 //!
 //! `reserved` keeps that many runs of the bound for submissions, which
-//! session runs never take, so submissions' runs start first (session-runs-1 clause 91).
+//! session runs never take, so submissions' runs start first.
 //! `[runs] systems` names the systems this host runs, of those the
-//! policy names (85, 87); `[signing]` the signer it signs its runs as
-//! and its SSH key (78); `[peers]` the lease and the bound on a host's
-//! sign of life, the host's and never a branch's (74); `[deliveries]
-//! expire_after` how long an outcome its rounds record is owed before it
-//! expires, a week where unset (51; weir 104; record 0102); `[daemon]
-//! managed` that the host's service manager keeps `sluice daemon` running
-//! for this user, so no command starts a host process of its own, false
-//! where unset (`the-service-manager-starts-each-resident@d0e66e466414`;
-//! the change `a-sluice-client-starts-no-host-under-a-service-manager`,
-//! design D1).
+//! policy names; `[signing]` the signer it signs its runs as and its SSH
+//! key; `[peers]` the lease and the bound on a host's sign of life, the
+//! host's and never a branch's
+//! (`the-lease-and-the-sign-of-life-bound-are-the-hosts-settings`);
+//! `[deliveries] expire_after` how long an outcome its rounds record is
+//! owed before it expires, a week where unset; `[daemon] managed` that the
+//! host's service manager keeps `sluice daemon` running for this user, so
+//! no command starts a host process of its own, false where unset
+//! (`the-service-manager-starts-each-resident@d0e66e466414`).
 //!
 //! `[[caches]]` are the host's shared caches, as its keeper declares them
-//! (35, 71; ADR 0049): each a directory outside every checkout, `dir`,
-//! with `~/` expanded; the socket of the cache's server where it has one,
-//! `socket`, written the same way; and the variables the cache's clients
-//! read, `env`, each taken exactly as written. Every run sluice starts on
-//! the host is given them, and a sandboxed run may write each `dir` and
-//! reach each `socket`. A sandboxed moon run may also write where moon
-//! keeps what it shares for the run, as sluice finds it to read the run's
-//! manifests, whatever `dir` says: an `env` that turns moon's sharing on
-//! need not name that store as a `dir` (C.2 sandbox row; record 0105).
-//! sluice names no cache's tool and runs no cache's server: the keeper
-//! does, as it runs the container engine.
+//! (`shared-caches-are-the-hosts-and-change-no-outcome`): each a directory
+//! outside every checkout, `dir`, with `~/` expanded; the socket of the
+//! cache's server where it has one, `socket`, written the same way; and the
+//! variables the cache's clients read, `env`, each taken exactly as
+//! written. Every run sluice starts on the host is given them, and a
+//! sandboxed run may write each `dir` and reach each `socket`. A sandboxed
+//! moon run may also write where moon keeps what it shares for the run, as
+//! sluice finds it to read the run's manifests, whatever `dir` says: an
+//! `env` that turns moon's sharing on need not name that store as a `dir`
+//! (`a-sandboxed-run-writes-only-where-its-profile-allows`). sluice names
+//! no cache's tool and runs no cache's server: the keeper does, as it runs
+//! the container engine.
 //!
 //! `[aws] profile` names the AWS profile every call to a CodeBuild pool
 //! makes on this host, so a lead's identity is the profile its operator
 //! gave sluice's user and never the environment of whichever command
 //! started sluice's host process; unset, the AWS SDK's own chain finds the
-//! credentials from the environment, or in a build its role (record 0119;
-//! timber record 0017; [`Aws`]).
+//! credentials from the environment, or in a build its role ([`Aws`]).
 //!
 //! `[forge]` names the app and one way to its token on this host: `key`,
 //! the path of its private key, or `credential`, a command that gives the
 //! token, written as a list of its program and then each argument, which
-//! sluice runs with no shell as git runs a credential helper (record
-//! 0108; [`crate::identity::CredentialCommand`]).
+//! sluice runs with no shell as git runs a credential helper
+//! ([`crate::identity::CredentialCommand`]).
 //!
 //! `[telemetry]` says whether sluice sends its telemetry, where, as what,
-//! which signals and how much of a failure (151, C.7; record 0106; rule
-//! core.53): [`HostTelemetry`], each key unset where the file leaves it
-//! out, and no table at all where the file holds none. A command's own
-//! flag or variable chooses over it, for that command alone
-//! (`crate::telemetry::Settings::choose`).
+//! which signals and how much of a failure
+//! (`sluices-telemetry-is-the-hosts-own-setting`): [`HostTelemetry`], each
+//! key unset where the file leaves it out, and no table at all where the
+//! file holds none. A command's own flag or variable chooses over it, for
+//! that command alone (`crate::telemetry::Settings::choose`).
 //!
 //! Branch protection's hook reads only `[forge]`, how sluice reaches a
 //! branch's remote, and passes over every other table and field, known
-//! or not, [`Instance::guarding`] (124; ADR 0059). Every other command
-//! reads the settings in full and refuses a field it does not know.
+//! or not, [`Instance::guarding`]
+//! (`the-protection-passes-what-it-cannot-read-said-once`). Every other
+//! command reads the settings in full and refuses a field it does not know.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -132,54 +133,49 @@ use crate::telemetry::Logs;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instance {
-    /// The most checks running on the host at once, every repository's
-    /// together (71).
+    /// The most checks running on the host at once, every repository's together.
     pub bound: usize,
-    /// The runs of the bound kept for submissions, which session runs never
-    /// take (91).
+    /// The runs of the bound kept for submissions, which session runs never take.
     pub reserved: usize,
     /// The cores sluice may use: the host's limit, its affinity or its
     /// cgroup quota, where it gives one; else `[runs] cores` where the
-    /// host's settings state it; else all the host's cores (71).
+    /// host's settings state it; else all the host's cores.
     pub processors: usize,
     /// The app sluice pushes as, where the host names one.
     pub forge: Option<Forge>,
-    /// The signer this host signs its runs as, where it names one (78).
+    /// The signer this host signs its runs as, where it names one.
     pub signing: Option<Signing>,
-    /// The lease and the sign-of-life bound (74).
+    /// The lease and the sign-of-life bound.
     pub peers: Peers,
     /// The systems this host runs, by the policy's names; `None` for the
-    /// one system it is (87).
+    /// one system it is.
     pub systems: Option<Vec<String>>,
-    /// The host's shared caches, which every run is given (35, 71).
+    /// The host's shared caches, which every run is given.
     pub caches: Vec<HostCache>,
-    /// 51: how long an outcome this host's rounds record is owed before it
-    /// expires, `[deliveries] expire_after` (weir 104; design D9).
+    /// How long an outcome this host's rounds record is owed before it
+    /// expires, `[deliveries] expire_after`.
     pub expire_after: Duration,
-    /// 151: where sluice's telemetry goes, `[telemetry]`; `None` where the
-    /// file holds no table, which is not a table with nothing set (record
-    /// 0106; design D1).
+    /// Where sluice's telemetry goes, `[telemetry]`; `None` where the file
+    /// holds no table, which is not a table with nothing set.
     pub telemetry: Option<HostTelemetry>,
-    /// How this host reaches AWS, `[aws]` (record 0119).
+    /// How this host reaches AWS, `[aws]`.
     pub aws: Aws,
     /// Whether the host's service manager keeps `sluice daemon` running,
-    /// `[daemon] managed`: no command then starts a host process (design
-    /// D1 of `a-sluice-client-starts-no-host-under-a-service-manager`).
+    /// `[daemon] managed`: no command then starts a host process.
     pub managed: bool,
 }
 
-/// The host's `[aws]` table (record 0119; design D9 of the change
-/// `a-codebuild-fleet-runs-a-queues-checks`): the AWS profile every call to
-/// a CodeBuild pool makes on this host, read as the AWS tools read it;
-/// `None` for the AWS SDK's own chain, the environment's or a build's role.
+/// The host's `[aws]` table: the AWS profile every call to a CodeBuild pool
+/// makes on this host, read as the AWS tools read it; `None` for the AWS
+/// SDK's own chain, the environment's or a build's role.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Aws {
     pub profile: Option<String>,
 }
 
-/// The host's `[telemetry]` table (151, C.7; record 0106): each key as the
-/// file sets it, `None` where it leaves it out, so sluice's default, or a
-/// command's own choice, holds (`crate::telemetry::Settings::choose`).
+/// The host's `[telemetry]` table: each key as the file sets it, `None`
+/// where it leaves it out, so sluice's default, or a command's own choice,
+/// holds (`crate::telemetry::Settings::choose`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostTelemetry {
     /// Whether telemetry is sent; nothing is while unset or `false`.
@@ -205,7 +201,7 @@ pub struct HostTelemetry {
 
 /// One of the host's `[[caches]]`: a directory outside every checkout,
 /// the socket of its server where it has one, and the variables its
-/// clients read (35).
+/// clients read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostCache {
     pub dir: PathBuf,
@@ -214,21 +210,21 @@ pub struct HostCache {
 }
 
 /// The host's `[signing]` table: the policy's name for this host's key,
-/// and the path of its SSH private key (78).
+/// and the path of its SSH private key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signing {
     pub signer: String,
     pub key: PathBuf,
 }
 
-/// The host's `[peers]` table (72 to 74, 77).
+/// The host's `[peers]` table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peers {
     /// How long a branch's records stand unwritten before another
-    /// instance may take it (72, 73).
+    /// instance may take it.
     pub lease: Duration,
     /// How often this host shows it is alive; a claim lapses after it
-    /// passes with no sign (77).
+    /// passes with no sign.
     pub alive: Duration,
     /// What this host is called among the hosts of a remote; its host
     /// name when unset.
@@ -246,15 +242,14 @@ impl Default for Peers {
 }
 
 /// The operating system and architecture this host is, as the toolchain
-/// names them (85): `macos`, `linux`; `aarch64`, `x86_64`.
+/// names them: `macos`, `linux`; `aarch64`, `x86_64`.
 pub fn this_system() -> (&'static str, &'static str) {
     (std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// The host's `[forge]` table: the app sluice is on the forge, how this
 /// host gives sluice its token, which no repository holds, and how often a
-/// branch's open pull requests are asked for while nothing on the host
-/// moves (136).
+/// branch's open pull requests are asked for while nothing on the host moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forge {
     pub app_id: u64,
@@ -263,16 +258,14 @@ pub struct Forge {
 }
 
 /// How the host gives sluice the app's token: the path of the app's
-/// private key, which sluice mints tokens with, or a command that gives
-/// one (record 0108).
+/// private key, which sluice mints tokens with, or a command that gives one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Key(PathBuf),
     Credential(Command),
 }
 
-/// A command the host names: its program, then each argument, run with no
-/// shell (record 0108; rule core.51).
+/// A command the host names: its program, then each argument, run with no shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub program: PathBuf,
@@ -291,10 +284,10 @@ impl std::fmt::Display for Command {
 }
 
 /// How often a branch's open pull requests are asked for where the host
-/// sets no `[forge] discovery` (136).
+/// sets no `[forge] discovery`.
 pub const DISCOVERY: Duration = Duration::from_secs(60);
 
-/// The least `[forge] discovery` a host may set (136).
+/// The least `[forge] discovery` a host may set.
 pub const LEAST_DISCOVERY: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize, Default)]
@@ -319,15 +312,14 @@ struct ConfigForm {
     daemon: DaemonForm,
 }
 
-/// `[daemon]` as the file writes it (design D1 of
-/// `a-sluice-client-starts-no-host-under-a-service-manager`).
+/// `[daemon]` as the file writes it.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct DaemonForm {
     managed: Option<bool>,
 }
 
-/// What [`managed`] reads, every other table passed over (design D3).
+/// What [`managed`] reads, every other table passed over.
 #[derive(Deserialize, Default)]
 struct ManagedForm {
     #[serde(default)]
@@ -340,14 +332,14 @@ struct ManagedDaemonForm {
     managed: Option<bool>,
 }
 
-/// `[aws]` as the file writes it (record 0119).
+/// `[aws]` as the file writes it.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct AwsForm {
     profile: Option<String>,
 }
 
-/// `[telemetry]` as the file writes it (design D1).
+/// `[telemetry]` as the file writes it.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct TelemetryForm {
@@ -465,7 +457,7 @@ impl Instance {
     }
 
     /// The settings on a host of `all` cores that gives sluice `given` of
-    /// them: fewer where its affinity or quota limits sluice (71).
+    /// them: fewer where its affinity or quota limits sluice.
     pub fn from_host(path: Option<&Path>, given: usize, all: usize) -> Result<Instance> {
         Instance::from_text(&settings_text(path)?, path, given, all, home().as_deref())
     }
@@ -473,7 +465,7 @@ impl Instance {
     /// As [`Instance::from_host`], from the settings' `text`, read from
     /// `path`, with `~/` expanded in `home`: so a test gives both, and sets
     /// no `HOME` beside the tests on other threads, and a take-up binds the
-    /// text it read (design D4, D5).
+    /// text it read.
     pub(crate) fn from_text(
         text: &str,
         path: Option<&Path>,
@@ -483,7 +475,7 @@ impl Instance {
     ) -> Result<Instance> {
         let form: ConfigForm = toml::from_str(text)
             .with_context(|| format!("reading {}", path.unwrap_or(Path::new("")).display()))?;
-        // What sluice may use (71): the host's limit where it gives one, the
+        // What sluice may use: the host's limit where it gives one, the
         // keeper's `cores` where it gives none, and all its cores otherwise.
         let processors = match form.runs.cores {
             None if given < all => given,
@@ -584,9 +576,9 @@ impl Instance {
         })
     }
 
-    /// 124: the host's settings as branch protection reads them: `[forge]`
+    /// The host's settings as branch protection reads them: `[forge]`
     /// alone, every other table and field passed over, known or not, and
-    /// the defaults for the rest, no `[signing]` among them (ADR 0059).
+    /// the defaults for the rest, no `[signing]` among them.
     pub fn guarding() -> Result<Instance> {
         Instance::guarding_from(config_path().as_deref())
     }
@@ -625,7 +617,7 @@ impl Instance {
 
     /// The cores each run is given, so the host's `bound` runs at once,
     /// whatever repositories they are of, use what sluice may use and no
-    /// more (71).
+    /// more (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).
     pub fn jobs(&self) -> usize {
         (self.processors / self.bound).max(1)
     }
@@ -636,8 +628,8 @@ impl Instance {
     /// `[signing]`; `[peers]`; `[deliveries]` for the span an outcome is
     /// owed; `[telemetry]`, compared whole; `[aws]`; `[[caches]]`. What a process
     /// that took `other` up says it took up, and, where one of [`AFRESH`]
-    /// is among them, takes up only by starting afresh (135; record 0107;
-    /// design D1, D5).
+    /// is among them, takes up only by starting afresh
+    /// (`host-settings-apply-from-the-next-round`).
     pub fn changed_tables(&self, other: &Instance) -> Vec<&'static str> {
         [
             (
@@ -669,14 +661,12 @@ impl Instance {
 /// names them: `[telemetry]`, whose subscriber and providers are set once
 /// in a process, which also took the caller's OTLP variables out of its
 /// own environment where the table named a collector. A process takes a
-/// change of one of these up by starting afresh (135; record 0107;
-/// design D1).
+/// change of one of these up by starting afresh.
 pub const AFRESH: [&str; 1] = ["[telemetry]"];
 
-/// 51: `[deliveries] expire_after`, a duration as sluice's settings write
+/// `[deliveries] expire_after`, a duration as sluice's settings write
 /// one, a week where unset; refused, naming the setting, where it does not
-/// read or is under a second, which weir's span cannot be (weir 104;
-/// design D9).
+/// read or is under a second, which weir's span cannot be.
 fn expire_after(text: Option<String>) -> Result<Duration> {
     let Some(text) = text else {
         return Ok(sluice_core::EXPIRE_AFTER);
@@ -690,12 +680,12 @@ fn expire_after(text: Option<String>) -> Result<Duration> {
     Ok(span)
 }
 
-/// 151: the host's `[telemetry]`, each key as written, the collector's
-/// final `/` taken off; refused, naming `[telemetry]` and the key, where a
-/// key does not read as D1's table says, or where `send = true` names no
+/// The host's `[telemetry]`, each key as written, the collector's final
+/// `/` taken off; refused, naming `[telemetry]` and the key, where a key
+/// does not read as a value of its kind, or where `send = true` names no
 /// `collector`, so the table never sends where the caller's
 /// `OTEL_EXPORTER_OTLP_*` say, a session's collector and its headers
-/// among them (record 0106 as amended; rule core.53; design D1).
+/// among them (`sluices-telemetry-is-the-hosts-own-setting`).
 fn telemetry(form: TelemetryForm) -> Result<HostTelemetry> {
     let collector = form.collector.as_deref().map(collector).transpose()?;
     if form.send == Some(true) && collector.is_none() {
@@ -746,8 +736,8 @@ fn telemetry(form: TelemetryForm) -> Result<HostTelemetry> {
 }
 
 /// `[telemetry] collector`: an `http://` address naming a host, its final
-/// `/` taken off (record 0014: sluice sends plain HTTP to a receiver on
-/// the host, which forwards over TLS).
+/// `/` taken off: sluice sends plain HTTP to a receiver on the host, which
+/// forwards over TLS.
 fn collector(text: &str) -> Result<String> {
     let Some(rest) = text.strip_prefix("http://") else {
         bail!(
@@ -770,8 +760,7 @@ fn collector(text: &str) -> Result<String> {
 /// The host's `[[caches]]`, `~` expanded in each `dir` and `socket`;
 /// refused, naming the entry and the key, where sluice cannot honour one:
 /// a path that is neither absolute nor under `~/`, a value that is not a
-/// string, a variable sluice sets for a run itself, or one two entries set
-/// (35).
+/// string, a variable sluice sets for a run itself, or one two entries set.
 fn caches(forms: Vec<toml::Value>, home: Option<&Path>) -> Result<Vec<HostCache>> {
     let mut out = Vec::new();
     let mut set: BTreeMap<String, usize> = BTreeMap::new();
@@ -861,7 +850,7 @@ fn ordinal(n: usize) -> String {
 /// program, with `~` expanded. A table that names both or neither is
 /// refused, naming both; so is a key anyone but its owner may read, a
 /// credential that is no list of its program and arguments, and a
-/// `discovery` shorter than [`LEAST_DISCOVERY`] (136; record 0108).
+/// `discovery` shorter than [`LEAST_DISCOVERY`].
 fn forge(form: ForgeForm, home: Option<&Path>) -> Result<Forge> {
     let source = match (form.key, form.credential) {
         (Some(_), Some(_)) => bail!(
@@ -898,9 +887,9 @@ fn forge(form: ForgeForm, home: Option<&Path>) -> Result<Forge> {
 
 /// `[forge] credential`: a list of the command's program and then each
 /// argument, the program absolute, under `~/`, which is expanded, or a
-/// name the PATH finds; the arguments as written (record 0108). Whether
-/// an argument is a token's text is the module's to guard, where the file
-/// lands in the store (rule core.51).
+/// name the PATH finds; the arguments as written. Whether an argument is
+/// a token's text is the module's to guard, where the file lands in the
+/// store (`sluices-flake-module-writes-the-hosts-own-settings-alone`).
 fn credential(value: toml::Value, home: Option<&Path>) -> Result<Command> {
     let words = match value {
         toml::Value::String(_) => bail!(
@@ -962,7 +951,7 @@ fn private_key(what: &str, path: &str, home: Option<&Path>) -> Result<PathBuf> {
 
 /// The cores the host gives sluice and all the host's cores: its affinity
 /// and cgroup quota, which macOS has neither of, and its online logical
-/// CPUs, taken as the first where the host cannot say or says fewer (71).
+/// CPUs, taken as the first where the host cannot say or says fewer.
 pub fn host_cores() -> (usize, usize) {
     let given = std::thread::available_parallelism().map_or(1, |n| n.get());
     // SAFETY: sysconf reads a value and touches no memory of ours.
@@ -997,8 +986,7 @@ pub(crate) fn config_path() -> Option<PathBuf> {
 }
 
 /// flume's accounts folder, where each account's `host.toml` attaches the
-/// host to it (the proposed
-/// `a-hosts-attachment-lies-in-flumes-configuration-folder`), in an
+/// host to it (`a-hosts-attachment-lies-in-flumes-configuration-folder`), in an
 /// environment whose variables `var` reads: `$XDG_CONFIG_HOME/flume/accounts`
 /// where `XDG_CONFIG_HOME` names an absolute folder, else
 /// `$HOME/.config/flume/accounts`; none where the host has no home to name
@@ -1027,8 +1015,7 @@ pub(crate) fn config_path_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -
 /// table passed over: whether the host's service manager keeps `sluice
 /// daemon` running, so a command starts no host process. False where the
 /// file is not there, cannot be read or is no TOML; the host process a
-/// command then starts refuses the file in its own words (design D3 of
-/// `a-sluice-client-starts-no-host-under-a-service-manager`).
+/// command then starts refuses the file in its own words.
 pub fn managed(path: Option<&Path>) -> bool {
     settings_text(path)
         .ok()
@@ -1054,12 +1041,13 @@ mod tests {
         path
     }
 
-    /// 124: every command but the hook reads the host's settings in full,
-    /// and refuses a field it does not know, naming the file and the
-    /// field; the hook reads what it guards by, passing over settings it
-    /// does not know, so they change nothing it guards; settings it cannot
-    /// read at all are refused naming the file, which the hook says once
-    /// and lets the transaction through.
+    /// Every command but the hook reads the host's settings in full, and
+    /// refuses a field it does not know, naming the file and the field; the
+    /// hook reads what it guards by, passing over settings it does not
+    /// know, so they change nothing it guards; settings it cannot read at
+    /// all are refused naming the file, which the hook says once and lets
+    /// the transaction through
+    /// (`the-protection-passes-what-it-cannot-read-said-once`).
     #[test]
     fn the_hook_reads_past_settings_it_does_not_know_and_no_other_command_does() {
         crate::in_kit(|kit, _| {
@@ -1095,7 +1083,6 @@ mod tests {
         out
     }
 
-    /// Design D1 of `a-sluice-client-starts-no-host-under-a-service-manager`:
     /// `[daemon] managed` reads as a boolean, false where unset; a value
     /// that is no boolean, and a key `[daemon]` does not know, are refused;
     /// and a change of it is a change of `[daemon]`.
@@ -1127,8 +1114,7 @@ mod tests {
         })
     }
 
-    /// Design D3 of `a-sluice-client-starts-no-host-under-a-service-manager`:
-    /// a command reads `[daemon] managed` alone, every other table passed
+    /// A command reads `[daemon] managed` alone, every other table passed
     /// over, known or not; and a file that is not there, or that is no
     /// TOML, or whose `managed` is no boolean, gives false.
     #[test]
@@ -1170,8 +1156,7 @@ mod tests {
         })
     }
 
-    /// Design decision 5 of `sluices-store-syncs-a-landing-live`: flume's
-    /// accounts folder is under `XDG_CONFIG_HOME` where it names an
+    /// Flume's accounts folder is under `XDG_CONFIG_HOME` where it names an
     /// absolute folder, else under the home's `.config`.
     #[test]
     fn flumes_accounts_folder_follows_xdg_config_home() {
@@ -1201,12 +1186,11 @@ mod tests {
         assert_eq!(flume_accounts_in(env(&[])), None);
     }
 
-    /// Record 0119 (design D9 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): `[aws] profile` is the
-    /// profile a CodeBuild pool's calls are made as, its credentials read
-    /// from it whatever the process's environment names; unset, the SDK's
-    /// own chain reads the environment; and a change of it is taken up as
-    /// every setting is (core.54).
+    /// `[aws] profile` is the profile a CodeBuild pool's calls are made as,
+    /// its credentials read from it whatever the process's environment
+    /// names; unset, the SDK's own chain reads the environment; and a
+    /// change of it is taken up as every setting is
+    /// (`host-settings-apply-from-the-next-round`).
     #[test]
     fn an_aws_profile_in_the_settings_is_the_one_used() {
         crate::in_kit(|kit, _| {
@@ -1272,8 +1256,9 @@ mod tests {
         })
     }
 
-    /// 71: the bound is the host's, a quarter of its cores unless its
-    /// configuration says otherwise; each run gets an equal share.
+    /// The bound is the host's, a quarter of its cores unless its
+    /// configuration says otherwise; each run gets an equal share
+    /// (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).
     #[test]
     fn the_bound_and_each_runs_share() {
         crate::in_kit(|kit, _| {
@@ -1282,7 +1267,7 @@ mod tests {
             assert_eq!(Instance::from_file(None, 2).unwrap().bound, 1);
             let two = with(kit.state(), "[runs]\nmax = 2\n", 16).unwrap();
             assert_eq!((two.bound, two.jobs()), (2, 8));
-            // S60: eighteen cores and a bound of three, six cores each.
+            // Eighteen cores and a bound of three, six cores each.
             let s60 = with(kit.state(), "[runs]\nmax = 3\n", 18).unwrap();
             assert_eq!((s60.bound, s60.jobs()), (3, 6));
             assert_eq!(
@@ -1300,9 +1285,10 @@ mod tests {
         })
     }
 
-    /// 71: what sluice may use is the host's limit where it gives one, the
+    /// What sluice may use is the host's limit where it gives one, the
     /// keeper's `cores` where it gives none, and all its cores otherwise;
-    /// each run's share and the default bound follow from it.
+    /// each run's share and the default bound follow from it
+    /// (`each-run-gets-the-cores-sluice-may-use-divided-by-the-bound`).
     #[test]
     fn the_cores_sluice_may_use() {
         crate::in_kit(|kit, _| {
@@ -1322,7 +1308,7 @@ mod tests {
         })
     }
 
-    /// 71: a `cores` sluice cannot honour is refused, naming the setting
+    /// A `cores` sluice cannot honour is refused, naming the setting
     /// and the host's cores.
     #[test]
     fn stated_cores_sluice_cannot_honour() {
@@ -1346,7 +1332,7 @@ mod tests {
     }
 
     /// The two counts `read` takes: the host never gives sluice more cores
-    /// than it has, and a Mac gives it all of them (71).
+    /// than it has, and a Mac gives it all of them.
     #[test]
     fn the_hosts_cores() {
         let (given, all) = host_cores();
@@ -1413,10 +1399,10 @@ mod tests {
         })
     }
 
-    /// forge-reads, "The host sets the interval" (136): `[forge]
-    /// discovery` sets how often a branch's open pull requests are asked
-    /// for, a minute where it is unset; one shorter than ten seconds is
-    /// refused, naming it and the least it takes.
+    /// `[forge] discovery` sets how often a branch's open pull requests are
+    /// asked for, a minute where it is unset; one shorter than ten seconds
+    /// is refused, naming it and the least it takes
+    /// (`what-is-the-hosts-is-set-in-the-hosts-own-settings`).
     #[test]
     fn the_host_sets_the_discovery_interval_ten_seconds_at_least() {
         crate::in_kit(|kit, _| {
@@ -1445,11 +1431,9 @@ mod tests {
         })
     }
 
-    /// The forge-identity spec's "A command in place of a key", "Both a key
-    /// and a command" and "A command written as a shell line": `[forge]`
-    /// names a key or a command, never both or neither, and a command is a
-    /// list of its program, absolute, under `~/` or a name, and arguments
-    /// (record 0108).
+    /// `[forge]` names a key or a command, never both or neither, and a
+    /// command is a list of its program, absolute, under `~/` or a name,
+    /// and arguments, never a shell line.
     #[test]
     fn the_forge_table_names_a_key_or_a_command() {
         crate::in_kit(|kit, _| {
@@ -1539,10 +1523,9 @@ mod tests {
         })
     }
 
-    /// The forge-identity spec's "A command in place of a key", for branch
-    /// protection: guarding reads a credential command as every other
-    /// command does, and refuses a table that names both a key and a
-    /// command as they do (124; records 0059, 0108).
+    /// Branch protection's guarding reads a credential command in place of
+    /// a key as every other command does, and refuses a table that names
+    /// both a key and a command as they do.
     #[test]
     fn guarding_reads_a_forge_credential() {
         crate::in_kit(|kit, _| {
@@ -1571,9 +1554,9 @@ mod tests {
         })
     }
 
-    /// 51: an outcome is owed a week where the host sets no `[deliveries]
-    /// expire_after`, and the span it sets where it does (weir 104; design
-    /// D9).
+    /// An outcome is owed a week where the host sets no `[deliveries]
+    /// expire_after`, and the span it sets where it does
+    /// (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
     #[test]
     fn deliveries_expire_after_168h_where_unset() {
         crate::in_kit(|kit, _| {
@@ -1588,9 +1571,9 @@ mod tests {
         })
     }
 
-    /// 51: a span that does not read, or under a second, is refused naming
+    /// A span that does not read, or under a second, is refused naming
     /// `[deliveries] expire_after`, and so is a field `[deliveries]` does
-    /// not name (design D9).
+    /// not name.
     #[test]
     fn deliveries_expire_after_that_does_not_read_is_refused() {
         crate::in_kit(|kit, _| {
@@ -1613,7 +1596,8 @@ mod tests {
         })
     }
 
-    /// `[signing]`, `[peers]` and `[runs] systems` (74, 78, 87).
+    /// `[signing]`, `[peers]` and `[runs] systems`, the host's own
+    /// (`what-is-the-hosts-is-set-in-the-hosts-own-settings`).
     #[test]
     fn signing_peers_and_systems() {
         crate::in_kit(|kit, _| {
@@ -1672,8 +1656,9 @@ mod tests {
         })
     }
 
-    /// 35, 71: the host's `[[caches]]`, `~` expanded in `dir` and `socket`
-    /// and each `env` value taken as written; none declared, none given.
+    /// The host's `[[caches]]`, `~` expanded in `dir` and `socket` and each
+    /// `env` value taken as written; none declared, none given
+    /// (`shared-caches-are-the-hosts-and-change-no-outcome`).
     #[test]
     fn the_hosts_caches_are_read_from_its_config() {
         crate::in_kit(|kit, _| {
@@ -1727,11 +1712,9 @@ mod tests {
         })
     }
 
-    /// 137, record 0093 as amended 2026-11-08 (design D10 of
-    /// `a-queues-home-is-written-in-its-records`): no key of the host's
-    /// settings chooses how a queue runs or which host leads it: `[peers]
-    /// lead` and a `[queue]` table are each refused naming the key, as any
-    /// key sluice does not know is.
+    /// No key of the host's settings chooses how a queue runs or which host
+    /// leads it: `[peers] lead` and a `[queue]` table are each refused
+    /// naming the key, as any key sluice does not know is.
     #[test]
     fn no_host_setting_chooses_how_a_queue_runs() {
         crate::in_kit(|kit, _| {
@@ -1743,9 +1726,9 @@ mod tests {
         })
     }
 
-    /// 73: a host's sign of life comes within its lease, so a host that
-    /// runs a branch's queue and is alive is never taken from: an `alive`
-    /// as long as the lease, or longer, is refused saying so (core.26).
+    /// A host's sign of life comes within its lease, so a host that runs a
+    /// branch's queue and is alive is never taken from: an `alive` as long
+    /// as the lease, or longer, is refused saying so.
     #[test]
     fn an_alive_as_long_as_the_lease_is_refused() {
         crate::in_kit(|kit, _| {
@@ -1764,7 +1747,7 @@ mod tests {
         })
     }
 
-    /// 35: an entry sluice cannot honour is refused, naming the entry by
+    /// An entry sluice cannot honour is refused, naming the entry by
     /// its place and the key or the variable.
     #[test]
     fn a_cache_entry_sluice_cannot_honour_is_refused() {
@@ -1822,9 +1805,8 @@ mod tests {
         })
     }
 
-    /// The settings-take-up spec's "Which tables changed": the tables a
-    /// change moves are named in the reference's order, and none for two
-    /// equal readings (135; record 0107; design D5).
+    /// The tables a change moves are named in the reference's order, and
+    /// none for two equal readings.
     #[test]
     fn the_tables_a_change_moves_are_named() {
         crate::in_kit(|kit, _| {
@@ -1854,10 +1836,8 @@ mod tests {
         })
     }
 
-    /// The settings-take-up spec's "A changed telemetry table is named" and
-    /// "Which tables start the run afresh": `[telemetry]` is named between
-    /// `[deliveries]` and `[[caches]]`, and it alone of the tables starts a
-    /// run afresh (135; record 0107; design D1).
+    /// A changed `[telemetry]` is named between `[deliveries]` and
+    /// `[[caches]]`, and it alone of the tables starts a run afresh.
     #[test]
     fn a_changed_telemetry_table_is_named_and_taken_up_afresh() {
         crate::in_kit(|kit, _| {
@@ -1895,10 +1875,9 @@ mod tests {
         })
     }
 
-    /// The host-settings-module spec's "Reading the module's credential
-    /// command": the file the module renders with `forge.credential` set
-    /// reads as the app, the command and its arguments in their order, no
-    /// key, and the discovery (record 0108).
+    /// The file the module renders with `forge.credential` set reads as the
+    /// app, the command and its arguments in their order, no key, and
+    /// the discovery.
     #[test]
     fn the_modules_credential_file_is_read_as_written() {
         let read = Instance::from_text(
@@ -1922,11 +1901,10 @@ mod tests {
         );
     }
 
-    /// 35, 51, 71, 74, 78, 87, 136, 151; records 0098, 0102, 0106: the
-    /// file sluice's flake module renders with every key it declares set,
-    /// read by the reader that refuses a field it does not know, as its
+    /// The file sluice's flake module renders with every key it declares
+    /// set, read by the reader that refuses a field it does not know, as its
     /// settings name it, the span an outcome is owed and the telemetry
-    /// table among them.
+    /// table among them (`sluices-flake-module-writes-the-hosts-own-settings-alone`).
     #[test]
     fn the_modules_file_is_read_as_written() {
         crate::in_kit(|kit, _| {
@@ -2006,9 +1984,9 @@ mod tests {
         })
     }
 
-    /// 151: `[telemetry]` read as written, the collector's final `/` taken
-    /// off, and settings with no table giving none (record 0106; design
-    /// D1).
+    /// `[telemetry]` read as written, the collector's final `/` taken off,
+    /// and settings with no table giving none
+    /// (`sluices-telemetry-is-the-hosts-own-setting`).
     #[test]
     fn the_telemetry_table_is_read_as_written() {
         crate::in_kit(|kit, _| {
@@ -2058,8 +2036,8 @@ mod tests {
         })
     }
 
-    /// 151: a `[telemetry]` key that does not read is refused, naming the
-    /// table and the key (record 0106; design D1).
+    /// A `[telemetry]` key that does not read is refused, naming the table
+    /// and the key.
     #[test]
     fn a_telemetry_setting_that_does_not_read_is_refused() {
         crate::in_kit(|kit, _| {
@@ -2151,10 +2129,10 @@ mod tests {
         })
     }
 
-    /// 151: a `[telemetry]` whose `send` is `true` names its collector, or
-    /// is refused naming `[telemetry] collector`, so the table never sends
-    /// where the caller's `OTEL_EXPORTER_OTLP_*` say; a table that does
-    /// not send needs none (record 0106 as amended; rule core.53).
+    /// A `[telemetry]` whose `send` is `true` names its collector, or is
+    /// refused naming `[telemetry] collector`, so the table never sends
+    /// where the caller's `OTEL_EXPORTER_OTLP_*` say; a table that does not
+    /// send needs none (`sluices-telemetry-is-the-hosts-own-setting`).
     #[test]
     fn a_telemetry_table_that_sends_names_its_collector() {
         crate::in_kit(|kit, _| {

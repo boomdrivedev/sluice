@@ -1,6 +1,5 @@
-//! The `local files` profile on a real filesystem: section 6's acceptance
-//! tests in `docs/plans/phase-1-integrations.md`. It needs no tool, so it
-//! is in the fast tier.
+//! The `local files` profile on a real filesystem: its acceptance tests. It
+//! needs no tool, so it is in the fast tier.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -39,8 +38,8 @@ fn write(s: &LocalFiles, branch: &str, c: Changes) -> Written {
     s.write(branch, at, c).unwrap()
 }
 
-/// 1, 58, core.14: one step at a time; a holder that lets go, or dies and
-/// so closes its descriptor, frees the lock.
+/// One step at a time: a holder that lets go, or dies and so closes its
+/// descriptor, frees the lock.
 #[test]
 fn the_lock_is_one_holder_and_dies_with_it() {
     support::in_kit(|kit| {
@@ -80,10 +79,10 @@ fn a_waiting_lock_is_taken_when_the_holder_lets_go() {
     });
 }
 
-/// 2, 62, 58: two writes from one version; one is written, one refused.
-/// 20, 26: a failed candidate's task outputs are kept beside the branch's
-/// records, never among them, readable as files; only the last
-/// `KEPT_LOGS` candidates of a branch keep theirs.
+/// A failed candidate's task outputs are kept beside the branch's records,
+/// never among them, readable as files; only the last `KEPT_LOGS`
+/// candidates of a branch keep theirs
+/// (`a-failed-checks-output-is-kept-for-the-last-twenty-failed-combinations`).
 #[test]
 fn logs_are_kept_beside_the_records_and_only_the_last_ones() {
     support::in_kit(|kit| {
@@ -132,9 +131,9 @@ fn logs_are_kept_beside_the_records_and_only_the_last_ones() {
     });
 }
 
-/// ADR 0028: a run's tasks are kept beside the branch's records, under
-/// its lock, replaced whole and removed, and no read of the branch nor
-/// its version sees them.
+/// A run's tasks are kept beside the branch's records, under its lock,
+/// replaced whole and removed, and no read of the branch nor its
+/// version sees them.
 #[test]
 fn tasks_are_kept_beside_the_records_and_move_no_version() {
     support::in_kit(|kit| {
@@ -181,6 +180,8 @@ fn tasks_are_kept_beside_the_records_and_move_no_version() {
     });
 }
 
+/// Two writes from one version: one is written, one refused
+/// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
 #[test]
 fn two_writes_from_one_version() {
     support::in_kit(|kit| {
@@ -217,9 +218,10 @@ fn a_write_without_the_lock_is_an_error() {
     });
 }
 
-/// 3, 4, 63, 51: a crash after the pending write, part way through
-/// applying it, or before the version: a reader with no lock sees the
-/// whole write, the next lock finishes it, and no log line is doubled.
+/// A crash after the pending write, part way through applying it, or before
+/// the version: a reader with no lock sees the whole write, the next lock
+/// finishes it, and no log line is doubled
+/// (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
 #[test]
 fn a_crash_mid_write_reads_whole_and_finishes_once() {
     support::in_kit(|kit| {
@@ -279,9 +281,10 @@ fn a_crash_mid_write_reads_whole_and_finishes_once() {
     });
 }
 
-/// Record 0122, 63 (design D1): a branch's `home.json` is one of its
-/// records, read among them and written with them in one write, a write a
-/// crash left part done read whole with it.
+/// A branch's `home.json` is one of its records, read among them and
+/// written with them in one write, a write a crash left part done read
+/// whole with it
+/// (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
 #[test]
 fn a_branchs_home_is_read_and_written_with_its_records() {
     support::in_kit(|kit| {
@@ -353,8 +356,9 @@ fn a_branchs_home_is_read_and_written_with_its_records() {
     });
 }
 
-/// 5, 53: the bytes read back are the fake store's bytes for the same
-/// writes, so a reader of one profile's records reads the other's.
+/// The bytes read back are the fake store's bytes for the same writes, so a
+/// reader of one profile's records reads the other's
+/// (`records-have-one-form-whatever-profile-wrote-them`).
 #[test]
 fn the_records_are_the_fake_stores_records() {
     support::in_kit(|kit| {
@@ -388,8 +392,8 @@ fn the_records_are_the_fake_stores_records() {
     });
 }
 
-/// 6: branch names nest as directories; a name that cannot be a branch's,
-/// or whose records would lie inside another's, is refused.
+/// Branch names nest as directories; a name that cannot be a branch's, or
+/// whose records would lie inside another's, is refused.
 #[test]
 fn branch_names_round_trip() {
     support::in_kit(|kit| {
@@ -415,8 +419,7 @@ fn branch_names_round_trip() {
     });
 }
 
-/// The host's count is one for every branch whose records it holds
-/// (record 0114).
+/// The host's count is one for every branch whose records it holds.
 #[test]
 fn ids_count_across_the_hosts_branches() {
     support::in_kit(|kit| {
@@ -436,8 +439,8 @@ fn ids_count_across_the_hosts_branches() {
     });
 }
 
-/// 69: the results log appends whole lines, never one twice, and drops a
-/// line a crash cut short.
+/// The results log appends whole lines, never one twice, and drops a line a
+/// crash cut short.
 #[test]
 fn results_append_once_and_whole() {
     support::in_kit(|kit| {
@@ -463,9 +466,10 @@ fn results_append_once_and_whole() {
     });
 }
 
-/// Clauses 130, 131, 63: a submission moved to the finished records
-/// leaves every read of the live ones in the same write, is read by its
-/// name, and a crash part way through the move reads as the whole move.
+/// A submission moved to the finished records leaves every read of the live
+/// ones in the same write, is read by its name, and a crash part way
+/// through the move reads as the whole move
+/// (`a-finished-submission-leaves-the-live-records-unchanged-in-form`).
 #[test]
 fn a_finished_submission_moves_out_of_the_live_records_all_or_nothing() {
     support::in_kit(|kit| {
@@ -513,9 +517,9 @@ fn a_finished_submission_moves_out_of_the_live_records_all_or_nothing() {
     });
 }
 
-/// 51, 130: a write putting a finished record that is there replaces it,
-/// read back as written by name and with the rest, and the live index is
-/// left as it was.
+/// A write putting a finished record that is there replaces it, read
+/// back as written by name and with the rest, and the live index is left
+/// as it was.
 #[test]
 fn a_finished_record_put_again_replaces_it_and_leaves_the_index() {
     support::in_kit(|kit| {
@@ -553,8 +557,8 @@ fn a_finished_record_put_again_replaces_it_and_leaves_the_index() {
     });
 }
 
-/// 129: a second read at one version, with no write pending, walks
-/// nothing: what is on disk is read again only once the version moved.
+/// A second read at one version, with no write pending, walks nothing: what
+/// is on disk is read again only once the version moved.
 #[test]
 fn a_second_read_at_one_version_walks_nothing() {
     support::in_kit(|kit| {
@@ -573,8 +577,8 @@ fn a_second_read_at_one_version_walks_nothing() {
     });
 }
 
-/// 129, 62: a write from another `LocalFiles` on the same directory, as
-/// another process's, is seen at the next read.
+/// A write from another `LocalFiles` on the same directory, as another
+/// process's, is seen at the next read.
 #[test]
 fn a_write_from_another_process_is_seen_at_the_next_read() {
     support::in_kit(|kit| {
@@ -599,9 +603,8 @@ fn a_write_from_another_process_is_seen_at_the_next_read() {
     });
 }
 
-/// 129, 51: a pending write a stopped writer left is read as whole by a
-/// reader that had kept the records before it, at every read while it
-/// stands.
+/// A pending write a stopped writer left is read as whole by a reader that
+/// had kept the records before it, at every read while it stands.
 #[test]
 fn a_stopped_writers_pending_write_is_read_whole_over_what_was_kept() {
     support::in_kit(|kit| {
@@ -627,12 +630,12 @@ fn a_stopped_writers_pending_write_is_read_whole_over_what_was_kept() {
     });
 }
 
-/// 129, 131, core.41: a read made while another process writes gives one
-/// version whole. Each write puts `branch.json` and twenty submissions at
-/// its version, and moves one submission to the finished records, as a
-/// landing does; a reader with nothing kept reads all the while, and every
-/// read it makes gives every file at the version it names, the moved
-/// submission among the finished records alone.
+/// A read made while another process writes gives one version whole. Each
+/// write puts `branch.json` and twenty submissions at its version, and
+/// moves one submission to the finished records, as a landing does; a
+/// reader with nothing kept reads all the while, and every read it makes
+/// gives every file at the version it names, the moved submission among the
+/// finished records alone.
 #[test]
 fn a_read_beside_writes_is_one_version_whole() {
     support::in_kit(|kit| {

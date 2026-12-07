@@ -3,13 +3,14 @@
 # here only what that gate cannot: the fast tier and the deeper tiers on
 # Linux, in the devenv shell a session uses, and the commit messages. A
 # push to main that is a sluice landing carries the tree that gate and the
-# pull request's Linux run passed (core.17), so it builds and tests
-# nothing and goes straight to its release; a push to main no landing made
-# is built on macOS and Linux and tested whole first. Each push to main
-# that git-cliff finds a new version in is released (cliff.toml), under a
-# tag that names a release commit cut from the pushed commit, in which
-# set-version.sh writes the release's version into every file that carries
-# sluice's; main's tree names 0.0.0 (record 0111, core.55).
+# pull request's Linux run passed (`a-landing-commit-holds-the-tested-tree`),
+# so it builds and tests nothing and goes straight to its release; a push
+# to main no landing made is built on macOS and Linux and tested whole
+# first. Each push to main that git-cliff finds a new version in is
+# released (cliff.toml), under a tag that names a release commit cut from
+# the pushed commit, in which set-version.sh writes the release's version
+# into every file that carries sluice's; main's tree names 0.0.0
+# (`a-release-tags-a-release-commit-off-main`, `main-names-version-0-0-0`).
 name: ci
 
 on:
@@ -165,14 +166,14 @@ jobs:
 
   # Each platform's binaries, built from the tree the release's tag will
   # name: the pushed commit with the release's version written
-  # (set-version.sh), given nothing (record 0111). They run on a host with
-  # no Nix and no Rust, as Flume's do: cargo builds them by the Rust
-  # rust-toolchain.toml names, Linux's static against musl and macOS's
-  # linking only the system's libraries. The job installs no Nix, so its
-  # run of the binary, which fails unless it says the release's version,
-  # is on a runner with nothing in /nix/store (record 0111 as amended
-  # 2026-11-18). A landing's tests were skipped, its tree passed already;
-  # any other push's must each have passed. A skipped job skips what needs
+  # (set-version.sh), given nothing (`a-build-takes-its-version-from-its-tree`).
+  # They run on a host with no Nix and no Rust, as Flume's do: cargo builds
+  # them by the Rust rust-toolchain.toml names, Linux's static against musl
+  # and macOS's linking only the system's libraries. The job installs no
+  # Nix, so its run of the binary, which fails unless it says the release's
+  # version, is on a runner with nothing in /nix/store. A landing's tests
+  # were skipped, its tree passed already; any other push's must each have
+  # passed. A skipped job skips what needs
   # it unless the condition says otherwise, hence !cancelled().
   binaries:
     if: |-
@@ -224,8 +225,8 @@ jobs:
   # files set-version.sh lists, committed by path. The tag names it and is
   # pushed alone, and the binaries are published under it. Nothing is
   # committed to main, which only sluice lands, no branch is pushed and no
-  # tag moves (record 0111, core.55). A test job a landing skipped would
-  # skip it too, as it would binaries.
+  # tag moves (`a-release-tags-a-release-commit-off-main`). A test job a
+  # landing skipped would skip it too, as it would binaries.
   release:
     if: ${{ !cancelled() && needs.binaries.result == 'success' }}
     needs: [version, binaries]

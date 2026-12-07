@@ -28,7 +28,7 @@ export function isOverview(v: unknown): v is Overview {
 
 /**
  * Whether `v` is the overview a watch ends on where the repository has no
- * sluice: no records, and no branch the host holds with its policy (129).
+ * sluice: no records, and no branch the host holds with its policy.
  */
 export function notSetUp(v: unknown): boolean {
   return isOverview(v) && v.set_up === false;
@@ -679,7 +679,7 @@ export function statusLine(
 export type Collected = { exitCode: number; stdout: string; stderr: string } | null;
 
 /**
- * What the board does with a `sluice inbox` run (51): the turn's text,
+ * What the board does with a `sluice inbox` run: the turn's text,
  * sluice's words as printed, or null when it printed nothing; and the toast,
  * when sluice could not read a branch or the collect failed.
  */
@@ -924,7 +924,7 @@ const REWATCH_MOST = 60_000;
  * from the last wait (null before the first) and how long the watch that
  * ended was open, in milliseconds: a second, then twice the last wait, at
  * most a minute. A watch ends only when killed, replaced or its repository
- * is gone, and a new one follows the host's reader (129; ADR 0056).
+ * is gone, and a new one follows the host's reader.
  *
  * The count starts over only after a watch open a minute: one that prints
  * an error and exits at once, as a sluice whose repository is gone does,
@@ -963,8 +963,8 @@ export function cannotFollow(version: string | null): string {
 /**
  * The sluice releases the board runs with, as its `.claude-plugin/sluice.json`
  * names them: from the first that has `sluice inbox --new` and `sluice
- * confirm`, whose inbox alone records an outcome handed over (51; rule
- * core.31; record 0102), up to, not including, the first it does not know.
+ * confirm`, whose inbox alone records an outcome handed over, up to, not
+ * including, the first it does not know.
  */
 export type Supported = { from: string; before: string };
 

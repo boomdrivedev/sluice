@@ -1,7 +1,7 @@
 # moon runs sluice's checks: one project per crate, per plugin, for the
-# site and for the flake's nix/, each holding its own checks (core.21);
-# the root holds what spans the tree. A branch's policy requires checks by
-# tag:
+# site and for the flake's nix/, each holding its own checks
+# (`each-part-is-a-moon-project`); the root holds what spans the tree. A
+# branch's policy requires checks by tag:
 #   check-static  each project's format, lint and typecheck tasks, which
 #                 run no test and build nothing: the one tag every branch
 #                 of every boomdrive kit requires (the user, 2026-12-03)

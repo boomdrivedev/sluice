@@ -1,6 +1,7 @@
 //! What a driver asks of sluice: submit, forecast, amend, withdraw and
-//! read a state (B.5, 47 to 49). None of these forms a candidate it
-//! keeps, runs a check or moves a branch (1; rule core.4).
+//! read a state (`a-driver-acts-on-the-queue-only-through-sluices-commands`).
+//! None of these forms a candidate it keeps, runs a check or moves a
+//! branch (`a-session-submits-a-head-and-never-moves-a-branch`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -16,15 +17,15 @@ use crate::records::{CandidateState, Event, State, Submission, Withdrawal, SUBMI
 use crate::{Found, Sluice};
 
 /// What a submit names as a head it submits: a session's place, or a
-/// branch sluice lands on, named (124).
+/// branch sluice lands on, named.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitHead {
     /// A session's place, as its driver names it: the head it holds.
     Worktree(String),
-    /// 124: a branch sluice lands on, named from anywhere in the
-    /// repository: the branch as its policy holds it, its work and its
-    /// head, submitted from no worktree and no session (record 0090; rule
-    /// core.50).
+    /// A branch sluice lands on, named from anywhere in the repository:
+    /// the branch as its policy holds it, its work and its head, submitted
+    /// from no worktree and no session
+    /// (`a-submission-by-name-is-the-branchs-own-work`).
     Branch(String),
 }
 
@@ -40,15 +41,16 @@ impl SubmitHead {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmitRequest {
-    /// The session's place, or the branch named (124).
+    /// The session's place, or the branch named.
     pub head: SubmitHead,
     pub branch: String,
     pub after: Vec<u64>,
     pub priority: i64,
-    /// 23: the submitter's words for what lands.
+    /// The submitter's words for what lands.
     pub subject: Option<String>,
-    /// 153: the `TRACEPARENT` of the context the submit was started under,
-    /// which its submission keeps (design D4).
+    /// The `TRACEPARENT` of the context the submit was started under,
+    /// which its submission keeps
+    /// (`a-round-links-to-each-submissions-trace-context`).
     pub trace: Option<String>,
     /// The drive the submission's work belongs to, as the submit names it,
     /// which its submission keeps; `None` where it names none
@@ -56,20 +58,20 @@ pub struct SubmitRequest {
     pub drive: Option<String>,
 }
 
-/// 125: several heads submitted to one branch as one act.
+/// Several heads submitted to one branch as one act
+/// (`several-heads-submitted-as-one-act-are-taken-all-or-none`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupRequest {
     pub branch: String,
-    /// The places, or the branches named (124), in the order their heads
-    /// land.
+    /// The places, or the branches named, in the order their heads land.
     pub heads: Vec<SubmitHead>,
     /// Every submission of the act lands after these, alike.
     pub after: Vec<u64>,
     pub priority: i64,
-    /// 23, 125: each head's subject, in the heads' order, or none.
+    /// Each head's subject, in the heads' order, or none.
     pub subjects: Vec<String>,
-    /// 153: the `TRACEPARENT` of the context the submit was started under,
-    /// which each submission of the act keeps alike (design D4).
+    /// The `TRACEPARENT` of the context the submit was started under,
+    /// which each submission of the act keeps alike.
     pub trace: Option<String>,
     /// The drive the act's work belongs to, as the submit names it, which
     /// each submission of the act keeps alike; `None` where it names none
@@ -88,33 +90,33 @@ impl GroupRequest {
 pub struct Accepted {
     pub id: u64,
     /// Submissions queued ahead of it on the branch, in the order a round
-    /// takes them (6, 7).
+    /// takes them.
     pub ahead: Vec<u64>,
-    /// The earlier submission from the same place it withdrew (67).
+    /// The earlier submission from the same place it withdrew
+    /// (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
     pub withdrew: Vec<u64>,
     /// What the submitter should know of a submission taken: that the
     /// runner could not be asked which required checks it keeps out of
-    /// CI, and why (ADR 0050).
+    /// CI, and why.
     pub warnings: Vec<String>,
-    /// 124: the worktree's head, this host's copy of a branch sluice lands
-    /// on, where it differs from the remote's revision submitted.
+    /// The worktree's head, this host's copy of a branch sluice lands on,
+    /// where it differs from the remote's revision submitted.
     pub copy: Option<CopyDiffers>,
 }
 
-/// 124: the head a session submits, and how the worktree's head differs
-/// from it.
+/// The head a session submits, and how the worktree's head differs from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmittedHead {
     pub head: Rev,
     /// The head is the remote's revision of a branch sluice lands on, or a
-    /// branch named (124): the submit pushes nothing to it (1).
+    /// branch named: the submit pushes nothing to it
+    /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`).
     pub from_remote: bool,
     pub copy: Option<CopyDiffers>,
 }
 
-/// 124: a worktree on a branch sluice lands on, kept on a remote, whose
-/// head, this host's copy of the branch, differs from the remote's
-/// revision of it.
+/// A worktree on a branch sluice lands on, kept on a remote, whose head,
+/// this host's copy of the branch, differs from the remote's revision of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyDiffers {
     pub branch: String,
@@ -152,34 +154,36 @@ impl CopyHow {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmitRefusal {
-    /// 2: the place holds more than its commits.
+    /// The place holds more than its commits
+    /// (`a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`).
     Dirty(Vec<String>),
-    /// 3: the place is on no branch.
+    /// The place is on no branch.
     Detached,
     NoBranch,
-    /// No `[branches]` table at the branch's revision names it (56).
+    /// No `[branches]` table at the branch's revision names it.
     NotManaged,
     /// `after` names submissions the branch does not hold.
     UnknownAfter(Vec<u64>),
     /// The branch named as the head to forecast or to submit has no
     /// revision.
     NoHead(String),
-    /// 124: the branch named as the head to submit is the branch it would
-    /// be submitted to.
+    /// The branch named as the head to submit is the branch it would be
+    /// submitted to.
     ToItself,
-    /// 124: the branch named as the head to submit is no branch sluice
-    /// lands on: no `[branches]` table at its revision names it (56). A
-    /// branch of a worktree's own is submitted from that worktree (2).
+    /// The branch named as the head to submit is no branch sluice lands
+    /// on: no `[branches]` table at its revision names it. A branch of a
+    /// worktree's own is submitted from that worktree.
     NotLandedOn,
-    /// 125: a group names this place already, as the place given.
+    /// A group names this place already, as the place given.
     NamedTwice(String),
-    /// ADR 0050: the branch's gate requires checks the runner, in the
-    /// submitting worktree, keeps out of CI, so the branch cannot pass.
+    /// The branch's gate requires checks the runner, in the submitting
+    /// worktree, keeps out of CI, so the branch cannot pass
+    /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
     KeptOut(Vec<KeptOut>),
 }
 
-/// ADR 0050: a check the branch's gate requires that the runner keeps out
-/// of CI in the submitting worktree.
+/// A check the branch's gate requires that the runner keeps out of CI in
+/// the submitting worktree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeptOut {
     /// The task, as the runner names it.
@@ -191,7 +195,8 @@ pub struct KeptOut {
     pub line: usize,
 }
 
-/// Who asks to change a submission (48, 47b; actors table).
+/// Who asks to change a submission: the session that submitted it, its
+/// planner or the operator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Requester {
     /// The session that submitted, by its agent's name.
@@ -220,21 +225,21 @@ impl Requester {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AmendRefusal {
     /// On none of the branches read: the branches that could not be read,
-    /// none when every branch was (26).
+    /// none when every branch was.
     NoSuchSubmission(Vec<Unread>),
     /// On more than one branch: it names none of them alone, and nothing
-    /// is changed (26; record 0114).
+    /// is changed (`a-number-two-branches-hold-names-neither-alone`).
     Several(Several),
-    /// A session may not change another's order (actors table).
+    /// A session may not change another's order.
     NotYours,
-    /// Under test or judged: its order is fixed (6).
+    /// Under test or judged: its order is fixed.
     UnderTest,
     /// Landed, withdrawn, blamed or conflicting.
     NotQueued(State),
     UnknownAfter(Vec<u64>),
 }
 
-/// What a lookup by number found (26; record 0114).
+/// What a lookup by number found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lookup {
     Found(Submission),
@@ -245,7 +250,7 @@ pub enum Lookup {
     Several(Several),
 }
 
-/// How a withdrawal went: done now, or done before (5, 48).
+/// How a withdrawal went: done now, or done before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Withdrew {
     Now,
@@ -261,11 +266,12 @@ pub enum WithdrawRefusal {
     /// As [`AmendRefusal::Several`].
     Several(Several),
     NotYours,
-    /// Landed or landing (5).
+    /// Landed or landing.
     Final(State),
 }
 
-/// 64, 47a: what a head would meet if submitted now.
+/// What a head would meet if submitted now
+/// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Forecast {
     Clear,
@@ -276,7 +282,7 @@ pub enum Forecast {
 }
 
 /// A forecast with what it was formed from, so a reader can tell whether
-/// any of it has moved since and forecast again only then (64).
+/// any of it has moved since and forecast again only then.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Forecasted {
     pub head: Rev,
@@ -287,17 +293,17 @@ pub struct Forecasted {
     pub forecast: Forecast,
 }
 
-/// 64: a branch's queue as a forecast forms on it, read from its records
-/// or from a reader's read of them: one forming path for both.
+/// A branch's queue as a forecast forms on it, read from its records or
+/// from a reader's read of them: one forming path for both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Queue {
     /// The branch's revision the forecast forms on.
     tip: Rev,
     /// The submissions not out of the queue, by number.
     subs: BTreeMap<u64, Queued>,
-    /// The combinations formed on the branch (10).
+    /// The combinations formed on the branch.
     combinations: Vec<Combination>,
-    /// The landed submissions a queued one's `after` names (7).
+    /// The landed submissions a queued one's `after` names.
     landed: BTreeSet<u64>,
 }
 
@@ -311,7 +317,7 @@ struct Queued {
     after: Vec<u64>,
 }
 
-/// A combination formed on the branch, as a forecast takes it (10).
+/// A combination formed on the branch, as a forecast takes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Combination {
     on: Rev,
@@ -359,7 +365,7 @@ impl Queue {
         }
     }
 
-    /// 64: the queue a reader's read of the branch found, formed on the
+    /// The queue a reader's read of the branch found, formed on the
     /// revision that read found; `None` where it names none, or names a
     /// combination with no revision it was formed on, as a document from
     /// before them does.
@@ -396,77 +402,79 @@ impl Queue {
     }
 }
 
-/// A branch's queue as read from its records (26, 49).
+/// A branch's queue as read from its records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub branch: String,
     pub at: Option<Rev>,
-    /// 105: the branch itself is gone: the host holds no revision of it,
-    /// read with no fetch where the records have seen one. Its records
-    /// stay, and are read as any branch's.
+    /// The branch itself is gone: the host holds no revision of it, read
+    /// with no fetch where the records have seen one. Its records stay, and
+    /// are read as any branch's.
     pub gone: bool,
-    /// 26, 105: the branch has records: its read found some, or, where it
-    /// found none of a branch the host holds no revision of, the records
-    /// list it, as the overview does.
+    /// The branch has records: its read found some, or, where it found none
+    /// of a branch the host holds no revision of, the records list it, as
+    /// the overview does.
     pub recorded: bool,
     pub testing: usize,
     pub window: usize,
     pub parallel: Option<usize>,
     /// The submissions in the branch's live records.
     pub submissions: Vec<Submission>,
-    /// 6 to 8: the branch's chain on `at`, in the order a round takes it,
-    /// what is landing first ([`Line::order`]).
+    /// The branch's chain on `at`, in the order a round takes it, what is
+    /// landing first ([`Line::order`]).
     pub chain: Vec<u64>,
     /// How many have moved to its finished records, which
     /// [`Sluice::history`] reads.
     pub finished: usize,
     /// Each submission moved to its finished records by its name, as the
-    /// finished index keeps it, for a row that names one (26, 130).
+    /// finished index keeps it, for a row that names one.
     pub named: BTreeMap<u64, String>,
     /// What the policy at `at` says that sluice reads differently than
     /// it is written.
     pub warnings: Vec<String>,
-    /// 80: the remote the branch's state could not be read from just now,
-    /// so what is shown is what was last fetched from it.
+    /// The remote the branch's state could not be read from just now, so
+    /// what is shown is what was last fetched from it.
     pub stale: Option<String>,
-    /// 123: the branch's checkouts whose release failed, still tried or
-    /// held.
+    /// The branch's checkouts whose release failed, still tried or held.
     pub failed_releases: Vec<crate::records::FailedRelease>,
-    /// 121: the branch was last read at a revision lacking its last
-    /// landing, and nothing is formed or landed on it.
+    /// The branch was last read at a revision lacking its last landing, and
+    /// nothing is formed or landed on it
+    /// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
     pub held: Option<crate::records::BranchHold>,
     /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
     /// the branch held on a check whose key names a file the tree does not
     /// hold, and the entries it holds.
     pub key_held: Option<crate::records::KeyHold>,
-    /// 124, S64: this host's copy of the branch, while a round could not
-    /// level it to the landing.
+    /// This host's copy of the branch, while a round could not level it to
+    /// the landing (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
     pub copy: Option<crate::records::CopyBehind>,
-    /// 133: this host's refusal of the branch's remote, while it stands
-    /// (record 0061).
+    /// This host's refusal of the branch's remote, while it stands
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
     pub refused: Option<Refused>,
-    /// 133 (design D27): this host's refusal of the branch's intake, its
-    /// pull requests on the forge, while it stands: what its latest pass
-    /// could not ask, since when and for how many passes.
+    /// This host's refusal of the branch's intake, its pull requests on the
+    /// forge, while it stands: what its latest pass could not ask, since
+    /// when and for how many passes.
     pub intake_refused: Option<Refused>,
-    /// 148: every host's causes of writes the protection refused that
-    /// stand now, newest last refusal first (design D5).
+    /// Every host's causes of writes the protection refused that stand now,
+    /// newest last refusal first
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     pub refused_writes: Vec<crate::records::RefusedWrite>,
-    /// 124, 148: whether the branch is kept on a remote, so the refused
-    /// writes were to sluice's copy of it, for the words after them
-    /// (design D5). Read only while any stand, and `false` while none do.
+    /// Whether the branch is kept on a remote, so the refused writes were
+    /// to sluice's copy of it, for the words after them. Read only while
+    /// any stand, and `false` while none do.
     pub on_remote: bool,
-    /// Record 0122 (design D11): where its queue lives, and its move while
-    /// one is written; `None` for records with no home yet.
+    /// Where its queue lives, and its move while one is written; `None`
+    /// for records with no home yet.
     pub home: Option<crate::overview::HomeView>,
-    /// 152, record 0124 (design D10): the branch's landing the forge
-    /// refused, held: its submissions and the forge's refusal.
+    /// The branch's landing the forge refused, held: its submissions and
+    /// the forge's refusal
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
     pub landing_refused: Option<(Vec<u64>, crate::records::LandingRefused)>,
 }
 
-/// 133: what this host's rounds of a branch could not read of its remote,
-/// as the host keeps it: the ref and git's words its latest refused round
-/// met, since when and for how many rounds.
+/// What this host's rounds of a branch could not read of its remote, as the
+/// host keeps it: the ref and git's words its latest refused round met,
+/// since when and for how many rounds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Refused {
     pub remote: String,
@@ -483,15 +491,15 @@ impl Status {
         crate::overview::in_queue(&self.submissions).count()
     }
 
-    /// No such branch, and no records of one: nothing sluice lands on
-    /// and nothing a status reads (105). A branch gone whose records stay
-    /// is known by them.
+    /// No such branch, and no records of one: nothing sluice lands on and
+    /// nothing a status reads. A branch gone whose records stay is known
+    /// by them.
     pub fn is_unknown(&self) -> bool {
         self.at.is_none() && !self.recorded
     }
 
-    /// 6, 7: the submissions ahead of submission `id` in the queue, in the
-    /// order a round takes them ([`order::ahead_of`]).
+    /// The submissions ahead of submission `id` in the queue, in the order
+    /// a round takes them ([`order::ahead_of`]).
     pub fn ahead_of(&self, id: u64) -> Vec<u64> {
         order::ahead_of(id, &self.chain, |i| {
             self.submissions.iter().find(|s| s.id == i)
@@ -500,12 +508,12 @@ impl Status {
 }
 
 impl Sluice<'_> {
-    /// 124, 1: the head `session` submits. From a worktree that has checked
-    /// out a branch sluice lands on, kept on a remote, it is the remote's
+    /// The head `session` submits. From a worktree that has checked out a
+    /// branch sluice lands on, kept on a remote, it is the remote's
     /// revision of that branch, never the worktree's head, which is this
-    /// host's copy; where the two differ, it says how. From any other
-    /// worktree, the session's head. It reads, and writes nothing (rule
-    /// core.4).
+    /// host's copy; where the two differ, it says how
+    /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). From any
+    /// other worktree, the session's head. It reads, and writes nothing.
     pub fn submitted_head(&self, session: &Session) -> Result<SubmittedHead> {
         let own = SubmittedHead {
             head: session.head.clone(),
@@ -549,8 +557,7 @@ impl Sluice<'_> {
         })
     }
 
-    /// 47, 1, 2, 3, 67: admit a head to a branch's queue, and nothing
-    /// more: a group of one.
+    /// Admit a head to a branch's queue, and nothing more: a group of one.
     pub fn submit(&self, req: &SubmitRequest) -> Result<Result<Accepted, SubmitRefusal>> {
         let group = GroupRequest {
             branch: req.branch.clone(),
@@ -567,13 +574,14 @@ impl Sluice<'_> {
         })
     }
 
-    /// 125, 47, 1, 2, 3, 67, 124: admit several heads to a branch's queue
-    /// as one act, in the order given, or none of them. Every head is read
-    /// before anything is written, and every refusal is answered with the
-    /// place or the branch it refuses; then the submissions are written in
-    /// one write of the branch's records, so no reader sees some of them
-    /// and not the rest (62; rule core.14). Each lands after the one
-    /// before by its order of submission (6), never as another's `after`.
+    /// Admit several heads to a branch's queue as one act, in the order
+    /// given, or none of them
+    /// (`several-heads-submitted-as-one-act-are-taken-all-or-none`). Every
+    /// head is read before anything is written, and every refusal is
+    /// answered with the place or the branch it refuses; then the
+    /// submissions are written in one write of the branch's records, so no
+    /// reader sees some of them and not the rest. Each lands after the one
+    /// before by its order of submission, never as another's `after`.
     pub fn submit_group(
         &self,
         req: &GroupRequest,
@@ -651,10 +659,10 @@ impl Sluice<'_> {
         let (Some(tip), true) = (tip, refused.is_empty()) else {
             return Ok(Err(refused));
         };
-        // ADR 0050: each place's runner is asked which of the gate's
-        // required checks it keeps out of CI; a place that keeps one out is
-        // refused, and the act with it. A branch named has no worktree to
-        // ask, so is taken with nothing asked.
+        // Each place's runner is asked which of the gate's required checks
+        // it keeps out of CI; a place that keeps one out is refused, and
+        // the act with it. A branch named has no worktree to ask, so is
+        // taken with nothing asked.
         let mut warnings = Vec::new();
         for (name, session, _) in &sessions {
             match self.check_kept_out(session, &req.branch, &tip)? {
@@ -665,8 +673,8 @@ impl Sluice<'_> {
         if !refused.is_empty() {
             return Ok(Err(refused));
         }
-        // 124: from a worktree on a branch sluice lands on, the remote's
-        // revision of it; a branch named, as it was read.
+        // From a worktree on a branch sluice lands on, the remote's revision
+        // of it; a branch named, as it was read.
         let submitted = sessions
             .iter()
             .map(|(_, s, named)| match named {
@@ -675,8 +683,8 @@ impl Sluice<'_> {
             })
             .collect::<Result<Vec<_>>>()?;
         let sessions: Vec<Session> = sessions.into_iter().map(|(_, s, _)| s).collect();
-        // 82: every head is fetchable by every host before any is
-        // submitted.
+        // Every head is fetchable by every host before any is submitted
+        // (`a-head-and-a-candidate-are-fetchable-by-every-host-that-can-act-on-them`).
         for s in &submitted {
             self.seams.state.publish_head(&req.branch, &s.head)?;
         }
@@ -688,10 +696,10 @@ impl Sluice<'_> {
         let now = self.now();
         let _lock = self.seams.state.wait_lock(&req.branch)?;
         let accepted = self.update(&req.branch, |l| {
-            // Record 0122 (design D3, D5): the write goes where the branch's
-            // records are now, a move having closed the home it read; a
-            // number that home's count gave and the records it is written in
-            // hold already is given again by theirs (record 0114).
+            // The write goes where the branch's records are now, a move
+            // having closed the home it read; a number that home's count
+            // gave and the records it is written in hold already is given
+            // again by theirs.
             if ids.borrow().iter().any(|&id| l.has(id)) {
                 let again = (0..ids.borrow().len())
                     .map(|_| self.seams.state.allocate_id(&req.branch))
@@ -700,17 +708,15 @@ impl Sluice<'_> {
             }
             let ids = ids.borrow();
             let mut accepted = Vec::new();
-            // 125, 140: the act's heads, named by its first, where it has
-            // several.
+            // The act's heads, named by its first, where it has several.
             let act = (ids.len() > 1).then(|| ids[0]);
             for (k, ((&id, session), head)) in ids.iter().zip(&sessions).zip(&submitted).enumerate()
             {
                 let subject = req.subjects.get(k).cloned();
                 accepted.push(admit(l, req, id, act, session, head, subject, &now));
             }
-            // 152, 24, 67 (record 0124, design D10; rule core.48): a held
-            // landing whose submission a later one from its place withdrew
-            // goes with it, so nothing pushes it.
+            // A held landing whose submission a later one from its place
+            // withdrew goes with it, so nothing pushes it.
             l.drop_left_landing();
             Ok(accepted)
         })?;
@@ -719,10 +725,10 @@ impl Sluice<'_> {
             .zip(warnings)
             .map(|(a, warnings)| Accepted { warnings, ..a })
             .collect();
-        // 111: work on a branch whose records are on its remote may be
-        // taken by no instance now running: the first pool is asked to
-        // advance the branch, once for the act. A wake that is lost delays
-        // it and loses nothing (59).
+        // Work on a branch whose records are on its remote may be taken by
+        // no instance now running: the first pool is asked to advance the
+        // branch, once for the act. A wake that is lost delays it and loses
+        // nothing (`a-submission-reaches-its-outcome-with-its-submitters-host-off`).
         if let Some(policy) = self.policy_at(&tip)? {
             let rules = policy.rules_for(&req.branch)?.cloned();
             if let (Some(rules), Some(pool)) = (rules, policy.pools.first()) {
@@ -744,16 +750,16 @@ impl Sluice<'_> {
         Ok(Ok(accepted))
     }
 
-    /// 124: the session of `branch`, named as the head to submit to
-    /// `target`, and the head it submits: who the driver says submits it,
-    /// the branch as its work and its head, with no worktree and no session
-    /// (record 0090), and the branch as one read of the branch seam gives
-    /// it, the remote's revision where its policy names a remote. It asks
-    /// the driver for no place's session, so reads nothing of the folder
-    /// it runs in (rule core.48), and says nothing of the host's copy of
-    /// the branch, which no worktree submits. Refused where `branch` is
-    /// `target`, has no revision, or is no branch sluice lands on (2).
-    /// Writes nothing (rule core.4).
+    /// The session of `branch`, named as the head to submit to `target`,
+    /// and the head it submits: who the driver says submits it, the branch
+    /// as its work and its head, with no worktree and no session
+    /// (`a-submission-by-name-is-the-branchs-own-work`), and the branch as
+    /// one read of the branch seam gives it, the remote's revision where
+    /// its policy names a remote. It asks the driver for no place's
+    /// session, so reads nothing of the folder it runs in, and says nothing
+    /// of the host's copy of the branch, which no worktree submits. Refused
+    /// where `branch` is `target`, has no revision, or is no branch sluice
+    /// lands on. Writes nothing.
     pub fn named_session(
         &self,
         branch: &str,
@@ -782,9 +788,11 @@ impl Sluice<'_> {
         Ok(Ok((session, submitted)))
     }
 
-    /// ADR 0050: refuse `session`'s submission to `branch`, whose revision
-    /// is `tip`, when its gate requires checks the runner keeps out of CI
-    /// in the session's worktree; otherwise the warnings to take it with.
+    /// Refuse `session`'s submission to `branch`, whose revision is `tip`,
+    /// when its gate requires checks the runner keeps out of CI in the
+    /// session's worktree
+    /// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`);
+    /// otherwise the warnings to take it with.
     /// A session with no worktree on this host has nothing to ask. Writes
     /// nothing.
     pub fn check_kept_out(
@@ -803,12 +811,11 @@ impl Sluice<'_> {
         })
     }
 
-    /// ADR 0050: the checks `branch`'s gate at `tip` requires that the
-    /// runner keeps out of CI in the worktree at `worktree`, which holds
-    /// the head to submit (2). The gate and its lines are the branch's
-    /// (56); only the runner's own setting is the worktree's. `Err` says
-    /// why the runner could not be asked, for a warning: the submission
-    /// is taken unchecked. Writes nothing.
+    /// The checks `branch`'s gate at `tip` requires that the runner keeps out
+    /// of CI in the worktree at `worktree`, which holds the head to submit.
+    /// The gate and its lines are the branch's; only the runner's own setting
+    /// is the worktree's. `Err` says why the runner could not be asked, for a
+    /// warning: the submission is taken unchecked. Writes nothing.
     pub fn kept_out_in(
         &self,
         branch: &str,
@@ -855,8 +862,10 @@ impl Sluice<'_> {
             .collect()))
     }
 
-    /// 64, 65, 47a: the conflicts a place's head would meet if submitted
-    /// now, placed after everything already submitted. Writes nothing.
+    /// The conflicts a place's head would meet if submitted now, placed
+    /// after everything already submitted
+    /// (`a-forecast-forms-what-a-submit-would-and-changes-nothing`).
+    /// Writes nothing.
     pub fn forecast(
         &self,
         worktree: &str,
@@ -870,10 +879,9 @@ impl Sluice<'_> {
         self.forecast_head(&session.head, &session.from.worktree, branch, after)
     }
 
-    /// 64, 65, 47a: the same for the revision of the branch `from`, the
-    /// head a place on it would hold, read with no place of it: a bolt's
-    /// against the branch it lands on. Its own submissions are those made
-    /// from that branch (67).
+    /// The same for the revision of the branch `from`, the head a place on
+    /// it would hold, read with no place of it: a bolt's against the branch
+    /// it lands on. Its own submissions are those made from that branch.
     pub fn forecast_branch(
         &self,
         from: &str,
@@ -889,12 +897,12 @@ impl Sluice<'_> {
         self.forecast_head(&head, from, branch, after)
     }
 
-    /// 64, 65, 47a: the forecast of `head` on the branch as a round reads
-    /// it, or, where this sluice reads held, as the host holds it since the
-    /// host process's last reading, with nothing fetched: what the host
-    /// lacks of it is then [`crate::Unheld`] (129; design D16). `own` is
-    /// the work the head is, as its driver names it: submissions of it are
-    /// left out, as a submission of it would withdraw them (67).
+    /// The forecast of `head` on the branch as a round reads it, or, where
+    /// this sluice reads held, as the host holds it since the host
+    /// process's last reading, with nothing fetched: what the host lacks of
+    /// it is then [`crate::Unheld`]. `own` is the work the head is, as its
+    /// driver names it: submissions of it are left out, as a submission of
+    /// it would withdraw them.
     pub fn forecast_head(
         &self,
         head: &Rev,
@@ -914,13 +922,12 @@ impl Sluice<'_> {
         Ok(Ok(self.forecast_onto(head, own, branch, tip, after)?))
     }
 
-    /// 64, 124, 129: the forecast of `head` as a submission of `own` to
-    /// the branch `view` is of, formed on the queue a reader's read of it
-    /// found, with nothing fetched. `None` where that read names no
-    /// revision of the branch, or could not read it, or the host lacks
-    /// the revision, the head, a queued submission's work or a
-    /// combination formed on that revision: the forecast is then read as
-    /// a round reads the branch.
+    /// The forecast of `head` as a submission of `own` to the branch `view`
+    /// is of, formed on the queue a reader's read of it found, with nothing
+    /// fetched. `None` where that read names no revision of the branch, or
+    /// could not read it, or the host lacks the revision, the head, a
+    /// queued submission's work or a combination formed on that revision:
+    /// the forecast is then read as a round reads the branch.
     pub fn forecast_read(
         &self,
         view: &BranchView,
@@ -964,7 +971,7 @@ impl Sluice<'_> {
     /// The forecast on `tip`, the branch's revision as its caller just read
     /// it: `sluice exec`'s, which read it for its run. Work submitted from
     /// another host, or a combination one formed, that is not on this host
-    /// is fetched first, as a round fetches it (124).
+    /// is fetched first, as a round fetches it.
     pub(crate) fn forecast_onto(
         &self,
         head: &Rev,
@@ -976,7 +983,7 @@ impl Sluice<'_> {
         let line = self.read_line(branch)?;
         let queue = Queue::from_line(&line, tip);
         if self.lacks(&queue)? {
-            // 129 (design D16): a forecast read held fetches nothing.
+            // A forecast read held fetches nothing.
             if self.held {
                 return Err(crate::Unheld::Work(branch.into()).into());
             }
@@ -986,8 +993,10 @@ impl Sluice<'_> {
         self.forecast_on(&queue, head, own, after)
     }
 
-    /// 64, 65, 47a: the forecast of `head`, submitted by `own`, on
-    /// `queue`, read from the records or a reader's read of them.
+    /// The forecast of `head`, submitted by `own`, on `queue`, read from
+    /// the records or a reader's read of them: the conflicts it would meet,
+    /// each named with whom
+    /// (`a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`).
     fn forecast_on(
         &self,
         queue: &Queue,
@@ -1036,7 +1045,7 @@ impl Sluice<'_> {
         for id in ahead_ids {
             prefix.push(id);
             // A candidate a round formed on this revision with exactly these
-            // submissions is the same merge (10): taken, not formed again.
+            // submissions is the same merge: taken, not formed again.
             if let Some(c) = queue
                 .combinations
                 .iter()
@@ -1075,9 +1084,10 @@ impl Sluice<'_> {
         })
     }
 
-    /// 47b, 3, 6: change a queued submission's `after` or priority, until
-    /// it is under test. A number more than one branch holds is refused,
-    /// naming each, and nothing is changed (26; record 0114).
+    /// Change a queued submission's `after` or priority, until it is under
+    /// test. A number more than one branch holds is refused, naming each,
+    /// and nothing is changed
+    /// (`a-number-two-branches-hold-names-neither-alone`).
     pub fn amend(
         &self,
         id: u64,
@@ -1091,7 +1101,7 @@ impl Sluice<'_> {
     /// [`Sluice::amend`] of `branch`'s submission `id`, reading `branch`
     /// alone: a branch that holds no such number answers
     /// `NoSuchSubmission(vec![])`, and one that cannot be read names
-    /// itself alone (26; record 0114).
+    /// itself alone.
     pub fn amend_on(
         &self,
         branch: &str,
@@ -1167,15 +1177,16 @@ impl Sluice<'_> {
         })
     }
 
-    /// 48, 5: withdraw a submission, by its submitter, its planner or the
-    /// operator. A number more than one branch holds is refused, naming
-    /// each, and nothing is withdrawn (26; record 0114).
+    /// Withdraw a submission, by its submitter, its planner or the operator
+    /// (`an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`).
+    /// A number more than one branch holds is refused, naming each, and
+    /// nothing is withdrawn.
     pub fn withdraw(&self, id: u64, by: &Requester) -> Result<Result<Withdrew, WithdrawRefusal>> {
         self.withdraw_in(None, id, by)
     }
 
     /// [`Sluice::withdraw`] of `branch`'s submission `id`, reading
-    /// `branch` alone, as [`Sluice::amend_on`] reads it (26; record 0114).
+    /// `branch` alone, as [`Sluice::amend_on`] reads it.
     pub fn withdraw_on(
         &self,
         branch: &str,
@@ -1197,8 +1208,8 @@ impl Sluice<'_> {
             Found::Unfound(unread) => return Ok(Err(WithdrawRefusal::NoSuchSubmission(unread))),
             Found::Several(several) => return Ok(Err(WithdrawRefusal::Several(several))),
         };
-        // Withdrawn or landed is final (5): answered from the records, with
-        // no lock taken and nothing written. One withdrawn already was asked
+        // Withdrawn or landed is final: answered from the records, with no
+        // lock taken and nothing written. One withdrawn already was asked
         // for before, so asking again changes nothing.
         let line = self.read_line(&branch)?;
         let done = match line.subs.get(&id) {
@@ -1244,23 +1255,22 @@ impl Sluice<'_> {
                     handed_over_to: None,
                 },
             );
-            // 152, 24 (record 0124, design D10; rule core.48): a held
-            // landing it was of goes with it, so nothing pushes it.
+            // A held landing it was of goes with it, so nothing pushes it.
             l.drop_left_landing();
             Ok(Ok(Withdrew::Now))
         })
     }
 
-    /// 49, 26: a submission as last written, read with no step running,
-    /// from the branches that read (rule core.11): none where no branch
-    /// read holds the number, or where more than one does, since such a
-    /// number names none of them alone (record 0114).
+    /// A submission as last written, read with no step running, from the
+    /// branches that read: none where no branch read holds the number, or
+    /// where more than one does, since such a number names none of them
+    /// alone (`a-number-two-branches-hold-names-neither-alone`).
     pub fn state(&self, id: u64) -> Result<Option<Submission>> {
         self.state_in(None, id)
     }
 
     /// [`Sluice::state`] of `branch`'s submission `id`, reading `branch`
-    /// alone, whatever other branch holds the number (26; record 0114).
+    /// alone, whatever other branch holds the number.
     pub fn state_on(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
         self.state_in(Some(branch), id)
     }
@@ -1274,21 +1284,22 @@ impl Sluice<'_> {
     }
 
     /// Submission `id` as `branch`'s records hold it, live or finished, in
-    /// its open home or a closed one this host reached it through (record
-    /// 0122; design D6, D7).
+    /// its open home or a closed one this host reached it through.
     fn held_on(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
         self.reach(branch, id)
     }
 
-    /// 49, 26: submission `id` as `sluice wait <n>` and `sluice status
-    /// <n>` look it up: as last written, or the submission it became when
-    /// a move carried it under another number (record 0122; design D5,
-    /// D6). Every branch
-    /// is read. A branch that cannot be read is passed by where one branch
-    /// read holds the number; named, with the words it was refused with,
-    /// where none does (rule core.11); and named beside the branches that
-    /// hold it where more than one does, since such a number names none of
-    /// them alone (record 0114).
+    /// Submission `id` as `sluice wait <n>` and `sluice status <n>` look it
+    /// up: as last written, or the submission it became when a move carried
+    /// it under another number
+    /// (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
+    /// Every branch is read. A branch that cannot be read is passed by
+    /// where one branch read holds the number; named, with the words it
+    /// was refused with, where none does
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`); and named beside
+    /// the branches that hold it where more than one does, since such a
+    /// number names none of them alone
+    /// (`a-number-two-branches-hold-names-neither-alone`).
     pub fn lookup(&self, id: u64) -> Result<Lookup> {
         self.lookup_in(None, id)
     }
@@ -1296,7 +1307,7 @@ impl Sluice<'_> {
     /// [`Sluice::lookup`] of `branch`'s submission `id`, reading `branch`
     /// alone: one that holds no such number, nor a submission it became,
     /// answers `Unfound(vec![])`, and one that cannot be read is named
-    /// alone, so no other branch is ever named (26; record 0114).
+    /// alone, so no other branch is ever named.
     pub fn lookup_on(&self, branch: &str, id: u64) -> Result<Lookup> {
         self.lookup_in(Some(branch), id)
     }
@@ -1322,19 +1333,19 @@ impl Sluice<'_> {
         })
     }
 
-    /// 122: the commit submission `id`'s work is on its branch as, if it
-    /// is: its record's `landed_as` once it landed; or, while the records
-    /// hold the landing that lands it, its commit there once the branch is
-    /// at the landing's revision or past it, as a round confirms a landing
-    /// (24). None where the number is on no branch read, or on more than
-    /// one, since it then names none of them alone (26; record 0114). Read
-    /// with no step running; it writes nothing (rule core.4).
+    /// The commit submission `id`'s work is on its branch as, if it is: its
+    /// record's `landed_as` once it landed; or, while the records hold the
+    /// landing that lands it, its commit there once the branch is at the
+    /// landing's revision or past it, as a round confirms a landing
+    /// (`a-landing-stands-once-the-branch-holds-its-work`). None where the
+    /// number is on no branch read, or on more than one, since it then names
+    /// none of them alone. Read with no step running; it writes nothing.
     pub fn landed_as(&self, id: u64) -> Result<Option<Rev>> {
         self.landed_as_in(None, id)
     }
 
     /// [`Sluice::landed_as`] of `branch`'s submission `id`, reading
-    /// `branch` alone (26; record 0114).
+    /// `branch` alone.
     pub fn landed_as_on(&self, branch: &str, id: u64) -> Result<Option<Rev>> {
         self.landed_as_in(Some(branch), id)
     }
@@ -1367,11 +1378,9 @@ impl Sluice<'_> {
         Ok(moved.then(|| commit.commit.clone()))
     }
 
-    /// Record 0122 (design D5): the submission that `old` became when a
-    /// move carried it under another number, from the branches that read
-    /// (26): none where it became one on more
-    /// than one branch, since it then names none of them alone (record
-    /// 0114).
+    /// The submission that `old` became when a move carried it under
+    /// another number, from the branches that read: none where it became
+    /// one on more than one branch, since it then names none of them alone.
     pub fn moved_to(&self, old: u64) -> Result<Option<Submission>> {
         let mut moved = self.moved(old, None, &mut Vec::new())?;
         Ok((moved.len() == 1).then(|| moved.remove(0)))
@@ -1379,8 +1388,7 @@ impl Sluice<'_> {
 
     /// The submission `old` became on each branch, read from every branch,
     /// or from `on` alone where it is named, in the records' order, adding
-    /// to `unread` each branch it passed by that is not there yet (26;
-    /// record 0114).
+    /// to `unread` each branch it passed by that is not there yet.
     fn moved(
         &self,
         old: u64,
@@ -1408,7 +1416,7 @@ impl Sluice<'_> {
 
     /// The submission of `branch` that `old` became, if any: one a carry
     /// took under another number, its record naming `old` in `was` and the
-    /// home it came from in `carried_from` (record 0122; design D5).
+    /// home it came from in `carried_from`.
     fn moved_on(&self, branch: &str, old: u64) -> Result<Option<Submission>> {
         let line = self.read_line(branch)?;
         let carried = |s: &Submission| s.was == Some(old) && s.carried_from.is_some();
@@ -1435,8 +1443,8 @@ impl Sluice<'_> {
         self.finished_sub(branch, id)
     }
 
-    /// Clause 131: a submission moved to the finished records, read by its
-    /// branch and number.
+    /// A submission moved to the finished records, read by its branch
+    /// and number.
     pub(crate) fn finished_sub(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
         match self
             .seams
@@ -1484,7 +1492,7 @@ impl Sluice<'_> {
     /// Every submission the branch has had, live and finished, in order:
     /// its history, for a reader that asks for it. The finished deliveries
     /// beside the finished submissions are no part of it
-    /// (a-delivery-moves-to-the-finished-records-with-its-submission).
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
     pub fn history(&self, branch: &str) -> Result<Vec<Submission>> {
         let mut all = self.read_line(branch)?.subs;
         for (name, bytes) in self.seams.state.read_all_finished(branch)? {
@@ -1498,17 +1506,17 @@ impl Sluice<'_> {
         Ok(all.into_values().collect())
     }
 
-    /// 1: whether sluice guards `branch` at its revision `at`: the
-    /// policy read from that revision names it (56). An update to it by
-    /// anything but sluice is refused.
+    /// Whether sluice guards `branch` at its revision `at`: the policy read
+    /// from that revision names it. An update to it by anything but sluice
+    /// is refused (`the-protection-refuses-a-change-of-a-guarded-refs-value`).
     pub fn protects(&self, branch: &str, at: &Rev) -> Result<bool> {
         Ok(self.rules_at(branch, at)?.is_some())
     }
 
     /// The submissions that still need `branch`: in a chain, or landing.
-    /// Its deletion is refused while there are any. 124: read from the
-    /// records as the host holds them, with no fetch, since the protection
-    /// that asks fetches nothing to judge a write (record 0110).
+    /// Its deletion is refused while there are any. Read from the records
+    /// as the host holds them, with no fetch, since the protection that
+    /// asks fetches nothing to judge a write.
     pub fn needing(&self, branch: &str) -> Result<Vec<u64>> {
         Ok(Line::load(branch, self.seams.state.read_held(branch)?)?
             .subs
@@ -1518,11 +1526,11 @@ impl Sluice<'_> {
             .collect())
     }
 
-    /// 1, 124: report an update to `branch` that protection refused on
-    /// this host. 148: logged once for each cause while it stands, its
-    /// command with each full revision as `<revision>`, and counted in the
-    /// branch's document after (rule core.47). The caller holds the
-    /// branch's lock.
+    /// Report an update to `branch` that protection refused on this host:
+    /// logged once for each cause while it stands, its command with each full
+    /// revision as `<revision>`, and counted in the branch's document after
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+    /// The caller holds the branch's lock.
     pub fn record_protected(
         &self,
         branch: &str,
@@ -1538,19 +1546,19 @@ impl Sluice<'_> {
         })
     }
 
-    /// 129: whether `branch`'s records hold a submission not out, a
-    /// combination under test, or a checkout to release, the question
-    /// `sluice run` asks of each branch on every pass, read from the records
-    /// alone: no revision of the branch and no policy, so a branch with
-    /// nothing in play costs its pass the records' read. A run goes on
-    /// after its queue has emptied, and is read, or dropped as obsolete, at
-    /// the driver's next pass (66; design D4).
+    /// Whether `branch`'s records hold a submission not out, a combination
+    /// under test, or a checkout to release, the question `sluice run` asks
+    /// of each branch on every pass, read from the records alone: no
+    /// revision of the branch and no policy, so a branch with nothing in
+    /// play costs its pass the records' read. A run goes on after its queue
+    /// has emptied, and is read, or dropped as obsolete, at the driver's
+    /// next pass.
     pub fn in_play(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
-        // 152, record 0124 (design D10): a landing the forge refused holds
-        // the branch: nothing of it is in play but its places to release,
-        // and its rounds, which push it again, come at the pace of a
-        // branch with nothing in play ([`Sluice::holds_refused_landing`]).
+        // A landing the forge refused holds the branch: nothing of it
+        // is in play but its places to release, and its rounds, which
+        // push it again, come at the pace of a branch with nothing in
+        // play ([`Sluice::holds_refused_landing`]).
         if line
             .doc
             .landing
@@ -1564,11 +1572,11 @@ impl Sluice<'_> {
             || !line.doc.release.is_empty())
     }
 
-    /// 152, record 0124 as amended 2026-11-23 (the change
-    /// `sluice-host-makes-each-change`, design D3): whether `branch` holds
-    /// a landing the forge refused, read from the records alone, as
-    /// [`Sluice::in_play`] reads them: work whose rounds push it again
-    /// once a minute at most, the pace of a branch with nothing in play.
+    /// Whether `branch` holds a landing the forge refused, read from the
+    /// records alone, as [`Sluice::in_play`] reads them: work whose rounds
+    /// push it again once a minute at most, the pace of a branch with
+    /// nothing in play
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
     pub fn holds_refused_landing(&self, branch: &str) -> Result<bool> {
         let line = Line::load(branch, self.seams.state.read_held(branch)?)?;
         Ok(line
@@ -1578,21 +1586,21 @@ impl Sluice<'_> {
             .is_some_and(|l| l.refused.is_some()))
     }
 
-    /// 26: a branch's queue as last written, at the revision its records
-    /// last saw, as the overview reads it (ADR 0046): a remote branch is
-    /// not fetched for a read. Only a branch whose records have seen no
-    /// revision yet is read from the branch itself.
+    /// A branch's queue as last written, at the revision its records last
+    /// saw, as the overview reads it: a remote branch is not fetched for a
+    /// read. Only a branch whose records have seen no revision yet is read
+    /// from the branch itself.
     ///
-    /// 56, 124, 129: its policy at the branch's revision as this host holds
-    /// it, so a policy mended outside sluice is read whole with no round
-    /// run, and one refused there names that revision; at the revision its
-    /// records last saw only where the host holds none (ADR 0046 as
-    /// amended 2026-11-06; rule core.15). Nothing is fetched for it and
-    /// nothing written.
+    /// Its policy at the branch's revision as this host holds it, so a
+    /// policy mended outside sluice is read whole with no round run, and
+    /// one refused there names that revision; at the revision its records
+    /// last saw only where the host holds none. Nothing is fetched for it
+    /// and nothing written.
     ///
-    /// 105: a branch removed is read from its records as any other, and
-    /// said to be gone: by that read where it was made, and otherwise by
-    /// the revision the host holds of it, with no fetch (record 0091).
+    /// A branch removed is read from its records as any other, and said to
+    /// be gone: by that read where it was made, and otherwise by the
+    /// revision the host holds of it, with no fetch
+    /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`).
     pub fn status(&self, branch: &str) -> Result<Status> {
         let snapshot = self.state_read(branch)?;
         let found = snapshot.version > 0 || !snapshot.files.is_empty();
@@ -1698,8 +1706,8 @@ impl Sluice<'_> {
 }
 
 /// A branch whose records could not be read, in the reader's words,
-/// whole (26, 133): a lookup passes it by, and a collection reads the
-/// other branches still.
+/// whole: a lookup passes it by, and a collection reads the other branches
+/// still (`a-branch-that-cannot-be-read-is-refused-alone`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unread {
     pub branch: String,
@@ -1707,7 +1715,8 @@ pub struct Unread {
 }
 
 /// A number more than one branch holds: it names none of them alone, so a
-/// lookup by it is refused naming each (26; record 0114).
+/// lookup by it is refused naming each
+/// (`a-number-two-branches-hold-names-neither-alone`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Several {
     /// Each branch that holds the number, in the records' order.
@@ -1727,8 +1736,8 @@ impl Unread {
     }
 }
 
-/// ADR 0044: the required checks the latest run of each system said its
-/// task runner keeps out of CI, so never runs.
+/// The required checks the latest run of each system said its task runner
+/// keeps out of CI, so never runs.
 pub fn kept_out(log: &[crate::records::LogLine]) -> Vec<String> {
     let mut seen: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
     for l in log {
@@ -1754,9 +1763,9 @@ pub fn kept_out_warning(branch: &str, task: &str) -> String {
     )
 }
 
-/// 47, 67: withdraw the earlier submissions from `session`'s place and
-/// queue the head it submits, `submitted` (124), as submission `id`, in
-/// `l`, keeping its `subject` (23).
+/// Withdraw the earlier submissions from `session`'s place and queue the
+/// head it submits, `submitted`, as submission `id`, in `l`, keeping its
+/// `subject` (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
 #[allow(clippy::too_many_arguments)]
 fn admit(
     l: &mut Line,
@@ -1780,8 +1789,8 @@ fn admit(
     for &old in &mine {
         let s = l.sub_mut(old);
         if !s.state.is_final() && s.state != State::Landing {
-            // 67, D16: a blame or a conflict submitted again is its reader
-            // acting on it, which confirms it (weir 102).
+            // A blame or a conflict submitted again is its reader acting on
+            // it, which confirms it.
             if matches!(s.state, State::Failed | State::Conflict) {
                 acted_on.extend(
                     s.notification()
@@ -1853,8 +1862,7 @@ fn admit(
             head: submitted.head.clone(),
         },
     );
-    // 6, 7: ahead of it in the order a round takes the queue, as status
-    // reads it.
+    // Ahead of it in the order a round takes the queue, as status reads it.
     let chain = l.order(l.doc.base.as_ref(), true).chain;
     let ahead = order::ahead_of(id, &chain, |i| l.subs.get(&i));
     Accepted {
@@ -1866,7 +1874,7 @@ fn admit(
     }
 }
 
-/// In a candidate under test or judged on the branch's revision (6).
+/// In a candidate under test or judged on the branch's revision.
 fn under_test(line: &Line, id: u64) -> bool {
     line.doc.candidates.iter().any(|c| {
         Some(&c.on) == line.doc.base.as_ref() && c.state.pins() && c.submissions.contains(&id)
@@ -2410,7 +2418,7 @@ mod tests {
         owed.outcomes.iter().map(|o| o.submission.id).collect()
     }
 
-    /// 51: a folder collects its own work's outcomes, by its branch or the
+    /// A folder collects its own work's outcomes, by its branch or the
     /// branch its pull request was opened from, and not another's.
     #[test]
     fn another_worktrees_outcome_is_not_found() {
@@ -2425,8 +2433,8 @@ mod tests {
         assert!(found(&h, "unit-c").is_empty());
     }
 
-    /// 51: a submission withdrawn, still queued, or whose reader confirmed
-    /// its outcome is owed nothing.
+    /// A submission withdrawn, still queued, or whose reader confirmed its
+    /// outcome is owed nothing.
     #[test]
     fn a_withdrawn_queued_or_confirmed_submission_is_not_found() {
         let h = Host::new();
@@ -2526,9 +2534,9 @@ mod tests {
         assert_eq!(found(&h, "unit-a"), [4, 5], "a position moves forward only");
     }
 
-    /// 51, 130, 131: a landing moved to the finished records and owed is
-    /// found, and handed over in the branch's deliveries alone, its record
-    /// and the index left as they were; it stays owed.
+    /// A landing moved to the finished records and owed is found, and
+    /// handed over in the branch's deliveries alone, its record and the
+    /// index left as they were; it stays owed.
     #[test]
     fn a_finished_owed_landing_is_found_and_handed_over() {
         let h = Host::new();
@@ -2580,9 +2588,8 @@ mod tests {
         assert_eq!(found(&h, "unit-a"), [5], "owed until it is confirmed");
     }
 
-    /// 51, record 0102 (D12): an outcome decided before deliveries were
-    /// recorded is owed by nothing, whatever an earlier sluice marked on
-    /// its record.
+    /// An outcome decided before deliveries were recorded is owed by
+    /// nothing, whatever an earlier sluice marked on its record.
     #[test]
     fn an_outcome_decided_before_deliveries_is_owed_by_nothing() {
         let h = Host::new();
@@ -2591,9 +2598,9 @@ mod tests {
         assert!(found_one(&h, 2, "unit-a").is_empty());
     }
 
-    /// 51, 67: a submission blamed and then withdrawn, as a resubmission
-    /// withdraws it, keeps its blame and the outbox item the blame left, and
-    /// is owed nothing, live or finished.
+    /// A submission blamed and then withdrawn, as a resubmission withdraws
+    /// it, keeps its blame and the outbox item the blame left, and is owed
+    /// nothing, live or finished.
     #[test]
     fn a_withdrawn_submissions_earlier_blame_is_never_owed() {
         let h = Host::new();
@@ -2646,9 +2653,9 @@ mod tests {
         assert!(found_one(&h, 3, "unit-a").is_empty());
     }
 
-    /// 51: an outcome whose outbox item stands is read as the item has it,
-    /// and handing it over leaves the item for the round, which pushes
-    /// nothing handed over (design D10).
+    /// An outcome whose outbox item stands is read as the item has it, and
+    /// handing it over leaves the item for the round, which pushes nothing
+    /// handed over (`the-round-pushes-an-outcome-at-most-once`).
     #[test]
     fn an_outcome_queued_is_read_as_its_item_and_handed_over_by_its_key() {
         let h = Host::new();
@@ -2688,8 +2695,8 @@ mod tests {
         );
     }
 
-    /// 51: a collect dropped before it hands over writes nothing, so it is
-    /// owed with no hand-over by it.
+    /// A collect dropped before it hands over writes nothing, so it is owed
+    /// with no hand-over by it.
     #[test]
     fn a_collect_dropped_without_handing_over_writes_nothing() {
         let h = Host::new();
@@ -2705,7 +2712,7 @@ mod tests {
         assert_eq!(found(&h, "unit-a"), [2]);
     }
 
-    /// 51: a wait reporting its own worktree's owed outcome finds that
+    /// A wait reporting its own worktree's owed outcome finds that
     /// submission alone, by its branch or the branch its pull request was
     /// opened from, and a landing moved to the finished records too.
     #[test]
@@ -2740,8 +2747,8 @@ mod tests {
         assert_eq!(found_one(&h, 5, "unit-a"), [5]);
     }
 
-    /// 20, 51: a wait on another worktree's submission, on one not decided
-    /// or on no submission finds nothing.
+    /// A wait on another worktree's submission, on one not decided or on no
+    /// submission finds nothing.
     #[test]
     fn the_narrowed_collect_finds_nothing_not_the_askers_to_hand_over() {
         let h = Host::new();
@@ -2753,7 +2760,7 @@ mod tests {
         assert_eq!(found_one(&h, 1, "unit-b"), [1]);
     }
 
-    /// 51: handing the narrowed collect over hands over the one submission
+    /// Handing the narrowed collect over hands over the one submission
     /// named, and leaves the asker's others with no hand-over.
     #[test]
     fn the_narrowed_collect_hands_over_only_the_one_named() {
@@ -2781,8 +2788,9 @@ mod tests {
         assert_eq!(found(&h, "unit-a"), [1, 2]);
     }
 
-    /// Rule core.11: a branch whose records cannot be read is named with
-    /// the reader's words, and every other branch is read still.
+    /// A branch whose records cannot be read is named with the reader's
+    /// words, and every other branch is read still
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`).
     #[test]
     fn an_unreadable_branch_is_named_and_the_others_read() {
         let h = Host::new();
@@ -2800,8 +2808,8 @@ mod tests {
         );
     }
 
-    /// 125: a dirty second place refuses the act whole: nothing is
-    /// written, no number is taken, and the refusal names that place.
+    /// A dirty second place refuses the act whole: nothing is written, no
+    /// number is taken, and the refusal names that place.
     #[test]
     fn a_dirty_place_writes_nothing_and_is_named() {
         let h = Host::new();
@@ -2822,8 +2830,8 @@ mod tests {
         assert!(line(&h).subs.is_empty());
     }
 
-    /// 125: a place named twice, by its name or another resolving to it,
-    /// is refused, naming the place it repeats; so is every place when the
+    /// A place named twice, by its name or another resolving to it, is
+    /// refused, naming the place it repeats; so is every place when the
     /// branch refuses the act.
     #[test]
     fn every_refusal_is_given_with_its_place() {
@@ -2852,7 +2860,7 @@ mod tests {
         assert_eq!(h.writes.get(), 0);
     }
 
-    /// 125, 6: three places make one version of the records holding three
+    /// Three places make one version of the records holding three
     /// submissions in the order given, numbered in it, none naming another
     /// of the act as one it lands after; `after` and `priority` are on
     /// every one alike.
@@ -2887,10 +2895,10 @@ mod tests {
         }
     }
 
-    /// 6, 7: what a submit names ahead of it, and the chain status reads,
-    /// follow the order a round takes the queue in, not the order of
-    /// submission: one at priority 5 is ahead of one submitted before it
-    /// at 0, and one at priority 9 after that one is behind both.
+    /// What a submit names ahead of it, and the chain status reads, follow
+    /// the order a round takes the queue in, not the order of submission:
+    /// one at priority 5 is ahead of one submitted before it at 0, and one
+    /// at priority 9 after that one is behind both.
     #[test]
     fn ahead_is_the_queues_order() {
         let h = Host::new();
@@ -2913,9 +2921,9 @@ mod tests {
         assert_eq!(status.ahead_of(c.id), [b.id, a.id]);
     }
 
-    /// 23, 125: a group given a subject per place keeps each on its own
-    /// submission, in order; one given none keeps none; any other count
-    /// is a caller's error and writes nothing.
+    /// A group given a subject per place keeps each on its own submission,
+    /// in order; one given none keeps none; any other count is a caller's
+    /// error and writes nothing.
     #[test]
     fn each_place_keeps_its_own_subject() {
         let h = Host::new();
@@ -2957,8 +2965,8 @@ mod tests {
         assert_eq!(h.writes.get(), before);
     }
 
-    /// 23: a submission written before subjects were kept reads as having
-    /// none, and one with none writes no `subject`.
+    /// A submission written before subjects were kept reads as having none,
+    /// and one with none writes no `subject`.
     #[test]
     fn a_submission_with_no_subject_reads_and_writes_as_before() {
         let json = serde_json::json!({
@@ -3042,7 +3050,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&s).unwrap(), doc);
     }
 
-    /// 67: each place's earlier submission is withdrawn in the same write.
+    /// Each place's earlier submission is withdrawn in the same write.
     #[test]
     fn each_places_earlier_submission_is_withdrawn() {
         let h = Host::new();
@@ -3064,8 +3072,8 @@ mod tests {
         assert_eq!(s.state(2).unwrap().unwrap().attempt, 2);
     }
 
-    /// 124: a policy field no sluice yet reads leaves the branch guarded;
-    /// every reading but guarding's refuses it.
+    /// A policy field no sluice yet reads leaves the branch guarded; every
+    /// reading but guarding's refuses it.
     #[test]
     fn guarding_passes_over_a_field_it_does_not_know() {
         let h = Host::new();
@@ -3077,11 +3085,11 @@ mod tests {
         assert!(e.contains("later"), "{e}");
     }
 
-    /// 129, design D4: whether a branch is in play is read from its
-    /// records alone, no revision and no policy read: none while nothing is
-    /// queued, under test or to release; one queued submission is in play,
-    /// and so is a combination under test whose submission was withdrawn,
-    /// and then a checkout whose release failed, until it is released.
+    /// Whether a branch is in play is read from its records alone, no
+    /// revision and no policy read: none while nothing is queued, under
+    /// test or to release; one queued submission is in play, and so is a
+    /// combination under test whose submission was withdrawn, and then a
+    /// checkout whose release failed, until it is released.
     #[test]
     fn in_play_reads_the_records_alone() {
         let f = sluice_fakes::Fakes::new();
@@ -3218,9 +3226,9 @@ mod forecasts {
             .expect("main has records")
     }
 
-    /// 64, 65: a forecast formed on a reader's read of the queue is the
-    /// forecast the records of the same queue give: the same revision,
-    /// the same submissions ahead, and the same conflict, named with whom.
+    /// A forecast formed on a reader's read of the queue is the forecast
+    /// the records of the same queue give: the same revision, the same
+    /// submissions ahead, and the same conflict, named with whom.
     #[test]
     fn a_forecast_from_a_view_is_the_forecast_from_the_records() {
         let (f, head, _) = queued();
@@ -3248,9 +3256,9 @@ mod forecasts {
         assert_eq!(with, [(1, "unit/a")]);
     }
 
-    /// 64: a read that names no revision of the branch, one that could not
-    /// read it, or one from before the revisions a combination was formed
-    /// on were named, is no read to form on.
+    /// A read that names no revision of the branch, one that could not read
+    /// it, or one from before the revisions a combination was formed on
+    /// were named, is no read to form on.
     #[test]
     fn a_view_with_no_revision_gives_none() {
         let (f, head, _) = queued();
@@ -3271,9 +3279,9 @@ mod forecasts {
         );
     }
 
-    /// 64, 124: where the host lacks a queued submission's head, or the
-    /// head forecast, the read is not formed on; the records' forecast
-    /// forms all the same.
+    /// Where the host lacks a queued submission's head, or the head
+    /// forecast, the read is not formed on; the records' forecast forms all
+    /// the same.
     #[test]
     fn a_missing_head_gives_none() {
         let (f, head, one) = queued();

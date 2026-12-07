@@ -1,6 +1,6 @@
 //! sluice's identity on GitHub, against a fake of GitHub's API that
-//! answers each call in this process, with no connection (C.4 pushed
-//! refs). Nothing here starts a process or binds a socket.
+//! answers each call in this process, with no connection. Nothing here
+//! starts a process or binds a socket.
 use std::sync::{Arc, Mutex};
 
 use crate::identity::{CredentialCommand, Identity};
@@ -235,10 +235,9 @@ fn app(fake: &Fake, clock: &Clock) -> App {
     .answered_by(fake.answerer())
 }
 
-/// A credential command of the test's own (record 0108), and the child
-/// call that answers it in this process as a helper script would answer
-/// it, keeping what it counts and logs in the test's scratch directory,
-/// `here`.
+/// A credential command of the test's own, and the child call that answers
+/// it in this process as a helper script would answer it, keeping what it
+/// counts and logs in the test's scratch directory, `here`.
 fn credential_script(scratch: &Scratch, answers: Answers) -> Helper {
     Helper {
         command: CredentialCommand::new(scratch.path().join("token-helper"), Vec::new()),
@@ -424,10 +423,9 @@ fn the_apps_login_is_read_once() {
     assert_eq!(minted(&fake), 0);
 }
 
-/// The forge-identity spec's "The bot under a command": under a credential
-/// command the app's bot is GraphQL's `viewer`, read once with the
-/// command's token, and the app's own record, which takes its key, is
-/// never asked (C.5 pull request, 120; record 0108).
+/// Under a credential command the app's bot is GraphQL's `viewer`, read
+/// once with the command's token, and the app's own record, which takes
+/// its key, is never asked.
 #[test]
 fn the_bot_under_a_command_is_the_viewers() {
     crate::in_kit(|kit, _| {
@@ -471,11 +469,9 @@ fn kept_on(fake: &Fake, clock: &Clock, state: &std::path::Path) -> App {
     app(fake, clock).keeping(crate::profiles::github::kept::Kept::new(state))
 }
 
-/// The forge-identity spec's "Read once for the host": the app's author is
-/// its bot, the slug GitHub gives its JWT followed by `[bot]` at the
-/// address GitHub links to the bot's user, read once for every process on
-/// the host and read again a day after (record 0019 as amended
-/// 2026-11-18; rule core.43).
+/// The app's author is its bot, the slug GitHub gives its JWT followed by
+/// `[bot]` at the address GitHub links to the bot's user, read once for
+/// every process on the host and read again a day after.
 #[test]
 fn the_apps_author_is_its_bot_kept_on_the_host() {
     crate::in_kit(|kit, _| {
@@ -499,11 +495,9 @@ fn the_apps_author_is_its_bot_kept_on_the_host() {
     })
 }
 
-/// The forge-identity spec's "The bot under a command": under a credential
-/// command the app's author is the bot GraphQL's `viewer` names the
-/// command's token, its user read with that token, and the app's own
-/// record, which takes its key, is never asked (record 0019 as amended
-/// 2026-11-18; record 0108).
+/// Under a credential command the app's author is the bot GraphQL's
+/// `viewer` names the command's token, its user read with that token, and
+/// the app's own record, which takes its key, is never asked.
 #[test]
 fn the_apps_author_under_a_command_is_the_viewers_bot() {
     crate::in_kit(|kit, _| {
@@ -524,11 +518,10 @@ fn the_apps_author_under_a_command_is_the_viewers_bot() {
     })
 }
 
-/// The forge-identity spec's "GitHub does not give the bot's user" and "A
-/// command whose token is a person's": where nothing is kept and the bot
-/// cannot be read, asking for the author fails in GitHub's words, or
-/// naming the login that is no app's bot, and nothing is kept of it, so
-/// the next asking reads GitHub again (record 0019 as amended 2026-11-18).
+/// Where nothing is kept and GitHub does not give the bot's user, or the
+/// command's token is a person's, asking for the author fails in GitHub's
+/// words, or naming the login that is no app's bot, and nothing is kept
+/// of it, so the next asking reads GitHub again.
 #[test]
 fn an_author_github_did_not_give_is_kept_nowhere() {
     crate::in_kit(|kit, _| {
@@ -568,11 +561,10 @@ fn an_author_github_did_not_give_is_kept_nowhere() {
     })
 }
 
-/// The forge-identity spec's "A kept bot stands while GitHub cannot be
-/// read": a day after the author was kept, GitHub answering 500 until the
-/// retry policy gives up, the kept author is given and nothing kept
-/// changes; once GitHub answers, the next asking reads it and keeps it
-/// with its new time (record 0019 as amended 2026-11-18).
+/// A kept bot stands while GitHub cannot be read: a day after the author
+/// was kept, GitHub answering 500 until the retry policy gives up, the
+/// kept author is given and nothing kept changes; once GitHub answers, the
+/// next asking reads it and keeps it with its new time.
 #[test]
 fn a_kept_author_stands_while_github_cannot_be_read() {
     crate::in_kit(|kit, _| {
@@ -634,10 +626,10 @@ fn a_token_is_bought_once_an_hour() {
     assert!(bearer.starts_with("Bearer ey"), "{bearer}");
 }
 
-/// The forge-identity spec's "A token got once an hour": a command's token
-/// is held until five minutes before the end the command gave, and got
-/// again then; over two hours, at 0, 55 and 115 minutes, and nothing of
-/// the app's key is asked (record 0108).
+/// A command's token is held until five minutes before the end the command
+/// gave, and got again then; over two hours, at 0, 55 and 115 minutes, and
+/// nothing of the app's key is asked
+/// (`the-host-process-keeps-a-repositorys-token-until-five-minutes-before-its-end`).
 #[test]
 fn a_commands_token_is_got_once_before_each_end() {
     crate::in_kit(|kit, _| {
@@ -669,8 +661,7 @@ fn a_commands_token_is_got_once_before_each_end() {
     })
 }
 
-/// The forge-identity spec's "A token with no end": a token the command
-/// gives with no end is held until GitHub refuses it (record 0108).
+/// A token the command gives with no end is held until GitHub refuses it.
 #[test]
 fn a_commands_token_with_no_end_is_held_until_refused() {
     crate::in_kit(|kit, _| {
@@ -689,10 +680,10 @@ fn a_commands_token_with_no_end_is_held_until_refused() {
     })
 }
 
-/// The forge-identity spec's "A command's token described": the
-/// credentials a command's token gives say whose it is, for what, from
+/// The credentials a command's token gives say whose it is, for what, from
 /// which command, what GitHub says it reaches, its age and its end, read
-/// once with the token, and never the token (134 as amended 2026-11-09).
+/// once with the token, and never the token
+/// (`a-standing-refusal-names-each-credential-the-remote-refused`).
 #[test]
 fn a_commands_credentials_say_what_their_token_is() {
     crate::in_kit(|kit, _| {
@@ -727,9 +718,9 @@ fn a_commands_credentials_say_what_their_token_is() {
     })
 }
 
-/// The forge-identity spec's "A token for another repository": a token
-/// the command gives that GitHub says reaches another repository alone is
-/// refused, naming the command and both, and nothing is called with it.
+/// A token the command gives that GitHub says reaches another repository
+/// alone is refused, naming the command and both, and nothing is called
+/// with it.
 #[test]
 fn a_commands_token_for_another_repository_is_refused() {
     crate::in_kit(|kit, _| {
@@ -841,7 +832,7 @@ fn a_token_for_another_repository_is_refused() {
 /// deneb, 2026-11-05: GitHub finds no installation of the app on a
 /// repository's old address once it is renamed. The credentials for it
 /// are withheld in GitHub's words, with what to do beside them, so a read
-/// that needed them is a refused read (133); the answer is asked once.
+/// that needed them is a refused read; the answer is asked once.
 #[test]
 fn no_installation_withholds_the_credentials_and_says_what_to_do() {
     let fake = Fake::start(|_| json(404, json!({ "message": "Not Found" })));
@@ -939,7 +930,7 @@ fn forge_check_names_each_failure() {
         "{got:?}"
     );
 
-    // ADR 0044: no permission to post checks.
+    // No permission to post checks, which a pull request's report needs.
     let mut f = Forge::new(&clock);
     f.permissions = json!({
         "contents": "write", "workflows": "write", "checks": "read", "pull_requests": "write"
@@ -988,10 +979,9 @@ fn commanded_on(
     (scratch, app)
 }
 
-/// The forge-identity spec's "A command, all set": under a credential
-/// command the check finds a token comes, it is the app's and may push,
-/// and the ruleset lets only the app through, naming no key, installation
-/// or permission (record 0108).
+/// Under a credential command, all set: the check finds a token comes,
+/// it is the app's and may push, and the ruleset lets only the app
+/// through, naming no key, installation or permission.
 #[test]
 fn forge_check_with_a_command_all_set() {
     crate::in_kit(|kit, _| {
@@ -1016,10 +1006,9 @@ fn forge_check_with_a_command_all_set() {
     })
 }
 
-/// The forge-identity spec's "A command that gives another app's token,
-/// one that may not push": the check fails naming both apps, and says the
-/// token may not push and the app needs Contents read and write (record
-/// 0108).
+/// A credential command that gives another app's token, one that may not
+/// push: the check fails naming both apps, and says the token may not
+/// push and the app needs Contents read and write.
 #[test]
 fn forge_check_with_a_command_names_each_failure() {
     crate::in_kit(|kit, _| {
@@ -1120,9 +1109,9 @@ fn live_pull_request_calls() {
         .unwrap();
 }
 
-/// The remote-retry spec's "The forge's API refuses a token": a call
-/// answered 401 on the token held is made again on one bought afresh,
-/// which sluice holds after.
+/// A call the forge's API answers 401 on the token held is made again on one
+/// bought afresh, which sluice holds after
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`).
 #[test]
 fn a_call_refused_its_token_is_made_on_a_fresh_one() {
     use crate::profiles::github::forge::Forge as _;
@@ -1186,10 +1175,10 @@ fn pull_reads(fake: &Fake) -> Vec<String> {
         .collect()
 }
 
-/// The forge-identity spec's "Refused, erased and got afresh": a read
-/// GitHub refuses on the command's token is made again on one the command
-/// gives afresh, after it was told to erase the refused one, and sluice
-/// holds the fresh one after (134; rule core.29; record 0108).
+/// A read GitHub refuses on the command's token is made again on one the
+/// command gives afresh, after it was told to erase the refused one, and
+/// sluice holds the fresh one after
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`).
 #[test]
 fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
     crate::in_kit(|kit, _| {
@@ -1208,12 +1197,11 @@ fn a_call_refused_a_commands_token_is_made_on_one_got_afresh() {
     })
 }
 
-/// The forge-identity spec's "Bindings on several threads share one
-/// token": apps opened on eight threads at once, holding one store as the
-/// host process's bindings do, get `o/r`'s token from the command once,
-/// asked once what it reaches, and each takes it; an app of another id
-/// holding the same store gets its own (record 0108 as amended
-/// 2026-11-19).
+/// Bindings on several threads share one token: apps opened on eight
+/// threads at once, holding one store as the host process's bindings do,
+/// get `o/r`'s token from the command once, asked once what it reaches,
+/// and each takes it; an app of another id holding the same store gets
+/// its own.
 #[test]
 fn apps_holding_one_store_get_a_repositorys_token_once() {
     crate::in_kit(|kit, _| {
@@ -1281,11 +1269,10 @@ fn apps_holding_one_store_get_a_repositorys_token_once() {
     })
 }
 
-/// The forge-identity spec's "A token got afresh by one binding is the
-/// one another refused takes": two apps hold one store; GitHub refuses
-/// the first token to one, which erases it and gets a second; the other,
-/// refused the first token too, takes the second, and the command is not
-/// asked again (record 0108 as amended 2026-11-19).
+/// A token got afresh by one binding is the one another binding refused
+/// takes: two apps hold one store; GitHub refuses the first token to one,
+/// which erases it and gets a second; the other, refused the first token
+/// too, takes the second, and the command is not asked again.
 #[test]
 fn a_token_got_afresh_is_the_one_another_refused_takes() {
     crate::in_kit(|kit, _| {
@@ -1307,9 +1294,9 @@ fn a_token_got_afresh_is_the_one_another_refused_takes() {
     })
 }
 
-/// The forge-identity spec's "The command gives the refused token back":
-/// a command that gives again the token GitHub refused gives none afresh,
-/// and the read is not made again (record 0108).
+/// A command that gives again the token GitHub refused gives none afresh,
+/// and the read is not made again
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`).
 #[test]
 fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
     crate::in_kit(|kit, _| {
@@ -1330,8 +1317,8 @@ fn a_command_that_gives_the_refused_token_back_gives_none_afresh() {
     })
 }
 
-// 78, 79, 141; record 0119 (design D13): keyless bundles verified against
-// the roots sluice carries, from the records alone.
+// Keyless bundles verified against the roots sluice carries, from the
+// records alone (`a-run-counts-only-through-a-signer-the-gate-trusts`).
 
 /// A recorded bundle under `tests/profiles/forge/`: `public-good`, a
 /// GitHub Actions workflow's signature on the public-good instance, from
@@ -1357,9 +1344,9 @@ fn signers_workflow(git_ref: &str) -> crate::profiles::github::keyless::Identity
     )
 }
 
-/// 78, record 0119 (design D13): a bundle the signer's workflow signed on
-/// its ref, logged on the public-good instance, verifies against the root
-/// sluice carries, and holds its statement.
+/// A bundle the signer's workflow signed on its ref, logged on the
+/// public-good instance, verifies against the root sluice carries, and
+/// holds its statement.
 #[test]
 fn a_bundle_from_the_signers_workflow_counts() {
     use crate::profiles::github::keyless::verify;
@@ -1378,9 +1365,9 @@ fn a_bundle_from_the_signers_workflow_counts() {
     );
 }
 
-/// 78, record 0119 (design D13): a bundle of GitHub's own instance, with an
-/// RFC 3161 timestamp and no transparency log entry, verifies against
-/// GitHub's root, which sluice carries, by the identity it was issued.
+/// A bundle of GitHub's own instance, with an RFC 3161 timestamp and no
+/// transparency log entry, verifies against GitHub's root, which sluice
+/// carries, by the identity it was issued.
 #[test]
 fn a_bundle_of_githubs_own_instance_counts() {
     use crate::profiles::github::keyless::{verify, Identity};
@@ -1400,9 +1387,9 @@ fn a_bundle_of_githubs_own_instance_counts() {
     assert!(verify(&recorded_bundle("github"), &other).is_err());
 }
 
-/// 78, 79, rule core.22, record 0119 (design D13): a bundle signed by the
-/// workflow on any ref but the signer's, a pull request's among them,
-/// counts for nothing, naming the identity it carried.
+/// A bundle signed by the workflow on any ref but the signer's, a pull
+/// request's among them, counts for nothing, naming the identity it
+/// carried (`a-run-counts-only-through-a-signer-the-gate-trusts`).
 #[test]
 fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
     use crate::profiles::github::keyless::verify;
@@ -1420,8 +1407,8 @@ fn a_bundle_from_a_pull_requests_ref_counts_for_nothing() {
     );
 }
 
-/// 78, record 0119 (design D13): a bundle no root sluice carries verifies,
-/// one of Sigstore's staging instance, counts for nothing, with why.
+/// A bundle no root sluice carries verifies, one of Sigstore's staging
+/// instance, counts for nothing, with why.
 #[test]
 fn a_bundle_no_carried_root_verifies_counts_for_nothing() {
     use crate::profiles::github::keyless::{statement_of, verify, Identity};
@@ -1435,10 +1422,9 @@ fn a_bundle_no_carried_root_verifies_counts_for_nothing() {
     assert!(said.contains("does not verify"), "{said}");
 }
 
-/// Record 0119 (design D14): `main`'s pool on GitHub Actions and its
-/// signer, as `sluice init actions` appends them.
-/// A policy naming a pool on GitHub Actions, `forge`, and its signer, for
-/// `main` and for feature branches made from it.
+/// `main`'s pool on GitHub Actions and its signer, as `sluice init actions`
+/// appends them. A policy naming a pool on GitHub Actions, `forge`, and its
+/// signer, for `main` and for feature branches made from it.
 const POOL_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n[branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
      \n[branches.\"feature/*\"]\nrequired = [\"#gate\"]\nremote = \"origin\"\n\
      \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
@@ -1494,8 +1480,9 @@ fn custom_environment() -> serde_json::Value {
     })
 }
 
-/// satisfies: record 0119 (design D14); the actions-pool spec's "forge
-/// check names what the pool lacks"
+/// `sluice forge check` names what a pool on GitHub Actions lacks, such
+/// as a workflow its branch does not hold, and says all is set once the
+/// workflow is as `sluice init actions` writes it.
 #[test]
 fn forge_check_names_a_pools_missing_workflow() {
     let clock = Clock::new();
@@ -1555,8 +1542,8 @@ fn forge_check_names_a_pools_missing_workflow() {
     );
 }
 
-/// satisfies: record 0119 (design D14); the actions-pool spec's "forge
-/// check names an environment any branch may use"
+/// `sluice forge check` names a `sluice` environment, which holds the
+/// app's key, that a branch other than the signer's may use.
 #[test]
 fn forge_check_names_an_environment_any_branch_may_use() {
     let clock = Clock::new();

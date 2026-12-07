@@ -1,5 +1,5 @@
 #!/bin/sh
-# The activation's cases (record 0098), which nix/check.sh test runs
+# The activation's cases, which nix/check.sh test runs
 # beside the evaluated ones: each runs nix/modules/activate.sh by sh in a
 # scratch folder of its own, with a scratch HOME and the module's file in
 # a store of its own, so no case reads or writes the host's own
@@ -129,8 +129,7 @@ run keep "$file"
 expect "$named" "keep exits $status, not 2" [ "$status" -eq 2 ]
 expect "$named" "a refused call made $home/.config" missing "$home/.config"
 
-# keep's cases (design D10 of `sluice-runs-as-a-daemon`; D5 of
-# `sluice-host-owns-its-workers`): systemctl and the program stood in for,
+# keep's cases: systemctl and the program stood in for,
 # systemctl naming `$main` as the unit's main process, and each writing
 # each call to `calls`. The program's hand-over says that the daemon
 # started afresh where the daemon ran `$running`, another program.

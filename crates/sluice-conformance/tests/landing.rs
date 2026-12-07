@@ -1,10 +1,12 @@
-//! Landing, conflicts, crashes and notifications: A.3, A.5, B.4, B.5.
+//! Landing, conflicts, crashes and notifications.
 
 use sluice_conformance::{policy, shared, Crash, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
 use sluice_core::Step;
 
-/// satisfies: 24, 46, 59, S14
+/// satisfies: `a-landing-moves-the-branch-only-from-the-revision-it-expects`,
+/// `a-branch-moves-only-from-the-revision-it-expects`,
+/// `a-stopped-lead-loses-no-entry`
 #[test]
 fn a_crash_between_the_landing_intent_and_the_move_is_finished_by_the_next_step() {
     for crash in [Crash::BeforeMove, Crash::AfterMove] {
@@ -30,7 +32,8 @@ fn a_crash_between_the_landing_intent_and_the_move_is_finished_by_the_next_step(
     }
 }
 
-/// satisfies: 122, 24
+/// satisfies: `a-landing-stands-once-the-branch-holds-its-work`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`
 #[test]
 fn a_submissions_work_is_on_its_branch_once_the_branch_holds_its_landing() {
     let h = Harness::bolt();
@@ -63,7 +66,8 @@ fn a_submissions_work_is_on_its_branch_once_the_branch_holds_its_landing() {
     assert_eq!(s.landed_as(one).unwrap(), Some(landing));
 }
 
-/// satisfies: 51, 50
+/// satisfies: `a-notice-goes-to-the-submitting-session-alone`,
+/// `a-hand-over-confirms-nothing-by-itself`
 #[test]
 fn a_notification_repeated_after_a_crash_carries_the_same_id_and_outcome() {
     let h = Harness::bolt();
@@ -81,13 +85,17 @@ fn a_notification_repeated_after_a_crash_carries_the_same_id_and_outcome() {
     assert_eq!(h.handed(&format!("{one}:landed")), ["notice"]);
 }
 
-/// satisfies: 65, 12
+/// satisfies: `a-conflict-names-what-is-contested-and-every-entry-it-is-contested-with`,
+/// `a-conflict-is-found-at-forming-and-removes-only-its-entry`
 #[test]
 fn a_conflict_names_every_submission_it_is_contested_with() {
     shared::a_conflict_names_every_submission_it_is_contested_with(&Harness::bolt());
 }
 
-/// satisfies: 14, 22, 23, 55
+/// satisfies: `deepest-first-blames-only-after-the-skipped-candidates-have-verdicts`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`,
+/// `every-required-check-has-a-verdict-before-the-branch-moves`
 #[test]
 fn deepest_first_the_longest_passes_and_all_land_on_its_verdict() {
     shared::deepest_first_the_longest_passes_and_all_land_on_its_verdict(&Harness::new(&policy(
@@ -95,7 +103,8 @@ fn deepest_first_the_longest_passes_and_all_land_on_its_verdict() {
     )));
 }
 
-/// satisfies: 62, 14
+/// satisfies: `a-records-write-is-all-or-nothing-from-the-version-it-read`,
+/// `one-lead-advances-a-branch-at-a-time`
 #[test]
 fn one_step_at_a_time_and_a_refused_write_does_nothing() {
     let h = Harness::bolt();
@@ -113,7 +122,8 @@ fn one_step_at_a_time_and_a_refused_write_does_nothing() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 22, 24
+/// satisfies: `a-branch-moves-only-to-a-passed-candidate-in-chain-order`,
+/// `a-landing-moves-the-branch-only-from-the-revision-it-expects`
 #[test]
 fn the_line_moves_only_in_chain_order_from_its_formed_revision() {
     let h = Harness::bolt();
@@ -145,7 +155,8 @@ fn the_line_moves_only_in_chain_order_from_its_formed_revision() {
     assert_eq!(m.len(), 1);
 }
 
-/// satisfies: 24, 59
+/// satisfies: `a-landing-stands-once-the-branch-holds-its-work`,
+/// `a-stopped-lead-loses-no-entry`
 #[test]
 fn a_landing_moved_over_by_hand_before_it_was_recorded_still_counts() {
     let h = Harness::bolt();
@@ -165,7 +176,8 @@ fn a_landing_moved_over_by_hand_before_it_was_recorded_still_counts() {
         .any(|e| matches!(e, Event::Refused { .. })));
 }
 
-/// satisfies: 121, 22, 45
+/// satisfies: `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`,
+/// `a-branch-moves-only-to-a-passed-candidate-in-chain-order`
 #[test]
 fn each_landing_is_the_revision_the_branch_must_then_contain() {
     let h = Harness::bolt();
@@ -196,11 +208,11 @@ fn forge_refused(h: &Harness) -> Vec<(Vec<u64>, String)> {
         .collect()
 }
 
-/// satisfies: 152, 24, 45; rule core.5; record 0124 as amended 2026-11-23
-/// (the change `sluice-host-makes-each-change`, design D3): a landing the
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: a landing the
 /// forge refuses with the branch where it expected it is held, with the
-/// forge's words, its submission refused, and pushed again at each round
-/// as the same landing; the refusal is logged once for the forge's words
+/// forge's words, its submission refused, and pushed again at each round as
+/// the same landing; the refusal is logged once for the forge's words.
 #[test]
 fn a_landing_the_forge_refused_is_pushed_at_each_round_and_logged_once() {
     let h = Harness::bolt();
@@ -240,9 +252,10 @@ fn a_landing_the_forge_refused_is_pushed_at_each_round_and_logged_once() {
     assert!(h.sluice().holds_refused_landing(BRANCH).unwrap());
 }
 
-/// satisfies: 152, 24; record 0124 as amended 2026-11-23 (design D3): once
-/// the forge takes it, the next round pushes the held landing and its
-/// submission lands as the same landing, with no run
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: once the forge
+/// takes it, the next round pushes the held landing and its submission lands
+/// as the same landing, with no run.
 #[test]
 fn a_held_landing_lands_once_the_forge_takes_it() {
     let h = Harness::bolt();
@@ -268,9 +281,10 @@ fn a_held_landing_lands_once_the_forge_takes_it() {
     assert_eq!(h.w().started().len(), started, "no run");
 }
 
-/// satisfies: 152; record 0124 as amended 2026-11-23 (design D3): a held
-/// landing a round's push finds refused with other words is held with them,
-/// logged once more, and once only
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: a held landing
+/// that a round's push finds refused with other words is held with them,
+/// logged once more, and once only.
 #[test]
 fn a_held_landing_refused_with_other_words_logs_them_once() {
     const OTHER: &str = "remote: error: GH013: Repository rule violations found for refs/heads/bolt/x.\nremote: - Changes must be made through a pull request";
@@ -298,8 +312,9 @@ fn a_held_landing_refused_with_other_words_logs_them_once() {
     assert_eq!(h.sub(one).state, State::Refused);
 }
 
-/// satisfies: 152, 7; record 0124: while a landing the forge refused is
-/// held, nothing is formed on its branch and the submissions behind it wait
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`:
+/// while a landing the forge refused is held, nothing is formed on its branch
+/// and the submissions behind it wait.
 #[test]
 fn the_submissions_behind_a_held_landing_wait() {
     let h = Harness::bolt();
@@ -326,9 +341,10 @@ fn the_submissions_behind_a_held_landing_wait() {
     assert_eq!(h.sub(one).state, State::Refused);
 }
 
-/// satisfies: 152, 67, 5; record 0124: a submission from the place of a
-/// submission whose landing the forge refused withdraws it, which clears
-/// the held landing, and the new submission lands
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `a-new-submission-from-a-place-withdraws-its-earlier-entry`: a submission
+/// from the place of a submission whose landing the forge refused withdraws
+/// it, which clears the held landing, and the new submission lands.
 #[test]
 fn a_submission_from_its_place_clears_a_held_landing() {
     let h = Harness::bolt();
@@ -352,9 +368,10 @@ fn a_submission_from_its_place_clears_a_held_landing() {
     assert_eq!(s.head, head);
 }
 
-/// satisfies: 152, 24, 5; record 0124: once one of a held landing's
-/// submissions is withdrawn, the landing is dropped, and the rest go back
-/// to the queue and are formed again
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`:
+/// once one of a held landing's submissions is withdrawn, the landing is
+/// dropped, and the rest go back to the queue and are formed again.
 #[test]
 fn a_held_landing_is_dropped_once_one_of_its_submissions_leaves() {
     use sluice_core::Requester;
@@ -383,10 +400,10 @@ fn a_held_landing_is_dropped_once_one_of_its_submissions_leaves() {
     assert_eq!(h.sub(two).state, State::Landed);
 }
 
-/// satisfies: 152, 24, 5; rule core.48; record 0124 as amended 2026-11-23;
-/// the refused-landing spec's "A push after a withdrawal": a withdrawal
-/// drops the held landing in its own write, so the next round pushes
-/// nothing withdrawn and writes no withdrawn submission landed
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`:
+/// a withdrawal drops the held landing in its own write, so the next round
+/// pushes nothing withdrawn and writes no withdrawn submission landed.
 #[test]
 fn a_round_after_a_withdrawal_lands_nothing_withdrawn() {
     use sluice_core::Requester;
@@ -417,11 +434,12 @@ fn a_round_after_a_withdrawal_lands_nothing_withdrawn() {
     assert_eq!(h.sub(two).state, State::Landed);
 }
 
-/// satisfies: 152, 24; rule core.48; record 0124 as amended 2026-11-23: a
-/// held landing one of whose submissions has left, as records a withdrawal
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`:
+/// a held landing one of whose submissions has left, as records a withdrawal
 /// wrote before it dropped the landing leave it, is dropped by the next
 /// round, which pushes nothing of it and rewrites no withdrawn submission
-/// as landed
+/// as landed.
 #[test]
 fn a_round_drops_a_held_landing_one_of_whose_submissions_left() {
     use sluice_core::line::Line;
@@ -458,9 +476,10 @@ fn a_round_drops_a_held_landing_one_of_whose_submissions_left() {
     assert_eq!(h.sub(two).state, State::Landed);
 }
 
-/// satisfies: 152, 50, 51; rule core.52; record 0124: a submission whose
-/// landing the forge refused is owed to its work under `<id>:refused`,
-/// with the forge's words, deciding no outcome
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`: a
+/// submission whose landing the forge refused is owed to its work under
+/// `<id>:refused`, with the forge's words, deciding no outcome.
 #[test]
 fn a_held_landing_is_owed_to_its_submitter() {
     use sluice_seams::Decided;
@@ -512,11 +531,11 @@ fn a_held_landing_is_owed_to_its_submitter() {
     assert_eq!(sub.decided(), None, "no outcome decided");
 }
 
-/// satisfies: 152, 51, 135; rules core.31, core.52; record 0124: a
-/// held landing's refusal, once the round has pushed its notice, is
-/// collected by its worktree's inbox as an outcome is, with the forge's
-/// words read from the landing that holds it, and its delivery is given
-/// under `<id>:refused`
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`,
+/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`: a held
+/// landing's refusal, once the round has pushed its notice, is collected by
+/// its worktree's inbox as an outcome is, with the forge's words read from
+/// the landing that holds it, and its delivery is given under `<id>:refused`.
 #[test]
 fn a_held_landing_is_collected_by_its_worktrees_inbox() {
     use sluice_seams::Decided;

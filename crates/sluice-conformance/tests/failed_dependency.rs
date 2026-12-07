@@ -1,7 +1,7 @@
 //! A required check its runner skipped for a task it depends on that ran
 //! and failed: failed by that task, whose run is recorded and weighed
-//! under its own key, and never read as left without a result (149, 15,
-//! 16, 19, 114, 115; record 0084; rules core.7, core.34).
+//! under its own key, and never read as left without a result
+//! (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
 
 use std::time::Duration;
 
@@ -61,10 +61,10 @@ fn submit_a(h: &Harness, content: &str) -> u64 {
     h.submit("unit/a")
 }
 
-/// 19; design D4: `api:integration`'s key at `a/lib` = `content` given a
-/// pass a trusted run recorded, as a branch whose gate requires the task
-/// records its passes: `bolt/y`, its policy written as `policy` with
-/// `api:integration` required, lands work that holds it.
+/// `api:integration`'s key at `a/lib` = `content` given a pass a trusted
+/// run recorded, as a branch whose gate requires the task records its
+/// passes: `bolt/y`, its policy written as `policy` with `api:integration`
+/// required, lands work that holds it.
 fn passed_on_another_branch(h: &Harness, policy: &str, content: &str) {
     let other = "bolt/y";
     let y = policy.replace(
@@ -105,8 +105,11 @@ fn passed_on_another_branch(h: &Harness, policy: &str, content: &str) {
     );
 }
 
-/// satisfies: 149, 15, 16, 17, 20; the failed-dependency spec's "A check
-/// that runs nothing of its own"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `only-the-culprits-session-is-told-of-a-failure`: a check that runs
+/// nothing of its own, skipped for a task it depends on that failed, is
+/// failed by that task, and its entry is blamed and told.
 #[test]
 fn a_check_skipped_for_its_dependency_is_failed_by_it() {
     let h = rig(&integration("fail"));
@@ -138,8 +141,9 @@ fn a_check_skipped_for_its_dependency_is_failed_by_it() {
     }
 }
 
-/// satisfies: 149, 16; rule core.7; the failed-dependency spec's "The
-/// fail in the results"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `every-check-run-is-recorded-before-the-verdict-is-read`: the dependency's
+/// fail is recorded under its own key, and nothing under the check's.
 #[test]
 fn the_dependencys_fail_is_recorded_under_its_key() {
     let h = rig(&integration("fail"));
@@ -165,8 +169,9 @@ fn the_dependencys_fail_is_recorded_under_its_key() {
     )));
 }
 
-/// satisfies: 149, 16; design D4; the failed-dependency spec's "A pass of
-/// the dependency"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`: a pass
+/// of the dependency that no gate requires is not recorded; the check's
+/// pass is.
 #[test]
 fn a_pass_of_the_dependency_is_not_recorded() {
     let h = rig(&integration("fail"));
@@ -188,8 +193,9 @@ fn a_pass_of_the_dependency_is_not_recorded() {
     assert_eq!(lines.iter().filter(|r| r.task == DEP).count(), 1);
 }
 
-/// satisfies: 149, 19, 69; rule core.34; the failed-dependency spec's "A
-/// flaky dependency read as failed"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`: a flaky
+/// dependency read as failed fails the check.
 #[test]
 fn a_flaky_dependency_read_as_failed_fails_the_check() {
     let p = integration("fail");
@@ -209,8 +215,10 @@ fn a_flaky_dependency_read_as_failed_fails_the_check() {
     assert_eq!(sub.failed[1].failed_by, [DEP]);
 }
 
-/// satisfies: 149, 19, 114, 115; the failed-dependency spec's "A flaky
-/// dependency read as passed"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a flaky dependency read as
+/// passed leaves the check unjudged, and the check runs again.
 #[test]
 fn a_flaky_dependency_read_as_passed_leaves_the_check_unjudged() {
     let p = integration("pass");
@@ -244,8 +252,9 @@ fn a_flaky_dependency_read_as_passed_leaves_the_check_unjudged() {
         .any(|r| r.task == CHECK && r.outcome == Outcome::Pass));
 }
 
-/// satisfies: 149, 19, 83; rule core.34; the failed-dependency spec's "A
-/// pass under other limits"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-keys-results-are-weighed-only-under-one-grant`: a dependency's pass
+/// under other limits is not weighed with its fail.
 #[test]
 fn a_dependencys_pass_under_other_limits_is_not_weighed() {
     let p = integration("pass");
@@ -261,8 +270,8 @@ fn a_dependencys_pass_under_other_limits_is_not_weighed() {
     assert_eq!(sub.failed[1].failed_by, [DEP]);
 }
 
-/// satisfies: 149, 38, 19; the failed-dependency spec's "Never under the
-/// skipped check's key"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`:
+/// nothing is recorded under the skipped check's key.
 #[test]
 fn nothing_is_recorded_under_the_skipped_checks_key() {
     let h = rig(&integration("fail"));
@@ -291,8 +300,9 @@ fn nothing_is_recorded_under_the_skipped_checks_key() {
     assert_eq!(after, before, "nothing more under its key");
 }
 
-/// satisfies: 149, 114, 18; the failed-dependency spec's "The
-/// dependency's exit is a not-run exit"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a check whose dependency
+/// could not run is tested again.
 #[test]
 fn a_check_whose_dependency_could_not_run_is_tested_again() {
     let h = rig(&integration("fail"));
@@ -317,8 +327,11 @@ fn a_check_whose_dependency_could_not_run_is_tested_again() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 149, 115, 17, 20; the failed-dependency spec's "Three runs
-/// in a row"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
+/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
+/// `only-the-culprits-session-is-told-of-a-failure`: three runs in a row that
+/// leave the check with no outcome blame the newest entry.
 #[test]
 fn three_runs_in_a_row_blame_the_newest() {
     let h = rig(&integration("fail"));
@@ -340,8 +353,9 @@ fn three_runs_in_a_row_blame_the_newest() {
     assert!(results(&h).iter().all(|r| r.task != DEP));
 }
 
-/// satisfies: 149, 114; the failed-dependency spec's "One failed and one
-/// could not run"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a dependency that failed
+/// outweighs one that could not run.
 #[test]
 fn a_failed_dependency_outweighs_one_that_could_not_run() {
     let h = rig(&integration("fail"));
@@ -374,8 +388,9 @@ fn signer(h: &Harness) -> Sluice<'_> {
     })
 }
 
-/// satisfies: 149, 16, 78, 79, C.6; rules core.9, core.22; the
-/// failed-dependency spec's "A signed branch"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-run-counts-only-through-a-signer-the-gate-trusts`: a signed branch
+/// counts the dependency's fail through its signer.
 #[test]
 fn a_signed_branch_counts_the_dependency_through_its_signer() {
     let p = integration("fail").replace(
@@ -400,9 +415,10 @@ fn a_signed_branch_counts_the_dependency_through_its_signer() {
     assert_eq!(signed[0].signer.as_deref(), Some("box"));
 }
 
-/// satisfies: 149, 114, 139; records 0072 and 0084; design D1 of the
-/// change `the-gate-sandbox-lets-the-tools-write`; rule core.35; the
-/// run-outcome spec's "A test failed by a task the run was refused"
+/// satisfies: `a-task-that-failed-a-check-fails-it-under-its-own-key`,
+/// `a-fail-stands-whatever-the-sandbox-refused`: in a run its executor
+/// refused something, a check failed by a task it depends on is failed by
+/// that task.
 #[test]
 fn a_refusal_leaves_a_check_failed_by_a_dependency_failed_by_it() {
     const REFUSED: &str = "sluice's sandbox refused the run file-write-create \

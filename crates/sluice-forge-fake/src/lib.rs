@@ -441,9 +441,8 @@ impl Forge for FileForge {
     /// completed run, `Failure` or `Success`, patched `Queued` or
     /// `InProgress` stays completed and takes only the posting's title,
     /// summary and text, as GitHub kept WilldanGroup/switchboard-kit #268's
-    /// check on `977138a9` failed under `waiting: the next submit` (record
-    /// 0096). Any other posting replaces the run whole. `posts` keeps what
-    /// sluice sent.
+    /// check on `977138a9` failed under `waiting: the next submit`. Any
+    /// other posting replaces the run whole. `posts` keeps what sluice sent.
     fn post_named(
         &self,
         _: &Repo,
@@ -606,7 +605,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 136: the one query's answer holds what the reads per request do:
+    /// The one query's answer holds what the reads per request do:
     /// each request's reviews as `approvals` counts them, the checks and
     /// sluice's check runs on its head, and its ready marks.
     #[test]
@@ -738,7 +737,7 @@ mod tests {
         assert_eq!(f.held().unwrap().posts.len(), 2);
         f.comment(&repo, n, "blamed").unwrap();
         assert_eq!(f.comments(&repo, n).unwrap(), ["blamed"]);
-        // ADR 0044: a check per check, beside `sluice`, and a comment
+        // A check for each required check, beside `sluice`, and a comment
         // edited in place.
         f.post_named(&repo, "aaa", "sluice / a:test", None, &waiting)
             .unwrap();
@@ -766,9 +765,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Record 0096: a run posted `Failure` and patched `Queued` stays a
-    /// failure under the queued posting's words, as GitHub kept
-    /// switchboard-kit #268's; a decided posting replaces it whole.
+    /// A run posted `Failure` and patched `Queued` stays a failure under
+    /// the queued posting's words, as GitHub kept switchboard-kit #268's;
+    /// a decided posting replaces it whole.
     #[test]
     fn a_completed_check_run_stays_completed() {
         let (f, repo, dir) = forge("completed");
@@ -823,8 +822,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 136: each reviewer's latest review that decides anything counts as
-    /// every review does.
+    /// Each reviewer's latest review that decides anything counts as every
+    /// review does.
     #[test]
     fn the_latest_opinionated_reviews_count_as_every_review() {
         let review = |user: &str, state: &str, commit: &str| Review {

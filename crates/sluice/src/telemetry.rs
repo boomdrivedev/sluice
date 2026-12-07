@@ -1,11 +1,12 @@
-//! OpenTelemetry for sluice (ADR 0014): off unless the host's own
-//! settings, `[telemetry]`, or a command's own `--otel` or `SLUICE_OTEL`
-//! turn it on, then the core's `tracing` spans and metric events exported
-//! over OTLP/HTTP to the table's collector, else wherever the standard
-//! `OTEL_EXPORTER_OTLP_*` variables say (151; record 0106; rule core.53).
-//! A command's own choice is for that command alone, over the table
-//! ([`Settings::choose`]). Telemetry decides nothing: an exporter that
-//! fails is silent, and nothing reads it back.
+//! OpenTelemetry for sluice: off unless the host's own settings,
+//! `[telemetry]`, or a command's own `--otel` or `SLUICE_OTEL` turn it on,
+//! then the core's `tracing` spans and metric events exported over
+//! OTLP/HTTP to the table's collector, else wherever the standard
+//! `OTEL_EXPORTER_OTLP_*` variables say
+//! (`sluices-telemetry-is-the-hosts-own-setting`). A command's own choice
+//! is for that command alone, over the table ([`Settings::choose`]).
+//! Telemetry decides nothing: an exporter that fails is silent, and nothing
+//! reads it back.
 //!
 //! OpenTelemetry's own settings turn it, or one signal, off again, as its
 //! SDK environment variables specification reads them: `OTEL_SDK_DISABLED`
@@ -21,15 +22,15 @@
 //! W3C `TRACEPARENT`, for a tool that reads it to nest its spans under the
 //! start. They never get metrics: `OTEL_METRICS_EXPORTER=none`, with a
 //! table or without, so the run's ids on their resource ride on no metric
-//! (151 as amended 2026-11-18; rule core.66).
+//! (`a-runs-checks-get-traces-and-logs-and-never-metrics`).
 //!
-//! Logs (ADR 0022): a failed check's output, which the core emits once
-//! where it keeps it, and sluice's own warnings and errors, sent as OTLP
-//! log records under the span they were emitted in. The host's `[telemetry]
-//! logs`, or a command's `SLUICE_OTEL_LOGS`, says how much of the output
-//! goes: none, a summary naming where it is kept, or its end scrubbed of
-//! what reads as a secret. The kept copy on disk is the record (20, 26;
-//! rule core.11); a record lost on the way is never sent again.
+//! Logs: a failed check's output, which the core emits once where it keeps
+//! it, and sluice's own warnings and errors, sent as OTLP log records under
+//! the span they were emitted in. The host's `[telemetry] logs`, or a
+//! command's `SLUICE_OTEL_LOGS`, says how much of the output goes: none, a
+//! summary naming where it is kept, or its end scrubbed of what reads as a
+//! secret. The kept copy on disk is the record; a record lost on the way is
+//! never sent again.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
@@ -63,16 +64,15 @@ use crate::instance::HostTelemetry;
 static ON: AtomicBool = AtomicBool::new(false);
 
 /// The settings telemetry started under, which a run's environment is
-/// built from (design D6).
+/// built from.
 static SENT: OnceLock<Settings> = OnceLock::new();
 
-/// 153: the tracer telemetry started, while traces go, which an exec's
-/// check spans are built with, over the times their runner gave (design
-/// D6 of `a-sluice-command-shows-inside-its-callers-trace`).
+/// The tracer telemetry started, while traces go, which an exec's check
+/// spans are built with, over the times their runner gave.
 static TRACER: OnceLock<SdkTracer> = OnceLock::new();
 
-/// How much of a failed check's output is sent (ADR 0022): the flag and
-/// the host's `[telemetry] logs` read one set of words (design D1).
+/// How much of a failed check's output is sent: the flag and the host's
+/// `[telemetry] logs` read one set of words.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize, serde::Deserialize,
 )]
@@ -87,7 +87,7 @@ pub enum Logs {
 }
 
 /// Which signals OpenTelemetry's own settings leave on, as its SDK
-/// environment variables specification reads them (ADR 0014):
+/// environment variables specification reads them:
 /// `OTEL_SDK_DISABLED` at `true` turns every signal off, and
 /// `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` or `OTEL_LOGS_EXPORTER`
 /// at `none` turns that one alone off, each value read trimmed and without
@@ -140,11 +140,11 @@ pub const TAIL: usize = 8192;
 
 /// What a command was given of telemetry: its own flag, else its
 /// `SLUICE_OTEL*` variable, each `None` where it was given neither, so
-/// the host's `[telemetry]` holds (151; design D2).
+/// the host's `[telemetry]` holds.
 ///
 /// A session's command sends them with its request, and `sluice host`
-/// chooses that command's telemetry by them (the change
-/// `sluice-host-runs-a-sessions-checks`; rule core.53).
+/// chooses that command's telemetry by them
+/// (`sluices-telemetry-is-the-hosts-own-setting`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choices {
     /// `--otel`, `SLUICE_OTEL`.
@@ -169,12 +169,12 @@ impl Choices {
     }
 }
 
-/// The telemetry a command sends, chosen once as it starts (151; record
-/// 0106; rule core.53): each setting the command's own choice, else the
-/// host's `[telemetry]`, else sluice's default; the signals both the
-/// table and OpenTelemetry's variables leave on; and the environment as
-/// it was when chosen, which everything sluice reads of it is read from
-/// (design D2 to D6).
+/// The telemetry a command sends, chosen once as it starts
+/// (`sluices-telemetry-is-the-hosts-own-setting`): each setting the
+/// command's own choice, else the host's `[telemetry]`, else sluice's
+/// default; the signals both the table and OpenTelemetry's variables leave
+/// on; and the environment as it was when chosen, which everything sluice
+/// reads of it is read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// Whether telemetry is asked for.
@@ -193,12 +193,12 @@ pub struct Settings {
     host: String,
     /// The signals the table and OpenTelemetry's variables leave on.
     signals: Signals,
-    /// The environment as it was when chosen (design D4).
+    /// The environment as it was when chosen.
     env: Vec<(String, String)>,
 }
 
-/// The resource sluice sends as (design D5): the attributes it names
-/// itself, and whether OpenTelemetry's `OTEL_RESOURCE_ATTRIBUTES` and
+/// The resource sluice sends as: the attributes it names itself, and
+/// whether OpenTelemetry's `OTEL_RESOURCE_ATTRIBUTES` and
 /// `OTEL_SERVICE_NAME` are read beside them, as they are only where the
 /// host has no `[telemetry]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,9 +212,9 @@ impl Settings {
     /// named `host`, with `env`, as name and value pairs, the environment
     /// they keep and read: each setting the command's choice, else the
     /// table's, else sluice's default, a command's tail held to 65536
-    /// bytes (design D2). A signal is on only while the table and
-    /// OpenTelemetry's variables both leave it on, and logs only at a
-    /// level other than `off` (design D3).
+    /// bytes. A signal is on only while the table and OpenTelemetry's
+    /// variables both leave it on, and logs only at a level other than
+    /// `off`.
     pub fn choose(
         choices: Choices,
         table: Option<&HostTelemetry>,
@@ -258,12 +258,12 @@ impl Settings {
         }
     }
 
-    /// The resource sluice sends as (design D5). With a table:
-    /// `service.name`, `service.version`, `host.name` unless the table's
-    /// `attributes` names one, and those, the environment's read not at
-    /// all. With none: `service.name`, `service.version` and `host.name`
-    /// unless `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's
-    /// read beside them as OpenTelemetry reads them.
+    /// The resource sluice sends as. With a table: `service.name`,
+    /// `service.version`, `host.name` unless the table's `attributes` names
+    /// one, and those, the environment's read not at all. With none:
+    /// `service.name`, `service.version` and `host.name` unless
+    /// `OTEL_RESOURCE_ATTRIBUTES` names one, the environment's read beside
+    /// them as OpenTelemetry reads them.
     pub fn resource(&self) -> Named {
         let mut pairs = vec![
             ("service.name".to_string(), self.service.clone()),
@@ -279,7 +279,7 @@ impl Settings {
     /// The attributes sluice names its host and the table's with:
     /// `host.name`, the host's own name, unless the table's `attributes`,
     /// or with no table `OTEL_RESOURCE_ATTRIBUTES`, names one; then the
-    /// table's `attributes` (design D5).
+    /// table's `attributes`.
     fn named(&self) -> Vec<(String, String)> {
         let names_host = match &self.table {
             Some(attributes) => attributes.contains_key("host.name"),
@@ -300,7 +300,7 @@ impl Settings {
 
     /// `builder`, an exporter's of `signal`, sending to the table's
     /// collector, at its `/v1/<signal>`, protobuf, where it names one; as
-    /// it is, reading the environment, where it names none (design D4).
+    /// it is, reading the environment, where it names none.
     fn to<B: WithExportConfig>(&self, builder: B, signal: &str) -> B {
         match &self.collector {
             Some(collector) => builder
@@ -315,7 +315,7 @@ impl Settings {
     /// `OTEL_EXPORTER_OTLP_*` where the table names a collector, which the
     /// exporters would otherwise read for their headers, timeout and
     /// compression; none where it names none, so the exporters send where
-    /// the environment says (design D4).
+    /// the environment says.
     fn callers_otlp(
         &self,
         names: impl IntoIterator<Item = std::ffi::OsString>,
@@ -329,8 +329,7 @@ impl Settings {
         }
     }
 
-    /// The table's collector, where it names one: sluice's alone (design
-    /// D4).
+    /// The table's collector, where it names one: sluice's alone.
     pub fn collector(&self) -> Option<&str> {
         self.collector.as_deref()
     }
@@ -346,10 +345,11 @@ impl Settings {
 }
 
 /// The trace context a command was started under, as its caller gave it in
-/// `TRACEPARENT` and, where given, `TRACESTATE` (153; design D1): the
-/// caller's span, remote, and its `TRACEPARENT` as W3C writes it, which a
-/// submission keeps (design D4). It names only where sluice's spans nest:
-/// whether sluice sends is never read from it (design D7; rule core.53).
+/// `TRACEPARENT` and, where given, `TRACESTATE`: the caller's span,
+/// remote, and its `TRACEPARENT` as W3C writes it, which a submission
+/// keeps. It names only where sluice's spans nest: whether sluice sends is
+/// never read from it
+/// (`a-command-nests-its-span-under-its-callers-trace-context`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Caller {
     /// The caller's span, read as a remote span context.
@@ -363,7 +363,7 @@ impl Caller {
     /// and `TRACESTATE`, read by OpenTelemetry's W3C trace context
     /// propagator over the names its environment carrier gives them;
     /// `None` where `TRACEPARENT` is missing or does not read as W3C's
-    /// trace context, said nowhere (design D1).
+    /// trace context, said nowhere.
     pub fn read<K, V>(env: impl IntoIterator<Item = (K, V)>) -> Option<Caller>
     where
         K: AsRef<OsStr>,
@@ -392,14 +392,14 @@ impl Caller {
 }
 
 /// Run a command named by `words`, as `sluice --help` lists them, in its
-/// `caller`'s trace (153; design D2): started under a caller's context, a
-/// span, `sluice.command` named by its words, whose parent is set to the
-/// caller's span before anything beneath it starts, entered for the
-/// command's whole run, and holding `sluice.exit`, the command's exit, as
-/// it returns, `INTERNAL` where it fails. It is sent only while telemetry
-/// sends traces; started under none, the command makes no span of its
-/// own. An `exec` records `sluice.branch`, `sluice.ran` and
-/// `sluice.replayed` on it (design D6).
+/// `caller`'s trace: started under a caller's context, a span,
+/// `sluice.command` named by its words, whose parent is set to the caller's
+/// span before anything beneath it starts, entered for the command's whole
+/// run, and holding `sluice.exit`, the command's exit, as it returns,
+/// `INTERNAL` where it fails. It is sent only while telemetry sends traces;
+/// started under none, the command makes no span of its own
+/// (`a-command-nests-its-span-under-its-callers-trace-context`). An `exec`
+/// records `sluice.branch`, `sluice.ran` and `sluice.replayed` on it.
 pub fn command(
     caller: Option<&Caller>,
     words: &str,
@@ -428,8 +428,8 @@ pub fn command(
     ran
 }
 
-/// 153 (design D6): a check an exec's run ran, with its outcome and the
-/// times its runner gave it.
+/// A check an exec's run ran, with its outcome and the times its runner
+/// gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Check {
     /// The check, as the run's report names it.
@@ -440,15 +440,15 @@ pub struct Check {
     pub ended: std::time::SystemTime,
 }
 
-/// 153 (design D6): beneath `parent`, an exec's span, a `sluice.check`
-/// span for each of `checks`, from its start to its end, with
-/// `sluice.task` and `sluice.outcome`. A check's name is scrubbed as a
-/// log's body is, over the environment the settings were chosen from, so
-/// a command after `--` that carries a secret names its span with
-/// `[redacted]` in its place, and a task's name goes as it is. They carry
-/// times sluice did not see, so they are built with the tracer telemetry
-/// started, under `parent`'s context; nothing is sent while traces do not
-/// go, or where `parent` is no span of a trace.
+/// Beneath `parent`, an exec's span, a `sluice.check` span for each of
+/// `checks`, from its start to its end, with `sluice.task` and
+/// `sluice.outcome`. A check's name is scrubbed as a log's body is, over
+/// the environment the settings were chosen from, so a command after `--`
+/// that carries a secret names its span with `[redacted]` in its place, and
+/// a task's name goes as it is. They carry times sluice did not see, so
+/// they are built with the tracer telemetry started, under `parent`'s
+/// context; nothing is sent while traces do not go, or where `parent` is no
+/// span of a trace.
 pub fn checks(parent: &tracing::Span, checks: &[Check]) {
     use opentelemetry::trace::{Span as _, Tracer as _};
     let (Some(tracer), Some(settings)) = (tracer(), sent()) else {
@@ -473,24 +473,22 @@ pub fn checks(parent: &tracing::Span, checks: &[Check]) {
     }
 }
 
-/// 154 (design D5 of `each-submission-shows-its-wait-and-its-test`; rule
-/// core.53): a submission's life, sent while traces go with the tracer
-/// telemetry started, linked to the span current where its end was
-/// written.
+/// A submission's life, sent while traces go with the tracer telemetry
+/// started, linked to the span current where its end was written.
 fn send_life(life: &sluice_core::life::Life) {
     if let Some(tracer) = TRACER.get() {
         life_span(tracer, life, &tracing::Span::current());
     }
 }
 
-/// 154 (design D5 of `each-submission-shows-its-wait-and-its-test`; rule
-/// core.53): `life` as one span, `sluice.submission`, built with `tracer`
-/// from its submission to the write that ended it. Its parent is the trace
-/// it kept, as [`traceparent`] reads it; where it kept none, or that does
-/// not read, it roots a trace of its own, never nesting under the span
-/// current where it ended. It links to `ending`, the span that ended it,
-/// where that span is sent. Only a blame, `failed`, is an error: a run with
-/// no outcome is named and never its failure (114).
+/// `life` as one span (`each-entrys-life-is-one-span`),
+/// `sluice.submission`, built with `tracer` from its submission to the
+/// write that ended it. Its parent is the trace it kept, as [`traceparent`]
+/// reads it; where it kept none, or that does not read, it roots a trace of
+/// its own, never nesting under the span current where it ended. It links
+/// to `ending`, the span that ended it, where that span is sent. Only a
+/// blame, `failed`, is an error: a run with no outcome is named and never
+/// its failure.
 pub fn life_span<T: opentelemetry::trace::Tracer>(
     tracer: &T,
     life: &sluice_core::life::Life,
@@ -540,9 +538,9 @@ pub fn life_span<T: opentelemetry::trace::Tracer>(
     }
 }
 
-/// 153 (design D5; rule core.53): `span` linked to the span `trace`, a
-/// `TRACEPARENT` a submission kept, names, the link holding
-/// `sluice.submission`, its number; a text that does not read adds
+/// `span` linked to the span `trace`, a `TRACEPARENT` a submission kept,
+/// names (`a-round-links-to-each-submissions-trace-context`), the link
+/// holding `sluice.submission`, its number; a text that does not read adds
 /// nothing.
 fn link(span: &tracing::Span, trace: &str, submission: u64) {
     if let Some(context) = traceparent(trace) {
@@ -557,8 +555,7 @@ fn link(span: &tracing::Span, trace: &str, submission: u64) {
 }
 
 /// The span a `TRACEPARENT` kept as text names, read as [`Caller::read`]
-/// reads one, with no trace state; `None` where it does not read (design
-/// D5).
+/// reads one, with no trace state; `None` where it does not read.
 pub fn traceparent(text: &str) -> Option<SpanContext> {
     extract(&Variables(HashMap::from([(
         "TRACEPARENT".to_string(),
@@ -591,8 +588,7 @@ impl Extractor for Variables {
 /// The meter provider sluice's metrics are sent through, to `exporter`
 /// with `resource`: each instrument [`SECONDS`] names declared with the
 /// unit `s`, OpenTelemetry's own name for seconds, by a view, since the
-/// core's metric events are `tracing`'s and name no unit (rule core.66;
-/// record 0014 as amended 2026-11-18; design D4).
+/// core's metric events are `tracing`'s and name no unit.
 pub fn meter_provider<E: PushMetricExporter>(exporter: E, resource: Resource) -> SdkMeterProvider {
     SdkMeterProvider::builder()
         .with_periodic_exporter(exporter)
@@ -617,14 +613,14 @@ pub struct Telemetry {
 impl Telemetry {
     /// Export from here on as `settings` say: each signal only while they
     /// leave it on, as the service they name, with the resource they give
-    /// and as much of a failure's output as they ask (design D3, D5).
+    /// and as much of a failure's output as they ask.
     /// Where the host's table names a collector, every exporter sends
     /// there, protobuf, and to nowhere else: the caller's
     /// `OTEL_EXPORTER_OTLP_*` are first taken out of this process's
     /// environment, which the exporters would otherwise read for their
     /// headers, timeout and compression. `main` starts telemetry before
     /// any thread of sluice's runs; what sluice itself reads of the
-    /// environment is read from the settings' snapshot (design D4).
+    /// environment is read from the settings' snapshot.
     pub fn start(settings: &Settings) -> Result<Telemetry> {
         for name in settings.callers_otlp(std::env::vars_os().map(|(name, _)| name)) {
             std::env::remove_var(name);
@@ -746,13 +742,14 @@ impl Telemetry {
             .with(metrics.clone().map(MetricsLayer::new))
             .with(bridge);
         tracing::subscriber::set_global_default(subscriber)?;
-        // 153 (design D5, D6): while traces go, the spans that test a
-        // combination link to the context each of its submissions kept,
-        // and an exec's check spans are built with the tracer kept.
+        // While traces go, the spans that test a combination link to the
+        // context each of its submissions kept
+        // (`a-round-links-to-each-submissions-trace-context`), and an
+        // exec's check spans are built with the tracer kept.
         if let Some(t) = &traces {
             sluice_core::links::set(link);
-            // 154 (design D5 of `each-submission-shows-its-wait-and-its-test`):
-            // and each submission's life is sent as a span of its own.
+            // And each submission's life is sent as a span of its own
+            // (`each-entrys-life-is-one-span`).
             sluice_core::life::set(send_life);
             let _ = TRACER.set(t.tracer("sluice"));
         }
@@ -767,7 +764,7 @@ impl Telemetry {
 
     /// Send what is held so far, every signal's, and go on: what a
     /// `sluice run` holds is sent where it was sending before it starts
-    /// afresh (135; design D5 of `a-kept-run-hands-over-what-it-cannot-take-up`).
+    /// afresh.
     pub fn flush(&self) {
         if let Some(t) = &self.traces {
             let _ = t.force_flush();
@@ -815,12 +812,10 @@ pub fn error(line: &str) {
 
 thread_local! {
     /// The lines this thread says on stderr, kept while `sluice host`
-    /// answers a read on it (the change `sluice-host-answers-every-read`,
-    /// design D1).
+    /// answers a read on it.
     static CAPTURED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     /// Where this thread sends each line it says on stderr, as it says
-    /// it, while `sluice host` runs a session's command on it (the change
-    /// `sluice-host-runs-a-sessions-checks`, design D1).
+    /// it, while `sluice host` runs a session's command on it.
     static STREAMED: std::cell::RefCell<Option<Box<dyn FnMut(&str)>>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -850,9 +845,8 @@ pub fn say(line: &str) {
 }
 
 /// Run `f`, and send each line that it says on stderr on this thread to
-/// `send` as it says it (design D1 of the change
-/// `sluice-host-runs-a-sessions-checks`): `sluice host` sends them to the
-/// client of a session's command.
+/// `send` as it says it: `sluice host` sends them to the client of a
+/// session's command.
 pub fn streaming<T>(send: Box<dyn FnMut(&str)>, f: impl FnOnce() -> T) -> T {
     let before = STREAMED.with(|c| c.borrow_mut().replace(send));
     let ran = f();
@@ -860,8 +854,8 @@ pub fn streaming<T>(send: Box<dyn FnMut(&str)>, f: impl FnOnce() -> T) -> T {
     ran
 }
 
-/// Run `f`, and keep each line that it says on stderr on this thread
-/// (design D1): `sluice host` sends them to the client that asked.
+/// Run `f`, and keep each line that it says on stderr on this thread:
+/// `sluice host` sends them to the client that asked.
 pub fn capturing<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     let before = CAPTURED.with(|c| c.borrow_mut().replace(Vec::new()));
     let ran = f();
@@ -951,9 +945,8 @@ pub fn on() -> bool {
 }
 
 /// A command's own telemetry, on the thread that `sluice host` runs the
-/// command on (the change `sluice-host-runs-a-sessions-checks`; rule
-/// core.53): its settings, `None` where it sends nothing, and its tracer
-/// while traces go.
+/// command on (`sluices-telemetry-is-the-hosts-own-setting`): its settings,
+/// `None` where it sends nothing, and its tracer while traces go.
 struct Scoped {
     settings: Option<Settings>,
     tracer: Option<SdkTracer>,
@@ -980,11 +973,12 @@ fn tracer() -> Option<SdkTracer> {
 }
 
 /// Run `f`, a command that `sluice host` runs, under the telemetry that
-/// `settings` give it alone, on this thread (rule core.53: a command's own
-/// flag chooses for that command alone): its spans and logs sent where the
-/// settings say and nothing else of the host process's, or nothing at all
-/// where they send nothing. What it holds is sent as `f` returns. The
-/// host's metrics stay the host process's own.
+/// `settings` give it alone, on this thread, since a command's own flag
+/// chooses for that command alone
+/// (`sluices-telemetry-is-the-hosts-own-setting`): its spans and logs sent
+/// where the settings say and nothing else of the host process's, or
+/// nothing at all where they send nothing. What it holds is sent as `f`
+/// returns. The host's metrics stay the host process's own.
 pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
     let run = |scoped: Scoped, f: Box<dyn FnOnce() -> T + '_>| {
         let before = SCOPED.with(|s| s.borrow_mut().replace(scoped));
@@ -1077,7 +1071,7 @@ pub fn scoped<T>(settings: &Settings, f: impl FnOnce() -> T) -> T {
 
 /// What a run's environment takes of telemetry: nothing when it is off;
 /// otherwise what sluice sends, built from the settings it started under,
-/// never from this process's environment as it is now (design D6).
+/// never from this process's environment as it is now.
 pub fn run_env(attributes: &[(&str, &str)]) -> BTreeMap<String, String> {
     let Some(settings) = sent() else {
         return BTreeMap::new();
@@ -1088,19 +1082,18 @@ pub fn run_env(attributes: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 /// A run's telemetry under `settings`, started under the span `ids`, with
-/// the run's own `attributes` (design D6). With a table: the collector
-/// sluice sends to, the table's or else the caller's
-/// `OTEL_EXPORTER_OTLP_*`; `OTEL_<SIGNAL>_EXPORTER=none` for each signal
-/// sluice does not send; and `OTEL_RESOURCE_ATTRIBUTES` holding sluice's
-/// `host.name` and the table's `attributes`, never `service.name`, so a
-/// tool reports as itself; no other `OTEL_*`. With none: the caller's
-/// `OTEL_*` as they were when chosen, `host.name` added where sluice
-/// named the host itself. Either way `OTEL_METRICS_EXPORTER=none`, over
-/// the caller's, so a run's tools send their spans and logs and no
-/// metrics, and no metric carries the run's ids (151 as amended
-/// 2026-11-18; rule core.66; design D1); while traces go, the trace and
-/// span ids and `TRACEPARENT`; and then the run's own attributes, each
-/// value encoded.
+/// the run's own `attributes`. With a table: the collector sluice sends to,
+/// the table's or else the caller's `OTEL_EXPORTER_OTLP_*`;
+/// `OTEL_<SIGNAL>_EXPORTER=none` for each signal sluice does not send; and
+/// `OTEL_RESOURCE_ATTRIBUTES` holding sluice's `host.name` and the table's
+/// `attributes`, never `service.name`, so a tool reports as itself; no
+/// other `OTEL_*`. With none: the caller's `OTEL_*` as they were when
+/// chosen, `host.name` added where sluice named the host itself. Either way
+/// `OTEL_METRICS_EXPORTER=none`, over the caller's, so a run's tools send
+/// their spans and logs and no metrics, and no metric carries the run's ids
+/// (`a-runs-checks-get-traces-and-logs-and-never-metrics`); while traces
+/// go, the trace and span ids and `TRACEPARENT`; and then the run's own
+/// attributes, each value encoded.
 fn variables(
     settings: &Settings,
     ids: &opentelemetry::trace::SpanContext,
@@ -1184,8 +1177,8 @@ fn encode(v: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Rule core.66 (design D4): every time the core gives in seconds is
-    /// sent declared in `s`, and a count with no unit.
+    /// Every time the core gives in seconds is sent declared in `s`, and a
+    /// count with no unit.
     #[test]
     fn a_time_is_sent_in_seconds() {
         use opentelemetry_sdk::metrics::InMemoryMetricExporter;
@@ -1241,11 +1234,9 @@ mod tests {
         );
     }
 
-    /// 154, design D4, D8 of `each-submission-shows-its-wait-and-its-test`
-    /// (rule core.66): a submission's times and a run's wait for room are
-    /// declared in seconds, and its end, the host's running checks and its
-    /// bound with no unit, each sent as the core and the host process emit
-    /// it.
+    /// A submission's times and a run's wait for room are declared in
+    /// seconds, and its end, the host's running checks and its bound with
+    /// no unit, each sent as the core and the host process emit it.
     #[test]
     fn a_submission_s_times_are_sent_in_seconds() {
         use opentelemetry_sdk::metrics::InMemoryMetricExporter;
@@ -1338,10 +1329,9 @@ mod tests {
         }
     }
 
-    /// 114, 154 (design D5 of `each-submission-shows-its-wait-and-its-test`;
-    /// rule core.53): a blamed submission's life is an error; one withdrawn
-    /// after two runs with no outcome is not, and names both, its parent the
-    /// trace it kept and its times its own.
+    /// A blamed submission's life is an error; one withdrawn after two runs
+    /// with no outcome is not, and names both, its parent the trace it kept
+    /// and its times its own (`each-entrys-life-is-one-span`).
     #[test]
     fn a_life_names_how_it_ended_and_its_runs_with_no_outcome() {
         use opentelemetry::trace::Status;
@@ -1540,11 +1530,11 @@ mod tests {
             .collect()
     }
 
-    /// 151: where the table names a collector, the caller's OTLP
-    /// variables are taken out before the exporters read them, so its
-    /// endpoint, headers and protocol reach nothing; where it names none,
-    /// `--otel` sends where the environment says, and none is taken out
-    /// (record 0106 as amended; design D4).
+    /// Where the table names a collector, the caller's OTLP variables are
+    /// taken out before the exporters read them, so its endpoint, headers
+    /// and protocol reach nothing; where it names none, `--otel` sends
+    /// where the environment says, and none is taken out
+    /// (`sluices-telemetry-is-the-hosts-own-setting`).
     #[test]
     fn a_tables_collector_takes_the_place_of_the_callers_otlp_settings() {
         let caller = [
@@ -1585,10 +1575,10 @@ mod tests {
         Settings::choose(choices, table, "host-a", pairs(env))
     }
 
-    /// 151: each setting the command's choice, else the table's, else
-    /// sluice's default; `SLUICE_OTEL=0` turns a table's `send = true` off
-    /// for the command, and `--otel` turns telemetry on where the table
-    /// does not (record 0106; design D2).
+    /// Each setting the command's choice, else the table's, else sluice's
+    /// default; `SLUICE_OTEL=0` turns a table's `send = true` off for the
+    /// command, and `--otel` turns telemetry on where the table does not
+    /// (`sluices-telemetry-is-the-hosts-own-setting`).
     #[test]
     fn the_settings_are_chosen_by_the_command_then_the_table() {
         let none = Choices::default();
@@ -1648,9 +1638,9 @@ mod tests {
         assert_eq!(choose(over, Some(&table), &[]).limit, LOG_LIMIT);
     }
 
-    /// 151: a signal goes only while the table and OpenTelemetry's
-    /// variables both leave it on; the environment never turns on what
-    /// the table turns off (record 0106; design D3).
+    /// A signal goes only while the table and OpenTelemetry's variables
+    /// both leave it on; the environment never turns on what the table
+    /// turns off (`sluices-telemetry-is-the-hosts-own-setting`).
     #[test]
     fn the_table_turns_a_signal_off_and_the_environment_never_turns_it_on() {
         let table = |traces, metrics, logs| HostTelemetry {
@@ -1706,11 +1696,10 @@ mod tests {
         );
     }
 
-    /// 151: with a table the resource is sluice's own, `host.name` the
-    /// host's unless the table's `attributes` names one, and no variable
-    /// is read; with none, `OTEL_RESOURCE_ATTRIBUTES` is read beside it,
-    /// and sluice names the host unless that does (record 0106; design
-    /// D5).
+    /// With a table the resource is sluice's own, `host.name` the host's
+    /// unless the table's `attributes` names one, and no variable is read;
+    /// with none, `OTEL_RESOURCE_ATTRIBUTES` is read beside it, and sluice
+    /// names the host unless that does.
     #[test]
     fn the_resource_is_the_tables_and_names_the_host() {
         let named = |table: Option<&HostTelemetry>, env: &[(&str, &str)]| {
@@ -1777,9 +1766,9 @@ mod tests {
         );
     }
 
-    /// 153 (design D1): `TRACEPARENT`, beside a `TRACESTATE`, reads as a
-    /// remote context with its trace state and its `TRACEPARENT` as given;
-    /// one W3C's trace context does not read is none.
+    /// `TRACEPARENT`, beside a `TRACESTATE`, reads as a remote context with
+    /// its trace state and its `TRACEPARENT` as given; one W3C's trace
+    /// context does not read is none.
     #[test]
     fn a_trace_context_is_read_as_w3c_reads_it() {
         let trace = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -1825,10 +1814,10 @@ mod tests {
         assert_eq!(Caller::read([("TRACESTATE", "agent=a1")]), None);
     }
 
-    /// 153 (design D7; rule core.53): a caller's context turns nothing on.
-    /// With no choice of the command's and no `[telemetry]`, the settings
-    /// chosen beside a `TRACEPARENT` send nothing, as they would without
-    /// it.
+    /// A caller's context turns nothing on
+    /// (`a-command-nests-its-span-under-its-callers-trace-context`). With
+    /// no choice of the command's and no `[telemetry]`, the settings chosen
+    /// beside a `TRACEPARENT` send nothing, as they would without it.
     #[test]
     fn a_caller_s_context_turns_nothing_on() {
         let context = [
@@ -1851,10 +1840,11 @@ mod tests {
         assert!(!choose(Choices::default(), Some(&quiet), &context).send);
     }
 
-    /// 151 as amended 2026-11-18, rule core.66 (design D1): a run's tools
-    /// send no metrics, with a table sending metrics or not, with none,
-    /// and whatever the caller's environment says, while the run's ids
-    /// stay on its resource for its spans and logs.
+    /// A run's tools send no metrics
+    /// (`a-runs-checks-get-traces-and-logs-and-never-metrics`), with a
+    /// table sending metrics or not, with none, and whatever the caller's
+    /// environment says, while the run's ids stay on its resource for its
+    /// spans and logs.
     #[test]
     fn a_run_s_tools_send_no_metrics() {
         use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
@@ -1909,11 +1899,12 @@ mod tests {
         assert!(ways[0].signals.metrics && !ways[1].signals.metrics);
     }
 
-    /// 151 (design D6): a run's checks join the round: with no table they
-    /// get the caller's `OTEL_*`, metrics off, `host.name` added where
-    /// sluice named the host, the round's trace and span ids and the run's
-    /// own attributes each encoded, and the span that started the run as
-    /// `TRACEPARENT`; with a table, its collector, `http/protobuf`, its
+    /// A run's checks join the round
+    /// (`a-runs-checks-get-traces-and-logs-and-never-metrics`): with no
+    /// table they get the caller's `OTEL_*`, metrics off, `host.name` added
+    /// where sluice named the host, the round's trace and span ids and the
+    /// run's own attributes each encoded, and the span that started the run
+    /// as `TRACEPARENT`; with a table, its collector, `http/protobuf`, its
     /// attributes before the round's, and none of the caller's OTLP
     /// settings; with traces off, no `TRACEPARENT` and no ids.
     #[test]

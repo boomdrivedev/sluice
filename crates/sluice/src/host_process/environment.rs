@@ -1,13 +1,13 @@
-//! The environment sluice's host process starts with (135; design D3): the
-//! host's own, never its starting command's place. It keeps what a run
-//! keeps of the environment it is started from, the locale, where the
-//! user keeps their settings and state, the agent the user's keys are in,
-//! where telemetry and the container engine are, sluice's own settings,
-//! and what sets where git's configuration comes from and whether it may
-//! prompt. It keeps nothing else: no variable that names a repository,
-//! worktree, index or object store, no multiplexer session's, and none of
-//! what the check profile names as a development shell's own. A run is
-//! equipped from its repository's policy (147).
+//! The environment sluice's host process starts with: the host's own, never
+//! its starting command's place. It keeps what a run keeps of the
+//! environment it is started from, the locale, where the user keeps their
+//! settings and state, the agent the user's keys are in, where telemetry
+//! and the container engine are, sluice's own settings, and what sets where
+//! git's configuration comes from and whether it may prompt. It keeps
+//! nothing else: no variable that names a repository, worktree, index or
+//! object store, no multiplexer session's, and none of what the check
+//! profile names as a development shell's own. A run is equipped from its
+//! repository's policy.
 
 use std::ffi::OsString;
 
@@ -25,7 +25,7 @@ const NAMED: [&str; 5] = [
 /// Kept by the start of their names.
 const PREFIXED: [&str; 4] = ["XDG_", "OTEL_", "DOCKER_", "SLUICE_"];
 
-/// The command's own agent, which names the session it runs in (51).
+/// The command's own agent, which names the session it runs in.
 const AGENT: &str = "SLUICE_AGENT";
 
 /// Of `vars`, the starting command's environment, what the host process
@@ -58,9 +58,9 @@ mod tests {
         .collect()
     }
 
-    /// 135 (design D3): nothing of the command that started it: its
-    /// repository, worktree, index and object store, its multiplexer's
-    /// session, its development shell and its agent.
+    /// Nothing of the command that started it: its repository, worktree,
+    /// index and object store, its multiplexer's session, its development
+    /// shell and its agent.
     #[test]
     fn the_host_process_keeps_none_of_its_starters_place() {
         let mut started_from: Vec<(String, &str)> = [
@@ -93,8 +93,7 @@ mod tests {
         assert_eq!(of(&vars), Vec::<String>::new());
     }
 
-    /// 153 (design D3 of `a-sluice-command-shows-inside-its-callers-trace`):
-    /// no caller's trace context, so a round the host process runs nests
+    /// No caller's trace context, so a round the host process runs nests
     /// under no command that started it.
     #[test]
     fn the_host_process_keeps_no_caller_s_trace_context() {
@@ -109,9 +108,9 @@ mod tests {
         assert_eq!(of(&started_from), vec!["OTEL_EXPORTER_OTLP_ENDPOINT"]);
     }
 
-    /// 135 (design D3): the host's own: what a run keeps, the locale,
-    /// the user's settings and state, the agent of their keys, telemetry,
-    /// the container engine, sluice's settings and git's configuration.
+    /// The host's own: what a run keeps, the locale, the user's settings
+    /// and state, the agent of their keys, telemetry, the container engine,
+    /// sluice's settings and git's configuration.
     #[test]
     fn the_host_process_keeps_the_hosts_own() {
         let host = [

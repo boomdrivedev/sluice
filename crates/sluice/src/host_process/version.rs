@@ -1,5 +1,6 @@
 //! sluice's release numbers, as a command and the host process compare
-//! them in `hello` (D8).
+//! them in `hello`, so a newer command has an older host process hand over
+//! (`a-newer-command-replaces-an-older-host-process`).
 
 /// Whether `version` is older than `own`, both as release numbers: three
 /// numbers, dot-separated, compared in order. Anything else is no version,
@@ -27,8 +28,8 @@ fn release(version: &str) -> Option<[u64; 3]> {
 mod tests {
     use super::*;
 
-    /// 129: versions compare as release numbers; anything else is no
-    /// version, which is neither older nor newer than any.
+    /// Versions compare as release numbers; anything else is no version,
+    /// which is neither older nor newer than any.
     #[test]
     fn versions_compare_as_release_numbers() {
         const OLD: &str = "0.51.0";

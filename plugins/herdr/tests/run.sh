@@ -164,7 +164,7 @@ watching() {
 # after, as tests/leaks.sh ends what a test leaves; 1 where one still
 # runs. A test that copies the plugin calls it before it passes or fails,
 # so no path leaves a watcher its ensure started, or a subshell of one, to
-# the next test (the change `a-test-stops-the-hosts-it-starts`).
+# the next test.
 end_copy() {
   ec_quiet=0
   ec_n=200
@@ -496,7 +496,7 @@ feed() {
 }
 
 # Keep the panes of the server in the environment in its folder, as the
-# watcher does at that server's ensure (D6).
+# watcher does at that server's ensure.
 kept() {
   sh -c '. "$1/lib/common.sh"; . "$lib/panes.sh"; mkdir -p "$server"; keep_panes "$server"' _ "$plugin"
 }
@@ -1079,9 +1079,9 @@ pass
 fresh "watch: a former version's watchers give way"
 doc >"$FAKE/watch-work.jsonl"
 # A former version's watcher of the server in the environment, as one ran
-# before record 0094: its lease, documents and sources in its server's
-# folder. It gives way once its lease no longer names it, its source ended
-# with it, as that version did.
+# before the plugin kept one watcher for all of a user's herdr servers: its
+# lease, documents and sources in its server's folder. It gives way once its
+# lease no longer names it, its source ended with it, as that version did.
 former() {
   d=$(folder_of "$1")
   mkdir -p "$d/docs" "$d/told.d/x" "$d/checks" "$d/probe" "$d/want" "$d/run" "$d/failed"

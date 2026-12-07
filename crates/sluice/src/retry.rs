@@ -1,12 +1,12 @@
-//! The one retry policy every call to a remote runs under (134; rule
-//! core.29; ADR 0062): a git fetch, listing or push, and every call to a
-//! forge's API. Its backoff is `backon`'s, exponential with jitter, a
-//! second first and thirty at most between tries, bounded by what called
-//! it: five minutes for a waiting submit or `sluice wait`, ending at the
-//! wait's deadline or Ctrl-C, and thirty seconds for anything else. Each
-//! try is bounded too, by [`TRY_FOR`] whatever called it, so a remote that
-//! never answers holds a try, and whatever the try holds, no longer than
-//! that (record 0109).
+//! The one retry policy every call to a remote runs under
+//! (`every-call-to-a-remote-runs-under-one-retry-policy`): a git fetch,
+//! listing or push, and every call to a forge's API. Its backoff is
+//! `backon`'s, exponential with jitter, a second first and thirty at most
+//! between tries, bounded by what called it: five minutes for a waiting
+//! submit or `sluice wait`, ending at the wait's deadline or Ctrl-C, and
+//! thirty seconds for anything else. Each try is bounded too, by
+//! [`TRY_FOR`] whatever called it, so a remote that never answers holds a
+//! try, and whatever the try holds, no longer than that.
 //!
 //! The call site classes each failure, since only it knows the protocol;
 //! the policy decides from the class alone what is tried again: what the
@@ -14,14 +14,13 @@
 //! failure not known for a read alone, since reading changes nothing.
 //! What the remote answered is never tried again. Each try is traced at
 //! debug level and nothing of it is written to a branch's log: a refusal
-//! that stands is logged once by whoever reports it (133).
+//! that stands is logged once by whoever reports it.
 //!
 //! A forge's word that its allowance of calls is spent is a class of its
-//! own, never backed off (134 as amended 2026-10-28; rule core.29; ADR
-//! 0071): the policy sleeps until the time the forge named when it may,
-//! a wait to its deadline or without end, and otherwise stops at once, a
-//! round and a submit that does not wait among them (the user,
-//! 2026-10-28).
+//! own, never backed off: the policy sleeps until the time the forge
+//! named when it may, a wait to its deadline or without end, and
+//! otherwise stops at once, a round and a submit that does not wait among
+//! them (the user, 2026-10-28).
 
 use crate::Locked as _;
 use std::cell::{Cell, RefCell};
@@ -35,17 +34,16 @@ use backon::{BlockingRetryable, ExponentialBuilder};
 use chrono::{DateTime, Local, Utc};
 
 /// How long a call of a command that does not wait is tried for:
-/// seconds (134), room for two tokens bought afresh and settled, and four
+/// seconds, room for two tokens bought afresh and settled, and four
 /// or five pauses.
 pub const COMMAND_FOR: Duration = Duration::from_secs(30);
 
 /// How long one try of a call to a remote may take before it is ended,
 /// whatever called it: a forge call's, a credential command's and each try
 /// of a git call's, git ended with every process it started and the
-/// repository's fetch lock let go (134; rule core.29; record 0109). A
-/// fetch waits for that lock no longer either. It is the family's limit,
-/// weir-bounded's, one value for every tool (record 0109 as amended
-/// 2026-11-11; agentplot/weir record 0008).
+/// repository's fetch lock let go. A fetch waits for that lock no longer
+/// either. It is the family's limit, weir-bounded's, one value for every
+/// tool.
 pub const TRY_FOR: Duration = weir_bounded::TRY_FOR;
 
 /// The first pause, and the longest the backoff grows to before jitter.
@@ -71,7 +69,7 @@ pub enum Judged {
 }
 
 /// A call not made, or refused, because the forge's allowance of calls is
-/// spent until `until` (134; ADR 0071): `words` are the forge's own.
+/// spent until `until`: `words` are the forge's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limited {
     pub app: u64,
@@ -249,7 +247,7 @@ impl Policy {
     }
 
     /// A round's, of `sluice run` or `sluice step`: a command's thirty
-    /// seconds, never waiting out a spent allowance (133, 134).
+    /// seconds, never waiting out a spent allowance.
     pub fn round() -> Policy {
         Policy::command().unpaused()
     }
@@ -296,7 +294,7 @@ impl Policy {
     /// `self`, [`Policy::recording`] where the process's environment sets
     /// [`SLEEP_VAR`] to `record`, as a test that runs the binary does: for
     /// every policy the process binds, a command's and each repository's
-    /// in sluice's host process alike (135).
+    /// in sluice's host process alike.
     pub fn recording_where_set(self) -> Policy {
         match std::env::var(SLEEP_VAR).as_deref() {
             Ok("record") => self.recording(),
@@ -351,8 +349,7 @@ impl Policy {
     /// [`Policy::again`] does not try again, or the pauses would pass the
     /// bound, or the bound has passed since the first try, or the end
     /// instant has come, or the sleeper says stop: no try starts once the
-    /// call's time is spent, however long its tries took (134; record
-    /// 0109).
+    /// call's time is spent, however long its tries took.
     /// `op` is told each try's number and how the one before failed. A
     /// try that met a spent allowance is never backed off: the policy
     /// sleeps until its time and tries again when it waits a pause and
@@ -638,10 +635,9 @@ mod tests {
         }
     }
 
-    /// 134, record 0109: no try starts once the call's time is spent,
-    /// however long its tries took, so a remote that never answers holds a
-    /// command's call for its first slow tries, not for one try per pause
-    /// the bound has room for.
+    /// No try starts once the call's time is spent, however long its tries
+    /// took, so a remote that never answers holds a command's call for its
+    /// first slow tries, not for one try per pause the bound has room for.
     #[test]
     fn no_try_starts_once_the_calls_time_is_spent() {
         let (policy, pauses, clock) = recorded(COMMAND_FOR);

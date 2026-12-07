@@ -1,10 +1,13 @@
-//! Submission and order: A.1 and A.2, and the driver's operations.
+//! Submission and order, and the driver's operations.
 
 use sluice_conformance::{shared, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
 use sluice_core::{AmendRefusal, Requester, WithdrawRefusal, Withdrew};
 
-/// satisfies: 1, 3, 30, 47
+/// satisfies: `a-session-submits-a-head-and-never-moves-a-branch`,
+/// `a-submission-names-its-after-entries-its-priority-and-its-submitter`,
+/// `sluice-runs-no-check-of-its-own`,
+/// `a-driver-acts-on-the-queue-only-through-sluices-commands`
 #[test]
 fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more() {
     shared::a_submission_names_its_after_priority_and_submitter_and_does_nothing_more(
@@ -12,28 +15,32 @@ fn a_submission_names_its_after_priority_and_submitter_and_does_nothing_more() {
     );
 }
 
-/// satisfies: 2
+/// satisfies: `a-head-is-submitted-only-from-a-place-that-holds-only-its-commits`
 #[test]
 fn a_place_holding_more_than_its_commits_is_refused_and_named() {
     shared::a_place_holding_more_than_its_commits_is_refused_and_named(&Harness::bolt());
 }
 
-/// satisfies: 67, 54, 5
+/// satisfies: `a-new-submission-from-a-place-withdraws-its-earlier-entry`,
+/// `sluice-never-bounds-how-often-a-session-submits-again`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`
 #[test]
 fn a_resubmission_withdraws_the_earlier_submission_which_stays_readable() {
     shared::a_resubmission_withdraws_the_earlier_submission_which_stays_readable(&Harness::bolt());
 }
 
-/// satisfies: 122, 5, 6
+/// satisfies: `a-landing-stands-once-the-branch-holds-its-work`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`
 #[test]
 fn work_another_landing_took_is_landed_as_the_commit_that_landed_it() {
     shared::work_another_landing_took_is_landed_as_the_commit_that_landed_it(&Harness::bolt());
 }
 
-/// satisfies: 122, 5, 6, 10: a combination under test whose work another
-/// queue's landing took is dropped and its checkout released; its
-/// submission is landed as that landing, and the one behind it is formed
-/// again on the branch as moved.
+/// satisfies: `a-landing-stands-once-the-branch-holds-its-work`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`: a
+/// combination under test whose work another queue's landing took is dropped
+/// and its checkout released; its submission is landed as that landing, and
+/// the one behind it is formed again on the branch as moved.
 #[test]
 fn a_combination_whose_work_another_landing_took_is_dropped() {
     let h = Harness::bolt();
@@ -66,7 +73,7 @@ fn a_combination_whose_work_another_landing_took_is_dropped() {
     assert!(!h.sub(two).landed_elsewhere);
 }
 
-/// satisfies: 6
+/// satisfies: `entries-are-ordered-by-priority-then-by-submission`
 #[test]
 fn priority_never_displaces_a_combination_under_test() {
     let h = Harness::bolt();
@@ -108,19 +115,22 @@ fn priority_never_displaces_a_combination_under_test() {
     assert_eq!(landed, vec![one, two, three, five, four]);
 }
 
-/// satisfies: 7
+/// satisfies: `a-waiting-entry-holds-no-other-entry`
 #[test]
 fn a_submission_waits_for_its_after_and_holds_no_one() {
     shared::a_submission_waits_for_its_after_and_holds_no_one(&Harness::bolt());
 }
 
-/// satisfies: 8, 10
+/// satisfies: `an-entry-is-judged-only-as-a-candidate-with-the-entries-ahead-of-it`,
+/// `a-candidate-is-the-branchs-revision-and-the-entries-ahead-in-order`
 #[test]
 fn every_submission_is_tested_on_top_of_every_one_ahead() {
     shared::every_submission_is_tested_on_top_of_every_one_ahead(&Harness::bolt());
 }
 
-/// satisfies: 47b, 3, 6
+/// satisfies: `a-driver-acts-on-the-queue-only-through-sluices-commands`,
+/// `a-submission-names-its-after-entries-its-priority-and-its-submitter`,
+/// `entries-are-ordered-by-priority-then-by-submission`
 #[test]
 fn amend_changes_order_only_for_a_submission_not_under_test() {
     let h = Harness::new(&sluice_conformance::policy(false, "fail", 1));
@@ -176,7 +186,10 @@ fn amend_changes_order_only_for_a_submission_not_under_test() {
         .any(|e| matches!(e, Event::Amended { id, .. } if *id == three)));
 }
 
-/// satisfies: 48, 5, 21, 25
+/// satisfies: `a-driver-acts-on-the-queue-only-through-sluices-commands`,
+/// `an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`,
+/// `a-removed-entry-leaves-the-chain`,
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`
 #[test]
 fn withdrawal_by_submitter_planner_or_operator_only() {
     let h = Harness::bolt();
@@ -223,15 +236,17 @@ fn withdrawal_by_submitter_planner_or_operator_only() {
     assert_eq!(h.sub(one).withdrawn.unwrap().by, "agent-a");
 }
 
-/// satisfies: 49, 26
+/// satisfies: `a-driver-acts-on-the-queue-only-through-sluices-commands`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`
 #[test]
 fn state_and_status_read_the_records_with_no_step_running() {
     shared::state_and_status_read_the_records_with_no_step_running(&Harness::bolt());
 }
 
-/// satisfies: 71; the run-bound spec's "The bound is the host's, across
-/// every repository": another repository's run on the host leaves one run
-/// of a bound of two, whatever `main`'s window allows
+/// satisfies: `the-hosts-bound-is-one-count-that-sluice-host-keeps`: the
+/// bound is the host's, across every repository: another repository's run
+/// on the host leaves one run of a bound of two, whatever `main`'s window
+/// allows.
 #[test]
 fn another_repositorys_run_leaves_less_of_the_hosts_bound() {
     let h = Harness::bolt();
@@ -265,10 +280,10 @@ fn run_states(h: &Harness) -> Vec<(sluice_core::records::RunState, bool, bool)> 
         .collect()
 }
 
-/// satisfies: 71, 16; record 0122: the run-bound spec's "Two rounds race
-/// for one free run": a start the check seam refuses at the host's bound
-/// runs nothing, releases its place, records no run and blames no one; the
-/// run ends with no outcome, and a later round starts its follow-up
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: two rounds race
+/// for one free run: a start the check seam refuses at the host's bound runs
+/// nothing, releases its place, records no run and blames no one; the run
+/// ends with no outcome, and a later round starts its follow-up.
 #[test]
 fn a_start_refused_at_the_bound_waits_for_a_later_round() {
     use sluice_core::records::RunState;
@@ -281,8 +296,8 @@ fn a_start_refused_at_the_bound_waits_for_a_later_round() {
     h.step();
     assert!(h.w().started().is_empty(), "nothing of it ran");
     assert!(h.w().live_places().is_empty(), "its place was released");
-    // Record 0122 (design D3): its checkout, named until the run closed,
-    // released once its end was written.
+    // Its checkout, named until the run closed, released once its end
+    // was written.
     assert_eq!(run_states(&h), [(RunState::Closed, true, false)]);
     assert!(h.w().results_log().is_empty(), "no run is recorded");
     assert!(!h
@@ -306,9 +321,10 @@ fn a_start_refused_at_the_bound_waits_for_a_later_round() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: 71; record 0122: a start refused at the bound starts no
-/// further run that round: the run decided behind it ends with no outcome,
-/// no place made for it, and its follow-up starts in a later round
+/// satisfies: `a-check-the-run-did-not-judge-has-no-outcome`: a start refused
+/// at the bound starts no further run that round: the run decided behind it
+/// ends with no outcome, no place made for it, and its follow-up starts in a
+/// later round.
 #[test]
 fn a_refused_start_starts_no_further_run_that_round() {
     use sluice_core::records::RunState;
@@ -334,9 +350,9 @@ fn a_refused_start_starts_no_further_run_that_round() {
     assert_eq!(h.w().started().len(), 2);
 }
 
-/// 124: a branch sluice lands on, submitted by name from no worktree, as
-/// its policy holds it, and the branches it is refused for, writing
-/// nothing (record 0090; rule core.50).
+/// A branch sluice lands on, submitted by name from no worktree, as its
+/// policy holds it, and the branches it is refused for, writing nothing
+/// (`a-submission-by-name-is-the-branchs-own-work`).
 mod by_name {
     use sluice_conformance::{policy, Harness, Rig, BRANCH};
     use sluice_core::records::State;
@@ -359,7 +375,8 @@ mod by_name {
         (h.version(), h.files())
     }
 
-    /// satisfies: 124, 1, 47, 51, core.50
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`,
+    /// `a-session-submits-a-head-and-never-moves-a-branch`
     #[test]
     fn a_branch_by_name_is_submitted_at_its_revision() {
         let h = Harness::bolt();
@@ -405,8 +422,10 @@ mod by_name {
         assert_eq!(h.w().tip(NAMED), at, "the branch named is where it was");
     }
 
-    /// satisfies: 124, 1, core.4, core.50: kept on a remote, the remote's
-    /// revision, with nothing said of this host's copy and nothing moved.
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`,
+    /// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: kept on a
+    /// remote, the remote's revision, with nothing said of this host's copy
+    /// and nothing moved.
     #[test]
     fn a_branch_by_name_on_a_remote_is_submitted_at_the_remotes_revision() {
         let h = Harness::new(&policy(false, "fail", 4).replace(
@@ -427,7 +446,7 @@ mod by_name {
         assert_eq!(h.moves(), 0);
     }
 
-    /// satisfies: 124, 2, core.50
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`
     #[test]
     fn a_branch_sluice_lands_on_nowhere_is_refused_by_name() {
         let h = Harness::bolt();
@@ -441,7 +460,7 @@ mod by_name {
         assert_eq!(records(&h), before, "nothing written");
     }
 
-    /// satisfies: 124, core.50
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`
     #[test]
     fn a_branch_is_not_submitted_to_itself() {
         let h = Harness::bolt();
@@ -450,7 +469,7 @@ mod by_name {
         assert_eq!(records(&h), before, "nothing written");
     }
 
-    /// satisfies: 124, core.50
+    /// satisfies: `a-submission-by-name-is-the-branchs-own-work`
     #[test]
     fn no_branch_to_submit_by_name() {
         let h = Harness::bolt();
@@ -462,8 +481,11 @@ mod by_name {
         assert_eq!(records(&h), before, "nothing written");
     }
 
-    /// satisfies: 67, 54, 5, 124: a retry by name after a fix lands on the
-    /// branch withdraws the blamed submission, and counts its attempt.
+    /// satisfies: `a-new-submission-from-a-place-withdraws-its-earlier-entry`,
+    /// `sluice-never-bounds-how-often-a-session-submits-again`,
+    /// `a-submission-by-name-is-the-branchs-own-work`: a retry by name after
+    /// a fix lands on the branch withdraws the blamed submission, and counts
+    /// its attempt.
     #[test]
     fn a_retry_by_name_withdraws_the_blamed_one() {
         let h = Harness::bolt();
@@ -487,8 +509,10 @@ mod by_name {
         assert_eq!(h.sub(again.id).state, State::Landed);
     }
 
-    /// satisfies: 67, 54, 124: a submission by name and one from a
-    /// worktree on its branch are one work, each withdrawing the other's.
+    /// satisfies: `a-new-submission-from-a-place-withdraws-its-earlier-entry`,
+    /// `a-submission-by-name-is-the-branchs-own-work`: a submission by name
+    /// and one from a worktree on its branch are one work, each withdrawing
+    /// the other's.
     #[test]
     fn a_worktree_on_the_branch_withdraws_a_submission_by_name() {
         let h = Harness::bolt();

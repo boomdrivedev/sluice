@@ -1,8 +1,8 @@
 //! `sluice forge check` on GitHub: whether the app is set up so the
-//! branch's rules let only sluice move it (C.4 pushed refs). The app's
-//! token mints and the app may write the repository's contents and
-//! workflows; every ruleset on the branch lets the app through and nobody
-//! else.
+//! branch's rules let only sluice move it
+//! (`only-sluices-identity-moves-a-branch-on-its-remote`). The app's token
+//! mints and the app may write the repository's contents and workflows;
+//! every ruleset on the branch lets the app through and nobody else.
 //!
 //! GitHub shows a ruleset's bypass list only to a caller with write access
 //! to the ruleset, which the app is not given, so the rulesets are read
@@ -12,9 +12,9 @@
 //! GitHub shows a token's holder: that the command gives a token for the
 //! repository, that the token is the app's `[forge] app_id` names, and
 //! that it may push, from the receive-pack advertisement git's push asks
-//! for first; then the rulesets. GitHub shows a token's other grants to no
-//! holder of the token alone, so they are left to where the app's key is
-//! kept (record 0108).
+//! for first; then the rulesets. GitHub shows a token's other grants to
+//! no holder of the token alone, so they are left to where the app's key
+//! is kept.
 
 use std::collections::BTreeSet;
 
@@ -58,10 +58,10 @@ pub fn check(app: &App, repo: &Repo, branch: &str, operator: Option<&str>) -> Ve
     };
     match app.installation(repo) {
         Ok(i) => {
-            // Contents to land at all; workflows because GitHub refuses an
-            // app's push of any change under `.github/workflows`; checks
-            // and pull requests to show a pull request its state and its
-            // report (ADRs 0021, 0039).
+            // Contents to land at all; workflows because GitHub refuses
+            // an app's push of any change under `.github/workflows`;
+            // checks and pull requests to show a pull request its state
+            // and its report.
             for (key, what, grant) in [
                 ("contents", "contents", "Contents"),
                 ("workflows", "workflows", "Workflows"),
@@ -84,8 +84,8 @@ pub fn check(app: &App, repo: &Repo, branch: &str, operator: Option<&str>) -> Ve
     found
 }
 
-/// [`check`] under a credential command: a token comes, it is the app's,
-/// it may push; then the rulesets (record 0108).
+/// [`check`] under a credential command: a token comes, it is the app's, it
+/// may push; then the rulesets.
 fn commanded(
     app: &App,
     command: &CredentialCommand,
@@ -218,12 +218,11 @@ fn ruleset(app: u64, branch: &str, r: &Value) -> Finding {
     ok(format!("{name} on {branch} lets only app {app} through"))
 }
 
-/// Record 0119 (design D14): `sluice forge check` for a policy naming
-/// `pool` on GitHub Actions, its signer's table `signer`: the pool's
-/// workflow on the signer's branch as `sluice init actions` writes it,
-/// `wants`; the app's permission to run workflows; the `sluice`
-/// environment, which only the signer's branch may deploy from; and the
-/// signer verifying the pool's workflow at its ref.
+/// `sluice forge check` for a policy naming `pool` on GitHub Actions, its
+/// signer's table `signer`: the pool's workflow on the signer's branch as
+/// `sluice init actions` writes it, `wants`; the app's permission to run
+/// workflows; the `sluice` environment, which only the signer's branch may
+/// deploy from; and the signer verifying the pool's workflow at its ref.
 pub fn pool(
     app: &App,
     repo: &Repo,
@@ -280,10 +279,9 @@ pub fn pool(
         Ok(None) => failed(format!(
             "{branch} holds no {workflow}: sluice init actions writes it, to land on {branch}"
         )),
-        // Record 0119 as amended 2026-11-18 (design D3): read as `sluice
-        // init actions` reads it, the repository's own steps and its run
-        // job's `packages: write` aside, and failed where they leave the run
-        // job's steps (rule core.62).
+        // Read as `sluice init actions` reads it, the repository's own steps
+        // and its run job's `packages: write` aside, and failed where they
+        // leave the run job's steps.
         Ok(Some(v)) => match content_of(&v).map(|had| super::workflows::read(&had, wants)) {
             Some(Ok(reading @ Reading::AsWritten { .. })) => ok(format!(
                 "{workflow} on {branch} is as sluice init actions writes it{}",
@@ -327,8 +325,8 @@ fn content_of(v: &Value) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Record 0119 (design D14): the `sluice` environment, whose secret the
-/// sign job alone reads, deployable from `branch` alone.
+/// The `sluice` environment, whose secret the sign job alone reads,
+/// deployable from `branch` alone.
 fn environment(app: &App, repo: &Repo, branch: &str) -> Finding {
     let at = format!("/repos/{}/{}/environments/sluice", repo.owner, repo.name);
     let env = match app.get_found(&at, Bearer::Repo(repo)) {

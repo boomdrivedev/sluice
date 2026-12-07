@@ -1,5 +1,5 @@
-//! A reader confirming an outcome by its key, as `sluice confirm` does:
-//! 51, S77; weir 102, 104, 106, 110; record 0102.
+//! A reader confirming an outcome by its key, as `sluice confirm` does
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, State};
@@ -59,7 +59,8 @@ fn landed(h: &Harness) -> u64 {
     one
 }
 
-/// satisfies: 51; scenario "A landing confirmed"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// a landing is confirmed by its key, and its reader's name is known then.
 #[test]
 fn a_landing_is_confirmed_by_its_key() {
     let h = Harness::bolt();
@@ -89,7 +90,9 @@ fn a_landing_is_confirmed_by_its_key() {
         .any(|r| matches!(r, weir_delivery::Record::Known(k) if k.reader.as_str() == "unit/a")));
 }
 
-/// satisfies: 51, S77; scenario "An expired blame confirmed"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `an-expired-outcome-stays-shown-until-its-reader-confirms`: an expired
+/// blame is confirmed as an owed one is.
 #[test]
 fn an_expired_blame_is_confirmed_as_an_owed_one() {
     let h = Harness::bolt();
@@ -116,7 +119,8 @@ fn an_expired_blame_is_confirmed_as_an_owed_one() {
     assert!(!owed_at_all(&h, &key), "nothing owed for it");
 }
 
-/// satisfies: 51; scenario "Two keys at once"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// two keys confirmed at once are confirmed each on its own branch.
 #[test]
 fn two_keys_are_confirmed_each_on_its_own_branch() {
     // `main` requires only `c:test`; on `bolt/x`, `unit/b`'s work on
@@ -165,7 +169,8 @@ fn two_keys_are_confirmed_each_on_its_own_branch() {
     assert!(owed_keys(&h, "unit/a").is_empty());
 }
 
-/// satisfies: 51; scenario "Confirmed twice"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// a second confirmation says when the first was, and writes nothing.
 #[test]
 fn a_second_confirmation_says_when_and_writes_nothing() {
     let h = Harness::bolt();
@@ -185,7 +190,8 @@ fn a_second_confirmation_says_when_and_writes_nothing() {
     assert_eq!(confirmed_lines(&h).len(), 1);
 }
 
-/// satisfies: 51; scenario "A key never recorded"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// a key that no branch holds is not found.
 #[test]
 fn a_key_no_branch_holds_is_not_found() {
     let h = Harness::bolt();
@@ -199,7 +205,9 @@ fn a_key_no_branch_holds_is_not_found() {
     );
 }
 
-/// satisfies: 51; scenario "Another worktree's blame"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// another reader's outcome is refused, naming its reader, and nothing
+/// is written.
 #[test]
 fn another_readers_outcome_is_refused_naming_it() {
     let h = Harness::bolt();
@@ -225,7 +233,9 @@ fn another_readers_outcome_is_refused_naming_it() {
     assert_eq!(owed_keys(&h, "unit/b"), [key]);
 }
 
-/// satisfies: 51, S77; scenario "A removed worktree's blame"
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`:
+/// the operator confirms a removed worktree's blame for the outcome's
+/// own reader.
 #[test]
 fn the_operator_confirms_for_the_outcomes_own_reader() {
     let h = Harness::bolt();

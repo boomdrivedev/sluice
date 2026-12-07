@@ -1,4 +1,5 @@
-//! Previews: previews-1 clauses 98 to 103, over the fakes.
+//! Previews of a landed revision, over the fakes
+//! (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`).
 
 use sluice_conformance::{policy, previewed, shared, Harness, Rig, BRANCH};
 use sluice_core::preview::{PreviewRefusal, PreviewState};
@@ -10,26 +11,30 @@ fn harness() -> Harness {
     Harness::new(&previewed(&policy(false, "fail", 4), "make preview"))
 }
 
-/// satisfies: previews-1 98, 99, 103, S30, S35
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`,
+/// `each-place-holds-its-own-ports-for-its-whole-life`
 #[test]
 fn s30_a_landed_revision_is_previewed_at_its_addresses() {
     shared::s30_a_landed_revision_is_previewed_at_its_addresses(&harness());
 }
 
-/// satisfies: previews-1 99, 101, S31
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`,
+/// `each-place-holds-its-own-ports-for-its-whole-life`
 #[test]
 fn s31_the_next_landings_preview_replaces_the_last() {
     shared::s31_the_next_landings_preview_replaces_the_last(&harness());
 }
 
-/// satisfies: previews-1 100, 101, S32
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn s32_asking_again_gives_back_the_same_preview() {
     shared::s32_asking_again_gives_back_the_same_preview(&harness());
 }
 
-/// satisfies: previews-1 99, S34: two branches' previews, combinations and
-/// a session run under test on one host share no port and no name.
+/// satisfies: `each-place-holds-its-own-ports-for-its-whole-life`,
+/// `nothing-started-in-a-candidates-place-outlives-it`: two branches'
+/// previews, combinations and a session run under test on one host share no
+/// port and no name.
 #[test]
 fn s34_previews_share_no_port_or_name() {
     let h = harness();
@@ -58,7 +63,7 @@ fn s34_previews_share_no_port_or_name() {
     assert_eq!(unique(&names), names.len());
 }
 
-/// satisfies: previews-1 98, S35
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn only_a_landed_revision_has_a_preview() {
     let h = harness();
@@ -84,7 +89,7 @@ fn only_a_landed_revision_has_a_preview() {
     }
 }
 
-/// satisfies: previews-1 98
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn a_revision_with_no_preview_table_has_no_preview() {
     let h = Harness::bolt();
@@ -97,7 +102,8 @@ fn a_revision_with_no_preview_table_has_no_preview() {
     );
 }
 
-/// satisfies: previews-1 98; 56
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`,
+/// `a-branchs-policy-is-one-toml-file-read-at-the-branchs-revision`
 #[test]
 fn the_command_is_the_previewed_revisions_and_the_limits_the_branchs() {
     let h = harness();
@@ -121,14 +127,14 @@ fn the_command_is_the_previewed_revisions_and_the_limits_the_branchs() {
     let (place, _) = s.make_preview(&plan).unwrap();
     let request = Sluice::preview_request(&plan, place);
     assert_eq!(request.command.as_deref(), Some("make preview"));
-    // 147: the checkout is equipped by the runner the policy names.
+    // The checkout is equipped by the runner the policy names.
     assert_eq!(request.tests["runner"], Setting::Text("fake".into()));
     assert!(!request.tests.contains_key("command"));
     assert!(request.required.is_empty() && !request.replay);
     assert_eq!(request.revision, old);
 }
 
-/// satisfies: previews-1 99, 100, S30, S32
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn asking_again_gives_the_same_preview() {
     let h = harness();
@@ -137,7 +143,7 @@ fn asking_again_gives_the_same_preview() {
     let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
     let (place, made) = s.make_preview(&plan).unwrap();
     assert_eq!(made.name, Sluice::preview_name(&rev));
-    // Addresses are known before anything runs (S30).
+    // Addresses are known before anything runs.
     assert_eq!(
         made.addresses["web"],
         format!("https://{}.localhost", made.names["SLUICE_NAME_WEB"])
@@ -149,7 +155,7 @@ fn asking_again_gives_the_same_preview() {
     assert_eq!(s.preview_state(&made).unwrap(), PreviewState::Waiting);
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
-    // A caller that crashed asks again (S32): the same preview, no run.
+    // A caller that crashed asks again: the same preview, no run.
     let again = s.preview_of(&rev).unwrap().unwrap();
     assert_eq!(again.names, made.names);
     assert_eq!(again.ports, made.ports);
@@ -159,7 +165,7 @@ fn asking_again_gives_the_same_preview() {
     assert_eq!(h.w().requests().len(), 1);
 }
 
-/// satisfies: previews-1 101, 103, S30, S33
+/// satisfies: `a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`
 #[test]
 fn a_preview_comes_up_or_fails_and_decides_nothing() {
     let h = harness();
@@ -194,7 +200,7 @@ fn a_preview_comes_up_or_fails_and_decides_nothing() {
         s.preview_state(&failed).unwrap(),
         PreviewState::Failed(_)
     ));
-    // 103: nothing of it is a result, and the queue never waited on it.
+    // Nothing of it is a result, and the queue never waited on it.
     assert_eq!(h.w().results_log(), before);
     let dropped = s.release_unusable_previews().unwrap();
     assert_eq!(dropped.len(), 1);
@@ -222,7 +228,8 @@ fn a_preview_comes_up_or_fails_and_decides_nothing() {
     assert!(s.preview_of(&next).unwrap().is_none());
 }
 
-/// satisfies: previews-1 101, rule core.16
+/// A round never releases a preview that is up: only its caller's
+/// asking does.
 #[test]
 fn a_round_never_releases_a_preview_that_is_up() {
     let h = harness();
@@ -247,10 +254,10 @@ fn a_round_never_releases_a_preview_that_is_up() {
     assert!(h.w().preview_releases().is_empty());
 }
 
-/// satisfies: previews-1 101, 123: a preview whose checkout is gone has
-/// the release its run stored run once, is freed and logged `gone` with
-/// its release run, and is never released or run again, even when that
-/// release failed
+/// satisfies: `a-place-whose-working-copy-is-gone-is-released-once-and-freed`:
+/// a preview whose checkout is gone has the release its run stored run once,
+/// is freed and logged `gone` with its release run, and is never released or
+/// run again, even when that release failed.
 #[test]
 fn a_preview_whose_checkout_is_gone_is_freed() {
     for fails in [false, true] {
@@ -294,10 +301,10 @@ fn a_preview_whose_checkout_is_gone_is_freed() {
     }
 }
 
-/// satisfies: previews-1 101, 123: a preview whose command failed and
-/// whose release fails is kept with what failed and tried again once a
-/// round, as a combination's checkout is, then held: listed with its
-/// failure, and released only when asked by name
+/// satisfies: `a-failed-release-holds-its-place-and-never-its-branch`: a
+/// preview whose command failed and whose release fails is kept with what
+/// failed and tried again once a round, as a combination's checkout is, then
+/// held: listed with its failure, and released only when asked by name.
 #[test]
 fn a_preview_whose_release_fails_is_tried_a_bounded_number_of_times() {
     let h = harness();

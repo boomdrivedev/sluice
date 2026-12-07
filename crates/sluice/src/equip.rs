@@ -1,9 +1,10 @@
-//! `sluice equip` (147): the worktree it runs in, equipped for a branch's
+//! `sluice equip`: the worktree it runs in, equipped for a branch's
 //! runner as sluice equips every checkout before it runs anything there,
-//! through the setup. It holds nothing: no ports, no record of the
-//! worktree, no part of the host's bound (71; rules core.16, core.18),
-//! and nothing of its own once it answers. The steps are the check
-//! profile's, named as it runs them (rule core.1).
+//! through the setup (`every-working-copy-is-equipped-by-one-sequence`).
+//! It holds nothing: no ports, no record of the worktree, no part of the
+//! host's bound, and nothing of its own once it answers. The steps are
+//! the check profile's, named as it runs them, so this command names no
+//! task runner of its own.
 
 use std::io::Write;
 use std::path::Path;
@@ -229,7 +230,7 @@ mod tests {
         f
     }
 
-    /// 147, S72, the command: a revision that is no commit here is refused,
+    /// The command: a revision that is no commit here is refused,
     /// exiting 2, and nothing is equipped.
     #[test]
     fn equip_refuses_a_revision_it_cannot_read() {
@@ -244,7 +245,7 @@ mod tests {
         assert!(f.tests.equips().is_empty());
     }
 
-    /// 147, S72, the command: run in a folder that is in no worktree, a
+    /// The command: run in a folder that is in no worktree, a
     /// repository's bare git directory among them, `sluice equip` refuses
     /// the folder it was run in, with no steps, exiting 2, and nothing is
     /// equipped.
@@ -271,7 +272,7 @@ mod tests {
         assert!(f.tests.equips().is_empty());
     }
 
-    /// 147, the command: the working copy equipped is the top of the
+    /// The command: the working copy equipped is the top of the
     /// worktree the folder is in, which the host gives, wherever below it
     /// the command was run; it is named first, and handed to the equip.
     #[test]

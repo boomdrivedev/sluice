@@ -1,11 +1,10 @@
 //! A kept `sluice run`, a follower of sluice's host process, that takes up
 //! a change of the host's settings that moves its own telemetry,
-//! `[telemetry]`, by starting itself afresh in its own process (135 as
-//! amended 2026-11-09; record 0107 as amended; rule core.54; design D2 to
-//! D5 of `a-kept-run-hands-over-what-it-cannot-take-up`, and D11 of
-//! `one-sluice-process-runs-each-hosts-queues`). It holds nothing else its
-//! settings decide: the host process holds the queues, their driver's
-//! lock and the runs' supervisors.
+//! `[telemetry]`, by starting itself afresh in its own process, between
+//! rounds and never within one, so the change takes effect with nothing
+//! on the host restarting it. It holds nothing else its settings decide:
+//! the host process holds the queues, their driver's lock and the
+//! runs' supervisors.
 //!
 //! The run replaces its own program image, so the process keeps its id,
 //! its parent, its terminal, its output, its folder and its session, and
@@ -13,8 +12,8 @@
 //! run as it started: the executable it started as, resolved through every
 //! link, the command line it was given, and the environment it started
 //! with, before telemetry took the caller's OTLP variables out of it
-//! (151; rule core.53). What the run carries, it writes as one JSON
-//! document into [`VAR`]:
+//! (`sluices-telemetry-is-the-hosts-own-setting`). What the run carries,
+//! it writes as one JSON document into [`VAR`]:
 //!
 //! - the settings file's text the run read and bound, and the tables that
 //!   changed;
@@ -36,7 +35,7 @@ use serde::{Deserialize, Serialize};
 /// The variable the document is handed over in.
 pub const VAR: &str = "SLUICE_HANDED_OVER";
 
-/// What a `sluice run` hands to itself started afresh (design D4).
+/// What a `sluice run` hands to itself started afresh.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandOver {
     /// The settings file's text the run read and bound.
@@ -69,7 +68,7 @@ impl HandOver {
 
     /// The command that starts the run afresh: `program`, with `args`,
     /// its environment cleared and set to `env`, but for [`VAR`], which
-    /// holds this document (design D3, D4).
+    /// holds this document.
     pub fn command(
         &self,
         program: &Path,
@@ -85,9 +84,9 @@ impl HandOver {
         Ok(cmd)
     }
 
-    /// Replace this process's image with the run started afresh (design
-    /// D2, D5). It returns only where the start failed, with the process as
-    /// it was (rule core.54), and the error names `program`.
+    /// Replace this process's image with the run started afresh. It
+    /// returns only where the start failed, with the process as it was,
+    /// and the error names `program`.
     pub fn start(
         self,
         program: &Path,
@@ -103,14 +102,13 @@ impl HandOver {
 }
 
 /// Replace this process's image with `cmd`'s by `execve`, `cmd` being one
-/// [`HandOver::command`] built, its environment cleared and set whole
-/// (design D2, D3). It returns only where the start failed, and leaves
-/// the process as it was. std's `CommandExt::exec` does not: while it
-/// tries the start it sets the process's own environment to the
-/// command's, so a thread reading a variable meanwhile reads the
-/// command's, or memory freed once the start failed, and it sets
-/// `SIGPIPE` back to its default, which a run whose start failed would
-/// keep.
+/// [`HandOver::command`] built, its environment cleared and set whole. It
+/// returns only where the start failed, and leaves the process as it was.
+/// std's `CommandExt::exec` does not: while it tries the start it sets the
+/// process's own environment to the command's, so a thread reading a
+/// variable meanwhile reads the command's, or memory freed once the start
+/// failed, and it sets `SIGPIPE` back to its default, which a run whose
+/// start failed would keep.
 pub(crate) fn replace(cmd: &Command) -> anyhow::Error {
     let c = |s: &OsStr| {
         CString::new(s.as_bytes()).map_err(|_| anyhow!("{} holds a NUL", s.to_string_lossy()))
@@ -157,11 +155,10 @@ mod tests {
         }
     }
 
-    /// The settings-take-up spec's "The hand-over's command": the run
-    /// started afresh is the executable, the command line and the
-    /// environment the run started with, its OTLP variable among it, and
-    /// the document, which reads back as written (151; core.53; design
-    /// D3, D4).
+    /// The hand-over's command: the run started afresh is the executable,
+    /// the command line and the environment the run started with, its
+    /// OTLP variable among it, and the document, which reads back
+    /// as written.
     #[test]
     fn the_run_started_afresh_is_the_one_that_started() {
         let handed = every();
@@ -201,7 +198,7 @@ mod tests {
     /// A start that fails leaves the process as it was: no thread reads
     /// the environment handed over while the start is tried, which reads
     /// no variable of the process's own meanwhile, `TMPDIR` among them,
-    /// and `SIGPIPE` keeps its disposition (core.54; design D5).
+    /// and `SIGPIPE` keeps its disposition.
     #[test]
     fn a_hand_over_that_cannot_start_leaves_the_process_as_it_was() {
         crate::in_kit(|kit, _| {
@@ -255,9 +252,8 @@ mod tests {
         })
     }
 
-    /// The settings-take-up spec's "An executable that cannot start": the
-    /// start answers the system's words naming the executable (core.54;
-    /// design D5).
+    /// An executable that cannot start: the start answers the system's
+    /// words naming the executable.
     #[test]
     fn a_hand_over_that_cannot_start_says_why() {
         crate::in_kit(|kit, _| {
