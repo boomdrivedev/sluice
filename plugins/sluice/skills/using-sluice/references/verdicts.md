@@ -201,25 +201,24 @@ not run: cli:tools
 the host could not run cli:tools: once it can, the agent working in tools submits again
 ```
 
-Tests that could not be started count the same way: the checkout could
-not be made, `[tests] toolchain` or the task runner's setup failed, or
-the executor turned down a limit the branch's policy states. Nothing runs
-and nothing is recorded: the checkout is released, and any host, this one
-included, may take the combination again. Since the tests never started,
-each is named as the branch's `required` names it, and the run's words
-say what failed:
+Tests that could not be started are the queue's own fault, never a
+submission's. The checkout could not be made, `[tests] toolchain` or the
+task runner's setup failed, or the executor turned down a limit the
+branch's policy states. Nothing runs and nothing is recorded: the
+checkout is released, and any host, this one included, may take the
+combination again. Such a run counts toward no runs in a row, so however
+often it is tried nobody is blamed and no session is told. The
+submissions wait, and `sluice status <branch>` names the host, the step
+that failed and its words:
 
 ```
-not run: #gate
-  #gate could not run: could not start: [tests] toolchain devenv print-dev-env exited exit status: 1: error: flake.lock is not up to date
-the host could not run #gate: once it can, the agent working in tools submits again
+could not start: 4 runs of main on build-1 since 2026-12-05T10:00:00Z, its equip failing, so nobody is blamed and its submissions wait to be tried again: toolchain: devenv print-dev-env exited 1: error: flake.lock is not up to date
 ```
 
-The cure is the toolchain or the host. Fix what the words name in your
-worktree when the repository holds it, a stale lock file or a toolchain
-that no longer builds, and submit again; when it is the host's (a full
-disk, a tool missing), tell the user what the host lacks. Nothing was
-recorded under the test's key.
+The cure is the host's or the branch's, so tell the user what the words
+name: a tool the host lacks, a full disk, or a toolchain the branch no
+longer builds. A submission whose own work breaks the toolchain waits
+there too, until it is withdrawn.
 
 sluice tells these apart on its own and records nothing for them: a run
 that never started, a `not_run` exit, a test the time limit ended, and,
