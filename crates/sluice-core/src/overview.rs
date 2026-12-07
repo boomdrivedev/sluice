@@ -1,13 +1,14 @@
 //! What a reader sees of a repository's queues at a glance: every
 //! branch with records, its candidates, its submissions still in play and
-//! its latest landings, blames and conflicts (26, 49; ADR 0023).
+//! its latest landings, blames and conflicts
+//! (`an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`).
 //!
-//! Read from the records alone (61; rule core.11): it takes no lock,
-//! holds no decision and writes nothing (rule core.14). A branch's policy
-//! is read at its revision as the host holds it, and at the revision its
-//! records last saw only where the host holds none, never fetched but by
-//! the tick's one ask of its remote, so a reader that asks every second
-//! asks a remote no more than for its records (56, 64, 124, 129).
+//! Read from the records alone: it takes no lock, holds no decision and
+//! writes nothing. A branch's policy is read at its revision as the host
+//! holds it, and at the revision its records last saw only where the host
+//! holds none, never fetched but by the tick's one ask of its remote, so a
+//! reader that asks every second asks a remote no more than for its
+//! records.
 
 use std::cell::OnceCell;
 use std::collections::btree_map::Entry;
@@ -45,41 +46,42 @@ pub struct BranchRead {
     pub rules: Option<Rules>,
     /// The executor `[executor] kind` names; `None` names none.
     pub executor: Option<String>,
-    /// Each candidate's tasks as last kept beside the records (ADR 0028).
+    /// Each candidate's tasks as last kept beside the records.
     pub progress: BTreeMap<String, Vec<TaskProgress>>,
 }
 
 /// One branch's part of the overview: read back from a reader's document
-/// as it was written (129).
+/// as it was written.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BranchView {
     pub branch: String,
     /// The branch's revision as its records last saw it.
     pub at: Option<Rev>,
-    /// 64: the branch's revision as the read found it, the remote's for a
+    /// The branch's revision as the read found it, the remote's for a
     /// branch on a remote, which a forecast forms on; `None` where the
     /// read could not ask the branch's remote or the remote holds no such
     /// branch, for a view built from records alone, and in a document from
     /// before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<Rev>,
-    /// 105: the branch itself is gone: the host holds no revision of it,
-    /// and the read of its records was not refused. Its records stay, and
-    /// are read as any branch's; left out while the branch is there, and
-    /// in a document from before it (record 0091).
+    /// The branch itself is gone: the host holds no revision of it, and the
+    /// read of its records was not refused. Its records stay, and are read
+    /// as any branch's
+    /// (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`); left
+    /// out while the branch is there, and in a document from before it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gone: bool,
     /// The records' version: it moves on every write, so a reader redraws
     /// only when it does.
     pub version: u64,
-    /// How many candidates are under test at once (13).
+    /// How many candidates are under test at once.
     pub window: usize,
     /// The window's upper bound, as the policy states it.
     pub parallel: Option<usize>,
-    /// The git remote the policy lands the branch on (C.4, C.7), by its
-    /// name, never its URL, which can carry credentials: a reader resolves
-    /// it and decides what it links to, so the core names no forge (rule
-    /// core.1). `None` for a branch kept in this host's repository.
+    /// The git remote the policy lands the branch on, by its name, never
+    /// its URL, which can carry credentials: a reader resolves it and
+    /// decides what it links to, so the core names no forge. `None` for a
+    /// branch kept in this host's repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<String>,
     /// Submissions still in a chain: queued, waiting, testing, passed or
@@ -89,72 +91,75 @@ pub struct BranchView {
     /// The submissions still in a chain, as `sluice status <id> --json`
     /// prints each.
     pub submissions: Vec<Submission>,
-    /// 7, 64: the submissions a queued submission's `after` names that
-    /// have landed, in number order: with the queue, all a forecast orders
-    /// it by. `[]` in a document from before it.
+    /// The submissions a queued submission's `after` names that have
+    /// landed, in number order: with the queue, all a forecast orders it
+    /// by. `[]` in a document from before it.
     #[serde(default)]
     pub after_landed: Vec<u64>,
     /// The latest `landed`, `blamed` and `conflict` lines of the branch's
     /// log, oldest first, exactly as written.
     pub recent: Vec<serde_json::Value>,
     /// The worktree each submission the recent lines name was submitted
-    /// from, as its `from.worktree` says (26, 49, 61): live, or moved to
-    /// the finished index, which keeps it (130).
+    /// from, as its `from.worktree` says: live, or moved to the finished
+    /// index, which keeps it.
     pub recent_from: BTreeMap<u64, String>,
     /// The subject each submission the recent lines name was given at its
-    /// submit (23, 26), live or moved to the finished index, which keeps
-    /// it; none for a submission whose submit gave none, which a reader
-    /// names by `recent_from`, and `{}` in a document from before it.
+    /// submit, live or moved to the finished index, which keeps it; none
+    /// for a submission whose submit gave none, which a reader names by
+    /// `recent_from`, and `{}` in a document from before it.
     #[serde(default)]
     pub recent_subjects: BTreeMap<u64, String>,
-    /// The folder each submission the recent lines name was submitted
-    /// from, as its `from.path` says, for one the live records hold (26,
-    /// 61; rule core.41): a blame's and a conflict's, which stay live. A
-    /// submission with no path, a pull request's, or one moved to the
-    /// finished records, whose index keeps none, has no key.
+    /// The folder each submission the recent lines name was submitted from,
+    /// as its `from.path` says, for one the live records hold
+    /// (`live-reads-take-the-live-records-and-the-index-alone`): a blame's
+    /// and a conflict's, which stay live. A submission with no path, a pull
+    /// request's, or one moved to the finished records, whose index keeps
+    /// none, has no key.
     #[serde(default)]
     pub recent_paths: BTreeMap<u64, String>,
     /// The checks each submission a recent `blamed` line names failed, as
     /// its record's `failed[].task` says in its order, for one the live
-    /// records hold (20, 26).
+    /// records hold.
     #[serde(default)]
     pub recent_failed: BTreeMap<u64, Vec<String>>,
-    /// 121: the branch was last read at a revision lacking its last
-    /// landing, and nothing is formed or landed on it.
+    /// The branch was last read at a revision lacking its last landing, and
+    /// nothing is formed or landed on it
+    /// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held: Option<BranchHold>,
-    /// 123: the branch's checkouts whose release failed, from its state,
-    /// so every host's overview lists them (26, 61): held once `stopped`,
-    /// tried again by the next round until then.
+    /// The branch's checkouts whose release failed, from its state, so
+    /// every host's overview lists them: held once `stopped`, tried again
+    /// by the next round until then
+    /// (`a-failed-release-holds-its-place-and-never-its-branch`).
     #[serde(serialize_with = "held_checkouts")]
     pub held_checkouts: Vec<FailedRelease>,
-    /// 148: the causes of writes the protection refused, from the branch's
+    /// The causes of writes the protection refused, from the branch's
     /// state: those standing when the view was read, newest last refusal
     /// first, as `sluice status <branch> --json` lists them; `[]` in a
-    /// document from before it (design D6).
+    /// document from before it
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     #[serde(default)]
     pub refused_writes: Vec<RefusedWrite>,
-    /// 26: what refused this host's read of the branch, its policy, its
-    /// revision or its records, in the words it was refused with (133).
-    /// Nothing else of the branch is read, and no other branch is hidden.
+    /// What refused this host's read of the branch, its policy, its
+    /// revision or its records, in the words it was refused with. Nothing
+    /// else of the branch is read, and no other branch is hidden
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
-    /// 80, 129: the read of the branch's records on its remote that could
-    /// not be made, in the remote's words: what is shown is what was last
-    /// fetched.
+    /// The read of the branch's records on its remote that could not be
+    /// made, in the remote's words: what is shown is what was last fetched
+    /// (`each-host-reads-a-shared-branchs-records-while-another-is-unreachable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
-    /// Record 0122 (design D11): where the branch's queue lives, and its
-    /// move while one is written; `None` for records with no home yet, and
-    /// in a document from before it.
+    /// Where the branch's queue lives, and its move while one is written;
+    /// `None` for records with no home yet, and in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<HomeView>,
 }
 
-/// Record 0122 (design D11): a branch's home as the overview and a status
-/// give it: `at`, `here` for this host's own files or a remote's name, and
-/// while a move is written, where to, since when, and how many combinations
-/// under test it waits for.
+/// A branch's home as the overview and a status give it: `at`, `here` for
+/// this host's own files or a remote's name, and while a move is written,
+/// where to, since when, and how many combinations under test it waits for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeView {
     pub at: String,
@@ -171,8 +176,7 @@ pub struct MovingView {
 }
 
 impl HomeView {
-    /// Record 0122 (design D11): `line`'s home, `None` where its records
-    /// hold none.
+    /// `line`'s home, `None` where its records hold none.
     pub fn of(line: &Line) -> Option<HomeView> {
         let home = line.home.as_ref()?;
         let moving = home
@@ -195,9 +199,9 @@ impl HomeView {
         })
     }
 
-    /// Design D11: the line a status says it in: `on origin`, `in this
-    /// host's own files`, or `moving to origin since <time>, waiting for
-    /// <n> combinations under test`.
+    /// The line a status says it in: `on origin`,
+    /// `in this host's own files`, or
+    /// `moving to origin since <time>, waiting for <n> combinations under test`.
     pub fn line(&self) -> String {
         match &self.moving {
             Some(m) => format!(
@@ -214,8 +218,8 @@ impl HomeView {
 }
 
 impl BranchView {
-    /// 26: `branch`, which could not be read, shown with the refusal
-    /// `why` and nothing read of it.
+    /// `branch`, which could not be read, shown with the refusal `why` and
+    /// nothing read of it (`a-branch-that-cannot-be-read-is-refused-alone`).
     pub fn unread(branch: &str, why: &anyhow::Error) -> BranchView {
         BranchView {
             branch: branch.to_string(),
@@ -245,7 +249,7 @@ impl BranchView {
     }
 }
 
-/// 123: each held checkout as `sluice status <branch> --json` lists it,
+/// Each held checkout as `sluice status <branch> --json` lists it,
 /// `stopped` said either way, and `host` where the state names one.
 fn held_checkouts<S: Serializer>(held: &[FailedRelease], s: S) -> Result<S::Ok, S::Error> {
     #[derive(Serialize)]
@@ -274,53 +278,52 @@ pub struct CandidateView {
     pub id: String,
     pub submissions: Vec<u64>,
     pub revision: Rev,
-    /// 10, 64: the branch's revision it was formed on, which a forecast
-    /// on that revision takes it from; `None` in a document from before
-    /// it.
+    /// The branch's revision it was formed on, which a forecast on that
+    /// revision takes it from; `None` in a document from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<Rev>,
     pub state: CandidateState,
     /// When its run started, from the branch's log.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started: Option<String>,
-    /// How long its checks may run, in seconds (66).
+    /// How long its checks may run, in seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<u64>,
-    /// The checks the gate requires (27).
+    /// The checks the gate requires.
     pub targets: Vec<String>,
     /// The executor the policy names.
     pub executor: Option<String>,
     pub ran: usize,
     pub replayed: usize,
-    /// Each failed check, with where its output is kept (20).
+    /// Each failed check, with where its output is kept.
     pub failed: Vec<FailedTask>,
-    /// Where each task of its run has got, while it is under test and
-    /// its runner says (ADR 0028). Never a result.
+    /// Where each task of its run has got, while it is under test and its
+    /// runner says. Never a result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<TaskProgress>>,
-    /// 84, record 0074: each host that turned down a run of it still
-    /// open, for what it lacks of what the run asks of it, with why: what
-    /// the combination waits for.
+    /// Each host that turned down a run of it still open, for what it lacks
+    /// of what the run asks of it, with why: what the combination waits
+    /// for (`a-run-that-needs-an-engine-goes-only-to-a-host-with-one`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waiting: BTreeMap<String, String>,
-    /// 114, record 0105 (design D7 of the change
-    /// `a-pass-nothing-proves-blames-no-one`): each of its runs whose last
-    /// run had no outcome, until that run's next report is read: the host
-    /// that read it, its system, and each check it left not run with why,
-    /// whatever the cause. None in a document from before it.
+    /// Each of its runs whose last run had no outcome
+    /// (`a-check-the-run-did-not-judge-has-no-outcome`), until that run's
+    /// next report is read: the host that read it, its system, and each
+    /// check it left not run with why, whatever the cause. None in a
+    /// document from before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lost: Vec<LostRun>,
-    /// Record 0122 (design D1; 26): each of its runs by its state and since
-    /// when. None in a document from before it.
+    /// Each of its runs by its state and since when. None in a document
+    /// from before it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<RunView>,
 }
 
-/// Record 0122 (design D1; 26): one run of a combination, as a reader is
-/// shown it: its system, its state and since when, open since it opened,
-/// claimed since its claim, running since its own start, ended or closed
-/// since then; the instance or pool's job whose claim holds it; and, ended,
-/// why where it ended with checks undecided or nothing run.
+/// One run of a combination, as a reader is shown it: its system, its state
+/// and since when, open since it opened, claimed since its claim, running
+/// since its own start, ended or closed since then; the instance or pool's
+/// job whose claim holds it; and, ended, why where it ended with checks
+/// undecided or nothing run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,13 +335,12 @@ pub struct RunView {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    /// 66, 87 (design D6): it ended with no live executor that may take
-    /// it, its combination not passed.
+    /// It ended with no live executor that may take it, its combination not
+    /// passed (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untaken: bool,
-    /// 26 (design D6): open, and the lead's last reading found no live
-    /// executor that may take it: it waits for a host of its system, not
-    /// for room.
+    /// Open, and the lead's last reading found no live executor that may
+    /// take it: it waits for a host of its system, not for room.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_executor: bool,
 }
@@ -365,14 +367,13 @@ impl RunView {
     }
 }
 
-/// Record 0122 (design D6; 26, 66): a combination's time as a person reads
-/// it: its longest running run's time from that run's own start, against
-/// the limit; where none runs, each run's state, in order: `starting on
-/// <host>` for a claimed run, and for an open run `waiting for room since
-/// <time>` where a live executor may take it and `waiting for a host of
-/// <system> since <time>` where none may, by the lead's last reading, the
-/// time it opened. `None` where its runs say none of these, as in a
-/// document from before them.
+/// A combination's time as a person reads it: its longest running run's
+/// time from that run's own start, against the limit; where none runs, each
+/// run's state, in order: `starting on <host>` for a claimed run, and for
+/// an open run `waiting for room since <time>` where a live executor may
+/// take it and `waiting for a host of <system> since <time>` where none
+/// may, by the lead's last reading, the time it opened. `None` where its
+/// runs say none of these, as in a document from before them.
 pub fn run_time(c: &CandidateView, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     let running = c
         .runs
@@ -559,8 +560,8 @@ pub fn branch_view(read: BranchRead) -> Result<BranchView> {
     })
 }
 
-/// 7: the submissions a queued submission's `after` names that have
-/// landed, in number order.
+/// The submissions a queued submission's `after` names that have landed,
+/// in number order.
 pub fn after_landed(line: &Line) -> Vec<u64> {
     let landed = line.landed();
     let named: BTreeSet<u64> = in_queue(line.subs.values())
@@ -611,15 +612,16 @@ pub fn recent(log: &[u8], n: usize) -> Result<Vec<serde_json::Value>> {
 
 /// A worktree that has checked out a branch sluice lands on. sluice
 /// moves the branch under it and leaves its files as they were, so it is
-/// reported, never moved, and never stops a landing (25; ADR 0024).
+/// reported, never moved, and never stops a landing
+/// (`a-worktree-on-a-branch-sluice-lands-on-is-reported-and-never-moved`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Held {
     pub worktree: PathBuf,
     pub branch: String,
 }
 
-/// Whether sluice lands on `branch`: it has records, or `policy`, read
-/// from the branch's own revision (rule core.15), gives it a gate.
+/// Whether sluice lands on `branch`: it has records, or `policy`, read from
+/// the branch's own revision, gives it a gate.
 pub fn lands_on(branch: &str, recorded: &[String], policy: Option<&Policy>) -> bool {
     recorded.iter().any(|b| b == branch)
         || policy.is_some_and(|p| matches!(p.rules_for(branch), Ok(Some(_))))
@@ -648,19 +650,20 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// 26, 61: every branch with records, as last written, each as
+    /// Every branch with records, as last written, each as
     /// [`Sluice::branch_view_of`] reads it, in the order `from`'s policy
-    /// names them (ADR 0036). A branch whose policy, revision or records
-    /// could not be read is shown with the refusal and hides no other
-    /// (26; 129, 133): only the records' own list fails it whole. Each
-    /// branch's view names its revision as the tick's ask found it, so a
-    /// forecast can form from what a reader wrote (64, 129).
+    /// names them
+    /// (`the-overview-orders-branches-by-the-default-branchs-policy`). A
+    /// branch whose policy, revision or records could not be read is shown
+    /// with the refusal and hides no other
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`): only the records'
+    /// own list fails it whole. Each branch's view names its revision as the
+    /// tick's ask found it, so a forecast can form from what a reader wrote.
     ///
-    /// ADR 0036, 56, 129: the order is read from `from`'s policy at the
-    /// revision its view reads its policy at, and at `from`'s own revision
-    /// only where it has no records, never fetching, so one revision gives
-    /// everything the overview reads of that branch's policy (ADR 0046 as
-    /// amended 2026-11-06; rule core.15).
+    /// The order is read from `from`'s policy at the revision its view
+    /// reads its policy at, and at `from`'s own revision only where it has
+    /// no records, never fetching, so one revision gives everything the
+    /// overview reads of that branch's policy.
     pub fn overview(&self, from: Option<&OrderFrom>) -> Result<Vec<BranchView>> {
         let mut out = Vec::new();
         let mut order_at = from.and_then(|f| f.local.clone());
@@ -683,20 +686,19 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// 26, 61: one branch's part of the overview, as last written, read
-    /// at the revision its records last saw: what `sluice status` and a
-    /// waiting command show of its combinations (ADR 0042).
+    /// One branch's part of the overview, as last written, read at the
+    /// revision its records last saw: what `sluice status` and a waiting
+    /// command show of its combinations.
     ///
-    /// 129: the records as the host holds them since the tick's ask, with
-    /// no fetch, and, where that ask was refused, its words; and the
-    /// branch's revision as the host holds it, none where that ask was
-    /// refused, so a forecast can form from what a reader wrote (64).
+    /// The records as the host holds them since the tick's ask, with no
+    /// fetch, and, where that ask was refused, its words; and the branch's
+    /// revision as the host holds it, none where that ask was refused, so a
+    /// forecast can form from what a reader wrote.
     ///
-    /// 56, 124, 129: its policy at the branch's revision as this host holds
-    /// it, whether or not that ask was refused, and at the revision its
-    /// records last saw only where the host holds none, so a policy mended
-    /// outside sluice ends the branch's refusal with no round run (ADR 0046
-    /// as amended 2026-11-06; rule core.15).
+    /// Its policy at the branch's revision as this host holds it, whether
+    /// or not that ask was refused, and at the revision its records last
+    /// saw only where the host holds none, so a policy mended outside
+    /// sluice ends the branch's refusal with no round run.
     pub fn branch_view_of(&self, branch: &str) -> Result<BranchView> {
         let read = self.view_read(branch)?;
         self.view_from(branch, read)
@@ -745,8 +747,8 @@ impl Sluice<'_> {
             Some(_) => None,
             None => held,
         };
-        // 105: a branch the host holds no revision of, read with no
-        // refusal, is gone; its records are shown all the same.
+        // A branch the host holds no revision of, read with no refusal, is
+        // gone; its records are shown all the same.
         view.gone = stale.is_none() && view.revision.is_none();
         view.stale = stale.map(|r| r.to_string());
         view.refused_writes = crate::refused_writes::standing(&view.refused_writes, || self.now());
@@ -761,7 +763,7 @@ struct ViewRead {
     policy_at: Option<Rev>,
 }
 
-/// 77, 107: a host serving a remote, by its last sign of life.
+/// A host serving a remote, by its last sign of life.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HostView {
     pub host: String,
@@ -773,8 +775,8 @@ pub struct HostView {
     /// The runs it has room for by its last sign of life; none once it
     /// has lapsed.
     pub room: u64,
-    /// Its sign of life has stood still for the bound, by this host's
-    /// observation (77).
+    /// Its sign of life has stood still for the bound, by this host's observation
+    /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     pub lapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
@@ -783,7 +785,7 @@ pub struct HostView {
 impl Sluice<'_> {
     /// Every host serving a remote, by its last sign of life. A reader:
     /// what this host has observed of each beat is read, never written.
-    /// 129: after a tick's ask, the signs of life it fetched.
+    /// After a tick's ask, the signs of life it fetched.
     pub fn hosts(&self) -> Result<Vec<HostView>> {
         let now = self.now();
         let mut out = Vec::new();
@@ -814,11 +816,10 @@ impl Sluice<'_> {
     }
 }
 
-/// The host's runs against its bound (71; session-runs-1 clauses 89, 91;
-/// ADR 0035): the bound, the submissions' runs running on the host, every
-/// repository's, the host's session runs, and the part of the bound
-/// session runs never take. It decides nothing; `session_capacity` reads
-/// the same numbers.
+/// The host's runs against its bound: the bound, the submissions' runs
+/// running on the host, every repository's, the host's session runs, and
+/// the part of the bound session runs never take. It decides nothing;
+/// `session_capacity` reads the same numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Room {
     pub bound: usize,
@@ -835,11 +836,10 @@ impl Room {
             .saturating_sub(self.queue + self.sessions)
     }
 
-    /// ADR 0035: how many runs agents' checks hold while they hold a
-    /// branch's queue back: the host has no free run, a session run holds
-    /// one, and the branch has `queued` submissions while fewer than its
-    /// `window` of candidates are under test. `None` when they hold
-    /// nothing back.
+    /// How many runs agents' checks hold while they hold a branch's queue
+    /// back: the host has no free run, a session run holds one, and the
+    /// branch has `queued` submissions while fewer than its `window` of
+    /// candidates are under test. `None` when they hold nothing back.
     pub fn held_by_checks(&self, queued: usize, testing: usize, window: usize) -> Option<usize> {
         (self.sessions > 0
             && self.queue + self.sessions >= self.bound
@@ -850,17 +850,19 @@ impl Room {
 }
 
 /// The branch whose policy orders the overview, the repository's default
-/// (ADR 0036): its name, and its revision for when it has no records.
+/// (`the-overview-orders-branches-by-the-default-branchs-policy`): its
+/// name, and its revision for when it has no records.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderFrom {
     pub branch: String,
     pub local: Option<Rev>,
 }
 
-/// ADR 0036: `branches` in the order `policy` writes the tables their
-/// gates come from, the branches one pattern gives a gate together in name
-/// order, and those no table names last in name order. No round, gate or
-/// landing reads it (rule core.15).
+/// `branches` in the order `policy` writes the tables their gates come
+/// from, the branches one pattern gives a gate together in name order, and
+/// those no table names last in name order
+/// (`the-overview-orders-branches-by-the-default-branchs-policy`). No
+/// round, gate or landing reads it.
 pub fn order(branches: &mut [BranchView], policy: Option<&Policy>) {
     branches.sort_by_cached_key(|b| {
         let table = policy.and_then(|p| p.table_for(&b.branch).ok().flatten());
@@ -877,8 +879,7 @@ pub struct BranchCount {
     pub depth: usize,
     pub testing: usize,
     pub parallel: Option<usize>,
-    /// 26: the refusal the branch could not be read for, as the
-    /// overview shows it.
+    /// The refusal the branch could not be read for, as the overview shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
 }
@@ -928,8 +929,8 @@ impl<'a> Here<'a> {
         }
     }
 
-    /// The worktree on `branch`, its own submissions read by the work
-    /// they name: the inbox's and a wait's delivery (51, 135).
+    /// The worktree on `branch`, its own submissions read by the work they
+    /// name: the inbox's and a wait's delivery.
     pub fn on(branch: &'a str) -> Here<'a> {
         Here {
             path: None,
@@ -943,14 +944,16 @@ impl<'a> Here<'a> {
         self.branch
     }
 
-    /// Design D6 (51, 124; ADR 0025; rule core.50): whether `from` is
-    /// this worktree's. Never a submission by name, which no worktree
-    /// made. Its own: the path it was submitted from where the worktree
-    /// is read by its path, else a submission naming no head whose work is
-    /// the worktree's branch. A pull request's opened from the worktree's
-    /// branch, where sluice lands on that branch nowhere, as `lands_on`
-    /// says, asked only when such a request is found and once for this
-    /// worktree: no worktree pushes a branch sluice lands on (1, 124).
+    /// Whether `from` is this worktree's. Never a submission by name, which
+    /// no worktree made (`a-submission-by-name-is-the-branchs-own-work`). Its
+    /// own: the path it was submitted from where the worktree is read by its
+    /// path, else a submission naming no head whose work is the worktree's
+    /// branch. A pull request's opened from the worktree's branch, where
+    /// sluice lands on that branch nowhere, as `lands_on` says, asked only
+    /// when such a request is found and once for this worktree
+    /// (`a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`):
+    /// no worktree pushes a branch sluice lands on
+    /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`).
     pub fn made(&self, from: &Submitter, lands_on: impl FnOnce(&str) -> bool) -> bool {
         if from.by_name() {
             return false;
@@ -1002,17 +1005,16 @@ pub fn recent_ids(branches: &[BranchView]) -> Vec<(&str, u64)> {
 }
 
 impl Sluice<'_> {
-    /// Design D6 (51, 124; rule core.50): whether `from` is the worktree
-    /// `here`'s, by the one reading of [`Here::made`].
+    /// Whether `from` is the worktree `here`'s, by the one
+    /// reading of [`Here::made`].
     pub fn made(&self, here: &Here<'_>, from: &Submitter) -> bool {
         here.made(from, |branch| self.lands_on_held(branch))
     }
 
-    /// Design D6 (124; rule core.27): whether sluice lands on `branch`, as
-    /// the protection reads it: the policy at the branch's revision as
-    /// the host holds it, with no fetch. A branch the host holds no
-    /// revision of, or whose policy cannot be read, is one it lands on
-    /// nowhere.
+    /// Whether sluice lands on `branch`, as the protection reads it: the
+    /// policy at the branch's revision as the host holds it, with no fetch.
+    /// A branch the host holds no revision of, or whose policy cannot be
+    /// read, is one it lands on nowhere.
     pub fn lands_on_held(&self, branch: &str) -> bool {
         match self.seams.branch.held(branch) {
             Ok(Some(at)) => self.protects(branch, &at).unwrap_or(false),
@@ -1034,7 +1036,7 @@ impl Sluice<'_> {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(self.read_line(branch)?),
             };
-            // Live, or moved to the finished records: one file then (131).
+            // Live, or moved to the finished records: one file then.
             let s = match line.subs.get(&id) {
                 Some(s) => Some(s.clone()),
                 None if line.finished.contains_key(&id) => self.finished_sub(branch, id)?,
@@ -1142,8 +1144,8 @@ mod tests {
         .unwrap()
     }
 
-    /// C.4, C.7: a branch names the remote its policy lands it on, and
-    /// a branch kept in this host's repository names none.
+    /// A branch names the remote its policy lands it on, and a branch kept
+    /// in this host's repository names none.
     #[test]
     fn a_branch_names_its_remote_by_the_policys_name() {
         let on = read("[branches.main]\nrequired = []\nremote = \"origin\"\n", &[]);
@@ -1155,9 +1157,9 @@ mod tests {
         assert!(json.get("remote").is_none(), "{json}");
     }
 
-    /// 123, 26: a branch lists every checkout its state names whose
-    /// release failed, held or still tried, each as `sluice status
-    /// --json` names it; one with none an empty list.
+    /// A branch lists every checkout its state names whose release failed,
+    /// held or still tried, each as `sluice status --json` names it; one
+    /// with none an empty list.
     #[test]
     fn a_branch_lists_its_checkouts_whose_release_failed() {
         const GATE: &str = "[branches.main]\nrequired = []\n";
@@ -1219,10 +1221,9 @@ mod tests {
         (path, doc.replace("\"after\":[]", &after))
     }
 
-    /// 7, 64: a branch names the landed submissions a queued one's
-    /// `after` names, live or moved to the finished index, in number
-    /// order; one no queued submission names, or one still queued, is no
-    /// part of it.
+    /// A branch names the landed submissions a queued one's `after` names,
+    /// live or moved to the finished index, in number order; one no queued
+    /// submission names, or one still queued, is no part of it.
     #[test]
     fn a_branch_names_the_landed_submissions_its_queue_waits_behind() {
         const GATE: &str = "[branches.main]\nrequired = []\n";
@@ -1252,8 +1253,8 @@ mod tests {
         );
     }
 
-    /// 10, 64: each combination names the branch's revision it was formed
-    /// on beside its own; a document from before it reads with none.
+    /// Each combination names the branch's revision it was formed on beside
+    /// its own; a document from before it reads with none.
     #[test]
     fn a_combination_names_the_revision_it_was_formed_on() {
         const GATE: &str = "[branches.main]\nrequired = []\n";
@@ -1285,7 +1286,7 @@ mod tests {
         assert_eq!(read.after_landed, Vec::<u64>::new());
     }
 
-    /// 64: a branch read from its records alone names no revision of the
+    /// A branch read from its records alone names no revision of the
     /// branch, and says nothing of one.
     #[test]
     fn a_branch_read_alone_names_no_revision() {
@@ -1294,9 +1295,9 @@ mod tests {
         assert!(serde_json::to_value(&v).unwrap().get("revision").is_none());
     }
 
-    /// 26, 49, 61: each submission a recent line names, by the worktree
-    /// it came from, whether still live or moved to the finished index;
-    /// the recent lines themselves as written.
+    /// Each submission a recent line names, by the worktree it came from,
+    /// whether still live or moved to the finished index; the recent lines
+    /// themselves as written.
     #[test]
     fn a_branch_names_where_its_recent_submissions_came_from() {
         const GATE: &str = "[branches.main]\nrequired = []\n";
@@ -1332,9 +1333,9 @@ mod tests {
         );
     }
 
-    /// 23, 26: the subject of each submission a recent line names whose
-    /// submit gave one, live or from the finished index; none for one with
-    /// no subject or an index line written before subjects were kept.
+    /// The subject of each submission a recent line names whose submit gave
+    /// one, live or from the finished index; none for one with no subject
+    /// or an index line written before subjects were kept.
     #[test]
     fn a_branch_names_the_subjects_of_its_recent_submissions() {
         const GATE: &str = "[branches.main]\nrequired = []\n";
@@ -1406,8 +1407,8 @@ mod tests {
         )
     }
 
-    /// 26, 61: the folder of each live submission the recent lines name,
-    /// a blame's and a conflict's, from its record's `from.path`.
+    /// The folder of each live submission the recent lines name, a blame's
+    /// and a conflict's, from its record's `from.path`.
     #[test]
     fn a_branch_names_the_folders_of_its_recent_live_submissions() {
         let mut log = String::new();
@@ -1429,8 +1430,9 @@ mod tests {
         );
     }
 
-    /// Rule core.41: a landed submission moved to the finished records,
-    /// whose index keeps no folder, has no path; its worktree stays.
+    /// A landed submission moved to the finished records, whose index keeps
+    /// no folder, has no path; its worktree stays
+    /// (`a-finished-submission-leaves-the-live-records-unchanged-in-form`).
     #[test]
     fn a_landed_submission_has_no_recent_path() {
         let v = read(
@@ -1448,8 +1450,8 @@ mod tests {
         assert_eq!(json["recent_from"], serde_json::json!({"1": "unit/a"}));
     }
 
-    /// 124: a pull request's submission records no `from.path`, so a blame
-    /// of it has no path.
+    /// A pull request's submission records no `from.path`, so a blame of it
+    /// has no path.
     #[test]
     fn a_pull_requests_submission_has_no_recent_path() {
         let (five, five_doc) = submission(5, "pull/41", "failed");
@@ -1466,8 +1468,8 @@ mod tests {
         );
     }
 
-    /// 20, 26: the failed checks of each blamed submission a recent line
-    /// names, in its record's order.
+    /// The failed checks of each blamed submission a recent line names, in
+    /// its record's order.
     #[test]
     fn a_branch_names_the_failed_tests_of_its_recent_blames() {
         let (two, two_doc) = submission(2, "unit/b", "failed");
@@ -1557,10 +1559,9 @@ mod tests {
         }
     }
 
-    /// Design D6 (ADR 0025): a worktree made what names its path, or its
-    /// branch as a pull request's head where sluice lands on that branch
-    /// nowhere; read by its branch, what names its branch as its work and
-    /// no head.
+    /// A worktree made what names its path, or its branch as a pull
+    /// request's head where sluice lands on that branch nowhere; read by
+    /// its branch, what names its branch as its work and no head.
     #[test]
     fn a_worktree_made_what_names_its_path_or_its_branch_as_a_pull_requests_head() {
         let nowhere = |_: &str| false;
@@ -1579,10 +1580,11 @@ mod tests {
         assert!(!on.made(&from("pull/9", None, Some("other")), nowhere));
     }
 
-    /// Design D6 (124, 1; rule core.50): a submission by name is no
-    /// worktree's, and a pull request from a branch sluice lands on is no
-    /// worktree's either; whether sluice lands on the branch is asked once,
-    /// and only when such a request is found.
+    /// A submission by name is no worktree's
+    /// (`a-submission-by-name-is-the-branchs-own-work`), and a pull request
+    /// from a branch sluice lands on is no worktree's either; whether
+    /// sluice lands on the branch is asked once, and only when such a
+    /// request is found.
     #[test]
     fn a_submission_by_name_or_a_request_from_a_branch_sluice_lands_on_is_no_worktrees() {
         let asked = std::cell::Cell::new(0);
@@ -1604,10 +1606,10 @@ mod tests {
         assert!(at.made(&from("bolt/x", Some("/w/bolt-x"), None), lands_on));
     }
 
-    /// 124, design D6 (rule core.50), scenario "The home view on the
-    /// branch": a submission by name of the branch a worktree has checked
-    /// out is not shown as the worktree's, queued or landed, nor a request
-    /// from that branch, which sluice lands on; the worktree's own is.
+    /// The home view on the branch: a submission by name of the branch a
+    /// worktree has checked out is not shown as the worktree's, queued or
+    /// landed, nor a request from that branch, which sluice lands on; the
+    /// worktree's own is.
     #[test]
     fn the_home_view_takes_no_submission_by_name() {
         use chrono::{DateTime, TimeZone, Utc};
@@ -1692,8 +1694,8 @@ mod tests {
         assert!(s.made(&here, &from("bolt/x", Some("/w/bolt-x"), None)));
     }
 
-    /// ADR 0036: the policy's tables in the order written, a pattern's
-    /// branches together in name order, unnamed branches last.
+    /// The policy's tables in the order written, a pattern's branches
+    /// together in name order, unnamed branches last.
     #[test]
     fn orders_branches_by_the_policy() {
         let policy = Policy::parse(
@@ -1719,9 +1721,8 @@ mod tests {
         );
     }
 
-    /// ADR 0035: checks hold a branch back only with the host full, a
-    /// check holding a run, and the branch with room in its window for a
-    /// submission queued.
+    /// Checks hold a branch back only with the host full, a check holding a
+    /// run, and the branch with room in its window for a submission queued.
     #[test]
     fn checks_hold_a_queue_back_only_when_they_take_its_room() {
         let room = |bound, queue, sessions| Room {

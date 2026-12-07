@@ -1,10 +1,10 @@
 //! The core of sluice: the policy, the records, the chain's order, forming,
 //! verdicts, attribution, the window and the landing, as one step
-//! function over a branch's records (ADR 0005).
+//! function over a branch's records.
 //!
 //! The core does no I/O but through the five seams of `sluice-seams`
-//! (rule core.2), names no tool (rule core.1), and holds nothing between
-//! steps outside the records (rule core.14).
+//! (`each-seam-is-bound-by-naming-one-profile`), names no tool, and holds
+//! nothing between steps outside the records.
 
 pub mod branches;
 pub mod equip;
@@ -53,19 +53,18 @@ pub use step::{Round, SignedResult, Started, Step};
 
 /// The `tracing` target of a failure's output, one event per failed task
 /// with the output as its message: telemetry sends it as its level says,
-/// and nothing reads it back (ADR 0022). The kept copy is the record (20).
+/// and nothing reads it back. The kept copy is the record.
 pub const OUTPUT: &str = "sluice::output";
 
 /// The attributes a metric sluice sends may carry, and nothing else: its
 /// repository, its branch and, where it has one, its outcome, so no metric
-/// carries a value that grows with each run (rule core.66; record 0014 as
-/// amended 2026-11-18; design D2). The round's tests hold every metric
-/// event to the list.
+/// carries a value that grows with each run
+/// (`metrics-grow-with-branches-not-submissions`). The round's tests hold
+/// every metric event to the list.
 pub const METRIC_KEYS: [&str; 3] = ["sluice.repository", "sluice.branch", "sluice.outcome"];
 
 /// The metrics the core gives in seconds, each declared with the unit `s`
-/// where it is sent, so a backend shows a time and not a bare number (rule
-/// core.66; record 0014 as amended 2026-11-18; design D4).
+/// where it is sent, so a backend shows a time and not a bare number.
 pub const SECONDS: [&str; 6] = [
     "sluice.submission.landed_after",
     "sluice.candidate.tested_for",
@@ -88,7 +87,8 @@ impl Clock for SystemClock {
     }
 }
 
-/// The five seams, each bound by one profile (52).
+/// The five seams, each bound by one profile
+/// (`each-seam-is-bound-by-naming-one-profile`).
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
     pub checkout: &'a dyn Checkout,
@@ -98,12 +98,11 @@ pub struct Seams<'a> {
     pub state: &'a dyn State,
 }
 
-/// 64, 129 (design D16): what a forecast read as the host holds the
-/// repository could not form from, since the host process's reading did not
-/// bring it to the host. A forecast asks a reading afresh once; where that
-/// reading is current and still brings no revision of a branch, the branch
-/// is no branch, refused as one (64); anything else still lacking is said
-/// as a read it could not make.
+/// What a forecast read as the host holds the repository could not form
+/// from, since the host process's reading did not bring it to the host. A
+/// forecast asks a reading afresh once; where that reading is current and
+/// still brings no revision of a branch, the branch is no branch, refused
+/// as one; anything else still lacking is said as a read it could not make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unheld {
     /// The branch named: the host holds no revision of it.
@@ -131,26 +130,25 @@ pub struct Sluice<'a> {
     seams: Seams<'a>,
     clock: &'a dyn Clock,
     peer: Peer,
-    /// 124: whether it reads the policy only as far as guarding needs.
+    /// Whether it reads the policy only as far as guarding needs.
     guarding: bool,
-    /// 129 (design D16): whether it reads every branch as the host holds
-    /// it since the host process's last ask, asking no remote: a one-shot
-    /// read's. A round never reads held.
+    /// Whether it reads every branch as the host holds it since the host
+    /// process's last ask, asking no remote: a one-shot read's. A round
+    /// never reads held.
     held: bool,
-    /// 129: each policy read, by the revision it was read at.
+    /// Each policy read, by the revision it was read at.
     policies: Keeping<'a>,
-    /// 77: where it keeps the sign of life its rounds show, which outlives
-    /// it, so the host process shows it again between them.
+    /// Where it keeps the sign of life its rounds show, which outlives it,
+    /// so the host process shows it again between them.
     alive: Option<&'a SignOfLife>,
-    /// 97, previews-1 101: whether the host process releases the places
-    /// nobody can use apart from this sluice's rounds, so a round releases
-    /// none of them itself.
+    /// Whether the host process releases the places nobody can use apart
+    /// from this sluice's rounds, so a round releases none of them itself.
     releases_apart: bool,
 }
 
-/// 77, 107: this host's sign of life as a round last showed it, kept
-/// beside a binding across its passes, so `sluice host` shows it again
-/// on a clock of its own, whatever a round or a release takes
+/// This host's sign of life as a round last showed it, kept beside a
+/// binding across its passes, so `sluice host` shows it again on a clock
+/// of its own, whatever a round or a release takes
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`): the
 /// system it named, and how many times a round showed it.
 #[derive(Default)]
@@ -186,16 +184,16 @@ impl SignOfLife {
     }
 }
 
-/// 129: each policy a reader read, by the revision it was read at and
-/// whether it was read whole or only as far as guarding needs: what the
-/// policy's bytes decided there, the policy, no policy file, or the words
-/// it was refused with. A read that failed, an object missing or git's own
-/// I/O, decided nothing and is not kept. Each pass of `sluice run`, each
-/// watch tick and each wait's read marks the revisions it used, and
+/// Each policy a reader read, by the revision it was read at and whether it
+/// was read whole or only as far as guarding needs: what the policy's bytes
+/// decided there, the policy, no policy file, or the words it was refused
+/// with. A read that failed, an object missing or git's own I/O, decided
+/// nothing and is not kept. Each pass of `sluice run`, each watch tick and
+/// each wait's read marks the revisions it used, and
 /// [`Policies::next_pass`] drops those the last did not use, so what is
-/// kept is at most a policy per branch and worktree in sight. A policy at
-/// a revision is a function of that revision's bytes and of this sluice:
-/// keeping it holds nothing the core decides between steps (rule core.14).
+/// kept is at most a policy per branch and worktree in sight. A policy at a
+/// revision is a function of that revision's bytes and of this sluice:
+/// keeping it holds nothing the core decides between steps.
 #[derive(Default)]
 pub struct Policies {
     kept: std::sync::Mutex<std::collections::BTreeMap<(Rev, bool), Decided>>,
@@ -272,35 +270,34 @@ impl std::ops::Deref for Keeping<'_> {
     }
 }
 
-/// 72 to 74: who this instance is among the hosts that keep a branch
-/// whose records are on its remote, and the lease it waits out before it
-/// takes one another instance keeps.
+/// Who this instance is among the hosts that keep a branch whose records
+/// are on its remote, and the lease it waits out before it takes one
+/// another instance keeps (`a-taker-measures-the-lease-by-its-own-observation`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
     pub name: String,
     /// The repository this sluice acts in, as its metrics name it,
     /// `sluice.repository`: one host process holds every repository of
-    /// its user (135), so a branch alone tells none apart (rule core.66;
-    /// record 0014 as amended 2026-11-18).
+    /// its user, so a branch alone tells none apart
+    /// (`metrics-grow-with-branches-not-submissions`).
     pub repository: String,
     pub lease: std::time::Duration,
-    /// 77: how long a host's sign of life may stand before its claims
-    /// lapse.
+    /// How long a host's sign of life may stand before its claims lapse
+    /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     pub alive: std::time::Duration,
-    /// 78: the signer this host's results are signed by, where it has a
+    /// The signer this host's results are signed by, where it has a
     /// signing key; it claims runs only of branches that trust it.
     pub signer: Option<String>,
-    /// 87: the systems this host runs, by the policy's names; `None` for
+    /// The systems this host runs, by the policy's names; `None` for
     /// the one system it is.
     pub systems: Option<Vec<String>>,
-    /// 51: the span an outcome this host's rounds record is owed before it
-    /// expires, the host's `[deliveries] expire_after` (weir 104; record
-    /// 0102; design D9).
+    /// The span an outcome this host's rounds record is owed before it
+    /// expires, the host's `[deliveries] expire_after`.
     pub expire_after: std::time::Duration,
 }
 
-/// 51: an outcome's span where the host sets no `[deliveries]
-/// expire_after`: a week (design D9).
+/// An outcome's span where the host sets no `[deliveries] expire_after`:
+/// a week.
 pub const EXPIRE_AFTER: std::time::Duration = std::time::Duration::from_secs(168 * 60 * 60);
 
 impl Default for Peer {
@@ -318,7 +315,7 @@ impl Default for Peer {
 }
 
 /// How many times a write refused because the records moved is tried
-/// again from a fresh read before the call gives up (62).
+/// again from a fresh read before the call gives up.
 const WRITE_TRIES: usize = 16;
 
 impl<'a> Sluice<'a> {
@@ -337,7 +334,7 @@ impl<'a> Sluice<'a> {
 
     /// The same sluice, keeping in `alive` the sign of life its rounds
     /// show, which outlives it: `sluice host` shows it again between its
-    /// rounds ([`Sluice::show_alive_again`]; 77).
+    /// rounds ([`Sluice::show_alive_again`]).
     pub fn showing(self, alive: &'a SignOfLife) -> Self {
         Sluice {
             alive: Some(alive),
@@ -347,8 +344,7 @@ impl<'a> Sluice<'a> {
 
     /// The same sluice, its rounds releasing no place whose worktree is
     /// gone and no preview nobody can use: `sluice host` releases them
-    /// apart from its passes, so a long release holds no round (97,
-    /// previews-1 101).
+    /// apart from its passes, so a long release holds no round.
     pub fn releasing_apart(self) -> Self {
         Sluice {
             releases_apart: true,
@@ -358,7 +354,7 @@ impl<'a> Sluice<'a> {
 
     /// The same sluice, keeping the policies it reads in `policies`, which
     /// outlive it: a reader that makes a sluice per pass keeps them across
-    /// its passes (129).
+    /// its passes.
     pub fn keeping(self, policies: &'a Policies) -> Self {
         Sluice {
             policies: Keeping::Shared(policies),
@@ -366,20 +362,20 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 129: start a pass of `sluice run`, a watch tick or a wait's read:
-    /// the policies the last did not use are forgotten.
+    /// Start a pass of `sluice run`, a watch tick or a wait's read: the
+    /// policies the last did not use are forgotten.
     pub fn next_pass(&self) {
         self.policies.next_pass();
     }
 
     /// The same sluice, as `peer` among the hosts of a branch whose
-    /// records are on its remote (72 to 74).
+    /// records are on its remote.
     pub fn as_peer(self, peer: Peer) -> Self {
         Sluice { peer, ..self }
     }
 
     /// The same sluice, for branch protection: it reads the policy only as
-    /// far as guarding needs, [`Policy::guarding`] (124).
+    /// far as guarding needs, [`Policy::guarding`].
     pub fn guarding(self) -> Self {
         Sluice {
             guarding: true,
@@ -404,7 +400,7 @@ impl<'a> Sluice<'a> {
 
     /// One file of the branch's finished records, by its name: as the host
     /// holds it since the last ask where this sluice reads held, and read
-    /// as a round reads it otherwise (129, 131; design D16).
+    /// as a round reads it otherwise.
     fn finished_read(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
         match self.held {
             true => self.seams.state.read_finished_held(branch, name),
@@ -413,8 +409,7 @@ impl<'a> Sluice<'a> {
     }
 
     /// The branch's live records: as the host holds them since the last
-    /// ask where this sluice reads held, and read afresh otherwise (129;
-    /// design D16).
+    /// ask where this sluice reads held, and read afresh otherwise.
     fn state_read(&self, branch: &str) -> Result<sluice_seams::Snapshot> {
         match self.held {
             true => self.seams.state.read_held(branch),
@@ -423,8 +418,7 @@ impl<'a> Sluice<'a> {
     }
 
     /// The branch's revision: as the host holds it, with no fetch, where
-    /// this sluice reads held, and read as a round reads it otherwise (129;
-    /// design D16).
+    /// this sluice reads held, and read as a round reads it otherwise.
     pub fn branch_read(&self, branch: &str) -> Result<Option<Rev>> {
         match self.held {
             true => self.seams.branch.held(branch),
@@ -432,27 +426,25 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// Whether it reads every branch as the host holds it (129; design
-    /// D16).
+    /// Whether it reads every branch as the host holds it.
     pub fn is_held(&self) -> bool {
         self.held
     }
 
     /// The same sluice, reading every branch as the host holds it since the
     /// host process's last ask, asking no remote: a one-shot read's, once
-    /// the host process's reading is current (129; design D16). A round
-    /// refuses to run under it, and its binding asks no remote from here
-    /// on.
+    /// the host process's reading is current. A round refuses to run under
+    /// it, and its binding asks no remote from here on.
     pub fn holding(self) -> Self {
         self.seams.state.hold();
         Sluice { held: true, ..self }
     }
 
-    /// Write `line`'s changes. 133: the lines of this host's refusal of
-    /// the branch's remote not yet in its log go in the same write, each at
-    /// the time it happened, and once written are marked so (design D5).
-    /// 148: a write that changes something ends the causes of refused
-    /// writes past their day, logging each end (design D4).
+    /// Write `line`'s changes. The lines of this host's refusal of the
+    /// branch's remote not yet in its log go in the same write, each at the
+    /// time it happened, and once written are marked so. A write that
+    /// changes something ends the causes of refused writes past their day,
+    /// logging each end.
     fn write(&self, line: &Line) -> Result<Written> {
         self.carry(line, false)
     }
@@ -466,16 +458,15 @@ impl<'a> Sluice<'a> {
         let at = std::cell::OnceCell::new();
         let now = || at.get_or_init(|| self.now()).clone();
         let mut kept: Option<Line> = None;
-        // 154 (design D2 of `each-submission-shows-its-wait-and-its-test`):
-        // every write keeps each submission's time under test, where it
+        // Every write keeps each submission's time under test, where it
         // moved, before the line's changes are read.
         if line.under_test_moved() {
             let mut l = line.clone();
             l.keep_under_test(&now());
             kept = Some(l);
         }
-        // 72, record 0122 (design D9): every write the lead makes sets
-        // `kept`, its own time of its last write.
+        // Every write the lead makes sets `kept`, its own time of its last
+        // write (`a-lead-keeps-a-branch-only-by-writing-its-records`).
         let leads = {
             let read = kept.as_ref().unwrap_or(line);
             read.doc.lead.as_deref() == Some(self.peer.name.as_str()) && !read.changes().is_empty()
@@ -502,12 +493,11 @@ impl<'a> Sluice<'a> {
             }),
         };
         let refusal = self.refusal(&line.branch)?;
-        // 133 (design D27): this host's refusal of the branch's intake, its
-        // lines marked so, written beside the round's.
+        // This host's refusal of the branch's intake, its lines marked so,
+        // written beside the round's.
         let intake = self.intake_refusal(&line.branch)?;
-        // 77, 133 (design D5 of the change
-        // `a-codebuild-fleet-runs-a-queues-checks`): its refusal of the
-        // reads of the branch's pools' jobs, its lines marked so.
+        // Its refusal of the reads of the branch's pools' jobs, its lines
+        // marked so.
         let pool = self.pool_refusal(&line.branch)?;
         let carried: Vec<(String, crate::records::Event)> = refusal
             .as_ref()
@@ -546,9 +536,8 @@ impl<'a> Sluice<'a> {
             .state
             .write(&line.branch, line.version, changes)?;
         if let Written::Written(_) = written {
-            // 154 (design D1, D4 of
-            // `each-submission-shows-its-wait-and-its-test`): each submission
-            // this write ended is sent once, by whichever process wrote it.
+            // Each submission this write ended is sent once, by whichever
+            // process wrote it (`each-entrys-life-is-one-span`).
             let ended = line.ended();
             if !ended.is_empty() {
                 let at = now();
@@ -586,12 +575,11 @@ impl<'a> Sluice<'a> {
         Ok(written)
     }
 
-    /// 154 (design D4, D9 of `each-submission-shows-its-wait-and-its-test`;
-    /// rules core.53, core.66): submission `s`'s life, ended by a write of
-    /// `branch` at `at`, handed to the life hook, and its end measured by
-    /// its repository, its branch and how it ended alone. Its time under
-    /// test is its record's; its time waiting the rest of its life, never
-    /// below zero.
+    /// Submission `s`'s life, ended by a write of `branch` at `at`, handed to
+    /// the life hook (`each-entrys-life-is-one-span`), and its end measured
+    /// by its repository, its branch and how it ended alone
+    /// (`metrics-grow-with-branches-not-submissions`). Its time under test is
+    /// its record's; its time waiting the rest of its life, never below zero.
     fn send_life(&self, branch: &str, s: &Submission, at: &str) {
         let outcome = s.state.word();
         let tested = s.under_test_ms as f64 / 1000.0;
@@ -638,9 +626,9 @@ impl<'a> Sluice<'a> {
         );
     }
 
-    /// 133: the lines of this host's refusal of `branch`'s remote not yet in
+    /// The lines of this host's refusal of `branch`'s remote not yet in
     /// its log, in a write holding nothing else, read again when the write
-    /// is refused (62).
+    /// is refused.
     fn write_refusal_lines(&self, branch: &str) -> Result<()> {
         for _ in 0..WRITE_TRIES {
             let line = self.read_line(branch)?;
@@ -651,8 +639,9 @@ impl<'a> Sluice<'a> {
         bail!("{branch}'s records kept moving under {WRITE_TRIES} writes")
     }
 
-    /// 133: this host's refusal of `branch`'s remote, as the records seam
-    /// keeps it beside the branch's records.
+    /// This host's refusal of `branch`'s remote, as the records seam keeps
+    /// it beside the branch's records
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
     fn refusal(&self, branch: &str) -> Result<Option<Refusal>> {
         self.seams
             .state
@@ -669,7 +658,8 @@ impl<'a> Sluice<'a> {
     }
 
     /// The remote `branch`'s table names, read from its policy at its
-    /// revision as the host holds it, whatever the table refuses (core.27).
+    /// revision as the host holds it, whatever the table refuses
+    /// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
     pub fn remote_of(&self, branch: &str) -> Result<Option<String>> {
         let Some(rev) = self.seams.branch.held(branch)? else {
             return Ok(None);
@@ -680,8 +670,8 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 133 (design D27): this host's refusal of `branch`'s intake, as the
-    /// records seam keeps it beside its refusal of the remote.
+    /// This host's refusal of `branch`'s intake, as the records seam keeps
+    /// it beside its refusal of the remote.
     pub fn intake_refusal(&self, branch: &str) -> Result<Option<Refusal>> {
         self.seams
             .state
@@ -699,9 +689,8 @@ impl<'a> Sluice<'a> {
             .keep_intake_refusal(branch, bytes.as_deref())
     }
 
-    /// 77, 133 (design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): this host's refusal of the
-    /// reads of `branch`'s pools' jobs, as the records seam keeps it.
+    /// This host's refusal of the reads of `branch`'s pools' jobs, as the
+    /// records seam keeps it.
     pub fn pool_refusal(&self, branch: &str) -> Result<Option<Refusal>> {
         self.seams
             .state
@@ -717,14 +706,13 @@ impl<'a> Sluice<'a> {
         self.seams.state.keep_pool_refusal(branch, bytes.as_deref())
     }
 
-    /// 77, 133, rule core.28 (design D5 of the change
-    /// `a-codebuild-fleet-runs-a-queues-checks`): a round's read of the job
-    /// of `pool` failed, `said` the service's words: counted in this host's
-    /// refusal of the branch's pools' reads, its cause added and a
-    /// `read-refused` line marked `pool` owed where no read of the refusal
-    /// met it before, which the round writes once it ends
-    /// ([`Sluice::write_pool_lines`]). The round reads the run as it stood
-    /// whatever this does.
+    /// A round's read of the job of `pool` failed, `said` the service's
+    /// words: counted in this host's refusal of the branch's pools' reads,
+    /// its cause added and a `read-refused` line marked `pool` owed where
+    /// no read of the refusal met it before, which the round writes once it
+    /// ends ([`Sluice::write_pool_lines`]), so each cause is logged once
+    /// per host (`a-refused-remote-read-is-logged-once-per-cause-and-host`).
+    /// The round reads the run as it stood whatever this does.
     pub(crate) fn note_pool_refused(&self, branch: &str, pool: &str, said: &str) {
         let noted = (|| -> Result<()> {
             let read = ReadRefused {
@@ -744,8 +732,7 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 133 (design D5 of the change `a-codebuild-fleet-runs-a-queues-checks`):
-    /// a round read a pool's job of `branch`: this host's refusal of its
+    /// A round read a pool's job of `branch`: this host's refusal of its
     /// pools' reads, where one stands, ends, its `read-again` line marked
     /// `pool` owed as the refusal's are.
     pub(crate) fn note_pool_read(&self, branch: &str) {
@@ -767,8 +754,7 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 133 (design D5 of the change `a-codebuild-fleet-runs-a-queues-checks`):
-    /// the lines this host's refusal of `branch`'s pools' reads owes the
+    /// The lines this host's refusal of `branch`'s pools' reads owes the
     /// log, in a write holding nothing else, once its round's own writes are
     /// done; a write that fails leaves them for the next.
     pub(crate) fn write_pool_lines(&self, branch: &str) {
@@ -790,15 +776,16 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 133, rule core.28 (design D27): an intake pass of `branch` met
-    /// `causes`, each a read of the forge it could not make: counted in this
-    /// host's refusal of the branch's intake, each cause no pass of the
-    /// refusal met before added, and a `read-refused` line marked `intake`
-    /// written for each, in a write of its own where the branch's lock is
-    /// free, or the next write of the branch's log otherwise. The causes
-    /// whose lines this note wrote, which a pass says in the host process's
-    /// log; none it met before, and none a restarted process, a step or a
-    /// submit meets again.
+    /// An intake pass of `branch` met `causes`, each a read of the forge it
+    /// could not make, which is logged once per cause and host
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`): counted
+    /// in this host's refusal of the branch's intake, each cause no pass of
+    /// the refusal met before added, and a `read-refused` line marked
+    /// `intake` written for each, in a write of its own where the branch's
+    /// lock is free, or the next write of the branch's log otherwise. The
+    /// causes whose lines this note wrote, which a pass says in the host
+    /// process's log; none it met before, and none a restarted process, a
+    /// step or a submit meets again.
     pub fn note_intake_refused(
         &self,
         branch: &str,
@@ -824,7 +811,7 @@ impl<'a> Sluice<'a> {
         };
         let before = unlogged(&r);
         self.keep_intake_refusal(branch, Some(&r))?;
-        // A write that fails leaves the lines for the next write (73).
+        // A write that fails leaves the lines for the next write.
         if let Err(e) = self.write_intake_lines(branch) {
             tracing::warn!(
                 sluice.branch = branch,
@@ -845,9 +832,9 @@ impl<'a> Sluice<'a> {
             .collect())
     }
 
-    /// 133 (design D27): an intake pass of `branch` met no failure: this
-    /// host's refusal of its intake, where one stands, ends, its
-    /// `read-again` line marked `intake` written as the refusal's are.
+    /// An intake pass of `branch` met no failure: this host's refusal of
+    /// its intake, where one stands, ends, its `read-again` line marked
+    /// `intake` written as the refusal's are.
     pub fn note_intake_read(&self, branch: &str) -> Result<()> {
         let Some(mut r) = self.intake_refusal(branch)? else {
             return Ok(());
@@ -861,7 +848,7 @@ impl<'a> Sluice<'a> {
 
     /// The lines of this host's refusals of `branch` not yet in its log, in
     /// a write holding nothing else, where the branch's lock is free;
-    /// otherwise the next write carries them (rule core.14).
+    /// otherwise the next write carries them.
     fn write_intake_lines(&self, branch: &str) -> Result<()> {
         let Some(_lock) = self.seams.state.lock(branch)? else {
             return Ok(());
@@ -870,7 +857,7 @@ impl<'a> Sluice<'a> {
     }
 
     /// Read, change and write a branch's records, reading again when the
-    /// write is refused (62). `f` must be safe to apply to a fresh read.
+    /// write is refused. `f` must be safe to apply to a fresh read.
     fn update<T>(&self, branch: &str, mut f: impl FnMut(&mut Line) -> Result<T>) -> Result<T> {
         for _ in 0..WRITE_TRIES {
             let mut line = self.read_line(branch)?;
@@ -882,12 +869,12 @@ impl<'a> Sluice<'a> {
         bail!("{branch}'s records kept moving under {WRITE_TRIES} writes")
     }
 
-    /// 56: the policy, read from a revision of the branch; for guarding,
-    /// only as far as guarding needs (124). A policy it refuses names the
-    /// revision, which is the one a push fixes (record 0069).
+    /// The policy, read from a revision of the branch; for guarding, only
+    /// as far as guarding needs. A policy it refuses names the revision,
+    /// which is the one a push fixes.
     ///
-    /// 129: read from git once per revision while the reader keeps it,
-    /// its refusal included, in the same words; a read that failed is made
+    /// Read from git once per revision while the reader keeps it, its
+    /// refusal included, in the same words; a read that failed is made
     /// again.
     pub fn policy_at(&self, rev: &Rev) -> Result<Option<Policy>> {
         let key = (rev.clone(), self.guarding);
@@ -922,8 +909,9 @@ impl<'a> Sluice<'a> {
         }
     }
 
-    /// 27, 56: the gate of `branch`, read from its revision `rev`; a policy
-    /// refused there names the branch and the revision (record 0069).
+    /// The gate of `branch`, read from its revision `rev`
+    /// (`a-branchs-gate-is-read-from-its-current-revision`); a policy
+    /// refused there names the branch and the revision.
     pub fn rules_at(&self, branch: &str, rev: &Rev) -> Result<Option<Rules>> {
         let rules = || -> Result<Option<Rules>> {
             Ok(match self.policy_at(rev)? {
@@ -942,11 +930,11 @@ impl<'a> Sluice<'a> {
         })
     }
 
-    /// 69 (design D17): the results `ask` names, as `branch`'s gate reads
-    /// them, its signed runs verified with the signers `branch`'s own
-    /// policy names (78; rule core.22). Every one is read: none is set
-    /// aside (the change `sluice-host-makes-each-change`, design D4). An
-    /// ask for nothing reads nothing.
+    /// The results `ask` names, as `branch`'s gate reads them, its signed
+    /// runs verified with the signers `branch`'s own policy names
+    /// (`a-result-belongs-to-its-key-and-its-system`,
+    /// `a-run-counts-only-through-a-signer-the-gate-trusts`). Every one is
+    /// read: none is set aside. An ask for nothing reads nothing.
     fn results_for(&self, branch: &str, ask: &sluice_seams::ResultAsk) -> Result<Vec<ResultLine>> {
         if ask.is_empty() {
             return Ok(Vec::new());
@@ -956,13 +944,13 @@ impl<'a> Sluice<'a> {
 
     /// The branch that holds submission `id`, live or finished. With no
     /// branch named, every branch with records is read, in the records'
-    /// order, and none stops the reading: one whose records cannot be
-    /// read, or whose finished record of `id` cannot be, is passed by into
-    /// the unread list with the words it was refused with. A number one
-    /// branch holds is found on it; one that more than one holds names
-    /// none of them alone, and is answered with each, and each branch that
-    /// could not be read (26; record 0114; rule core.11). With `on`
-    /// named, that branch alone is read, so no other is ever named.
+    /// order, and none stops the reading: one whose records cannot be read,
+    /// or whose finished record of `id` cannot be, is passed by into the
+    /// unread list with the words it was refused with. A number one branch
+    /// holds is found on it; one that more than one holds names none of
+    /// them alone, and is answered with each, and each branch that could
+    /// not be read (`a-number-two-branches-hold-names-neither-alone`). With
+    /// `on` named, that branch alone is read, so no other is ever named.
     pub fn find(&self, id: u64, on: Option<&str>) -> Result<Found> {
         let branches = match on {
             Some(b) => vec![b.to_string()],
@@ -990,15 +978,14 @@ impl<'a> Sluice<'a> {
 }
 
 impl Sluice<'_> {
-    /// Record 0122 (design D6, D7): `branch`'s submission `id` as this host
-    /// reaches it. A closed home this host reached the branch through whose
-    /// pointer names `id` decides first: the submission is the one it is
-    /// now in the open home, under the number the pointer gives it, since
-    /// the number it had there may be another's; one the pointer took to
-    /// another host's own files is not here. Otherwise the open home's,
-    /// live or finished; otherwise a closed home's, live, as one left for
-    /// its host, or finished there before the move. `None` where none
-    /// holds it.
+    /// `branch`'s submission `id` as this host reaches it. A closed home
+    /// this host reached the branch through whose pointer names `id`
+    /// decides first: the submission is the one it is now in the open home,
+    /// under the number the pointer gives it, since the number it had there
+    /// may be another's; one the pointer took to another host's own files
+    /// is not here. Otherwise the open home's, live or finished; otherwise
+    /// a closed home's, live, as one left for its host, or finished there
+    /// before the move. `None` where none holds it.
     pub(crate) fn reach(&self, branch: &str, id: u64) -> Result<Option<Submission>> {
         let closed = self.closed_lines(branch)?;
         for (_, line) in &closed {
@@ -1045,8 +1032,8 @@ impl Sluice<'_> {
         self.finished_sub(branch, id)
     }
 
-    /// Record 0122 (design D6): each closed home of `branch` this host
-    /// reaches it through, with its records as last read there.
+    /// Each closed home of `branch` this host reaches it through, with its
+    /// records as last read there.
     fn closed_lines(&self, branch: &str) -> Result<Vec<(String, Line)>> {
         let mut out = Vec::new();
         for home in self.seams.state.closed_homes(branch)? {
@@ -1056,10 +1043,10 @@ impl Sluice<'_> {
         Ok(out)
     }
 
-    /// Record 0122 (design D4): where `branch`'s submission `id` waits, live
-    /// in a remote home closed toward the hosts' own files, for the host
-    /// that made it to take it home: that home and the host, `None` for a
-    /// submission naming none. `None` where it waits in no such home.
+    /// Where `branch`'s submission `id` waits, live in a remote home closed
+    /// toward the hosts' own files, for the host that made it to take it
+    /// home: that home and the host, `None` for a submission naming none.
+    /// `None` where it waits in no such home.
     pub fn left_for_host(&self, branch: &str, id: u64) -> Result<Option<(String, Option<String>)>> {
         for (home, line) in self.closed_lines(branch)? {
             let toward_here = line
@@ -1077,7 +1064,8 @@ impl Sluice<'_> {
     }
 }
 
-/// Where a lookup by number found a submission (26; record 0114).
+/// Where a lookup by number found a submission
+/// (`a-number-two-branches-hold-names-neither-alone`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     /// On this branch, the one of those read that holds it.
@@ -1114,10 +1102,10 @@ mod tests {
         }
     }
 
-    /// 129, reader-tick "A branch's policy is read once per revision": six
-    /// passes at one revision read the policy from git once; a second
-    /// revision is read once more; a revision a whole pass left unused is
-    /// forgotten, and read again when asked.
+    /// A branch's policy is read once per revision: six passes at one
+    /// revision read the policy from git once; a second revision is read
+    /// once more; a revision a whole pass left unused is forgotten, and
+    /// read again when asked.
     #[test]
     fn a_policy_is_read_once_per_revision() {
         let f = Fakes::new();
@@ -1141,8 +1129,8 @@ mod tests {
         assert_eq!(f.world.file_reads(), reads + 3);
     }
 
-    /// 129, reader-tick "A refused policy stays refused at its revision":
-    /// the refusal is kept, in the same words, and read from git once.
+    /// A refused policy stays refused at its revision: the refusal is kept,
+    /// in the same words, and read from git once.
     #[test]
     fn a_refused_policy_is_kept_with_its_words() {
         let f = Fakes::new();
@@ -1161,7 +1149,7 @@ mod tests {
         assert_eq!(f.world.file_reads(), reads + 1);
     }
 
-    /// 129: a read that failed decided nothing, and is made again.
+    /// A read that failed decided nothing, and is made again.
     #[test]
     fn a_failed_read_is_made_again() {
         let f = Fakes::new();
@@ -1174,8 +1162,8 @@ mod tests {
         assert_eq!(f.world.file_reads(), reads + 2);
     }
 
-    /// 129: a sluice made per pass keeps the policies it reads in a store
-    /// that outlives it.
+    /// A sluice made per pass keeps the policies it reads in a store that
+    /// outlives it.
     #[test]
     fn a_kept_store_outlives_the_sluice() {
         let f = Fakes::new();
@@ -1231,12 +1219,13 @@ mod intake_refusals {
             .collect()
     }
 
-    /// 133, rule core.28 (design D27): an intake pass's causes are kept in
-    /// this host's refusal of the branch's intake, apart from the round's
-    /// refusal of its remote, and logged once for each cause, marked
-    /// `intake`: a pass that meets them again logs nothing and says
-    /// nothing, a new cause is logged alone, and a pass that meets none
-    /// ends the refusal with a `read-again` so marked.
+    /// An intake pass's causes are kept in this host's refusal of the
+    /// branch's intake, apart from the round's refusal of its remote, and
+    /// logged once for each cause, marked `intake`
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`): a pass
+    /// that meets them again logs nothing and says nothing, a new cause is
+    /// logged alone, and a pass that meets none ends the refusal with a
+    /// `read-again` so marked.
     #[test]
     fn an_intake_refusal_is_logged_once_per_cause_apart_from_the_rounds() {
         let f = Fakes::new();

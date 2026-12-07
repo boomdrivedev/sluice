@@ -1,11 +1,12 @@
-//! 124, 148: a write the protection refused, kept once per cause in the
-//! branch's document while it stands and counted there, never from the log
-//! (rule core.47). A cause is the host whose ref was tried, the ref, and the
-//! command that tried it with each full object name in it read as
-//! `<revision>` (design D1). It stands until a day passes with none of its
-//! writes refused (design D4). Nothing a round, gate, landing or submission
-//! decides reads it (rule core.14): only the hook's write, the write that
-//! ends it, status and the overview do.
+//! A write the protection refused, kept once per cause in the branch's
+//! document while it stands and counted there, never from the log
+//! (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
+//! A cause is the host whose ref was tried, the ref, and the command that
+//! tried it with each full object name in it read as `<revision>`, so one
+//! command is one cause whatever revisions it names. It stands until a day
+//! passes with none of its writes refused. Nothing a round, gate, landing or
+//! submission decides reads it: only the hook's write, the write that ends
+//! it, status and the overview do.
 
 use chrono::{DateTime, Utc};
 
@@ -57,8 +58,8 @@ pub fn ends(cause: &RefusedWrite) -> Option<DateTime<Utc>> {
 }
 
 /// The causes of `causes` that stand at `now`, newest last refusal first:
-/// what status and the overview show (design D5, D6). `now` is asked only
-/// where there are causes, so a branch with none reads no clock.
+/// what status and the overview show. `now` is asked only where there are
+/// causes, so a branch with none reads no clock.
 pub fn standing(causes: &[RefusedWrite], now: impl FnOnce() -> String) -> Vec<RefusedWrite> {
     if causes.is_empty() {
         return Vec::new();
@@ -110,8 +111,9 @@ mod tests {
         }
     }
 
-    /// 148: a full revision of 40 or 64 digits is `<revision>`, wherever
-    /// it stands in the command.
+    /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+    /// a full revision of 40 or 64 digits is `<revision>`, wherever it stands
+    /// in the command.
     #[test]
     fn a_full_revision_is_written_as_revision() {
         assert_eq!(
@@ -131,8 +133,9 @@ mod tests {
         );
     }
 
-    /// 148: an abbreviated revision, a word of 41 digits, and digits inside
-    /// a longer word are left as written, and nothing else changes.
+    /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+    /// an abbreviated revision, a word of 41 digits, and digits inside a
+    /// longer word are left as written, and nothing else changes.
     #[test]
     fn anything_but_a_whole_full_revision_is_left_as_written() {
         for by in [
@@ -149,7 +152,8 @@ mod tests {
         }
     }
 
-    /// 148: a cause stands one second before its day, and not at it.
+    /// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+    /// a cause stands one second before its day, and not at it.
     #[test]
     fn a_cause_stands_until_a_day_after_its_last() {
         let c = cause("2026-11-02T16:01:20Z");

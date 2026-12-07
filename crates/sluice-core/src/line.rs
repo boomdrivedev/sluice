@@ -1,5 +1,5 @@
 //! A branch's records, parsed from a snapshot and written back as changes
-//! (61, 62; rule core.14).
+//! (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,22 +18,20 @@ pub struct Line {
     pub branch: String,
     pub version: u64,
     pub doc: BranchDoc,
-    /// Record 0122 (design D1): the home document, `None` where the
-    /// records hold none; written back with the rest where it changed.
+    /// The home document, `None` where the records hold none; written back
+    /// with the rest where it changed.
     pub home: Option<HomeDoc>,
     /// The submissions in the live records: every one not yet moved to
     /// the finished records.
     pub subs: BTreeMap<u64, Submission>,
     /// The submissions moved to the finished records, as the live index
-    /// keeps them (130).
+    /// keeps them.
     pub finished: BTreeMap<u64, FinishedLine>,
-    /// 154: each live submission's state as read, so a write knows which
-    /// it ends (design D1 of `each-submission-shows-its-wait-and-its-test`).
+    /// Each live submission's state as read, so a write knows which it ends.
     read_states: BTreeMap<u64, State>,
-    /// 51: the branch's deliveries, weir's records: the finished ones, then
-    /// the live ones as read, then those this write adds, in the order
-    /// added (record 0102; design D3;
-    /// a-delivery-moves-to-the-finished-records-with-its-submission).
+    /// The branch's deliveries, weir's records: the finished ones, then the
+    /// live ones as read, then those this write adds, in the order added
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
     deliveries: Vec<weir_delivery::Record>,
     /// How many of `deliveries` are the finished ones read.
     finished_count: usize,
@@ -44,7 +42,7 @@ pub struct Line {
     /// only once they were, so its number is the next in the whole feed.
     finished_read: bool,
     /// The finished deliveries a carry brings, written among the finished
-    /// ones (each-branchs-deliveries-are-one-feed).
+    /// ones (`each-branchs-deliveries-are-one-feed`).
     carried_finished: Vec<weir_delivery::Record>,
     original: BTreeMap<String, Vec<u8>>,
     appended: Vec<u8>,
@@ -104,10 +102,10 @@ impl Line {
         })
     }
 
-    /// 51: `bytes`, the branch's finished deliveries as
+    /// `bytes`, the branch's finished deliveries as
     /// `.finished/deliveries.jsonl` holds them, or none where it holds
     /// none, read before its live ones, as weir's calls read the whole feed
-    /// (a-delivery-moves-to-the-finished-records-with-its-submission).
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
     pub fn with_finished(mut self, bytes: Option<&[u8]>) -> Result<Line> {
         let finished = match bytes {
             Some(bytes) => read_deliveries(bytes).with_context(|| {
@@ -125,45 +123,45 @@ impl Line {
         Ok(self)
     }
 
-    /// 51: the branch's deliveries, the finished ones read first, then the
-    /// live ones, in the order added, this write's after those read
-    /// (record 0102): the records every weir call reads.
+    /// The branch's deliveries, the finished ones read first, then the
+    /// live ones, in the order added, this write's after those read: the
+    /// records every weir call reads.
     pub fn deliveries(&self) -> &[weir_delivery::Record] {
         &self.deliveries
     }
 
-    /// 51: hold `records` after the others, in the order given, every one;
-    /// nothing is let go of (weir 112, 113; design D3).
+    /// Hold `records` after the others, in the order given, every one;
+    /// nothing is let go of.
     pub fn add_deliveries(&mut self, records: &[weir_delivery::Record]) {
         self.deliveries.extend_from_slice(records);
     }
 
-    /// 51: hold `records` among the branch's finished deliveries, after
-    /// the others, in number order, as a carry writes the finished part of
-    /// the feed it takes (each-branchs-deliveries-are-one-feed).
+    /// Hold `records` among the branch's finished deliveries, after the
+    /// others, in number order, as a carry writes the finished part of the
+    /// feed it takes (`each-branchs-deliveries-are-one-feed`).
     pub fn add_finished_deliveries(&mut self, records: &[weir_delivery::Record]) {
         self.carried_finished.extend_from_slice(records);
     }
 
-    /// 51: every delivery of the branch's feed, the first under each key,
+    /// Every delivery of the branch's feed, the first under each key,
     /// numbered and in number order, as weir's `read_after` reads them from
     /// the start of the feed, records of weir's earlier majors among them
-    /// (a-reader-with-storage-reads-the-log-after-its-position-through-read-after).
+    /// (`a-reader-with-storage-reads-the-log-after-its-position-through-read-after`).
     pub fn feed(&self) -> Result<Vec<weir_delivery::Delivery>> {
         weir_delivery::read_after(&self.deliveries, 0, None)
             .map(|read| read.deliveries)
             .map_err(|refused| anyhow!("reading {}'s deliveries: {refused}", self.branch))
     }
 
-    /// 51: the delivery the branch's feed holds under `key`, as [`Line::feed`]
+    /// The delivery the branch's feed holds under `key`, as [`Line::feed`]
     /// reads it.
     pub fn delivery(&self, key: &str) -> Result<Option<weir_delivery::Delivery>> {
         Ok(self.feed()?.into_iter().find(|d| d.key().as_str() == key))
     }
 
-    /// 154: each submission this write ends, in an end state it was read in
-    /// none of, or not read at all, as one a submit writes ended (design D1
-    /// of `each-submission-shows-its-wait-and-its-test`).
+    /// Each submission this write ends, in an end state it was read in none
+    /// of, or not read at all, as one a submit writes ended: the end of its
+    /// life's span (`each-entrys-life-is-one-span`).
     pub fn ended(&self) -> Vec<&Submission> {
         self.subs
             .values()
@@ -172,9 +170,8 @@ impl Line {
             .collect()
     }
 
-    /// 154: the submissions a combination on the branch's revision under
-    /// test holds, those in an end state left out, as `derive_states`
-    /// reads it (design D2).
+    /// The submissions a combination on the branch's revision under test
+    /// holds, those in an end state left out, as `derive_states` reads it.
     fn under_test(&self) -> BTreeSet<u64> {
         let base = self.doc.base.as_ref();
         self.doc
@@ -186,9 +183,9 @@ impl Line {
             .collect()
     }
 
-    /// 154: whether any submission's record disagrees with whether it is
-    /// under test, under test with no `under_test_since` or not with one;
-    /// it reads no clock (design D2).
+    /// Whether any submission's record disagrees with whether it is under
+    /// test, under test with no `under_test_since` or not with one; it
+    /// reads no clock.
     pub fn under_test_moved(&self) -> bool {
         let under = self.under_test();
         self.subs
@@ -196,9 +193,9 @@ impl Line {
             .any(|s| under.contains(&s.id) != s.under_test_since.is_some())
     }
 
-    /// 154: keep each submission's time under test at `now`: one that went
-    /// under test is under test since `now`, and one that stopped adds the
-    /// time since then to `under_test_ms` (design D2).
+    /// Keep each submission's time under test at `now`: one that went under
+    /// test is under test since `now`, and one that stopped adds the time
+    /// since then to `under_test_ms`.
     pub fn keep_under_test(&mut self, now: &str) {
         let under = self.under_test();
         for s in self.subs.values_mut() {
@@ -211,9 +208,8 @@ impl Line {
         }
     }
 
-    /// 114, 154: count one run with no outcome on each submission
-    /// combination `candidate` holds, where `ended` decided nothing (design
-    /// D3).
+    /// Count one run with no outcome on each submission combination
+    /// `candidate` holds, where `ended` decided nothing.
     pub fn count_no_outcome(&mut self, candidate: &str, ended: &Ended) {
         if !ended.decided_nothing() {
             return;
@@ -233,10 +229,10 @@ impl Line {
         self.subs.contains_key(&id) || self.finished.contains_key(&id)
     }
 
-    /// 6 to 8: the branch's chain on its revision `base`: what is under
-    /// test or judged on it as its combinations hold it, then the rest by
-    /// priority and order of submission, each after its `after`; what is
-    /// landing kept only where `landing` asks ([`crate::order::chain`]).
+    /// The branch's chain on its revision `base`: what is under test or
+    /// judged on it as its combinations hold it, then the rest by priority
+    /// and order of submission, each after its `after`; what is landing
+    /// kept only where `landing` asks ([`crate::order::chain`]).
     pub fn order(&self, base: Option<&Rev>, landing: bool) -> crate::order::Order {
         let pinned: Vec<Vec<u64>> = self
             .doc
@@ -249,7 +245,7 @@ impl Line {
     }
 
     /// Every submission the branch has landed, live or finished: what a
-    /// chain's `after` may wait on (7).
+    /// chain's `after` may wait on.
     pub fn landed(&self) -> std::collections::BTreeSet<u64> {
         self.subs
             .values()
@@ -296,7 +292,7 @@ impl Line {
                 .any(|c| c.submissions.contains(&s.id))
     }
 
-    /// The log as written so far, for a reader (26).
+    /// The log as written so far, for a reader.
     pub fn read_log(snapshot: &Snapshot) -> Result<Vec<LogLine>> {
         match snapshot.files.get(LOG_FILE) {
             Some(bytes) => parse_lines(bytes),
@@ -329,18 +325,19 @@ impl Line {
         }));
     }
 
-    /// 50, 51: queue `item`, an outcome a round decided at `now`, to be
-    /// pushed into its submitter's session, and record its delivery, owed
-    /// to the submission's work for `span`: key the item's id, reader the
-    /// work as the submission recorded it, a worktree's branch or a
-    /// request's `pull/<n>`, and message its notice (weir 100, 101, 108;
-    /// record 0102; design D2). Every outcome a round decides is queued
-    /// here. A key the branch holds records nothing more, so a round that
-    /// runs again records it once. A submission by name has no session and
-    /// no worktree to carry it, so nothing is queued and nothing recorded
-    /// for it: no driver is asked, no `pending` line is logged, and once
-    /// landed it leaves the live records as any finished submission does
-    /// (124, 130; rule core.50).
+    /// Queue `item`, an outcome a round decided at `now`, to be pushed into
+    /// its submitter's session, and record its delivery, owed to the
+    /// submission's work for `span`: key the item's id, reader the work as
+    /// the submission recorded it, a worktree's branch or a request's
+    /// `pull/<n>`, and message its notice
+    /// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+    /// Every outcome a round decides is queued here. A key the branch holds
+    /// records nothing more, so a round that runs again records it once. A
+    /// submission by name has no session and no worktree to carry it, so
+    /// nothing is queued and nothing recorded for it: no driver is asked,
+    /// no `pending` line is logged, and once landed it leaves the live
+    /// records as any finished submission does
+    /// (`a-submission-by-name-is-the-branchs-own-work`).
     pub fn push_outcome(
         &mut self,
         item: OutboxItem,
@@ -386,13 +383,13 @@ impl Line {
         Ok(())
     }
 
-    /// 51: record that submission `id`'s outcome under `key` was handed to
+    /// Record that submission `id`'s outcome under `key` was handed to
     /// `reader` `by` a way at `now`, reaching `to`, with weir's `deliver`, and
     /// its reader's confirmation with it where `confirms`, and log a
     /// `handed` line, and a `confirmed` one where it confirms. An outcome
     /// its reader has confirmed is handed over no more and records nothing;
     /// one the branch holds no delivery of, decided before deliveries were
-    /// recorded, is logged `handed` alone (weir 103, 109; design D5, D12).
+    /// recorded, is logged `handed` alone.
     /// Whether it recorded the hand-over.
     pub fn hand(
         &mut self,
@@ -443,13 +440,12 @@ impl Line {
         Ok(true)
     }
 
-    /// 51, 67: confirm for `reader`, at `now`, submission `id`'s outcome
-    /// under `key`, which the worktree that submits again has acted on,
-    /// with weir's `confirm`, which moves the reader's position forward to
-    /// that delivery, logged `confirmed` `by` `resubmission`; an outcome
-    /// with no delivery, or at or before the reader's position, records
-    /// nothing (weir 102; record 0102; design D16;
-    /// a-reader-keeps-its-own-position).
+    /// Confirm for `reader`, at `now`, submission `id`'s outcome under
+    /// `key`, which the worktree that submits again has acted on, with
+    /// weir's `confirm`, which moves the reader's position forward to that
+    /// delivery, logged `confirmed` `by` `resubmission`; an outcome with no
+    /// delivery, or at or before the reader's position, records nothing
+    /// (`a-reader-keeps-its-own-position`).
     pub fn confirm_resubmitted(&mut self, id: u64, key: &str, reader: &str, now: &str) {
         let Ok(weir_delivery::Confirmed::Add(add)) =
             weir_delivery::confirm(&self.deliveries, key, reader, now)
@@ -474,8 +470,8 @@ impl Line {
             .ok_or_else(|| anyhow!("no submission {id} to {}", self.branch))
     }
 
-    /// 152, record 0124 (design D10): the forge's refusal of the branch's
-    /// held landing, where that landing carries submission `id`.
+    /// The forge's refusal of the branch's held landing, where that landing
+    /// carries submission `id`.
     pub fn refusal_of(&self, id: u64) -> Option<&crate::records::LandingRefused> {
         self.doc
             .landing
@@ -485,13 +481,13 @@ impl Line {
             .as_ref()
     }
 
-    /// 152, 24, record 0124 (design D10; rule core.48): a landing the forge
-    /// refused is its submitters' to take out: once any of its submissions
-    /// has left the queue, withdrawn by its submitter, its planner, the
-    /// operator or a submission from its place, the landing is dropped and
-    /// the rest go back to the queue, to be formed again. The submissions
-    /// that left, where it was dropped; `None` where no held landing has
-    /// lost one, and nothing changes.
+    /// A landing the forge refused is its submitters' to take out
+    /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`):
+    /// once any of its submissions has left the queue, withdrawn by its
+    /// submitter, its planner, the operator or a submission from its place,
+    /// the landing is dropped and the rest go back to the queue, to be
+    /// formed again. The submissions that left, where it was dropped;
+    /// `None` where no held landing has lost one, and nothing changes.
     pub fn drop_left_landing(&mut self) -> Option<Vec<u64>> {
         let landing = self.doc.landing.clone().filter(|l| l.refused.is_some())?;
         let left: Vec<u64> = landing
@@ -530,10 +526,11 @@ impl Line {
         self.doc.candidates.iter_mut().find(|c| c.id == id)
     }
 
-    /// 148: take out every cause of refused writes, of any host, that no
-    /// longer stands at `now`, and log the end of each at its last refused
-    /// write and a day, in the order they ended; one whose last cannot be
-    /// read ends at `now` (design D4).
+    /// Take out every cause of refused writes, of any host, that no longer
+    /// stands at `now`, and log the end of each at its last refused write
+    /// and a day, in the order they ended; one whose last cannot be read
+    /// ends at `now`
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     pub fn end_refused_writes(&mut self, now: &str) {
         let (standing, mut ended): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.refused_writes)
             .into_iter()
@@ -549,12 +546,12 @@ impl Line {
         }
     }
 
-    /// 124, 148: a write to `reference` on `host` the protection refused at
-    /// `now`, by `by` as git ran it, from `from` to `to`, `None` for a
-    /// deletion. Causes past their day are ended first. A standing cause
-    /// counts it with no line; any other is logged as `protected` and
-    /// stands, putting out the host's cause refused longest ago when it is
-    /// past the twenty (design D3; rule core.47).
+    /// A write to `reference` on `host` the protection refused at `now`, by
+    /// `by` as git ran it, from `from` to `to`, `None` for a deletion.
+    /// Causes past their day are ended first. A standing cause counts it
+    /// with no line; any other is logged as `protected` and stands, putting
+    /// out the host's cause refused longest ago when it is past the twenty
+    /// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
     pub fn refuse_write(
         &mut self,
         now: &str,
@@ -631,8 +628,9 @@ impl Line {
 
     /// Every file whose bytes changed, and the log lines appended. A write
     /// that changes anything also moves each submission done with to the
-    /// finished records, in the same write (130, 63), so records written
-    /// before them move on their branch's next write.
+    /// finished records, in the same write
+    /// (`a-finished-submission-leaves-the-live-records-unchanged-in-form`),
+    /// so records written before them move on their branch's next write.
     pub fn changes(&self) -> Changes {
         let mut changes = Changes::default();
         let mut index = Vec::new();
@@ -735,8 +733,8 @@ impl Line {
         changes
     }
 
-    /// 51: where this write puts the branch's deliveries
-    /// (a-delivery-moves-to-the-finished-records-with-its-submission). Each
+    /// Where this write puts the branch's deliveries
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`). Each
     /// delivery whose submission this write moves to the finished records,
     /// or that the finished records hold already, leaves the live records
     /// with its handover records, whatever its reader's position, and is
@@ -748,10 +746,10 @@ impl Line {
     /// whole feed, where a record of an earlier major is among them, and
     /// with each confirmation a later one of its reader passed dropped by
     /// weir's `prune`
-    /// (a-prune-keeps-each-readers-position-and-the-logs-last-number). Any
-    /// other write appends what it added. `None` where weir refuses the records, a number
-    /// given twice: they are then appended as added, and every read of the
-    /// branch names weir's refusal.
+    /// (`a-prune-keeps-each-readers-position-and-the-logs-last-number`).
+    /// Any other write appends what it added. `None` where weir refuses the
+    /// records, a number given twice: they are then appended as added, and
+    /// every read of the branch names weir's refusal.
     fn delivery_writes(&self, moving: &BTreeSet<u64>) -> Option<DeliveryWrites> {
         use weir_delivery::{Earlier, Record};
         let finished_sub = |key: &str| {
@@ -869,7 +867,7 @@ impl Line {
     }
 }
 
-/// 51: `records`, deliveries and their handover records, each delivery in
+/// `records`, deliveries and their handover records, each delivery in
 /// number order followed by its handover records in the order added; a
 /// record of no delivery among them keeps its place after them.
 fn in_number_order(records: Vec<weir_delivery::Record>) -> Vec<weir_delivery::Record> {
@@ -906,7 +904,7 @@ fn in_number_order(records: Vec<weir_delivery::Record>) -> Vec<weir_delivery::Re
     out
 }
 
-/// 51: what a write does to a file of the branch's deliveries, live or
+/// What a write does to a file of the branch's deliveries, live or
 /// finished.
 enum LiveWrite {
     /// Nothing: they stay as read.
@@ -917,8 +915,8 @@ enum LiveWrite {
     Put(Vec<weir_delivery::Record>),
 }
 
-/// 51: what a write does to the branch's deliveries, live and finished
-/// (a-delivery-moves-to-the-finished-records-with-its-submission).
+/// What a write does to the branch's deliveries, live and finished
+/// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
 struct DeliveryWrites {
     live: LiveWrite,
     /// What it does to the finished deliveries, kept in number order.
@@ -926,7 +924,7 @@ struct DeliveryWrites {
 }
 
 /// The milliseconds from `since` to `now`, each RFC 3339, never below
-/// zero; nothing where either does not read (154; design D2).
+/// zero; nothing where either does not read.
 fn millis_between(since: &str, now: &str) -> u64 {
     let read = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
     match (read(since), read(now)) {
@@ -935,23 +933,22 @@ fn millis_between(since: &str, now: &str) -> u64 {
     }
 }
 
-/// 51: the submission an outcome's key `<id>:<outcome>` names (design D2).
+/// The submission an outcome's key `<id>:<outcome>` names.
 pub fn submission_of(key: &str) -> Option<u64> {
     key.split_once(':')?.0.parse().ok()
 }
 
-/// 51: a branch's deliveries as `deliveries.jsonl` holds them, one record
-/// to a line in C.8's JSON, read by weir's own reader; a line that does
-/// not read is refused in weir's words, saying which (design D3).
+/// A branch's deliveries as `deliveries.jsonl` holds them, one record to a
+/// line in weir's JSON, read by weir's own reader; a line that does not
+/// read is refused in weir's words, saying which.
 fn read_deliveries(bytes: &[u8]) -> Result<Vec<weir_delivery::Record>> {
     let text = std::str::from_utf8(bytes)?;
     weir_delivery::json::read_lines(text).map_err(|refused| anyhow!("{refused}"))
 }
 
-/// 51, 112: the line is a deliverer's store, its deliveries read in the
-/// order added and added to every one or none, letting go of nothing; it
-/// is written with the rest of the branch's records, under its lock
-/// (weir 113; design D3).
+/// The line is a deliverer's store, its deliveries read in the order added
+/// and added to every one or none, letting go of nothing; it is written
+/// with the rest of the branch's records, under its lock.
 impl weir_delivery::Store for Line {
     type Error = std::convert::Infallible;
 
@@ -980,8 +977,9 @@ mod tests {
         .into_bytes()
     }
 
-    /// 26, 130: a submission moved to the finished records keeps its
-    /// subject in the live index, and one with none writes no field.
+    /// A submission moved to the finished records keeps its subject in the
+    /// live index, and one with none writes no field
+    /// (`an-entry-is-shown-by-its-number-and-its-subject`).
     #[test]
     fn a_finished_submission_keeps_its_subject_in_the_index() {
         let files = [
@@ -1053,8 +1051,8 @@ mod tests {
         Line::load("main", Snapshot { version: 1, files }).unwrap()
     }
 
-    /// 154, design D1: a write names as ended each submission it moves into
-    /// an end state from none, and one it writes ended, and no other.
+    /// A write names as ended each submission it moves into an end state
+    /// from none, and one it writes ended, and no other.
     #[test]
     fn a_write_names_the_submissions_it_ends() {
         let mut line = reading(
@@ -1078,8 +1076,8 @@ mod tests {
         );
     }
 
-    /// 154, design D2: a submission's own combination and a deeper one
-    /// under test from 12:00, judged at 12:04 and 12:10, count ten minutes.
+    /// A submission's own combination and a deeper one, both under test
+    /// from 12:00 and judged at 12:04 and 12:10, count ten minutes.
     #[test]
     fn a_submission_s_time_under_test_counts_overlapping_combinations_once() {
         let mut line = reading(
@@ -1105,8 +1103,8 @@ mod tests {
         assert!(!line.under_test_moved());
     }
 
-    /// 154, design D2: a submission withdrawn three minutes after it went
-    /// under test holds three minutes, its time stopped at its end.
+    /// A submission withdrawn three minutes after it went under test holds
+    /// three minutes, its time stopped at its end.
     #[test]
     fn a_submission_s_time_under_test_stops_at_its_end() {
         let mut line = reading(&[(1, "testing")], &[("1", &[1])]);
@@ -1122,10 +1120,9 @@ mod tests {
         assert!(!text.contains("under_test_since"), "{text}");
     }
 
-    /// 114, 154, design D3: the runs that decided nothing, no host took,
-    /// every check none, none and unproven, and given none, each count one
-    /// on every submission their combination holds; a pass, a fail and a
-    /// time limit count none.
+    /// The runs that decided nothing, no host took, every check none, none
+    /// and unproven, and given none, each count one on every submission
+    /// their combination holds; a pass, a fail and a time limit count none.
     #[test]
     fn a_run_that_decided_nothing_is_counted_on_its_submissions() {
         use crate::records::CheckOutcome::{Failed, None as NoOutcome, Passed, Unproven};
@@ -1187,9 +1184,9 @@ mod tests {
         )
     }
 
-    /// 51: the branch's deliveries are read in the order written, and a
-    /// write appends what it added in C.8's spelling, so the file reads
-    /// back as written (record 0102; design D3).
+    /// The branch's deliveries are read in the order written, and a write
+    /// appends what it added in weir's spelling, so the file reads back
+    /// as written.
     #[test]
     fn deliveries_read_back_as_written() {
         let mut line = with_deliveries(DELIVERY).unwrap();
@@ -1214,8 +1211,8 @@ mod tests {
         );
     }
 
-    /// 51: a line that does not read stops the branch's reads, naming the
-    /// file and the field in weir's words (design D3).
+    /// A line that does not read stops the branch's reads, naming the file
+    /// and the field in weir's words.
     #[test]
     fn deliveries_that_do_not_read_name_the_file() {
         let wrong = DELIVERY.replace("weir-delivery/1", "weir-delivery/99");
@@ -1256,9 +1253,8 @@ mod tests {
         }
     }
 
-    /// 51, 112, 113: the branch's store of deliveries holds every delivery
-    /// case of weir's pack, each through a fresh branch's line on the
-    /// fakes' records seam (S25; record 0102; design D4).
+    /// The branch's store of deliveries holds every delivery case of weir's
+    /// pack, each through a fresh branch's line on the fakes' records seam.
     #[test]
     fn a_branchs_deliveries_pass_weirs_pack() {
         let verdicts = weir_pack::conform_deliveries(&weir_pack::Pack::embedded(), || {

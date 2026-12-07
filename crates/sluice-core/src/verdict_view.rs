@@ -1,8 +1,8 @@
 //! A submission's report: what its session reads of the combination it
-//! was tested in (49, 26), read from the records alone, the same whatever
-//! task runner wrote the results (53) and whichever driver shows it (rules
-//! core.1, core.2; ADR 0044). A view, never a record (rule core.14), and
-//! it decides nothing (27, 30; 118).
+//! was tested in, read from the records alone, the same whatever task
+//! runner wrote the results
+//! (`records-have-one-form-whatever-profile-wrote-them`) and whichever
+//! driver shows it. A view, never a record, and it decides nothing.
 
 use anyhow::Result;
 use sluice_seams::{Outcome, Rev};
@@ -26,9 +26,8 @@ use crate::Sluice;
 pub use sluice_seams::{Contradicted, Row, RowResult, RunShown, Standing, VerdictView};
 
 impl Sluice<'_> {
-    /// 49, 26: submission `id`'s report on `branch`, live or finished,
-    /// from the records alone; `None` when the branch has no such
-    /// submission.
+    /// Submission `id`'s report on `branch`, live or finished, from the
+    /// records alone; `None` when the branch has no such submission.
     pub fn verdict_of(&self, branch: &str, id: u64) -> Result<Option<VerdictView>> {
         let snapshot = self.state_read(branch)?;
         let log = Line::read_log(&snapshot)?;
@@ -46,8 +45,8 @@ impl Sluice<'_> {
             .filter(|s| s.id < id && !s.state.is_out())
             .map(|s| s.id)
             .collect();
-        // Design D17: the results of the combination it was tested in
-        // alone, where it was.
+        // The results of the combination it was tested in alone, where it
+        // was: no reader asks for the whole results log.
         let ask = match &sub.tested {
             Some(t) => sluice_seams::ResultAsk::default().combination(&t.combination),
             None => sluice_seams::ResultAsk::default(),
@@ -103,7 +102,7 @@ impl Sluice<'_> {
 
 /// The report of `sub`, behind the live submissions `ahead`, from the
 /// results log and its branch's log. Every recorded result is read: none
-/// is set aside (the change `sluice-host-makes-each-change`, design D4).
+/// is set aside.
 pub fn verdict_view(
     sub: &Submission,
     ahead: &[u64],
@@ -148,7 +147,8 @@ fn standing(sub: &Submission, ahead: &[u64], log: &[LogLine]) -> Standing {
         State::Testing => Standing::Testing,
         State::Passed => Standing::Passed,
         State::Landing => Standing::Landing,
-        // 152, record 0124 (design D10): the forge's words, as its line says.
+        // A landing the forge refused: the forge's words, as its line says
+        // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
         State::Refused => Standing::Refused {
             words: log
                 .iter()
@@ -188,7 +188,7 @@ fn standing(sub: &Submission, ahead: &[u64], log: &[LogLine]) -> Standing {
 }
 
 /// Whether another submission tested in `sub`'s last combination was
-/// blamed since that combination was last tested (17, 21).
+/// blamed since that combination was last tested.
 fn blamed_with(sub: &Submission, log: &[LogLine]) -> bool {
     let Some(t) = &sub.tested else {
         return false;
@@ -230,7 +230,7 @@ fn runs(log: &[LogLine], combination: &Rev) -> Vec<RunShown> {
 
 fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row> {
     // The latest result of each check on each system recorded for this
-    // combination of this branch (16, 69).
+    // combination of this branch.
     let mut lines: Vec<&ResultLine> = Vec::new();
     for r in results
         .iter()
@@ -276,8 +276,8 @@ fn rows(sub: &Submission, combination: &Rev, results: &[ResultLine]) -> Vec<Row>
         })
         .collect();
     // Checks the records name as failed with no result line: could not
-    // run, failed by a task it depends on, timed out, or left without a
-    // result (15, 66, 114, 115, 149).
+    // run, failed by a task it depends on, timed out, or left without
+    // a result.
     for f in &sub.failed {
         if rows
             .iter()
@@ -411,8 +411,7 @@ mod tests {
     }
 
     /// Could not run and flaky, each saying why; a result an earlier
-    /// release set aside is read as any other (the change
-    /// `sluice-host-makes-each-change`, design D4).
+    /// release set aside is read as any other.
     #[test]
     fn could_not_run_and_flaky() {
         let s = sub(serde_json::json!({"failed": [
@@ -440,9 +439,10 @@ mod tests {
         assert_eq!(by("app:lint").result, RowResult::Failed);
     }
 
-    /// 149: a check failed by a task it depends on is failed, with no key
-    /// and the task named, never missing; the task's row comes from its
-    /// result line, failed with its key and its log.
+    /// A check failed by a task it depends on is failed, with no key and
+    /// the task named, never missing; the task's row comes from its result
+    /// line, failed with its key and its log
+    /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
     #[test]
     fn a_check_failed_by_a_dependency() {
         let s = sub(serde_json::json!({"failed": [
@@ -468,10 +468,10 @@ mod tests {
         assert!(check.log.is_none() && check.host.is_none());
     }
 
-    /// C.6, 20: a check failed under a key the combination's tree does
-    /// not bear out, which no result line holds, is failed with its key
-    /// and the check profile's words for why; a check failed on its
-    /// result has none.
+    /// A check failed under a key the combination's tree does not bear
+    /// out, which no result line holds, is failed with its key and the
+    /// check profile's words for why; a check failed on its result has
+    /// none.
     #[test]
     fn a_check_whose_key_the_tree_does_not_bear_out_says_why() {
         let why = "a:test: the manifest under its key does not hash to it";
@@ -489,7 +489,7 @@ mod tests {
     }
 
     /// Behind a blamed submission: formed again, and nothing of the
-    /// failed combination (20; 118).
+    /// failed combination (`only-the-culprits-session-is-told-of-a-failure`).
     #[test]
     fn behind_a_blamed_submission() {
         let s = sub(serde_json::json!({"state": "queued", "failed": []}));

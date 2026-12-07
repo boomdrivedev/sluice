@@ -1,13 +1,15 @@
-//! `sluice equip` (147): a working copy sluice did not make, equipped as
-//! sluice equips every checkout before it runs anything there, by the
-//! check seam's one sequence through the runner's setup.
+//! `sluice equip`: a working copy sluice did not make, equipped as sluice
+//! equips every checkout before it runs anything there, by the check
+//! seam's one sequence through the runner's setup
+//! (`every-working-copy-is-equipped-by-one-sequence`).
 //!
 //! The policy is read at the revision named, or at the branch's current
-//! revision where none is (56). An equip writes nothing and takes no lock:
-//! it is no step of a branch (rule core.14), and nothing it does is the
-//! records' (rule core.11). Unlike a preview, it needs no revision the
-//! branch has landed: a preview shows a person what landed (rule
-//! core.19), while an equip decides and shows nothing.
+//! revision where none is. An equip writes nothing and takes no lock: it
+//! is no step of a branch, and nothing it does is the records'. Unlike a
+//! preview, it needs no revision the branch has landed: a preview shows a
+//! person what landed
+//! (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`),
+//! while an equip decides and shows nothing.
 
 use std::path::Path;
 
@@ -37,12 +39,12 @@ pub enum EquipRefusal {
 }
 
 impl Sluice<'_> {
-    /// 147, 56: equip `working_copy` for `branch`'s runner, through the
-    /// setup. With `at`, by the policy at that revision, whether or not
-    /// its `[branches]` names the branch, and nothing of the branch read;
+    /// Equip `working_copy` for `branch`'s runner, through the setup. With
+    /// `at`, by the policy at that revision, whether or not its
+    /// `[branches]` names the branch, and nothing of the branch read;
     /// without it, by the policy at the branch's current revision, as a
     /// session run reads it, which must manage the branch. It writes
-    /// nothing and takes no lock (rules core.11, core.14).
+    /// nothing and takes no lock.
     pub fn equip(
         &self,
         branch: &str,

@@ -1,7 +1,7 @@
-//! 51: what a folder's readers are owed, read from the branches'
-//! deliveries with weir's `pending`, and each hand-over of it recorded, one
-//! write per branch under its lock (weir 103, 105, 109, 111; record 0102;
-//! design D6).
+//! What a folder's readers are owed, read from the branches' deliveries
+//! with weir's `pending`, and each hand-over of it recorded, one write per
+//! branch under its lock
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +14,7 @@ use crate::overview::Here;
 use crate::records::{State, Submission};
 use crate::Sluice;
 
-/// 51: one outcome owed to a reader a folder reads as, as read under its
+/// One outcome owed to a reader a folder reads as, as read under its
 /// branch's lock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwedOutcome {
@@ -22,7 +22,7 @@ pub struct OwedOutcome {
     /// Its submission's record as read, live or finished.
     pub submission: Submission,
     pub decided: Decided,
-    /// Its key, `<id>:<outcome>` (design D2).
+    /// Its key, `<id>:<outcome>`.
     pub key: String,
     /// The reader it is owed to, as its delivery names it: a worktree's
     /// branch, or a request's `pull/<n>`.
@@ -31,7 +31,7 @@ pub struct OwedOutcome {
     /// as weir's `pending` read it.
     pub owed: weir_delivery::PendingDelivery,
     /// Whether any branch's store knows the reader's name: whether a reader
-    /// has ever confirmed under it (weir 106).
+    /// has ever confirmed under it.
     pub known: bool,
 }
 
@@ -40,15 +40,15 @@ pub struct OwedOutcome {
 pub enum Collect {
     /// Every one owed or expired, on every branch: `sluice inbox`.
     All,
-    /// Only those no way has handed to their reader yet: `sluice inbox
-    /// --new` (design D8).
+    /// Only those no way has handed to their reader yet:
+    /// `sluice inbox --new`.
     New,
     /// Submission `id` of `branch` alone, where it is owed: a wait's own.
     One { branch: String, id: u64 },
 }
 
-/// 51, 135: a folder's owed outcomes, with the lock of each branch that
-/// holds one, so no round pushes one of them while they are handed over.
+/// A folder's owed outcomes, with the lock of each branch that holds one,
+/// so no round pushes one of them while they are handed over.
 /// [`Owed::hand`] records the hand-over; dropped without it, it records
 /// nothing and lets the locks go, and each stays owed with no hand-over by
 /// it, to be handed over again under the same key.
@@ -58,20 +58,22 @@ pub struct Owed<'s, 'a> {
     pub at: String,
     /// In branch, then number, order: the order of each branch's feed.
     pub outcomes: Vec<OwedOutcome>,
-    /// The branches it could not read; every other was read (rule core.11).
+    /// The branches it could not read; every other was read
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`).
     pub unread: Vec<Unread>,
     _locks: Vec<Box<dyn Guard + 'a>>,
 }
 
 impl Owed<'_, '_> {
-    /// 51: record each outcome handed to its reader `by` a way, reaching
-    /// `to`, with weir's `deliver`, one write per branch, each logged
-    /// `handed`. Where `confirms`, each reader's position on each branch
-    /// moves forward to the last delivery handed to it there, in the same
-    /// write as the hand-overs, which passes the earlier ones, logged
-    /// `confirmed` (a-reader-keeps-its-own-position). One its reader's
-    /// position passed since it was read, by another host, is left (weir
-    /// 103; design D5, D6).
+    /// Record each outcome handed to its reader `by` a way, reaching `to`,
+    /// with weir's `deliver`, one write per branch, each logged `handed`.
+    /// A hand-over confirms nothing by itself
+    /// (`a-hand-over-confirms-nothing-by-itself`): where `confirms`, each
+    /// reader's position on each branch moves forward to the last delivery
+    /// handed to it there, in the same write as the hand-overs, which
+    /// passes the earlier ones, logged `confirmed`
+    /// (`a-reader-keeps-its-own-position`). One its reader's position
+    /// passed since it was read, by another host, is left.
     pub fn hand(self, by: &str, to: &str, confirms: bool) -> Result<()> {
         let mut by_branch: BTreeMap<&str, Vec<&OwedOutcome>> = BTreeMap::new();
         for o in &self.outcomes {
@@ -105,20 +107,21 @@ impl Owed<'_, '_> {
 }
 
 impl<'a> Sluice<'a> {
-    /// 51, 135: the outcomes `me`'s readers are owed on any branch, as
-    /// `collect` takes them: each delivery weir's `pending` reads as owed or
-    /// expired at this time, live or finished, to a reader the folder reads
-    /// as, its branch or a request's opened from it, that lies past the
-    /// position sluice holds for that reader on its branch, or every one
-    /// where it holds none (a-reader-keeps-its-own-position), by
-    /// [`Here::made`]'s reading of the
-    /// submission's work; never one by name (124), withdrawn or not
-    /// decided. Read first with no lock, then again under the lock of each
-    /// branch holding one, taken in the branches' order so two collectors
-    /// never wait on each other. A branch it cannot read is among the
-    /// unread and the others are read still (rule core.11); for one
+    /// The outcomes `me`'s readers are owed on any branch, as `collect`
+    /// takes them: each delivery weir's `pending` reads as owed or expired
+    /// at this time, live or finished, to a reader the folder reads as, its
+    /// branch or a request's opened from it, that lies past the position
+    /// sluice holds for that reader on its branch, or every one where it
+    /// holds none (`a-reader-keeps-its-own-position`), by
+    /// [`Here::made`]'s reading of the submission's work; never one by
+    /// name (`a-submission-by-name-is-the-branchs-own-work`), withdrawn or
+    /// not decided. Read first with no lock, then again under the lock of
+    /// each branch holding one, taken in the branches' order so two
+    /// collectors never wait on each other. A branch it cannot read is
+    /// among the unread and the others are read still
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`); for one
     /// submission, its branch unread fails the read. Nothing is written
-    /// until [`Owed::hand`] (record 0102; design D6).
+    /// until [`Owed::hand`].
     pub fn owed<'s>(&'s self, me: &Submitter, collect: Collect) -> Result<Owed<'s, 'a>> {
         let at = self.now();
         let here = Here::on(&me.worktree);
@@ -170,9 +173,8 @@ impl<'a> Sluice<'a> {
         })
     }
 
-    /// 51: every reader's name some branch's store knows, from the
-    /// branches' records as the host holds them, a branch it cannot read
-    /// passed over (weir 106; design D6).
+    /// Every reader's name some branch's store knows, from the branches'
+    /// records as the host holds them, a branch it cannot read passed over.
     pub fn known_readers(&self) -> BTreeSet<String> {
         let Ok(branches) = self.seams.state.branches() else {
             return BTreeSet::new();
@@ -229,8 +231,9 @@ impl<'a> Sluice<'a> {
                         None => continue,
                     },
                 };
-                // 152, record 0124: a held landing's refusal is owed as an
-                // outcome is, and handed over as one, deciding none.
+                // A held landing's refusal is owed as an outcome is, and
+                // handed over as one, deciding none
+                // (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
                 if !matches!(
                     s.state,
                     State::Landed | State::Failed | State::Conflict | State::Refused
@@ -261,7 +264,7 @@ impl<'a> Sluice<'a> {
 /// What submission `s`'s outcome under `key` decided, as `line` holds it:
 /// its outbox item's while the round has it to push, else its record's,
 /// else a refusal the round has pushed, read from the landing that holds
-/// it, as its outbox item named it (152, record 0124).
+/// it, as its outbox item named it.
 fn decided_of(line: &Line, s: &Submission, key: &str) -> Option<Decided> {
     let item = line.doc.outbox.iter().find(|o| o.id == key);
     let refused = || {
@@ -285,8 +288,9 @@ fn known_in(line: &Line) -> Vec<String> {
         .collect()
 }
 
-/// 51: who confirms: the readers a folder reads as, or the operator, for
-/// each of a delivery's own readers (S77; design D7).
+/// Who confirms: the readers a folder reads as, or the operator, for each
+/// of a delivery's own readers, as for an expired outcome whose worktree
+/// is gone (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmAs {
     /// The folder of the submitter a submit there would record.
@@ -295,7 +299,7 @@ pub enum ConfirmAs {
     Operator,
 }
 
-/// 51: what [`Sluice::confirm`] answers of one key (weir 102; design D7).
+/// What [`Sluice::confirm`] answers of one key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Confirmation {
     /// Confirmed by this call for `reader`, at `at`: submission `id`'s
@@ -309,7 +313,7 @@ pub enum Confirmation {
     },
     /// The reader's position on `branch` lies at or past it, at the
     /// delivery under `position`, numbered `number`, to which it moved at
-    /// `at`; nothing written (a-reader-keeps-its-own-position).
+    /// `at`; nothing written (`a-reader-keeps-its-own-position`).
     Before {
         key: String,
         branch: String,
@@ -329,7 +333,7 @@ pub enum Confirmation {
     },
 }
 
-/// 51: [`Sluice::confirm`]'s answers, one per key in the order given, and
+/// [`Sluice::confirm`]'s answers, one per key in the order given, and
 /// the branches it could not read, where a key not found may be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Confirmations {
@@ -338,19 +342,20 @@ pub struct Confirmations {
 }
 
 impl Sluice<'_> {
-    /// 51: confirm each of `keys` on whichever branch holds a delivery
-    /// under it, live or finished, with weir's `confirm`, which moves the
+    /// Confirm each of `keys` on whichever branch holds a delivery under
+    /// it, live or finished, with weir's `confirm`, which moves the
     /// reader's position on that branch forward to the delivery's number,
     /// passing the reader's earlier deliveries there
-    /// (a-reader-keeps-its-own-position): for the reader the folder reads
+    /// (`a-reader-keeps-its-own-position`): for the reader the folder reads
     /// as, by [`Here::made`]'s reading of the submission's work, or, as
     /// the operator, for each of the delivery's readers that has not
     /// confirmed it; each confirmation written under the branch's lock,
     /// one write per branch, and logged `confirmed`, `by` `confirm` or
     /// `operator`. A key at or before the reader's position says where the
-    /// position stands, its delivery's key and number, and writes nothing; one owed to another reader is refused, naming it; one no
-    /// branch read holds is not found, and a branch it could not read is
-    /// named (weir 102, 104, 106, 110; S77; rule core.11; design D7).
+    /// position stands, its delivery's key and number, and writes nothing;
+    /// one owed to another reader is refused, naming it; one no branch
+    /// read holds is not found, and a branch it could not read is named
+    /// (`a-branch-that-cannot-be-read-is-refused-alone`).
     pub fn confirm(&self, keys: &[String], who: &ConfirmAs) -> Result<Confirmations> {
         let mut branches = self.seams.state.branches()?;
         branches.sort();
@@ -483,22 +488,21 @@ impl Sluice<'_> {
 }
 
 /// The readers of the delivery `line` holds under `key`, the first under
-/// it, which stands (weir 101).
+/// it, which stands.
 fn readers_of(line: &Line, key: &str) -> Result<Option<Vec<String>>> {
     Ok(line
         .delivery(key)?
         .map(|d| d.readers().iter().map(|r| r.to_string()).collect()))
 }
 
-/// 51: where a decided submission's delivery stands, as a document gives
-/// it (weir 104 to 107; design D13).
+/// Where a decided submission's delivery stands, as a document gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryView {
     /// As the branch's deliveries hold it.
     Kept {
         key: String,
         /// Its number in its branch's feed
-        /// (each-branchs-deliveries-are-one-feed).
+        /// (`each-branchs-deliveries-are-one-feed`).
         number: u64,
         reader: String,
         /// `owed`, `expired` or `done`.
@@ -513,7 +517,7 @@ pub enum DeliveryView {
         known: bool,
     },
     /// Done and let go of before deliveries moved to the finished records
-    /// with their submissions: nothing else of it is kept (weir 107).
+    /// with their submissions: nothing else of it is kept.
     LetGo { key: String },
 }
 
@@ -550,8 +554,9 @@ impl DeliveryView {
     }
 }
 
-/// 51: one reader with what it is owed on a branch, as the branch's status
-/// shows it (weir 104 to 106, 111; S77; design D13).
+/// One reader with what it is owed on a branch, as the branch's status
+/// shows it, expired or not
+/// (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReaderView {
     pub reader: String,
@@ -560,7 +565,7 @@ pub struct ReaderView {
     pub deliveries: Vec<OwedView>,
 }
 
-/// 51: one delivery a reader has not confirmed.
+/// One delivery a reader has not confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwedView {
     pub key: String,
@@ -573,8 +578,8 @@ pub struct OwedView {
 }
 
 impl OwedOutcome {
-    /// 51: its delivery as a hand-over `by` a way at `at` leaves it,
-    /// confirmed with it where `confirms` (design D8, D13).
+    /// Its delivery as a hand-over `by` a way at `at` leaves it, confirmed
+    /// with it where `confirms`.
     pub fn left(&self, by: &str, at: &str, confirms: bool) -> DeliveryView {
         let d = &self.owed.delivery;
         let mut handed = handovers(&self.owed);
@@ -605,15 +610,15 @@ fn handovers(owed: &weir_delivery::PendingDelivery) -> Vec<(String, String)> {
 }
 
 impl Sluice<'_> {
-    /// 51: where `sub`'s delivery stands, read from its branch's records
-    /// at this time, live or finished, with its number: none for a
-    /// submission by name, a withdrawn one or one not decided, nor for one
-    /// decided before deliveries were recorded that is live still; one
-    /// finished whose delivery the records no longer hold was done and let
-    /// go of before deliveries moved with their submissions (124; weir 107;
-    /// design D13; a-delivery-moves-to-the-finished-records-with-its-submission). One
-    /// whose landing the forge refused gives the refusal's, which is owed
-    /// though it decides nothing (152, record 0124).
+    /// Where `sub`'s delivery stands, read from its branch's records at
+    /// this time, live or finished, with its number: none for a submission
+    /// by name, a withdrawn one or one not decided, nor for one decided
+    /// before deliveries were recorded that is live still; one finished
+    /// whose delivery the records no longer hold was done and let go of
+    /// before deliveries moved with their submissions
+    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
+    /// One whose landing the forge refused gives the refusal's, which is
+    /// owed though it decides nothing.
     pub fn delivery_of(&self, sub: &Submission) -> Result<Option<DeliveryView>> {
         if sub.from.by_name()
             || !matches!(
@@ -652,7 +657,8 @@ impl Sluice<'_> {
     /// delivery read, never before the number `after` gave it, and keeps
     /// the number `after` gave a branch it could not read, or no longer
     /// finds; a branch it could not read is among the `unread`
-    /// (a-reader-keeps-its-own-position; rule core.11).
+    /// (`a-reader-keeps-its-own-position`,
+    /// `a-branch-that-cannot-be-read-is-refused-alone`).
     pub fn outcomes_after(&self, after: &BTreeMap<String, u64>) -> Result<OutcomesRead> {
         let mut branches = self.seams.state.branches()?;
         branches.sort();
@@ -707,10 +713,10 @@ impl Sluice<'_> {
         Ok(read)
     }
 
-    /// 51: each reader owed something on `branch` at this time, owed or
+    /// Each reader owed something on `branch` at this time, owed or
     /// expired, with its deliveries and their hand-overs, in the order
     /// weir's `pending` gives them; a reader known where any branch's store
-    /// knows its name (weir 104 to 106, 111; S77; design D13).
+    /// knows its name (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
     pub fn owed_on_branch(&self, branch: &str) -> Result<Vec<ReaderView>> {
         let line = self.read_line(branch)?;
         let owed = weir_delivery::pending(line.deliveries(), &self.now())
@@ -767,11 +773,11 @@ pub struct OutcomesRead {
     pub unread: Vec<Unread>,
 }
 
-/// 51: where `delivery` stands among `records`, as `pending` reads them:
+/// Where `delivery` stands among `records`, as `pending` reads them:
 /// `owed`, `expired`, or `done` once its reader's position reaches it, at
 /// the time that position moved there, with its hand-overs to the reader
 /// and whether the reader's name is known, here or in `known`
-/// (a-reader-keeps-its-own-position; weir 104 to 107; design D13).
+/// (`a-reader-keeps-its-own-position`).
 fn kept(
     records: &[weir_delivery::Record],
     pending: &weir_delivery::Pending,
@@ -791,7 +797,7 @@ fn kept(
             .find(|d| d.delivery.key().as_str() == key)
     });
     // Confirmed once the reader's position reaches it, by this delivery's
-    // confirmation or a later one's (weir 102).
+    // confirmation or a later one's.
     let confirmed = pending
         .positions
         .iter()
