@@ -15,6 +15,7 @@
 //! | `preview_up` that recorded the preview up | `v2.PreviewUp` |
 //! | `release_preview` that released it, given no output | `v2.PreviewEnded`, `released` |
 //! | `release_preview` that released it, given the command's output | `v2.PreviewEnded`, `failed` |
+//! | `release` of a preview, which the profile releases as `release_preview` with no output | `v2.PreviewEnded`, `released` |
 //! | `release_gone` of a preview, which frees it | `v2.PreviewEnded`, `gone` |
 //! | `free` of a preview | `v2.PreviewEnded`, `accepted` |
 //!
