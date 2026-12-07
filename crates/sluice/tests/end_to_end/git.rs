@@ -46,13 +46,13 @@ fn conflict(f: Formed) -> Vec<String> {
     }
 }
 
-/// The local refs' contract with real git (section 1; 2 to 6, 10, 12,
-/// 23, 43, 65, 122, 140; record 0083; rule core.39): a clean candidate's
+/// The local refs' contract with real git
+/// (`sluice-forms-a-combination-with-gits-own-merge`): a clean candidate's
 /// tree is `git merge-tree`'s, of both parents, and git merges onto it;
-/// each kind of conflict git reports names every path; unrelated
-/// histories are an error; a landing's trailers read to git as sluice
-/// writes them, a landing beside the queue's as passed; and the commit
-/// that landed a head is read from git's walk of the branch's line.
+/// each kind of conflict git reports names every path; unrelated histories
+/// are an error; a landing's trailers read to git as sluice writes them, a
+/// landing beside the queue's as passed; and the commit that landed a head
+/// is read from git's walk of the branch's line.
 #[test]
 fn the_local_refs_against_real_git() {
     support::in_kit(|kit| {
@@ -200,9 +200,9 @@ fn the_local_refs_against_real_git() {
         ]);
         assert_eq!(tested, "");
 
-        // 122: the head is landed by the landing that merged it; the
-        // branch's revision before it is on the landing's own line, and so
-        // landed itself; a revision the line does not hold is landed by none.
+        // The head is landed by the landing that merged it; the branch's
+        // revision before it is on the landing's own line, and so landed
+        // itself; a revision the line does not hold is landed by none.
         assert_eq!(
             r.landed_by(&landed, &rev(&head)).unwrap(),
             Some(landed.clone())
@@ -233,15 +233,15 @@ fn add_worktree(repo: &Repo, branch: &str, at: &Path) {
     ]);
 }
 
-/// The git worktree places' contract with real git (C.1's git worktree
-/// row; 25, 33, 34, 123, 129; ADR 0024; records 0115, 0120, 0122; rule
-/// core.16): a checkout added holds exactly its revision, detached, with
-/// no hook run, and is clean until something is written in it; git lists
-/// it at its revision; the worktrees on a branch read with no process are
-/// git's own list; git keeps a lock's reason and refuses to remove a
-/// locked checkout in its own words; a checkout removed leaves nothing in
-/// git's worktrees, a prune lets go of a gone folder's entry and keeps a
-/// locked one's, and no other ref or worktree moves.
+/// The git worktree places' contract with real git
+/// (`a-place-is-a-detached-git-worktree-with-no-hook-run`): a checkout
+/// added holds exactly its revision, detached, with no hook run, and is
+/// clean until something is written in it; git lists it at its revision;
+/// the worktrees on a branch read with no process are git's own list; git
+/// keeps a lock's reason and refuses to remove a locked checkout in its own
+/// words; a checkout removed leaves nothing in git's worktrees, a prune
+/// lets go of a gone folder's entry and keeps a locked one's, and no other
+/// ref or worktree moves.
 #[test]
 fn the_git_worktree_places_against_real_git() {
     support::in_kit(|kit| {
@@ -419,9 +419,9 @@ impl Gated {
         dir
     }
 
-    /// `program` in `dir`, as a session runs it: isolated, with the
-    /// test's settings, state and herdr, and sluice's binaries on its path,
-    /// its host process passing only when asked (135; design D14).
+    /// `program` in `dir`, as a session runs it: isolated, with the test's
+    /// settings, state and herdr, and sluice's binaries on its path, its
+    /// host process passing only when asked.
     fn command(&self, program: &str, dir: &Path) -> Command {
         let bin = Path::new(env!("CARGO_BIN_EXE_sluice")).parent().unwrap();
         let path = format!(
@@ -445,11 +445,12 @@ impl Gated {
     }
 }
 
-/// `wt-submit`'s main path (1, 47, 50, S1; C.4, C.5 worktrunk): `wt
+/// `wt-submit`'s main path
+/// (`wt-submit-is-sluice-submit-and-removes-the-worktree-on-landing`): `wt
 /// submit` runs `wt-submit`, which runs `sluice submit` from the session's
 /// worktree; the head lands on the branch, the submit exits 0 saying so,
-/// and the landed session's worktree is removed, as `wt merge` removes
-/// it, with no place sluice made left behind.
+/// and the landed session's worktree is removed, as `wt merge` removes it,
+/// with no place sluice made left behind.
 #[test]
 fn wt_submit_lands_a_session() {
     support::in_kit(|kit| {
@@ -466,16 +467,16 @@ fn wt_submit_lands_a_session() {
     });
 }
 
-/// The worktrunk driver's contract with real git (2, 3, 51; record 0099;
-/// rule core.48): what git answers the driver in each kind of folder. A
-/// worktree on a branch is its session at its head, its top level as its
-/// path, every path git status holds beyond its commits; its own git
-/// directory is the worktree with no path; a detached worktree is on no
-/// branch and no one's; a bare clone and a git directory are the
-/// worktree on the branch their `HEAD` names, with no path and nothing
-/// held, a branch with no commit yet among them, and no one's while
-/// `HEAD` is on no branch; the checkout on main holds what git status
-/// gives.
+/// The worktrunk driver's contract with real git: what git answers the
+/// driver in each kind of folder. A worktree on a branch is its session at
+/// its head, its top level as its path, every path git status holds beyond
+/// its commits; its own git directory is the worktree with no path; a
+/// detached worktree is on no branch and no one's; a bare clone and a git
+/// directory are the worktree on the branch their `HEAD` names, with no
+/// path and nothing held, a branch with no commit yet among them, and no
+/// one's while `HEAD` is on no branch
+/// (`a-delivery-read-with-no-files-checked-out-reads-as-a-worktree-on-its-branch`);
+/// the checkout on main holds what git status gives.
 #[test]
 fn the_worktrunk_driver_against_real_git() {
     support::in_kit(|kit| {
@@ -583,13 +584,12 @@ fn the_worktrunk_driver_against_real_git() {
     });
 }
 
-/// A worktree's session reads as git shows it, with no git (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "sluice host reads a
-/// worktree, a branch, a head and a remote's address with gix"): a change
-/// in the index, a change in the worktree, both on one path, a rename, a
-/// deletion, untracked files in a new folder, and an ignored file, which
-/// the session leaves out, each as `git status --porcelain=v1 -z
-/// --untracked-files=all` gives it.
+/// A worktree's session reads as git shows it, with no git, since sluice
+/// host reads a worktree, a branch, a head and a remote's address with gix:
+/// a change in the index, a change in the worktree, both on one path, a
+/// rename, a deletion, untracked files in a new folder, and an ignored
+/// file, which the session leaves out, each as `git status --porcelain=v1
+/// -z --untracked-files=all` gives it.
 #[test]
 fn a_worktrees_session_reads_as_git_shows_it() {
     support::in_kit(|kit| {
@@ -660,14 +660,12 @@ fn a_worktrees_session_reads_as_git_shows_it() {
     });
 }
 
-/// A worktree's top and a revision named in a folder read with gix, as
-/// git answers them, with no git (the change
-/// `sluices-clients-reach-sluice-host-alone`): the top from a folder deep
-/// in a linked worktree and from the checkout on main, none in a bare
-/// repository, a git folder or a folder in no repository; a branch, an
-/// annotated tag peeled to its commit, a short commit and `HEAD` in a
-/// linked worktree each read as git verifies it, and a name of no commit
-/// or of a tree reads as none.
+/// A worktree's top and a revision named in a folder read with gix, as git
+/// answers them, with no git: the top from a folder deep in a linked
+/// worktree and from the checkout on main, none in a bare repository, a git
+/// folder or a folder in no repository; a branch, an annotated tag peeled
+/// to its commit, a short commit and `HEAD` in a linked worktree each read
+/// as git verifies it, and a name of no commit or of a tree reads as none.
 #[test]
 fn a_worktrees_top_and_a_revision_read_with_no_git() {
     use sluice::profiles::{revision_in, worktree_top};
@@ -723,10 +721,9 @@ fn a_worktrees_top_and_a_revision_read_with_no_git() {
     });
 }
 
-/// A repository's hooks folder is found with gix where git finds it,
-/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
-/// with `core.hooksPath` unset, the common folder's `hooks`, from the
-/// checkout and from a linked worktree; set outside the worktrees, that
+/// A repository's hooks folder is found with gix where git finds it, with
+/// no git: with `core.hooksPath` unset, the common folder's `hooks`, from
+/// the checkout and from a linked worktree; set outside the worktrees, that
 /// folder; set inside one, a tracked folder that sluice will not write,
 /// naming the worktree.
 #[test]
@@ -778,12 +775,12 @@ fn a_hooks_folder_is_found_as_git_finds_it() {
 }
 
 /// A place's entry, its revision and its lock, and whether a place is
-/// clean with ignored files counted, read with gix as git shows them,
-/// with no git (the change `sluices-clients-reach-sluice-host-alone`):
-/// the main worktree, a detached place, a place locked with a reason and
-/// one locked with none, and a gone folder matched by its spelling, each
-/// as `git worktree list --porcelain -z` lists it; a place clean as made,
-/// and not clean with a changed file, an untracked one or an ignored one.
+/// clean with ignored files counted, read with gix as git shows them, with
+/// no git: the main worktree, a detached place, a place locked with a
+/// reason and one locked with none, and a gone folder matched by its
+/// spelling, each as `git worktree list --porcelain -z` lists it; a place
+/// clean as made, and not clean with a changed file, an untracked one or
+/// an ignored one.
 #[test]
 fn a_places_entry_and_cleanness_read_as_git_shows_them() {
     support::in_kit(|kit| {
@@ -895,10 +892,10 @@ fn a_places_entry_and_cleanness_read_as_git_shows_them() {
 /// The commit that landed a revision is found by a first-parent walk with
 /// gix, as git's `rev-list --first-parent --ancestry-path` names it, with
 /// no git: the repository is opened with no child call, so a git started
-/// fails the read (the change `sluices-clients-reach-sluice-host-alone`).
-/// A head landed by a merge is landed by that merge, with later commits on
-/// the line; a revision landed by a fast-forward is on the line, and so
-/// landed itself; a revision the line does not hold is landed by none.
+/// fails the read. A head landed by a merge is landed by that merge, with
+/// later commits on the line; a revision landed by a fast-forward is on
+/// the line, and so landed itself; a revision the line does not hold is
+/// landed by none.
 #[test]
 fn the_commit_that_landed_a_revision_is_found_with_no_git() {
     support::in_kit(|kit| {
@@ -956,12 +953,11 @@ fn the_commit_that_landed_a_revision_is_found_with_no_git() {
 
 /// A remote's address, with its `insteadOf` rewrites, and a stored
 /// `http.<url>.extraHeader` for it, read with gix as git reads them, with
-/// no git (the change `sluices-clients-reach-sluice-host-alone`): the
-/// longest prefix rewrites, as `git ls-remote --get-url` answers; a header
-/// is stored for an exact URL, a path prefix on a whole component, and a
-/// wildcard host label, the best match's value deciding, as `git config
-/// --get-urlmatch http.extraheader` answers; an address nothing rewrites
-/// has no header to read.
+/// no git: the longest prefix rewrites, as `git ls-remote --get-url`
+/// answers; a header is stored for an exact URL, a path prefix on a whole
+/// component, and a wildcard host label, the best match's value deciding,
+/// as `git config --get-urlmatch http.extraheader` answers; an address
+/// nothing rewrites has no header to read.
 #[test]
 fn a_remotes_address_and_header_read_as_git_reads_them() {
     use sluice::profiles::pushed_refs::{Git, Transport as _};
@@ -1024,10 +1020,9 @@ fn a_remotes_address_and_header_read_as_git_reads_them() {
     });
 }
 
-/// A commit in a protected repository, to a branch sluice does not
-/// protect, goes through (the change `sluices-clients-reach-sluice-host-alone`,
-/// design "The git hook's script starts sluice only to decide"), and the
-/// hook sluice's chains gets each transaction whole in each state, as git
+/// A commit in a protected repository, to a branch sluice does not protect,
+/// goes through, since the git hook's script starts sluice only to decide, and
+/// the hook sluice's chains gets each transaction whole in each state, as git
 /// gives a hook it runs itself.
 #[test]
 fn a_chained_hook_gets_each_transaction_whole() {
@@ -1153,7 +1148,7 @@ fn git_in(repo: &Repo, dir: &Path, args: &[&str]) -> Output {
     repo.git_raw(&all)
 }
 
-/// The `protected` lines of `bolt/x`'s log (148).
+/// The `protected` lines of `bolt/x`'s log.
 fn protected_lines(repo: &Repo) -> Vec<serde_json::Value> {
     std::fs::read_to_string(repo.dir().join(".git/sluice/bolt/x/log.jsonl"))
         .unwrap_or_default()
@@ -1163,13 +1158,14 @@ fn protected_lines(repo: &Repo) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The branch protection's contract with real git (1, 3, 124, 148, S1;
-/// rule core.4): git runs the hook already there after sluice's, with the
-/// same transaction, and its refusal refuses; every way git moves a
-/// protected branch runs the `reference-transaction` hook, which refuses
-/// it before git's own error, naming the command as git ran it and both
-/// revisions, and the branch stays; each is in the branch's log by the
-/// command git ran; and the system's own git runs the hook too.
+/// The branch protection's contract with real git
+/// (`the-protection-refuses-a-change-of-a-guarded-refs-value`): git runs
+/// the hook already there after sluice's, with the same transaction, and
+/// its refusal refuses; every way git moves a protected branch runs the
+/// `reference-transaction` hook, which refuses it before git's own error,
+/// naming the command as git ran it and both revisions, and the branch
+/// stays; each is in the branch's log by the command git ran; and the
+/// system's own git runs the hook too.
 #[test]
 fn the_branch_protection_against_real_git() {
     support::in_kit(|kit| {
@@ -1309,14 +1305,14 @@ fn executable_at(from: &Path, to: &Path) {
     dst.sync_all().unwrap();
 }
 
-/// `sluice protect`'s main path and `sluice hook`'s (ADR 0024; the changes
-/// `sluice-host-makes-each-change` and `the-git-hook-asks-sluice-host`,
-/// design D1, D2): `sluice host`, kept by a sluice at another path,
-/// makes `sluice protect`, which installs the hook naming that sluice's
-/// path, says so and names a worktree that holds a protected branch;
-/// removes it, saying so; and installs it again under `--json`. Then a
-/// person's write to a protected branch, where no `sluice host` runs for
-/// their state folder, starts one through the hook, which refuses it.
+/// `sluice protect`'s main path and `sluice hook`'s
+/// (`the-hook-runs-the-sluice-that-installed-it`,
+/// `the-git-hook-asks-sluice-host`): `sluice host`, kept by a sluice at
+/// another path, makes `sluice protect`, which installs the hook naming
+/// that sluice's path, says so and names a worktree that holds a protected
+/// branch; removes it, saying so; and installs it again under `--json`.
+/// Then a person's write to a protected branch, where no `sluice host` runs
+/// for their state folder, starts one through the hook, which refuses it.
 #[test]
 fn sluice_protect_and_its_hook_through_sluice_host() {
     support::in_kit(|kit| {
@@ -1332,7 +1328,7 @@ fn sluice_protect_and_its_hook_through_sluice_host() {
         let real = |p: &Path| std::fs::canonicalize(p).unwrap().display().to_string();
 
         // `sluice host`, started by the sluice at `host` and kept running:
-        // a read starts none (the change `a-read-changes-nothing`).
+        // a read starts none (`a-read-of-sluice-changes-nothing`).
         let _host = support::daemon_like(&kit, &sluice_command(&repo, &host, "host-state", &[]));
         let out = sluice_in(&repo, sluice_bin(), "host-state", &["protect"]);
         assert!(out.status.success(), "{}", text(&out));

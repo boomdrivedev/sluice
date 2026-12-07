@@ -1,11 +1,10 @@
-//! Each task of `crates/sluice/moon.yml` that builds sluice's binary
-//! builds it in a target folder of its own (rule core.24; the change
-//! `each-gate-task-builds-in-its-own-target`). cargo writes
-//! `target/debug/sluice` again at each build, a build with nothing to do
-//! among them, and a gate runs its tasks at once in one checkout. A test
-//! that runs the binary while another task's cargo writes it finds no file
-//! there (#183 on main, 2026-11-27: `protect`'s hook could not start
-//! `sluice host` from `target/debug/sluice`, os error 2).
+//! Each task of `crates/sluice/moon.yml` that builds sluice's binary builds
+//! it in a target folder of its own. cargo writes `target/debug/sluice`
+//! again at each build, a build with nothing to do among them, and a gate
+//! runs its tasks at once in one checkout. A test that runs the binary
+//! while another task's cargo writes it finds no file there (#183 on main,
+//! 2026-11-27: `protect`'s hook could not start `sluice host` from
+//! `target/debug/sluice`, os error 2).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

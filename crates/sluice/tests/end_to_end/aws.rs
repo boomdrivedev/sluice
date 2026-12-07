@@ -12,12 +12,12 @@ use sluice::retry::Policy;
 
 use crate::support::aws::{FakeAws, ACCOUNT};
 
-/// The AWS seam's contract over HTTP (record 0119, design D9): the client
-/// sluice builds reaches each protocol a pool's calls speak over a
-/// connection, at the address named in place of AWS's, each answered as
-/// AWS answers it. STS's query is read from its XML; CodeBuild's JSON is
-/// read whole; and S3's object, its bucket named in the path where an
-/// address stands for S3, is read as the bytes S3 keeps.
+/// The AWS seam's contract over HTTP: the client sluice builds reaches each
+/// protocol a pool's calls speak over a connection, at the address named in
+/// place of AWS's, each answered as AWS answers it. STS's query is read
+/// from its XML; CodeBuild's JSON is read whole; and S3's object, its
+/// bucket named in the path where an address stands for S3, is read as the
+/// bytes S3 keeps.
 #[test]
 fn the_aws_calls_over_http() {
     crate::support::in_kit(|_kit| {
@@ -62,13 +62,13 @@ fn the_aws_calls_over_http() {
     });
 }
 
-/// `sluice pool check` is a `pool-check` request (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The setup commands
-/// are asks of sluice host"): `sluice host` builds the AWS configuration
-/// from the profile the command's `AWS_PROFILE` names, given to the SDK's
-/// loader, though its own environment keeps no `AWS_PROFILE`. Only that
-/// profile names the fake's address, so the check reaches the fake, reads
-/// who the host reaches AWS as there, and names it.
+/// `sluice pool check` is a `pool-check` request, an ask of `sluice host`
+/// (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`):
+/// `sluice host` builds the AWS configuration from the profile the
+/// command's `AWS_PROFILE` names, given to the SDK's loader, though its own
+/// environment keeps no `AWS_PROFILE`. Only that profile names the fake's
+/// address, so the check reaches the fake, reads who the host reaches AWS
+/// as there, and names it.
 #[cfg(feature = "tools")]
 #[test]
 fn pool_check_reads_aws_as_the_callers_profile() {
@@ -111,8 +111,8 @@ fn pool_check_reads_aws_as_the_callers_profile() {
             .env("AWS_PROFILE", "caller")
             .env("AWS_REGION", "us-east-1")
             .args(["pool", "check", "main"]);
-        // A check is a read, which starts no host process (the change
-        // `a-read-changes-nothing`).
+        // A check is a read, which starts no host process
+        // (`a-read-of-sluice-changes-nothing`).
         let _host = crate::support::daemon_like(&kit, &c);
         let out = d.output(c);
         let said = format!(

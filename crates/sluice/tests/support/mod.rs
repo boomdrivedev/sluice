@@ -6,11 +6,10 @@
 //!
 //! Each test that makes a folder, opens a store, reads the time or runs a
 //! program runs in the resident's kit, with [`setup`]: its folders are
-//! under the kit's state folder, each program that it runs goes through
-//! the kit's children, and each `sluice host` that it starts, by itself or
-//! through a command, has its stop command given to the kit, which runs
-//! it at its end (the change `sluice-runs-on-the-residents-skeleton`,
-//! design "Each test takes the kit"; spec test-children).
+//! under the kit's state folder, each program that it runs goes through the
+//! kit's children, and each `sluice host` that it starts, by itself or
+//! through a command, has its stop command given to the kit, which runs it
+//! at its end, so that no process the test started outlives it.
 
 pub mod aws;
 pub mod fake_host;
@@ -111,11 +110,10 @@ pub fn sluice_call(env: &[(OsString, OsString)], args: &[&str]) -> Call {
 #[cfg(feature = "tools")]
 /// Gives the kit `sluice host --stop` in `env`: the stop command of each
 /// `sluice host` that a command of the test starts there, in a session of
-/// its own, which the kit runs at its end (spec test-children, "A test
-/// gives the kit the stop command of each sluice host it starts"). The
-/// kit keeps a stop command beside the server it starts, and the host is
-/// the command's to start, so the server given is `true`, which ends at
-/// once. Called from a body on the kit's pool for blocking work.
+/// its own, which the kit runs at its end. The kit keeps a stop command
+/// beside the server it starts, and the host is the command's to start, so
+/// the server given is `true`, which ends at once. Called from a body on
+/// the kit's pool for blocking work.
 pub fn stops_host(kit: &Kit, env: &[(OsString, OsString)]) {
     let handle = tokio::runtime::Handle::current();
     let mut none = handle
@@ -303,8 +301,8 @@ pub fn until_path(kit: &Kit, path: &Path, there: bool) {
 
 /// git, [`isolated`], with every credential helper cleared before any a
 /// test gives. A `sluice host` its hook starts passes only when asked, as
-/// the ones the tests' commands start do, so a git command of a test moves
-/// no queue (the change `the-git-hook-asks-sluice-host`, design D1).
+/// the ones the tests' commands start do, so a git command of a test
+/// moves no queue.
 pub fn git_command(kit: &Kit) -> Command {
     let mut c = Command::new("git");
     isolated(&mut c, kit)
@@ -325,8 +323,8 @@ fn no_credentials(dir: &Path, kit: &Kit, programs: &Programs) {
 }
 
 /// `tests` starting `request` in a combination's part it holds first: a
-/// round's start, refused with [`sluice_seams::AtBound`] where the host has
-/// no room (71; rule core.49).
+/// round's start, refused with [`sluice_seams::AtBound`] where the host
+/// has no room.
 pub fn start(
     tests: &dyn sluice_seams::Tests,
     request: &sluice_seams::RunRequest,
@@ -338,7 +336,7 @@ pub fn start(
 }
 
 #[cfg(feature = "tools")]
-/// A git that counts its starts (129): a folder of the kit's holding a
+/// A git that counts its starts: a folder of the kit's holding a
 /// `git` script that appends the pid of the process that started it and
 /// its arguments, one line per start, to a log, then runs the git found
 /// on the path when it was made, by its absolute path. A test puts the
@@ -416,9 +414,9 @@ impl CountingGit {
 #[cfg(feature = "tools")]
 /// A repository on disk whose `main` holds a policy, driven through the
 /// binary with the host's config and state its own, folders of the kit's,
-/// and git counting its starts (129). The kit holds the stop command of
-/// the `sluice host` that its commands start, which ends the host and its
-/// runs at the kit's end.
+/// and git counting its starts. The kit holds the stop command of the
+/// `sluice host` that its commands start, which ends the host and its runs
+/// at the kit's end.
 pub struct OnDisk {
     pub repo: Repo,
     pub git: CountingGit,
@@ -551,10 +549,10 @@ impl OnDisk {
 /// `sluice daemon`, `like`'s program run in `like`'s folder with what a
 /// command of `like`'s environment gives the host process it starts, and
 /// kept running until the kit ends, once it answers: a read starts no
-/// host process, so a test that reads with none running starts one first,
-/// as a service manager would, on the environment the read's own start
-/// had (the change `a-read-changes-nothing`, design D2). The kit stops it
-/// with `sluice host --stop`.
+/// host process (`a-read-of-sluice-changes-nothing`), so a test that
+/// reads with none running starts one first, as a service manager would,
+/// on the environment the read's own start had. The kit stops it with
+/// `sluice host --stop`.
 pub fn daemon_like(kit: &Kit, like: &Command) -> Child {
     let env = env_of(like);
     let dir = like
@@ -610,8 +608,8 @@ pub fn env_of(c: &Command) -> Vec<(OsString, OsString)> {
 
 #[cfg(feature = "tools")]
 impl OnDisk {
-    /// The way to this setup's host process, as a command run in `dir`
-    /// with this setup's environment reaches it (135).
+    /// The way to this setup's host process, as a command run in `dir` with
+    /// this setup's environment reaches it.
     pub fn client(&self, dir: &Path) -> sluice::host_process::client::Client {
         sluice::host_process::client::Client::new(
             Path::new(env!("CARGO_BIN_EXE_sluice")),
@@ -622,10 +620,9 @@ impl OnDisk {
 
     /// `sluice daemon`, started in `dir` with this setup's environment and
     /// kept running until the kit ends, once it answers: a read starts no
-    /// host process, so a test that reads with none running starts one
-    /// first, as a service manager would (the change
-    /// `a-read-changes-nothing`, design D2). The kit stops it with `sluice
-    /// host --stop`.
+    /// host process (`a-read-of-sluice-changes-nothing`), so a test that
+    /// reads with none running starts one first, as a service manager
+    /// would. The kit stops it with `sluice host --stop`.
     pub fn daemon(&self, dir: &Path) -> Child {
         daemon_like(self.kit(), &self.command(dir))
     }
@@ -650,8 +647,7 @@ pub struct Repo {
     programs: Programs,
     /// The settings and state folders its git's hook reaches `sluice host`
     /// with, where a setup names them: the hook asks the setup's own
-    /// `sluice host` (the change `the-git-hook-asks-sluice-host`, design
-    /// D1).
+    /// `sluice host` (`the-git-hook-asks-sluice-host`).
     host: std::sync::Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
@@ -749,10 +745,9 @@ impl Repo {
 
     /// git in the worktree, as a session runs it. Where the repository has
     /// sluice's hook, the hook asks the `sluice host` of the setup's
-    /// settings and state where [`Repo::with_host`] named them, and else
-    /// of the test's own folders in the repository, whose stop command the
-    /// test gives the kit (the change `the-git-hook-asks-sluice-host`,
-    /// design D1).
+    /// settings and state where [`Repo::with_host`] named them, and else of
+    /// the test's own folders in the repository, whose stop command the
+    /// test gives the kit (`the-git-hook-asks-sluice-host`).
     pub fn git_raw(&self, args: &[&str]) -> Output {
         let (config, state) = self.host.lock().unwrap().clone().unwrap_or_else(|| {
             (
@@ -862,7 +857,7 @@ fn answer_ping(c: &mut (impl std::io::Read + std::io::Write), status: &str) {
 
 #[cfg(feature = "tools")]
 /// A fake container engine on a local TCP port, answering a `GET /_ping`
-/// with `status` and anything else with a 404 (design D5): its port.
+/// with `status` and anything else with a 404: its port.
 pub fn tcp_engine(status: &'static str) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -898,7 +893,7 @@ struct EngineState {
     open: bool,
 }
 
-/// A fake container engine (record 0121): `GET /_ping` answers `200`;
+/// A fake container engine: `GET /_ping` answers `200`;
 /// `GET /containers/json?all=true` the containers it holds, less those
 /// removed; `DELETE /containers/<id>?force=true&v=true` removes one and
 /// answers `204`, `404` for one it does not hold, or [`REFUSED`] while
@@ -1246,11 +1241,10 @@ pub fn run_to_its_end(
     }
 }
 
-/// A fake [`Engine`] over TLS on a local TCP port, taking a connection
-/// only from a client whose certificate its own CA signed (design D5). The
-/// CA's certificate, and a client certificate and key it signed, are
-/// written to `dir` as `ca.pem`, `cert.pem` and `key.pem`, as
-/// `DOCKER_CERT_PATH` holds them.
+/// A fake [`Engine`] over TLS on a local TCP port, taking a connection only
+/// from a client whose certificate its own CA signed. The CA's certificate,
+/// and a client certificate and key it signed, are written to `dir` as
+/// `ca.pem`, `cert.pem` and `key.pem`, as `DOCKER_CERT_PATH` holds them.
 pub fn tls_containers_engine(dir: &Path) -> Engine {
     use std::sync::Arc;
 

@@ -1,6 +1,6 @@
-//! What a round reports while telemetry is on (ADRs 0014, 0022): its
-//! spans, its metric events and a failure's output, over the fakes; and
-//! nothing at all unless telemetry is asked for. What it decides is the same with telemetry on or off, which the
+//! What a round reports while telemetry is on: its spans, its metric events and
+//! a failure's output, over the fakes; and nothing at all unless telemetry is
+//! asked for. What it decides is the same with telemetry on or off, which the
 //! CLI's tests show with it off.
 
 /// The parts of the tests' support that these tests take.
@@ -173,17 +173,18 @@ fn has(seen: &[String], name: &str) -> bool {
 }
 
 /// The repository every metric names, as a metric line spells it: the
-/// fakes' host names none, so its peer's default (rule core.66; design D3).
+/// fakes' host names none, so its peer's default.
 const REPOSITORY: &str = "sluice.repository=this-repository";
 
-/// What every metric names as its own, the repository and the branch, as
-/// a metric line spells them (rule core.66; design D2).
+/// What every metric names as its own, the repository and the branch, as a
+/// metric line spells them.
 fn named() -> String {
     format!("{REPOSITORY} sluice.branch={BRANCH}")
 }
 
-/// Rule core.66 (design D2): every metric line in `seen` names the
-/// repository and the branch, and carries no field outside `METRIC_KEYS`.
+/// Every metric line in `seen` names the repository and the branch, and
+/// carries no field outside `METRIC_KEYS`
+/// (`metrics-grow-with-branches-not-submissions`).
 fn metrics_carry_only_their_keys(seen: &[String]) {
     let branch = format!("sluice.branch={BRANCH}");
     let metrics = ["monotonic_counter.", "histogram.", "gauge."];
@@ -259,7 +260,7 @@ fn a_failure_reports_its_culprit() {
         metric(&seen, "monotonic_counter.sluice.verdicts"),
         [format!("1 {} sluice.outcome=failed", named())]
     );
-    // ADR 0022, 20: the failed task's output, once, in the verdict's span.
+    // The failed task's output, once, in the verdict's span.
     let outputs: Vec<&String> = seen.iter().filter(|s| s.starts_with("output ")).collect();
     assert_eq!(outputs, ["output tests:t-a in sluice.verdict"], "{seen:?}");
 }
@@ -289,8 +290,8 @@ fn a_replay_is_counted() {
     );
 }
 
-/// Rule core.66, design D5: a replay counts the time its key took when it
-/// last ran, in seconds, with the repository and the branch.
+/// A replay counts the time its key took when it last ran, in seconds, with
+/// the repository and the branch.
 #[test]
 fn a_replay_counts_the_time_it_saved() {
     let f = setup();
@@ -363,10 +364,10 @@ fn a_refused_landing_is_counted() {
     assert!(!has(&seen, "monotonic_counter.sluice.landed"), "{seen:?}");
 }
 
-/// 154, design D4, D9 (rules core.53, core.66): each submission's end is
-/// measured by how it ended, landed, blamed and withdrawn from the queue,
-/// its seconds waiting and under test beside it, each with the repository
-/// and the branch and nothing outside `METRIC_KEYS`.
+/// Each submission's end is measured by how it ended, landed, blamed and
+/// withdrawn from the queue, its seconds waiting and under test beside it,
+/// each with the repository and the branch and nothing outside
+/// `METRIC_KEYS` (`metrics-grow-with-branches-not-submissions`).
 #[test]
 fn a_submission_s_end_is_measured() {
     let f = setup();

@@ -1,16 +1,15 @@
 //! sluice's end-to-end set: each test that starts a process, the sluice
-//! binary, git, moon, a shell or the resident, or serves a socket to a
-//! real client, and no other
+//! binary, git, moon, a shell or the resident, or serves a socket to a real
+//! client, and no other
 //! (`logic-is-tested-as-units-and-few-tests-run-the-binary@aaa03cb1719c`).
-//! The set has one test for each command's main path, one contract test
-//! for each seam with a real tool, and one test for each part of the
-//! resident's life. Each other behaviour is a unit test in the crate that
-//! holds its logic, over the seam's fake. Each test runs in the kit: each
-//! child it starts goes through the kit's children, in a process group of
-//! its own that the kit ends, and the kit holds the stop command of each
-//! `sluice host` it starts, by itself or through a command, which the kit
-//! runs at its end (spec test-children;
-//! `a-leaked-child-fails-its-test@9a82a5147ba6`).
+//! The set has one test for each command's main path, one contract test for
+//! each seam with a real tool, and one test for each part of the resident's
+//! life. Each other behaviour is a unit test in the crate that holds its
+//! logic, over the seam's fake. Each test runs in the kit: each child it
+//! starts goes through the kit's children, in a process group of its own
+//! that the kit ends, and the kit holds the stop command of each `sluice
+//! host` it starts, by itself or through a command, which the kit runs at
+//! its end (`a-leaked-child-fails-its-test@9a82a5147ba6`).
 //!
 //! The tests that need a real tool beyond `sh` (git, moon, wt, a
 //! container engine) are in the check-tools tier, under `--features

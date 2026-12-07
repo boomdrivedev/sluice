@@ -1,7 +1,7 @@
-//! The host's settings as a command reads them (71, 91, 124, 136; ADR
-//! 0012): the bound, its reserve, the forge's table and its discovery. How
-//! the host process takes a change of them up is proven by the units of
-//! `src/host_process/`.
+//! The host's settings as a command reads them
+//! (`what-is-the-hosts-is-set-in-the-hosts-own-settings`): the bound, its
+//! reserve, the forge's table and its discovery. How the host process takes
+//! a change of them up is proven by the units of `src/host_process/`.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -25,8 +25,7 @@ fn read(kit: &Kit, text: &str) -> anyhow::Result<Instance> {
     Instance::from_file(Some(&path), 16)
 }
 
-/// Session-runs-1 clause 91: with no `reserved`, session runs may hold
-/// the whole bound.
+/// With no `reserved`, session runs may hold the whole bound.
 #[test]
 fn the_reserve_is_none_by_default() {
     support::in_kit(|kit| {
@@ -41,7 +40,7 @@ fn the_reserve_is_none_by_default() {
     });
 }
 
-/// 91: the host keeps `reserved` runs of its bound for submissions' runs.
+/// The host keeps `reserved` runs of its bound for submissions' runs.
 #[test]
 fn the_reserve_is_read_beside_the_bound() {
     support::in_kit(|kit| {
@@ -52,8 +51,8 @@ fn the_reserve_is_read_beside_the_bound() {
     });
 }
 
-/// 91: a reserve at or above the bound leaves session runs nothing, and
-/// is refused with the setting named.
+/// A reserve at or above the bound leaves session runs nothing, and is
+/// refused with the setting named.
 #[test]
 fn a_reserve_that_leaves_no_run_is_refused() {
     support::in_kit(|kit| {
@@ -73,9 +72,10 @@ fn a_reserve_that_leaves_no_run_is_refused() {
     });
 }
 
-/// 124: branch protection reads only `[forge]` of the host's settings,
-/// passing over a table, a field and a field of `[forge]` no sluice yet
-/// reads, each of which every other command refuses.
+/// Branch protection reads only `[forge]` of the host's settings, passing
+/// over a table, a field and a field of `[forge]` no sluice yet reads, each
+/// of which every other command refuses
+/// (`the-protection-passes-what-it-cannot-read-said-once`).
 #[test]
 fn guarding_reads_only_the_forge() {
     support::in_kit(|kit| {
@@ -129,9 +129,9 @@ fn guarding_reads_only_the_forge() {
     });
 }
 
-/// 136: a branch's open pull requests are asked for once a minute where
-/// the host sets no `[forge] discovery`, at the interval it sets, and
-/// never more often than every ten seconds.
+/// A branch's open pull requests are asked for once a minute where the host
+/// sets no `[forge] discovery`, at the interval it sets, and never more
+/// often than every ten seconds.
 #[test]
 fn discovery_is_read_from_the_forge() {
     support::in_kit(|kit| {

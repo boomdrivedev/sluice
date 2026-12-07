@@ -1,5 +1,5 @@
-//! The host over the fakes, and its host process in the test's own
-//! process (design D13), with the fakes' check seam held of its room.
+//! The host over the fakes, and its host process in the test's own process,
+//! with the fakes' check seam held of its room.
 
 mod roomed;
 
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use sluice::Locked as _;
 
 thread_local! {
-    /// The version of sluice this thread's fakes' host is (129).
+    /// The version of sluice this thread's fakes' host is.
     static VERSION: Cell<&'static str> = const { Cell::new(sluice::VERSION) };
 }
 
@@ -51,21 +51,20 @@ thread_local! {
     pub static AWS_AT: RefCell<Option<sluice::profiles::codebuild::sdk::Chain>> =
         const { RefCell::new(None) };
     /// A document the fakes' host process on this thread sends its
-    /// subscribers in place of its own reading's, as a test sets it (the
-    /// change `sluice-host-answers-every-read`, design D6).
+    /// subscribers in place of its own reading's, as a test sets it.
     pub static SENDS: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
     /// The last document the fakes' host process on this thread sent.
     pub static SENT: RefCell<Option<serde_json::Value>> = const { RefCell::new(None) };
     /// How many passes the fakes' host process on this thread made: its
-    /// document is read again after each, as `sluice host` reads it after
-    /// each reading (design D6).
+    /// document is read again after each, as `sluice host` reads it
+    /// after each reading.
     static PASSES: Cell<u64> = const { Cell::new(0) };
     /// Whether the fakes' host process on this thread is to end at its
     /// next ask, as one killed does.
     pub static ENDS: Cell<bool> = const { Cell::new(false) };
     /// The room of the fakes' host process on this thread, which outlives
     /// each command a test runs, as sluice's host process outlives the
-    /// commands that reach it (record 0087; design D12).
+    /// commands that reach it.
     static ROOM: RefCell<Option<sluice::host_process::room::Shared>> = const { RefCell::new(None) };
 }
 
@@ -101,18 +100,18 @@ fn overview_document(h: &sluice::host_process::Here<'_, '_>) -> serde_json::Valu
 }
 
 /// sluice's host process as the fakes' host answers it, in the test's own
-/// process (design D13): a pass and a step run the pass or the round on
-/// the fakes' seams there, through the same `host_process::pass` the host
-/// process runs; a session's or a preview's room is asked of the room it
-/// keeps; and it passes only when asked, so a follower asks a pass at each
-/// tick and a serve holds the repository for the next ask. What it reads
-/// with lasts one command.
+/// process: a pass and a step run the pass or the round on the fakes'
+/// seams there, through the same `host_process::pass` the host process
+/// runs; a session's or a preview's room is asked of the room it keeps;
+/// and it passes only when asked, so a follower asks a pass at each tick
+/// and a serve holds the repository for the next ask. What it reads with
+/// lasts one command.
 #[derive(Default)]
 pub struct FakeProcess {
     reserved: usize,
     kept: std::sync::Mutex<sluice::host_process::pass::Kept>,
-    /// The policies its passes read, kept across them as the host
-    /// process's task keeps them (129).
+    /// The policies its passes read, kept across them as the host process's
+    /// task keeps them.
     policies: sluice_core::Policies,
 }
 
@@ -193,8 +192,8 @@ impl sluice::host_process::HostProcess for FakeProcess {
         let s = sluice_core::Sluice::new(seams, here.clock)
             .as_peer(here.host.peer())
             .keeping(&self.policies);
-        // 97, previews-1 101: the fake host process has no task beside its
-        // passes, so each pass releases first itself.
+        // The fake host process has no task beside its passes, so each pass
+        // releases first itself.
         let released = sluice::host_process::pass::release(&s);
         sluice::host_process::pass::pass(
             &s,
@@ -345,10 +344,9 @@ impl sluice::host_process::HostProcess for FakeProcess {
     }
 }
 
-/// A subscription of the fakes' host process (the change
-/// `sluice-host-answers-every-read`, design D6): the overview of the
-/// repository that the command binds, sent where it changed in a part
-/// other than its time, as `sluice host` sends it.
+/// A subscription of the fakes' host process: the overview of the
+/// repository that the command binds, sent where it changed in a part other
+/// than its time, as `sluice host` sends it.
 struct FakeSubscription<'a> {
     here: &'a sluice::host_process::Here<'a, 'a>,
     last: Option<serde_json::Value>,
@@ -379,7 +377,7 @@ impl sluice::host_process::Subscription for FakeSubscription<'_> {
         }
         let h = self.here;
         // A repository gone: the document that says so, in the words its
-        // read failed with (design D6).
+        // read failed with.
         let repository = h.host.repository()?;
         if h.host.repository_gone(&repository) {
             let mut doc = overview_document(h);

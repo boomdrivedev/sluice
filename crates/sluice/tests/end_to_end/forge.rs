@@ -271,10 +271,10 @@ mod tools {
 
     /// `sluice forge check main` on a host whose `[forge]` names, in place
     /// of the app's key, a credential command: the real command is started
-    /// as git starts a credential helper, its operation after its
-    /// arguments and what is asked on its standard input, and the check
-    /// says the command gives a token for `o/r` and the ruleset lets only
-    /// the app through, says nothing of a key, and exits 0 (record 0108).
+    /// as git starts a credential helper, its operation after its arguments
+    /// and what is asked on its standard input, and the check says the
+    /// command gives a token for `o/r` and the ruleset lets only the app
+    /// through, says nothing of a key, and exits 0.
     #[test]
     fn sluice_forge_check_starts_the_hosts_credential_command() {
         support::in_kit(|kit| {
@@ -337,8 +337,8 @@ mod tools {
                 .env_remove("GITHUB_TOKEN")
                 .env_remove("GIT_DIR");
             support::stops_host(&kit, &support::env_of(&c));
-            // A check is a read, which starts no host process (the change
-            // `a-read-changes-nothing`).
+            // A check is a read, which starts no host process
+            // (`a-read-of-sluice-changes-nothing`).
             let _host = support::daemon_like(&kit, &c);
             let out = repo.programs().output("sluice", c).unwrap();
             let said = text(&out);
@@ -356,14 +356,14 @@ mod tools {
         });
     }
 
-    /// `sluice forge check` is a `forge-check` request (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "The setup
-    /// commands are asks of sluice host"): `sluice host` reads the branch,
-    /// starts the host's credential command and calls the forge, and takes
-    /// the operator's token from the command's `GH_TOKEN` alone. A check
-    /// with `GH_TOKEN` says the command gives a token and the rules let only
-    /// the app through; one from a command with no `GH_TOKEN` reads no
-    /// token of the operator's, and says to set `GH_TOKEN`.
+    /// `sluice forge check` is a `forge-check` request
+    /// (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`):
+    /// `sluice host` reads the branch, starts the host's credential command
+    /// and calls the forge, and takes the operator's token from the
+    /// command's `GH_TOKEN` alone. A check with `GH_TOKEN` says the command
+    /// gives a token and the rules let only the app through; one from a
+    /// command with no `GH_TOKEN` reads no token of the operator's, and says
+    /// to set `GH_TOKEN`.
     #[test]
     fn forge_check_takes_the_operators_token_from_the_command() {
         support::in_kit(|kit| {
@@ -454,12 +454,12 @@ mod tools {
         });
     }
 
-    /// `main` on GitHub, taking pull requests: a bare repository stands
-    /// for GitHub's git, the fake GitHub on a port of its own for its API,
-    /// and this host signs as `a`, one of the two signers the policy
-    /// names, so it keeps `main` and takes its pull requests in (C.6; 137;
-    /// design D28). Each is a folder of the kit's, and the kit holds the
-    /// stop command of the host its commands start, which ends its runs.
+    /// `main` on GitHub, taking pull requests: a bare repository stands for
+    /// GitHub's git, the fake GitHub on a port of its own for its API, and
+    /// this host signs as `a`, one of the two signers the policy names, so
+    /// it keeps `main` and takes its pull requests in. Each is a folder of
+    /// the kit's, and the kit holds the stop command of the host its
+    /// commands start, which ends its runs.
     struct OnGitHub {
         repo: Repo,
         config: std::path::PathBuf,
@@ -545,7 +545,7 @@ mod tools {
 
         /// `program` in `dir`, this setup's host. The host process its
         /// commands start passes only when asked, so the rounds that run
-        /// are the ones the test's commands ask for (design D14).
+        /// are the ones the test's commands ask for.
         fn command(&self, program: &str, dir: &Path) -> Command {
             let bin = Path::new(env!("CARGO_BIN_EXE_sluice")).parent().unwrap();
             let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
@@ -601,16 +601,16 @@ mod tools {
     /// `sluice host`'s side of the forge: the resident's reads and writes
     /// to GitHub's fake over HTTP go through one store of tokens, which the
     /// host process hands every binding it makes, so across a submit and a
-    /// wait it buys `o/r`'s token once (the forge-identity spec's "The host
-    /// process gets a repository's token once for its hour"; record 0108 as
-    /// amended 2026-11-19). The submit to a branch that takes pull requests
-    /// and the wait on its request are each run with `SLUICE_FORGE_API`
-    /// naming an address that refuses every call, so the host process
-    /// alone reaches GitHub (the change `sluice-host-makes-each-change`,
-    /// design D2): the submit opens the request, and the wait ends as the
-    /// host process lands it. A submit started under a caller's
-    /// `TRACEPARENT`, to the host process started under none, gives the
-    /// submission the host process writes that trace (153; design D1).
+    /// wait it buys `o/r`'s token once, a repository's token serving the
+    /// host process for its hour. The submit to a branch that takes pull
+    /// requests and the wait on its request are each run with
+    /// `SLUICE_FORGE_API` naming an address that refuses every call, so the
+    /// host process alone reaches GitHub (`one-github-client-per-host`):
+    /// the submit opens the request, and the wait ends as the host process
+    /// lands it. A submit started under a caller's `TRACEPARENT`, to the
+    /// host process started under none, gives the submission the host
+    /// process writes that trace
+    /// (`a-round-links-to-each-submissions-trace-context`).
     #[test]
     fn sluice_host_reaches_github_through_one_token_store() {
         support::in_kit(|kit| {

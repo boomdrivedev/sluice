@@ -1,10 +1,10 @@
-//! Pull requests into a branch on GitHub (C.5 pull request, C.7
-//! `pull_requests`), over the fakes: the pull request driver takes them in
-//! from a file standing for GitHub, and reaches the repository's git
-//! through a fake of its refs over the fakes' world, in the test's own
-//! process. A round is `sluice step main` as the fakes' host process runs
-//! it, its clock moved past the host's interval first, as a test that
-//! changes GitHub as a person would and then steps.
+//! Pull requests into a branch on GitHub (the pull request driver, and a
+//! policy's `pull_requests` table), over the fakes: the pull request driver
+//! takes them in from a file standing for GitHub, and reaches the
+//! repository's git through a fake of its refs over the fakes' world, in
+//! the test's own process. A round is `sluice step main` as the fakes' host
+//! process runs it, its clock moved past the host's interval first, as a
+//! test that changes GitHub as a person would and then steps.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -47,12 +47,11 @@ use weir_resident::kit::Kit;
 const ADDRESS: &str = "https://github.com/o/r.git";
 
 /// The least interval the host's settings take between two askings of
-/// GitHub for a branch's open pull requests (136).
+/// GitHub for a branch's open pull requests.
 const DISCOVERY: Duration = Duration::from_secs(10);
 
-/// Host `name` as its peers name it, signing as the signer of its name:
-/// `a` and `b` are the signers `main`'s policy names, any other none it
-/// names (C.6; 137; design D28).
+/// Host `name` as its peers name it, signing as the signer of its name: `a`
+/// and `b` are the signers `main`'s policy names, any other none it names.
 fn peer(name: &str) -> sluice_core::Peer {
     sluice_core::Peer {
         name: name.into(),
@@ -206,12 +205,12 @@ impl RemoteRefs for FakeRemote<'_> {
     }
 }
 
-/// GitHub as a host's pull request driver reaches it: the file standing
-/// for it, each call stamped at the fakes' time as it is made, so what the
+/// GitHub as a host's pull request driver reaches it: the file standing for
+/// it, each call stamped at the fakes' time as it is made, so what the
 /// driver changes on GitHub and what it records are on one clock. While
-/// GitHub's allowance of calls is `spent`, every call is refused as the
-/// app refuses one under the pause it keeps, which makes no call (134;
-/// `src/profiles/github/tests.rs`).
+/// GitHub's allowance of calls is `spent`, every call is refused as the app
+/// refuses one under the pause it keeps, which makes no call, as
+/// `src/profiles/github/tests.rs` tests it.
 struct Stamped {
     world: World,
     forge: Arc<FileForge>,
@@ -318,8 +317,7 @@ fn repo() -> GitHubRepo {
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
-/// `pull/<n>`, to the pull request driver, and every other to the fakes'
-/// (C.5).
+/// `pull/<n>`, to the pull request driver, and every other to the fakes'.
 struct Drivers<'a> {
     sessions: &'a dyn Driver,
     pulls: &'a Pulls,
@@ -362,7 +360,7 @@ impl Pause for Rounds {
 /// `main` on GitHub, taking pull requests with `conditions`, the lines of
 /// its `pull_requests` table. Its policy names signers `a` and `b`, so its
 /// records are on its remote, and this host signs as `a`, so it keeps
-/// `main` and takes its requests in (C.6; 137; design D28).
+/// `main` and takes its requests in.
 struct OnGitHub {
     f: Fakes,
     forge: Arc<FileForge>,
@@ -394,7 +392,8 @@ impl OnGitHub {
         OnGitHub::with_lines(kit, conditions, "")
     }
 
-    /// `main` testing only its longest combination (C.7 `batch`).
+    /// `main` testing only its longest combination, under
+    /// the policy's `batch`.
     fn batched(kit: &Kit, conditions: &str) -> OnGitHub {
         OnGitHub::with_lines(kit, conditions, "batch = true\n")
     }
@@ -402,7 +401,7 @@ impl OnGitHub {
     /// `main` with `lines` in its table beside its remote and time limit.
     fn with_lines(kit: &Kit, conditions: &str, lines: &str) -> OnGitHub {
         let g = OnGitHub::unled(kit, conditions, lines);
-        // This host keeps main: a round of it takes the lead (72, 137).
+        // This host keeps main: a round of it takes the lead.
         g.f.sluice().as_peer(peer("a")).step("main").unwrap();
         g
     }
@@ -467,9 +466,10 @@ impl OnGitHub {
         )
     }
 
-    /// `main` taking pull requests under a policy that names no signers,
-    /// so its records are each host's own and main is refused alone (137;
-    /// design D22); `extra` after its tables.
+    /// `main` taking pull requests under a policy that names no signers, so
+    /// its records are each host's own and main is refused alone
+    /// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`); `extra`
+    /// after its tables.
     fn unkept(kit: &Kit, extra: &str) -> OnGitHub {
         OnGitHub::under(
             kit,
@@ -590,8 +590,8 @@ impl OnGitHub {
         self.signers.locked().insert(name.into(), signer.into());
     }
 
-    /// Host `name` keeps main: a round of it takes the lead (72, 137). The
-    /// next commands run on it.
+    /// Host `name` keeps main: a round of it takes the lead. The next
+    /// commands run on it.
     fn leads(&self, name: &str) {
         self.be(name);
         let peer = self.host().peer.clone();
@@ -600,7 +600,7 @@ impl OnGitHub {
     }
 
     /// The pull requests into `main` this host follows, by number, as its
-    /// forge state keeps them (137); `null` where it keeps none.
+    /// forge state keeps them; `null` where it keeps none.
     fn follows(&self) -> Value {
         let path = self.host().dir.join("state/forge/follows/o/r/main.json");
         std::fs::read(path)
@@ -611,7 +611,7 @@ impl OnGitHub {
 
     /// This host's next follow of pull request `n` into `main` reads it
     /// from GitHub, as if no process of the host had read it within a
-    /// quarter of `discovery` (D4).
+    /// quarter of `discovery`.
     fn follow_due(&self, n: u64) {
         let path = self.host().dir.join("state/forge/follows/o/r/main.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -653,8 +653,7 @@ impl OnGitHub {
         self.hosts.locked().clear();
     }
 
-    /// The host main's records name as keeping it (72, 137; design D25);
-    /// `None` where none does.
+    /// The host main's records name as keeping it; `None` where none does.
     fn lead(&self) -> Option<String> {
         let snap = self.f.sluice().seams().state.read("main").unwrap();
         sluice_core::line::Line::load("main", snap)
@@ -734,7 +733,7 @@ impl OnGitHub {
     }
 
     /// The host's interval passes, so what it last read of a request it
-    /// follows is read again (136, design D4).
+    /// follows is read again.
     fn interval_passes(&self) {
         self.f
             .world
@@ -801,9 +800,8 @@ impl OnGitHub {
     }
 
     /// One round of `main`, its pull requests taken in first, the host's
-    /// interval past since it last asked GitHub, as the host process runs
-    /// a step: each cause its intake met, which a step says as a warning
-    /// (128; design D26).
+    /// interval past since it last asked GitHub, as the host process runs a
+    /// step: each cause its intake met, which a step says as a warning.
     fn round(&self) -> Vec<String> {
         self.f
             .world
@@ -1029,10 +1027,9 @@ impl OnGitHub {
 // pull-request-intake
 // ---------------------------------------------------------------------------
 
-/// S21, waiting for QA: approved and out of draft, it waits while
-/// `qa/approved` has not passed on its head; once it passes, the next
-/// round submits it, its agent the request's author where its body names
-/// none.
+/// Waiting for QA: approved and out of draft, it waits while `qa/approved`
+/// has not passed on its head; once it passes, the next round submits it,
+/// its agent the request's author where its body names none.
 #[test]
 fn waiting_for_qa() {
     support::in_kit(|kit| {
@@ -1071,10 +1068,11 @@ fn a_draft_waits() {
     });
 }
 
-/// S23: a pull request opened by hand, ready, is submitted by the next
-/// round with no `sluice submit` run for it, its agent the one its body
-/// names, from the place `pull/<n>` and the branch it was opened from
-/// (ADR 0025), with no path.
+/// A pull request opened by hand, ready, is submitted by the next round
+/// with no `sluice submit` run for it, its agent the one its body names,
+/// from the place `pull/<n>` and the branch it was opened from
+/// (`a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`),
+/// with no path.
 #[test]
 fn a_pull_request_opened_by_hand() {
     support::in_kit(|kit| {
@@ -1099,7 +1097,8 @@ fn a_pull_request_opened_by_hand() {
     });
 }
 
-/// C.7 `reviews`: an approval given on an earlier head does not count.
+/// The policy's `reviews`: an approval given on an earlier head
+/// does not count.
 #[test]
 fn reviews_on_an_older_head_do_not_count() {
     support::in_kit(|kit| {
@@ -1138,9 +1137,9 @@ fn a_forks_pull_request_is_never_submitted() {
     });
 }
 
-/// S22: a commit pushed to a submitted pull request withdraws its
-/// submission; it waits for its conditions on the new head, and is
-/// submitted again once they hold.
+/// A commit pushed to a submitted pull request withdraws its submission;
+/// it waits for its conditions on the new head, and is submitted again
+/// once they hold.
 #[test]
 fn a_new_commit_while_queued() {
     support::in_kit(|kit| {
@@ -1165,7 +1164,7 @@ fn a_new_commit_while_queued() {
     });
 }
 
-/// S24: a submitted pull request closed is withdrawn.
+/// A submitted pull request closed is withdrawn.
 #[test]
 fn closed_while_queued() {
     support::in_kit(|kit| {
@@ -1180,11 +1179,10 @@ fn closed_while_queued() {
     });
 }
 
-/// obsolete-combinations, "Closed while under test" (24, 67; design D24):
-/// the host keeps main and is testing a pull request's combination, and
-/// the request is closed; the round whose intake withdraws it drops its
-/// combination before reading any run, so main's records hold no
-/// combination with it, and its run is ended.
+/// Closed while under test: the host keeps main and is testing a pull
+/// request's combination, and the request is closed; the round whose intake
+/// withdraws it drops its combination before reading any run, so main's
+/// records hold no combination with it, and its run is ended.
 #[test]
 fn a_request_closed_under_test_drops_its_combination() {
     support::in_kit(|kit| {
@@ -1229,11 +1227,10 @@ fn blamed_then_retried() {
 }
 
 /// A blamed pull request left alone is never submitted again. Its check
-/// says it failed; one comment names the failed check, where its log is
-/// and how to submit again, pointing at the report; the report is one
-/// comment of its own (ADR 0044), which the `sluice` check carries, and
-/// the failed check has its own check. Output is posted only where the
-/// policy asks for it.
+/// says it failed; one comment names the failed check, where its log is and
+/// how to submit again, pointing at the report; the report is one comment
+/// of its own, which the `sluice` check carries, and the failed check has
+/// its own check. Output is posted only where the policy asks for it.
 #[test]
 fn blamed_and_left_alone() {
     support::in_kit(|kit| {
@@ -1288,9 +1285,10 @@ fn withdrawn_by_hand(g: &OnGitHub, name: &str) -> (u64, Rev) {
     (n, head)
 }
 
-/// Withdrawn by the operator, opened by hand (120, C.5): its conditions
-/// holding, no later round submits it; its check names the operator and
-/// how to bring it back, and no comment is left.
+/// Withdrawn by the operator, opened by hand: its conditions holding, no
+/// later round submits it; its check names the operator and how to bring it
+/// back, and no comment is left
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
 #[test]
 fn withdrawn_by_the_operator_opened_by_hand() {
     support::in_kit(|kit| {
@@ -1361,9 +1359,9 @@ fn withdrawn_by_the_operator_then_a_new_commit() {
     });
 }
 
-/// pull-request-status, edited not repeated (ADR 0044): one report
-/// comment, edited from testing to landed, its check passed; a further
-/// round, nothing reading differently, posts and edits nothing.
+/// Edited, not repeated: one report comment, edited from testing to landed,
+/// its check passed; a further round, nothing reading differently, posts
+/// and edits nothing.
 #[test]
 fn one_report_comment_edited_until_landed() {
     support::in_kit(|kit| {
@@ -1397,8 +1395,8 @@ fn one_report_comment_edited_until_landed() {
     });
 }
 
-/// S50 (118, 20): behind a blamed pull request, nothing of the failed
-/// combination is shown, and it lands.
+/// Behind a blamed pull request, nothing of the failed combination is
+/// shown, and it lands (`only-the-culprits-session-is-told-of-a-failure`).
 #[test]
 fn behind_a_blamed_pull_request_no_failure_is_shown() {
     support::in_kit(|kit| {
@@ -1430,9 +1428,9 @@ fn names_no_head(warned: &[String], n: u64) -> bool {
     })
 }
 
-/// S63 (128): GitHub serves no head for one of two pull requests opened by
-/// hand, the one it lists first, whose branch is gone. Each round names it
-/// and that it has no head, and the other is submitted; once its branch is
+/// GitHub serves no head for one of two pull requests opened by hand,
+/// the one it lists first, whose branch is gone. Each round names it and
+/// that it has no head, and the other is submitted; once its branch is
 /// pushed again, the next round submits it. Closed, one with no head is
 /// named no more.
 #[test]
@@ -1517,9 +1515,9 @@ fn a_request_whose_branch_moved_on_is_taken_in_at_its_apis_head() {
     });
 }
 
-/// 128: GitHub answers an error for one pull request's reviews. The round
-/// names it and its reviews, and submits the other, whose review holds;
-/// once its reviews can be read, the next round submits it.
+/// GitHub answers an error for one pull request's reviews. The round names
+/// it and its reviews, and submits the other, whose review holds; once its
+/// reviews can be read, the next round submits it.
 #[test]
 fn reviews_that_cannot_be_read_hold_no_other() {
     support::in_kit(|kit| {
@@ -1610,9 +1608,9 @@ fn a_conflict_seen_early() {
     });
 }
 
-/// 128: a draft whose head GitHub serves none of is only a draft. The
-/// round names it, submits the pull request that is ready, and posts the
-/// draft's check as a draft's, with no forecast.
+/// A draft whose head GitHub serves none of is only a draft. The round
+/// names it, submits the pull request that is ready, and posts the draft's
+/// check as a draft's, with no forecast.
 #[test]
 fn a_draft_whose_head_cannot_be_fetched_is_only_a_draft() {
     support::in_kit(|kit| {
@@ -1683,7 +1681,7 @@ fn submit_opens_then_updates_a_pull_request() {
     });
 }
 
-/// C.5 pull request: a bolt's branch submitted with no subject is titled
+/// The pull request of a bolt's branch submitted with no subject is titled
 /// by its name, never by its first commit, its proposal's.
 #[test]
 fn a_bolt_submitted_with_no_subject_is_titled_by_its_branch() {
@@ -1702,8 +1700,8 @@ fn a_bolt_submitted_with_no_subject_is_titled_by_its_branch() {
     });
 }
 
-/// C.5 pull request: a session submitted with a subject is titled by it,
-/// as written.
+/// The pull request of a session submitted with a subject is titled by
+/// it, as written.
 #[test]
 fn a_session_submitted_with_a_subject_is_titled_by_it() {
     support::in_kit(|kit| {
@@ -1722,8 +1720,8 @@ fn a_session_submitted_with_a_subject_is_titled_by_it() {
     });
 }
 
-/// C.5 pull request: whatever titles it, the description holds every
-/// commit's message whole, oldest first, and the title is neither's.
+/// Whatever titles a pull request, its description holds every commit's
+/// message whole, oldest first, and the title is neither's.
 #[test]
 fn the_description_still_carries_the_commits() {
     support::in_kit(|kit| {
@@ -1742,8 +1740,8 @@ fn the_description_still_carries_the_commits() {
     });
 }
 
-/// C.5 pull request: sluice opened the request titled by its branch; a
-/// new head submitted with a subject retitles it.
+/// sluice opened the pull request titled by its branch; a new head
+/// submitted with a subject retitles it.
 #[test]
 fn a_new_head_with_a_subject_retitles_it() {
     support::in_kit(|kit| {
@@ -1765,8 +1763,8 @@ fn a_new_head_with_a_subject_retitles_it() {
     });
 }
 
-/// C.5 pull request: a new head submitted with no subject leaves the
-/// title as it is, and asks nothing of who opened it.
+/// A new head submitted with no subject leaves the pull request's title as
+/// it is, and asks nothing of who opened it.
 #[test]
 fn a_new_head_with_no_subject_keeps_the_title() {
     support::in_kit(|kit| {
@@ -1801,8 +1799,8 @@ fn opened_by(g: &OnGitHub, author: &str, name: &str, message: &str, title: &str)
     (w, n)
 }
 
-/// C.5 pull request: a request sluice opened while it titled them by the
-/// first commit is retitled by the next subject, which asks who opened it.
+/// A pull request sluice opened while it titled them by the first commit is
+/// retitled by the next subject, which asks who opened it.
 #[test]
 fn a_request_opened_before_titles_changed_is_retitled() {
     support::in_kit(|kit| {
@@ -1819,9 +1817,9 @@ fn a_request_opened_before_titles_changed_is_retitled() {
     });
 }
 
-/// 120: a request a person opened keeps their title, whatever the subject;
-/// the submit still writes its description and marks it ready at the head
-/// submitted.
+/// A request a person opened keeps their title, whatever the
+/// subject; the submit still writes its description and marks it
+/// ready at the head submitted.
 #[test]
 fn a_subject_on_a_request_opened_by_hand_leaves_its_title() {
     support::in_kit(|kit| {
@@ -1866,9 +1864,9 @@ fn landing_message(g: &OnGitHub, sub: &Value) -> String {
         .message(&Rev::new(sub["landed_as"].as_str().expect("landed")))
 }
 
-/// 23, 118: a request a submit opened with a subject is taken with its
-/// title as the submission's subject, so its landing commit names the
-/// work by it, its trailers still naming the request's place.
+/// A request a submit opened with a subject is taken with its title as the
+/// submission's subject, so its landing commit names the work by it, its
+/// trailers still naming the request's place.
 #[test]
 fn a_request_sluice_opened_with_a_subject_lands_named_by_it() {
     support::in_kit(|kit| {
@@ -1892,8 +1890,7 @@ fn a_request_sluice_opened_with_a_subject_lands_named_by_it() {
     });
 }
 
-/// 23, 120: a request a person opened lands named by the title they
-/// gave it.
+/// A request a person opened lands named by the title they gave it.
 #[test]
 fn a_request_a_person_opened_lands_named_by_its_title() {
     support::in_kit(|kit| {
@@ -2001,8 +1998,7 @@ fn a_new_commit_submitted_again_is_described() {
 }
 
 /// Submitted again at the same head: the second submit does not edit the
-/// pull request; the request stands there, so the submit answers with it
-/// (record 0065).
+/// pull request; the request stands there, so the submit answers with it.
 #[test]
 fn submitted_again_at_the_same_head_edits_nothing() {
     support::in_kit(|kit| {
@@ -2019,10 +2015,11 @@ fn submitted_again_at_the_same_head_edits_nothing() {
     });
 }
 
-/// The crew #127/#128 case (120, S56): a pull request a submit opened is
-/// queued, and a commit no submit pushed moves its head. Its submission is
-/// withdrawn, sluice marks it a draft, and no round submits it in its
-/// agent's name, whatever its conditions.
+/// The crew #127/#128 case: a pull request a submit opened is queued, and a
+/// commit no submit pushed moves its head. Its submission is withdrawn,
+/// sluice marks it a draft, and no round submits it in its agent's name,
+/// whatever its conditions
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
 #[test]
 fn a_new_head_no_submit_pushed() {
     support::in_kit(|kit| {
@@ -2099,9 +2096,9 @@ fn held_then_marked_ready_by_a_person() {
 
 /// Held when it cannot be marked a draft: GitHub refuses the draft, and no
 /// round submits the pull request; each round says it waits for the next
-/// submit and that GitHub would not mark it a draft, in GitHub's words
-/// (128, design D26), its check says it waits for the next submit, and
-/// each asking tries the draft again, until one is taken.
+/// submit and that GitHub would not mark it a draft, in GitHub's words, its
+/// check says it waits for the next submit, and each asking tries the draft
+/// again, until one is taken.
 #[test]
 fn held_when_github_refuses_the_draft() {
     support::in_kit(|kit| {
@@ -2165,7 +2162,8 @@ fn no_wait_then_status() {
 
 /// Waiting for a review: `--status --json` names the pull request's head,
 /// that it is no draft, what a submit from the worktree would send and the
-/// wait that follows it (record 0130), beside its number, branch and state.
+/// wait that follows it (`a-pull-requests-wait-is-named-by-its-number`),
+/// beside its number, branch and state.
 #[test]
 fn status_names_the_head_waiting_for_a_review() {
     support::in_kit(|kit| {
@@ -2203,9 +2201,9 @@ fn status_names_a_draft() {
     });
 }
 
-/// Record 0065: a pull request sent back as a draft stands no more, so a
-/// submit again with nothing committed marks the request ready for review
-/// at that head, and intake takes that head again.
+/// A pull request sent back as a draft stands no more, so a submit again
+/// with nothing committed marks the request ready for review at that head,
+/// and intake takes that head again.
 #[test]
 fn run_again_marks_a_draft_ready() {
     support::in_kit(|kit| {
@@ -2229,8 +2227,8 @@ fn run_again_marks_a_draft_ready() {
 /// No wait, its conditions hold: the submit answers with the submission
 /// sluice took the pull request in as, from its checkout `pull/<n>` at the
 /// head pushed, with the pull request and the wait that follows it beside
-/// it (record 0130); `sluice wait <id>` follows that submission to its
-/// landing.
+/// it (`a-pull-requests-wait-is-named-by-its-number`); `sluice wait <id>`
+/// follows that submission to its landing.
 #[test]
 fn no_wait_answers_with_its_submission() {
     support::in_kit(|kit| {
@@ -2265,9 +2263,10 @@ fn no_wait_answers_with_its_submission() {
     });
 }
 
-/// No wait, waiting for a review: the submit answers with the pull request,
-/// what it waits for and the wait that follows it (record 0130), and
-/// nothing of it is queued.
+/// No wait, waiting for a review: the submit answers with the pull
+/// request, what it waits for and the wait that follows it
+/// (`a-pull-requests-wait-is-named-by-its-number`), and nothing of
+/// it is queued.
 #[test]
 fn no_wait_waiting_for_a_review_answers_with_the_pull_request() {
     support::in_kit(|kit| {
@@ -2286,9 +2285,9 @@ fn no_wait_waiting_for_a_review_answers_with_the_pull_request() {
     });
 }
 
-/// pull-request-submit, "No wait, in words, waiting for a review": after
-/// the pull request's state, the submit says the wait that follows it, on
-/// the last line, and exits 0 (record 0130 D4).
+/// No wait, in words, waiting for a review: after the pull request's
+/// state, the submit says the wait that follows it, on the last line, and
+/// exits 0 (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn no_wait_waiting_for_a_review_names_its_wait_in_words() {
     support::in_kit(|kit| {
@@ -2309,7 +2308,8 @@ fn no_wait_waiting_for_a_review_names_its_wait_in_words() {
 
 /// No wait, in words: after the line naming the pull request opened, the
 /// submission it was taken in as and what is queued ahead of it, then the
-/// wait that follows the pull request (record 0130).
+/// wait that follows the pull request
+/// (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn no_wait_says_its_submission() {
     support::in_kit(|kit| {
@@ -2335,9 +2335,9 @@ fn no_wait_says_its_submission() {
     });
 }
 
-/// ADR 0041: `sluice wait <branch>` follows this worktree's pull request,
-/// out of time with the document `--status` prints; `sluice wait <n>`
-/// takes the pull requests in before each round, and lands it.
+/// `sluice wait <branch>` follows this worktree's pull request, out of time
+/// with the document `--status` prints; `sluice wait <n>` takes the pull
+/// requests in before each round, and lands it.
 #[test]
 fn wait_follows_a_pull_request() {
     support::in_kit(|kit| {
@@ -2370,11 +2370,11 @@ fn wait_follows_a_pull_request() {
     });
 }
 
-/// submission-wait, "Out of time, waiting for a review, in words": the
-/// agent's pull request waits for a review, and `sluice wait main
-/// --timeout 2s` for its worktree exits 5, its last line naming the wait
-/// that follows the request by its number, never one that reads the
-/// folder it runs in (record 0130).
+/// Out of time, waiting for a review, in words: the agent's pull
+/// request waits for a review, and `sluice wait main --timeout 2s`
+/// for its worktree exits 5, its last line naming the wait that
+/// follows the request by its number, never one that reads the folder
+/// it runs in (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn out_of_time_waiting_for_a_review_names_its_wait() {
     support::in_kit(|kit| {
@@ -2394,7 +2394,7 @@ fn out_of_time_waiting_for_a_review_names_its_wait() {
 }
 
 // ---------------------------------------------------------------------------
-// group-submit (125)
+// several heads submitted as one act
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
@@ -2492,10 +2492,9 @@ fn a_group_submit_opens_every_pull_request_marked() {
     });
 }
 
-/// 125: two worktrees submitted with a subject each: each pull request is
-/// opened titled by its own, in the worktrees' order; submitted again
-/// with the subjects the other way round, each sluice opened takes its
-/// new one.
+/// Two worktrees submitted with a subject each: each pull request is opened
+/// titled by its own, in the worktrees' order; submitted again with the
+/// subjects the other way round, each sluice opened takes its new one.
 #[test]
 fn two_requests_two_subjects() {
     support::in_kit(|kit| {
@@ -2534,8 +2533,8 @@ fn two_requests_two_subjects() {
     });
 }
 
-/// 125: two worktrees submitted with no subject: each pull request is
-/// titled by its own branch.
+/// Two worktrees submitted with no subject: each pull request is titled by
+/// its own branch.
 #[test]
 fn two_requests_no_subjects() {
     support::in_kit(|kit| {
@@ -2658,10 +2657,10 @@ fn a_group_submit_answers_with_each_submission_in_json() {
     });
 }
 
-/// group-submit, "No wait, every condition holding" and "No wait, in
-/// words": under `--json`, each item of `submissions` holds its `id`, its
-/// pull request and the wait that follows that pull request; in words,
-/// the act says each wait on a line of its own (record 0130 D4).
+/// No wait, every condition holding, as JSON and in words: under `--json`,
+/// each item of `submissions` holds its `id`, its pull request and the wait
+/// that follows that pull request; in words, the act says each wait on a
+/// line of its own (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_group_act_names_each_pull_requests_wait() {
     support::in_kit(|kit| {
@@ -3126,7 +3125,8 @@ fn one_of_a_group_closed_holds_the_rest() {
 /// and sluice marks the second a draft; the first and third are tested
 /// without it and land, and no round submits the second again. Its
 /// worktree's `sluice submit main` marks it ready at its new head, one of
-/// no group, and it is submitted again alone and lands (120, 125).
+/// no group, and it is submitted again alone and lands
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
 #[test]
 fn one_of_a_group_on_a_new_head_is_withdrawn_alone() {
     support::in_kit(|kit| {
@@ -3192,7 +3192,7 @@ fn one_of_a_group_on_a_new_head_is_withdrawn_alone() {
 }
 
 // ---------------------------------------------------------------------------
-// request-intake-host: one host takes a branch's requests in (137)
+// one host takes a branch's requests in
 // ---------------------------------------------------------------------------
 
 /// sluice's check on a pull request's head as host B posts it while B
@@ -3243,10 +3243,9 @@ impl OnGitHub {
     }
 }
 
-/// request-intake-host, "Records on the remote": another host keeps main,
-/// its lease not passed by this host's observation, and a `sluice wait` on
-/// this host asks GitHub nothing about main's open pull requests and runs
-/// no round of main.
+/// Records on the remote: another host keeps main, its lease not passed by
+/// this host's observation, and a `sluice wait` on this host asks GitHub
+/// nothing about main's open pull requests and runs no round of main.
 #[test]
 fn records_on_the_remote_only_the_lead_asks() {
     support::in_kit(|kit| {
@@ -3264,10 +3263,10 @@ fn records_on_the_remote_only_the_lead_asks() {
     });
 }
 
-/// request-intake-host, "Two hosts beside the keeper" (120, 137; design
-/// D24): host A keeps main and takes `#1` in; hosts B and C each pass main
-/// ten times while its combination is tested, and it lands as the one
-/// submission A took in, main's records holding no other of it.
+/// Two hosts beside the keeper: host A keeps main and takes `#1` in; hosts
+/// B and C each pass main ten times while its combination is tested, and
+/// it lands as the one submission A took in, main's records holding no
+/// other of it.
 #[test]
 fn a_request_keeps_one_number_while_other_hosts_pass() {
     support::in_kit(|kit| {
@@ -3295,9 +3294,8 @@ fn a_request_keeps_one_number_while_other_hosts_pass() {
     });
 }
 
-/// request-intake-host, "Another host keeps it": host B keeps main, and
-/// host A's step takes nothing in and asks GitHub nothing of main's open
-/// pull requests (137; design D21).
+/// Another host keeps it: host B keeps main, and host A's step takes
+/// nothing in and asks GitHub nothing of main's open pull requests.
 #[test]
 fn another_host_keeps_main_and_this_hosts_step_takes_nothing_in() {
     support::in_kit(|kit| {
@@ -3317,14 +3315,13 @@ fn another_host_keeps_main_and_this_hosts_step_takes_nothing_in() {
     });
 }
 
-/// 136: a waiting `sluice wait main` that follows its pull request for a
-/// minute of the clock, nothing on the host moving, reads the request
-/// from GitHub no more often than once in a quarter of the host's
-/// interval: four times, at most. The host's interval has passed as it
-/// begins, so its first pass asks for main's pull requests at the wait's
-/// own time, and its last finds nothing due however long the commands
-/// before it took: deneb, 2026-11-18, main at 15b5cf173, its last passes
-/// asking again.
+/// A waiting `sluice wait main` that follows its pull request for a minute
+/// of the clock, nothing on the host moving, reads the request from GitHub
+/// no more often than once in a quarter of the host's interval: four times,
+/// at most. The host's interval has passed as it begins, so its first pass
+/// asks for main's pull requests at the wait's own time, and its last finds
+/// nothing due however long the commands before it took: deneb, 2026-11-18,
+/// main at 15b5cf173, its last passes asking again.
 #[test]
 fn a_wait_reads_its_pull_request_once_in_a_quarter_of_the_interval() {
     support::in_kit(|kit| {
@@ -3386,9 +3383,8 @@ fn a_submit_that_does_not_wait_fails_at_once_on_the_pause() {
     });
 }
 
-/// The forge-allowance spec's "A landing during the pause" and "Said
-/// once": `sluice run` under a pause lands a combination that passed and
-/// says the pause once.
+/// A landing during the pause, said once: `sluice run` under a pause lands
+/// a combination that passed and says the pause once.
 #[test]
 fn a_round_lands_through_the_pause_and_says_it_once() {
     support::in_kit(|kit| {
@@ -3454,11 +3450,10 @@ impl OnGitHub {
     }
 }
 
-/// request-intake-host, "An older hand-over" (120; record 0088 as amended;
-/// design D24): main's records hold a submission an older sluice withdrew
-/// in a hand-over to host B; the host that keeps main reads it as holding
-/// no request and takes the pull request in again at its head, with no
-/// draft made.
+/// An older hand-over: main's records hold a submission an older sluice
+/// withdrew in a hand-over to host B; the host that keeps main reads it as
+/// holding no request and takes the pull request in again at its head, with
+/// no draft made.
 #[test]
 fn an_older_hand_over_carried_onto_the_remote_is_taken_in_again() {
     support::in_kit(|kit| {
@@ -3474,10 +3469,10 @@ fn an_older_hand_over_carried_onto_the_remote_is_taken_in_again() {
     });
 }
 
-/// request-intake-host, "A wait on an older hand-over" (120; core.48;
-/// record 0100; design D24): `sluice wait <id>` on a submission an older
-/// sluice withdrew in a hand-over follows its pull request rather than
-/// ending withdrawn.
+/// A wait on an older hand-over: `sluice wait <id>` on a submission an
+/// older sluice withdrew in a hand-over follows its pull request rather
+/// than ending withdrawn
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_wait_on_an_older_hand_over_follows_its_pull_request() {
     support::in_kit(|kit| {
@@ -3497,11 +3492,10 @@ fn a_wait_on_an_older_hand_over_follows_its_pull_request() {
     });
 }
 
-/// request-intake-host, "Read at its pace": a wait on host A follows its
-/// pull request, which host B takes in, for a minute with `discovery` at
-/// sixty seconds; it reads the request and its check from GitHub no more
-/// than four times each, finds its request by the list once, and runs no
-/// intake and no round.
+/// Read at its pace: a wait on host A follows its pull request, which host
+/// B takes in, for a minute with `discovery` at sixty seconds; it reads the
+/// request and its check from GitHub no more than four times each, finds
+/// its request by the list once, and runs no intake and no round.
 #[test]
 fn a_wait_across_hosts_reads_at_its_pace() {
     support::in_kit(|kit| {
@@ -3531,10 +3525,10 @@ fn a_wait_across_hosts_reads_at_its_pace() {
     });
 }
 
-/// request-intake-host, "Submitted here, taken in there": host B keeps
-/// main, and a submit on host A that does not wait opens a pull request;
-/// A's follows name it at its head, and A's next round asks GitHub nothing
-/// of main's open pull requests and takes nothing in.
+/// Submitted here, taken in there: host B keeps main, and a submit on host
+/// A that does not wait opens a pull request; A's follows name it at its
+/// head, and A's next round asks GitHub nothing of main's open pull
+/// requests and takes nothing in.
 #[test]
 fn submitted_here_taken_in_there() {
     support::in_kit(|kit| {
@@ -3556,10 +3550,10 @@ fn submitted_here_taken_in_there() {
     });
 }
 
-/// request-intake-host, "Merged" and "Landed on another host": host A
-/// follows the pull request its submit opened, host B takes it in and
-/// lands it, and A's wait on its worktree reads it merged: it says it
-/// landed, exits 0, and A's follows name it no longer.
+/// Merged, and landed on another host: host A follows the pull request its
+/// submit opened, host B takes it in and lands it, and A's wait on its
+/// worktree reads it merged: it says it landed, exits 0, and A's follows
+/// name it no longer.
 #[test]
 fn landed_on_another_host() {
     support::in_kit(|kit| {
@@ -3577,11 +3571,10 @@ fn landed_on_another_host() {
     });
 }
 
-/// request-intake-host, "Blamed on another host": B's round blames a pull
-/// request a person opened from A's worktree's branch, which no submit
-/// holds, so sluice's check on its head concludes as a failure naming the
-/// blamed check, and A's wait exits as a failed submission does, naming
-/// what the check names.
+/// Blamed on another host: B's round blames a pull request a person opened
+/// from A's worktree's branch, which no submit holds, so sluice's check on
+/// its head concludes as a failure naming the blamed check, and A's wait
+/// exits as a failed submission does, naming what the check names.
 #[test]
 fn blamed_on_another_host() {
     support::in_kit(|kit| {
@@ -3609,11 +3602,10 @@ fn blamed_on_another_host() {
     });
 }
 
-/// request-intake-host, "GitHub keeps a run completed": GitHub shows
-/// sluice's run on the head of host A's pull request completed as a
-/// failure from an earlier blame, while its block now reads it taken in
-/// and under test on B. A's wait reads it under test and does not end
-/// (D6), and A takes nothing in.
+/// GitHub keeps a run completed: GitHub shows sluice's run on the head of
+/// host A's pull request completed as a failure from an earlier blame,
+/// while its block now reads it taken in and under test on B. A's wait
+/// reads it under test and does not end, and A takes nothing in.
 #[test]
 fn a_run_github_keeps_completed_reads_by_its_block() {
     support::in_kit(|kit| {
@@ -3643,11 +3635,11 @@ fn a_run_github_keeps_completed_reads_by_its_block() {
     });
 }
 
-/// submission-wait, "Out of time, held on another host": host B holds host
-/// A's pull request as submission 1406, and A's `sluice wait main
-/// --timeout 2s --json` for its worktree exits 5, naming the request, the
-/// host that takes it in, the queue B's check carries, and the wait that
-/// follows the request by its number, never B's 1406 (record 0130).
+/// Out of time, held on another host: host B holds host A's pull request as
+/// submission 1406, and A's `sluice wait main --timeout 2s --json` for its
+/// worktree exits 5, naming the request, the host that takes it in, the
+/// queue B's check carries, and the wait that follows the request by its
+/// number, never B's 1406 (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn out_of_time_queued_on_the_other_host() {
     support::in_kit(|kit| {
@@ -3684,13 +3676,13 @@ fn out_of_time_queued_on_the_other_host() {
     });
 }
 
-/// submission-wait, "Held on another host, out of time" and "Landed on
-/// another host": host B holds host A's pull request as submission 1406,
-/// and `sluice wait main --pull-request <n> --timeout 2s --json`, from no
-/// worktree, exits 5, naming the request, the host that takes it in, B's
-/// queue and the wait itself, with no `id`. Once B lands it and GitHub
-/// shows it merged, the same wait prints it landed and exits 0 (record
-/// 0130 D2).
+/// Held on another host, out of time, then landed there: host B
+/// holds host A's pull request as submission 1406, and `sluice
+/// wait main --pull-request <n> --timeout 2s --json`, from no
+/// worktree, exits 5, naming the request, the host that takes it
+/// in, B's queue and the wait itself, with no `id`. Once B lands
+/// it and GitHub shows it merged, the same wait prints it landed
+/// and exits 0 (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host() {
     support::in_kit(|kit| {
@@ -3728,11 +3720,11 @@ fn a_wait_by_pull_request_from_the_main_checkout_follows_it_on_another_host() {
     });
 }
 
-/// pull-request-submit, "No wait, another host takes it in": host B keeps
-/// main and takes its pull requests in, and `sluice submit main --no-wait
-/// --json` on host A answers with the pull request, its state, the host
-/// that takes it in and the wait that follows it, with no `id`. That wait
-/// follows the request to the landing B gives it (record 0130).
+/// No wait, another host takes it in: host B keeps main and takes its pull
+/// requests in, and `sluice submit main --no-wait --json` on host A answers
+/// with the pull request, its state, the host that takes it in and the wait
+/// that follows it, with no `id`. That wait follows the request to the
+/// landing B gives it (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn no_wait_on_a_host_that_does_not_take_it_in_names_its_wait() {
     support::in_kit(|kit| {
@@ -3765,10 +3757,10 @@ fn no_wait_on_a_host_that_does_not_take_it_in_names_its_wait() {
     });
 }
 
-/// submission-wait, "The status a submit reads": `sluice submit main
-/// --status --json` in the worktree gives the request's head, its draft
-/// mark, the host that takes it in and the check's queue beside the
-/// request, its branch and its state.
+/// The status a submit reads: `sluice submit main --status --json` in
+/// the worktree gives the request's head, its draft mark, the host
+/// that takes it in and the check's queue beside the request, its
+/// branch and its state.
 #[test]
 fn the_status_a_submit_reads_across_hosts() {
     support::in_kit(|kit| {
@@ -3824,13 +3816,12 @@ impl<F: Fn(usize)> Pause for Then<F> {
     }
 }
 
-/// submission-wait, "Its words": `sluice wait main` on host A follows its
-/// pull request while host B holds it as submission 1406, with `discovery`
-/// at ten seconds, so each pass reads it again. It says once that the
-/// request is submission 1406 on `b`, taken in by `b`, and not again over
-/// the reads that find the same; once B holds it as 1407, it says so,
-/// once. The check's own first line, which says the same, is not said
-/// beside it.
+/// Its words: `sluice wait main` on host A follows its pull request while
+/// host B holds it as submission 1406, with `discovery` at ten seconds, so
+/// each pass reads it again. It says once that the request is submission
+/// 1406 on `b`, taken in by `b`, and not again over the reads that find the
+/// same; once B holds it as 1407, it says so, once. The check's own first
+/// line, which says the same, is not said beside it.
 #[test]
 fn a_waits_words_across_hosts() {
     support::in_kit(|kit| {
@@ -3859,11 +3850,11 @@ fn a_waits_words_across_hosts() {
     });
 }
 
-/// submission-wait, "Not yet taken in": host B keeps main, and B's check on
-/// the head of host A's pull request says it needs one review; A's `sluice
-/// wait main --timeout 2s --json` exits 5, its queue not taken in and
-/// waiting for the review, taken in by B. Without `--json`, it says once
-/// that the request waits to be taken in by B.
+/// Not yet taken in: host B keeps main, and B's check on the head of host
+/// A's pull request says it needs one review; A's `sluice wait main
+/// --timeout 2s --json` exits 5, its queue not taken in and waiting for the
+/// review, taken in by B. Without `--json`, it says once that the request
+/// waits to be taken in by B.
 #[test]
 fn not_yet_taken_in_across_hosts() {
     support::in_kit(|kit| {
@@ -3916,9 +3907,8 @@ fn not_yet_taken_in_across_hosts() {
 }
 
 impl OnGitHub {
-    /// A pass of this host's host process, which reads the pull requests
-    /// it follows from GitHub, as one does before it answers a read (137,
-    /// design D5).
+    /// A pass of this host's host process, which reads the pull requests it
+    /// follows from GitHub, as one does before it answers a read.
     fn pass(&self) {
         let (code, out) = self.sluice(&["run", "--rounds", "1"]);
         assert_eq!(code, 0, "{out}");
@@ -3953,11 +3943,11 @@ fn row_of(doc: &Value, n: u64) -> &Value {
     &rows[0]
 }
 
-/// request-intake-host, "Queued on the other host": host B holds host A's
-/// pull request as submission 1406 behind `#10`'s 1405. `sluice status
-/// main --json` on A gives the host that takes it in, and a row for the
-/// request whose queue names 1406, queued, behind 1405 and `#10`; its
-/// words name B and the submission there.
+/// Queued on the other host: host B holds host A's pull request as
+/// submission 1406 behind `#10`'s 1405. `sluice status main --json` on A
+/// gives the host that takes it in, and a row for the request whose
+/// queue names 1406, queued, behind 1405 and `#10`; its words name B and
+/// the submission there.
 #[test]
 fn queued_on_the_other_host() {
     support::in_kit(|kit| {
@@ -4013,10 +4003,9 @@ fn queued_on_the_other_host() {
     });
 }
 
-/// request-intake-host, "Waiting for a review there": host B keeps main,
-/// and B's check on host A's pull request says it needs one review.
-/// `sluice status main` on A names B, and says the request waits to be
-/// taken in, needing 1 review.
+/// Waiting for a review there: host B keeps main, and B's check on host A's
+/// pull request says it needs one review. `sluice status main` on A names
+/// B, and says the request waits to be taken in, needing 1 review.
 #[test]
 fn waiting_for_a_review_there() {
     support::in_kit(|kit| {
@@ -4057,11 +4046,11 @@ fn waiting_for_a_review_there() {
     });
 }
 
-/// request-intake-host, "No check on its head yet": host B keeps main,
-/// and host A's submit has just pushed a new head to its pull request, on
-/// which no `sluice` check stands. `sluice status main --json` on A gives
-/// the request at its new head with a `queue` of `null`, and its words say
-/// it waits to be taken in by B.
+/// No check on its head yet: host B keeps main, and host A's submit has
+/// just pushed a new head to its pull request, on which no `sluice` check
+/// stands. `sluice status main --json` on A gives the request at its new
+/// head with a `queue` of `null`, and its words say it waits to be taken
+/// in by B.
 #[test]
 fn no_check_on_its_head_yet() {
     support::in_kit(|kit| {
@@ -4084,12 +4073,12 @@ fn no_check_on_its_head_yet() {
     });
 }
 
-/// request-intake-host, "The keeper and the check name different hosts":
-/// host C keeps main, while sluice's check on host A's pull request,
-/// posted by host B, still names submission 1406 there. `sluice status
-/// main --json` on A gives `taken_in_by` naming C and the request's queue
-/// naming B and 1406, and its words say both (design D25). C signs as the
-/// policy's signer `b`, so main accepts it (137; record 0122, design D8).
+/// The keeper and the check name different hosts: host C keeps main,
+/// while sluice's check on host A's pull request, posted by host B,
+/// still names submission 1406 there. `sluice status main --json` on A
+/// gives `taken_in_by` naming C and the request's queue naming B and
+/// 1406, and its words say both. C signs as the policy's signer `b`, so
+/// main accepts it.
 #[test]
 fn the_keeper_and_the_check_name_different_hosts() {
     support::in_kit(|kit| {
@@ -4124,10 +4113,10 @@ fn the_keeper_and_the_check_name_different_hosts() {
     });
 }
 
-/// request-intake-host, "Merged", read by status: host A follows its pull
-/// request, which host B holds, and GitHub marks it merged. A's `sluice
-/// status main` says it landed, once: A's follows name it no longer, and
-/// the next status shows no row for it.
+/// Merged, read by status: host A follows its pull request, which host B
+/// holds, and GitHub marks it merged. A's `sluice status main` says it
+/// landed, once: A's follows name it no longer, and the next status shows
+/// no row for it.
 #[test]
 fn a_status_says_a_merged_request_landed_once() {
     support::in_kit(|kit| {
@@ -4150,7 +4139,7 @@ fn a_status_says_a_merged_request_landed_once() {
 }
 
 // ---------------------------------------------------------------------------
-// a submission whose work lands elsewhere (122, 5; record 0100)
+// a submission whose work lands elsewhere
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
@@ -4178,10 +4167,11 @@ impl OnGitHub {
     }
 }
 
-/// 122, 5; pull-request-intake, "Landed by another queue": a submitted pull
-/// request another queue of `main` lands, under test here, leaves GitHub's
-/// open list as merged; its submission here is landed as that landing,
-/// never withdrawn, its run ended, and a wait on it exits 0.
+/// Landed by another queue: a submitted pull request another
+/// queue of `main` lands, under test here, leaves GitHub's open
+/// list as merged; its submission here is landed as that
+/// landing, never withdrawn, its run ended, and a wait on it
+/// exits 0 (`a-landing-stands-once-the-branch-holds-its-work`).
 #[test]
 fn landed_by_another_queue_while_queued() {
     support::in_kit(|kit| {
@@ -4219,10 +4209,11 @@ fn landed_by_another_queue_while_queued() {
     });
 }
 
-/// 122: a submission withdrawn whose work the branch then took, as a copy
-/// whose intake withdrew a request another queue landed left its records,
-/// is reported landed as the commit that landed it, by `sluice wait <id>`
-/// and by `sluice wait main` for its worktree, never as withdrawn.
+/// A submission withdrawn whose work the branch then took, as a copy whose
+/// intake withdrew a request another queue landed left its records, is
+/// reported landed as the commit that landed it, by `sluice wait <id>` and
+/// by `sluice wait main` for its worktree, never as withdrawn
+/// (`a-landing-stands-once-the-branch-holds-its-work`).
 #[test]
 fn a_withdrawn_submission_whose_work_landed_is_reported_landed() {
     support::in_kit(|kit| {
@@ -4255,12 +4246,12 @@ fn a_withdrawn_submission_whose_work_landed_is_reported_landed() {
     });
 }
 
-/// 122; record 0100 D5: `sluice wait main` follows a pull request this host
-/// took in; another queue then lands it, and GitHub reads it closed, with
-/// no fetch of `main` on this host since the wait began. The wait reads the
-/// closed request against `main` as a round reads it, from its remote: it
-/// says landed as the commit that landed it and exits 0, never closed
-/// without landing.
+/// `sluice wait main` follows a pull request this host took in; another
+/// queue then lands it, and GitHub reads it closed, with no fetch of `main`
+/// on this host since the wait began. The wait reads the closed request
+/// against `main` as a round reads it, from its remote: it says landed as
+/// the commit that landed it and exits 0, never closed without landing
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch() {
     support::in_kit(|kit| {
@@ -4291,9 +4282,9 @@ fn a_wait_beside_a_driver_reads_a_request_another_queue_landed_from_the_branch()
     });
 }
 
-/// 5, 120: the operator's withdrawal of a hand-opened pull request's
-/// submission rests it on its head, open and ready: no work of it goes
-/// on, so a wait on it exits 4 at once.
+/// The operator's withdrawal of a hand-opened pull request's submission
+/// rests it on its head, open and ready: no work of it goes on, so a wait
+/// on it exits 4 at once.
 #[test]
 fn a_wait_on_a_request_the_operator_withdrew_exits_withdrawn() {
     support::in_kit(|kit| {
@@ -4312,10 +4303,11 @@ fn a_wait_on_a_request_the_operator_withdrew_exits_withdrawn() {
     });
 }
 
-/// 67, 122; record 0100 D2, D4: a wait on a pull request's submission its
-/// own submit withdrew for a new head follows the request to the
-/// submission of that head, and ends with its own submission landed by
-/// that one's landing, naming it in `carried_by`.
+/// A wait on a pull request's submission its own submit withdrew for a
+/// new head follows the request to the submission of that head
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`), and
+/// ends with its own submission landed by that one's landing, naming
+/// it in `carried_by`.
 #[test]
 fn a_wait_follows_the_new_head_its_submit_withdrew_it_for() {
     support::in_kit(|kit| {
@@ -4351,14 +4343,16 @@ fn a_wait_follows_the_new_head_its_submit_withdrew_it_for() {
     });
 }
 
-/// 67, 120; record 0100 D2, D3: a pull request closed on the new head that
-/// carries a withdrawn submission's work, before that head lands, ends the
-/// withdrawn submission's wait withdrawn, exit 4, its own record naming the
-/// request closed in `carried_by`. What the submit read of the request
-/// stays the wait's for a quarter of the host's interval, here the whole
-/// test, and is read again once the request's entry moved (rule core.32):
-/// the closing that withdrew the new head decides the wait, never the
-/// submit's read of the request open.
+/// A pull request closed on the new head that carries a withdrawn
+/// submission's work, before that head lands, ends the withdrawn
+/// submission's wait withdrawn, exit 4, its own record naming the request
+/// closed in `carried_by`
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`). What the
+/// submit read of the request stays the wait's for a quarter of the host's
+/// interval, here the whole test, and is read again once the request's
+/// entry moved, since sluice asks the forge only what could have moved: the
+/// closing that withdrew the new head decides the wait, never the submit's
+/// read of the request open.
 #[test]
 fn a_wait_exits_withdrawn_when_the_request_carrying_its_work_closes() {
     support::in_kit(|kit| {
@@ -4393,8 +4387,8 @@ fn a_wait_exits_withdrawn_when_the_request_carrying_its_work_closes() {
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
-    /// 51, D13: submission `id`'s `delivery`, as `sluice status <id>
-    /// --json` gives it; null where it has none.
+    /// Submission `id`'s `delivery`, as `sluice status <id> --json` gives
+    /// it; null where it has none.
     fn delivery(&self, id: &Value) -> Value {
         let (code, out) = self.sluice(&["status", &id.to_string(), "--json"]);
         assert_eq!(code, 0, "{out}");
@@ -4422,9 +4416,9 @@ impl OnGitHub {
 /// A pull request held for its submitter says so: one a waiting submit
 /// opened, blamed, is a draft whose check reads "waiting: the next submit",
 /// naming the next submit from its branch and the ready mark; GitHub keeps
-/// the check failed once it was, so what sluice sent is queued (record
-/// 0096, D3). Its one comment names the failed check, links to the report,
-/// and says sluice marked it a draft and what submits it again.
+/// the check failed once it was, so what sluice sent is queued. Its one
+/// comment names the failed check, links to the report, and says sluice
+/// marked it a draft and what submits it again.
 #[test]
 fn a_submits_pull_request_sent_back_says_so() {
     support::in_kit(|kit| {
@@ -4478,7 +4472,7 @@ fn a_submits_pull_request_sent_back_says_so() {
 /// Landed, merged by landing: the check is success and reads landed;
 /// `main` is sluice's landing commit, whose second parent is the pull
 /// request's head, and GitHub shows it merged. No sent-back comment is
-/// left, only the report (ADR 0044).
+/// left, only the report.
 #[test]
 fn landed_and_merged_by_landing() {
     support::in_kit(|kit| {
@@ -4507,13 +4501,14 @@ fn landed_and_merged_by_landing() {
     });
 }
 
-/// 51, C.5; outcome-delivery spec, "A request's landing is posted" and "A
-/// post that fails": the driver's post of a request's outcome is a
-/// hand-over by `pull-request` to `pull/<n>` that confirms on receipt, so a
-/// landing posted is done, with its hand-over and its confirmation logged,
-/// and no inbox in a worktree on the request's head branch gives it; a
-/// blame whose post GitHub refuses stays owed to the request with no
-/// hand-over (record 0102, design D5).
+/// A request's landing is posted, and a post that fails: the driver's post
+/// of a request's outcome is a hand-over by `pull-request` to `pull/<n>`
+/// that confirms on receipt, so a landing posted is done, with its
+/// hand-over and its confirmation logged, and no inbox in a worktree on the
+/// request's head branch gives it; a blame whose post GitHub refuses stays
+/// owed to the request with no hand-over
+/// (`a-hand-over-confirms-nothing-by-itself`,
+/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 #[test]
 fn a_requests_post_confirms_its_outcome_on_receipt() {
     support::in_kit(|kit| {
@@ -4573,8 +4568,7 @@ fn a_requests_post_confirms_its_outcome_on_receipt() {
     });
 }
 
-/// D1: the queue a check's summary carries in its block, as a program
-/// reads it.
+/// The queue a check's summary carries in its block, as a program reads it.
 fn block(summary: &str) -> Value {
     let q = sluice::profiles::github::pulls::queue_of(summary)
         .unwrap_or_else(|| panic!("no queue block: {summary}"));
@@ -4588,15 +4582,15 @@ fn id_of(subs: &[Value]) -> u64 {
         .unwrap_or_else(|| panic!("not taken in: {subs:?}"))
 }
 
-/// pull-request-status, "Queued behind another", "A queued submission's
-/// block", "Waiting for a review" and "Nothing in it changed": host `b`
-/// takes main's pull requests in, one at a time. The check on the second
-/// request's head names `b`, its submission there and the one ahead of it
-/// with its pull request, in its words and its block; the check of one
-/// needing a review says it waits to be taken in on `b`, and for what.
-/// Once the second round has posted the first as under test and the
-/// forecast behind both, a round where neither moved posts nothing on
-/// either (D1; rule core.32).
+/// Queued behind another, a queued submission's block, waiting for a
+/// review, and nothing in it changed: host `b` takes main's pull requests
+/// in, one at a time. The check on the second request's head names `b`, its
+/// submission there and the one ahead of it with its pull request, in its
+/// words and its block; the check of one needing a review says it waits to
+/// be taken in on `b`, and for what. Once the second round has posted the
+/// first as under test and the forecast behind both, a round where neither
+/// moved posts nothing on either, since sluice posts its check only when
+/// what it says changes.
 #[test]
 fn the_check_names_its_host_and_queue() {
     support::in_kit(|kit| {
@@ -4646,9 +4640,9 @@ fn the_check_names_its_host_and_queue() {
     });
 }
 
-/// pull-request-status, "The queue ahead moves": once the submission ahead
-/// lands, host `b` posts the check of the one behind it again, the same
-/// submission with nothing ahead of it (D1).
+/// The queue ahead moves: once the submission ahead lands, host `b` posts
+/// the check of the one behind it again, the same submission with nothing
+/// ahead of it.
 #[test]
 fn the_queue_block_moves_with_the_queue_ahead() {
     support::in_kit(|kit| {
@@ -4684,12 +4678,12 @@ fn the_queue_block_moves_with_the_queue_ahead() {
     });
 }
 
-/// pull-request-status, "each submission ahead of it": the check's block
-/// and title name what is ahead in the order host `b`'s rounds take its
-/// queue, not the order of submission. With the first request under test,
-/// a planner gives the third priority 5, and the second's check names it
-/// ahead; then the third lands after the second, and the second's check
-/// names only the first again, the third's both (6, 7; D1).
+/// Each submission ahead of it: the check's block and title name what is
+/// ahead in the order host `b`'s rounds take its queue, not the order of
+/// submission. With the first request under test, a planner gives the third
+/// priority 5, and the second's check names it ahead; then the third lands
+/// after the second, and the second's check names only the first again, the
+/// third's both (`entries-are-ordered-by-priority-then-by-submission`).
 #[test]
 fn the_queue_block_follows_the_queues_order() {
     support::in_kit(|kit| {
@@ -4746,7 +4740,7 @@ fn the_queue_block_follows_the_queues_order() {
 }
 
 // ---------------------------------------------------------------------------
-// a submission's wait and its submit again (record 0130; 120)
+// a submission's wait and its submit again
 // ---------------------------------------------------------------------------
 
 /// A pull request taken in, out of time: `sluice wait <branch>` follows its
@@ -4780,11 +4774,10 @@ fn wait_follows_a_pull_requests_submission() {
     });
 }
 
-/// submission-wait, "Taken in here, out of time": this host took the
-/// agent's pull request in as submission `<id>`, under test. `sluice wait
-/// main --timeout 2s --json` for the agent's worktree exits 5 with `<id>`'s
-/// record, which gains no `wait`; in words it says `still waiting: sluice
-/// wait <id>` (record 0130 D5).
+/// Taken in here, out of time: this host took the agent's pull request in
+/// as submission `<id>`, under test. `sluice wait main --timeout 2s --json`
+/// for the agent's worktree exits 5 with `<id>`'s record, which gains no
+/// `wait`; in words it says `still waiting: sluice wait <id>`.
 #[test]
 fn a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record() {
     support::in_kit(|kit| {
@@ -4822,12 +4815,12 @@ fn a_wait_on_a_request_taken_in_here_out_of_time_prints_its_record() {
     });
 }
 
-/// submission-wait, "Into another branch" and "A branch that takes no
-/// pull requests": pull request `#n` is into `bolt/x`, which takes none.
-/// `sluice wait main --pull-request <n> --json` prints the not-found
-/// document, `no pull request #<n> into main`, and `sluice wait bolt/x
-/// --pull-request <n>` says `no pull request #<n> into bolt/x`; each exits
-/// 1 and follows nothing (record 0130 D3).
+/// Into another branch, and a branch that takes no pull requests: pull
+/// request `#n` is into `bolt/x`, which takes none. `sluice wait main
+/// --pull-request <n> --json` prints the not-found document, `no pull
+/// request #<n> into main`, and `sluice wait bolt/x --pull-request
+/// <n>` says `no pull request #<n> into bolt/x`; each exits 1 and
+/// follows nothing (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_wait_by_pull_request_into_another_branch_is_not_found() {
     support::in_kit(|kit| {
@@ -4854,11 +4847,11 @@ fn a_wait_by_pull_request_into_another_branch_is_not_found() {
     });
 }
 
-/// submission-wait, "Taken in here, out of time", by its number: this host
-/// took the agent's pull request in as submission `<id>`, under test, and
-/// `sluice wait main --pull-request <n> --timeout 2s --json` from no
-/// worktree exits 5 with `<id>`'s record, as `sluice wait <id> --timeout 2s
-/// --json` prints it (record 0130 D2, D5).
+/// Taken in here, out of time, by its number: this host took the agent's
+/// pull request in as submission `<id>`, under test, and `sluice wait
+/// main --pull-request <n> --timeout 2s --json` from no worktree exits 5
+/// with `<id>`'s record, as `sluice wait <id> --timeout 2s --json`
+/// prints it (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_wait_by_pull_request_taken_in_here_prints_its_record() {
     support::in_kit(|kit| {
@@ -4886,13 +4879,13 @@ fn a_wait_by_pull_request_taken_in_here_prints_its_record() {
     });
 }
 
-/// submission-wait, "Another worktree's pull request": worktree `unit/a`
-/// opened one pull request and `unit/b` another, this host took both in,
-/// and GitHub refuses every post of their outcomes, so neither is
-/// confirmed on the request. `sluice wait main --pull-request <a's>` for
-/// `unit/b` reports `unit/a`'s submission landed, never `unit/b`'s, and
-/// hands it over to no one; `sluice inbox` in `unit/a` then hands that
-/// landing over (51; rule core.52; record 0130 D2).
+/// Another worktree's pull request: worktree `unit/a` opened one pull
+/// request and `unit/b` another, this host took both in, and GitHub refuses
+/// every post of their outcomes, so neither is confirmed on the request.
+/// `sluice wait main --pull-request <a's>` for `unit/b` reports `unit/a`'s
+/// submission landed, never `unit/b`'s, and hands it over to no one;
+/// `sluice inbox` in `unit/a` then hands that landing over
+/// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 #[test]
 fn a_wait_by_another_worktrees_pull_request_hands_nothing_over() {
     support::in_kit(|kit| {
@@ -4941,10 +4934,10 @@ fn a_wait_by_another_worktrees_pull_request_hands_nothing_over() {
     });
 }
 
-/// 122, 123: a waiting submit whose pull request's submission lands, and
-/// whose round then fails to release the combination's checkout, says the
-/// failed try, reports it landed and exits 0: the round went on, so
-/// nothing failed after the landing.
+/// A waiting submit whose pull request's submission lands, and whose round
+/// then fails to release the combination's checkout, says the failed try,
+/// reports it landed and exits 0: the round went on, so nothing failed
+/// after the landing (`a-landing-stands-once-the-branch-holds-its-work`).
 #[test]
 fn a_landing_stands_when_its_release_then_fails() {
     support::in_kit(|kit| {
@@ -4969,10 +4962,10 @@ fn a_landing_stands_when_its_release_then_fails() {
     });
 }
 
-/// Blamed, then submitted again on the same head (120): the submit marks
-/// the pull request ready for review, intake takes the same head, and its
-/// checks run again; the submit follows that test to its outcome, names
-/// who fixes it, and the request is held for the next submit again.
+/// Blamed, then submitted again on the same head: the submit marks the pull
+/// request ready for review, intake takes the same head, and its checks run
+/// again; the submit follows that test to its outcome, names who fixes it,
+/// and the request is held for the next submit again.
 #[test]
 fn blamed_then_submitted_again_on_the_same_head() {
     support::in_kit(|kit| {
@@ -5106,9 +5099,9 @@ fn submitted_by_the_operators_ops() {
 }
 
 impl OnGitHub {
-    /// S56 (120): the request from `unit/first`, changing `plan.py`, landed,
-    /// so a request made off `main` before it that changes `plan.py` too
-    /// conflicts.
+    /// The request from `unit/first`, changing `plan.py`, landed,
+    /// so a request made off `main` before it that changes
+    /// `plan.py` too conflicts.
     fn s56_land_first(&self) {
         let (first, head) = self.by_hand("unit/first", &[("plan.py", Some("first\n"))], false);
         self.gh()
@@ -5119,9 +5112,9 @@ impl OnGitHub {
         });
     }
 
-    /// S56: a fix of pull request `n`'s branch onto `main`: a merge keeping
-    /// the branch's files, which merges onto `main` without conflict,
-    /// pushed to GitHub. Returns the new head.
+    /// A fix of pull request `n`'s branch onto `main`: a merge keeping the
+    /// branch's files, which merges onto `main` without conflict, pushed to
+    /// GitHub. Returns the new head.
     fn s56_fix_onto_main(&self, n: u64) -> Rev {
         let pull = self.forge.pull(&repo(), n).unwrap().unwrap();
         let fixed = self.f.world.merge_ours(
@@ -5134,12 +5127,13 @@ impl OnGitHub {
     }
 }
 
-/// S56 (120): an agent's pull request, refused for a conflict, waits for
-/// its submitter. A fix pushed to its branch, standing for one another
+/// An agent's pull request, refused for a conflict, waits for its
+/// submitter. A fix pushed to its branch, standing for one another
 /// submission landed there, moves its head; over several rounds it is a
 /// draft, and nothing is submitted or landed in the agent's name, though
 /// its review holds. The agent's next submit marks it ready at the new
-/// head, and it lands.
+/// head, and it lands
+/// (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
 #[test]
 fn s56_a_refused_request_waits_for_its_submitter() {
     support::in_kit(|kit| {
@@ -5178,9 +5172,9 @@ fn s56_a_refused_request_waits_for_its_submitter() {
     });
 }
 
-/// S56 (120): a pull request opened by hand, refused for a conflict, whose
-/// head moves as an agent's would, is submitted again once its review
-/// holds on the new head.
+/// A pull request opened by hand, refused for a conflict, whose head
+/// moves as an agent's would, is submitted again once its review holds on
+/// the new head.
 #[test]
 fn s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed() {
     support::in_kit(|kit| {
@@ -5209,8 +5203,8 @@ fn s56_a_refused_request_opened_by_hand_is_taken_again_once_reviewed() {
     });
 }
 
-/// S56 (120): a pull request opened by hand and withdrawn by the operator
-/// rests, its review holding, until its author pushes a new head.
+/// A pull request opened by hand and withdrawn by the operator rests, its
+/// review holding, until its author pushes a new head.
 #[test]
 fn s56_a_request_the_operator_withdrew_waits_for_a_new_head() {
     support::in_kit(|kit| {
@@ -5242,11 +5236,12 @@ fn s56_a_request_the_operator_withdrew_waits_for_a_new_head() {
 }
 
 // ---------------------------------------------------------------------------
-// forge-reads: the open pull requests asked for at the host's interval, a
-// pull request read again only once it moved, and posted on only when what
-// sluice says changed (136). The fakes' clock moves a second at each read,
-// so a run of passes takes a span the test cannot set; an interval of an
-// hour stands for the host's minute, which those passes fall within.
+// the forge's reads: the open pull requests asked for at the host's
+// interval, a pull request read again only once it moved, and posted
+// on only when what sluice says changed. The fakes' clock moves a
+// second at each read, so a run of passes takes a span the test cannot
+// set; an interval of an hour stands for the host's minute, which
+// those passes fall within.
 // ---------------------------------------------------------------------------
 
 /// An hour: an interval no run of passes in a test reaches.
@@ -5290,10 +5285,10 @@ impl OnGitHub {
     }
 }
 
-/// forge-reads, "Nothing moved" and "A restart asks nothing new": twenty
-/// passes within the interval ask for main's open pull requests once, and
-/// steps of a process started again then ask nothing; the one waiting for
-/// a review is read again only at that asking, by the one query.
+/// Nothing moved, and a restart asks nothing new: twenty passes within the
+/// interval ask for main's open pull requests once, and steps of a process
+/// started again then ask nothing; the one waiting for a review is read
+/// again only at that asking, by the one query.
 #[test]
 fn nothing_moved_asks_once_a_minute() {
     support::in_kit(|kit| {
@@ -5332,10 +5327,10 @@ fn nothing_moved_asks_once_a_minute() {
     });
 }
 
-/// forge-reads, "Three branches, one list": main and two bolts take pull
-/// requests. Twenty passes within the interval, with nothing on the host
-/// moving, ask GitHub for the repository's open pull requests once, in one
-/// list that serves all three branches
+/// Three branches, one list: main and two bolts take pull requests. Twenty
+/// passes within the interval, with nothing on the host moving, ask GitHub
+/// for the repository's open pull requests once, in one list that serves
+/// all three branches
 /// (`one-forge-read-per-repository-per-interval@b3b6757cea2d`).
 #[test]
 fn a_repositorys_branches_share_one_list_each_interval() {
@@ -5364,9 +5359,9 @@ fn a_repositorys_branches_share_one_list_each_interval() {
     });
 }
 
-/// forge-reads, "The host sets the interval": forty passes within the
-/// host's interval ask once; the next pass, the interval on, asks again.
-/// The interval's setting is `instance.rs`'s
+/// The host sets the interval: forty passes within the host's interval ask
+/// once; the next pass, the interval on, asks again. The interval's setting
+/// is `instance.rs`'s
 /// `the_host_sets_the_discovery_interval_ten_seconds_at_least`.
 #[test]
 fn the_host_sets_the_interval() {
@@ -5383,9 +5378,9 @@ fn the_host_sets_the_interval() {
     });
 }
 
-/// forge-reads, "A submit on the host asks at once": seconds after main's
-/// last asking, a submit that does not wait opens a pull request, and its
-/// own pass asks for main's pull requests and takes it in.
+/// A submit on the host asks at once: seconds after main's last asking, a
+/// submit that does not wait opens a pull request, and its own pass asks
+/// for main's pull requests and takes it in.
 #[test]
 fn a_submit_on_the_host_asks_at_once() {
     support::in_kit(|kit| {
@@ -5407,9 +5402,9 @@ fn a_submit_on_the_host_asks_at_once() {
     });
 }
 
-/// forge-reads, "A landing asks at once": the pass after a round lands a
-/// submission asks for main's pull requests, and once nothing moves again
-/// the next asks nothing.
+/// A landing asks at once: the pass after a round lands a submission
+/// asks for main's pull requests, and once nothing moves again the
+/// next asks nothing.
 #[test]
 fn a_landing_asks_at_once() {
     support::in_kit(|kit| {
@@ -5432,10 +5427,10 @@ fn a_landing_asks_at_once() {
     });
 }
 
-/// forge-reads, "A waiting pull request that stands" and "Nothing new to
-/// say": a pull request taken into the queue, asked for three times more
-/// with nothing moved, has nothing beside its list entry read again, and
-/// its check is neither read back nor posted again.
+/// A waiting pull request that stands, with nothing new to say: a pull
+/// request taken into the queue, asked for three times more with nothing
+/// moved, has nothing beside its list entry read again, and its check is
+/// neither read back nor posted again.
 #[test]
 fn a_queued_pull_request_that_stands_is_read_by_the_list_alone() {
     support::in_kit(|kit| {
@@ -5478,9 +5473,9 @@ fn a_queued_pull_request_that_stands_is_read_by_the_list_alone() {
     });
 }
 
-/// forge-reads, "The state moves": the pull request's submission goes
-/// from queued to testing, and its check is posted once, saying testing,
-/// with no read of GitHub's copy first.
+/// The state moves: the pull request's submission goes from queued to
+/// testing, and its check is posted once, saying testing, with no read of
+/// GitHub's copy first.
 #[test]
 fn the_state_moves_and_is_posted_unread() {
     support::in_kit(|kit| {
@@ -5501,7 +5496,7 @@ fn the_state_moves_and_is_posted_unread() {
     });
 }
 
-/// forge-reads, "A draft": each asking reads a draft from the list alone.
+/// A draft: each asking reads a draft from the list alone.
 #[test]
 fn a_draft_is_read_from_the_list_alone() {
     support::in_kit(|kit| {
@@ -5517,11 +5512,10 @@ fn a_draft_is_read_from_the_list_alone() {
     });
 }
 
-/// forge-reads, "A pull request waiting on a check": out of draft, it
-/// waits for `qa/approved`, which another system passes on its head,
-/// moving nothing GitHub lists; the next asking reads its checks again, by
-/// the one query, and submits it. pull-request-intake: "the next asking
-/// submits it".
+/// A pull request waiting on a check: out of draft, it waits for
+/// `qa/approved`, which another system passes on its head, moving nothing
+/// GitHub lists; the next asking reads its checks again, by the one query,
+/// and submits it.
 #[test]
 fn a_pull_request_waiting_on_a_check_is_read_at_each_asking() {
     support::in_kit(|kit| {
@@ -5546,9 +5540,8 @@ fn a_pull_request_waiting_on_a_check_is_read_at_each_asking() {
     });
 }
 
-/// forge-reads, "A new head": a pull request's head moves, and its reviews
-/// and checks are read again at the next asking, against its new head, by
-/// the one query.
+/// A new head: a pull request's head moves, and its reviews and checks are
+/// read again at the next asking, against its new head, by the one query.
 #[test]
 fn a_new_head_is_read_again() {
     support::in_kit(|kit| {
@@ -5571,7 +5564,7 @@ fn a_new_head_is_read_again() {
 }
 
 // ---------------------------------------------------------------------------
-// a request another host sent back (120, 137, C.5; record 0096)
+// a request another host sent back
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
@@ -5622,11 +5615,10 @@ impl OnGitHub {
     }
 }
 
-/// request-intake-host, "Held, then marked ready": B blamed `#n` and
-/// marked it a draft, its check saying `waiting: the next submit`, and a
-/// submit on A marked it ready at the same head; before B's next pass, a
-/// wait on A reads it waiting to be taken in by B, not sent back, though
-/// GitHub keeps the check failed (120, 137, C.5; record 0096).
+/// Held, then marked ready: B blamed `#n` and marked it a draft, its check
+/// saying `waiting: the next submit`, and a submit on A marked it ready at
+/// the same head; before B's next pass, a wait on A reads it waiting to be
+/// taken in by B, not sent back, though GitHub keeps the check failed.
 #[test]
 fn held_then_marked_ready_waits_to_be_taken_in() {
     support::in_kit(|kit| {
@@ -5651,12 +5643,12 @@ fn held_then_marked_ready_waits_to_be_taken_in() {
     });
 }
 
-/// request-intake-host, "Taken in again while GitHub keeps the check
-/// failed": after a submit on A marked `#n` ready, main's check is mended,
-/// and B takes `#n` in again at the same head and lands it, its check
-/// saying `queued: …`, then `testing …`, while GitHub keeps that check
-/// completed and failed; a wait on A, B passing at each of its pauses, says
-/// each as it changes and exits 0 at the landing (137; record 0096).
+/// Taken in again while GitHub keeps the check failed: after a submit on
+/// A marked `#n` ready, main's check is mended, and B takes `#n` in again
+/// at the same head and lands it, its check saying `queued: …`, then
+/// `testing …`, while GitHub keeps that check completed and failed; a
+/// wait on A, B passing at each of its pauses, says each as it changes
+/// and exits 0 at the landing.
 #[test]
 fn taken_in_again_while_github_keeps_the_check_failed() {
     support::in_kit(|kit| {
@@ -5714,12 +5706,11 @@ fn taken_in_again_while_github_keeps_the_check_failed() {
     });
 }
 
-/// pull-request-submit, "Sent back on another host": B blamed `#n` and
-/// marked it a draft; `sluice submit main --status --json` on A exits 0 and
-/// prints it sent back, with sluice's check's title and summary on its
-/// head, its head, its draft mark and `sends`, as `--status` answers where
-/// the host takes the request in; in words, the check's title (124, 137;
-/// record 0096).
+/// Sent back on another host: B blamed `#n` and marked it a draft; `sluice
+/// submit main --status --json` on A exits 0 and prints it sent back, with
+/// sluice's check's title and summary on its head, its head, its draft mark
+/// and `sends`, as `--status` answers where the host takes the request in;
+/// in words, the check's title.
 #[test]
 fn status_of_a_request_another_host_sent_back() {
     support::in_kit(|kit| {
@@ -5749,16 +5740,15 @@ fn status_of_a_request_another_host_sent_back() {
     });
 }
 
-/// worktrunk-submit, "Sent back as a draft on another host", then "Run
-/// again before the other host takes it in again", as sluice answers it:
-/// B blamed `#n` and marked it a draft, its check saying `waiting: the next
-/// submit` while GitHub keeps that check failed; a submit on A that does
-/// not wait, nothing committed since, marks it ready at that head and
-/// answers that it waits for B, with the queue B's check carries; a wait
-/// under a time limit says the same and marks nothing; and B's next pass
-/// takes `#n` in again at that head (67, 120, 137, C.5; record 0096). Run
-/// again, wt submit follows what stands: flow.rs's
-/// a_pull_request_standing_is_followed.
+/// Sent back as a draft on another host, then run again before the
+/// other host takes it in again, as sluice answers it: B blamed `#n`
+/// and marked it a draft, its check saying `waiting: the next submit`
+/// while GitHub keeps that check failed; a submit on A that does not
+/// wait, nothing committed since, marks it ready at that head and
+/// answers that it waits for B, with the queue B's check carries; a
+/// wait under a time limit says the same and marks nothing; and B's
+/// next pass takes `#n` in again at that head. Run again, wt submit
+/// follows what stands: flow.rs's a_pull_request_standing_is_followed.
 #[test]
 fn run_again_marks_ready_a_draft_another_host_sent_back() {
     support::in_kit(|kit| {
@@ -5801,13 +5791,12 @@ fn run_again_marks_ready_a_draft_another_host_sent_back() {
     });
 }
 
-/// pull-request-submit, "Sent back, not a draft": host B blamed `#n`,
-/// which a person opened from `unit/review` and which B therefore left out
-/// of draft, its check saying `failed: …`; `sluice submit main --no-wait`
-/// on host A from a worktree on `unit/review`, nothing committed since,
-/// marks it a draft and then ready for review at that head, though A's
-/// records hold no submission of it, and B's next pass takes it in again
-/// (120, 137, C.5; record 0096).
+/// Sent back, not a draft: host B blamed `#n`, which a person opened from
+/// `unit/review` and which B therefore left out of draft, its check saying
+/// `failed: …`; `sluice submit main --no-wait` on host A from a worktree on
+/// `unit/review`, nothing committed since, marks it a draft and then ready
+/// for review at that head, though A's records hold no submission of it,
+/// and B's next pass takes it in again.
 #[test]
 fn a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft() {
     support::in_kit(|kit| {
@@ -5859,11 +5848,10 @@ fn a_submit_marks_ready_a_request_another_host_sent_back_not_a_draft() {
     });
 }
 
-/// pull-request-submit, "Still queued on the other host": host B has `#n`
-/// queued, its check saying `queued: next on main`; `sluice submit main
-/// --no-wait` on host A, nothing committed since, marks it no draft, even
-/// for a moment, and B's submission of it stays in B's queue, which a
-/// draft mark would withdraw (C.5; record 0096).
+/// Still queued on the other host: host B has `#n` queued, its check saying
+/// `queued: next on main`; `sluice submit main --no-wait` on host A,
+/// nothing committed since, marks it no draft, even for a moment, and B's
+/// submission of it stays in B's queue, which a draft mark would withdraw.
 #[test]
 fn a_submit_leaves_a_request_queued_on_another_host() {
     support::in_kit(|kit| {
@@ -5903,14 +5891,14 @@ fn a_submit_leaves_a_request_queued_on_another_host() {
 }
 
 // ---------------------------------------------------------------------------
-// forge-reads: one query reads a branch's open pull requests whole, and a
-// refused one falls back to the reads per pull request (136; rule core.32)
+// the forge's reads: one query reads a branch's open pull requests whole,
+// and a refused one falls back to the reads per pull request
 // ---------------------------------------------------------------------------
 
-/// forge-reads, "Three pull requests, one query": main has three open pull
-/// requests out of draft, waiting on a review and `qa/approved`: one query
-/// reads them, and nothing of any one is read alone, its reviews, checks,
-/// ready marks or sluice's check runs; each is shown what it lacks.
+/// Three pull requests, one query: main has three open pull requests out of
+/// draft, waiting on a review and `qa/approved`: one query reads them, and
+/// nothing of any one is read alone, its reviews, checks, ready marks or
+/// sluice's check runs; each is shown what it lacks.
 #[test]
 fn three_pull_requests_one_query() {
     support::in_kit(|kit| {
@@ -5942,10 +5930,10 @@ fn three_pull_requests_one_query() {
     });
 }
 
-/// forge-reads, "Reviews counted as before": one reviewer approved the
-/// pull request's older head and another its head; under `reviews = 2` it
-/// counts one approval, and lacks one review. A second approval on the
-/// head: the next asking submits it.
+/// Reviews counted as before: one reviewer approved the pull request's
+/// older head and another its head; under `reviews = 2` it counts one
+/// approval, and lacks one review. A second approval on the head: the next
+/// asking submits it.
 #[test]
 fn the_querys_reviews_count_as_before() {
     support::in_kit(|kit| {
@@ -5966,10 +5954,10 @@ fn the_querys_reviews_count_as_before() {
     });
 }
 
-/// forge-reads, "The query refused": GitHub answers the query with an
-/// error that is not a spent allowance; that pass reads each pull request
-/// alone, says so once in GitHub's words, and shows each what it lacks;
-/// answered again, the next asking reads them whole.
+/// The query refused: GitHub answers the query with an error that is not a
+/// spent allowance; that pass reads each pull request alone, says so once
+/// in GitHub's words, and shows each what it lacks; answered again, the
+/// next asking reads them whole.
 #[test]
 fn a_refused_query_falls_back_to_the_reads_per_pull_request() {
     support::in_kit(|kit| {
@@ -6001,7 +5989,7 @@ fn a_refused_query_falls_back_to_the_reads_per_pull_request() {
 }
 
 // ---------------------------------------------------------------------------
-// a branch submitted by name (124, C.5; record 0130)
+// a branch submitted by name
 // ---------------------------------------------------------------------------
 
 impl OnGitHub {
@@ -6019,10 +6007,11 @@ impl OnGitHub {
     }
 }
 
-/// ADR 0050: a branch requiring a task the task runner keeps out of CI in
-/// the worktree refuses the submission, naming the task and its line of
-/// the policy, before anything is pushed: no branch on GitHub, and no pull
-/// request opened or marked ready.
+/// A branch requiring a task the task runner keeps out of CI in the
+/// worktree refuses the submission, naming the task and its line of the
+/// policy, before anything is pushed: no branch on GitHub, and no pull
+/// request opened or marked ready
+/// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
 #[test]
 fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
     support::in_kit(|kit| {
@@ -6056,13 +6045,14 @@ fn submit_refuses_a_gate_requiring_a_task_kept_out_of_ci() {
     });
 }
 
-/// 124, C.5, D7: `main` takes pull requests, and this host's `bolt/x`
-/// stands two landings behind GitHub's. `sluice submit main --head bolt/x`
-/// opens the request from `bolt/x` into `main`, ready, titled `bolt/x`, at
-/// GitHub's revision; nothing is pushed and nothing is said of the host's
-/// copy; intake takes it in as the request's, its `from.head` `bolt/x`,
-/// with no path and no session. Submitted again with a subject, the same
-/// request is titled by it.
+/// `main` takes pull requests, and this host's `bolt/x` stands two landings
+/// behind GitHub's. `sluice submit main --head bolt/x` opens the request
+/// from `bolt/x` into `main`, ready, titled `bolt/x`, at GitHub's revision;
+/// nothing is pushed and nothing is said of the host's copy; intake takes
+/// it in as the request's, its `from.head` `bolt/x`, with no path and no
+/// session. Submitted again with a subject, the same request is titled by
+/// it (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`,
+/// `a-submission-by-name-is-the-branchs-own-work`).
 #[test]
 fn a_submit_by_name_opens_the_request_from_the_branch() {
     support::in_kit(|kit| {
@@ -6122,10 +6112,10 @@ fn a_submit_by_name_opens_the_request_from_the_branch() {
     });
 }
 
-/// pull-request-submit, "Submitted by name": `main` takes pull requests
-/// with `reviews = 1`, and `sluice submit main --head bolt/x --no-wait
-/// --json` opens a pull request from `bolt/x` and answers with it and the
-/// wait that follows it, with no `id` (124; record 0130).
+/// Submitted by name: `main` takes pull requests with `reviews = 1`, and
+/// `sluice submit main --head bolt/x --no-wait --json` opens a pull
+/// request from `bolt/x` and answers with it and the wait that follows it,
+/// with no `id` (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_submit_by_name_names_its_pull_requests_wait() {
     support::in_kit(|kit| {
@@ -6155,10 +6145,11 @@ fn a_submit_by_name_names_its_pull_requests_wait() {
     });
 }
 
-/// 135, 67; record 0100 D2, D4: a waiting submit by name whose request
-/// `bolt/x` moves under, taken in again on its new head and landed there,
-/// ends with the submission it made, landed by that one's landing and
-/// naming it in `carried_by`, never with that one's record.
+/// A waiting submit by name whose request `bolt/x` moves under, taken in
+/// again on its new head and landed there, ends with the submission it
+/// made, landed by that one's landing and naming it in `carried_by`, never
+/// with that one's record
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it() {
     support::in_kit(|kit| {
@@ -6198,12 +6189,12 @@ fn a_waiting_submit_ends_with_its_own_submission_when_the_branch_moves_under_it(
     });
 }
 
-/// 124, 51, D6: the request a submit by name opened is blamed while GitHub
-/// refuses every post of its outcome, so the outcome stays owed to the
-/// request with no hand-over; `sluice inbox --json` in a worktree that has
-/// checked out `bolt/x` collects nothing of it, since no worktree pushed a
-/// branch sluice lands on, and `main`'s status shows it owed to the
-/// request, handed over by nothing (record 0102, D13).
+/// The request a submit by name opened is blamed while GitHub refuses every
+/// post of its outcome, so the outcome stays owed to the request with no
+/// hand-over; `sluice inbox --json` in a worktree that has checked out
+/// `bolt/x` collects nothing of it, since no worktree pushed a branch
+/// sluice lands on, and `main`'s status shows it owed to the request,
+/// handed over by nothing (`a-submission-by-name-is-the-branchs-own-work`).
 #[test]
 fn a_request_by_name_is_collected_by_no_worktree() {
     support::in_kit(|kit| {
@@ -6255,22 +6246,23 @@ fn a_request_by_name_is_collected_by_no_worktree() {
 }
 
 // ---------------------------------------------------------------------------
-// pull-request-intake: a branch refused alone, and what intake could not do
-// (137, 133; design D22, D27)
+// intake of pull requests: a branch refused alone, and what intake
+// could not do
 // ---------------------------------------------------------------------------
 
 /// The words main is refused in where it takes pull requests on records
-/// each host keeps (137; design D22).
+/// each host keeps
+/// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
 const UNKEPT: &str = "main takes pull requests, which only the host that keeps it on origin \
                       takes in, and its state is each host's own: name [signers] in \
                       .config/sluice.toml so its state is kept on origin, as `sluice init \
                       actions` names a pool's signer (137)";
 
-/// pull-request-intake, "Records each host keeps" (137, 56, S64; design
-/// D22): main takes pull requests and the policy names no signers, so main
-/// is refused alone, in the refusal's words: a submit to it exits 2 with
-/// nothing pushed and nothing opened, a step and a status say it, and
-/// GitHub is asked nothing of main's pull requests.
+/// Records each host keeps: main takes pull requests and the policy names
+/// no signers, so main is refused alone, in the refusal's words: a submit
+/// to it exits 2 with nothing pushed and nothing opened, a step and a
+/// status say it, and GitHub is asked nothing of main's pull requests
+/// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
 #[test]
 fn pull_requests_need_records_on_the_remote() {
     support::in_kit(|kit| {
@@ -6297,9 +6289,9 @@ fn pull_requests_need_records_on_the_remote() {
     });
 }
 
-/// pull-request-intake, "A refused main" (137, 56, S64; design D22): main
-/// is refused for taking pull requests on records each host keeps, and a
-/// worktree's submission to `bolt/x`, which takes none, lands as before.
+/// A refused main: main is refused for taking pull requests on records each
+/// host keeps, and a worktree's submission to `bolt/x`, which takes none,
+/// lands as before (`a-branch-that-cannot-be-read-is-refused-alone`).
 #[test]
 fn a_refused_main_leaves_a_bolt_landing() {
     support::in_kit(|kit| {
@@ -6328,10 +6320,10 @@ fn a_refused_main_leaves_a_bolt_landing() {
     });
 }
 
-/// 133 (design D27): while this host's passes cannot take in one of
-/// main's pull requests, `sluice status main` says so above the queue, and
-/// `--json` carries it as `intake_refused`; once a pass asks GitHub and
-/// meets nothing, it says nothing of it.
+/// While this host's passes cannot take in one of main's pull requests,
+/// `sluice status main` says so above the queue, and `--json` carries it as
+/// `intake_refused`; once a pass asks GitHub and meets nothing, it says
+/// nothing of it.
 #[test]
 fn status_shows_this_hosts_standing_intake_refusal() {
     support::in_kit(|kit| {
@@ -6409,11 +6401,11 @@ fn main_of(doc: &Value) -> &Value {
         .unwrap_or_else(|| panic!("{doc}"))
 }
 
-/// overview, "A one-shot overview": host B holds host A's pull request as
-/// submission 1406, and `sluice overview --json` on A, which follows it,
-/// gives main `taken_in_by` naming B and a row for the request whose queue
-/// names 1406, read from GitHub as status reads it, with its `read_at`;
-/// its words list the same row under main.
+/// A one-shot overview: host B holds host A's pull request as submission
+/// 1406, and `sluice overview --json` on A, which follows it, gives main
+/// `taken_in_by` naming B and a row for the request whose queue names 1406,
+/// read from GitHub as status reads it, with its `read_at`; its words list
+/// the same row under main.
 #[test]
 fn a_one_shot_overview_lists_requests_taken_in_elsewhere() {
     support::in_kit(|kit| {
@@ -6472,10 +6464,10 @@ impl Pause for Stopped {
     }
 }
 
-/// group-submit, "Stopped while both are open": a waiting act of two pull
-/// requests, every condition holding, neither decided since the runs are
-/// held. Stopped with Ctrl-C, it says each one still open with the wait
-/// that follows it by its number, and exits 130 (record 0130 D4).
+/// Stopped while both are open: a waiting act of two pull requests, every
+/// condition holding, neither decided since the runs are held. Stopped with
+/// Ctrl-C, it says each one still open with the wait that follows it by its
+/// number, and exits 130 (`a-pull-requests-wait-is-named-by-its-number`).
 #[test]
 fn a_group_act_stopped_names_each_open_pull_requests_wait() {
     support::in_kit(|kit| {
@@ -6497,12 +6489,12 @@ fn a_group_act_stopped_names_each_open_pull_requests_wait() {
     });
 }
 
-/// overview, "A watch reads none of them itself": host A follows its pull
-/// request, which host B holds. The overview a watch's subscription gets,
-/// made by one host process across its ticks, carries the request's row
-/// as A last kept it and reads nothing from GitHub for it; once what A
-/// keeps of the request moves, as another process's read would move it,
-/// the next carries it moved (core.31; design D25).
+/// A watch reads none of them itself: host A follows its pull request,
+/// which host B holds. The overview a watch's subscription gets, made by
+/// one host process across its ticks, carries the request's row as A last
+/// kept it and reads nothing from GitHub for it; once what A keeps of the
+/// request moves, as another process's read would move it, the next
+/// carries it moved.
 #[test]
 fn the_overview_a_watch_gets_carries_a_followed_request_as_kept() {
     support::in_kit(|kit| {

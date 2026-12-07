@@ -1,12 +1,11 @@
-//! What sluice sends through the exporters it sets up (ADRs 0014, 0022):
-//! a failure's output as an OTLP log record under the span of the round
-//! that read the verdict, scrubbed, as much of it as the host asks and
-//! none at `off`; a failed preview's, and sluice's warnings; a round's
-//! spans, how they nest and what they carry; a collector whose absence
-//! fails nothing; and each signal made only while OpenTelemetry's own
-//! settings leave it on. What goes to a collector over HTTP is the
-//! contract test `tests/end_to_end/telemetry.rs`. Each test runs alone in a process of its own, since the
-//! exporters' subscriber is the process's.
+//! What sluice sends through the exporters it sets up: a failure's output as an
+//! OTLP log record under the span of the round that read the verdict, scrubbed,
+//! as much of it as the host asks and none at `off`; a failed preview's, and
+//! sluice's warnings; a round's spans, how they nest and what they carry; a
+//! collector whose absence fails nothing; and each signal made only while
+//! OpenTelemetry's own settings leave it on. What goes to a collector over HTTP
+//! is the contract test `tests/end_to_end/telemetry.rs`. Each test runs alone
+//! in a process of its own, since the exporters' subscriber is the process's.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -346,8 +345,8 @@ fn a_summary_says_where_the_output_is_kept_and_a_warning_is_sent_whole() {
             .filter(|r| r.severity_number() == Some(Severity::Warn))
             .collect();
         assert_eq!(warnings.len(), 1, "{records:?}");
-        // Design D10, D26: a step says each cause its round's intake met, as
-        // what it asked and the words it was refused with.
+        // A step says each cause its round's intake met, as what it asked
+        // and the words it was refused with.
         assert_eq!(
             body(warnings[0]),
             format!(
@@ -513,10 +512,11 @@ fn a_round_is_one_trace_rooted_at_sluice_round() {
     });
 }
 
-/// 153 (design D2, D3): a submit started under a caller's context sends
-/// one `sluice submit` span in the caller's trace, beneath the caller's
-/// span and holding its exit; one started under none sends none. Each
-/// round it waits on is a trace of its own, nested under no command.
+/// A submit started under a caller's context sends one `sluice submit` span
+/// in the caller's trace, beneath the caller's span and holding its exit;
+/// one started under none sends none
+/// (`a-command-nests-its-span-under-its-callers-trace-context`). Each round
+/// it waits on is a trace of its own, nested under no command.
 #[test]
 fn a_command_nests_under_its_caller_s_trace() {
     support::in_kit(|kit| {
@@ -563,9 +563,10 @@ fn a_command_nests_under_its_caller_s_trace() {
     });
 }
 
-/// 153 (design D5; rule core.53): each `sluice.start` and `sluice.verdict`
-/// span of a combination links to the context each of its submissions
-/// kept, naming the submission; a submission that kept none gets no link.
+/// Each `sluice.start` and `sluice.verdict` span of a combination links to
+/// the context each of its submissions kept, naming the submission; a
+/// submission that kept none gets no link
+/// (`a-round-links-to-each-submissions-trace-context`).
 #[test]
 fn a_round_links_to_the_trace_its_work_was_submitted_under() {
     support::in_kit(|kit| {
@@ -632,12 +633,11 @@ fn a_round_links_to_the_trace_its_work_was_submitted_under() {
     });
 }
 
-/// 154 (design D1, D5 of `each-submission-shows-its-wait-and-its-test`;
-/// rule core.53): each submission that lands sends one `sluice.submission`
-/// span, from its submission to its end: one made under a caller's context
-/// in that trace, beneath the caller's span, and one made under none the
-/// root of a trace of its own; each `landed`, its seconds waiting and
-/// under test summing to its length.
+/// Each submission that lands sends one `sluice.submission` span, from its
+/// submission to its end (`each-entrys-life-is-one-span`): one made under a
+/// caller's context in that trace, beneath the caller's span, and one made
+/// under none the root of a trace of its own; each `landed`, its seconds
+/// waiting and under test summing to its length.
 #[test]
 fn a_submission_s_life_is_a_span_in_the_trace_it_was_submitted_under() {
     support::in_kit(|kit| {
@@ -751,11 +751,11 @@ fn named(attributes: &[opentelemetry::KeyValue], key: &str) -> Option<String> {
         .map(|kv| kv.value.to_string())
 }
 
-/// 153 (design D6): an exec started under a caller's context holds, under
-/// its `sluice exec` span, a `sluice.check` span for each check its run
-/// ran, over the times its runner gave and with the report's outcome, and
-/// none for a check answered from an earlier run; its span holds the
-/// branch and how many ran and were replayed.
+/// An exec started under a caller's context holds, under its `sluice exec`
+/// span, a `sluice.check` span for each check its run ran, over the times
+/// its runner gave and with the report's outcome, and none for a check
+/// answered from an earlier run; its span holds the branch and how many ran
+/// and were replayed.
 #[test]
 fn an_exec_s_span_holds_each_check_it_ran() {
     support::in_kit(|kit| {
@@ -816,9 +816,9 @@ fn an_exec_s_span_holds_each_check_it_ran() {
     });
 }
 
-/// 153 (design D6): a command `sluice exec` runs after `--` is its run's
-/// one check, its span named by the command's words with what reads as a
-/// secret `[redacted]`, as a log's body is.
+/// A command `sluice exec` runs after `--` is its run's one check, its span
+/// named by the command's words with what reads as a secret `[redacted]`,
+/// as a log's body is.
 #[test]
 fn an_exec_s_command_is_one_check_named_scrubbed() {
     support::in_kit(|kit| {

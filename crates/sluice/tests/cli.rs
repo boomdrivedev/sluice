@@ -24,7 +24,7 @@ use sluice_fakes::Fakes;
 use sluice_seams::{Changes, Outcome, Rev, State};
 
 /// The fakes' host process on this thread sends `doc` to its subscribers,
-/// whatever the records hold, until the guard is dropped (design D6).
+/// whatever the records hold, until the guard is dropped.
 pub fn host_sends(doc: &serde_json::Value) -> Sends {
     host_sends_on(doc);
     Sends
@@ -52,16 +52,16 @@ impl Drop for Sends {
 
 /// The fakes' host process on this thread ends at its next ask, killed:
 /// it lets the reader's place go, answers that ask with nothing, and the
-/// next ask finds one started again, which takes the place afresh (129).
+/// next ask finds one started again, which takes the place afresh.
 pub fn end_host_process() {
     support::fake_host::ENDS.with(|e| e.set(true));
 }
 
 const BRANCH: &str = "bolt/concurrent-units";
 
-/// Record 0122 (design D11): a branch's status names its queue's home
-/// under its first line; every branch of these fakes is kept in this
-/// host's own files, its policy naming no signer.
+/// A branch's status names its queue's home under its first line; every
+/// branch of these fakes is kept in this host's own files, its policy
+/// naming no signer.
 const HOME: &str = "its queue is in this host's own files";
 
 const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\nparallel = 4\ntrust = [\"open\", \"sandbox\", \"container\"]\n";
@@ -95,8 +95,8 @@ fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
     sluice_under(f, None, args)
 }
 
-/// `sluice <args>` over the fakes, started under `caller`'s trace context
-/// (153): its exit and what it said.
+/// `sluice <args>` over the fakes, started under `caller`'s trace context:
+/// its exit and what it said.
 fn sluice_under(
     f: &Fakes,
     caller: Option<sluice::telemetry::Caller>,
@@ -151,8 +151,8 @@ fn settled<T>(command: impl FnOnce() -> T) -> T {
 }
 
 /// What a waiting command says while it waits, a submission's state or
-/// its combination's progress (ADR 0042), left out where a test reads
-/// the outcome it ends with.
+/// its combination's progress, left out where a test reads the outcome it
+/// ends with.
 fn outcome(out: &str) -> Vec<&str> {
     out.lines()
         .filter(|l| {
@@ -179,7 +179,7 @@ fn submit_waits_and_lands() {
     let tip = f.world.tip(BRANCH);
     assert_eq!(code, LANDED);
     let lines: Vec<&str> = out.lines().collect();
-    // ADR 0042: while it waits, its combination and how long it has run.
+    // While it waits, it says its combination and how long it has run.
     assert!(
         lines[1].starts_with(&format!("testing {BRANCH} + #1 · "))
             && lines[1].ends_with(" of 1h00m"),
@@ -195,16 +195,14 @@ fn submit_waits_and_lands() {
     );
 }
 
-/// satisfies: 152, 50, 51; record 0124 (design D10); the refused-landing
-/// spec's "The submitter's notice" and "The submissions behind it", and the
-/// submission-wait spec's "A landing the forge refused": a waiting submit
-/// whose landing the forge refuses while it waits exits 6 with the forge's
-/// words; a wait's document is the submission's record with the refusal;
-/// `sluice status <n>` gives the refused submission's row with the words,
-/// and a submission queued behind it waits behind the held landing; and
-/// the refused-landing spec's "Every document of a held submission": the
-/// wait's, `sluice status <n> --json`'s, `sluice status <branch> --all
-/// --json`'s and the inbox's give `refused` and the refusal's `notice`
+/// satisfies: `a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`:
+/// a waiting submit whose landing the forge refuses while it waits exits 6
+/// with the forge's words; a wait's document is the submission's record
+/// with the refusal; `sluice status <n>` gives the refused submission's row
+/// with the words, and a submission queued behind it waits behind the held
+/// landing; and every document of a held submission, the wait's, `sluice
+/// status <n> --json`'s, `sluice status <branch> --all --json`'s and the
+/// inbox's, gives `refused` and the refusal's `notice`.
 #[test]
 fn a_landing_the_forge_refused_is_told_with_its_words() {
     let f = setup();
@@ -291,10 +289,9 @@ fn a_landing_the_forge_refused_is_told_with_its_words() {
     assert_eq!(outcomes[0]["delivery"]["key"], "1:refused", "{inbox}");
 }
 
-/// 152, record 0124: `doc`, a refused submission's document, as every
-/// document of its record gives it: `state` `refused`, `refused` with the
-/// forge's `words` and when, and the notice of the refusal, naming it and
-/// the words.
+/// `doc`, a refused submission's document, as every document of its record
+/// gives it: `state` `refused`, `refused` with the forge's `words` and when,
+/// and the notice of the refusal, naming it and the words.
 fn held_record(doc: &serde_json::Value, words: &str) {
     assert_eq!(doc["state"], "refused", "{doc}");
     assert_eq!(doc["refused"]["words"], words, "{doc}");
@@ -309,11 +306,10 @@ fn held_record(doc: &serde_json::Value, words: &str) {
     assert!(notice.contains(words), "{notice}");
 }
 
-/// 51; outcome-delivery spec, "wt submit removes a landed worktree" and
-/// "wt submit reports a blame": a waiting submit under `--confirm-landing`,
-/// as `wt submit` gives it where the worktree goes once it lands, hands its
-/// landing over by `wait` and confirms it on receipt; a blame it reports is
-/// handed over and stays owed (record 0102, design D5).
+/// `a-hand-over-confirms-nothing-by-itself`: a waiting submit under
+/// `--confirm-landing`, as `wt submit` gives it where the worktree goes
+/// once it lands, hands its landing over by `wait` and confirms it on
+/// receipt; a blame it reports is handed over and stays owed.
 #[test]
 fn a_waiting_submit_confirms_its_landing_on_receipt_and_leaves_a_blame_owed() {
     let f = setup();
@@ -370,9 +366,9 @@ fn a_waiting_submit_confirms_its_landing_on_receipt_and_leaves_a_blame_owed() {
     assert!(d["confirmed"].is_null(), "{d}");
 }
 
-/// Record 0065: a wait from a worktree whose submission has landed ends at
-/// once with its landing, and runs no round, which would start the
-/// submission queued behind it.
+/// A wait from a worktree whose submission has landed ends at once with
+/// its landing, and runs no round, which would start the submission queued
+/// behind it.
 #[test]
 fn a_wait_on_a_landed_submission_runs_no_round() {
     let f = setup();
@@ -425,7 +421,7 @@ fn submit_fails_and_names_the_combination() {
         lines[4],
         "  #1 passed on its own, so the failure is from this submission"
     );
-    // 20: where the failed task's output is kept, and what it holds.
+    // Where the failed task's output is kept, and what it holds.
     let at = lines[5]
         .strip_prefix("  log of tests:t-batch-cards: ")
         .unwrap_or_else(|| panic!("{}", lines[5]));
@@ -440,8 +436,9 @@ fn submit_fails_and_names_the_combination() {
     );
 }
 
-/// Could-not-run-1 115: a check the host could not run is blamed on no
-/// one, and its way on names the agent working in the worktree.
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a check the host could
+/// not run is blamed on no one, and its way on names the agent working in
+/// the worktree.
 #[test]
 fn a_check_the_host_could_not_run_is_submitted_again_by_the_agent_in_its_worktree() {
     let f = setup();
@@ -460,7 +457,7 @@ fn a_check_the_host_could_not_run_is_submitted_again_by_the_agent_in_its_worktre
     );
 }
 
-/// 85, 86: a failure on a system the gate names says which system.
+/// A failure on a system the gate names says which system.
 #[test]
 fn a_failure_names_its_system() {
     let f = Fakes::new();
@@ -507,7 +504,8 @@ fn a_failure_names_its_system() {
     assert_eq!(v["submissions"][0]["failed"][0]["system"], "linux-x64");
 }
 
-/// 19, 20: a test read as failed only because its inputs failed before
+/// `a-flaky-key-reads-as-the-policy-says-whatever-came-first`: a test read
+/// as failed only because its inputs failed before
 /// says it is flaky: that it passed in this run, when and on which
 /// combination the same inputs failed, how the branch reads that, and
 /// where both runs' logs are kept; and that the same head lands once the
@@ -610,9 +608,9 @@ fn a_flaky_failure_says_so() {
         "{out}"
     );
 
-    // A combination whose failure waits on one ahead of it to be blamed
-    // (18) is listed in the overview, with when and where each run was:
-    // on a branch whose window has room for both.
+    // A combination whose failure waits on one ahead of it to be blamed is
+    // listed in the overview, with when and where each run was: on a branch
+    // whose window has room for both.
     let f = setup();
     f.world
         .flaky("tests:t-batch-cards", &[Outcome::Fail, Outcome::Pass]);
@@ -664,10 +662,10 @@ fn a_flaky_failure_says_so() {
     assert_eq!(listed["other"]["host"], "fake-host", "{c:#}");
 }
 
-/// Time-limit-1 66: a submission whose run its time limit ended names the
-/// test the limit cut off, with its log, says nothing was recorded for it
-/// and gives the way on; the same head lands once the test ends in time,
-/// with nothing under its key to read as flaky.
+/// A submission whose run its time limit ended names the test the limit
+/// cut off, with its log, says nothing was recorded for it and gives the
+/// way on; the same head lands once the test ends in time, with nothing
+/// under its key to read as flaky.
 #[test]
 fn a_timed_out_submission_names_the_test_the_limit_ended() {
     let f = setup();
@@ -710,13 +708,11 @@ fn a_timed_out_submission_names_the_test_the_limit_ended() {
     assert!(!out.contains("flaky"), "{out}");
 }
 
-/// run-outcome, "A flaky failure" (the change
-/// `sluice-host-makes-each-change`, design D4): a submission failed on a
-/// test read flaky against an earlier fail names that fail and when it was
-/// recorded, says that the same head lands once a real fix changes what
-/// the test reads and that a fail the host caused is a fault of sluice,
-/// and names no command that sets a result aside and no step of the
-/// operator's.
+/// A submission failed on a test read flaky against an earlier fail names
+/// that fail and when it was recorded, says that the same head lands once a
+/// real fix changes what the test reads and that a fail the host caused is
+/// a fault of sluice, and names no command that sets a result aside and no
+/// step of the operator's.
 #[test]
 fn a_flaky_failure_names_no_operators_step() {
     let f = setup();
@@ -802,9 +798,10 @@ fn a_conflict_exits_two_and_check_says_so_first() {
     );
 }
 
+/// `a-forecast-forms-what-a-submit-would-and-changes-nothing`:
 /// `--check --head` forecasts a branch no worktree holds, a bolt's, and
 /// `--json` says what it was formed from: the head, the branch's revision
-/// and the submissions ahead (64, 65, 47a).
+/// and the submissions ahead.
 #[test]
 fn check_forecasts_a_branch_with_no_worktree() {
     let f = setup();
@@ -853,11 +850,11 @@ fn check_forecasts_a_branch_with_no_worktree() {
     assert_eq!(v["error"]["message"], "no branch bolt/none to forecast");
 }
 
-/// 64, 129: a live reader of the fakes' repository, its tick `tick`
-/// seconds, whose read just ended found `BRANCH` at `R`, a revision on the
-/// host the branch is not at, with `#4` queued on it, `#1`'s work; while
-/// the records hold `#1` queued on the branch's tip. The reader, its
-/// document, `R`, and `#1`'s head.
+/// A live reader of the fakes' repository, its tick `tick` seconds, whose
+/// read just ended found `BRANCH` at `R`, a revision on the host the branch
+/// is not at, with `#4` queued on it, `#1`'s work; while the records hold
+/// `#1` queued on the branch's tip. The reader, its document, `R`, and
+/// `#1`'s head.
 fn reader_of_four(f: &Fakes, tick: u64) -> (Sends, serde_json::Value, String, Rev) {
     let tip = f.world.tip(BRANCH);
     let one = f.world.work(&tip, &[("plugin/lib/plan.py", Some("one"))]);
@@ -877,11 +874,11 @@ fn reader_of_four(f: &Fakes, tick: u64) -> (Sends, serde_json::Value, String, Re
     (lead, doc, r.as_str().to_string(), one)
 }
 
-/// 64, 129 (design D16): a read that names no revision of the branch, as
-/// a reader's that could not ask its remote, is no read to form on: beside
-/// that reader keeping its tick, the forecast forms on the branch and its
-/// records as the host holds them since the host process's reading, and
-/// fetches nothing nor reads the records afresh itself.
+/// A read that names no revision of the branch, as a reader's that could
+/// not ask its remote, is no read to form on: beside that reader keeping
+/// its tick, the forecast forms on the branch and its records as the host
+/// holds them since the host process's reading, and fetches nothing nor
+/// reads the records afresh itself.
 #[test]
 fn a_forecast_beside_a_reader_with_no_revision_forms_as_the_host_holds_it() {
     let f = setup();
@@ -918,11 +915,10 @@ fn a_forecast_beside_a_reader_with_no_revision_forms_as_the_host_holds_it() {
     assert_eq!(f.world.state_reads(), reads, "the forecast read afresh");
 }
 
-/// 64, 124, 129 (design D16): where the host lacks `#4`'s head, the
-/// reader's read is no read to form on, and the host holds too little to
-/// form on either: the forecast asks a reading afresh once and, where the
-/// head is still not on the host, says so as a read it could not make,
-/// fetching nothing.
+/// Where the host lacks `#4`'s head, the reader's read is no read to form
+/// on, and the host holds too little to form on either: the forecast asks
+/// a reading afresh once and, where the head is still not on the host, says
+/// so as a read it could not make, fetching nothing.
 #[test]
 fn a_forecast_lacking_a_head_is_a_read_it_could_not_make() {
     let f = setup();
@@ -1006,10 +1002,11 @@ fn a_refusal_under_json_names_the_agent_and_keeps_its_next() {
     );
 }
 
-/// ADR 0050: a branch requiring a check the task runner in the worktree
-/// keeps out of CI refuses the submission with exit 2, naming the check,
-/// the tag that requires it and its line of the policy, and the way on;
-/// nothing is queued or published.
+/// `a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`:
+/// a branch requiring a check the task runner in the worktree keeps out of
+/// CI refuses the submission with exit 2, naming the check, the tag that
+/// requires it and its line of the policy, and the way on; nothing is
+/// queued or published.
 #[test]
 fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused_with_exit_two() {
     let f = setup();
@@ -1057,9 +1054,9 @@ fn a_submission_whose_gate_requires_a_check_kept_out_of_ci_is_refused_with_exit_
     );
 }
 
-/// ADR 0050: when the task runner cannot be asked, the submission is
-/// taken, with a warning saying why it was not checked; under `--json
-/// --no-wait`, the warning is the document's.
+/// When the task runner cannot be asked, the submission is taken, with a
+/// warning saying why it was not checked; under `--json --no-wait`, the
+/// warning is the document's.
 #[test]
 fn a_submission_the_runner_could_not_check_is_taken_with_a_warning() {
     let f = setup();
@@ -1116,11 +1113,12 @@ fn landing_message(f: &Fakes, id: u64) -> String {
     f.world.message(&sluice_seams::Rev::new(landed))
 }
 
-/// 23: a subject on a branch with no pull requests names its landing.
-/// The submission is taken with no warning of its subject and lands, its
-/// landing commit's first line the subject, `Sluice-From` still naming
-/// the agent and the branch; under `--json --no-wait`, the document
-/// carries no warning either.
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// a subject on a branch with no pull requests names its landing. The
+/// submission is taken with no warning of its subject and lands, its
+/// landing commit's first line the subject, `Sluice-From` still naming the
+/// agent and the branch; under `--json --no-wait`, the document carries no
+/// warning either.
 #[test]
 fn a_subject_on_a_branch_with_no_pull_requests_names_its_landing() {
     let f = setup();
@@ -1168,7 +1166,8 @@ fn a_subject_on_a_branch_with_no_pull_requests_names_its_landing() {
     assert_eq!(v.get("warnings"), None, "{out}");
 }
 
-/// 23: with no subject, a landing commit is named by its branch.
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// with no subject, a landing commit is named by its branch.
 #[test]
 fn with_no_subject_a_landing_is_named_by_its_branch() {
     let f = setup();
@@ -1185,8 +1184,10 @@ fn with_no_subject_a_landing_is_named_by_its_branch() {
     assert!(m.contains("\nSluice-From: agent (unit/review)\n"), "{m}");
 }
 
-/// 125, 23: a group given a subject for each worktree queues its
-/// submissions in order, each landing named by its own subject.
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`,
+/// `a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`:
+/// a group given a subject for each worktree queues its submissions in
+/// order, each landing named by its own subject.
 #[test]
 fn a_subject_for_each_names_each_landing() {
     let f = setup();
@@ -1325,7 +1326,8 @@ fn home_shows_the_worktrees_submission_by_its_path() {
     assert_eq!(v["submission"]["id"], 1);
     assert_eq!(v["submission"]["state"], "queued");
     // No round has read the branch, and its gate is read where this host
-    // holds it all the same (56, 129; rule core.15).
+    // holds it all the same, from the branch's current revision
+    // (`a-branchs-gate-is-read-from-its-current-revision`).
     assert_eq!(
         v["branches"],
         serde_json::json!([{"branch": BRANCH, "depth": 1, "testing": 0, "parallel": 4}])
@@ -1388,9 +1390,10 @@ fn home_finds_a_landed_or_failed_submission_through_recent() {
     assert!(out.contains("  failed tests:t-batch-cards: "), "{out}");
 }
 
-/// 26: the home view names its submission by its subject, or its branch
-/// where its submit gave none; `--json` carries the subject, null where
-/// there is none, its other fields as before.
+/// `an-entry-is-shown-by-its-number-and-its-subject`: the home view names
+/// its submission by its subject, or its branch where its submit gave none;
+/// `--json` carries the subject, null where there is none, its other fields
+/// as before.
 #[test]
 fn home_names_its_submission_with_its_subject() {
     let f = setup();
@@ -1434,7 +1437,8 @@ fn home_names_its_submission_with_its_subject() {
 }
 
 /// A pull request's submission names no worktree's path, but the branch it
-/// was opened from: the worktree on that branch is shown it (ADR 0025).
+/// was opened from: the worktree on that branch is shown it
+/// (`a-pull-requests-submission-is-the-worktrees-on-the-branch-it-was-opened-from`).
 #[test]
 fn home_shows_a_pull_requests_submission_to_the_worktree_it_was_opened_from() {
     let f = setup();
@@ -1524,7 +1528,7 @@ fn status_lists_the_queue() {
         "{BRANCH} at {} · 1 in the queue · testing 1 at once (up to 4)",
         &tip.0[..7]
     );
-    // ADR 0042: the combination under test, with how long it has run.
+    // The combination under test, with how long it has run.
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], header);
     assert_eq!(lines[1], HOME, "{out}");
@@ -1532,8 +1536,8 @@ fn status_lists_the_queue() {
         lines[2].starts_with(&format!("  testing {BRANCH} + #3 unit/forecast · ")),
         "{out}"
     );
-    // D13 (51; record 0102): after the queue, what is owed, since nobody
-    // confirmed #1's landing or #2's blame.
+    // After the queue, what is owed, since nobody confirmed #1's landing or
+    // #2's blame.
     assert_eq!(
         lines[3..],
         [
@@ -1576,7 +1580,7 @@ fn status_lists_the_queue() {
     );
 
     // `--json` lists the queue, `--all` the history, the landed #1 read
-    // from the finished records (131).
+    // from the finished records.
     let (_, json) = sluice(&f, &["status", BRANCH, "--json"]);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["submissions"].as_array().unwrap().len(), 1);
@@ -1592,7 +1596,7 @@ fn status_lists_the_queue() {
 
 /// `status <branch>` reads the branch at the revision its records last
 /// saw, as the overview does, and asks the branch itself nothing: a
-/// commit made since is shown by the next round (ADR 0046).
+/// commit made since is shown by the next round.
 #[test]
 fn status_reads_the_revision_the_records_saw() {
     let f = setup();
@@ -1606,11 +1610,12 @@ fn status_reads_the_revision_the_records_saw() {
     assert_eq!(v["at"], seen.0);
 }
 
-/// 133, record 0061: while this host's rounds of the branch are refused,
-/// status says what could not be read, from where, since when, for how
-/// many rounds and what git said, on as many lines as git said it; once a
-/// round reads the remote again it says nothing of it. A state read
-/// answered from what was last fetched still says so (80).
+/// `a-refused-remote-read-is-logged-once-per-cause-and-host`: while this
+/// host's rounds of the branch are refused, status says what could not be
+/// read, from where, since when, for how many rounds and what git said, on
+/// as many lines as git said it; once a round reads the remote again it
+/// says nothing of it. A state read answered from what was last fetched
+/// still says so.
 #[test]
 fn status_shows_this_hosts_refusal_while_it_stands() {
     let f = setup();
@@ -1669,10 +1674,11 @@ fn status_shows_this_hosts_refusal_while_it_stands() {
     );
 }
 
-/// Clauses 130, 131: a landed submission leaves the live records in the
-/// write that tells its outcome, is read by its number, still counts as
-/// landed for an `after`, still counts toward its worktree's attempts,
-/// and is refused a change as before.
+/// `a-finished-submission-leaves-the-live-records-unchanged-in-form`: a
+/// landed submission leaves the live records in the write that tells its
+/// outcome, is read by its number, still counts as landed for an `after`,
+/// still counts toward its worktree's attempts, and is refused a change
+/// as before.
 #[test]
 fn a_landed_submission_moves_to_the_finished_records() {
     let f = setup();
@@ -1761,7 +1767,7 @@ fn status_of_an_unknown_branch_says_so() {
     assert!(!out.contains("no longer in the queue"), "{out}");
 }
 
-/// 108: `cache` in `trust` is read as absent, and `sluice status` says so.
+/// `cache` in `trust` is read as absent, and `sluice status` says so.
 #[test]
 fn status_warns_of_cache_in_trust() {
     let f = Fakes::new();
@@ -1791,9 +1797,9 @@ fn status_warns_of_cache_in_trust() {
     assert_eq!(v["warnings"], serde_json::json!([]));
 }
 
-/// 35, 71; ADR 0049: a policy that still declares a checkout cache is
-/// refused when `sluice status` reads it, an error the binary prints and
-/// exits non-zero on, naming what replaced it.
+/// A policy that still declares a checkout cache is refused when `sluice
+/// status` reads it, an error the binary prints and exits non-zero on,
+/// naming what replaced it.
 #[test]
 fn status_refuses_a_checkout_cache() {
     let f = Fakes::new();
@@ -1892,7 +1898,7 @@ fn overview_shows_every_branch_at_a_glance() {
     assert!(v["at"].is_string());
     assert_eq!(v["sessions"], serde_json::json!([]));
     assert_eq!(v["previews"], serde_json::json!([]));
-    // ADR 0035: the one combination under test counts against the bound.
+    // The one combination under test counts against the bound.
     assert_eq!(v["room"]["queue"], 1);
     assert_eq!(v["room"]["sessions"], 0);
     let branches = v["branches"].as_array().unwrap();
@@ -1901,7 +1907,7 @@ fn overview_shows_every_branch_at_a_glance() {
     assert_eq!(b["branch"], BRANCH);
     assert_eq!(b["at"], f.world.tip(BRANCH).0);
     assert_eq!(b["parallel"], 4);
-    // C.4, C.7: a branch whose policy names no remote names none.
+    // A branch whose policy names no remote names none.
     assert!(b.get("remote").is_none(), "{json}");
     assert_eq!(b["depth"], 1);
     assert!(b["version"].as_u64().unwrap() > 0);
@@ -1947,8 +1953,8 @@ fn overview_shows_every_branch_at_a_glance() {
     assert!(lines[1].starts_with(&format!("  testing {BRANCH} + #3 unit/forecast · ")));
 }
 
-/// 26, 49, 61: the overview names the worktree each submission its recent
-/// lines name came from, the landed #1 read from the finished records.
+/// The overview names the worktree each submission its recent lines name
+/// came from, the landed #1 read from the finished records.
 #[test]
 fn overview_names_where_recent_submissions_came_from() {
     let f = setup();
@@ -1979,9 +1985,10 @@ fn overview_names_where_recent_submissions_came_from() {
     );
 }
 
-/// 23, 26: the overview names the subject of each submission its recent
-/// lines name whose submit gave one, once it has moved to the finished
-/// records too, beside where each came from; none before anything lands.
+/// `an-entry-is-shown-by-its-number-and-its-subject`: the overview names
+/// the subject of each submission its recent lines name whose submit gave
+/// one, once it has moved to the finished records too, beside where each
+/// came from; none before anything lands.
 #[test]
 fn overview_names_the_subjects_of_recent_submissions() {
     let f = setup();
@@ -2015,9 +2022,10 @@ fn overview_names_the_subjects_of_recent_submissions() {
     );
 }
 
-/// 26: the overview's text names each submission of a landing, a blame,
-/// a conflict and a combination under test by its subject, or where it
-/// came from where its submit gave none.
+/// `an-entry-is-shown-by-its-number-and-its-subject`: the overview's text
+/// names each submission of a landing, a blame, a conflict and a
+/// combination under test by its subject, or where it came from where its
+/// submit gave none.
 #[test]
 fn overview_names_each_submission_with_its_subject() {
     let f = setup();
@@ -2099,10 +2107,10 @@ fn overview_names_each_submission_with_its_subject() {
     );
 }
 
-/// 64, 7, 10: the overview names each combination's revision it was
-/// formed on, the branch's revision as its read found it, and the landed
-/// submissions a queued one's `after` names: `#1` and `#2` under test as
-/// one combination, and `#5` queued, after `#3`, which landed.
+/// The overview names each combination's revision it was formed on, the
+/// branch's revision as its read found it, and the landed submissions a
+/// queued one's `after` names: `#1` and `#2` under test as one combination,
+/// and `#5` queued, after `#3`, which landed.
 #[test]
 fn the_overview_names_each_combinations_base_and_the_landed_afters() {
     let f = setup();
@@ -2156,8 +2164,8 @@ fn the_overview_names_each_combinations_base_and_the_landed_afters() {
     assert_eq!(both["state"], "testing", "{b}");
 }
 
-/// ADR 0028: a combination under test carries its run's tasks, as a
-/// round kept them, and its text line says how many have ended.
+/// A combination under test carries its run's tasks, as a round kept them,
+/// and its text line says how many have ended.
 #[test]
 fn overview_shows_a_combinations_tasks() {
     use sluice_seams::{Rev, TaskProgress, TaskState};
@@ -2217,8 +2225,9 @@ fn overview_shows_a_combinations_tasks() {
     );
 }
 
-/// ADR 0042: `status` says how far a combination under test has got, a
-/// line under the branch's counts, the rows as they were.
+/// `a-runs-output-is-timed-as-it-arrives`: `status` says how far a
+/// combination under test has got, a line under the branch's counts, the
+/// rows as they were.
 #[test]
 fn status_shows_a_combinations_progress() {
     use sluice_core::Clock;
@@ -2282,8 +2291,8 @@ fn status_shows_a_combinations_progress() {
     assert!(!text.contains("  testing "), "{text}");
 }
 
-/// 23: submission `id` as if its submit gave `subject`, written on its
-/// live record, since no submit here takes one yet.
+/// Submission `id` as if its submit gave `subject`, written on its live
+/// record, since no submit here takes one yet.
 fn give_subject(f: &Fakes, id: u64, subject: &str) {
     edit_record(f, id, |doc| doc["subject"] = subject.into());
 }
@@ -2315,10 +2324,10 @@ fn state_column(row: &str) -> usize {
         .unwrap_or_else(|| panic!("no state in {row}"))
 }
 
-/// 26: each row begins with its number and its subject, or its branch
-/// where its submit gave none, padded so the columns after line up; a
-/// combination names each of its submissions once, a row's own number
-/// standing alone.
+/// `an-entry-is-shown-by-its-number-and-its-subject`: each row begins with
+/// its number and its subject, or its branch where its submit gave none,
+/// padded so the columns after line up; a combination names each of its
+/// submissions once, a row's own number standing alone.
 #[test]
 fn status_names_each_submission_with_its_subject() {
     let f = setup();
@@ -2371,7 +2380,7 @@ fn status_names_each_submission_with_its_subject() {
     );
 }
 
-/// 26: a subject is shown on its row's one line, each run of control
+/// A subject is shown on its row's one line, each run of control
 /// characters a space, and kept as given under `--json`.
 #[test]
 fn status_shows_a_subject_on_one_line() {
@@ -2393,9 +2402,9 @@ fn status_shows_a_subject_on_one_line() {
     assert_eq!(v["subject"], "Batch review\ncards\u{1b}[31m");
 }
 
-/// 26, 130: a waiting submission names what it waits on by its subject,
-/// a landed one's read from the finished index, or the history's records
-/// under `--all`.
+/// `an-entry-is-shown-by-its-number-and-its-subject`: a waiting submission
+/// names what it waits on by its subject, a landed one's read from the
+/// finished index, or the history's records under `--all`.
 #[test]
 fn status_names_what_a_submission_waits_on() {
     let f = setup();
@@ -2452,9 +2461,10 @@ fn status_names_what_a_submission_waits_on() {
     );
 }
 
-/// ADR 0036: the branches in the order the default branch's policy writes
-/// their tables, read at its own revision when it has no records; every
-/// other branch is still gated by its own policy (rule core.15).
+/// `the-overview-orders-branches-by-the-default-branchs-policy`: the
+/// branches in the order the default branch's policy writes their tables,
+/// read at its own revision when it has no records; every other branch is
+/// still gated by its own policy.
 #[test]
 fn overview_orders_branches_as_the_policy_names_them() {
     let f = Fakes::new();
@@ -2495,10 +2505,10 @@ fn overview_orders_branches_as_the_policy_names_them() {
     assert_eq!(heads, ["release", "bolt/a", "bolt/b"]);
 }
 
-/// ADR 0036, 56, 129: the default branch's policy orders the overview at
-/// the revision its view reads it at, the one this host holds, and not at
-/// the revision its records last saw, never fetching (ADR 0046 as amended
-/// 2026-11-06; rule core.15).
+/// `the-overview-orders-branches-by-the-default-branchs-policy`: the
+/// default branch's policy orders the overview at the revision its view
+/// reads it at, the one this host holds, and not at the revision its
+/// records last saw, never fetching.
 #[test]
 fn overview_orders_branches_by_the_revision_this_host_holds() {
     let f = Fakes::new();
@@ -2571,9 +2581,10 @@ fn overview_orders_branches_by_the_revision_this_host_holds() {
     assert_eq!(heads, ["main", "bolt/a", "release"]);
 }
 
-/// 26 (129, 133): a branch whose policy the overview could not read is
-/// shown with the refusal, in the words it was refused with, and hides no
-/// other branch; nothing of it is read from the policy it was refused.
+/// `a-branch-that-cannot-be-read-is-refused-alone`: a branch whose policy
+/// the overview could not read is shown with the refusal, in the words it
+/// was refused with, and hides no other branch; nothing of it is read from
+/// the policy it was refused.
 #[test]
 fn overview_shows_a_branch_whose_policy_is_refused_and_every_other() {
     let f = setup();
@@ -2748,7 +2759,7 @@ fn watch_needs_json() {
 }
 
 // ---------------------------------------------------------------------------
-// One reader of the repository's queues on the host (129; ADR 0056)
+// One reader of the repository's queues on the host
 // ---------------------------------------------------------------------------
 
 /// The overview as a reader read it of queues no test's records hold:
@@ -2769,8 +2780,8 @@ fn seven_testing() -> serde_json::Value {
     doc
 }
 
-/// 129: a watch that finds no reader becomes it, and writes each document
-/// it prints, whole: at its start, and once the submission is queued.
+/// A watch that finds no reader becomes it, and writes each document it
+/// prints, whole: at its start, and once the submission is queued.
 #[test]
 fn watch_with_no_reader_writes_each_document() {
     let f = setup();
@@ -2808,8 +2819,8 @@ fn watch_with_no_reader_writes_each_document() {
     assert_eq!(lines[1]["branches"][0]["depth"], 1);
 }
 
-/// 129: a watch that finds a live reader follows its document: what it
-/// prints is what the reader wrote, which no records here hold.
+/// A watch that finds a live reader follows its document: what it prints
+/// is what the reader wrote, which no records here hold.
 #[test]
 fn watch_follows_the_readers_document() {
     let f = setup();
@@ -2826,8 +2837,8 @@ fn watch_follows_the_readers_document() {
     assert_eq!(lines, [doc], "{out}");
 }
 
-/// 129: a follower prints the reader's document again each time it
-/// changes, and never for its time alone.
+/// A follower prints the reader's document again each time it changes,
+/// and never for its time alone.
 #[test]
 fn watch_follows_each_change_once() {
     let f = setup();
@@ -2891,9 +2902,8 @@ fn one_testing(done: usize) -> serde_json::Value {
     json(&out)
 }
 
-/// overview-reader, "A wait with no reader" (129, 135): the host process
-/// the wait reaches is the reader, and writes the whole overview, every
-/// branch's, not only the wait's own.
+/// A wait that finds no reader: the host process it reaches is the reader,
+/// and writes the whole overview, every branch's, not only the wait's own.
 #[test]
 fn a_wait_with_no_reader_has_the_host_process_write_the_whole_overview() {
     let f = setup();
@@ -2922,8 +2932,8 @@ fn a_wait_with_no_reader_has_the_host_process_write_the_whole_overview() {
     assert_eq!(branches, [BRANCH, other], "{doc}");
 }
 
-/// 129: a wait that finds a live reader says its combination's progress
-/// from the reader's document, which no records here hold.
+/// A wait that finds a live reader says its combination's progress from
+/// the reader's document, which no records here hold.
 #[test]
 fn wait_follows_the_readers_progress() {
     let f = setup();
@@ -2952,7 +2962,7 @@ fn wait_follows_the_readers_progress() {
 /// `doc`'s first submission of the branch given the work of `f`'s
 /// submission `id`: its head, its submitter and when it was submitted, so
 /// the reader's document holds that one submission as its reader read it,
-/// whatever else it says of it (core.48; record 0122, design D6).
+/// whatever else it says of it.
 fn as_the_work_of(f: &Fakes, id: u64, mut doc: serde_json::Value) -> serde_json::Value {
     let own = json(&sluice(f, &["status", &id.to_string(), "--json"]).1);
     let held = &mut doc["branches"][0]["submissions"][0];
@@ -2962,9 +2972,9 @@ fn as_the_work_of(f: &Fakes, id: u64, mut doc: serde_json::Value) -> serde_json:
     doc
 }
 
-/// 129: out of time, a follower's `--json` is its record as the document
-/// that `sluice host` sends holds it, which here says `testing` as no
-/// record here does.
+/// Out of time, a follower's `--json` is its record as the document that
+/// `sluice host` sends holds it, which here says `testing` as no record
+/// here does.
 #[test]
 fn wait_out_of_time_prints_the_readers_record() {
     let f = setup();
@@ -2980,10 +2990,11 @@ fn wait_out_of_time_prints_the_readers_record() {
     assert_eq!(held["state"], "testing");
 }
 
-/// core.48 (129; record 0122, design D6): a reader's document that gives
-/// a follower's number to other work, another head from another
-/// worktree, holds another submission: out of time, the wait's `--json`
-/// is its own record, read from its records, never the other's.
+/// `a-wait-reports-its-own-submissions-end-and-never-anothers`: a reader's
+/// document that gives a follower's number to other work, another head
+/// from another worktree, holds another submission: out of time, the
+/// wait's `--json` is its own record, read from its records, never
+/// the other's.
 #[test]
 fn a_wait_out_of_time_takes_no_other_works_record_from_the_reader() {
     let f = setup();
@@ -3014,8 +3025,8 @@ fn a_wait_out_of_time_takes_no_other_works_record_from_the_reader() {
     assert_eq!(waited["from"]["worktree"], "unit/a");
 }
 
-/// 129: once the reader's document no longer holds a follower's
-/// submission, the wait reads its record once and says how it ended.
+/// Once the reader's document no longer holds a follower's submission,
+/// the wait reads its record once and says how it ended.
 #[test]
 fn followed_wait_reports_its_landing() {
     let f = setup();
@@ -3051,8 +3062,8 @@ fn followed_wait_reports_its_landing() {
     );
 }
 
-/// 129: a follower's submission withdrawn ends its wait as a wait that
-/// read the records would.
+/// A follower's submission withdrawn ends its wait as a wait that read the
+/// records would.
 #[test]
 fn followed_wait_reports_its_withdrawal() {
     let f = setup();
@@ -3083,7 +3094,7 @@ fn followed_wait_reports_its_withdrawal() {
 }
 
 // ---------------------------------------------------------------------------
-// A read the reader could not make (129, 133)
+// A read the reader could not make
 // ---------------------------------------------------------------------------
 
 /// The words git fails to read the records with on a loaded host.
@@ -3103,7 +3114,7 @@ fn failure(words: &str) -> serde_json::Value {
 }
 
 /// `doc` is the error document a failing overview prints, its message
-/// holding `words` whole (133).
+/// holding `words` whole.
 fn assert_failure(doc: &serde_json::Value, words: &str) {
     assert_eq!(doc["error"]["kind"], "internal", "{doc}");
     let message = doc["error"]["message"].as_str().unwrap_or_default();
@@ -3111,7 +3122,7 @@ fn assert_failure(doc: &serde_json::Value, words: &str) {
     assert_eq!(doc["error"]["next"], serde_json::json!([]), "{doc}");
 }
 
-/// 129: a watch that is the reader and cannot list the records writes the
+/// A watch that is the reader and cannot list the records writes the
 /// failure as the reader's document, and the overview once it reads it.
 #[test]
 fn a_watchs_read_fails_and_then_succeeds() {
@@ -3141,10 +3152,9 @@ fn a_watchs_read_fails_and_then_succeeds() {
     assert_eq!(written[2]["branches"][0]["depth"], 1, "{}", written[2]);
 }
 
-/// 129: a failure that stands with the same words is written once by the
-/// host process: what the test put in its place after the first stands,
-/// and the watch, which prints what the document holds, printed the
-/// failure once.
+/// A failure that stands with the same words is written once by the host
+/// process: what the test put in its place after the first stands, and the
+/// watch, which prints what the document holds, printed the failure once.
 #[test]
 fn a_standing_failure_is_written_once() {
     let f = one_queued();
@@ -3175,8 +3185,8 @@ fn a_standing_failure_is_written_once() {
     assert_eq!(lines[2], put, "{out}");
 }
 
-/// 129: a watch whose repository is gone ends at its next read, as a
-/// failing overview does, with the read's words.
+/// A watch whose repository is gone ends at its next read, as a failing
+/// overview does, with the read's words.
 #[test]
 fn a_watch_ends_once_its_repository_is_removed() {
     let f = one_queued();
@@ -3203,8 +3213,7 @@ fn a_watch_ends_once_its_repository_is_removed() {
     assert_eq!(out.lines().count(), 1, "{out}");
 }
 
-/// overview-reader, "The reader's document cannot be written" (the change
-/// `sluice-host-answers-every-read`, design D6): the watch's subscription
+/// The reader's document cannot be written: the watch's subscription
 /// closes before `sluice host` sends one document; the watch subscribes
 /// again at its next tick, prints the overview, and goes on.
 #[test]
@@ -3225,8 +3234,8 @@ fn a_watch_survives_a_failed_write_of_the_readers_document() {
     assert_eq!(last["branches"][0]["depth"], 1, "{out}");
 }
 
-/// 129: a follower prints the reader's failure once, as any document the
-/// reader writes, and the overview after it.
+/// A follower prints the reader's failure once, as any document the reader
+/// writes, and the overview after it.
 #[test]
 fn a_follower_prints_the_readers_failure() {
     let f = setup();
@@ -3248,8 +3257,7 @@ fn a_follower_prints_the_readers_failure() {
     assert_eq!(lines, [doc.clone(), failure("HTTP 503"), doc], "{out}");
 }
 
-/// 129: a watch stopped while a failure stands ends as a stopped watch
-/// does.
+/// A watch stopped while a failure stands ends as a stopped watch does.
 #[test]
 fn a_watch_stopped_while_a_failure_stands() {
     let f = one_queued();
@@ -3267,10 +3275,10 @@ fn a_watch_stopped_while_a_failure_stands() {
     assert_failure(&lines[0], UNREADABLE);
 }
 
-/// 26, 129: a wait that is the reader and cannot read another branch's
-/// records writes the overview with that branch unread, in the words it
-/// was refused with, once while the refusal stands, and goes on waiting on
-/// its own submission.
+/// `a-branch-that-cannot-be-read-is-refused-alone`: a wait that is the
+/// reader and cannot read another branch's records writes the overview
+/// with that branch unread, in the words it was refused with, once while
+/// the refusal stands, and goes on waiting on its own submission.
 #[test]
 fn a_reader_wait_shows_a_branch_it_could_not_read() {
     let f = setup();
@@ -3335,9 +3343,9 @@ fn seven_queued(f: &Fakes) {
     }
 }
 
-/// 129: a follower wait reads nothing from the reader's failure, and no
-/// record in its place: its own records, which say `#7` withdrawn, would
-/// have ended it.
+/// A follower wait reads nothing from the reader's failure, and no record
+/// in its place: its own records, which say `#7` withdrawn, would have
+/// ended it.
 #[test]
 fn a_follower_wait_passes_over_the_readers_failure() {
     let f = setup();
@@ -3367,8 +3375,8 @@ fn a_follower_wait_passes_over_the_readers_failure() {
     assert_eq!(lines[1], "still waiting: sluice wait 7");
 }
 
-/// 129: out of time while the reader's document is its failure, a
-/// follower's `--json` is its record as the last overview it read held it.
+/// Out of time while the reader's document is its failure, a follower's
+/// `--json` is its record as the last overview it read held it.
 #[test]
 fn a_follower_wait_out_of_time_on_a_failure() {
     let f = setup();
@@ -3392,7 +3400,7 @@ fn a_follower_wait_out_of_time_on_a_failure() {
 }
 
 // ---------------------------------------------------------------------------
-// A repository with no sluice (129)
+// A repository with no sluice
 // ---------------------------------------------------------------------------
 
 /// A repository sluice was never set up in: `main` holds no policy, and no
@@ -3412,8 +3420,8 @@ fn no_sluice_doc() -> serde_json::Value {
     doc
 }
 
-/// 129: a watch where sluice was never set up prints the overview saying
-/// so, writes it as the reader's document, and ends at its first tick.
+/// A watch where sluice was never set up prints the overview saying so,
+/// writes it as the reader's document, and ends at its first tick.
 #[test]
 fn a_watch_ends_where_sluice_was_never_set_up() {
     let f = never_set_up();
@@ -3436,8 +3444,8 @@ fn a_watch_ends_where_sluice_was_never_set_up() {
     );
 }
 
-/// 129: a repository set up with nothing submitted has sluice: its watch
-/// goes on, and no document says otherwise.
+/// A repository set up with nothing submitted has sluice: its watch goes
+/// on, and no document says otherwise.
 #[test]
 fn a_watch_goes_on_where_sluice_is_set_up_with_nothing_submitted() {
     let f = setup();
@@ -3455,8 +3463,8 @@ fn a_watch_goes_on_where_sluice_is_set_up_with_nothing_submitted() {
     assert!(lines[0].get("set_up").is_none(), "{out}");
 }
 
-/// 129, rule core.27: a policy on a remote's tracking branch as last
-/// fetched, and on no branch of the host's own, is sluice set up.
+/// A policy on a remote's tracking branch as last fetched, and on no
+/// branch of the host's own, is sluice set up.
 #[test]
 fn a_watch_goes_on_where_the_policy_is_only_on_a_remotes_branch() {
     let f = never_set_up();
@@ -3478,7 +3486,7 @@ fn a_watch_goes_on_where_the_policy_is_only_on_a_remotes_branch() {
     assert!(!own.contains_key(POLICY_PATH));
 }
 
-/// 129: records are sluice there, whatever the branches hold: the watch
+/// Records are sluice there, whatever the branches hold: the watch
 /// goes on.
 #[test]
 fn a_watch_goes_on_over_records_with_no_policy() {
@@ -3498,9 +3506,9 @@ fn a_watch_goes_on_over_records_with_no_policy() {
     assert!(lines[0].get("set_up").is_none(), "{out}");
 }
 
-/// 129, 133: a check of the branches that fails is a read the reader
-/// could not make: its words are the document, and the watch checks again
-/// at its next tick, ending once it finds no policy.
+/// A check of the branches that fails is a read the reader could not
+/// make: its words are the document, and the watch checks again at its
+/// next tick, ending once it finds no policy.
 #[test]
 fn a_failed_check_of_the_branches_is_a_read_refused() {
     let f = never_set_up();
@@ -3531,8 +3539,8 @@ fn a_failed_check_of_the_branches_is_a_read_refused() {
     );
 }
 
-/// 129: a follower ends on the reader's document saying the repository
-/// has no sluice, reading nothing itself: every read here would fail.
+/// A follower ends on the reader's document saying the repository has no
+/// sluice, reading nothing itself: every read here would fail.
 #[test]
 fn a_follower_ends_on_a_document_saying_the_repository_has_no_sluice() {
     let f = setup();
@@ -3558,8 +3566,8 @@ fn a_follower_ends_on_a_document_saying_the_repository_has_no_sluice() {
     assert_eq!(lines, [doc, ended], "{out}");
 }
 
-/// 129: once sluice is set up, a watch that ended leaves nothing that
-/// ends the next: it reads the queues again and goes on.
+/// Once sluice is set up, a watch that ended leaves nothing that ends the
+/// next: it reads the queues again and goes on.
 #[test]
 fn a_watch_goes_on_once_sluice_is_set_up_after_one_ended() {
     let f = never_set_up();
@@ -3588,11 +3596,10 @@ fn a_watch_goes_on_once_sluice_is_set_up_after_one_ended() {
     );
 }
 
-/// overview-reader, "A watch that starts during the first reading" (the
-/// change `sluice-host-answers-every-read`, design D6): `sluice host`
-/// holds the repository again after a watch ended on `"set_up": false`,
-/// and sends no document until its first reading ends; a watch that
-/// starts meanwhile prints nothing until then, and does not end.
+/// A watch that starts during the first reading: `sluice host` holds the
+/// repository again after a watch ended on `"set_up": false`, and sends no
+/// document until its first reading ends; a watch that starts meanwhile
+/// prints nothing until then, and does not end.
 #[test]
 fn a_watch_that_starts_during_the_first_reading_waits_for_it() {
     let f = setup();
@@ -3650,8 +3657,8 @@ fn amend_and_withdraw() {
         sluice(&f, &["withdraw", "1", "--as", "agent-a"]),
         (0, "withdrew #1\n".into())
     );
-    // 5, 48: it left the queue by withdrawal, so asking again is no
-    // change; still not another's to ask.
+    // It left the queue by withdrawal, so asking again is no change; still
+    // not another's to ask.
     assert_eq!(
         sluice(&f, &["withdraw", "1", "--as", "agent-a"]),
         (0, "#1 was already withdrawn\n".into())
@@ -3768,7 +3775,7 @@ fn amend_and_withdraw_under_json() {
     );
 }
 
-/// 5: a landed submission left the queue by landing, so it is never
+/// A landed submission left the queue by landing, so it is never
 /// withdrawn, however often it is asked.
 #[test]
 fn a_landed_submission_is_not_withdrawn() {
@@ -3818,10 +3825,10 @@ fn step_under_json() {
     );
 }
 
-/// satisfies: the peer-lead spec's "Host B steps a branch whose queue host
-/// A runs": host `a`, accepted by `main` on `origin`, runs its queue, and a
-/// step on this host says `elsewhere`, as its line and its document's
-/// `outcome`, and nowhere `led` (72, 73, 75; core.26).
+/// satisfies: `one-lead-advances-a-branch-at-a-time`: where host `a`,
+/// accepted by `main` on `origin`, runs a branch's queue, a step on this
+/// host says `elsewhere`, as its line and its document's `outcome`, and
+/// nowhere `led`.
 #[test]
 fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
     let f = Fakes::new();
@@ -3859,12 +3866,12 @@ fn step_on_a_host_that_does_not_run_the_queue_says_elsewhere() {
 }
 
 // ---------------------------------------------------------------------------
-// sluice run, a follower of the host process (135; design D11)
+// sluice run, a follower of the host process
 // ---------------------------------------------------------------------------
 
-/// host-driver, "One pass": `sluice run --rounds 1` exits 0 after one pass
-/// of the host process, which forms the submission's combination, and the
-/// landing a later pass makes is what a run prints (135; design D11).
+/// `sluice run --rounds 1` exits 0 after one pass of the host process,
+/// which forms the submission's combination, and the landing a later pass
+/// makes is what a run prints.
 #[test]
 fn sluice_run_follows_the_host_process() {
     let f = one_queued();
@@ -3883,10 +3890,9 @@ fn sluice_run_follows_the_host_process() {
     assert_eq!(f.world.started().len(), 1, "no second combination");
 }
 
-/// host-driver, "Started by hand": `sluice run` says once on stderr that
-/// nothing needs it and that `sluice daemon` keeps the host process running
-/// on a machine that chooses to, and `sluice --help` names no `run` (135,
-/// 137; design D13 of `sluice-runs-as-a-daemon`).
+/// `sluice run` started by hand says once on stderr that nothing needs it
+/// and that `sluice daemon` keeps the host process running on a machine
+/// that chooses to, and `sluice --help` names no `run`.
 #[test]
 fn sluice_run_says_nothing_needs_it() {
     let err = stderr_said(|| {
@@ -3912,10 +3918,9 @@ fn sluice_run_says_nothing_needs_it() {
     );
 }
 
-/// host-daemon, "The help" (135, 137; design D1 of
-/// `sluice-runs-as-a-daemon`): `sluice --help` names `daemon`, saying it
-/// keeps sluice's host process running on a machine that chooses to and
-/// that nothing needs it, and `sluice daemon --help` says nothing needs it.
+/// `sluice --help` names `daemon`, saying it keeps sluice's host process
+/// running on a machine that chooses to and that nothing needs it, and
+/// `sluice daemon --help` says nothing needs it.
 #[test]
 fn the_help_names_sluice_daemon() {
     let help = <Cli as clap::CommandFactory>::command()
@@ -3941,10 +3946,10 @@ fn state_of(f: &Fakes, id: u64) -> serde_json::Value {
     json(&out)["state"].clone()
 }
 
-/// host-process, "The queue emptied while a run went on" (66, 129; design
-/// D5): the one submission withdrawn while its combination's run goes on
-/// and nothing else queued, the host process's next pass runs a round for
-/// the branch, which ends the run and releases its checkout.
+/// The queue emptied while a run went on: the one submission withdrawn
+/// while its combination's run goes on and nothing else queued, the host
+/// process's next pass runs a round for the branch, which ends the run and
+/// releases its checkout.
 #[test]
 fn a_driver_ends_a_withdrawn_submissions_run_with_nothing_queued() {
     let f = one_queued();
@@ -3966,10 +3971,10 @@ fn a_driver_ends_a_withdrawn_submissions_run_with_nothing_queued() {
     assert!(!status.contains("\"combination\""), "{status}");
 }
 
-/// host-process, "Nothing under test and nothing queued" (129; rule
-/// core.31): with every submission landed, the host process's pass runs no
-/// round for the branch and reads no revision of it: a round's read of the
-/// branch, refused, would be said and fail the pass.
+/// Nothing under test and nothing queued: with every submission landed,
+/// the host process's pass runs no round for the branch and reads no
+/// revision of it: a round's read of the branch, refused, would be said
+/// and fail the pass.
 #[test]
 fn a_driver_runs_no_round_for_a_branch_with_nothing_in_play() {
     let f = setup();
@@ -3988,7 +3993,7 @@ fn a_driver_runs_no_round_for_a_branch_with_nothing_in_play() {
 }
 
 // ---------------------------------------------------------------------------
-// sluice exec (session-runs-1 clauses 89 to 93)
+// sluice exec
 // ---------------------------------------------------------------------------
 
 /// A pause that runs `then` on its first call, and stops the wait when
@@ -4055,9 +4060,9 @@ fn exec_outside_a_worktree_is_refused() {
     assert_eq!(code, CONFLICT, "{out}");
 }
 
-/// 89, 36: the checks the worktree's own changes affect since it left the
-/// branch run in the worktree's adopted place, count against the bound
-/// only while they run, and the exit is theirs.
+/// The checks the worktree's own changes affect since it left the branch
+/// run in the worktree's adopted place, count against the bound only while
+/// they run, and the exit is theirs.
 #[test]
 fn exec_runs_the_affected_checks_against_the_branch() {
     let f = setup();
@@ -4108,7 +4113,7 @@ fn exec_runs_the_affected_checks_against_the_branch() {
     assert!(out.contains("failed: plugin:test\n"), "{out}");
 }
 
-/// 89, 71: with the bound full, exec waits, and starts when a run ends.
+/// With the bound full, exec waits, and starts when a run ends.
 #[test]
 fn exec_waits_for_room() {
     let f = setup();
@@ -4134,10 +4139,10 @@ fn exec_waits_for_room() {
     assert_eq!(f.world.started().len(), 1);
 }
 
-/// 150, S75 (record 0087; design D12): an agent's check waiting while a
-/// combination's run waits too says `a combination's run starts first`
-/// once the host has a free run, which the combination's run takes; the
-/// agent's check starts in the next run to come free.
+/// An agent's check waiting while a combination's run waits too says
+/// `a combination's run starts first` once the host has a free run, which
+/// the combination's run takes; the agent's check starts in the next run
+/// to come free.
 #[test]
 fn exec_waits_for_a_combinations_run() {
     let f = setup();
@@ -4187,10 +4192,9 @@ fn exec_waits_for_a_combinations_run() {
     );
 }
 
-/// host-process, "A session's check waits behind a combination" (150;
-/// design D12): the overview's room names the runs waiting by kind and
-/// whose turn the next contested run is, and its host process; `sluice
-/// status` with no target says the same room.
+/// A session's check waits behind a combination: the overview's room names
+/// the runs waiting by kind and whose turn the next contested run is, and
+/// its host process; `sluice status` with no target says the same room.
 #[test]
 fn the_overview_names_the_runs_waiting_and_the_turn() {
     let f = one_queued();
@@ -4239,7 +4243,7 @@ fn the_overview_names_the_runs_waiting_and_the_turn() {
     );
 }
 
-/// 71: a start the check seam refuses at the host's bound, another
+/// A start the check seam refuses at the host's bound, another
 /// repository's run having taken the last one after the count was read,
 /// waits as one the count refused, says so once, and starts on the next
 /// try.
@@ -4263,8 +4267,8 @@ fn exec_waits_on_a_start_refused_at_the_bound() {
     assert_eq!(f.world.started().len(), 1);
 }
 
-/// 91: a session run never uses what the reserve keeps; stopped while
-/// waiting, nothing ran and nothing is recorded.
+/// A session run never uses what the reserve keeps; stopped while waiting,
+/// nothing ran and nothing is recorded.
 #[test]
 fn exec_never_takes_the_reserve() {
     let f = setup();
@@ -4290,10 +4294,10 @@ fn exec_never_takes_the_reserve() {
     assert_eq!(code, LANDED);
 }
 
-/// ADR 0035: with the host full and an agent's check holding a run, a
-/// branch with a submission queued and room in its window says so on its
-/// counts line, in the overview, `sluice status` and the home view; once
-/// the check ends, none of them does.
+/// With the host full and an agent's check holding a run, a branch with a
+/// submission queued and room in its window says so on its counts line, in
+/// the overview, `sluice status` and the home view; once the check ends,
+/// none of them does.
 #[test]
 fn the_counts_say_when_agents_checks_hold_the_queue_back() {
     let f = setup();
@@ -4349,10 +4353,10 @@ fn overview_doc(f: &Fakes, reserved: usize) -> serde_json::Value {
     serde_json::from_slice(&out).unwrap()
 }
 
-/// ADR 0035: while an agent's check runs, its worktree's entry carries the
-/// tasks its `sluice exec` keeps, and `room` counts it against the bound;
-/// keeping them moves no branch's version. Once it ends the run is gone,
-/// and its result lists its tasks and says it is reused.
+/// While an agent's check runs, its worktree's entry carries the tasks its
+/// `sluice exec` keeps, and `room` counts it against the bound; keeping
+/// them moves no branch's version. Once it ends the run is gone, and its
+/// result lists its tasks and says it is reused.
 #[test]
 fn overview_shows_an_agents_check_and_the_hosts_room() {
     use sluice_seams::{TaskProgress, TaskState};
@@ -4431,8 +4435,8 @@ fn overview_shows_an_agents_check_and_the_hosts_room() {
     assert_eq!(last["tasks"][0]["state"], "passed");
 }
 
-/// ADR 0035: a run of a command names its command and lists no tasks; a
-/// session run in another repository on the host counts only in `room`.
+/// A run of a command names its command and lists no tasks; a session run
+/// in another repository on the host counts only in `room`.
 #[test]
 fn overview_names_a_commands_check_and_counts_another_repositorys() {
     let f = setup();
@@ -4471,8 +4475,10 @@ fn overview_names_a_commands_check_and_counts_another_repositorys() {
     assert!(last.get("reused").is_none() && last.get("tasks").is_none());
 }
 
-/// ADR 0035, 93: a check's passes are reused only when recorded under an
-/// executor the gate trusts; one with uncommitted changes is not kept.
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`,
+/// `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`:
+/// a check's passes are reused only when recorded under an executor the
+/// gate trusts; one with uncommitted changes is not kept.
 #[test]
 fn a_finished_check_says_whether_it_is_reused() {
     let f = setup();
@@ -4515,8 +4521,8 @@ fn a_finished_check_says_whether_it_is_reused() {
     assert_eq!(last["reused"], false);
 }
 
-/// ADR 0035: the watch prints again when a check starts and when one of
-/// its tasks moves, and not when nothing of it does.
+/// The watch prints again when a check starts and when one of its tasks
+/// moves, and not when nothing of it does.
 #[test]
 fn overview_watch_prints_when_a_checks_task_moves() {
     use sluice_seams::{HostRun, TaskProgress, TaskState};
@@ -4569,8 +4575,8 @@ fn overview_watch_prints_when_a_checks_task_moves() {
     );
 }
 
-/// 66, 92: a run past the branch's time limit is reported as timed out,
-/// and recorded as neither a pass nor a fail.
+/// A run past the branch's time limit is reported as timed out, and
+/// recorded as neither a pass nor a fail.
 #[test]
 fn exec_past_its_time_limit_is_timed_out_and_unrecorded() {
     let f = Fakes::new();
@@ -4598,10 +4604,10 @@ fn exec_past_its_time_limit_is_timed_out_and_unrecorded() {
     assert_eq!(f.world.results_log(), "");
 }
 
-/// 89, 92, 147: a command runs in the adopted place in place of the
-/// runner's checks, with its words quoted for `sh -c`, its worktree
-/// equipped by the runner the policy names; it gives its exit, and records
-/// nothing, clean worktree or not.
+/// A command runs in the adopted place in place of the runner's checks,
+/// with its words quoted for `sh -c`, its worktree equipped by the runner
+/// the policy names; it gives its exit, and records nothing, clean worktree
+/// or not.
 #[test]
 fn exec_runs_a_command_and_records_nothing() {
     let f = setup();
@@ -4630,9 +4636,10 @@ fn result_lines(f: &Fakes) -> Vec<sluice_core::records::ResultLine> {
     sluice_core::records::parse_lines(f.world.results_log().as_bytes()).unwrap()
 }
 
-/// 92, 16: a clean worktree's run of the checks writes one record per
-/// check it ran, with its executor and host, on its head from its
-/// worktree; a dirty worktree's run writes none and says so.
+/// `a-session-run-is-recorded-only-when-its-worktree-holds-exactly-its-head`:
+/// a clean worktree's run of the checks writes one record per check it
+/// ran, with its executor and host, on its head from its worktree; a dirty
+/// worktree's run writes none and says so.
 #[test]
 fn exec_records_a_clean_run_and_not_a_dirty_one() {
     let f = setup();
@@ -4669,8 +4676,8 @@ fn exec_records_a_clean_run_and_not_a_dirty_one() {
         assert_eq!((e.kind.as_str(), e.confined), ("open", false));
     }
 
-    // An edit not committed is the worktree's own, read beyond its head
-    // (36; design D2), and its run records nothing (92).
+    // An edit not committed is the worktree's own, read beyond its head,
+    // and its run records nothing.
     f.world.dirty("unit/a", &["notes.txt"]);
     let (code, out) = exec(&f, &[BRANCH, "--worktree", "unit/a"]);
     assert_eq!(code, LANDED, "{out}");
@@ -4716,11 +4723,10 @@ fn exec_json_is_one_document() {
     assert_eq!(doc["tasks"][0]["recorded"], false);
 }
 
-/// The exec-checks spec's "The branch moved on" and "Nothing of its own"
-/// (36; design D1, D6): a worktree's own changes are read from where its
-/// head left the branch, so what the branch landed since is none of its
-/// own, and the run opens saying where the branch is now; a worktree that
-/// holds nothing of its own runs no check, and exits 0.
+/// A worktree's own changes are read from where its head left the branch,
+/// so what the branch landed since is none of its own, and the run opens
+/// saying where the branch is now; a worktree that holds nothing of its
+/// own runs no check, and exits 0.
 #[test]
 fn exec_reads_only_the_worktrees_own_changes() {
     let f = setup();
@@ -4758,13 +4764,12 @@ fn exec_reads_only_the_worktrees_own_changes() {
     assert_eq!(f.world.observed().len(), ran, "no check ran: {out}");
 }
 
-/// The exec-checks spec's "The same files again", "After a fix", "A pass
-/// sluice never recorded" and "The document for scripts" (16, 92, 108;
-/// design D4, D5, D6): a clean worktree's second run on the files its
-/// first passed replays its checks and records nothing more; a change runs
-/// the check it affects and replays the rest, and `--json` gives `since`
-/// and each check's `replayed`; a replay that no recorded pass proves is
-/// said, run again and recorded.
+/// `a-replay-counts-only-through-a-trusted-pass-for-its-key`: a clean
+/// worktree's second run on the files its first passed replays its checks
+/// and records nothing more; a change runs the check it affects and
+/// replays the rest, and `--json` gives `since` and each check's
+/// `replayed`; a replay that no recorded pass proves is said, run again
+/// and recorded.
 #[test]
 fn exec_replays_what_it_passed_and_runs_what_changed() {
     let f = setup();
@@ -4834,15 +4839,14 @@ fn exec_replays_what_it_passed_and_runs_what_changed() {
     );
 }
 
-/// 149: the check a branch requires, a task that runs nothing of its own.
+/// The check a branch requires, a task that runs nothing of its own.
 const FAILED_CHECK: &str = "root:integration";
 
-/// 149: the task it depends on, which no gate requires.
+/// The task it depends on, which no gate requires.
 const FAILED_DEP: &str = "api:integration";
 
-/// 149: `root:integration`, required by name, depends on
-/// `api:integration`, which fails on `api/lib` = `broken`; the worktree
-/// `unit/a` holds that.
+/// `root:integration`, required by name, depends on `api:integration`,
+/// which fails on `api/lib` = `broken`; the worktree `unit/a` holds that.
 fn failed_by_its_dependency() -> Fakes {
     let f = Fakes::new();
     let policy = POLICY.replace(
@@ -4865,11 +4869,11 @@ fn failed_by_its_dependency() -> Fakes {
     f
 }
 
-/// 149, 92, 16 (rules core.7, core.18): a session's run in which the
-/// check a branch requires was failed by a task it depends on names the
-/// task failed and the check failed by it, never as not run, and exits
-/// 1; the task's fail is recorded under its key and nothing under the
-/// check's, and the worktree's last result is failed.
+/// `a-task-that-failed-a-check-fails-it-under-its-own-key`: a session's run
+/// in which the check a branch requires was failed by a task it depends on
+/// names the task failed and the check failed by it, never as not run, and
+/// exits 1; the task's fail is recorded under its key and nothing under
+/// the check's, and the worktree's last result is failed.
 #[test]
 fn exec_names_a_check_failed_by_its_dependency() {
     let f = failed_by_its_dependency();
@@ -4907,7 +4911,8 @@ fn exec_names_a_check_failed_by_its_dependency() {
     assert_eq!(last["reused"], false, "{last}");
 }
 
-/// 149: `sluice exec --json` gives the task a check was failed by in
+/// `a-task-that-failed-a-check-fails-it-under-its-own-key`:
+/// `sluice exec --json` gives the task a check was failed by in
 /// `dependencies`, with its key, its fail and that it was recorded, and
 /// the check in `failed_by`, never in `missing`; the exit is 1.
 #[test]
@@ -4936,10 +4941,11 @@ fn exec_json_gives_dependencies_and_failed_by() {
     assert_eq!(doc["tasks"], serde_json::json!([]));
 }
 
-/// 149, 20: `sluice wait` for a submission blamed for a check failed by a
-/// task it depends on names the task failed, then the check failed by it,
-/// and where the task's log is kept; it never names the check not run,
-/// nor gives a log of a check that never ran.
+/// `a-task-that-failed-a-check-fails-it-under-its-own-key`: `sluice wait`
+/// for a submission blamed for a check failed by a task it depends on
+/// names the task failed, then the check failed by it, and where the
+/// task's log is kept; it never names the check not run, nor gives a log
+/// of a check that never ran.
 #[test]
 fn wait_names_the_task_a_check_was_failed_by() {
     let f = failed_by_its_dependency();
@@ -4977,10 +4983,11 @@ fn wait_names_the_task_a_check_was_failed_by() {
     );
 }
 
-/// 149: `sluice wait --json` and `sluice status --json` give the record's
-/// `failed` as it is: the task that ran and failed with a non-empty
-/// `hash` and its `log`, the shape a tool reads as a check that ran and
-/// failed, and the check it failed with `failed_by` and no `hash`.
+/// `a-task-that-failed-a-check-fails-it-under-its-own-key`:
+/// `sluice wait --json` and `sluice status --json` give the record's
+/// `failed` as it is: the task that ran and failed with a non-empty `hash`
+/// and its `log`, the shape a tool reads as a check that ran and failed,
+/// and the check it failed with `failed_by` and no `hash`.
 #[test]
 fn the_record_names_a_failed_check_with_its_key() {
     let f = failed_by_its_dependency();
@@ -5005,10 +5012,10 @@ fn the_record_names_a_failed_check_with_its_key() {
     assert_eq!(json(&out)["failed"], doc["failed"]);
 }
 
-/// 149: a record written before `failed_by`, as sluice 0.66.0 wrote one,
-/// its `failed` naming the required check with no `hash` and nothing of
-/// the task it depends on, reads as it did: the check not run, its log
-/// given, and its `--json` as it is.
+/// A record written before `failed_by`, as sluice 0.66.0 wrote one, its
+/// `failed` naming the required check with no `hash` and nothing of the
+/// task it depends on, reads as it did: the check not run, its log given,
+/// and its `--json` as it is.
 #[test]
 fn an_older_record_reads_as_before() {
     let f = failed_by_its_dependency();
@@ -5031,7 +5038,7 @@ fn an_older_record_reads_as_before() {
 }
 
 // ---------------------------------------------------------------------------
-// sluice release (session-runs-1 clauses 94, 95)
+// sluice release
 // ---------------------------------------------------------------------------
 
 const RELEASING: &str = "[tests]\nrelease = \"sh release.sh\"\n\n";
@@ -5072,10 +5079,11 @@ fn release(f: &Fakes, args: &[&str]) -> (i32, String) {
     (code, String::from_utf8(out).unwrap())
 }
 
-/// 94, 95: the worktree's runs leave its place equipped; `sluice release`
-/// releases it under the release command its branch's policy states now,
-/// and a release runs the policy's release command each time it is asked,
-/// held or not (record 0120).
+/// `a-release-command-runs-under-its-checks-executor-and-may-run-again`:
+/// the worktree's runs leave its place equipped; `sluice release` releases
+/// it under the release command its branch's policy states now, and a
+/// release runs the policy's release command each time it is asked, held
+/// or not.
 #[test]
 fn release_runs_the_policys_release_command_once() {
     let f = setup_releasing();
@@ -5094,7 +5102,7 @@ fn release_runs_the_policys_release_command_once() {
     assert_eq!(f.world.adopted_places(), ["session/unit/a"]);
 
     // The policy's release command changed after the last run: the new
-    // one is the one that runs (56).
+    // one is the one that runs.
     f.world.hand_commit(
         BRANCH,
         &[(
@@ -5120,8 +5128,7 @@ fn release_runs_the_policys_release_command_once() {
     assert!(f.world.adopted_places().is_empty());
 
     // Released again: sluice holds nothing for it now, and the release
-    // command runs all the same, read from the default branch (record
-    // 0120).
+    // command runs all the same, read from the default branch.
     let (code, out) = release(&f, &["--worktree", "unit/a"]);
     assert_eq!(
         (code, out.as_str()),
@@ -5157,8 +5164,8 @@ fn release_runs_the_policys_release_command_once() {
     assert_eq!((code, out.as_str()), (0, "nothing to release\n"));
 }
 
-/// 95: with the branch gone, the release command the last run carried
-/// runs, and the output says so.
+/// With the branch gone, the release command the last run carried runs,
+/// and the output says so.
 #[test]
 fn release_falls_back_to_the_last_runs_command_and_says_so() {
     let f = setup_releasing();
@@ -5185,9 +5192,9 @@ fn release_falls_back_to_the_last_runs_command_and_says_so() {
     );
 }
 
-/// Record 0120: a release of a worktree sluice holds nothing for that
-/// fails exits 1 with its words and says that sluice holds nothing for
-/// it, so `sluice release` runs its release command again.
+/// A release of a worktree sluice holds nothing for that fails exits 1
+/// with its words and says that sluice holds nothing for it, so `sluice
+/// release` runs its release command again.
 #[test]
 fn an_unheld_release_that_fails_says_so_and_holds_nothing() {
     let f = setup_releasing();
@@ -5211,9 +5218,9 @@ fn an_unheld_release_that_fails_says_so_and_holds_nothing() {
     assert!(f.world.adopted_places().is_empty());
 }
 
-/// Record 0120, 56: a release of a worktree sluice holds nothing for,
-/// where the default branch's policy cannot be read, exits 1 naming the
-/// branch, and runs nothing.
+/// A release of a worktree sluice holds nothing for, where the
+/// default branch's policy cannot be read, exits 1 naming the branch,
+/// and runs nothing.
 #[test]
 fn an_unheld_release_under_a_policy_that_cannot_be_read_runs_nothing() {
     let f = setup_releasing();
@@ -5260,8 +5267,8 @@ fn release_under_json() {
     assert_eq!(f.world.session_releases().len(), 1);
 }
 
-/// 95: `sluice exec --release` releases once its run ends, and the exit
-/// is the run's.
+/// `sluice exec --release` releases once its run ends, and the exit is
+/// the run's.
 #[test]
 fn exec_release_releases_after_the_run() {
     let f = setup_releasing();
@@ -5286,10 +5293,11 @@ fn exec_release_releases_after_the_run() {
     );
 }
 
-/// 25, rule core.16; record 0065: a submission from a worktree that ran
-/// `sluice exec` lands, and no round releases the worktree's place; nor
-/// does `sluice wait`, which follows a submission made without waiting to
-/// its landing and leaves the worktree held, with its ports, unremoved.
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`:
+/// a submission from a worktree that ran `sluice exec` lands, and no round
+/// releases the worktree's place; nor does `sluice wait`, which follows a
+/// submission made without waiting to its landing and leaves the worktree
+/// held, with its ports, unremoved.
 #[test]
 fn a_landing_leaves_a_sessions_place_alone() {
     let f = setup_releasing();
@@ -5339,16 +5347,16 @@ fn a_landing_leaves_a_sessions_place_alone() {
 }
 
 // ---------------------------------------------------------------------------
-// A worktree removed unreleased, and the worktrees held (session-runs-1
-// clause 97)
+// A worktree removed unreleased, and the worktrees held
 // ---------------------------------------------------------------------------
 
 const GONE: &str = "freed unit/a: it no longer exists; its release ran once from its scratch directory; its runs ended, its ports free";
 
-/// 97, 123: the next `sluice exec` on the host runs the release a removed
-/// worktree's runs stored, once, frees its place, says so first, and logs
-/// it `gone` in the branch's records with its release run; no release is
-/// built from the policy, and the worktree it runs in is left alone.
+/// `a-place-whose-working-copy-is-gone-is-released-once-and-freed`: the
+/// next `sluice exec` on the host runs the release a removed worktree's
+/// runs stored, once, frees its place, says so first, and logs it `gone`
+/// in the branch's records with its release run; no release is built from
+/// the policy, and the worktree it runs in is left alone.
 #[test]
 fn the_next_exec_frees_a_removed_worktrees_place() {
     let f = setup_releasing();
@@ -5392,8 +5400,9 @@ fn the_next_exec_frees_a_removed_worktrees_place() {
     assert_eq!(f.world.gone_releases().len(), 1);
 }
 
-/// 97, 123: the next round, `sluice step` or a pass of `sluice run`,
-/// frees it as well and says so.
+/// `a-place-whose-working-copy-is-gone-is-released-once-and-freed`: the
+/// next round, `sluice step` or a pass of `sluice run`, frees it as well
+/// and says so.
 #[test]
 fn the_next_round_frees_a_removed_worktrees_place() {
     for args in [&["step", BRANCH][..], &["run", "--rounds", "1"][..]] {
@@ -5413,8 +5422,9 @@ fn the_next_round_frees_a_removed_worktrees_place() {
     }
 }
 
-/// 97, 25, rule core.16: a worktree that still exists is never released by
-/// a round or a run, however long since its last run.
+/// `a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`:
+/// a worktree that still exists is never released by a round or a run,
+/// however long since its last run.
 #[test]
 fn a_worktree_that_exists_is_held_however_old_its_last_run() {
     let f = setup_releasing();
@@ -5442,7 +5452,7 @@ fn a_worktree_that_exists_is_held_however_old_its_last_run() {
     );
 }
 
-/// 97: `sluice status` with no argument lists every worktree sluice holds,
+/// `sluice status` with no argument lists every worktree sluice holds,
 /// with its branch, its ports and the time of its last run; `--json` is
 /// one document of the same.
 #[test]
@@ -5495,7 +5505,7 @@ fn status_lists_the_worktrees_held() {
     assert_eq!(w["removed"], true);
 }
 
-/// Session-runs-1 clauses 92, 97, rule core.18: `sluice status --json`'s
+/// `a-sessions-place-keeps-its-last-runs-result`: `sluice status --json`'s
 /// `worktrees[]` and `sluice overview --json`'s `sessions[]` carry the
 /// same `last_result`, beside the fields they had; `sluice status` says
 /// it on the worktree's line; a watch prints again when a run ends.
@@ -5570,9 +5580,9 @@ fn status_and_overview_carry_a_worktrees_last_result() {
     assert!(out.contains(", not recorded"), "{out}");
 }
 
-/// Session-runs-1 clause 97: a result that cannot be kept on the worktree
-/// changes neither the run's exit nor what it says; the warning is on
-/// stderr, and the worktree lists no result.
+/// A result that cannot be kept on the worktree changes neither the run's
+/// exit nor what it says; the warning is on stderr, and the worktree lists
+/// no result.
 #[test]
 fn a_result_not_kept_changes_nothing_of_the_run() {
     let run = |keeping_fails: bool| {
@@ -5597,8 +5607,9 @@ fn a_result_not_kept_changes_nothing_of_the_run() {
     assert!(listed.is_null(), "{listed}");
 }
 
-/// ADR 0024: a worktree that has checked out a branch sluice lands on, by
-/// its records or by a gate its policy gives it, is named in overview's
+/// `a-worktree-on-a-branch-sluice-lands-on-is-reported-and-never-moved`:
+/// a worktree that has checked out a branch sluice lands on, by its
+/// records or by a gate its policy gives it, is named in overview's
 /// `sessions[]`, in `sluice status` and by `sluice protect`'s output; a
 /// detached one and one on a branch of its own are not, and the landing
 /// goes through.
@@ -5690,9 +5701,8 @@ fn tested(f: &Fakes, id: u64) -> sluice_seams::Rev {
     sluice_seams::Rev::new(json(&out)["tested"]["combination"].as_str().unwrap())
 }
 
-/// ADR 0041: `sluice wait` runs rounds to the outcome, as a waiting
-/// submit does; a submission already decided returns at once, and no
-/// round runs.
+/// `sluice wait` runs rounds to the outcome, as a waiting submit does; a
+/// submission already decided returns at once, and no round runs.
 #[test]
 fn wait_runs_to_the_outcome() {
     let f = setup();
@@ -5766,11 +5776,9 @@ fn a_report_waited_on_elsewhere_names_the_agent_in_the_worktree_it_came_from() {
     }
 }
 
-/// submit-hints, "The operator's step" (the change
-/// `sluice-host-makes-each-change`, design D4): a blamed submission's way
-/// on, its check read flaky against a fail recorded earlier, names that
-/// fail and when it was recorded, and no step of the operator's and no
-/// command that sets a result aside.
+/// A blamed submission's way on, its check read flaky against a fail
+/// recorded earlier, names that fail and when it was recorded, and no step
+/// of the operator's and no command that sets a result aside.
 #[test]
 fn a_flaky_reports_way_on_names_no_operators_step() {
     let f = setup();
@@ -5807,8 +5815,8 @@ fn a_flaky_reports_way_on_names_no_operators_step() {
     }
 }
 
-/// ADR 0041: the exits tell a blame, a conflict and a withdrawal apart,
-/// for `wait` and a waiting submit alike.
+/// The exits tell a blame, a conflict and a withdrawal apart, for `wait`
+/// and a waiting submit alike.
 #[test]
 fn wait_and_submit_tell_the_outcomes_apart() {
     let f = setup();
@@ -5875,9 +5883,9 @@ fn wait_and_submit_tell_the_outcomes_apart() {
     assert_eq!(code, sluice::WITHDRAWN, "{out}");
 }
 
-/// ADR 0041: at its timeout, `wait` returns the record as it stands and
-/// exits 5, and the submission stays in the queue; stopped with Ctrl-C,
-/// one document still.
+/// At its timeout, `wait` returns the record as it stands and exits 5,
+/// and the submission stays in the queue; stopped with Ctrl-C, one
+/// document still.
 #[test]
 fn wait_returns_at_its_timeout_with_the_record() {
     let f = setup();
@@ -5905,7 +5913,7 @@ fn wait_returns_at_its_timeout_with_the_record() {
     assert_eq!(json(&out)["state"], "testing");
 }
 
-/// 1: a wait whose time is up before its first pass, as on a host so busy
+/// A wait whose time is up before its first pass, as on a host so busy
 /// that its start takes its whole limit, still takes that pass: its round
 /// starts the queued submission's run, and out of time its record is as
 /// that pass left it, never as it stood before the wait moved anything.
@@ -5922,8 +5930,8 @@ fn a_wait_out_of_time_at_its_start_takes_its_first_pass() {
     assert_eq!(f.world.started().len(), 1, "{out}");
 }
 
-/// ADR 0041: a branch names this worktree's last submission to it;
-/// nothing submitted, or no such submission, is not found.
+/// A branch names this worktree's last submission to it; nothing
+/// submitted, or no such submission, is not found.
 #[test]
 fn wait_finds_what_it_waits_on() {
     let f = setup();
@@ -5950,7 +5958,7 @@ fn wait_finds_what_it_waits_on() {
 }
 
 /// A pause a wait never takes once a read or a round failed as the forge
-/// could not answer: the retry policy read again for it (rule core.29).
+/// could not answer: the retry policy read again for it.
 struct Unpaused;
 
 impl Pause for Unpaused {
@@ -5959,10 +5967,10 @@ impl Pause for Unpaused {
     }
 }
 
-/// 134, 133 (design D9): a round of the host process's whose call the
-/// forge could not answer for the retry policy's time is said once on
-/// stderr, in its words, and `sluice wait` goes on following: the round
-/// after lands the submission, and the wait reports it, exit 0.
+/// A round of the host process's whose call the forge could not answer for
+/// the retry policy's time is said once on stderr, in its words, and
+/// `sluice wait` goes on following: the round after lands the submission,
+/// and the wait reports it, exit 0.
 #[test]
 fn a_round_the_forge_could_not_answer_is_said_once_and_the_wait_goes_on() {
     let err = stderr_said(|| {
@@ -5988,11 +5996,11 @@ fn a_round_the_forge_could_not_answer_is_said_once_and_the_wait_goes_on() {
     assert!(!err.contains("could not read #"), "{err}");
 }
 
-/// 134: Ctrl-C while a wait's call to a remote is between tries ends the
-/// retry policy's pauses, and the call fails as its last try did; the wait
-/// stops at once, as a wait stopped by Ctrl-C does, never as one that
-/// could not read, and the submission stays queued. cargo-nextest runs the
-/// test in a process of its own, which Ctrl-C reaches whole.
+/// Ctrl-C while a wait's call to a remote is between tries ends the retry
+/// policy's pauses, and the call fails as its last try did; the wait stops
+/// at once, as a wait stopped by Ctrl-C does, never as one that could not
+/// read, and the submission stays queued. cargo-nextest runs the test in a
+/// process of its own, which Ctrl-C reaches whole.
 #[test]
 fn a_wait_stopped_between_tries_is_a_stopped_wait() {
     let f = setup();
@@ -6135,8 +6143,8 @@ impl sluice::PullRequests for Pull7 {
 /// The branch, taking pull requests.
 fn pulls_setup() -> Fakes {
     let f = Fakes::new();
-    // 137 (design D22, D28): a signer named, so `bolt/*`'s records are kept
-    // on its remote and the host that keeps it takes its pull requests in.
+    // A signer named, so `bolt/*`'s records are kept on its remote and the
+    // host that keeps it takes its pull requests in.
     let policy = "[signers.a]\nssh = \".config/sluice.signers\"\n\n".to_string()
         + &POLICY
             .replace(
@@ -6171,7 +6179,7 @@ fn sluice_pulls(
     (code, String::from_utf8(out).unwrap())
 }
 
-/// C.5 pull request: a subject is one line. An empty one, or one of two
+/// A pull request's subject is one line. An empty one, or one of two
 /// lines, is a command line sluice cannot read, which pushes, opens and
 /// queues nothing.
 #[test]
@@ -6195,8 +6203,8 @@ fn a_subject_is_one_line() {
     assert!(queued(&f).is_empty());
 }
 
-/// 125: a group takes one subject per worktree, in their order, or none;
-/// one subject for two worktrees, or any other count, is refused before
+/// A group takes one subject per worktree, in their order, or none; one
+/// subject for two worktrees, or any other count, is refused before
 /// anything is pushed, opened or queued, saying what to give.
 #[test]
 fn one_subject_for_two_worktrees_is_refused() {
@@ -6273,9 +6281,9 @@ fn a_subject_takes_neither_check_nor_status() {
 
 /// Following a pull request, a find or a follow the forge could not
 /// answer for the retry policy's time ends `sluice wait` and a waiting
-/// submit at once (134; rule core.29): each says it could not read the
-/// pull request, with how long it was tried, and exits 3, never that it
-/// closed or failed, and never reads again of its own.
+/// submit at once: each says it could not read the pull request, with how
+/// long it was tried, and exits 3, never that it closed or failed, and
+/// never reads again of its own.
 #[test]
 fn following_a_pull_request_the_forge_could_not_answer_says_it_could_not_read() {
     let f = pulls_setup();
@@ -6333,12 +6341,12 @@ fn following_a_pull_request_the_forge_could_not_answer_says_it_could_not_read() 
     );
 }
 
-/// submission-wait, "A wait that could not read its pull request names
-/// itself again": `sluice wait <branch> --json` in a worktree whose request
-/// it finds, every follow of it answered as a forge that could not answer,
-/// names as the command to run again the wait that follows the request by
-/// its number, never `sluice wait <branch>`, which reads the folder it runs
-/// in (record 0130 D4).
+/// `a-pull-requests-wait-is-named-by-its-number`: a wait that could not
+/// read its pull request names itself again. `sluice wait <branch> --json`
+/// in a worktree whose request it finds, every follow of it answered as a
+/// forge that could not answer, names as the command to run again the wait
+/// that follows the request by its number, never `sluice wait <branch>`,
+/// which reads the folder it runs in.
 #[test]
 fn a_pull_requests_wait_that_could_not_read_names_itself_again() {
     let f = pulls_setup();
@@ -6359,10 +6367,9 @@ fn a_pull_requests_wait_that_could_not_read_names_itself_again() {
     );
 }
 
-/// submission-wait, "With a submission's number": a pull request is into
-/// a branch, so `--pull-request` with a submission's number as the target
-/// is a command line sluice cannot read, and it follows nothing (record
-/// 0130 D3).
+/// `a-pull-requests-wait-is-named-by-its-number`: a pull request is into a
+/// branch, so `--pull-request` with a submission's number as the target is
+/// a command line sluice cannot read, and it follows nothing.
 #[test]
 fn a_wait_by_pull_request_with_a_number_exits_64() {
     let f = pulls_setup();
@@ -6380,11 +6387,10 @@ fn a_wait_by_pull_request_with_a_number_exits_64() {
     }
 }
 
-/// submission-wait, "The forge never answers": every follow of pull
+/// `a-pull-requests-wait-is-named-by-its-number`: every follow of pull
 /// request 7 fails as a forge that could not answer does, and `sluice wait
 /// <branch> --pull-request 7` exits 3, naming itself as the command to run
-/// again, in words and as the error document's `next` (134; record 0130
-/// D4).
+/// again, in words and as the error document's `next`.
 #[test]
 fn a_wait_by_pull_request_that_could_not_read_names_itself_again() {
     let f = pulls_setup();
@@ -6401,9 +6407,10 @@ fn a_wait_by_pull_request_that_could_not_read_names_itself_again() {
     assert_eq!(v["error"]["next"], serde_json::json!([again]), "{out}");
 }
 
-/// Record 0130: `sluice wait --help` gives the wait by pull request among
-/// its examples, exit 1 for no such pull request into the branch, and
-/// exit 64 for `--pull-request` with a submission's number.
+/// `a-pull-requests-wait-is-named-by-its-number`: `sluice wait --help`
+/// gives the wait by pull request among its examples, exit 1 for no such
+/// pull request into the branch, and exit 64 for `--pull-request` with a
+/// submission's number.
 #[test]
 fn wait_help_names_a_wait_by_pull_request() {
     let help = Cli::try_parse_from(["sluice", "wait", "--help"])
@@ -6418,8 +6425,8 @@ fn wait_help_names_a_wait_by_pull_request() {
     }
 }
 
-/// ADR 0042: a waiting command says its combination's progress each time
-/// the count ended or the tasks running move, never at every round.
+/// A waiting command says its combination's progress each time the count
+/// ended or the tasks running move, never at every round.
 #[test]
 fn wait_says_progress_when_it_moves() {
     use sluice_seams::{TaskProgress, TaskState};
@@ -6479,7 +6486,7 @@ fn wait_says_progress_when_it_moves() {
 }
 
 // ---------------------------------------------------------------------------
-// A checkout held because its release failed (123)
+// A checkout held because its release failed
 // ---------------------------------------------------------------------------
 
 const RELEASE_FAILS: &str = "usage: scripts/preview up";
@@ -6504,9 +6511,10 @@ fn held_checkout(f: &Fakes) -> String {
     place
 }
 
-/// 123: `sluice release <name>` runs a held checkout's release once
-/// more: failing again, it exits 1 saying what failed and the checkout
-/// stays; once it succeeds, the checkout is gone.
+/// `a-failed-release-holds-its-place-and-never-its-branch`: `sluice release
+/// <name>` runs a held checkout's release once more: failing again, it
+/// exits 1 saying what failed and the checkout stays; once it succeeds,
+/// the checkout is gone.
 #[test]
 fn release_by_name_releases_a_held_checkout() {
     let f = setup();
@@ -6533,7 +6541,7 @@ fn release_by_name_releases_a_held_checkout() {
     assert!(!f.world.live_places().contains(&place));
 }
 
-/// 123: `--accept-failure` frees a held checkout with no release run.
+/// `--accept-failure` frees a held checkout with no release run.
 #[test]
 fn release_accepting_the_failure_frees_a_held_checkout() {
     let f = setup();
@@ -6552,7 +6560,7 @@ fn release_accepting_the_failure_frees_a_held_checkout() {
     assert!(!f.world.live_places().contains(&place));
 }
 
-/// 123: a name that names no checkout here is nothing to release.
+/// A name that names no checkout here is nothing to release.
 #[test]
 fn release_of_an_unknown_checkout_is_nothing() {
     let f = setup();
@@ -6565,9 +6573,10 @@ fn release_of_an_unknown_checkout_is_nothing() {
     }
 }
 
-/// 123: a worktree whose release fails exits 1 with what failed and keeps
-/// its place; `--accept-failure` then frees the place with no release run
-/// and leaves the worktree.
+/// `a-failed-release-holds-its-place-and-never-its-branch`: a worktree
+/// whose release fails exits 1 with what failed and keeps its place;
+/// `--accept-failure` then frees the place with no release run and leaves
+/// the worktree.
 #[test]
 fn release_accepting_the_failure_frees_a_worktrees_place() {
     let f = setup_releasing();
@@ -6626,11 +6635,11 @@ fn setup_one_retry() -> Fakes {
     f
 }
 
-/// 123: a waiting submit says each failed try of a checkout's release
-/// and the hold, once, on the round that held it; the waits after say
-/// nothing of it. `sluice status <branch>` lists it held with what
-/// failed and its tries, and how to release it; `--json` as
-/// `held_checkouts`.
+/// `a-failed-release-holds-its-place-and-never-its-branch`: a waiting
+/// submit says each failed try of a checkout's release and the hold, once,
+/// on the round that held it; the waits after say nothing of it. `sluice
+/// status <branch>` lists it held with what failed and its tries, and how
+/// to release it; `--json` as `held_checkouts`.
 #[test]
 fn a_waiting_submit_says_a_held_checkout_once() {
     let f = setup_one_retry();
@@ -6706,9 +6715,10 @@ fn a_waiting_submit_says_a_held_checkout_once() {
     assert!(held[0]["at"].is_string());
 }
 
-/// 97, 123: a waiting submit says once that a removed worktree was freed
-/// and that its stored release ran, or what that release printed when it
-/// failed; the waits after say nothing of it and run nothing of it.
+/// `a-place-whose-working-copy-is-gone-is-released-once-and-freed`: a
+/// waiting submit says once that a removed worktree was freed and that its
+/// stored release ran, or what that release printed when it failed; the
+/// waits after say nothing of it and run nothing of it.
 #[test]
 fn a_waiting_submit_says_a_removed_worktree_was_freed_once() {
     for fails in [false, true] {
@@ -6756,7 +6766,7 @@ fn a_waiting_submit_says_a_removed_worktree_was_freed_once() {
     }
 }
 
-/// 123: `sluice status` marks a worktree whose release failed, with what
+/// `sluice status` marks a worktree whose release failed, with what
 /// failed, until it is released or its failure accepted.
 #[test]
 fn status_marks_a_worktree_whose_release_failed() {
@@ -6788,10 +6798,11 @@ fn from_line<'a>(text: &'a str, head: &str) -> Vec<&'a str> {
     text.lines().skip_while(|l| !l.starts_with(head)).collect()
 }
 
-/// 123, 26: `sluice overview` says nothing of a checkout its next round
-/// tries again, which `--json` lists with `stopped` false; once its tries
-/// are spent it names it under its branch's line, with the last line of
-/// what failed and the two commands, and `--json` lists it held.
+/// `a-failed-release-holds-its-place-and-never-its-branch`: `sluice
+/// overview` says nothing of a checkout its next round tries again, which
+/// `--json` lists with `stopped` false; once its tries are spent it names
+/// it under its branch's line, with the last line of what failed and the
+/// two commands, and `--json` lists it held.
 #[test]
 fn overview_names_a_held_checkout_under_its_branch() {
     let f = setup_one_retry();
@@ -6875,8 +6886,8 @@ fn held_worktree(f: &Fakes) -> String {
     doc["sessions"][0]["worktree"].as_str().unwrap().to_string()
 }
 
-/// 123, 26: a held worktree is named under its branch's line, with what
-/// failed and `sluice release --worktree <path>`.
+/// A held worktree is named under its branch's line, with what failed and
+/// `sluice release --worktree <path>`.
 #[test]
 fn overview_names_a_held_worktree_under_its_branch() {
     let f = setup_releasing();
@@ -6908,8 +6919,8 @@ fn overview_names_a_held_worktree_under_its_branch() {
     assert!(!text.contains("no records"), "{text}");
 }
 
-/// 123: a held worktree of a branch with no records is named under a
-/// line of its own for that branch.
+/// A held worktree of a branch with no records is named under a line of
+/// its own for that branch.
 #[test]
 fn overview_names_a_held_worktree_of_a_branch_with_no_records() {
     let f = setup_releasing();
@@ -6931,7 +6942,7 @@ fn overview_names_a_held_worktree_of_a_branch_with_no_records() {
 }
 
 // ---------------------------------------------------------------------------
-// A branch read without its last landing is held (121)
+// A branch read without its last landing is held
 // ---------------------------------------------------------------------------
 
 /// Land one submission on `BRANCH`, then have the branch read at the
@@ -6946,8 +6957,9 @@ fn read_behind(f: &Fakes) -> (String, String) {
     (made.0, landing.0)
 }
 
-/// C.5 branch: `sluice branch accept` exits 0 when recorded, 1 for no
-/// such branch and 2 on a refusal, naming it, as create and delete do.
+/// `sluice-branch-exits-0-1-or-2`: `sluice branch accept` exits 0 when
+/// recorded, 1 for no such branch and 2 on a refusal, naming it, as create
+/// and delete do.
 #[test]
 fn branch_accept_exits_as_create_and_delete() {
     let f = setup();
@@ -7028,8 +7040,9 @@ fn held_text(read: &str, lacks: &str) -> String {
     )
 }
 
-/// 121: `sluice step` says the branch is held, with both revisions and
-/// the two ways out; under `--json`, the outcome `held` and the hold.
+/// `a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`:
+/// `sluice step` says the branch is held, with both revisions and the two
+/// ways out; under `--json`, the outcome `held` and the hold.
 #[test]
 fn step_says_a_branch_is_held() {
     let f = setup();
@@ -7049,8 +7062,8 @@ fn step_says_a_branch_is_held() {
     assert!(v["held"]["since"].is_string());
 }
 
-/// 121: `sluice run` says a hold once, not on every pass, and again for
-/// another revision read lacking the landing.
+/// `sluice run` says a hold once, not on every pass, and again for another
+/// revision read lacking the landing.
 #[test]
 fn run_says_a_hold_once() {
     let f = setup();
@@ -7080,8 +7093,8 @@ fn run_says_a_hold_once() {
     );
 }
 
-/// 121: `sluice status <branch>` and `sluice overview` show the hold
-/// above the queue, and under `held` in JSON, for as long as it lasts.
+/// `sluice status <branch>` and `sluice overview` show the hold above the
+/// queue, and under `held` in JSON, for as long as it lasts.
 #[test]
 fn status_and_overview_show_a_hold_while_it_lasts() {
     let f = setup();
@@ -7105,7 +7118,7 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
             held.clone(),
             "  #2 unit/b  queued    agent-b  unit/b".to_string(),
             format!("1 no longer in the queue: sluice status {BRANCH} --all"),
-            // D13 (51; record 0102): #1's landing, which nobody confirmed.
+            // #1's landing, which nobody confirmed.
             "OWED".to_string(),
             "  unit/a · never confirmed".to_string(),
             "    1:landed #1  owed until 2026-10-18T09:00:18Z · handed over by notice at \
@@ -7145,8 +7158,8 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
     assert!(v["branches"][0].get("held").is_none(), "{v}");
 }
 
-/// 121: a waiting `sluice wait` and `sluice submit` say a hold once in
-/// their text; their `--json` record is the submission's, as before.
+/// A waiting `sluice wait` and `sluice submit` say a hold once in their
+/// text; their `--json` record is the submission's, as before.
 #[test]
 fn a_waiting_submission_says_its_branchs_hold_once() {
     let f = setup();
@@ -7185,25 +7198,25 @@ fn a_waiting_submission_says_its_branchs_hold_once() {
     assert_eq!(json(&out)["state"], "queued");
 }
 
-/// What `body` says on stderr on this thread, kept as `sluice host`
-/// keeps what a read it answers says (design D1 of the change
-/// `sluice-host-answers-every-read`).
+/// What `body` says on stderr on this thread, kept as `sluice host` keeps
+/// what a read it answers says.
 fn stderr_said(body: impl FnOnce()) -> String {
     let ((), lines) = sluice::telemetry::capturing(body);
     lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// The lines of `err` saying what failed after a landing (122).
+/// The lines of `err` saying what failed after a landing.
 fn after_the_landing(err: &str) -> Vec<&str> {
     err.lines()
         .filter(|l| l.starts_with("sluice: after the landing: "))
         .collect()
 }
 
-/// 122, 123: a release that fails after the landing, in the round a
-/// waiting submit ran, leaves the submission landed: the round goes on,
-/// so nothing fails after the landing; the failed try is said, then the
-/// outcome as for any landing, exit 0. The next round releases the place.
+/// `a-landing-stands-once-the-branch-holds-its-work`: a release that fails
+/// after the landing, in the round a waiting submit ran, leaves the
+/// submission landed: the round goes on, so nothing fails after the
+/// landing; the failed try is said, then the outcome as for any landing,
+/// exit 0. The next round releases the place.
 #[test]
 fn a_release_failing_after_the_landing_leaves_it_landed() {
     let err = stderr_said(|| {
@@ -7232,10 +7245,10 @@ fn a_release_failing_after_the_landing_leaves_it_landed() {
     assert!(after_the_landing(&err).is_empty(), "{err}");
 }
 
-/// 122 (rule core.48; design D9): pushing the outcome fails after the
-/// landing, in the host process's round `sluice wait` follows: landed,
-/// exit 0, and nothing said of what failed after it, which is the host
-/// process's.
+/// `a-landing-stands-once-the-branch-holds-its-work`: pushing the outcome
+/// fails after the landing, in the host process's round `sluice wait`
+/// follows: landed, exit 0, and nothing said of what failed after it,
+/// which is the host process's.
 #[test]
 fn a_push_failing_after_the_landing_leaves_it_landed() {
     let err = stderr_said(|| {
@@ -7254,9 +7267,10 @@ fn a_push_failing_after_the_landing_leaves_it_landed() {
     assert!(after_the_landing(&err).is_empty(), "{err}");
 }
 
-/// 122, 123: under `--json`, a landing whose release then fails is one
-/// document, the submission's record, landed; the failed try is on
-/// stderr, and nothing failed the round.
+/// `a-landing-stands-once-the-branch-holds-its-work`: under `--json`, a
+/// landing whose release then fails is one document, the submission's
+/// record, landed; the failed try is on stderr, and nothing failed
+/// the round.
 #[test]
 fn a_landing_whose_release_fails_is_one_document_under_json() {
     let err = stderr_said(|| {
@@ -7278,10 +7292,10 @@ fn a_landing_whose_release_fails_is_one_document_under_json() {
     );
 }
 
-/// 122, 24 (design D9): the host process's round a waiting submit follows
-/// moves the branch and fails writing that it landed: the submission is
-/// reported landed as the landing's commit, and the next round records it
-/// so.
+/// `a-landing-stands-once-the-branch-holds-its-work`: the host process's
+/// round a waiting submit follows moves the branch and fails writing that
+/// it landed: the submission is reported landed as the landing's commit,
+/// and the next round records it so.
 #[test]
 fn a_landing_the_round_did_not_record_is_reported_landed() {
     let err = stderr_said(|| {
@@ -7324,10 +7338,10 @@ fn a_landing_the_round_did_not_record_is_reported_landed() {
     assert!(after_the_landing(&err).is_empty(), "{err}");
 }
 
-/// 122 (design D9): a round of the host process's that fails before the
-/// branch moved is said once on stderr, in its words, and the waiting
-/// submit goes on: the submission is not reported landed by it, and the
-/// round after, finishing the landing, lands it.
+/// A round of the host process's that fails before the branch moved is
+/// said once on stderr, in its words, and the waiting submit goes on: the
+/// submission is not reported landed by it, and the round after, finishing
+/// the landing, lands it.
 #[test]
 fn a_round_failing_before_the_landing_is_said_and_the_wait_goes_on() {
     let err = stderr_said(|| {
@@ -7359,10 +7373,10 @@ fn a_round_failing_before_the_landing_is_said_and_the_wait_goes_on() {
 }
 
 // ---------------------------------------------------------------------------
-// group-submit (125)
+// A group submit: several heads submitted as one act
 // ---------------------------------------------------------------------------
 
-/// The setup's branch, testing only the deepest combination (14).
+/// The setup's branch, testing only the deepest combination.
 fn setup_batched() -> Fakes {
     let f = setup();
     let policy = POLICY.replace("parallel = 4\n", "parallel = 4\nbatch = true\n");
@@ -7406,10 +7420,10 @@ fn queued(f: &Fakes) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
-/// 153 (design D4): with telemetry off, a submit started under a caller's
-/// context keeps its `TRACEPARENT` as the submission's `trace`, each
-/// submission of an act of two worktrees keeps the same, and a submit
-/// started under none keeps none.
+/// `a-round-links-to-each-submissions-trace-context`: with telemetry off,
+/// a submit started under a caller's context keeps its `TRACEPARENT` as
+/// the submission's `trace`, each submission of an act of two worktrees
+/// keeps the same, and a submit started under none keeps none.
 #[test]
 fn a_submission_keeps_the_trace_it_was_submitted_under() {
     let f = setup();
@@ -7644,10 +7658,10 @@ fn several_worktrees_take_neither_check_nor_status() {
     assert!(queued(&f).is_empty());
 }
 
-/// 124, D1: a submit by name reads no worktree, so `--head` with
-/// `--worktree`, with `--status` or with two subjects is a command line
-/// sluice cannot read, saying why, which submits nothing; `--check
-/// --head` still forecasts, as before.
+/// `a-submission-by-name-is-the-branchs-own-work`: a submit by name reads
+/// no worktree, so `--head` with `--worktree`, with `--status` or with two
+/// subjects is a command line sluice cannot read, saying why, which
+/// submits nothing; `--check --head` still forecasts, as before.
 #[test]
 fn head_takes_no_worktree_and_no_status() {
     let f = setup();
@@ -7696,10 +7710,10 @@ fn head_takes_no_worktree_and_no_status() {
     assert!(queued(&f).is_empty());
 }
 
-/// 124, D2: only a branch sluice lands on is submitted by name: a branch
-/// that does not exist, the target itself and a branch no table names
-/// are each refused, exit 2, naming why, with nothing written; under
-/// `--json`, as the error document.
+/// Only a branch sluice lands on is submitted by name: a branch that does
+/// not exist, the target itself and a branch no table names are each
+/// refused, exit 2, naming why, with nothing written; under `--json`, as
+/// the error document.
 #[test]
 fn head_takes_only_a_branch_sluice_lands_on() {
     let f = setup();
@@ -7735,10 +7749,11 @@ fn head_takes_only_a_branch_sluice_lands_on() {
     assert!(queued(&f).is_empty());
 }
 
-/// 124, D9: a branch submitted by name is said by its name, `submission
-/// <n> to <target> from <branch> · <ahead>`, and under `--no-wait
-/// --json` answered as any submit that does not wait; its head is the
-/// branch's revision and its record names no worktree and no session.
+/// `a-submission-by-name-is-the-branchs-own-work`: a branch submitted by
+/// name is said by its name, `submission <n> to <target> from <branch> ·
+/// <ahead>`, and under `--no-wait --json` answered as any submit that does
+/// not wait; its head is the branch's revision and its record names no
+/// worktree and no session.
 #[test]
 fn head_takes_a_branch_by_name_and_says_it() {
     let f = setup();
@@ -7778,10 +7793,11 @@ fn head_takes_a_branch_by_name_and_says_it() {
     assert!(subs[1]["from"].get("session").is_none(), "{}", subs[1]);
 }
 
-/// S59: on a branch that batches, a waiting act of three is tested once as
-/// one combination of all three and lands in one move, in the order given;
-/// it reports each one's outcome in that order and exits 0. Under
-/// `--json`, one document of their records.
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`: on a branch
+/// that batches, a waiting act of three is tested once as one combination
+/// of all three and lands in one move, in the order given; it reports each
+/// one's outcome in that order and exits 0. Under `--json`, one document
+/// of their records.
 #[test]
 fn a_waiting_group_lands_together_and_reports_each_in_order() {
     let f = setup_batched();
@@ -7829,10 +7845,10 @@ fn a_waiting_group_lands_together_and_reports_each_in_order() {
     }
 }
 
-/// S59: the middle one conflicting with the first is set aside alone,
-/// reported with its file and the submission it is contested with; the
-/// others land, and the act exits 2, the middle one's exit. The middle
-/// one blamed alone exits 1.
+/// `a-conflict-is-found-at-forming-and-removes-only-its-entry`: the middle
+/// one conflicting with the first is set aside alone, reported with its
+/// file and the submission it is contested with; the others land, and the
+/// act exits 2, the middle one's exit. The middle one blamed alone exits 1.
 #[test]
 fn a_waiting_group_exits_with_the_first_that_did_not_land() {
     let f = setup();
@@ -7924,9 +7940,10 @@ fn each_of_a_group_is_withdrawn_and_waited_on_alone() {
     assert_eq!(json(&out)["id"], 1);
 }
 
-/// 6: a group's `--after` is every one's, so both wait for it and come in
-/// the order given; a later submission of higher priority may come ahead
-/// of a group, whose submissions keep their order.
+/// `entries-are-ordered-by-priority-then-by-submission`: a group's
+/// `--after` is every one's, so both wait for it and come in the order
+/// given; a later submission of higher priority may come ahead of a group,
+/// whose submissions keep their order.
 #[test]
 fn a_group_keeps_its_order_behind_after_and_priority() {
     let f = setup();
@@ -7959,9 +7976,9 @@ fn a_group_keeps_its_order_behind_after_and_priority() {
     );
 }
 
-/// 125: rounds run beside the act, between its numbering and its write,
-/// form nothing of it; the first combination formed holds all three, in
-/// the order given.
+/// `several-heads-submitted-as-one-act-are-taken-all-or-none`: rounds run
+/// beside the act, between its numbering and its write, form nothing of
+/// it; the first combination formed holds all three, in the order given.
 #[test]
 fn a_round_beside_a_group_forms_none_of_it_alone() {
     let f = setup_batched();
@@ -8033,9 +8050,10 @@ fn a_waiting_group_stopped_says_where_each_stands() {
     assert!(out.contains("still waiting: sluice wait 3"), "{out}");
 }
 
-/// 124, S64: `sluice status <branch>` shows this host's copy left behind
-/// its landing above the queue, and under `copy` in JSON, until a round
-/// levels it; then nothing of it.
+/// `a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`:
+/// `sluice status <branch>` shows this host's copy left behind its landing
+/// above the queue, and under `copy` in JSON, until a round levels it;
+/// then nothing of it.
 #[test]
 fn status_shows_this_hosts_copy_behind_while_it_lasts() {
     let f = setup();
@@ -8097,7 +8115,7 @@ fn rev_of(short: &str) -> Rev {
 /// The timer's cause on `build-1`, as 148's example names it.
 const TIMER: &str = "git -C /home/me/app update-ref refs/heads/main <revision> <revision>";
 
-/// A cause of refused writes as the branch's state keeps it (148).
+/// A cause of refused writes as the branch's state keeps it.
 fn cause(
     host: &str,
     command: &str,
@@ -8119,7 +8137,7 @@ fn cause(
 }
 
 /// The branch's state given `causes` of refused writes, as the hook's
-/// writes would have left them (148), its document made by a round first.
+/// writes would have left them, its document made by a round first.
 fn refused_writes(f: &Fakes, causes: &[serde_json::Value]) {
     sluice(f, &["step", BRANCH]);
     let state = f.seams().state;
@@ -8146,11 +8164,12 @@ fn clock_at(f: &Fakes, at: &str) {
     f.world.advance(at.with_timezone(&chrono::Utc) - now);
 }
 
-/// 148: status says, above the queue, which writes sluice's protection
-/// refused in the last day, by command, with its host, how many times, the
-/// first, the last and the last write's revisions, and then, on a branch
-/// kept on a remote, that sluice sets each host's copy itself; `--json`
-/// carries each cause whole under `refused_writes`.
+/// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// status says, above the queue, which writes sluice's protection refused
+/// in the last day, by command, with its host, how many times, the first,
+/// the last and the last write's revisions, and then, on a branch kept on
+/// a remote, that sluice sets each host's copy itself; `--json` carries
+/// each cause whole under `refused_writes`.
 #[test]
 fn status_shows_the_writes_its_protection_refused() {
     let f = setup();
@@ -8190,7 +8209,7 @@ fn status_shows_the_writes_its_protection_refused() {
     assert_eq!(v["refused_writes"], serde_json::json!([timer]), "{v}");
 }
 
-/// 148: with no cause standing, status says nothing of refused writes, and
+/// With no cause standing, status says nothing of refused writes, and
 /// `--json` carries `refused_writes` empty.
 #[test]
 fn status_says_nothing_of_no_refused_writes() {
@@ -8204,9 +8223,8 @@ fn status_says_nothing_of_no_refused_writes() {
     assert_eq!(v["refused_writes"], serde_json::json!([]), "{v}");
 }
 
-/// 124, 148: on a branch kept in this host's own repository, status's
-/// last line of its refused writes is the refusal's own: only sluice
-/// moves it.
+/// On a branch kept in this host's own repository, status's last line of
+/// its refused writes is the refusal's own: only sluice moves it.
 #[test]
 fn status_tells_a_local_branchs_refused_writes_what_to_do() {
     let f = setup();
@@ -8240,8 +8258,8 @@ fn status_tells_a_local_branchs_refused_writes_what_to_do() {
     assert!(!out.contains("each landing itself"), "{out}");
 }
 
-/// 148: a refused deletion is named as one: status says `deleting it`
-/// where a move names its revision, and `--json` gives its `to` as null.
+/// A refused deletion is named as one: status says `deleting it` where a
+/// move names its revision, and `--json` gives its `to` as null.
 #[test]
 fn status_names_a_refused_deletion() {
     let f = setup();
@@ -8302,9 +8320,9 @@ fn five_causes(f: &Fakes) -> Vec<serde_json::Value> {
     causes
 }
 
-/// 26, 148: the overview shows, under the branch's line, the three causes
-/// refused last, newest first, each command cut as status cuts it after a
-/// hundred characters, and then how many more and where they are.
+/// The overview shows, under the branch's line, the three causes refused
+/// last, newest first, each command cut as status cuts it after a hundred
+/// characters, and then how many more and where they are.
 #[test]
 fn the_overview_shows_three_and_how_many_more() {
     let f = setup();
@@ -8338,8 +8356,8 @@ fn the_overview_shows_three_and_how_many_more() {
     );
 }
 
-/// 26, 129, 148: `sluice overview --json` gives the branch every standing
-/// cause, newest first, each whole as the branch's state keeps it.
+/// `sluice overview --json` gives the branch every standing cause, newest
+/// first, each whole as the branch's state keeps it.
 #[test]
 fn the_overviews_document_carries_every_cause() {
     let f = setup();
@@ -8355,9 +8373,10 @@ fn the_overviews_document_carries_every_cause() {
     );
 }
 
-/// 148: a cause is shown until a day passes with none of its writes
-/// refused: neither status nor the overview, in words or in `--json`,
-/// gives it a day after its last.
+/// `a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`:
+/// a cause is shown until a day passes with none of its writes refused:
+/// neither status nor the overview, in words or in `--json`, gives it a
+/// day after its last.
 #[test]
 fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
     let f = setup();
@@ -8393,10 +8412,10 @@ fn neither_status_nor_the_overview_shows_a_cause_a_day_after_its_last() {
     );
 }
 
-/// 124, S58: a submit from a worktree that has checked out a bolt kept on
-/// a remote submits the remote's revision and says how this host's copy
-/// stands to it, in text and under `copy` in JSON; level, it says
-/// nothing of it.
+/// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: a submit from a
+/// worktree that has checked out a bolt kept on a remote submits the
+/// remote's revision and says how this host's copy stands to it, in text
+/// and under `copy` in JSON; level, it says nothing of it.
 #[test]
 fn submit_from_a_bolt_says_how_its_copy_stands() {
     let f = Fakes::new();
@@ -8475,7 +8494,7 @@ fn submit_from_a_bolt_says_how_its_copy_stands() {
     assert!(json(&out).get("copy").is_none(), "{out}");
 }
 
-/// 124: a waiting submit under `--json` ends with the submission's record,
+/// A waiting submit under `--json` ends with the submission's record,
 /// which carries how this host's copy differed from what it submitted;
 /// level, the record alone.
 #[test]
@@ -8548,9 +8567,8 @@ fn a_waiting_submit_from_a_bolt_carries_its_copy_under_json() {
     assert!(v.get("copy").is_none(), "{v}");
 }
 
-/// 124, record 0065: `--status --json` names `sends`, what a submit from
-/// the worktree would send now; from a worktree on its own branch, its
-/// head.
+/// `--status --json` names `sends`, what a submit from the worktree would
+/// send now; from a worktree on its own branch, its head.
 #[test]
 fn status_sends_the_worktrees_head_from_its_own_branch() {
     let f = setup();
@@ -8582,9 +8600,10 @@ fn status_sends_the_worktrees_head_from_its_own_branch() {
     assert_eq!(v["head"], v["sends"], "{v}");
 }
 
-/// 124, record 0065: from a worktree on a branch sluice lands on, its copy
-/// behind, `sends` is the remote's revision, the submission's `head`, not
-/// the worktree's; and reading it moves nothing (rule core.4).
+/// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: from a worktree
+/// on a branch sluice lands on, its copy behind, `sends` is the remote's
+/// revision, the submission's `head`, not the worktree's; and reading it
+/// moves nothing.
 #[test]
 fn status_sends_the_remotes_revision_from_a_bolt() {
     let f = Fakes::new();
@@ -8629,7 +8648,7 @@ fn status_sends_the_remotes_revision_from_a_bolt() {
 }
 
 // ---------------------------------------------------------------------------
-// A branch that cannot be read is refused alone (26, S64)
+// A branch that cannot be read is refused alone
 // ---------------------------------------------------------------------------
 
 mod refused_alone {
@@ -8663,8 +8682,8 @@ mod refused_alone {
         f
     }
 
-    /// 26, S64: a wait on a submission to another branch finds it past
-    /// the branch that cannot be read and follows it to its landing.
+    /// A wait on a submission to another branch finds it past the branch
+    /// that cannot be read and follows it to its landing.
     #[test]
     fn a_wait_follows_its_submission_past_a_branch_that_cannot_be_read() {
         let f = queued(true);
@@ -8677,9 +8696,8 @@ mod refused_alone {
         );
     }
 
-    /// 26: status, amend and withdraw answer for a submission on another
-    /// branch as when the branch that cannot be read reads, and say
-    /// nothing of it.
+    /// Status, amend and withdraw answer for a submission on another branch
+    /// as when the branch that cannot be read reads, and say nothing of it.
     #[test]
     fn status_amend_and_withdraw_answer_as_when_every_branch_reads() {
         let answers = |f: &Fakes| -> Vec<(i32, String)> {
@@ -8702,7 +8720,7 @@ mod refused_alone {
         }
     }
 
-    /// 26: a number on the branch that cannot be read is on none of the
+    /// A number on the branch that cannot be read is on none of the
     /// branches read: said so with the branch and its words, never no
     /// submission, exit 3; under `--json`, the internal error document.
     #[test]
@@ -8734,8 +8752,8 @@ mod refused_alone {
         }
     }
 
-    /// 26: with every branch read, a number on none is still no
-    /// submission, exit 1.
+    /// With every branch read, a number on none is still no submission,
+    /// exit 1.
     #[test]
     fn a_number_on_no_branch_when_every_branch_reads_is_no_submission() {
         let f = queued(false);
@@ -8771,10 +8789,10 @@ mod refused_alone {
         json(&out)["state"].as_str().unwrap_or_default().to_string()
     }
 
-    /// 26, S64, rule core.14: `sluice run` passes by the branch it cannot
-    /// read, says so once while the same words stand, and lands every
-    /// other branch's work; its last round having passed the branch by,
-    /// it exits 3 as a step of that branch would.
+    /// `a-branch-that-cannot-be-read-is-refused-alone`: `sluice run` passes
+    /// by the branch it cannot read, says so once while the same words
+    /// stand, and lands every other branch's work; its last round having
+    /// passed the branch by, it exits 3 as a step of that branch would.
     #[test]
     fn sluice_run_passes_a_branch_by_and_lands_the_rest() {
         let f = two_bolts_queued();
@@ -8789,8 +8807,8 @@ mod refused_alone {
         assert_eq!(state_of(&f, 3), "landed", "{out}");
     }
 
-    /// 26, 121: a branch read on one pass and refused again on the next
-    /// is said again, and the run, refused on its last round, exits 3.
+    /// A branch read on one pass and refused again on the next is said
+    /// again, and the run, refused on its last round, exits 3.
     #[test]
     fn sluice_run_says_a_branch_refused_anew_again() {
         let f = two_bolts_queued();
@@ -8810,8 +8828,8 @@ mod refused_alone {
         assert_eq!(said, 2, "{out}");
     }
 
-    /// 26, S64: a bounded run whose last round read the branch it passed
-    /// by before exits 0, having said it once.
+    /// A bounded run whose last round read the branch it passed by before
+    /// exits 0, having said it once.
     #[test]
     fn sluice_run_read_by_its_last_round_exits_0() {
         let f = two_bolts_queued();
@@ -8831,7 +8849,7 @@ mod refused_alone {
         assert_eq!(said, 1, "{out}");
     }
 
-    /// A fakes' host whose config names the systems it runs (87).
+    /// A fakes' host whose config names the systems it runs.
     struct Naming {
         host: support::FakeHost,
         systems: Vec<String>,
@@ -8922,10 +8940,11 @@ mod refused_alone {
         }
     }
 
-    /// 26, 87, S64, rule core.14: on a host whose config names its
-    /// systems, `sluice run` checks them against every branch's policy it
-    /// can read, passes by the one whose policy this sluice refuses, runs
-    /// the rest's rounds, and exits 3 for the branch it passed by.
+    /// `a-branch-that-cannot-be-read-is-refused-alone`: on a host whose
+    /// config names its systems, `sluice run` checks them against every
+    /// branch's policy it can read, passes by the one whose policy this
+    /// sluice refuses, runs the rest's rounds, and exits 3 for the branch it
+    /// passed by.
     #[test]
     fn sluice_run_on_a_host_naming_its_systems_runs_past_a_refused_policy() {
         let f = queued(false);
@@ -8976,7 +8995,7 @@ mod refused_alone {
 }
 
 /// What `sluice run` reads of a branch's policy and records from pass to
-/// pass over the fakes (129).
+/// pass over the fakes.
 mod read_once {
     use std::cell::Cell;
     use std::path::Path;
@@ -9029,9 +9048,9 @@ mod read_once {
         f.world.reads_of(POLICY_PATH) - before
     }
 
-    /// reader-tick, "Policy read once while the revision stands": six
-    /// passes whose rounds read the policy at one revision read it from
-    /// git as often as one pass does.
+    /// The policy is read once while the revision stands: six passes whose
+    /// rounds read the policy at one revision read it from git as often as
+    /// one pass does.
     #[test]
     fn the_policy_is_read_once_while_the_revision_stands() {
         let one = policy_reads_over("1");
@@ -9056,9 +9075,9 @@ mod read_once {
         (code, out, f.world.reads_of(POLICY_PATH) - before)
     }
 
-    /// reader-tick, "A refused policy stays refused at its revision": three
-    /// passes say the branch passed by in one pass's words, once, and read
-    /// the policy from git as often as one pass does.
+    /// A refused policy stays refused at its revision: three passes say the
+    /// branch passed by in one pass's words, once, and read the policy from
+    /// git as often as one pass does.
     #[test]
     fn a_refused_policy_stays_refused_at_its_revision() {
         let (code, one, reads) = refused_over("1");
@@ -9133,11 +9152,11 @@ mod read_once {
             .to_string()
     }
 
-    /// reader-tick, "Records read again once they moved": between three
-    /// idle passes the branch's records change on disk under their
-    /// version, which no write of sluice's does, and are not walked again;
-    /// once another process's submission moves their version, the next
-    /// pass reads them whole and queues it, as it always has (26, 129).
+    /// Records are read again once they moved: between three idle passes
+    /// the branch's records change on disk under their version, which no
+    /// write of sluice's does, and are not walked again; once another
+    /// process's submission moves their version, the next pass reads them
+    /// whole and queues it, as it always has.
     #[test]
     fn records_are_read_again_once_they_moved() {
         support::in_kit(|kit| {
@@ -9213,10 +9232,10 @@ mod read_once {
         out
     }
 
-    /// reader-tick, "A submission written mid-tick is not lost": a write
-    /// of a submission to the branch's records stopped with its pending
-    /// write on disk, none of its files changed; the next pass reads the
-    /// records as that write leaves them, and the submission lands (51).
+    /// A submission written mid-tick is not lost: a write of a submission
+    /// to the branch's records stopped with its pending write on disk, none
+    /// of its files changed; the next pass reads the records as that write
+    /// leaves them, and the submission lands.
     #[test]
     fn a_submission_written_mid_tick_is_not_lost() {
         support::in_kit(|kit| {
@@ -9272,12 +9291,10 @@ mod read_once {
     }
 }
 
-/// 114, record 0105 (design D7 of the change
-/// `a-pass-nothing-proves-blames-no-one`); the run-outcome spec's "Status
-/// and wait", "A submission's status and its wait" and "Its next run has a
-/// result": a combination tested again after a run that left a check not
-/// run says on which host and why, in `status`, its `--json` and
-/// `wait --json`, until its next run has a result.
+/// `a-check-the-run-did-not-judge-has-no-outcome`: a combination tested
+/// again after a run that left a check not run says on which host and why,
+/// in `status`, its `--json` and `wait --json`, until its next run has
+/// a result.
 #[test]
 fn status_and_wait_say_why_a_combinations_last_run_had_no_outcome() {
     let why = "the engine is down";
@@ -9332,10 +9349,10 @@ fn status_and_wait_say_why_a_combinations_last_run_had_no_outcome() {
     assert!(one.get("lost").is_none(), "{one}");
 }
 
-/// 84, record 0074; the host-requirements spec's "Status says what it
-/// waits for": a combination whose run this host turned down for its
-/// container engine says so in `status`, its `--json` and `wait --json`,
-/// naming the host and why; one that waits for nothing says nothing of it.
+/// `a-run-that-needs-an-engine-goes-only-to-a-host-with-one`: a
+/// combination whose run this host turned down for its container engine
+/// says so in `status`, its `--json` and `wait --json`, naming the host
+/// and why; one that waits for nothing says nothing of it.
 #[test]
 fn status_and_wait_say_a_combination_waits_for_a_host_whose_engine_answers() {
     let why = "no container engine answers: no socket at /var/run/docker.sock";
@@ -9394,9 +9411,10 @@ fn status_and_wait_say_a_combination_waits_for_a_host_whose_engine_answers() {
     assert_eq!(json(&out)["waiting"], serde_json::json!([]));
 }
 
-/// Record 0114: a number more than one branch holds names none of them
-/// alone; a lookup by it is refused naming each, and `wait`, `status`,
-/// `amend` and `withdraw` take `--branch` to name one (26; rule core.11).
+/// `a-number-two-branches-hold-names-neither-alone`: a number more than one
+/// branch holds names none of them alone; a lookup by it is refused naming
+/// each, and `wait`, `status`, `amend` and `withdraw` take `--branch` to
+/// name one.
 mod number_on_two_branches {
     use super::*;
 
@@ -9462,8 +9480,8 @@ mod number_on_two_branches {
         v
     }
 
-    /// 26, record 0114: amend, withdraw and status given the branch act on
-    /// and show that branch's submission, and leave the other as it was.
+    /// Amend, withdraw and status given the branch act on and show that
+    /// branch's submission, and leave the other as it was.
     #[test]
     fn each_command_given_the_branch_acts_on_that_branchs_submission() {
         let f = both_queued();
@@ -9488,9 +9506,8 @@ mod number_on_two_branches {
         assert!(out.contains(B) && !out.contains(A), "{out}");
     }
 
-    /// 26, record 0114: a wait given the branch follows that branch's
-    /// submission to its landing, never the other's, which the host
-    /// process moves as its own (135).
+    /// A wait given the branch follows that branch's submission to its
+    /// landing, never the other's, which the host process moves as its own.
     #[test]
     fn a_wait_given_the_branch_follows_it_to_its_landing() {
         let f = both_queued();
@@ -9504,8 +9521,8 @@ mod number_on_two_branches {
         assert_eq!(on(&f, A)["branch"], A);
     }
 
-    /// 26, record 0114: given the branch, a command reads it alone, and
-    /// names no other branch that cannot be read.
+    /// Given the branch, a command reads it alone, and names no other
+    /// branch that cannot be read.
     #[test]
     fn another_branch_that_cannot_be_read_is_not_named() {
         let f = both_and_unread();
@@ -9520,8 +9537,8 @@ mod number_on_two_branches {
         }
     }
 
-    /// Record 0114: the branch named holds no such number: no submission
-    /// there, with the exit no submission has, and its status next.
+    /// The branch named holds no such number: no submission there, with the
+    /// exit no submission has, and its status next.
     #[test]
     fn a_branch_named_holding_no_such_number_is_no_submission_there() {
         let f = both_queued();
@@ -9559,9 +9576,8 @@ mod number_on_two_branches {
         }
     }
 
-    /// 26, record 0114: the branch named cannot be read: the number is on
-    /// none of the branches sluice could read, that branch named alone,
-    /// exit 3.
+    /// The branch named cannot be read: the number is on none of the
+    /// branches sluice could read, that branch named alone, exit 3.
     #[test]
     fn a_branch_named_that_cannot_be_read_is_named() {
         let f = both_and_unread();
@@ -9602,8 +9618,8 @@ mod number_on_two_branches {
         (f.world.version(A), f.world.version(B))
     }
 
-    /// 26, record 0114: a withdrawal of a number two branches hold is
-    /// refused naming both, exit 2, and both are as they were.
+    /// A withdrawal of a number two branches hold is refused naming both,
+    /// exit 2, and both are as they were.
     #[test]
     fn a_number_two_branches_hold_is_refused_naming_both() {
         let f = queued_and_landed();
@@ -9616,8 +9632,8 @@ mod number_on_two_branches {
         assert_eq!(on(&f, B)["state"], "landed");
     }
 
-    /// 26, record 0114: status and amend are refused the same way, exit 2,
-    /// and no priority changes.
+    /// Status and amend are refused the same way, exit 2, and no priority
+    /// changes.
     #[test]
     fn status_and_amend_are_refused_the_same_way() {
         let f = both_queued();
@@ -9635,8 +9651,8 @@ mod number_on_two_branches {
         assert_eq!(on(&f, B)["priority"], 0);
     }
 
-    /// 26, record 0114: a branch that could not be read is named beside
-    /// those that hold the number, with its words, a line of its own.
+    /// A branch that could not be read is named beside those that hold the
+    /// number, with its words, a line of its own.
     #[test]
     fn the_refusal_names_a_branch_that_could_not_be_read() {
         let f = both_and_unread();
@@ -9651,8 +9667,8 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114: under `--json`, the refused document, its message the
-    /// lines joined by `; `, and next the command once per branch.
+    /// Under `--json`, the refused document, its message the lines joined
+    /// by `; `, and next the command once per branch.
     #[test]
     fn under_json_the_refusal_names_a_command_per_branch() {
         let f = both_and_unread();
@@ -9677,8 +9693,8 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114: a wait on a number two branches hold is refused, exits
-    /// 64, never a conflict's 2, and runs no round.
+    /// A wait on a number two branches hold is refused, exits 64, never a
+    /// conflict's 2, and runs no round.
     #[test]
     fn a_wait_refused_exits_64_and_runs_no_round() {
         let f = both_queued();
@@ -9703,8 +9719,8 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114: `sluice wait --help` says 64 is also a number more
-    /// than one branch holds, given with no `--branch`.
+    /// `sluice wait --help` says 64 is also a number more than one branch
+    /// holds, given with no `--branch`.
     #[test]
     fn wait_help_says_64_for_a_number_two_branches_hold() {
         let help = Cli::try_parse_from(["sluice", "wait", "--help"])
@@ -9719,9 +9735,9 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114: a waiting submit given a number another branch holds
-    /// follows its own branch's submission to its landing, never the
-    /// other's, which the host process moves as its own (135).
+    /// A waiting submit given a number another branch holds follows its own
+    /// branch's submission to its landing, never the other's, which the
+    /// host process moves as its own.
     #[test]
     fn a_waiting_submit_follows_its_own_branch_to_its_landing() {
         let f = setup();
@@ -9744,8 +9760,8 @@ mod number_on_two_branches {
         assert_eq!(json(&out)["branch"], A, "{out}");
     }
 
-    /// Record 0114: a command given the branch names it in every command
-    /// it suggests for the submission, in its text and its `next`.
+    /// A command given the branch names it in every command it suggests for
+    /// the submission, in its text and its `next`.
     #[test]
     fn a_hint_names_the_branch_the_command_was_given() {
         let f = setup();
@@ -9790,8 +9806,8 @@ mod number_on_two_branches {
         assert_eq!(on(&f, A)["state"], "queued");
     }
 
-    /// Record 0114: `--branch` goes with a number; with a branch, or with
-    /// `status` and no target, it is a command line sluice cannot read.
+    /// `--branch` goes with a number; with a branch, or with `status` and
+    /// no target, it is a command line sluice cannot read.
     #[test]
     fn branch_with_a_branch_target_is_a_usage_error() {
         let f = both_queued();
@@ -9831,9 +9847,9 @@ mod number_on_two_branches {
         )
     }
 
-    /// Record 0114 as amended 2026-11-26: status, amend and withdraw of a
-    /// number two branches hold, run in the worktree that submitted one of
-    /// them, act on that one, and leave the other as it was.
+    /// Status, amend and withdraw of a number two branches hold, run in the
+    /// worktree that submitted one of them, act on that one, and leave the
+    /// other as it was.
     #[test]
     fn a_worktree_takes_its_own_submission_of_the_number() {
         let f = both_queued();
@@ -9861,9 +9877,8 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114 as amended 2026-11-26: a wait on a number two branches
-    /// hold, run in the worktree that submitted one of them, follows that
-    /// one to its landing.
+    /// A wait on a number two branches hold, run in the worktree that
+    /// submitted one of them, follows that one to its landing.
     #[test]
     fn a_wait_in_the_worktree_follows_its_own_submission() {
         let f = both_queued();
@@ -9876,11 +9891,10 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114 as amended 2026-11-26: on a branch that takes pull
-    /// requests, the worktree's own submission is the request's opened
-    /// from its branch, as the inbox reads it (rule core.50): a wait and a
-    /// status in that worktree take it, and in another worktree are
-    /// refused naming both branches.
+    /// On a branch that takes pull requests, the worktree's own submission
+    /// is the request's opened from its branch, as the inbox reads it: a
+    /// wait and a status in that worktree take it, and in another worktree
+    /// are refused naming both branches.
     #[test]
     fn a_pull_requests_submission_is_the_worktree_it_was_opened_from() {
         let f = setup();
@@ -9909,9 +9923,9 @@ mod number_on_two_branches {
         assert_eq!(json(&out)["branch"], B, "{out}");
     }
 
-    /// Record 0114 as amended 2026-11-26: a worktree's own submission
-    /// names a refusal's branch where it holds a number it changes; the
-    /// refusal names that branch in each command it gives.
+    /// A worktree's own submission names a refusal's branch where it holds
+    /// a number it changes; the refusal names that branch in each command
+    /// it gives.
     #[test]
     fn a_refusal_in_the_worktree_names_its_own_branch() {
         let f = both_queued();
@@ -9927,10 +9941,9 @@ mod number_on_two_branches {
         assert_eq!(on(&f, A)["state"], "queued");
     }
 
-    /// Record 0114 as amended 2026-11-26: run in a worktree that submitted
-    /// neither, or in a folder no driver names a session of, a number two
-    /// branches hold is refused naming both, as before, and nothing is
-    /// done.
+    /// Run in a worktree that submitted neither, or in a folder no driver
+    /// names a session of, a number two branches hold is refused naming
+    /// both, as before, and nothing is done.
     #[test]
     fn a_worktree_that_submitted_neither_is_refused_naming_both() {
         let f = both_queued();
@@ -9956,9 +9969,8 @@ mod number_on_two_branches {
         assert_eq!(versions(&f), before);
     }
 
-    /// Record 0114 as amended 2026-11-26: a worktree that submitted the
-    /// number on both branches names neither alone, and is refused naming
-    /// both.
+    /// A worktree that submitted the number on both branches names neither
+    /// alone, and is refused naming both.
     #[test]
     fn a_worktree_that_submitted_it_on_both_is_refused_naming_both() {
         let f = setup();
@@ -9971,10 +9983,9 @@ mod number_on_two_branches {
         assert_eq!(out, format!("{}\n", refusal("sluice status")));
     }
 
-    /// Record 0114 as amended 2026-11-26, rule core.11: where another
-    /// branch cannot be read, the worktree's own submission names no
-    /// branch alone, since the branch it cannot read may hold the number
-    /// from it too; the refusal names that branch, as before.
+    /// Where another branch cannot be read, the worktree's own submission
+    /// names no branch alone, since the branch it cannot read may hold the
+    /// number from it too; the refusal names that branch, as before.
     #[test]
     fn a_branch_that_cannot_be_read_keeps_the_refusal() {
         let f = both_and_unread();
@@ -9989,11 +10000,10 @@ mod number_on_two_branches {
         );
     }
 
-    /// Record 0114 as amended 2026-11-26: a submit that does not wait
-    /// names its submission with its branch and gives the command that
-    /// follows it from any folder, in its text and under `--json`; that
-    /// command follows it to its landing whatever other branch holds its
-    /// number.
+    /// A submit that does not wait names its submission with its branch
+    /// and gives the command that follows it from any folder, in its text
+    /// and under `--json`; that command follows it to its landing whatever
+    /// other branch holds its number.
     #[test]
     fn a_submits_answer_gives_the_wait_that_names_its_branch() {
         let f = setup();
@@ -10042,11 +10052,10 @@ mod number_on_two_branches {
     }
 }
 
-/// settings-take-up, "A run handed over counts its passes" (135; record
-/// 0107; design D11): a `sluice run --rounds 3` that followed one pass of
-/// the host process and handed over what it carries follows on from what
-/// it handed over, and ends after two passes more, saying again nothing it
-/// said.
+/// A run handed over counts its passes: a `sluice run --rounds 3` that
+/// followed one pass of the host process and handed over what it carries
+/// follows on from what it handed over, and ends after two passes more,
+/// saying again nothing it said.
 #[test]
 fn a_run_handed_over_keeps_following_and_counts_its_passes() {
     use sluice::subscriber::Runner;
@@ -10095,9 +10104,9 @@ fn a_run_handed_over_keeps_following_and_counts_its_passes() {
     assert!(afresh.told(), "it says again nothing it said");
 }
 
-/// Record 0119 (design D11): `main` on `origin`, its runs for
-/// `macos-arm64`, which this world's hosts are not, taken by the `forge`
-/// pool on GitHub Actions; `a/` holds `a:test`, tagged `gate`.
+/// `main` on `origin`, its runs for `macos-arm64`, which this world's
+/// hosts are not, taken by the `forge` pool on GitHub Actions; `a/` holds
+/// `a:test`, tagged `gate`.
 const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     [branches.main]\nrequired = [\"#gate\"]\nparallel = 4\ntimeout = \"20m\"\n\
     trust = [\"box\", \"forge\"]\nremote = \"origin\"\nsystems = [\"macos-arm64\"]\n\
@@ -10108,11 +10117,10 @@ const POOLED: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
     \n[systems]\nlinux-x64 = { os = \"linux\", arch = \"x86_64\" }\n\
     macos-arm64 = { os = \"macos\", arch = \"aarch64\" }\n";
 
-/// Record 0119 (design D11): a world whose `main` holds `projects`, each
-/// `<p>/lib` with its check `<p>:test`, and one submission changing each,
-/// whose run the lead, host `a` with no room of its own, claimed for the
-/// pool and dispatched; the world's host is then `runner`, the pool's
-/// job's. The claim is answered.
+/// A world whose `main` holds `projects`, each `<p>/lib` with its check
+/// `<p>:test`, and one submission changing each, whose run the lead, host
+/// `a` with no room of its own, claimed for the pool and dispatched; the
+/// world's host is then `runner`, the pool's job's. The claim is answered.
 fn pooled(f: &Fakes, projects: &[&str]) -> String {
     pooled_as(f, POOLED, projects)
 }
@@ -10181,15 +10189,17 @@ fn pooled_runs(f: &Fakes) -> Vec<sluice_core::records::SystemRun> {
     doc.candidates[0].runs.clone()
 }
 
-/// satisfies: record 0119 (design D11); 82, 88; the actions-pool spec's
-/// "A pool's run job records nothing"
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
+/// pool's run job runs the run's checks and writes its report, and records
+/// nothing; a claim that holds no run of the branch starts nothing, and
+/// says why.
 #[test]
 fn job_run_writes_its_report_and_records_nothing() {
     support::in_kit(|kit| {
         let f = Fakes::new();
         let claim = pooled(&f, &["a"]);
         // The lead writes the run running from its run job's start, before
-        // the job reads its records (record 0122, design D12).
+        // the job reads its records.
         f.world.be_host("a");
         let since = "2026-11-16T03:00:00Z".to_string();
         f.world.move_job(
@@ -10266,12 +10276,11 @@ fn job_run_writes_its_report_and_records_nothing() {
     });
 }
 
-/// satisfies: record 0119 as amended 2026-11-18; rule core.63; the
-/// place-release spec's "A run that passed" and repository-steps' "A kept
-/// checkout": `sluice job run` keeps the checkout it made for the job's own
-/// steps, with its ports and scratch, its release not run, and names it in
-/// `--checkout`'s file, the checkout's path then its place's name; a run
-/// whose checks failed keeps its checkout the same
+/// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: `sluice
+/// job run` keeps the checkout it made for the job's own steps, with its
+/// ports and scratch, its release not run, and names it in `--checkout`'s
+/// file, the checkout's path then its place's name; a run whose checks
+/// failed keeps its checkout the same.
 #[test]
 fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
     support::in_kit(|kit| {
@@ -10352,10 +10361,10 @@ fn job_run_keeps_its_checkout_for_the_jobs_own_steps() {
     });
 }
 
-/// satisfies: record 0016, 123; rules core.10, core.63; the place-release
-/// spec's "A job stopped while its run goes": it ends the run's process
-/// group, runs the release, says it kept no report, writes no `--checkout`
-/// file, and exits
+/// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`,
+/// `a-release-ends-everything-started-in-its-place`: a job stopped while
+/// its run goes ends the run's process group, runs the release, says it
+/// kept no report, writes no `--checkout` file, and exits.
 #[test]
 fn job_run_stopped_releases_its_checkout() {
     support::in_kit(|kit| {
@@ -10439,12 +10448,12 @@ fn job_run_keeping(f: &Fakes, claim: &str, dir: &std::path::Path, file: &std::pa
     assert_eq!(code, 0, "{said}");
 }
 
-/// satisfies: record 0119 as amended 2026-11-18; rules core.10, core.63;
-/// the place-release spec's "The release after the repository's own
-/// steps": `sluice job release` releases the checkout `sluice job run`
-/// kept, by the release the policy names, its ports and scratch freed, and
-/// removes the file; a release that fails is said in its output and in
-/// the hand-over's `why` beside the report, keeps the file, and exits 1
+/// satisfies: `a-pools-job-releases-its-checkout-before-it-ends`: after the
+/// repository's own steps, `sluice job release` releases the checkout
+/// `sluice job run` kept, by the release the policy names, its ports and
+/// scratch freed, and removes the file; a release that fails is said in
+/// its output and in the hand-over's `why` beside the report, keeps the
+/// file, and exits 1.
 #[test]
 fn job_release_releases_the_kept_checkout() {
     support::in_kit(|kit| {
@@ -10521,9 +10530,7 @@ fn job_release_releases_the_kept_checkout() {
     });
 }
 
-/// satisfies: record 0119 as amended 2026-11-18; the place-release spec's
-/// "Nothing kept": `sluice job release` with no file releases nothing,
-/// says so and exits 0
+/// `sluice job release` with no file releases nothing, says so and exits 0.
 #[test]
 fn job_release_with_nothing_kept_releases_nothing() {
     support::in_kit(|kit| {
@@ -10541,9 +10548,9 @@ fn job_release_with_nothing_kept_releases_nothing() {
     });
 }
 
-/// Record 0119 (design D1): `main` on `origin`, its runs for `linux-x64`,
-/// which this world's hosts are not, taken by the CodeBuild pool
-/// `codebuild`, whose `kms` signer lists `public`.
+/// `main` on `origin`, its runs for `linux-x64`, which this world's hosts
+/// are not, taken by the CodeBuild pool `codebuild`, whose `kms` signer
+/// lists `public`.
 fn on_codebuild(public: &str) -> String {
     format!(
         "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
@@ -10583,13 +10590,12 @@ fn run_build(aws: &support::aws::FakeAws, claim: &str, ran: &std::path::Path) ->
     )
 }
 
-/// satisfies: record 0119 (design D6); 78, 109; rule core.62; the
-/// codebuild-pool spec's "A hand-over another build wrote": the sign build
-/// keeps a run build's hand-over only where its SHA-256 is the one
-/// CodeBuild recorded, signs what the tree bears out with the pool's key,
-/// and otherwise signs nothing and the run ends with no outcome saying so,
-/// nobody blamed; a build no pool's run project made, one not ended, and
-/// one naming no claim are refused
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
+/// the sign build keeps a run build's hand-over only where its SHA-256 is
+/// the one CodeBuild recorded, signs what the tree bears out with the
+/// pool's key, and otherwise signs nothing and the run ends with no
+/// outcome saying so, nobody blamed; a build no pool's run project made,
+/// one not ended, and one naming no claim are refused.
 #[test]
 fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
     support::in_kit(|kit| {
@@ -10717,11 +10723,12 @@ fn job_sign_keeps_a_hand_over_only_as_codebuild_recorded_it() {
     });
 }
 
-/// satisfies: record 0119 (design D6); 77, 109; the codebuild-pool spec's
-/// "A run build's passes": the sign build's record of both passes, signed
-/// by the pool's key, is added among `codebuild`'s runs, and the run reads
-/// ended and closed under its claim in one write; recorded again under a
-/// claim that no longer holds the run, nothing is written
+/// satisfies: `a-signers-run-records-are-only-added-to`,
+/// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: the sign
+/// build's record of both passes, signed by the pool's key, is added among
+/// `codebuild`'s runs, and the run reads ended and closed under its claim
+/// in one write; recorded again under a claim that no longer holds the
+/// run, nothing is written.
 #[test]
 fn job_record_build_ends_the_run_with_what_the_key_signed() {
     support::in_kit(|kit| {
@@ -10843,8 +10850,8 @@ fn job_run(f: &Fakes, claim: &str, out: &std::path::Path) -> std::path::PathBuf 
     dir
 }
 
-/// satisfies: record 0119 (design D11); 78, 109; the actions-pool spec's
-/// "The sign job signs only what the combination's tree bears out"
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
+/// the sign job signs only what the combination's tree bears out.
 #[test]
 fn job_sign_signs_only_what_the_tree_bears_out() {
     support::in_kit(|kit| {
@@ -10986,8 +10993,8 @@ fn job_record(f: &Fakes, claim: &str, bundle: Option<&std::path::Path>) -> (i32,
     sluice(f, &args)
 }
 
-/// satisfies: record 0119 (design D11); 77, 109; the actions-pool spec's
-/// "A record under a lapsed claim is refused"
+/// satisfies: `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`:
+/// a record under a lapsed claim is refused.
 #[test]
 fn job_record_under_a_lapsed_claim_is_refused() {
     support::in_kit(|kit| {
@@ -11090,11 +11097,11 @@ fn job_record_under_a_lapsed_claim_is_refused() {
     });
 }
 
-/// satisfies: record 0119 (design D7, D11); 78, 109; the actions-pool
-/// spec's "A key the tree does not bear out": on a branch whose gate is a
-/// tag, a check of the run job's report that `sluice job sign` left out is
-/// left without a result when the run ends, and its follow-up holds it,
-/// never read as passed under the tag
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`,
+/// `a-check-the-run-did-not-judge-has-no-outcome`: on a branch whose gate
+/// is a tag, a check of the run job's report that `sluice job sign` left
+/// out is left without a result when the run ends, and its follow-up holds
+/// it, never read as passed under the tag.
 #[test]
 fn job_record_leaves_a_key_the_tree_does_not_bear_out_without_a_result() {
     support::in_kit(|kit| {
@@ -11177,8 +11184,9 @@ fn init_actions(f: &Fakes, dir: &std::path::Path, force: bool) -> (i32, String) 
 const INIT_POLICY: &str = "[tests]\nrunner = \"moon\"\n\n# The queue's gate.\n\
     [branches.main]\nrequired = [\"#gate\"]\nremote = \"origin\"\n";
 
-/// satisfies: record 0119 (design D14); C.8; the actions-pool spec's
-/// "sluice init actions sets the pool up"
+/// `sluice init actions` sets the pool up: it writes both workflows and
+/// the policy's pool and signer, says what to set on GitHub, and run again
+/// changes nothing.
 #[test]
 fn init_actions_writes_both_workflows_and_the_pool() {
     support::in_kit(|kit| {
@@ -11265,8 +11273,7 @@ fn init_actions_writes_both_workflows_and_the_pool() {
     });
 }
 
-/// satisfies: record 0119 (design D14); the actions-pool spec's "A
-/// workflow that differs is left unless forced"
+/// A workflow that differs is left unless forced.
 #[test]
 fn init_actions_leaves_a_differing_workflow_unless_forced() {
     support::in_kit(|kit| {
@@ -11322,12 +11329,10 @@ const OWN_STEPS: &str = "      - name: Push what the checks built\n\
     \x20         STORE: ${{ secrets.STORE_KEY }}\n\
     \x20     - run: echo pushed\n";
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D3); the
-/// repository-steps spec's "A workflow with the repository's own steps"
-/// and "A workflow an earlier release wrote": a workflow as sluice writes
-/// it but for steps between its run job's `# sluice:` lines is said so and
-/// left; one an earlier release wrote, `--force` writes as this release
-/// writes it with those steps carried into its run job's room
+/// A workflow as sluice writes it but for steps between its run job's
+/// `# sluice:` lines is said so and left; one an earlier release wrote,
+/// `--force` writes as this release writes it with those steps carried
+/// into its run job's room.
 #[test]
 fn init_actions_keeps_the_repositorys_own_steps() {
     support::in_kit(|kit| {
@@ -11370,11 +11375,10 @@ fn init_actions_keeps_the_repositorys_own_steps() {
     });
 }
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D3; rule core.62);
-/// the repository-steps spec's "A line that gives the run job an
-/// environment": a line between the run job's `# sluice:` lines that
-/// makes a key of the run job leaves the workflow as it is, named, exit 1,
-/// `--force` or not
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`: a
+/// line between the run job's `# sluice:` lines that gives the run job an
+/// environment, a key of the run job, leaves the workflow as it is, named,
+/// exit 1, `--force` or not.
 #[test]
 fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     support::in_kit(|kit| {
@@ -11417,11 +11421,11 @@ fn init_actions_refuses_own_steps_that_leave_the_run_job() {
     });
 }
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D4; timber C.1;
-/// rule core.62); the actions-pool spec's "A run job whose token writes
-/// the repository's packages": `packages: write` after `contents: read` in
-/// the run job reads as sluice writes it and `--force` keeps it; in the
-/// sign job, or `id-token: write` in its place, the workflow differs
+/// satisfies: `a-launched-run-runs-in-one-job-and-is-signed-in-another`:
+/// `packages: write` after `contents: read` in the run job, its token
+/// writing the repository's packages, reads as sluice writes it and
+/// `--force` keeps it; in the sign job, or `id-token: write` in its place,
+/// the workflow differs.
 #[test]
 fn init_actions_takes_the_run_jobs_packages_write_alone() {
     support::in_kit(|kit| {
@@ -11495,12 +11499,11 @@ fn init_codebuild(f: &Fakes, dir: &std::path::Path, more: &[&str]) -> (i32, Stri
     sluice(f, &args)
 }
 
-/// satisfies: record 0119 (design D10); C.8; the codebuild-pool spec's "A
-/// repository with no pool": the template for the systems given, one
+/// A repository with no pool gets the template for the systems given, one
 /// fleet and one run project each, naming the release that writes it and
 /// the repository its builds clone; how to deploy it, the secret to fill
 /// and `sluice init codebuild --stack` said; with no systems given, each
-/// `[systems]` names that CodeBuild runs on Linux, the others said
+/// `[systems]` names that CodeBuild runs on Linux, the others said.
 #[test]
 fn init_codebuild_writes_the_stack() {
     support::in_kit(|kit| {
@@ -11608,9 +11611,8 @@ fn init_codebuild_writes_the_stack() {
     });
 }
 
-/// satisfies: record 0119 (design D10); the codebuild-pool spec's "A
-/// template already there": one that differs is left, said how, exit 1,
-/// and written with `--force`
+/// A template already there: one that differs is left, said how, exit 1,
+/// and written with `--force`.
 #[test]
 fn init_codebuild_leaves_a_differing_template_unless_forced() {
     support::in_kit(|kit| {
@@ -11644,13 +11646,11 @@ fn init_codebuild_leaves_a_differing_template_unless_forced() {
     });
 }
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D3, D5); the
-/// repository-steps spec's "A template with the repository's own
-/// commands": a template whose linux-x64 run project holds commands of
-/// the repository's between its `# sluice:` lines reads as sluice writes
-/// it; forced for linux-x64 and linux-arm64, linux-x64's run project holds
-/// them and linux-arm64's none; forced for linux-arm64 alone, linux-x64's
-/// are said and not carried; and the deploy command names RunPolicies
+/// A template whose linux-x64 run project holds commands of the
+/// repository's between its `# sluice:` lines reads as sluice writes it;
+/// forced for linux-x64 and linux-arm64, linux-x64's run project holds them
+/// and linux-arm64's none; forced for linux-arm64 alone, linux-x64's are
+/// said and not carried; and the deploy command names RunPolicies.
 #[test]
 fn init_codebuild_keeps_the_repositorys_own_commands() {
     support::in_kit(|kit| {
@@ -11716,11 +11716,10 @@ fn init_codebuild_keeps_the_repositorys_own_commands() {
     });
 }
 
-/// satisfies: record 0119 (design D10); the codebuild-pool spec's "A
-/// deployed stack": the stack's key read by its alias, and the signer, its
-/// ARN and public half, and the pool, its region, sign project and run
-/// project, appended to the policy, its own lines untouched; again, nothing
-/// changes; a key of another spec refused, with nothing written
+/// A deployed stack: the stack's key read by its alias, and the signer,
+/// its ARN and public half, and the pool, its region, sign project and run
+/// project, appended to the policy, its own lines untouched; again,
+/// nothing changes; a key of another spec refused, with nothing written.
 #[test]
 fn init_codebuild_from_a_stack_appends_the_pool() {
     support::in_kit(|kit| {
@@ -11858,11 +11857,10 @@ fn fleet_deployed() -> (support::aws::FakeAws, p256::ecdsa::SigningKey) {
     (aws, key)
 }
 
-/// satisfies: record 0119 (design D11); the codebuild-pool spec's "A branch
-/// that tests one combination at a time": with `batch = true` and
-/// `parallel = 3` beside a fleet growing to ten, `sluice pool check` says a
-/// branch on a fleet tests side by side, `batch = false` with `parallel =
-/// 10`, and exits 0 where every other line passes
+/// A branch that tests one combination at a time: with `batch = true` and
+/// `parallel = 3` beside a fleet growing to ten, `sluice pool check` says
+/// a branch on a fleet tests side by side, `batch = false` with
+/// `parallel = 10`, and exits 0 where every other line passes.
 #[test]
 fn pool_check_says_a_fleet_tests_side_by_side() {
     let (aws, key) = fleet_deployed();
@@ -11906,10 +11904,9 @@ fn pool_check_says_a_fleet_tests_side_by_side() {
     assert!(!said.contains("note"), "{said}");
 }
 
-/// satisfies: record 0119 (design D11); rule core.60; the codebuild-pool
-/// spec's "A gate that trusts only the pool's signer": `main` trusting the
-/// pool's signer alone, `sluice pool check main` says no host can run its
-/// queue and exits 1
+/// satisfies: `no-host-signs-as-a-key-service-signer`: with `main` trusting
+/// the pool's signer alone, `sluice pool check main` says no host can run
+/// its queue and exits 1.
 #[test]
 fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
     let (_aws, key) = fleet_deployed();
@@ -11936,10 +11933,9 @@ fn pool_check_names_a_branch_whose_queue_no_host_can_run() {
     assert_eq!(said.matches("failed").count(), 1, "{said}");
 }
 
-/// satisfies: record 0119 (design D11); the codebuild-pool spec's "A key
-/// the policy does not list": the key KMS answers differs from the half
-/// `[signers.codebuild]` lists, and `sluice pool check` names the key and
-/// exits 1
+/// A key the policy does not list: the key KMS answers differs from the
+/// half `[signers.codebuild]` lists, and `sluice pool check` names the key
+/// and exits 1.
 #[test]
 fn pool_check_names_a_key_the_policy_does_not_list() {
     let (_aws, _key) = fleet_deployed();
@@ -11979,10 +11975,8 @@ fn run_buildspec_with(aws: &support::aws::FakeAws, lines: &str) {
         serde_json::Value::String(had.replacen(&open, &format!("{open}{lines}"), 1));
 }
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D3); the
-/// repository-steps spec's "A run project's buildspec": a run project's
-/// buildspec as sluice writes it but for a command of the repository's
-/// between its `# sluice:` lines passes, said so
+/// A run project's buildspec as sluice writes it but for a command of the
+/// repository's between its `# sluice:` lines passes, said so.
 #[test]
 fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
     let (aws, key) = fleet_deployed();
@@ -12005,10 +11999,8 @@ fn pool_check_reads_a_buildspec_with_the_repositorys_own_commands() {
     assert!(!said.contains("failed"), "{said}");
 }
 
-/// satisfies: record 0119 as amended 2026-11-18 (design D3; rule
-/// core.62); the repository-steps spec's "A command that leaves the
-/// buildspec's commands": a line between a run project's `# sluice:` lines
-/// at the buildspec's top level fails, naming the run project and the line
+/// A line between a run project's `# sluice:` lines at the buildspec's top
+/// level, outside its commands, fails, naming the run project and the line.
 #[test]
 fn pool_check_names_own_commands_that_leave_the_buildspec() {
     let (aws, key) = fleet_deployed();
@@ -12037,8 +12029,7 @@ fn pool_check_names_own_commands_that_leave_the_buildspec() {
     assert_eq!(said.matches("failed").count(), 1, "{said}");
 }
 
-/// satisfies: record 0119 (design D14); the actions-pool spec's "A pool the
-/// policy names is kept"
+/// A pool the policy names is kept.
 #[test]
 fn init_actions_keeps_a_pool_the_policy_names() {
     support::in_kit(|kit| {
@@ -12066,9 +12057,9 @@ fn init_actions_keeps_a_pool_the_policy_names() {
     });
 }
 
-/// satisfies: 113, 15; record 0119 (design D11): a pull request's head
-/// run, run and signed with no claim, has its bundle added among the
-/// pool's signer's runs, and no state is written.
+/// satisfies: `a-pull-requests-head-run-counts-by-its-key`: a pull
+/// request's head run, run and signed with no claim, has its bundle added
+/// among the pool's signer's runs, and no state is written.
 #[test]
 fn job_record_of_a_head_adds_its_bundle_with_no_claim() {
     support::in_kit(|kit| {
@@ -12155,11 +12146,9 @@ fn job_record_of_a_head_adds_its_bundle_with_no_claim() {
     });
 }
 
-/// overview-reader, "A one-shot overview beside a current reading" (the
-/// change `sluice-host-answers-every-read`, design D3): a one-shot
-/// overview prints the records as `sluice host` holds them after its
-/// reading, whatever a reader's file of an earlier release says beside
-/// them, and writes no reader's file.
+/// A one-shot overview beside a current reading prints the records as
+/// `sluice host` holds them after its reading, whatever a reader's file of
+/// an earlier release says beside them, and writes no reader's file.
 #[test]
 fn a_one_shot_overview_beside_a_reader_prints_its_document() {
     let f = setup();
@@ -12178,7 +12167,7 @@ fn a_one_shot_overview_beside_a_reader_prints_its_document() {
 }
 
 /// The home view counts the branches from the records as `sluice host`
-/// holds them, whatever a reader's file says beside them (design D3).
+/// holds them, whatever a reader's file says beside them.
 #[test]
 fn the_home_view_beside_a_reader_counts_from_its_document() {
     let f = setup();
@@ -12213,12 +12202,13 @@ fn bolts(remote: bool) -> Fakes {
     f
 }
 
-/// branches-1 104, 105, record 0091: a bolt is made once at `main`'s
-/// revision, takes a submission and lands it; it is refused removal
-/// until its work has landed into `main`, then removed, and its records
-/// stay to answer its status, which says it is gone and where it last
-/// was, and the overview shows it with its landing, in this host's own
-/// files. A bolt made, landed on and removed on its remote is
+/// `sluice-makes-a-branch-only-from-a-branch-it-lands-on`,
+/// `sluice-removes-a-branch-only-once-its-work-landed-elsewhere`: a bolt is
+/// made once at `main`'s revision, takes a submission and lands it; it is
+/// refused removal until its work has landed into `main`, then removed, and
+/// its records stay to answer its status, which says it is gone and where
+/// it last was, and the overview shows it with its landing, in this host's
+/// own files. A bolt made, landed on and removed on its remote is
 /// `tests/end_to_end/remote.rs`'s.
 #[test]
 fn a_bolt_is_made_landed_on_and_deleted() {
@@ -12283,8 +12273,7 @@ fn a_bolt_is_made_landed_on_and_deleted() {
 /// answers it, plain and with `--all`, saying it is gone and its queue
 /// empty, and the overview names it gone, apart from the branches it
 /// lands on, in this host's own files and on its remote alike; a branch
-/// with neither records nor a revision is still no branch (26, 61, 105;
-/// record 0091).
+/// with neither records nor a revision is still no branch.
 #[test]
 fn a_bolt_deleted_with_nothing_submitted_here_answers_its_status() {
     for remote in [false, true] {
@@ -12344,11 +12333,11 @@ fn a_bolt_deleted_with_nothing_submitted_here_answers_its_status() {
     }
 }
 
-/// 124, D2, 1, rule core.4: `bolt/x`, named from the repository with no
-/// worktree on it, is submitted to `main` at origin's revision, two
-/// landings ahead of this host's copy: no ref of it moves, here or on
-/// origin, and nothing is said of this host's copy. The forecast of it
-/// names the same head (64).
+/// `a-submit-pushes-nothing-to-a-branch-sluice-lands-on`: `bolt/x`, named
+/// from the repository with no worktree on it, is submitted to `main` at
+/// origin's revision, two landings ahead of this host's copy: no ref of it
+/// moves, here or on origin, and nothing is said of this host's copy. The
+/// forecast of it names the same head.
 #[test]
 fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
     let f = bolts(true);
@@ -12410,12 +12399,10 @@ fn a_branch_by_name_is_submitted_at_its_remotes_revision() {
     assert_eq!(f.world.tip("main"), main);
 }
 
-/// refused-landing, "sluice push is no command" (the change
-/// `sluice-host-makes-each-change`, design D3), and run-outcome,
-/// "set-aside is no command" (design D4): neither is a command sluice
-/// knows, so the command line is refused before anything runs or is
-/// written, and exits as any line sluice cannot read does
-/// (`tests/usage.rs`).
+/// `rounds-alone-push-a-held-landing-once-a-minute-at-most`: `sluice push`
+/// and `sluice set-aside` are no commands sluice knows, so the command line
+/// is refused before anything runs or is written, and exits as any line
+/// sluice cannot read does (`tests/usage.rs`).
 #[test]
 fn push_and_set_aside_are_no_commands() {
     for args in [
@@ -12440,16 +12427,16 @@ fn push_and_set_aside_are_no_commands() {
     }
 }
 
-/// satisfies: record 0122, 26, rule core.48 (design D5, D6); the
-/// submission-wait spec's "The queue moves while a wait follows" and
-/// "Carried under another number": host b's own queue holds #1 while the
-/// branch's policy names no signers; a landing brings signers and
-/// `remote = "origin"`, and host a, with no records of its own, has #1 on
-/// origin. `sluice wait 1 --json` on b follows b's #1 as b's host process
-/// moves the queue, which carries it to origin under the next number: the
-/// wait follows it there, never origin's own #1, until it lands, exits as
-/// a landing, and its document is the record it has now, naming `was` 1
-/// and `carried_from` this host's own files.
+/// satisfies: `a-wait-reports-its-own-submissions-end-and-never-anothers`,
+/// `a-carried-submission-keeps-its-number-where-the-new-home-holds-none`:
+/// host b's own queue holds #1 while the branch's policy names no signers;
+/// a landing brings signers and `remote = "origin"`, and host a, with no
+/// records of its own, has #1 on origin. `sluice wait 1 --json` on b
+/// follows b's #1 as b's host process moves the queue, which carries it to
+/// origin under the next number: the wait follows it there, never origin's
+/// own #1, until it lands, exits as a landing, and its document is the
+/// record it has now, naming `was` 1 and `carried_from` this host's
+/// own files.
 #[test]
 fn a_wait_follows_its_submission_to_its_queues_new_home() {
     let f = setup();

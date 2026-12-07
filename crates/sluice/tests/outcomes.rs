@@ -1,9 +1,10 @@
-//! A submission's outcome as its reader is handed it (51, S76, S77;
-//! record 0102), over the fakes: `sluice inbox`, `sluice confirm`, a wait's
+//! A submission's outcome as its reader is handed it
+//! (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`),
+//! over the fakes: `sluice inbox`, `sluice confirm`, a wait's
 //! hand-over and a status's `delivery`, in the words and documents the
-//! commands give. A session whose agent the fakes deliver nothing to stands
-//! for one in no pane; one they deliver to, for one in a pane that took the
-//! round's notice.
+//! commands give. A session whose agent the fakes deliver nothing to
+//! stands for one in no pane; one they deliver to, for one in a pane
+//! that took the round's notice.
 
 /// The parts of the tests' support that these tests take.
 mod support {
@@ -26,8 +27,8 @@ const BRANCH: &str = "bolt/x";
 const POLICY: &str = "[branches.\"bolt/*\"]\nrequired = [\"#gate\"]\ntrust = [\"open\"]\n";
 
 thread_local! {
-    /// How long this test's host owes an outcome once recorded, the host's
-    /// `[deliveries] expire_after` (weir 104).
+    /// How long this test's host owes an outcome once recorded, the
+    /// host's `[deliveries] expire_after`.
     static SPAN: Cell<Duration> = const { Cell::new(sluice_core::EXPIRE_AFTER) };
 }
 
@@ -67,7 +68,7 @@ fn sluice(f: &Fakes, args: &[&str]) -> (i32, String) {
         f.seams(),
         &{
             let mut host = support::FakeHost::new(f.world.clone(), 0);
-            // This host's outcomes owed for the span set (weir 104).
+            // This host's outcomes owed for the span set.
             host.peer.expire_after = SPAN.with(Cell::get);
             host
         },
@@ -169,10 +170,11 @@ fn confirm(f: &Fakes, worktree: &str, args: &[&str]) -> (i32, String) {
     sluice(f, &a)
 }
 
-/// 51, 135; inbox spec, "Each outcome collected is handed over and stays
-/// owed": under `--json`, one document of the records handed over, each
-/// with its `delivery` as the run leaves it, and no `delivered`; collected
-/// again, the same record, until it is confirmed, then none (record 0102).
+/// Each outcome collected is handed over and stays owed: under `--json`,
+/// one document of the records handed over, each with its `delivery` as the
+/// run leaves it, and no `delivered`; collected again, the same record,
+/// until it is confirmed, then none
+/// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 #[test]
 fn inbox_json_lists_each_record_until_it_is_confirmed() {
     let f = setup();
@@ -207,11 +209,11 @@ fn inbox_json_lists_each_record_until_it_is_confirmed() {
     assert_eq!(json(&out), serde_json::json!({ "outcomes": [] }));
 }
 
-/// 51; inbox spec, "A notice already pushed" and "A new outcome with an
-/// older one owed": `sluice inbox --new` hands over only what no way has
-/// handed its reader: nothing of a landing the round pushed into the
-/// worktree's pane; and, once a plain collect has handed that landing over
-/// by `inbox`, the worktree's next blame alone (record 0102, D8, D14).
+/// A notice already pushed, and a new outcome with an older one owed:
+/// `sluice inbox --new` hands over only what no way has handed its reader:
+/// nothing of a landing the round pushed into the worktree's pane; and,
+/// once a plain collect has handed that landing over by `inbox`, the
+/// worktree's next blame alone.
 #[test]
 fn inbox_new_hands_over_only_what_no_way_has_handed_over() {
     let f = setup();
@@ -255,10 +257,10 @@ fn inbox_new_hands_over_only_what_no_way_has_handed_over() {
     assert_eq!(handed(&f, n), ["notice", "inbox"]);
 }
 
-/// 51, 135; inbox spec, "A blame is delivered with its failed checks and
-/// logs": a blame is collected naming its failed check, then in the words
-/// `sluice wait` reports it with, then the line naming its key. Its wait
-/// is read from no worktree, so it hands nothing over before the collect.
+/// A blame is delivered with its failed checks and logs: a blame is
+/// collected naming its failed check, then in the words `sluice wait`
+/// reports it with, then the line naming its key. Its wait is read from no
+/// worktree, so it hands nothing over before the collect.
 #[test]
 fn inbox_delivers_a_blame_as_sluice_wait_reports_it() {
     let f = setup();
@@ -282,8 +284,8 @@ fn inbox_delivers_a_blame_as_sluice_wait_reports_it() {
     assert_eq!(handed(&f, n), ["inbox"]);
 }
 
-/// 51; inbox spec, "Another worktree's outcomes are not delivered":
-/// another worktree's outcome is not this session's to collect, and stays
+/// Another worktree's outcomes are not delivered: another
+/// worktree's outcome is not this session's to collect, and stays
 /// owed with no hand-over.
 #[test]
 fn inbox_delivers_nothing_of_another_worktrees_outcome() {
@@ -298,11 +300,11 @@ fn inbox_delivers_nothing_of_another_worktrees_outcome() {
     assert!(handed(&f, n).is_empty());
 }
 
-/// 51; outcome-delivery spec, "A waiting submit hands over its landing": a
-/// `sluice submit --json` that waits and reports its landing hands it over
-/// by `wait`, in the record it prints and in the branch's records, and the
-/// landing stays owed, so a later collect in that worktree hands it over
-/// again (record 0102).
+/// A waiting submit hands over its landing: a `sluice submit
+/// --json` that waits and reports its landing hands it over by
+/// `wait`, in the record it prints and in the branch's records, and
+/// the landing stays owed, so a later collect in that worktree
+/// hands it over again (`a-hand-over-confirms-nothing-by-itself`).
 #[test]
 fn a_waiting_submit_hands_its_landing_over_and_inbox_hands_it_over_again() {
     let f = setup();
@@ -322,10 +324,10 @@ fn a_waiting_submit_hands_its_landing_over_and_inbox_hands_it_over_again() {
     assert_eq!(handed(&f, n), ["wait", "inbox"]);
 }
 
-/// 51; outcome-delivery spec, "A wait that confirms on receipt": `sluice
-/// wait <id> --confirm` in the submitting worktree, reporting a blame the
-/// rounds decided, hands it over and confirms it there, and a later collect
-/// prints nothing (record 0102).
+/// A wait that confirms on receipt: `sluice wait <id> --confirm` in the
+/// submitting worktree, reporting a blame the rounds decided, hands it over
+/// and confirms it there, and a later collect prints nothing
+/// (`a-hand-over-confirms-nothing-by-itself`).
 #[test]
 fn a_wait_that_confirms_on_receipt_leaves_inbox_nothing() {
     let f = setup();
@@ -351,9 +353,9 @@ fn a_wait_that_confirms_on_receipt_leaves_inbox_nothing() {
     assert_eq!((code, out.as_str()), (0, ""));
 }
 
-/// 20, 51; outcome-delivery spec, "A wait on another's submission marks
-/// nothing": a blame waited on from another worktree is reported and left
-/// owed, for its own session to collect.
+/// A wait on another's submission marks nothing: a blame waited on
+/// from another worktree is reported and left owed, for its own
+/// session to collect.
 #[test]
 fn a_wait_from_another_worktree_marks_nothing() {
     let f = setup();
@@ -371,10 +373,9 @@ fn a_wait_from_another_worktree_marks_nothing() {
     assert_eq!(json(&out)["outcomes"][0]["id"], n, "{out}");
 }
 
-/// 51; outcome-delivery spec, "A wait reads an outcome already
-/// delivered": a landing the pane took and its worktree confirmed is
-/// reported by a later wait in its worktree with its delivery as it
-/// stood, and the wait records nothing (record 0102).
+/// A wait reads an outcome already delivered: a landing the pane took and
+/// its worktree confirmed is reported by a later wait in its worktree with
+/// its delivery as it stood, and the wait records nothing.
 #[test]
 fn a_wait_reports_an_outcome_the_pane_took_as_it_stands() {
     let f = setup();
@@ -391,8 +392,8 @@ fn a_wait_reports_an_outcome_the_pane_took_as_it_stands() {
     assert_eq!(status(&f, n)["delivery"], stood);
 }
 
-/// 51: a wait that runs out of time before its submission is decided
-/// marks nothing, and the outcome, once decided, is collected still.
+/// A wait that runs out of time before its submission is decided marks
+/// nothing, and the outcome, once decided, is collected still.
 #[test]
 fn a_wait_that_runs_out_of_time_marks_nothing() {
     let f = setup();
@@ -426,16 +427,15 @@ fn a_wait_that_runs_out_of_time_marks_nothing() {
     assert_eq!(json(&out)["outcomes"][0]["id"], n, "{out}");
 }
 
-/// 51; owed-outcomes spec, "A landing pushed and not confirmed", "A
-/// landing confirmed and let go of" and "A queued submission": `sluice
-/// status <n> --json` gives a queued submission no `delivery`; landed and
-/// pushed into its pane, its `delivery` with its key, its number in the
-/// branch's feed, reader, `owed`, times, the hand-over by `notice`,
-/// `confirmed` null and its reader not known, and no `delivered`;
-/// confirmed, `done` with its time; moved to the finished records by the
-/// branch's next write, given whole; and a withdrawn submission none
-/// (weir 107; record 0102, D3, D13; rule core.50;
-/// a-delivery-moves-to-the-finished-records-with-its-submission).
+/// A landing pushed and not confirmed, a landing confirmed and let go of,
+/// and a queued submission: `sluice status <n> --json` gives a queued
+/// submission no `delivery`; landed and pushed into its pane, its
+/// `delivery` with its key, its number in the branch's feed, reader,
+/// `owed`, times, the hand-over by `notice`, `confirmed` null and its
+/// reader not known, and no `delivered`; confirmed, `done` with its time;
+/// moved to the finished records by the branch's next write, given whole;
+/// and a withdrawn submission none
+/// (a-delivery-moves-to-the-finished-records-with-its-submission).
 #[test]
 fn status_json_gives_a_decided_submissions_delivery_and_none_before() {
     let f = setup();
@@ -511,11 +511,11 @@ fn inbox_keys(f: &Fakes, worktree: &str) -> Vec<String> {
         .collect()
 }
 
-/// outcome-confirm spec, "Confirming a later delivery confirms the
-/// earlier"; outcome-positions spec, "A later confirmation passes an
-/// earlier delivery": `sluice confirm` moves its reader's position on the
-/// key's branch to that delivery, so it passes the reader's earlier
-/// deliveries there (a-reader-keeps-its-own-position@d51065348f25).
+/// Confirming a later delivery confirms the earlier, since a later
+/// confirmation passes an earlier delivery: `sluice confirm` moves its
+/// reader's position on the key's branch to that delivery, so it passes the
+/// reader's earlier deliveries there
+/// (a-reader-keeps-its-own-position@d51065348f25).
 #[test]
 fn confirming_a_later_delivery_confirms_the_earlier() {
     let f = setup();
@@ -542,11 +542,10 @@ fn confirming_a_later_delivery_confirms_the_earlier() {
     assert!(passed["delivery"]["confirmed"].is_string(), "{passed}");
 }
 
-/// outcome-confirm spec, "Confirmed twice" and "A delivery a later
-/// confirmation passed": a `sluice confirm` at or before its reader's
-/// position writes nothing, says where the position stands, the key and
-/// number of its delivery, and exits 0
-/// (a-reader-keeps-its-own-position@d51065348f25).
+/// Confirmed twice, or a delivery a later confirmation passed: a `sluice
+/// confirm` at or before its reader's position writes nothing, says
+/// where the position stands, the key and number of its delivery, and
+/// exits 0 (a-reader-keeps-its-own-position@d51065348f25).
 #[test]
 fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
     use sluice_seams::State as _;
@@ -591,12 +590,12 @@ fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
     );
 }
 
-/// 51, S77; outcome-confirm spec, "A landing confirmed", "Confirmed
-/// twice", "Another worktree's blame" and "A removed worktree's blame": a
-/// worktree confirms its landing by its key, and its inbox prints nothing
-/// of it then; confirmed again, it says when it was and writes nothing;
-/// another worktree's blame is refused, naming its reader, and stays owed
-/// until the operator confirms it (record 0102).
+/// A landing confirmed, confirmed twice, another worktree's blame and a
+/// removed worktree's blame: a worktree confirms its landing by its key,
+/// and its inbox prints nothing of it then; confirmed again, it says when
+/// it was and writes nothing; another worktree's blame is refused, naming
+/// its reader, and stays owed until the operator confirms it
+/// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
 #[test]
 fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     let f = setup();
@@ -664,14 +663,13 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     assert!(out.contains("sluice inbox"), "{out}");
 }
 
-/// 51; outcome-confirm spec, "A confirmation's document" and "A key no
-/// branch holds is not found": under `--json`, a first confirmation gives
-/// its key, branch, reader, time and `first` true; a key no branch holds
-/// is the error document, `not_found`, naming `sluice inbox`, exit 1;
-/// several keys exit by the worst of them, a refusal's 2 over a key not
-/// found; and while a branch's records do not read, a key no branch read
-/// holds exits 3, over a refusal, since whether the key is there is not
-/// known (rule core.11; record 0102, D7).
+/// A confirmation's document, and a key no branch holds is not found: under
+/// `--json`, a first confirmation gives its key, branch, reader, time and
+/// `first` true; a key no branch holds is the error document, `not_found`,
+/// naming `sluice inbox`, exit 1; several keys exit by the worst of them, a
+/// refusal's 2 over a key not found; and while a branch's records do not
+/// read, a key no branch read holds exits 3, over a refusal, since whether
+/// the key is there is not known.
 #[test]
 fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
     let f = setup();
@@ -736,8 +734,7 @@ fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
 
 /// A session `name` that submits a commit writing `src/<file>`, then a
 /// commit writing `src/<more>` on top of it: its first submission, which
-/// the second withdrew, and the second, which carries the first's work
-/// (67).
+/// the second withdrew, and the second, which carries the first's work.
 fn resubmitted(f: &Fakes, name: &str, file: &str, more: &str) -> (String, u64, u64) {
     let a = session(f, name, file);
     let first = submit(f, &a);
@@ -752,10 +749,11 @@ fn resubmitted(f: &Fakes, name: &str, file: &str, more: &str) -> (String, u64, u
     (a, first, second)
 }
 
-/// 67, 122; record 0100 D2, D3: a wait on a submission its session's next
-/// submit withdrew follows the submission that carries its work, says so,
-/// and ends with its own submission landed by that one's landing, never
-/// with that one's record; the withdrawn one's record stands as it is.
+/// A wait on a submission its session's next submit withdrew follows the
+/// submission that carries its work, says so, and ends with its own
+/// submission landed by that one's landing, never with that one's record;
+/// the withdrawn one's record stands as it is
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_wait_follows_the_resubmission_that_carries_its_work() {
     let f = setup();
@@ -801,10 +799,11 @@ fn a_wait_follows_the_resubmission_that_carries_its_work() {
     assert_eq!(status(&f, first)["state"], "withdrawn");
 }
 
-/// 67, 122; record 0100 D2, D3: a wait on a withdrawn submission started
-/// only once the resubmission carrying its work has landed ends with its
-/// own submission landed by that one's landing and names it, never with
-/// the commit a fast-forward would give, its own head.
+/// A wait on a withdrawn submission started only once the resubmission
+/// carrying its work has landed ends with its own submission landed by that
+/// one's landing and names it, never with the commit a fast-forward would
+/// give, its own head
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_wait_started_after_the_resubmission_landed_names_it() {
     let f = setup();
@@ -839,10 +838,10 @@ fn a_wait_started_after_the_resubmission_landed_names_it() {
     );
 }
 
-/// 67; record 0100 D2, D3: a wait on a submission whose resubmission, which
-/// carried its work, is blamed ends with its own submission withdrawn,
-/// exit 4, naming the resubmission and how it ended, never with the
-/// resubmission's failure as its own.
+/// A wait on a submission whose resubmission, which carried its work, is
+/// blamed ends with its own submission withdrawn, exit 4, naming the
+/// resubmission and how it ended, never with the resubmission's failure as
+/// its own (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[test]
 fn a_wait_exits_withdrawn_when_what_carried_its_work_failed() {
     let f = setup();
@@ -871,9 +870,9 @@ fn a_wait_exits_withdrawn_when_what_carried_its_work_failed() {
     );
 }
 
-/// 67; record 0100 D2, D3: a wait out of time while it follows the
-/// resubmission that carries its work prints its own submission's record,
-/// naming what it follows as it stands, and how to wait on its own again.
+/// A wait out of time while it follows the resubmission that carries its
+/// work prints its own submission's record, naming what it follows as it
+/// stands, and how to wait on its own again.
 #[test]
 fn a_wait_out_of_time_while_it_follows_prints_its_own_record() {
     let f = setup();
@@ -898,10 +897,9 @@ fn a_wait_out_of_time_while_it_follows_prints_its_own_record() {
     );
 }
 
-/// 51; record 0100 D3: a wait that followed the resubmission carrying its
-/// work to its landing hands over nothing of the resubmission's landing:
-/// it stays owed for its own delivery, which the worktree's inbox then
-/// hands over.
+/// A wait that followed the resubmission carrying its work to its landing
+/// hands over nothing of the resubmission's landing: it stays owed for its
+/// own delivery, which the worktree's inbox then hands over.
 #[test]
 fn a_wait_leaves_the_resubmissions_landing_pending() {
     let f = setup();
@@ -925,7 +923,7 @@ fn a_wait_leaves_the_resubmissions_landing_pending() {
     assert_eq!(handed(&f, second), ["inbox"]);
 }
 
-/// 3: a worktree on no branch names no session's work, and its submit is
+/// A worktree on no branch names no session's work, and its submit is
 /// refused, saying so.
 #[test]
 fn a_detached_worktree_is_refused() {
@@ -937,8 +935,8 @@ fn a_detached_worktree_is_refused() {
     assert!(out.contains("detached"), "{out}");
 }
 
-/// 3, 135: a worktree on no branch has submitted nothing, and collects
-/// nothing, its own landing among it.
+/// A worktree on no branch has submitted nothing, and collects nothing, its
+/// own landing among it.
 #[test]
 fn inbox_in_a_detached_worktree_delivers_nothing() {
     let f = setup();
@@ -951,9 +949,8 @@ fn inbox_in_a_detached_worktree_delivers_nothing() {
     assert!(handed(&f, n).is_empty());
 }
 
-/// 51, 104; outcome-deliveries spec, "A day's span": on a host whose span
-/// is a day, a landing's delivery expires a day after it is recorded
-/// (weir 104; record 0102, D9).
+/// A day's span: on a host whose span is a day, a landing's delivery
+/// expires a day after it is recorded.
 #[test]
 fn a_hosts_span_of_a_day_owes_a_landing_for_a_day() {
     owing_for(Duration::from_secs(24 * 60 * 60));
@@ -972,11 +969,11 @@ fn a_hosts_span_of_a_day_owes_a_landing_for_a_day() {
     );
 }
 
-/// 51, 104; inbox spec, "An expired outcome says so": on a host whose
-/// span is a second, a blame no carrier handed over expires still owed,
-/// and `sluice inbox` in its worktree hands it over all the same, its
-/// last line saying when it expired and naming its key (weir 104, 105;
-/// record 0102, D8).
+/// An expired outcome says so: on a host whose span is a second, a blame no
+/// carrier handed over expires still owed, and `sluice inbox` in its
+/// worktree hands it over all the same, its last line saying when it
+/// expired and naming its key
+/// (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 #[test]
 fn inbox_says_an_expired_outcome_is_still_owed() {
     owing_for(Duration::from_secs(1));
@@ -1012,15 +1009,15 @@ fn inbox_says_an_expired_outcome_is_still_owed() {
     assert_eq!(status(&f, n)["delivery"]["state"], "expired");
 }
 
-/// 51, S77; owed-outcomes spec, "An expired blame of a removed worktree"
-/// and "One owed landing": a branch's status shows, after its queue, what
-/// its readers are owed. On a host whose span is a second, a blame the
-/// round handed to its pane, of a worktree removed before it confirmed
-/// anything, is shown under its reader marked `never confirmed`, expired,
-/// with its hand-over by `notice`; under `--json`, a landing handed over
-/// by `inbox` to a worktree that confirmed an earlier outcome is its
-/// reader's one delivery, owed, and the reader known; nothing owed shows
-/// no section (weir 104 to 106; record 0102).
+/// An expired blame of a removed worktree, and one owed landing: a branch's
+/// status shows, after its queue, what its readers are owed. On a host
+/// whose span is a second, a blame the round handed to its pane, of a
+/// worktree removed before it confirmed anything, is shown under its reader
+/// marked `never confirmed`, expired, with its hand-over by `notice`; under
+/// `--json`, a landing handed over by `inbox` to a worktree that confirmed
+/// an earlier outcome is its reader's one delivery, owed, and the reader
+/// known; nothing owed shows no section
+/// (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 #[test]
 fn status_shows_an_expired_blame_with_its_reader_never_confirmed() {
     owing_for(Duration::from_secs(1));
@@ -1127,10 +1124,9 @@ fn collected_one(f: &Fakes, worktree: &str, args: &[&str]) -> Value {
     e
 }
 
-/// 51, 135; inbox spec, "The JSON document is a contract": a landing, a
-/// blame and a conflict, each collected as its record with `notice`, and
-/// by its state `landed_as`; `result` and `failed[].task`;
-/// `conflict.paths` and `conflict.with[].id`.
+/// The JSON document is a contract: a landing, a blame and a conflict, each
+/// collected as its record with `notice`, and by its state `landed_as`;
+/// `result` and `failed[].task`; `conflict.paths` and `conflict.with[].id`.
 #[test]
 fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     let f = setup();
@@ -1180,10 +1176,10 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     assert!(e["notice"].as_str().unwrap().contains("conflicts"), "{e}");
 }
 
-/// 51, 135; inbox spec, "The round does not push what the command
-/// delivered": a session whose push was refused collects its outcome by
-/// `sluice inbox`, and no later round pushes it; its delivery holds that
-/// one hand-over (record 0102).
+/// The round does not push what the command delivered: a session
+/// whose push was refused collects its outcome by `sluice
+/// inbox`, and no later round pushes it; its delivery holds that
+/// one hand-over (`the-round-pushes-an-outcome-at-most-once`).
 #[test]
 fn inbox_delivers_what_a_refused_push_left_and_no_round_pushes_it() {
     let f = setup();
@@ -1205,12 +1201,11 @@ fn inbox_delivers_what_a_refused_push_left_and_no_round_pushes_it() {
     assert_eq!(handed(&f, n), ["inbox"]);
 }
 
-/// 51, 135; inbox spec, "A caller that never waits collects a failure" and
-/// "A caller that never waits collects a landing": a caller in no pane
-/// that never waits collects its blame by `sluice inbox --json` twice,
-/// owed each time, then `--confirm` confirms it, and the next collect
-/// gives nothing; its push is tried once whatever rounds follow; a landing
-/// the same (record 0102).
+/// A caller that never waits collects a failure, and a landing: a caller in
+/// no pane that never waits collects its blame by `sluice inbox --json`
+/// twice, owed each time, then `--confirm` confirms it, and the next
+/// collect gives nothing; its push is tried once whatever rounds follow; a
+/// landing the same (`the-round-pushes-an-outcome-at-most-once`).
 #[test]
 fn a_caller_that_never_waits_collects_a_failure_and_a_landing_by_inbox() {
     let f = setup();
@@ -1261,8 +1256,8 @@ fn a_caller_that_never_waits_collects_a_failure_and_a_landing_by_inbox() {
     none(&a);
 }
 
-/// 124: `bolt/w`, a branch sluice lands on, with one commit writing
-/// `src/<file>` off `bolt/x`: its head.
+/// `bolt/w`, a branch sluice lands on, with one commit writing `src/<file>`
+/// off `bolt/x`: its head.
 fn bolt_w(f: &Fakes, file: &str, content: &str) -> sluice_seams::Rev {
     let head = f.world.work(
         &f.world.tip(BRANCH),
@@ -1284,11 +1279,11 @@ fn by_name(f: &Fakes) -> Vec<Value> {
         .collect()
 }
 
-/// 124: a branch submitted by name, wherever the command runs, answers as
-/// any submit that does not wait, its head the branch's revision, and its
+/// A branch submitted by name, wherever the command runs, answers as any
+/// submit that does not wait, its head the branch's revision, and its
 /// record the branch as its agent, its work and its head, and this host,
-/// with no path and no session (design D1, D2, D3; record 0090; rule
-/// core.50).
+/// with no path and no session
+/// (`a-submission-by-name-is-the-branchs-own-work`).
 #[test]
 fn a_branch_by_name_is_its_revision_and_no_worktrees() {
     let f = setup();
@@ -1317,10 +1312,11 @@ fn a_branch_by_name_is_its_revision_and_no_worktrees() {
     assert!(from.get("session").is_none(), "{from}");
 }
 
-/// 64, 67: a forecast of `bolt/w` and its submit by name read one head
-/// and one work: the forecast's `head` is the revision the submit then
-/// sends, and it leaves out the earlier submission by name, which the
-/// submit withdraws as a resubmission.
+/// A forecast of `bolt/w` and its submit by name read one head and one
+/// work: the forecast's `head` is the revision the submit then sends, and
+/// it leaves out the earlier submission by name, which the submit withdraws
+/// as a resubmission
+/// (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
 #[test]
 fn the_forecast_names_what_the_submit_sends() {
     let f = setup();
@@ -1356,10 +1352,10 @@ fn the_forecast_names_what_the_submit_sends() {
     assert_eq!(withdrawn["withdrawn"]["by"], "resubmission", "{withdrawn}");
 }
 
-/// D9, 135: a submit by name that waits runs the rounds while it waits,
-/// says `submission <n> to <target> from <branch>`, reports the landing
-/// and exits 0. It hands over nothing: no notice is tried, and the
-/// submission gives no `delivery`.
+/// A submit by name that waits runs the rounds while it waits, says
+/// `submission <n> to <target> from <branch>`, reports the landing and
+/// exits 0. It hands over nothing: no notice is tried, and the submission
+/// gives no `delivery`.
 #[test]
 fn a_waiting_submit_by_name_lands() {
     let f = setup();
@@ -1387,9 +1383,9 @@ fn a_waiting_submit_by_name_lands() {
     assert!(f.world.delivered().is_empty() && f.world.undelivered().is_empty());
 }
 
-/// 26, core.43: a submit by name with `--subject` lands with the subject
-/// as its landing commit's first line, never the branch's own commit
-/// message; the record keeps the subject.
+/// A submit by name with `--subject` lands with the subject as its landing
+/// commit's first line, never the branch's own commit message; the record
+/// keeps the subject.
 #[test]
 fn a_subject_names_the_landing_by_name() {
     let f = setup();
@@ -1417,9 +1413,9 @@ fn a_subject_names_the_landing_by_name() {
     );
 }
 
-/// 124, D10: a check failing on `bolt/w`'s work: the waiting submit by name
-/// exits 1 and names a fix landed on `bolt/w`, then the submit by name
-/// again, never an agent working in it; `sluice status <n>` names the same.
+/// A check failing on `bolt/w`'s work: the waiting submit by name exits 1
+/// and names a fix landed on `bolt/w`, then the submit by name again, never
+/// an agent working in it; `sluice status <n>` names the same.
 #[test]
 fn a_failure_by_name_names_its_way_on() {
     let f = setup();
@@ -1438,8 +1434,8 @@ fn a_failure_by_name_names_its_way_on() {
     assert!(!said.contains("agent working"), "{said}");
 }
 
-/// 124, D10: `bolt/w`, cut before a landing on `bolt/x` that changed the
-/// same file: the waiting submit by name exits 2, and its way on merges
+/// `bolt/w`, cut before a landing on `bolt/x` that changed the same
+/// file: the waiting submit by name exits 2, and its way on merges
 /// `bolt/x` at its revision before the submit by name again; its status
 /// gives the inbox's notice and its `conflict.paths`, and the session's
 /// landing its notice too.
@@ -1487,12 +1483,12 @@ fn a_conflict_by_name_names_its_way_on() {
     );
 }
 
-/// 51, 124, D8: `bolt/w` by name, blamed: queued, it has no notice;
-/// decided, a branch's status and its own give it the inbox's notice, its
-/// `failed` and the revision of `bolt/x` it was tested on; it gives no
-/// `delivery`, no notice is tried, no inbox takes it, and `sluice confirm`
-/// finds nothing owed under its key, as its reader or as the operator
-/// (record 0102; rule core.50).
+/// `bolt/w` by name, blamed: queued, it has no notice; decided, a
+/// branch's status and its own give it the inbox's notice, its
+/// `failed` and the revision of `bolt/x` it was tested on; it gives
+/// no `delivery`, no notice is tried, no inbox takes it, and `sluice
+/// confirm` finds nothing owed under its key, as its reader or as
+/// the operator (`a-submission-by-name-is-the-branchs-own-work`).
 #[test]
 fn a_failure_by_name_is_told_by_status_and_owed_to_no_one() {
     let f = setup();
@@ -1597,10 +1593,9 @@ fn read_ids(doc: &Value) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// outcome-positions spec, "sluice outcomes gives every delivery past a
-/// position", "Each delivery read past a position is its submission's
-/// record", "Without --json, sluice outcomes prints notices and the
-/// position" and "Each branch's deliveries are one numbered feed": a read
+/// `sluice outcomes` gives every delivery past a position, each its
+/// submission's record; without `--json` it prints notices and the
+/// position; and each branch's deliveries are one numbered feed: a read
 /// with no `--after` gives every delivery of every branch, in branch then
 /// number order, each its submission's record with its notice and its
 /// delivery, and the position at the end of what it read; a read past that
@@ -1686,11 +1681,10 @@ fn outcomes_gives_every_delivery_past_a_position() {
     assert_eq!(position, next["position"], "{out}");
 }
 
-/// outcome-positions spec, "A read past a position moves nothing": two
-/// reads with no `--after` give the same landing, write nothing, record no
-/// hand-over and no confirmation, and leave it owed, so `sluice inbox` in
-/// its worktree then hands it over
-/// (sluice-outcomes-reads-every-delivery-after-a-position).
+/// A read past a position moves nothing: two reads with no `--after` give
+/// the same landing, write nothing, record no hand-over and no
+/// confirmation, and leave it owed, so `sluice inbox` in its worktree then
+/// hands it over (sluice-outcomes-reads-every-delivery-after-a-position).
 #[test]
 fn a_read_past_a_position_moves_nothing() {
     use sluice_seams::State as _;
@@ -1722,11 +1716,10 @@ fn a_read_past_a_position_moves_nothing() {
     assert_eq!(inbox_keys(&f, &a), [format!("{n}:landed")]);
 }
 
-/// outcome-positions spec, "A position that does not read is refused": a
-/// `--after` that is not a list of branches, each with a delivery number,
-/// is refused naming `--after` and what it could not read, with the error
-/// document under `--json`, and exits 2
-/// (sluice-outcomes-reads-every-delivery-after-a-position).
+/// A position that does not read is refused: a `--after` that is not a list
+/// of branches, each with a delivery number, is refused naming `--after`
+/// and what it could not read, with the error document under `--json`, and
+/// exits 2 (sluice-outcomes-reads-every-delivery-after-a-position).
 #[test]
 fn a_position_that_does_not_read_is_refused() {
     let f = setup();
@@ -1758,14 +1751,13 @@ fn a_position_that_does_not_read_is_refused() {
     }
 }
 
-/// outcome-positions spec, "A branch that cannot be read keeps its place"
-/// and "sluice outcomes with no sluice host reads nothing": with `bolt/y`'s
-/// records unreadable, a read past a position naming `bolt/y` at 4 gives
-/// `bolt/x`'s landing, names `bolt/y` under `unread`, keeps `bolt/y` at 4
-/// in its `position`, and exits 3; and `sluice outcomes` is a read that
-/// `sluice host` answers, so a client with no host running starts none,
-/// says so and exits 3, as every read does
-/// (sluice-outcomes-reads-every-delivery-after-a-position; rule core.11).
+/// A branch that cannot be read keeps its place, and `sluice outcomes` with
+/// no sluice host reads nothing: with `bolt/y`'s records unreadable, a read
+/// past a position naming `bolt/y` at 4 gives `bolt/x`'s landing, names
+/// `bolt/y` under `unread`, keeps `bolt/y` at 4 in its `position`, and
+/// exits 3; and `sluice outcomes` is a read that `sluice host` answers, so
+/// a client with no host running starts none, says so and exits 3, as every
+/// read does (sluice-outcomes-reads-every-delivery-after-a-position).
 #[test]
 fn an_unreadable_branch_keeps_its_place_in_the_position() {
     let f = setup();
