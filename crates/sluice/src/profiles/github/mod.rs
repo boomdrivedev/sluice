@@ -1,8 +1,9 @@
-//! sluice's identity on GitHub (C.4 pushed refs: the forge's rules, which
-//! only sluice's identity bypasses): a GitHub App whose key is on the
-//! host. A JWT signed with the key finds the app's installation on a
-//! repository and buys an installation token for it, which only sluice's
-//! own git calls are given (`docs/adr/0019`).
+//! sluice's identity on GitHub, the one the forge's rules let make, move or
+//! remove a branch sluice lands on
+//! (`only-sluices-identity-moves-a-branch-on-its-remote`): a GitHub App
+//! whose key is on the host. A JWT signed with the key finds the app's
+//! installation on a repository and buys an installation token for it,
+//! which only sluice's own git calls are given.
 
 pub mod actions;
 pub mod app;
@@ -57,7 +58,7 @@ impl Identity for App {
     }
 
     /// The app's bot, read for the repository `url` names and kept on the
-    /// host ([`App::author`]; record 0019 as amended 2026-11-18).
+    /// host ([`App::author`]).
     fn author(&self, url: &str) -> Result<Author> {
         let repo = Repo::from_url(url)
             .ok_or_else(|| anyhow::anyhow!("{url} is no repository on GitHub"))?;
@@ -68,7 +69,7 @@ impl Identity for App {
 /// Credentials for `url` with a token for its repository alone, or one in
 /// place of the `refused` token. A token GitHub refused to give is
 /// [`Withheld`] in its words, so a read that needed it is a read of the
-/// remote refused (133; rule core.28).
+/// remote refused.
 fn given(app: &App, url: &str, refused: Option<&str>) -> Result<Credentials> {
     let repo =
         Repo::from_url(url).ok_or_else(|| anyhow::anyhow!("{url} is no repository on GitHub"))?;

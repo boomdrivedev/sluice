@@ -1,6 +1,5 @@
 //! `sluice host` judges the transaction that branch protection's hook
-//! sends, and writes each refused write (the change
-//! `the-git-hook-asks-sluice-host`, design D1;
+//! sends, and writes each refused write (`the-git-hook-asks-sluice-host`;
 //! `reads-go-through-the-resident@69134e5825d7`,
 //! `residents-do-the-network-and-git-work@a2d68cf95ffe`).
 //!
@@ -38,8 +37,8 @@ fn names_a_branch(lines: &str) -> bool {
         .any(|name| name.starts_with("refs/heads/"))
 }
 
-/// Answer the hook's `reference-transaction` (design D1): its refusal's
-/// words on standard error, and the exit, 0 or 1.
+/// Answer the hook's `reference-transaction`: its refusal's words on
+/// standard error, and the exit, 0 or 1.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     folder: PathBuf,
@@ -62,7 +61,8 @@ pub(crate) async fn answer(
 /// [`answer`], each transaction that names a branch judged by `judge` as a
 /// core call of `tasks`, with no wait for a round or a reading. A panic of
 /// the judgment is said to the hook, which lets the transaction go, as a
-/// transaction it cannot read is (124).
+/// transaction it cannot read is
+/// (`the-protection-passes-what-it-cannot-read-said-once`).
 async fn answered(
     tasks: &weir_resident::tasks::Tasks,
     folder: PathBuf,
@@ -106,7 +106,8 @@ async fn answered(
 /// The core call: bind `dir` for guarding as the
 /// host holds it, judge `lines`, write each refusal, and give what it said
 /// and its exit. A repository it cannot bind is let go, said once, as a
-/// transaction it cannot read is (124).
+/// transaction it cannot read is
+/// (`the-protection-passes-what-it-cannot-read-said-once`).
 fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
     let (code, stderr) = crate::telemetry::capturing(|| {
         let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sluice"));
@@ -141,7 +142,8 @@ fn judge(hosting: &Hosting, dir: &Path, by: &str, lines: &str) -> Output {
 mod tests {
     use super::*;
 
-    /// design D1: git names the folder it ran in, or `GIT_DIR` there.
+    /// The hook judges the repository git names: the folder git ran in, or
+    /// `GIT_DIR` there.
     #[test]
     fn the_folder_is_the_one_git_names() {
         assert_eq!(named(Path::new("/w/x"), None), PathBuf::from("/w/x"));
@@ -244,10 +246,10 @@ mod tests {
         }
     }
 
-    /// The change `the-git-hook-asks-sluice-host`, design D1: a hook's
-    /// reference transaction that updates a branch is judged and answered
-    /// while a round of its repository is under way on the repository's
-    /// worker: the answer waits for no round and no reading.
+    /// A hook's reference transaction that updates a branch is judged and
+    /// answered while a round of its repository is under way on the
+    /// repository's worker: the answer waits for no round and no reading
+    /// (`the-git-hook-asks-sluice-host`).
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn a_transaction_is_answered_while_a_round_holds_its_repository() {
         use super::super::tasks::{Bind, InPlay, Looked, Tasks, Worker};

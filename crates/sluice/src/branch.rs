@@ -1,8 +1,8 @@
-//! `sluice branch create` and `sluice branch delete` (branches-1 104 to
-//! 106): sluice makes and removes the branches it lands on, on their
-//! remote when their policy names one and in local refs otherwise.
-//! `sluice branch accept` (121): the operator accepts the revision a held
-//! branch is read at.
+//! `sluice branch create` and `sluice branch delete`: sluice makes and
+//! removes the branches it lands on, on their remote when their policy
+//! names one and in local refs otherwise. `sluice branch accept`: the
+//! operator accepts the revision a branch is read at, where that revision
+//! lacks the branch's last landing and sluice holds the branch.
 
 use std::collections::BTreeSet;
 use std::io::Write;

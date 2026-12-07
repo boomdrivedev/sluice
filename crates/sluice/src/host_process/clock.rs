@@ -1,7 +1,6 @@
-//! The host process's clock (the change `sluice-host-runs-on-a-tokio-edge`,
-//! design D5): the core's `Clock` seam read from tokio's clock, so a test
-//! that pauses tokio's clock and moves it moves every time the core reads
-//! in the host process too.
+//! The host process's clock: the core's `Clock` seam read from tokio's
+//! clock, so a test that pauses tokio's clock and moves it moves every time
+//! the core reads in the host process too.
 
 use sluice_core::Clock;
 use tokio::time::Instant;
@@ -42,7 +41,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// D5: on a paused clock, the core's time moves only as a test moves
+    /// On a paused clock, the core's time moves only as a test moves
     /// tokio's clock.
     #[test]
     fn the_cores_time_moves_with_tokios_clock() {

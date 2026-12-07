@@ -1,17 +1,15 @@
 //! How sluice's profiles and commands run a program: the child call that
 //! what builds them gives them, and the name of the `sluice host` they run
 //! in, where they run in one
-//! (`each-process-a-tool-starts-goes-through-weir-residents-child-call`;
-//! the change `sluice-runs-on-the-residents-skeleton`, design "Each seam to
-//! a real program takes the skeleton's Run").
+//! (`each-process-a-tool-starts-goes-through-weir-residents-child-call`).
 //!
 //! `sluice host` gives its `Children`, served from its pool for blocking
-//! work, and its own name. A pool's job, the one command that runs
-//! outside `sluice host`, runs each child as std's `Command` runs it, in
-//! its own process group, with no record; every other command asks
-//! `sluice host`, and starts no program of its own (the change
-//! `sluices-clients-reach-sluice-host-alone`). A test gives the kit's
-//! scripted child call, or its children.
+//! work, and its own name. A pool's job, the one command that runs outside
+//! `sluice host`, runs each child as std's `Command` runs it, in its own
+//! process group, with no record; every other command asks `sluice host`,
+//! and starts no program of its own
+//! (`clients-never-fetch-or-start-a-tool`). A test gives the kit's scripted
+//! child call, or its children.
 
 use std::ffi::OsStr;
 use std::io;
@@ -62,10 +60,10 @@ impl Programs {
 
     /// The programs of a pool's job, which runs where no `sluice host`
     /// does: each child runs as std's `Command` runs it, in the job's own
-    /// process group, with no record in sluice's state folder. A run's supervisor that a pool's job
-    /// starts goes through a `Direct` on sluice's host state folder, made
-    /// at its start (design "The core answers that a run's supervisor
-    /// starts, and the edge starts it").
+    /// process group, with no record in sluice's state folder. A run's
+    /// supervisor that a pool's job starts goes through a `Direct` on
+    /// sluice's host state folder, made at its start: the core only answers
+    /// that the supervisor starts, and this edge starts it.
     pub fn of_command() -> anyhow::Result<Programs> {
         let supervisors = Arc::new(crate::runs::DirectSupervisors::new(
             crate::runs::host_state()?,
@@ -80,8 +78,8 @@ impl Programs {
 
     /// A git command. In `sluice host` it names the host to the git hook
     /// through [`crate::protect::HOST_VAR`], so the hook lets its
-    /// transaction go with no ask; in any other process it sets none (the
-    /// change `the-git-hook-asks-sluice-host`, design D3).
+    /// transaction go with no ask; in any other process it sets none
+    /// (`the-git-hook-asks-sluice-host`).
     pub fn git(&self) -> Command {
         let mut command = Command::new("git");
         if let Some(host) = &self.host {

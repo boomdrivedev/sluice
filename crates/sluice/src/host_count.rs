@@ -1,4 +1,4 @@
-//! The host's running checks (71, S60): one count of the checks running
+//! The host's running checks: one count of the checks running
 //! on the host, read by every sluice on it whatever repository or branch
 //! it serves, and the one count a run is admitted against.
 //!
@@ -19,11 +19,11 @@
 //! ```
 //!
 //! A run's room is admitted before its run directory is known, as a round
-//! holds a combination's part from the count that chose it to its start
-//! (71; rule core.49; record 0087): its entry is named for the admission
-//! and names, until the run begins, a run directory under the registry
-//! that never exists, and is written again with the run's own once it
-//! begins.
+//! holds a combination's part from the count that chose it to its start, so
+//! no other run takes that part between: its entry is named for the
+//! admission and names, until the run begins, a run directory under the
+//! registry that never exists, and is written again with the run's own once
+//! it begins.
 //!
 //! An entry counts while its hold is locked or a supervisor holds its run
 //! directory (`crate::runs`). One that is neither, a run that ended or a
@@ -38,9 +38,8 @@
 //! both take the bound's last run.
 //!
 //! Nothing but the entries and the limit decides an admission: no load or
-//! use of the host is read (71). The limit is the host's bound, less the
-//! part kept for submissions' runs when the run is a session's or a
-//! preview's (session-runs-1 clause 91, previews-1 clause 102).
+//! use of the host is read. The limit is the host's bound, less the part
+//! kept for submissions' runs when the run is a session's or a preview's.
 
 use std::fs::File;
 use std::io::ErrorKind;
@@ -78,9 +77,9 @@ pub struct Entry {
     pub pid: u32,
     /// When it was admitted, RFC 3339.
     pub admitted: String,
-    /// 154: the branch its run is held for; `None` for a run held for no
-    /// branch, which counts toward the bound under none (design D6 of
-    /// `each-submission-shows-its-wait-and-its-test`).
+    /// The branch its run is held for, by which the host's running checks
+    /// are counted for each branch; `None` for a run held for no branch,
+    /// an older sluice's, which counts toward the bound under none.
     pub branch: Option<String>,
 }
 
@@ -185,7 +184,8 @@ impl HostCount {
     }
 
     /// Each repository's checks running on the host, both kinds counted:
-    /// its runs under test (record 0123; D13).
+    /// its runs under test, by which the next part of the bound that
+    /// frees goes to the repository with the fewest.
     pub fn under_test(&self) -> Result<std::collections::BTreeMap<PathBuf, usize>> {
         let mut out = std::collections::BTreeMap::new();
         for (name, e) in self.recorded()? {
@@ -196,9 +196,8 @@ impl HostCount {
         Ok(out)
     }
 
-    /// 154: each repository's checks running on the host for a branch, by
-    /// the branch its entry names; an entry naming none counts in no row
-    /// (design D6 of `each-submission-shows-its-wait-and-its-test`).
+    /// Each repository's checks running on the host for a branch, by the
+    /// branch its entry names; an entry naming none counts in no row.
     pub fn by_branch(&self) -> Result<std::collections::BTreeMap<(PathBuf, String), usize>> {
         let mut out = std::collections::BTreeMap::new();
         for (name, e) in self.recorded()? {
@@ -213,8 +212,7 @@ impl HostCount {
     }
 
     /// The run directory of each entry that counts now: the host process
-    /// watches each, so the end of its run frees its part of the bound (the
-    /// change `sluice-host-runs-on-a-tokio-edge`).
+    /// watches each, so the end of its run frees its part of the bound.
     pub fn run_dirs(&self) -> Result<std::collections::BTreeSet<PathBuf>> {
         let mut out = std::collections::BTreeSet::new();
         for (name, e) in self.recorded()? {
@@ -419,7 +417,7 @@ mod tests {
         lock
     }
 
-    /// 71: a run is admitted while fewer than the limit run, and refused at
+    /// A run is admitted while fewer than the limit run, and refused at
     /// it; a started run stays counted by its supervisor, and a start that
     /// failed gives its part back.
     #[test]
@@ -452,7 +450,7 @@ mod tests {
         })
     }
 
-    /// 71, 135 (design D6, D12): a room made afresh, as a host process
+    /// A room made afresh, as a host process
     /// that starts after another stopped, counts the runs whose supervisors
     /// still hold them, and a run begun from a part names its directory.
     /// It reads the supervisor's lock as free once it lets it go, so it
@@ -492,7 +490,7 @@ mod tests {
         })
     }
 
-    /// The spec's "A killed run frees its part of the bound": an entry
+    /// A killed run frees its part of the bound: an entry
     /// whose hold and run directory nobody holds counts nothing, and the
     /// next admission removes it.
     #[test]
@@ -531,7 +529,7 @@ mod tests {
         })
     }
 
-    /// The spec's "Two rounds race for one free run": starters admitting
+    /// Two rounds race for one free run: starters admitting
     /// at once against a limit of one leave exactly one admitted.
     #[test]
     fn two_threads_admitting_against_a_limit_of_one_leave_one_admitted() {
@@ -564,7 +562,7 @@ mod tests {
         })
     }
 
-    /// The spec's "Nothing but the count decides": both kinds count against
+    /// Nothing but the count decides: both kinds count against
     /// one limit, a file that is no entry is passed over, and a host whose
     /// every core is busy is answered as an idle one.
     #[test]

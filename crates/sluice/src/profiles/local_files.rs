@@ -1,16 +1,17 @@
-//! The records seam's `local files` profile (C.6): one host's records,
-//! plain JSON under the repository's common git directory, readable by
-//! every worktree with no sluice process running (26, core.11).
-//! `docs/plans/phase-1-integrations.md` section 6 is the reference.
+//! The records seam's `local files` profile: one host's records, plain JSON
+//! under the repository's common git directory
+//! (`a-branchs-records-are-json-documents-and-json-lines-logs`), readable by
+//! every worktree with no sluice process running
+//! (`an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`).
 //!
 //! ```text
 //! <common>/sluice/
 //!   results.jsonl  .next-id  .lock
 //!   <branch>/  version  branch.json  submissions/<id>.json  log.jsonl
 //!              lock  .pending.json
-//!   .progress/<branch>/<candidate>.json   a run's tasks (ADR 0028)
+//!   .progress/<branch>/<candidate>.json   a run's tasks
 //!   .refused/<branch>.json                a refusal of the branch's
-//!                                         remote that stands (133)
+//!                                         remote that stands
 //! ```
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -32,13 +33,13 @@ const LOCK: &str = "lock";
 const PENDING: &str = ".pending.json";
 const RESULTS: &str = "results.jsonl";
 const PROGRESS: &str = ".progress";
-/// 133: this host's refusals of its branches' remotes, beside the records
-/// and never in them; the dot keeps them out of [`State::branches`].
+/// This host's refusals of its branches' remotes, beside the records and
+/// never in them; the dot keeps them out of [`State::branches`].
 const REFUSED: &str = ".refused";
-/// 133 (design D27): this host's refusal of each branch's intake.
+/// This host's refusal of each branch's intake, kept as a refusal of its
+/// remote is.
 const INTAKE_REFUSED: &str = ".intake";
-/// This host's refusal of the reads of a branch's pools' jobs (design D5
-/// of the change `a-codebuild-fleet-runs-a-queues-checks`).
+/// This host's refusal of the reads of a branch's pools' jobs.
 const POOL_REFUSED: &str = ".pool";
 const PROGRESS_SCHEMA: &str = "sluice/progress@1";
 
@@ -56,14 +57,15 @@ pub struct LocalFiles {
     /// The branches whose lock this process holds through a live guard:
     /// `write` refuses any other.
     held: Mutex<BTreeSet<String>>,
-    /// 129: each branch's records as last read whole, answered again while
+    /// Each branch's records as last read whole, answered again while
     /// their version stands and no write is pending.
     kept: Mutex<BTreeMap<String, Snapshot>>,
 }
 
 /// A write in progress, written before any file it changes and removed
 /// once every file holds it, so a crash between leaves the whole write to
-/// finish (63). The records are JSON, so the bytes are UTF-8.
+/// finish (`a-records-write-is-all-or-nothing-from-the-version-it-read`).
+/// The records are JSON, so the bytes are UTF-8.
 #[derive(Serialize, Deserialize)]
 struct Pending {
     version: u64,
@@ -107,9 +109,8 @@ impl LocalFiles {
         }
     }
 
-    /// Record 0122 (design D5; record 0114): raise the host's count past
-    /// `number`, so it gives no number up to it; a count already past it is
-    /// left as it is.
+    /// Raise the host's count past `number`, so it gives no number up to
+    /// it; a count already past it is left as it is.
     pub fn raise_ids_past(&self, number: u64) -> Result<()> {
         std::fs::create_dir_all(&self.root)
             .with_context(|| format!("creating {}", self.root.display()))?;
@@ -146,8 +147,8 @@ impl LocalFiles {
         Ok(self.root.join(branch))
     }
 
-    /// 133: this host's document `branch`'s file under `dir` keeps, a
-    /// refusal of its remote or of its intake (design D27).
+    /// This host's document `branch`'s file under `dir` keeps, a refusal
+    /// of its remote or of its intake.
     fn read_kept(&self, dir: &str, branch: &str) -> Result<Option<Vec<u8>>> {
         self.dir(branch)?;
         let path = self.root.join(dir).join(format!("{branch}.json"));
@@ -173,12 +174,12 @@ impl LocalFiles {
         }
     }
 
-    /// 69: where the results log is (design D17).
+    /// Where the results log is.
     pub(crate) fn results_path(&self) -> PathBuf {
         self.root.join(RESULTS)
     }
 
-    /// 69: the results log as written, one JSON document per line.
+    /// The results log as written, one JSON document per line.
     pub(crate) fn results_log(&self) -> Result<Vec<u8>> {
         match std::fs::read(self.root.join(RESULTS)) {
             Ok(b) => Ok(b),
@@ -205,9 +206,9 @@ impl LocalFiles {
         Ok(())
     }
 
-    /// Finish a write a crash left part done (steps 3 to 5).
-    /// The branch's lock, taken: finish a write a crash left part done and
-    /// mark the branch held by this process.
+    /// Finish a write a crash left part done: its files, its version, and
+    /// the pending write removed. The branch's lock, taken: finish a write a
+    /// crash left part done and mark the branch held by this process.
     fn locked<'a>(&'a self, branch: &str, dir: &Path, file: File) -> Result<Box<dyn Guard + 'a>> {
         self.finish_pending(dir)?;
         self.held.locked().insert(branch.to_string());
@@ -235,8 +236,7 @@ impl LocalFiles {
     /// Keep `candidate`'s tasks on `branch`, or drop them with `None`,
     /// while `lock` holds the branch's lock through a live guard: these
     /// records' own lock, or, for what a host keeps of a remote's records,
-    /// the host's one lock of the branch, which the records seam takes
-    /// (rule core.14).
+    /// the host's one lock of the branch, which the records seam takes.
     pub(crate) fn put_progress_under(
         &self,
         lock: &LocalFiles,
@@ -245,8 +245,8 @@ impl LocalFiles {
         tasks: Option<&[TaskProgress]>,
     ) -> Result<()> {
         // Beside the branch's records, as its kept logs are: no read of the
-        // branch sees them, and they move no version (ADR 0028). Kept by a
-        // round, under the branch's lock (rule core.14).
+        // branch sees them, and they move no version. Kept by a round, under
+        // the branch's lock.
         if !lock.held.locked().contains(branch) {
             bail!("keeping {branch}'s tasks without holding its lock");
         }
@@ -408,17 +408,17 @@ fn pending_in(dir: &Path) -> Result<Option<Pending>> {
     }
 }
 
-/// 129, 131: what `walk` reads of `branch`'s records in `dir`, read at one
-/// version: the version it stands at, the files as `walk` gave them, and
-/// the write pending over them. A read takes no lock, so a write may run
-/// while it walks. Each write puts its pending write first, moves the
-/// version once its files are in place, and takes its pending write away
-/// last. So where the version stands across the walk, and the write
-/// pending after it is none, or one at that version or the next, no write
-/// ended during the walk: each file walked is that version's, or the
-/// pending write's, which the caller lays over them. Otherwise a write
-/// ended during the walk, and the files may be of two versions, or a file
-/// listed may have gone, so the read walks again.
+/// What `walk` reads of `branch`'s records in `dir`, read at one version:
+/// the version it stands at, the files as `walk` gave them, and the write
+/// pending over them. A read takes no lock, so a write may run while it
+/// walks. Each write puts its pending write first, moves the version once
+/// its files are in place, and takes its pending write away last. So where
+/// the version stands across the walk, and the write pending after it is
+/// none, or one at that version or the next, no write ended during the walk:
+/// each file walked is that version's, or the pending write's, which the
+/// caller lays over them. Otherwise a write ended during the walk, and the
+/// files may be of two versions, or a file listed may have gone, so the read
+/// walks again.
 fn whole<T>(
     dir: &Path,
     branch: &str,
@@ -476,11 +476,11 @@ impl State for LocalFiles {
         self.locked(branch, &dir, file)
     }
 
-    /// 129: read whole only once the version moved since the branch was
-    /// last read, or a write is pending. Every write moves the version
-    /// only once its files are in place, and a pending write stands from
-    /// before its first file changes until after the version moved, so a
-    /// version that stands with no write pending is records that stand.
+    /// Read whole only once the version moved since the branch was last
+    /// read, or a write is pending. Every write moves the version only once
+    /// its files are in place, and a pending write stands from before its
+    /// first file changes until after the version moved, so a version that
+    /// stands with no write pending is records that stand.
     fn read(&self, branch: &str) -> Result<Snapshot> {
         let dir = self.dir(branch)?;
         let at = read_version(&dir)?;
@@ -490,7 +490,7 @@ impl State for LocalFiles {
                 return Ok(kept.clone());
             }
         }
-        // One version whole, whatever a write does meanwhile (131).
+        // One version whole, whatever a write does meanwhile.
         let (walked_at, mut files, p) = whole(&dir, branch, || {
             let mut files = BTreeMap::new();
             walk(&dir, &dir, &mut files)?;
@@ -499,7 +499,7 @@ impl State for LocalFiles {
         let mut version = walked_at;
         let pending = p.is_some();
         // With no lock held, a write a crash left part done is read as
-        // whole: what is read is what sluice last wrote (51).
+        // whole: what is read is what sluice last wrote.
         if let Some(p) = p {
             for (name, t) in &p.put {
                 if finished_name(name).is_none() {
@@ -536,7 +536,7 @@ impl State for LocalFiles {
     }
 
     /// The one file, read at one version as [`LocalFiles::read`] reads,
-    /// a write a crash left part done read as whole (131).
+    /// a write a crash left part done read as whole.
     fn read_finished(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
         let dir = self.dir(branch)?;
         let path = dir.join(FINISHED).join(name);
@@ -565,8 +565,7 @@ impl State for LocalFiles {
     fn read_all_finished(&self, branch: &str) -> Result<BTreeMap<String, Vec<u8>>> {
         let dir = self.dir(branch)?;
         let here = dir.join(FINISHED);
-        // As `read`: one version whole, whatever a write does meanwhile
-        // (131).
+        // As `read`: one version whole, whatever a write does meanwhile.
         let (_, mut files, pending) = whole(&dir, branch, || {
             let mut files = BTreeMap::new();
             let entries = match std::fs::read_dir(&here) {
@@ -591,7 +590,7 @@ impl State for LocalFiles {
             }
             Ok(files)
         })?;
-        // As `read`: a write a crash left part done is read as whole (51).
+        // As `read`: a write a crash left part done is read as whole.
         if let Some(p) = pending {
             for (name, t) in &p.put {
                 if let Some(n) = finished_name(name) {
@@ -681,8 +680,7 @@ impl State for LocalFiles {
         Ok(out)
     }
 
-    /// The host's count, one for every branch whose records are its own
-    /// (record 0114).
+    /// The host's count, one for every branch whose records are its own.
     fn allocate_id(&self, _branch: &str) -> Result<u64> {
         let lock = open_lock(&self.root.join(".lock"))?;
         lock.lock().context("locking the repository's records")?;

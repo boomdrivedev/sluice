@@ -1,12 +1,12 @@
-//! The workflows `sluice init actions` writes (record 0119; design D11 of
-//! the change `a-runs-life-is-written-first-and-actions-runs-its-checks`):
-//! `sluice.yml`, a pool's run in two jobs, a run job on the runner its
-//! system names that holds no key, no identity token and no secret, and a
-//! sign job that runs none of the combination's code, signs the keys its
-//! tree bears out with the job's own identity and records the run's end;
-//! and `sluice-pr.yml`, a pull request's head run on each system the pool's
-//! runners name. Each is rendered with the release that writes it, which
-//! its jobs install.
+//! The workflows `sluice init actions` writes: `sluice.yml`, a pool's run in
+//! two jobs, a run job on the runner its system names that holds no key, no
+//! identity token and no secret, and a sign job that runs none of the
+//! combination's code, signs the keys its tree bears out with the job's own
+//! identity and records the run's end
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`); and
+//! `sluice-pr.yml`, a pull request's head run on each system the pool's
+//! runners name. Each is rendered with the release that writes it, which its
+//! jobs install.
 
 use std::collections::BTreeMap;
 
@@ -36,8 +36,7 @@ const RUNNERS_LINE: &str =
 const SYSTEMS_LINE: &str = "        system: [linux-x64] # the pool's systems";
 
 /// The lines that open and close a run job's room for the repository's
-/// own steps (record 0119 as amended 2026-11-18; design D1 of the change
-/// `a-pools-run-job-runs-the-repositorys-own-steps`).
+/// own steps.
 pub const ROOM_OPEN: &str = "# sluice: your own steps, after the checks, in $SLUICE_CHECKOUT";
 pub const ROOM_CLOSE: &str = "# sluice: end of your own steps";
 
@@ -61,8 +60,9 @@ fn steps_of(job: &str) -> Vec<own_steps::Seg> {
 
 /// What a workflow's rooms are, and its run job's `packages: write`, the
 /// line the repository may add directly after `contents: read` in the run
-/// job's `permissions` for a store on GitHub's registry (design D4; timber
-/// C.1; rule core.62).
+/// job's `permissions` for a store on GitHub's registry, and no other, since
+/// the run job holds no key
+/// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
 fn layout() -> Layout<'static> {
     Layout {
         open: ROOM_OPEN,
@@ -78,15 +78,15 @@ fn layout() -> Layout<'static> {
     }
 }
 
-/// `had`, a workflow, read against `wants`, what this sluice writes it as
-/// (design D3): as sluice writes it, with or without the repository's own
-/// steps; differing; or the repository's own steps leaving the run job's.
+/// `had`, a workflow, read against `wants`, what this sluice writes it
+/// as: as sluice writes it, with or without the repository's own steps;
+/// differing; or the repository's own steps leaving the run job's.
 pub fn read(had: &str, wants: &str) -> Result<Reading> {
     own_steps::read(had, wants, &layout())
 }
 
 /// What a workflow as sluice writes it holds of the repository's own, as
-/// said after "as sluice writes it" or "written" (design D3).
+/// said after "as sluice writes it" or "written".
 pub fn holds(reading: &Reading) -> &'static str {
     match reading {
         Reading::AsWritten { rooms, own_line } => match (rooms.is_empty(), *own_line) {
@@ -100,7 +100,7 @@ pub fn holds(reading: &Reading) -> &'static str {
 }
 
 /// `wants` with the repository's own steps in `had` carried into its run
-/// job's room, by the job, and its run job's `packages: write` (design D3).
+/// job's room, by the job, and its run job's `packages: write`.
 pub fn carry(had: &str, wants: &str) -> Result<Carry> {
     own_steps::carry(had, wants, &layout())
 }
@@ -166,14 +166,15 @@ mod tests {
         jobs
     }
 
-    /// Record 0119 (design D11; rule core.62): the run job runs the claimed
-    /// run on the runner its system names, reading the repository alone:
-    /// no environment, no identity token, no attestation and no secret; the
-    /// sign job follows it whatever it came to, in the `sluice`
-    /// environment, with the identity token and attestations, signing with
-    /// a pinned `actions/attest` and running none of the combination's
-    /// checks. The pull requests' workflow runs a job per runner with
-    /// neither, and both are rendered with the release that writes them.
+    /// The run job runs the claimed run on the runner its system names,
+    /// reading the repository alone: no environment, no identity token, no
+    /// attestation and no secret; the sign job follows it whatever it came
+    /// to, in the `sluice` environment, with the identity token and
+    /// attestations, signing with a pinned `actions/attest` and running none
+    /// of the combination's checks
+    /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`). The pull
+    /// requests' workflow runs a job per runner with neither, and both are
+    /// rendered with the release that writes them.
     #[test]
     fn the_run_job_holds_no_identity_and_the_sign_job_runs_no_check() {
         let runners = BTreeMap::from([
@@ -244,14 +245,12 @@ mod tests {
         assert!(run.contains("sluice job run --head"));
     }
 
-    /// Record 0119 as amended 2026-11-18 (design D1, D2 and D6 of the
-    /// change `a-pools-run-job-runs-the-repositorys-own-steps`; timber
-    /// 135; rule core.63): each run job, `sluice.yml`'s and
-    /// `sluice-pr.yml`'s, runs `sluice job run` naming its checkout, then
-    /// names it as `SLUICE_CHECKOUT` unless cancelled, then leaves its room,
-    /// the two `# sluice:` lines with nothing between, at the steps'
-    /// indentation, then releases the checkout and uploads the hand-over,
-    /// each whatever came before.
+    /// Each run job, `sluice.yml`'s and `sluice-pr.yml`'s, runs `sluice job
+    /// run` naming its checkout, then names it as `SLUICE_CHECKOUT` unless
+    /// cancelled, then leaves its room, the two `# sluice:` lines with
+    /// nothing between, at the steps' indentation, then releases the
+    /// checkout and uploads the hand-over, each whatever came before
+    /// (`a-pools-job-releases-its-checkout-before-it-ends`).
     #[test]
     fn each_run_job_leaves_room_for_the_repositorys_own_steps() {
         let runners = BTreeMap::from([("linux-x64".to_string(), "ubuntu-24.04".to_string())]);

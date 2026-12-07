@@ -1,10 +1,9 @@
 //! What a command asks `sluice host`, as the binary asks it: the request
 //! each read, change and session command sends, built from the command
-//! line and the folder it runs in, and a read sent and its answer
-//! printed (the changes `sluice-host-answers-every-read`,
-//! `sluice-host-makes-each-change` and `sluice-host-runs-a-sessions-checks`,
-//! design D1). The folder, the host's settings and the way to `sluice
-//! host` are the caller's: the binary's own, or a test's.
+//! line and the folder it runs in, and a read sent and its answer printed.
+//! `sluice host` answers each request with the command's own output. The
+//! folder, the host's settings and the way to `sluice host` are the
+//! caller's: the binary's own, or a test's.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,9 +15,7 @@ use crate::{Cli, Command};
 
 /// How long the Claude Code guard waits for `sluice host`'s judgment of a
 /// Bash call. Past it the guard says so and lets the call through, as it
-/// does where no host answers, so a slow host never stalls a push (the
-/// change `sluices-clients-reach-sluice-host-alone`, design "Each client's
-/// ask has a read deadline of its own").
+/// does where no host answers, so a slow host never stalls a push.
 pub const GUARD_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// How long `sluice protect --list`, the session note's read, waits for
@@ -42,10 +39,8 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
     use crate::host_process::protocol::Request;
     let folder_of = |path: &str| from_folder(folder, path);
     Some(match &cli.command {
-        // The patterns the policy at the folder's head protects (the change
-        // `sluices-clients-reach-sluice-host-alone`, design "The session
-        // start note takes the patterns from `sluice protect --list
-        // --json`").
+        // The patterns the policy at the folder's head protects, which the
+        // session start note reads.
         Some(Command::Protect {
             list: true, json, ..
         }) => Request::Protected {
@@ -118,9 +113,9 @@ pub fn read_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::pro
     })
 }
 
-/// The request a change command sends to sluice's host process, naming its
-/// caller's session and trace context; `None` for a command that is no
-/// change (the change `sluice-host-makes-each-change`, design D1).
+/// The request a change command sends to sluice's host process, naming
+/// its caller's session and trace context; `None` for a command that is
+/// no change.
 pub fn change_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::protocol::Request> {
     change_request_from(cli, folder, crate::caller::traced())
 }
@@ -228,7 +223,7 @@ fn change_request_from(
             branch: command.clone(),
         },
         // Listing the previews frees each one whose checkout is gone, so
-        // it is a change (the change `a-read-changes-nothing`, design D1).
+        // it is a change (`a-read-of-sluice-changes-nothing`).
         Some(Command::Previews { json }) => Request::Previews {
             folder,
             caller,
@@ -269,9 +264,9 @@ fn change_request_from(
     })
 }
 
-/// The request a session's command sends to sluice's host process; `None`
-/// for any other command (the change `sluice-host-runs-a-sessions-checks`,
-/// design D1, D2).
+/// The request a session's command sends to sluice's host process,
+/// the variables its run keeps taken from its caller; `None` for any
+/// other command.
 pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::protocol::Request> {
     use crate::host_process::protocol::Request;
     let caller = crate::caller::traced();
@@ -342,8 +337,7 @@ pub fn session_request(cli: &Cli, folder: &Path) -> Option<crate::host_process::
 /// client ran against it: the command's own where it ran; where it did
 /// not, sluice failing itself, exit 3, with why given to `say` as
 /// `sluice: <why>` and, where the reader asked for JSON, told on `out` as
-/// the one document there (the change `sluice-host-answers-every-read`,
-/// design D4; the change `sluice-host-runs-a-sessions-checks`, design D4).
+/// the one document there.
 pub fn exit_of(ran: Result<i32>, json: bool, out: &mut dyn Write, say: impl FnOnce(&str)) -> i32 {
     match ran {
         Ok(code) => code,
@@ -384,17 +378,15 @@ fn paced(cli: &Cli) -> (crate::Skipped, crate::Sleep, bool) {
 }
 
 /// The client half of `sluice`, as the binary runs it and as `wt-submit`
-/// runs it in its own process (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The client half of
-/// `main` moves into the library"): a read, a change, a watch, a wait or
-/// a session's command asked of `sluice host`, what it prints on `out`
-/// and what it says on `err`, and its exit. `None` for any other command,
+/// runs it in its own process: a read, a change, a watch, a wait or a
+/// session's command asked of `sluice host`, what it prints on `out` and
+/// what it says on `err`, and its exit. `None` for any other command,
 /// which the binary runs itself, and for a worktree's release that no
 /// host process answers.
 pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
-    // 125: several worktrees are one act, which neither forecasts nor
-    // reports one worktree's last submission: refused before anything is
-    // asked or opened (the change `sluices-clients-reach-sluice-host-alone`).
+    // Several worktrees are one act, which neither forecasts nor reports
+    // one worktree's last submission: refused before anything is asked or
+    // opened.
     if let Some(Command::Submit {
         check,
         status,
@@ -412,39 +404,35 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
         }
     }
     // A read is answered by sluice's host process: the command sends its
-    // folder and prints the answer, and binds no repository (the change
-    // `sluice-host-answers-every-read`, design D1, D2).
+    // folder and prints the answer, and binds no repository
+    // (`reads-go-through-the-resident`).
     if let Some(code) = asked_read(cli, out, err) {
         return Some(code);
     }
     // A change is made by sluice's host process: the command sends its
     // folder, its arguments and its caller's session, and prints the
-    // answer, and binds no repository (the change
-    // `sluice-host-makes-each-change`, design D1, D2).
+    // answer, and binds no repository.
     if let Some(code) = asked_change(cli, out, err) {
         return Some(code);
     }
     // A watch follows sluice's host process on a subscription, and binds
-    // no repository either (design D7).
+    // no repository either.
     if let Some(code) = asked_watch(cli, out) {
         return Some(code);
     }
     // A wait follows sluice's host process, which takes each of its steps,
-    // a pull request's among them, and binds no repository (design D8 of
-    // `sluice-host-answers-every-read`, D2 of
-    // `sluice-host-makes-each-change`).
+    // a pull request's among them, and binds no repository.
     if let Some(code) = asked_wait(cli, out, err) {
         return Some(code);
     }
-    // The Claude Code guard's judgment is `sluice host`'s (the change
-    // `sluices-clients-reach-sluice-host-alone`).
+    // The Claude Code guard's judgment is `sluice host`'s
+    // (`the-guards-judgment-runs-in-sluice-host`).
     if let Some(Command::Guard) = &cli.command {
         return Some(guard(&mut std::io::stdin().lock(), out, err));
     }
     // A session's command runs in sluice's host process: the command sends
     // its folder and prints what the host process sends as it comes, and
-    // binds no repository (the change `sluice-host-runs-a-sessions-checks`,
-    // design D1).
+    // binds no repository.
     asked_session(cli, out, err)
 }
 
@@ -454,9 +442,7 @@ pub fn run(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
 /// where it refuses the call, and nothing where it lets it through or
 /// cannot be asked, which lets the call through. A host that does not
 /// answer within [`GUARD_WAIT`] is said on `err`, and the call goes
-/// through. Its exit, 0 (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code guard
-/// asks sluice host through `sluice guard`").
+/// through. Its exit, 0.
 pub fn guard(input: &mut dyn std::io::Read, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let mut text = String::new();
     if input.read_to_string(&mut text).is_err() {
@@ -519,8 +505,7 @@ fn failed(e: &anyhow::Error, json: bool, out: &mut dyn Write, err: &mut dyn Writ
 /// A read's connection to `sluice host`: the host process that answers,
 /// an older one handed over once; or, where none answers, the words that
 /// say so. It starts no host process and makes no folder of the host's
-/// state (`a-read-of-sluice-changes-nothing`; design D2, D3 of the change
-/// `a-read-changes-nothing`).
+/// state (`a-read-of-sluice-changes-nothing`).
 fn running() -> Result<std::result::Result<Connection, String>> {
     let Some(client) = Client::found()? else {
         return Ok(Err(crate::host_process::client::none_runs_here()));
@@ -530,8 +515,7 @@ fn running() -> Result<std::result::Result<Connection, String>> {
 
 /// What a read that no host process answered says, in `words`: on `err`
 /// as sluice's, and on `out` as the error document, naming `sluice
-/// daemon`, where the reader asked for JSON. Its exit, 3 (design D3 of the
-/// change `a-read-changes-nothing`).
+/// daemon`, where the reader asked for JSON. Its exit, 3.
 fn none_runs(words: &str, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let _ = writeln!(err, "sluice: {words}");
     if json {
@@ -566,8 +550,8 @@ fn here(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> std::result::Res
     std::env::current_dir().map_err(|e| failed(&anyhow::Error::from(e), cli.json(), out, err))
 }
 
-/// 124: a command still reads the host's settings in full, and refuses a
-/// field it does not know, naming the file and the field.
+/// A command still reads the host's settings in full, and refuses a field
+/// it does not know, naming the file and the field.
 fn settings_read(json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     crate::instance::Instance::read()
         .err()
@@ -578,8 +562,7 @@ fn settings_read(json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Option
 /// its output printed, and its exit code; `None` for a command that is no
 /// change. A waiting submit then follows the wait `sluice host` names, and
 /// `sluice step` prints the round `sluice host` took. Where no host process
-/// answers, the command says so and exits 3, and changes nothing itself
-/// (the change `sluice-host-makes-each-change`, design D1, D2, D5).
+/// answers, the command says so and exits 3, and changes nothing itself.
 fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     use crate::host_process::protocol::Request;
     let step = match &cli.command {
@@ -606,7 +589,7 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
     };
     // `sluice submit --status`, `sluice forge check` and `sluice pool
     // check` are reads: each asks only a `sluice host` that answers, and
-    // starts none (design D1, D2 of the change `a-read-changes-nothing`).
+    // starts none (`a-read-of-sluice-changes-nothing`).
     let reads = matches!(
         &request,
         Some(Request::ForgeCheck { .. } | Request::PoolCheck { .. })
@@ -645,9 +628,9 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
             Err(e) => did_not(e, out, err),
         };
     }
-    // 122, 123: a submit that waits follows `sluice host` before it
-    // submits, so each pass that its submission starts reports to it,
-    // what the pass released among it, however soon the pass ends.
+    // A submit that waits follows `sluice host` before it submits, so
+    // each pass that its submission starts reports to it, what the pass
+    // released among it, however soon the pass ends.
     let waits = matches!(
         &request,
         Request::Submit { submit, .. } if !submit.no_wait && !submit.status
@@ -666,7 +649,7 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
         return Some(submitted.output.code);
     };
     // The waiting submit follows `sluice host`, which takes each step of
-    // its wait (design D2).
+    // its wait.
     let (skipped, sleep, skip) = paced(cli);
     let (clock, pause): (&dyn sluice_core::Clock, &dyn crate::Pause) = match skip {
         true => (&skipped, &skipped),
@@ -694,8 +677,7 @@ fn asked_change(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i
 /// A read, asked of sluice's host process where one answers: its output
 /// printed, and its exit code; `None` for a command that is no read. Where
 /// no host process answers, the command starts none, says so and exits 3,
-/// and reads nothing itself (the change `sluice-host-answers-every-read`,
-/// design D1, D2, D4; the change `a-read-changes-nothing`, design D2, D3).
+/// and reads nothing itself (`a-read-of-sluice-changes-nothing`).
 fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     let folder = std::env::current_dir().ok();
     let request = read_request(cli, folder.as_deref().unwrap_or(Path::new(".")))?;
@@ -712,8 +694,7 @@ fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32
     )
     .then_some(PROTECTED_WAIT);
     // A read asks only a `sluice host` that answers, and starts none
-    // (`a-read-of-sluice-changes-nothing`; design D2, D3 of the change
-    // `a-read-changes-nothing`).
+    // (`a-read-of-sluice-changes-nothing`).
     let answered = running().and_then(|r| match r {
         Err(words) => Ok(Err(words)),
         Ok(mut c) => c.read_output(&request, within).map(Ok),
@@ -733,8 +714,7 @@ fn asked_read(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32
 /// A session's command, run by sluice's host process, started where none
 /// answers: what it writes printed as it comes, and its exit code; `None`
 /// for any other command. A host process that ends before the command
-/// does is said, and the command exits 3 (the change
-/// `sluice-host-runs-a-sessions-checks`, design D1, D4).
+/// does is said, and the command exits 3.
 fn asked_session(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     use crate::host_process::protocol::Request;
     let folder = std::env::current_dir().ok();
@@ -745,12 +725,10 @@ fn asked_session(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<
     if let Some(code) = settings_read(cli.json(), out, err) {
         return Some(code);
     }
-    // Record 0120 as amended 2026-11-17 (rule core.10): a worktree's
-    // release asks sluice's host process only where one answers, and starts
-    // none; where none answers, it frees nothing, says so, and exits 0
-    // (the change `sluices-clients-reach-sluice-host-alone`, design "A
-    // worktree's release asks sluice host alone";
-    // `a-worktrees-release-with-no-sluice-host-answering-frees-nothing-and-succeeds`).
+    // A worktree's release asks sluice's host process only where one
+    // answers, and starts none; where none answers, it frees nothing, says
+    // so, and exits 0
+    // (`a-worktrees-release-with-no-sluice-host-answering-frees-nothing-and-succeeds`).
     let released = match &request {
         Request::ReleaseWorktree { worktree, .. } => Some(worktree.clone()),
         _ => None,
@@ -800,8 +778,7 @@ fn no_host_released(worktree: &Path, json: bool, out: &mut dyn Write) -> i32 {
 
 /// `sluice overview --json --watch`, with `--stdin` or without, as a
 /// client of a subscription to sluice's host process: its exit; `None` for
-/// any other command (the change `sluice-host-answers-every-read`, design
-/// D7).
+/// any other command.
 fn asked_watch(cli: &Cli, out: &mut dyn Write) -> Option<i32> {
     let Some(Command::Overview {
         watch: true, stdin, ..
@@ -819,8 +796,8 @@ fn asked_watch(cli: &Cli, out: &mut dyn Write) -> Option<i32> {
         .and_then(|folder| match stdin {
             true => crate::subscriber::watch_input(&folder, out),
             // A watch is a read: it reaches only a `sluice host` that
-            // answers, through a way that makes no folder (design D2 of the
-            // change `a-read-changes-nothing`).
+            // answers, through a way that makes no folder
+            // (`a-read-of-sluice-changes-nothing`).
             false => match Client::found()? {
                 Some(client) => crate::subscriber::watch(
                     &crate::host_process::Socketed::over(client),
@@ -840,8 +817,7 @@ fn asked_watch(cli: &Cli, out: &mut dyn Write) -> Option<i32> {
 }
 
 /// `sluice wait` as a client of sluice's host process: its exit; `None` for
-/// any other command (the change `sluice-host-answers-every-read`, design
-/// D8; the change `sluice-host-makes-each-change`, design D2).
+/// any other command.
 fn asked_wait(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     let Some(Command::Wait {
         target,
@@ -893,11 +869,10 @@ mod tests {
     use crate::host_process::protocol::Request;
     use clap::Parser as _;
 
-    /// resident-reads, "No host process answers" (design D4): a read whose
-    /// host process ended before it answered, or that none answered, exits
-    /// 3 saying that sluice's host process did not answer, with what the
-    /// client found. Where the reader asked for JSON, that is the one
-    /// document on its output; else its output holds nothing.
+    /// A read whose host process ended before it answered, or that none
+    /// answered, exits 3 saying that sluice's host process did not answer,
+    /// with what the client found. Where the reader asked for JSON, that is
+    /// the one document on its output; else its output holds nothing.
     #[test]
     fn a_read_no_host_process_answers_exits_3_saying_so() {
         let ended = || {
@@ -922,11 +897,10 @@ mod tests {
         assert!(out.is_empty(), "{}", String::from_utf8_lossy(&out));
     }
 
-    /// The change `sluice-host-runs-a-sessions-checks`, design D4, and
-    /// `sluice-host-answers-every-read`, design D7: a session's command,
-    /// or a watch, whose host process ended before it did exits 3, saying
-    /// why once and, for a reader of JSON, in one document on its output;
-    /// one that ran exits as it did, and nothing more is said.
+    /// A session's command, or a watch, whose host process ended before it
+    /// did exits 3, saying why once and, for a reader of JSON, in one
+    /// document on its output; one that ran exits as it did, and nothing
+    /// more is said.
     #[test]
     fn a_command_its_host_process_left_exits_3_saying_why() {
         let said = std::cell::RefCell::new(Vec::new());
@@ -1037,9 +1011,9 @@ mod tests {
         }
     }
 
-    /// 153 (the change `sluice-host-makes-each-change`, design D1): a
-    /// submit sends `sluice host` its caller's session and trace context,
-    /// `TRACEPARENT` among them, with the folder it runs in.
+    /// A submit sends `sluice host` its caller's session and trace context,
+    /// `TRACEPARENT` among them, with the folder it runs in
+    /// (`a-round-links-to-each-submissions-trace-context`).
     #[test]
     fn a_submit_sends_its_callers_trace() {
         use crate::host_process::protocol::Request;

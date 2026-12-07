@@ -1,10 +1,9 @@
-//! A pass of one repository (129, 135; rule core.14; design D5, D6): what
-//! `sluice run` ran each tick, moved whole into the host process. The
-//! remote's one ask, what the release apart from the passes freed of the
-//! abandoned checkouts and unusable previews, the intake, a round of each
-//! branch in play, each branch it could not read passed by with its words,
-//! and whether the repository has sluice. A step's round and a pass's are
-//! one round (rule core.14).
+//! A pass of one repository: what `sluice run` ran each tick, moved whole
+//! into the host process. The remote's one ask, what the release apart from
+//! the passes freed of the abandoned checkouts and unusable previews, the
+//! intake, a round of each branch in play, each branch it could not read
+//! passed by with its words, and whether the repository has sluice. A
+//! step's round and a pass's are one round.
 //!
 //! The release runs apart from the pass ([`release`]), so a long release
 //! holds no round, and `sluice host` shows its sign of life on a clock of
@@ -25,23 +24,24 @@ use crate::overview;
 use crate::{exec, preview, telemetry, PullRequests, INTERRUPTED};
 
 /// What a repository's passes keep from one to the next: what was last
-/// said, so each thing is said once while it stands (26, 121), and what
-/// was last asked of whether the repository has sluice (129).
+/// said, so each thing is said once while it stands, and what was last
+/// asked of whether the repository has sluice.
 #[derive(Default)]
 pub struct Kept {
     pub(crate) asked: Option<overview::Asked>,
-    /// 121: each branch's hold as last said.
+    /// Each branch's hold as last said: the revision read and the landing
+    /// it lacks, where sluice holds the branch for that.
     pub(crate) said: BTreeMap<String, Option<(Rev, Rev)>>,
-    /// 26, 121: the words each branch passed by was last said with.
+    /// The words each branch passed by was last said with.
     pub(crate) passed: BTreeMap<String, String>,
-    /// 152, record 0124 as amended 2026-11-23 (design D3): when each
-    /// branch whose one work is a held landing last had its round.
+    /// When each branch whose one work is a held landing last had
+    /// its round.
     pub(crate) held: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
 }
 
 impl Kept {
-    /// What a `sluice run` started afresh was handed of what its last run
-    /// said (135; record 0107).
+    /// What a `sluice run` started afresh was handed of what its last
+    /// run said.
     pub fn handed(
         said: BTreeMap<String, Option<(Rev, Rev)>>,
         passed: BTreeMap<String, String>,
@@ -54,12 +54,12 @@ impl Kept {
         }
     }
 
-    /// 121: each branch's hold as last said.
+    /// Each branch's hold as last said.
     pub fn said(&self) -> &BTreeMap<String, Option<(Rev, Rev)>> {
         &self.said
     }
 
-    /// 26: the words each branch passed by was last said with.
+    /// The words each branch passed by was last said with.
     pub fn passed(&self) -> &BTreeMap<String, String> {
         &self.passed
     }
@@ -70,38 +70,35 @@ impl Kept {
 pub struct Report {
     /// Each line the pass said, as `sluice run` printed it on stdout.
     pub lines: Vec<String>,
-    /// 97, 123, previews-1 101: what it freed or released of the host's,
-    /// whatever branch: worktrees and previews gone, said as they were.
+    /// What it freed or released of the host's, whatever branch: worktrees
+    /// and previews gone, said as they were.
     #[serde(default)]
     pub freed: Vec<String>,
-    /// 123: what each branch's round said of the checkouts it released,
-    /// by branch: what a wait on the branch says, as its own rounds did.
+    /// What each branch's round said of the checkouts it released, by
+    /// branch: what a wait on the branch says, as its own rounds did.
     #[serde(default)]
     pub released: BTreeMap<String, Vec<String>>,
-    /// 26: each branch this pass passed by, with its words.
+    /// Each branch this pass passed by, with its words.
     pub failed: BTreeMap<String, String>,
     /// Whether any branch still has work in play once the pass ended: a
     /// submission queued or under test, a checkout to release, or a
     /// preview to drop.
     pub in_play: bool,
-    /// 152, record 0124 as amended 2026-11-23 (design D3): a branch holds
-    /// a landing the forge refused, which keeps the host process while its
-    /// rounds push it again once a minute.
+    /// A branch holds a landing the forge refused, which keeps the host
+    /// process while its rounds push it again once a minute.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
-    /// 129: the reader found the repository has no sluice.
+    /// The reader found the repository has no sluice.
     pub no_sluice: bool,
-    /// 129, 133 (design D16): the words a remote refused the pass's one
-    /// ask with, where one did.
+    /// The words a remote refused the pass's one ask with, where one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
     /// Its number among the repository's passes whose reports `sluice
-    /// host` sent, from one (122, 123); 0 from a host that numbers none.
+    /// host` sent, from one; 0 from a host that numbers none.
     #[serde(default)]
     pub pass: u64,
     /// The branches its binding reads as last fetched, each with the
-    /// remote's refusal (the change `sluice-host-answers-every-read`,
-    /// design D3). It stays in the host process.
+    /// remote's refusal. It stays in the host process.
     #[serde(skip)]
     pub stale: BTreeMap<String, sluice_seams::ReadRefused>,
 }
@@ -121,13 +118,13 @@ impl Report {
     }
 }
 
-/// One pass of the repository `s` and `host` bind (64, 129). It asks
-/// each remote that keeps branches' records where `asks`, and otherwise
-/// reads them as the binding's last ask fetched them, which a binding that
-/// has asked nothing must not do (129 as amended 2026-11-19). It tells
-/// first what the release apart from the passes freed since the last,
-/// `released`. A branch whose read or round fails is passed by with its
-/// words, and the pass goes on to every other (26; rule core.14).
+/// One pass of the repository `s` and `host` bind. It asks each remote
+/// that keeps branches' records where `asks`, and otherwise reads them as
+/// the binding's last ask fetched them, which a binding that has asked
+/// nothing must not do. It tells first what the release apart from the
+/// passes freed since the last, `released`. A branch whose read or round
+/// fails is passed by with its words, and the pass goes on to every
+/// other (`a-branch-that-cannot-be-read-is-refused-alone`).
 #[allow(clippy::too_many_arguments)]
 pub fn pass(
     s: &Sluice<'_>,
@@ -140,23 +137,23 @@ pub fn pass(
 ) -> Result<Report> {
     let mut out: Vec<u8> = Vec::new();
     let mut report = Report::default();
-    // 129: what the last pass read by revision and this one does not use
+    // What the last pass read by revision and this one does not use
     // is forgotten.
     s.next_pass();
     host.next_pass();
     let seams = s.seams();
-    // 129: each remote that keeps branches' records asked once, first,
-    // where the pass asks; a refusal is its branches' alone, read as last
+    // Each remote that keeps branches' records asked once, first, where
+    // the pass asks; a refusal is its branches' alone, read as last
     // fetched. Where nothing is in play, it asks once a minute at most, and
-    // reads them as last fetched between (129 as amended 2026-11-19).
+    // reads them as last fetched between.
     if asks {
         if let Err(e) = seams.state.refresh() {
             telemetry::warn(&format!("sluice: warning: {e:#}"));
             report.refused = Some(format!("{e:#}"));
         }
     }
-    // 97, previews-1 101: what the release apart from the passes freed,
-    // whether or not a branch has a queue, said first.
+    // What the release apart from the passes freed, whether or not a branch
+    // has a queue, said first.
     let mut freed: Vec<u8> = Vec::new();
     exec::tell_abandoned(&mut freed, false, &released.abandoned)?;
     preview::tell_dropped(&mut freed, false, &released.previews)?;
@@ -164,8 +161,8 @@ pub fn pass(
         telemetry::warn(&format!("sluice: warning: {words}"));
     }
     out.extend_from_slice(&freed);
-    // 133: records it cannot list are its document, in the words it was
-    // refused with, read again at its next pass.
+    // Records it cannot list are its document, in the words it was refused
+    // with, read again at its next pass.
     let mut branches = match seams.state.branches() {
         Ok(b) => b,
         Err(_) => {
@@ -183,21 +180,21 @@ pub fn pass(
     branches.sort();
     branches.dedup();
     for branch in &branches {
-        // 133 (design D27): only the causes its note logged are said, read
-        // from the kept document, so a restarted host process, a step and
-        // a submit say none again.
+        // Only the causes its note logged are said, read from the kept
+        // document, so a restarted host process, a step and a submit say
+        // none again.
         let intaken = crate::intake(pulls, s, clock, branch, false, &mut out);
         for c in &intaken.logged {
             telemetry::warn(&format!("sluice: warning: {}", c.line(branch)));
         }
-        // 26, rule core.14: a branch whose records' read or round fails is
-        // that branch's alone; the pass goes on to every other branch. 129:
-        // one with nothing in play costs the pass its records' read alone.
-        // 152, record 0124 as amended 2026-11-23 (the change
-        // `sluice-host-makes-each-change`, design D3): one whose one work
-        // is a held landing has its round, which pushes it again, once a
-        // minute at most, as a branch with nothing in play has its remote
-        // asked.
+        // A branch whose records' read or round fails is that branch's
+        // alone; the pass goes on to every other branch
+        // (`a-branch-that-cannot-be-read-is-refused-alone`). One with
+        // nothing in play costs the pass its records' read alone. One whose
+        // one work is a held landing has its round, which pushes it again,
+        // once a minute at most, as a branch with nothing in play has its
+        // remote asked
+        // (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
         let every = chrono::TimeDelta::from_std(HELD_EVERY).unwrap_or_default();
         let held_due = s.holds_refused_landing(branch).unwrap_or(false)
             && kept
@@ -229,9 +226,9 @@ pub fn pass(
             }
         };
         if let Some(round) = round {
-            // 120, 128, 136 (design D5): a submit's pull request the round
-            // sent back is marked a draft and shown held before any
-            // follower reads the pass, with nothing asked of the forge.
+            // A submit's pull request the round sent back is marked a draft
+            // and shown held before any follower reads the pass, with
+            // nothing asked of the forge.
             if round.step == Step::Stepped {
                 let again = crate::settle(pulls, s, clock, branch);
                 for c in &again.logged {
@@ -253,18 +250,17 @@ pub fn pass(
             }
         }
     }
-    // 129: whether the repository has sluice, read as a one-shot overview
-    // reads it; 137 (design D16, D25): the pass reads each request this
-    // host follows into a branch it does not keep, as it falls due at the
-    // host's one bound. It builds no overview for them: a branch's view,
-    // its log and its policy are read when a reader asks. A read it could
-    // not make says nothing of it.
+    // Whether the repository has sluice, read as a one-shot overview reads
+    // it; the pass reads each request this host follows into a branch it
+    // does not keep, as it falls due at the host's one bound. It builds no
+    // overview for them: a branch's view, its log and its policy are read
+    // when a reader asks. A read it could not make says nothing of it.
     if let Ok(none) = overview::pass_reads(s, host, clock, pulls, &records, &mut kept.asked) {
         report.no_sluice = none;
     }
-    // What is left in play once the pass ended keeps its repository held
-    // (135; design D6): a branch that cannot be read counts as in play, and
-    // so does a preview to drop.
+    // What is left in play once the pass ended keeps its repository held: a
+    // branch that cannot be read counts as in play, and so does a preview
+    // to drop.
     report.in_play = branches
         .iter()
         .any(|b| report.failed.contains_key(b) || s.in_play(b).unwrap_or(true))
@@ -275,9 +271,9 @@ pub fn pass(
     Ok(report)
 }
 
-/// What the release apart from the passes freed (97, previews-1 101): each
-/// session place whose worktree is gone, each preview nobody can use, and
-/// the words each listing it could not make was refused with.
+/// What the release apart from the passes freed: each session place whose
+/// worktree is gone, each preview nobody can use, and the words each
+/// listing it could not make was refused with.
 #[derive(Debug, Default)]
 pub struct Released {
     pub abandoned: Vec<Abandoned>,
@@ -299,12 +295,12 @@ impl Released {
     }
 }
 
-/// The release `sluice host` runs apart from its passes (97, previews-1
-/// 101): each session place whose worktree is gone and each preview nobody
-/// can use, released by `s`, each taking its own branch's lock, so a long
-/// release holds no round of another branch and no sign of life
-/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`). A
-/// listing it could not make is said with its words, and the next release
+/// The release `sluice host` runs apart from its passes: each session place
+/// whose worktree is gone and each preview nobody can use, released by `s`,
+/// each taking its own branch's lock, so a long release holds no round of
+/// another branch and no sign of life
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`). A listing
+/// it could not make is said with its words, and the next release
 /// tries again.
 pub fn release(s: &Sluice<'_>) -> Released {
     let mut released = Released::default();
@@ -331,12 +327,11 @@ fn lines_of(said: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Whether the repository has work in play (135): a submission queued or
-/// under test or a checkout to release on any branch, read from the
-/// records alone, or a preview to drop, read from the previews' places
-/// and runs, so an idle tick reads it with no process started (129). A
-/// branch whose records cannot be read counts, as do previews that cannot
-/// be listed.
+/// Whether the repository has work in play: a submission queued or under
+/// test or a checkout to release on any branch, read from the records
+/// alone, or a preview to drop, read from the previews' places and runs, so
+/// an idle tick reads it with no process started. A branch whose records
+/// cannot be read counts, as do previews that cannot be listed.
 pub fn in_play(s: &Sluice<'_>) -> bool {
     let branches = match s.seams().state.branches() {
         Ok(branches) => branches.iter().any(|b| s.in_play(b).unwrap_or(true)),
@@ -346,12 +341,13 @@ pub fn in_play(s: &Sluice<'_>) -> bool {
 }
 
 /// How often a branch whose one work is a held landing has its round: a
-/// minute, the pace of a repository with nothing in play (152, record 0124
-/// as amended 2026-11-23; design D3).
+/// minute, the pace of a repository with nothing in
+/// play (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
 pub const HELD_EVERY: std::time::Duration = super::IDLE_ASK;
 
-/// Whether any branch of the repository holds a landing the forge refused
-/// (152; design D3), read from the records alone.
+/// Whether any branch of the repository holds a landing the forge
+/// refused (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`),
+/// read from the records alone.
 pub fn held(s: &Sluice<'_>) -> bool {
     s.seams().state.branches().is_ok_and(|b| {
         b.iter()
@@ -361,8 +357,8 @@ pub fn held(s: &Sluice<'_>) -> bool {
 
 /// Each round of the branches of the repository `s` binds that hold a
 /// landing the forge refused, as a look of a repository with nothing else
-/// in play takes them, once a minute (152, record 0124 as amended
-/// 2026-11-23; design D3). A round that fails is the branch's alone.
+/// in play takes them, once a minute. A round that fails is the
+/// branch's alone.
 pub fn push_held(s: &Sluice<'_>) {
     let Ok(branches) = s.seams().state.branches() else {
         return;
@@ -377,14 +373,12 @@ pub fn push_held(s: &Sluice<'_>) {
 }
 
 /// `sluice step`'s round of `branch`, as the host process runs it between
-/// its passes (rule core.14; design D10): the remote's one ask, its intake
-/// as today, then the round, then what the round sent back of a pull
-/// request shown where it stepped, as a pass's are, so a step reads each
-/// signer's runs as a pass does,
+/// its passes: the remote's one ask, its intake as today, then the round,
+/// then what the round sent back of a pull request shown where it stepped,
+/// as a pass's are, so a step reads each signer's runs as a pass does,
 /// answered as the document `sluice step --json` prints, with what the
-/// round said beside it, each warning its intakes met, once each, which
-/// the step prints on stderr (128; design D26), and the line a step prints
-/// without `--json`.
+/// round said beside it, each warning its intakes met, once each, which the
+/// step prints on stderr, and the line a step prints without `--json`.
 pub fn step(
     s: &Sluice<'_>,
     pulls: &dyn PullRequests,
@@ -392,12 +386,12 @@ pub fn step(
     branch: &str,
 ) -> Result<serde_json::Value> {
     let mut said: Vec<u8> = Vec::new();
-    // 129 (design D10, D17): each remote that keeps branches' records asked
-    // once, first, its signers' runs among it, as a pass asks it; a
-    // refusal is said, and the round reads the remote as last fetched.
+    // Each remote that keeps branches' records asked once, first, its
+    // signers' runs among it, as a pass asks it; a refusal is said, and the
+    // round reads the remote as last fetched.
     let refused = s.seams().state.refresh().err().map(|e| format!("{e:#}"));
-    // 128 (design D26): each cause its intake met, which the step prints
-    // on stderr, every step.
+    // Each cause its intake met, which the step prints on stderr,
+    // every step.
     let mut warnings: Vec<String> = refused.into_iter().collect();
     warnings.extend(
         crate::intake(pulls, s, clock, branch, false, &mut said)

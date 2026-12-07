@@ -1,6 +1,6 @@
-# Written by `sluice init actions`, sluice {{version}} (record 0119; 113):
-# a pull request's head run on each system the pool's runners name, with no
-# secret and no identity token of sluice's. After the checks the run job
+# Written by `sluice init actions`, sluice {{version}}: a pull request's
+# head run on each system the pool's runners name, with no secret and no
+# identity token of sluice's. After the checks the run job
 # leaves room, between its two `# sluice:` lines, for your own steps, which
 # run in the checkout the checks ran in, $SLUICE_CHECKOUT, before it is
 # released. `sluice`'s sign job signs the keys its tree bears out, as on the

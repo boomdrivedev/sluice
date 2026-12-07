@@ -1,6 +1,4 @@
-//! Asks of one key joined to one call (the change
-//! `sluice-host-answers-every-read`, design D5, D10;
-//! `one-read-in-flight@e99acda774d0`).
+//! Asks of one key joined to one call (`one-read-in-flight@e99acda774d0`).
 //!
 //! `Joined<K, V>` is a map from each key to one tokio `watch` channel. The
 //! value of the channel is the newest answer and the generation of the

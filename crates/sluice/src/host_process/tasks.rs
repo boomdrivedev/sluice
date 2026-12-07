@@ -1,6 +1,5 @@
-//! A task for each repository the host process holds (26, 129, 135;
-//! design D5, D7, D14; the change `sluice-host-runs-on-a-tokio-edge`,
-//! design D3).
+//! A task for each repository the host process holds, so each
+//! repository's queues move apart (`each-repositorys-queues-move-apart`).
 //!
 //! Each repository has a scheduler, a tokio task with an inbox and a
 //! `watch` channel of its readings (`tokio-streams-before-rxrust@0b9fc11cda8b`).
@@ -27,13 +26,13 @@
 //! A pass, as a look, asks the repository's remote at every reading where
 //! work is in play, and where nothing is, once a minute at most, a
 //! command's change, a watch's opening and a forecast's second ask having
-//! the next reading ask at once (129 as amended 2026-11-19). The worker is
-//! the repository's one reader on the host, and moves each repository that
-//! the host process holds. After each reading that a follower holds the
-//! repository for, the scheduler sends the repository's overview document
-//! on a `watch` channel (the change `sluice-host-answers-every-read`,
-//! design D6). A panic ends only the worker's thread, and the worker starts again at its
-//! next tick.
+//! the next reading ask at once
+//! (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`). The
+//! worker is the repository's one reader on the host, and moves each
+//! repository that the host process holds. After each reading that a
+//! follower holds the repository for, the scheduler sends the repository's
+//! overview document on a `watch` channel. A panic ends only the worker's
+//! thread, and the worker starts again at its next tick.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -62,32 +61,29 @@ use crate::profiles::{Bound, Stores, Tokens};
 use crate::{Pause, Skipped};
 
 /// How long a host process that ends gives its tasks to finish the round
-/// each is in, and its looks to end (D8).
+/// each is in, and its looks to end.
 pub const FINISH_FOR: Duration = Duration::from_secs(60);
 
 /// What the host process's look found of a repository: whether it has
 /// work in play, read as an idle tick reads it, and the words a remote
-/// refused its ask with (129, 135; design D4, D16).
+/// refused its ask with.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Looked {
     pub in_play: bool,
-    /// 152 (the change `sluice-host-makes-each-change`, design D3): a
-    /// branch holds a landing the forge refused, whose rounds come at the
-    /// minute.
+    /// A branch holds a landing the forge refused, whose rounds come at
+    /// the minute (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
     pub held: bool,
     pub refused: Option<String>,
-    /// The branches it read as last fetched, each with the remote's
-    /// refusal (the change `sluice-host-answers-every-read`, design D3).
+    /// The branches it read as last fetched, each with the remote's refusal.
     pub stale: BTreeMap<String, sluice_seams::ReadRefused>,
-    /// The repository is gone (129; the change
-    /// `a-gone-repository-is-told-as-gone`).
+    /// The repository is gone.
     pub gone: bool,
 }
 
 /// How the host process looks at a repository that no worker holds, and
 /// whether the look asks the repository's remote or reads it as last
-/// fetched (129 as amended 2026-11-19, 135; design D4). It runs on tokio's
-/// pool for blocking work.
+/// fetched (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`).
+/// It runs on tokio's pool for blocking work.
 pub type InPlay = Arc<dyn Fn(&Path, bool) -> Looked + Send + Sync>;
 
 /// A repository's binding, as its worker holds it on one thread.
@@ -95,7 +91,7 @@ pub trait Worker: Send {
     /// Whether work is in play, read as an idle tick reads it.
     fn in_play(&mut self) -> bool;
     /// One pass, which asks the remote where `asks`, at its asker's time
-    /// `at` where it names one (D14), its tick `tick`.
+    /// `at` where it names one, its tick `tick`.
     fn pass(
         &mut self,
         asks: bool,
@@ -119,9 +115,10 @@ pub trait Worker: Send {
 /// task of its own, so neither waits for a pass and no pass waits for
 /// either (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`):
 /// this host's sign of life, on its own clock while the worker holds the
-/// binding (77), and the release of the places nobody can use, one at a
-/// time, begun at each pass (97, previews-1 101). Each is a core call on
-/// tokio's pool for blocking work.
+/// binding, and the release of the places whose working copy is gone, one
+/// at a time, begun at each pass
+/// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`). Each
+/// is a core call on tokio's pool for blocking work.
 pub trait Beside: Send + Sync {
     /// How far apart its signs of life come: half the host's sign-of-life
     /// bound, so another host never sees one stand for the bound while
@@ -143,8 +140,7 @@ pub type Bind = Arc<dyn Fn(&Path) -> Result<Box<dyn Worker>, String> + Send + Sy
 
 /// A repository's overview document, read after a reading that ended at a
 /// moment, and the moment its read began, which orders the documents:
-/// `None` where none could be made (the change
-/// `sluice-host-answers-every-read`, design D6).
+/// `None` where none could be made.
 pub type DocumentRead = Arc<
     dyn Fn(
             PathBuf,
@@ -156,7 +152,7 @@ pub type DocumentRead = Arc<
 >;
 
 /// A repository's documents, as its subscribers receive them: `None`
-/// before the first reading of a holding (design D6).
+/// before the first reading of a holding.
 pub type Documents = watch::Receiver<Option<serde_json::Value>>;
 
 /// How many times the schedulers woke, by what woke them: the measure of
@@ -192,9 +188,9 @@ impl Stamp {
 /// One repository's reading, as the host process marks it: when its last
 /// pass or look began and ended, whether the look made it, what a remote
 /// refused it, when a command last told of a change to the repository,
-/// and when its remote was last asked and whether work was in play then
-/// (129; design D7, D15, D16). It also says whether the scheduler is
-/// busy, a worker holds the repository, or a look is in flight.
+/// and when its remote was last asked and whether work was in play then.
+/// It also says whether the scheduler is busy, a worker holds the
+/// repository, or a look is in flight.
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
     began: Option<Stamp>,
@@ -213,8 +209,7 @@ pub struct Marks {
     stale: BTreeMap<String, sluice_seams::ReadRefused>,
     /// When a command last told of a change, its `serve`.
     told: Option<Stamp>,
-    /// 129 as amended 2026-11-19: when a reading last began that asked the
-    /// repository's remote.
+    /// When a reading last began that asked the repository's remote.
     asked: Option<Stamp>,
     /// Whether the last reading to end found work in play.
     in_play: bool,
@@ -230,22 +225,22 @@ pub struct Marks {
     looking: bool,
     /// A watch made the repository's task and no change noted it: its
     /// readings are looks that ask no remote, and it binds no worker
-    /// (`a-read-of-sluice-changes-nothing`; design D5 of the change
-    /// `a-read-changes-nothing`).
+    /// (`a-read-of-sluice-changes-nothing`).
     unserved: bool,
     /// The number of the last pass whose report went to the followers,
     /// counted from one for each repository: a wait's step that ends the
-    /// wait names it, so the wait says that report first (122, 123).
+    /// wait names it, so the wait says that report first.
     passes: u64,
 }
 
 impl Marks {
-    /// 129 as amended 2026-11-19: whether a reading beginning at `now`
-    /// asks the repository's remote: where none has asked yet, where the
-    /// last reading found work in play, where the last ask began `every`
-    /// ago or longer, and where a command told of a change or something
-    /// called for an ask since the last ask began. Otherwise it reads the
-    /// remote as the last ask fetched it.
+    /// Whether a reading beginning at `now` asks the repository's remote
+    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`):
+    /// where none has asked yet, where the last reading found work in
+    /// play, where the last ask began `every` ago or longer, and where a
+    /// command told of a change or something called for an ask since the
+    /// last ask began. Otherwise it reads the remote as the last ask
+    /// fetched it.
     fn asks(&self, now: Stamp, every: Duration) -> bool {
         let Some(at) = self.asked else {
             return true;
@@ -258,9 +253,9 @@ impl Marks {
 
     /// Whether the reading is current at `now` with `tick`: one that ended
     /// within its tick, or one under way that began within a tick of the
-    /// last one's end (64, 129), and in either case one that began after a
-    /// command last told of a change, so a read after a submit, a
-    /// withdrawal or a branch's removal reads what it changed (D15, D16).
+    /// last one's end, and in either case one that began after a command
+    /// last told of a change, so a read after a submit, a withdrawal or a
+    /// branch's removal reads what it changed.
     fn current(&self, now: Instant, tick: Duration) -> bool {
         if self
             .told
@@ -276,19 +271,17 @@ impl Marks {
     }
 
     /// Whether the reading that last ended ended at or after `asked` and
-    /// began after a command last told of a change, so it reads that
-    /// change (D15, D16).
+    /// began after a command last told of a change, so it reads that change.
     /// Whether the reading that last ended began after a command last told
-    /// of a change: no reading is owed to a read (design D4 of the change
-    /// `a-read-changes-nothing`).
+    /// of a change: no reading is owed to a read
+    /// (`a-read-of-sluice-changes-nothing`).
     fn covers_told(&self) -> bool {
         self.told
             .is_none_or(|t| self.ended_began.is_some_and(|b| b.n > t.n))
     }
 
     /// Whether the kept reading is current at `now` for a read that makes
-    /// none: it covers the last change, and ended `within` ago or later
-    /// (design D4 of the change `a-read-changes-nothing`).
+    /// none: it covers the last change, and ended `within` ago or later.
     fn kept_current(&self, now: Instant, within: Duration) -> bool {
         self.covers_told()
             && self
@@ -298,9 +291,8 @@ impl Marks {
 
     /// What the minute's backstop of a repository with nothing in play
     /// runs from: the last reading that asked its remote; for an unserved
-    /// repository, whose readings ask none, its last reading (design D5 of
-    /// the change `a-read-changes-nothing`). `None` where no such reading
-    /// began, which has the backstop fall at once.
+    /// repository, whose readings ask none, its last reading. `None` where
+    /// no such reading began, which has the backstop fall at once.
     fn backstop_from(&self) -> Option<Stamp> {
         match self.unserved {
             true => self.began,
@@ -329,17 +321,17 @@ impl Marks {
 /// What a scheduler is asked.
 enum Job {
     /// A pass now, answered once it ends, at its asker's time where it
-    /// names one (D14).
+    /// names one.
     Pass(
         oneshot::Sender<Result<Report, String>>,
         Option<chrono::DateTime<chrono::Utc>>,
     ),
-    /// One round of a branch, answered with the step's document (D10).
+    /// One round of a branch, answered with the step's document.
     Step(String, oneshot::Sender<Result<serde_json::Value, String>>),
     /// A command holds the repository: a worker binds it.
     Hold,
     /// A command told of a change, or a freed part is owed to the
-    /// repository: a worker binds it, and passes at once (D13).
+    /// repository: a worker binds it, and passes at once.
     Wake,
     /// A one-shot read: a reading, answered with whether one is made.
     Read(oneshot::Sender<bool>),
@@ -359,7 +351,7 @@ struct Slot {
     /// Where its reports go; `None` for a follower that takes none.
     tx: Option<mpsc::UnboundedSender<Report>>,
     /// Whether a pass began since it came: it is told only of such passes,
-    /// so its first report is of the pass it asked for (D9).
+    /// so its first report is of the pass it asked for.
     armed: bool,
 }
 
@@ -374,7 +366,7 @@ struct Repo {
     jobs: mpsc::UnboundedSender<Job>,
     marks: Arc<watch::Sender<Marks>>,
     followers: Followers,
-    /// The repository's overview document (design D6).
+    /// The repository's overview document.
     documents: Arc<watch::Sender<Option<serde_json::Value>>>,
 }
 
@@ -402,11 +394,11 @@ struct Inner {
     said: Mutex<BTreeMap<PathBuf, String>>,
     bind: Bind,
     look: InPlay,
-    /// Passes are taken only when asked (D14): a freed part wakes nothing,
+    /// Passes are taken only when asked: a freed part wakes nothing,
     /// and every reading asks the remote, as a command's ask.
     asked_only: AtomicBool,
-    /// 129 as amended 2026-11-19: how often a repository with nothing in
-    /// play has its remote asked, at most: the minute's backstop.
+    /// How often a repository with nothing in play has its remote asked,
+    /// at most: the minute's backstop.
     idle_ask: Duration,
     next: AtomicU64,
     /// The host process's tasks, of which the schedulers that run now are
@@ -419,11 +411,10 @@ struct Inner {
     activity: watch::Sender<u64>,
     wakes: Arc<Wakes>,
     runtime: tokio::runtime::Handle,
-    /// How a repository's document is read (design D6).
+    /// How a repository's document is read.
     document: std::sync::OnceLock<DocumentRead>,
     /// Each repository's change in flight, which its worker's passes and
-    /// steps wait out, and which waits out the one in flight (the change
-    /// `sluice-host-makes-each-change`, design D1).
+    /// steps wait out, and which waits out the one in flight.
     changing: Mutex<BTreeMap<PathBuf, Changing>>,
 }
 
@@ -463,13 +454,13 @@ impl Tasks {
     }
 
     /// Read each repository's document with `read` after each reading
-    /// that ends while a follower holds the repository (design D6).
+    /// that ends while a follower holds the repository.
     pub fn documenting(&self, read: DocumentRead) {
         let _ = self.0.document.set(read);
     }
 
     /// `repository`'s documents, its scheduler started where none runs;
-    /// `None` while the tasks stop (design D6).
+    /// `None` while the tasks stop.
     pub fn documents(&self, repository: &Path) -> Option<Documents> {
         self.repo(repository).map(|r| r.documents.subscribe())
     }
@@ -477,8 +468,7 @@ impl Tasks {
     /// What a change to `repository` holds while it is made, which its
     /// worker's passes and steps share: a change waits out the pass in
     /// flight, and no pass begins until the change is made, so a pass
-    /// never takes a lock the change reaches for (the change
-    /// `sluice-host-makes-each-change`, design D1).
+    /// never takes a lock the change reaches for.
     pub fn changing(&self, repository: &Path) -> Changing {
         locked(&self.0.changing)
             .entry(repository.to_path_buf())
@@ -486,7 +476,7 @@ impl Tasks {
             .clone()
     }
 
-    /// The same tasks, passing only when asked (D14).
+    /// The same tasks, passing only when asked.
     pub fn passes_when_asked(self) -> Tasks {
         self.0.asked_only.store(true, Ordering::SeqCst);
         self
@@ -512,8 +502,7 @@ impl Tasks {
         self.repo_as(repository, false)
     }
 
-    /// [`Tasks::repo`], a task it makes marked `unserved` where it says so
-    /// (design D5 of the change `a-read-changes-nothing`).
+    /// [`Tasks::repo`], a task it makes marked `unserved` where it says so.
     fn repo_as(&self, repository: &Path, unserved: bool) -> Option<Repo> {
         let mut repos = locked(&self.0.repos);
         if let Some(r) = repos.get(repository) {
@@ -582,8 +571,9 @@ impl Tasks {
 
     /// A part of the host's bound freed that `repository` is owed: a worker
     /// binds it, where none does, and passes at once, as a `serve` has it,
-    /// so the repository the part is owed to takes it within a moment;
-    /// under passes when asked, nothing passes by itself (D13, D14).
+    /// so the repository the part is owed to takes it within a moment
+    /// (`a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test`);
+    /// under passes when asked, nothing passes by itself.
     pub fn owed(&self, repository: &Path) {
         if self.asked_only() {
             return;
@@ -605,15 +595,15 @@ impl Tasks {
         }
     }
 
-    /// The host process's look at `repository`, a repository in its index
-    /// (129 as amended 2026-11-19, 135; design D4): a reading where no
-    /// worker holds it and its remote is due to be asked, so an idle
-    /// repository costs that one ask a minute alone. A repository whose
-    /// worker could not start is passed by until a command asks for it
-    /// again. The reading runs on tokio's pool for blocking work, so a
-    /// remote that is slow to answer holds neither the loop that accepts
-    /// commands' connections nor another repository's reading (rule
-    /// core.29).
+    /// The host process's look at `repository`, a repository in its index:
+    /// a reading where no worker holds it and its remote is due to be
+    /// asked, so an idle repository costs that one ask a minute alone
+    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`). A
+    /// repository whose worker could not start is passed by until a
+    /// command asks for it again. The reading runs on tokio's pool for
+    /// blocking work, so a remote that is slow to answer holds neither the
+    /// loop that accepts commands' connections nor another repository's
+    /// reading (`each-repositorys-queues-move-apart`).
     pub fn look(&self, repository: &Path) {
         self.send(repository, Job::Look);
     }
@@ -626,9 +616,8 @@ impl Tasks {
     }
 
     /// A command told of a change to `repository`, its `serve`: no reading
-    /// begun before now is current, so the next one-shot read waits for
-    /// one that reads the change (D15, D16), and that reading asks the
-    /// remote at once (129 as amended 2026-11-19).
+    /// begun before now is current, so the next one-shot read waits for one
+    /// that reads the change, and that reading asks the remote at once.
     pub fn told(&self, repository: &Path) {
         if let Some(r) = self.repo(repository) {
             r.marks.send_modify(|m| {
@@ -638,18 +627,17 @@ impl Tasks {
         }
     }
 
-    /// `repository` as a watch follows it (`a-read-of-sluice-changes-nothing`;
-    /// design D5 of the change `a-read-changes-nothing`): its scheduler,
-    /// started where none runs, a task it makes marked unserved, so that it
-    /// binds no worker for the watch and its looks ask no remote, until a
-    /// change notes it.
+    /// `repository` as a watch follows it (`a-read-of-sluice-changes-nothing`):
+    /// its scheduler, started where none runs, a task it makes marked
+    /// unserved, so that it binds no worker for the watch and its looks ask
+    /// no remote, until a change notes it.
     pub fn watched(&self, repository: &Path) {
         drop(self.repo_as(repository, true));
     }
 
     /// A change noted `repository`: its readings ask its remote, and a
     /// follow or work in play binds its worker, as any repository's the
-    /// host serves (design D5 of the change `a-read-changes-nothing`).
+    /// host serves.
     pub fn served(&self, repository: &Path) {
         let repo = locked(&self.0.repos).get(repository).cloned();
         if let Some(r) = repo {
@@ -659,7 +647,7 @@ impl Tasks {
     }
 
     /// The repositories that something follows now, whose files the host
-    /// keeps watching (design D5 of the change `a-read-changes-nothing`).
+    /// keeps watching.
     pub fn followed(&self) -> Vec<PathBuf> {
         locked(&self.0.repos)
             .iter()
@@ -669,10 +657,10 @@ impl Tasks {
     }
 
     /// `repository`'s reading as a one-shot read takes it
-    /// (`a-read-of-sluice-changes-nothing`; design D4 of the change
-    /// `a-read-changes-nothing`): it makes no task and sends no job, so no
-    /// reading begins for it. Where a command's change waits to be read,
-    /// it waits, up to `within`, for a reading that began after the change;
+    /// (`a-read-of-sluice-changes-nothing`): it makes no task and sends no
+    /// job, so no reading begins for it. Where a command's change waits to
+    /// be read, it waits, up to `within`, for a reading that began after
+    /// the change;
     /// otherwise it answers the kept reading at once, current where it
     /// ended within the minute's backstop and `tick`. Where the repository
     /// has no task, it answers that the host has not read it.
@@ -699,37 +687,36 @@ impl Tasks {
     }
 
     /// When a command last told of a change to `repository`, in the order
-    /// of the moments that a read joins by (the change
-    /// `sluice-host-answers-every-read`, design D5).
+    /// of the moments that a read joins by.
     pub fn told_at(&self, repository: &Path) -> Option<Moment> {
         self.marks(repository).told.map(|t| t.n)
     }
 
     /// The next reading of `repository` asks its remote at once, whatever
     /// is in play: a watch opened, a forecast asks a reading afresh, or a
-    /// worker bound the repository afresh (129 as amended 2026-11-19).
+    /// worker bound the repository afresh.
     pub fn due(&self, repository: &Path) {
         if let Some(r) = self.repo(repository) {
             r.marks.send_modify(|m| m.due = Some(Stamp::now()));
         }
     }
 
-    /// 129 (design D16): `repository` read for a one-shot read: answered
-    /// at once where a reading of it is current, one that ended within
-    /// `tick`, or one under way that began within a tick of the last one's
-    /// end. Where none is, the scheduler makes a reading, by the worker's
-    /// pass where one holds the repository and by a look otherwise, and
+    /// `repository` read for a one-shot read: answered at once where a
+    /// reading of it is current, one that ended within `tick`, or one
+    /// under way that began within a tick of the last one's end. Where
+    /// none is, the scheduler makes a reading, by the worker's pass where
+    /// one holds the repository and by a look otherwise, and
     /// this answers when a reading that began after a command last told
     /// of a change ends after the ask, waiting `within` at most, then
     /// answering with the reading as it stands. A reading under way when a
     /// command told of a change is followed by one more, so a read after a
-    /// submit reads what it changed (D15). Where passes are taken only
-    /// when asked, the reading is a look, which runs no round, so a test's
-    /// rounds stay those its commands ask for (D14). With `afresh`, no
-    /// reading is current but one begun after the ask, and that one asks
-    /// the remote: a forecast's second ask, where the first reading lacked
-    /// what it forms from (129 as amended 2026-11-19). A reading made for a
-    /// read asks the remote only where it is due ([`Marks::asks`]).
+    /// submit reads what it changed. Where passes are taken only when
+    /// asked, the reading is a look, which runs no round, so a test's
+    /// rounds stay those its commands ask for. With `afresh`, no reading
+    /// is current but one begun after the ask, and that one asks the
+    /// remote: a forecast's second ask, where the first reading lacked
+    /// what it forms from. A reading made for a read asks the remote only
+    /// where it is due ([`Marks::asks`]).
     pub async fn read(
         &self,
         repository: &Path,
@@ -777,8 +764,7 @@ impl Tasks {
             .unwrap_or_default()
     }
 
-    /// `repository`'s last reading, as a read that it answers takes it
-    /// (the change `sluice-host-answers-every-read`, design D6).
+    /// `repository`'s last reading, as a read that it answers takes it.
     pub fn last_reading(&self, repository: &Path) -> Reading {
         self.marks(repository).answer(true)
     }
@@ -786,8 +772,7 @@ impl Tasks {
     /// The number of `repository`'s last pass whose report went to its
     /// followers, once no reading of it is in flight, waited for up to
     /// `within`: a pass in flight as a wait's step read the records has
-    /// sent its report by then (122, 123). `None` where the repository has
-    /// no task.
+    /// sent its report by then. `None` where the repository has no task.
     pub async fn settled(&self, repository: &Path, within: Duration) -> Option<u64> {
         let repo = self.repo(repository)?;
         let mut marks = repo.marks.subscribe();
@@ -843,7 +828,7 @@ impl Tasks {
     /// `repository`, gone, left the host process's index: its followers
     /// get the document that says so, on the channel they follow, before
     /// its scheduler is let go; its scheduler ends once its work in flight
-    /// ends (design D6). A look after this starts a scheduler of its own,
+    /// ends. A look after this starts a scheduler of its own,
     /// on a channel of its own, which none of them follows.
     pub fn forget(&self, repository: &Path) {
         let repo = locked(&self.0.repos).remove(repository);
@@ -855,7 +840,7 @@ impl Tasks {
 
     /// Every scheduler finishes the reading it is in, lets its worker go
     /// and ends, starting nothing: a newer sluice's hand-over, a signal,
-    /// or a state folder gone (D8). It waits [`FINISH_FOR`] at most.
+    /// or a state folder gone. It waits [`FINISH_FOR`] at most.
     pub async fn stop_all(&self) {
         let running = locked(&self.0.running).clone();
         let _ = tokio::time::timeout(FINISH_FOR, running.stop()).await;
@@ -863,7 +848,7 @@ impl Tasks {
     }
 
     /// Start schedulers again after [`Tasks::stop_all`]: a hand-over whose
-    /// successor did not start (design D20).
+    /// successor did not start.
     pub fn resume(&self) {
         *locked(&self.0.running) = self.0.host.scope();
     }
@@ -885,8 +870,7 @@ impl Handle {
             .map_err(|()| "the repository's task ended".to_string())
     }
 
-    /// A pass now, once it ends, at its asker's time `at` where it names
-    /// one (D14).
+    /// A pass now, once it ends, at its asker's time `at` where it names one.
     pub async fn pass(&self, at: Option<chrono::DateTime<chrono::Utc>>) -> Result<Report, String> {
         let (tx, rx) = oneshot::channel();
         self.send(Job::Pass(tx, at))?;
@@ -911,17 +895,17 @@ impl Handle {
     /// of passes begun after it came. A wait's or a watch's follow asks a
     /// pass at once, so its first report is the host process's pass of
     /// the repository as it stands when it began to follow, whatever its
-    /// timeout (D9), and a wait's opening has that pass ask the remote at
-    /// once, whatever is in play (129 as amended 2026-11-19); a watch's
-    /// calls for no ask, and a watch of an unserved repository has it
-    /// looked at alone (the change `a-read-changes-nothing`, design D5);
-    /// `sluice run` follows the passes as they come.
+    /// timeout, and a wait's opening has that pass ask the remote at once,
+    /// whatever is in play; a watch's calls for no ask, and a watch of an
+    /// unserved repository has it looked at alone
+    /// (`a-read-of-sluice-changes-nothing`); `sluice run` follows the
+    /// passes as they come.
     pub fn follow(&self, kind: FollowKind) -> Follower {
         self.following(kind, true)
     }
 
     /// Follow the repository as [`Handle::follow`] does; where not
-    /// `reports`, no report is kept for the follower (design D6).
+    /// `reports`, no report is kept for the follower.
     pub fn following(&self, kind: FollowKind, reports: bool) -> Follower {
         let (tx, rx) = mpsc::unbounded_channel();
         let tx = reports.then_some(tx);
@@ -935,9 +919,8 @@ impl Handle {
                 jobs: None,
             };
         };
-        // A wait's coming asks the remote at once (the change
-        // `sluice-host-answers-every-read`, design D6); a watch's, a read's,
-        // calls for no ask (the change `a-read-changes-nothing`, design D5).
+        // A wait's coming asks the remote at once; a watch's, a read's,
+        // calls for no ask (`a-read-of-sluice-changes-nothing`).
         if kind == FollowKind::Wait {
             self.tasks.due(&self.repository);
         }
@@ -973,7 +956,7 @@ impl Follower {
     }
 
     /// Its reports, and the follower that keeps the repository followed
-    /// while it lives (design D6).
+    /// while it lives.
     pub fn reports(&mut self) -> mpsc::UnboundedReceiver<Report> {
         let (_, empty) = mpsc::unbounded_channel();
         std::mem::replace(&mut self.rx, empty)
@@ -1102,14 +1085,14 @@ enum Command {
     Step(String, oneshot::Sender<Result<serde_json::Value, String>>),
 }
 
-/// One repository's scheduler (D3).
+/// One repository's scheduler.
 struct Scheduler {
-    /// The repository's overview document (design D6).
+    /// The repository's overview document.
     documents: Arc<watch::Sender<Option<serde_json::Value>>>,
     /// When the read of the newest document sent began: a read that began
     /// before it sends nothing, whenever it ends.
     sent: Arc<Mutex<Option<Moment>>>,
-    /// When the scheduler last began a read of the document (design D6).
+    /// When the scheduler last began a read of the document.
     documented: Option<Moment>,
     /// When something last told of a change that a document can show: a
     /// file event, a command's pass or step, a follower's opening, a wake
@@ -1143,9 +1126,9 @@ struct Scheduler {
     wants_worker: bool,
     reading_due: bool,
     in_play: bool,
-    /// 152 (the change `sluice-host-makes-each-change`, design D3): the
-    /// last reading found a landing the forge refused held, whose rounds
-    /// come at the minute's backstop and keep the host process.
+    /// The last reading found a landing the forge refused held, whose
+    /// rounds come at the minute's backstop and keep the host process
+    /// (`rounds-alone-push-a-held-landing-once-a-minute-at-most`).
     held: bool,
     last_pass: Option<Instant>,
     stopping: bool,
@@ -1217,7 +1200,7 @@ impl Scheduler {
             }
         }
         // A repository gone, whatever ended its scheduler: its followers
-        // get the document that says so (design D6).
+        // get the document that says so.
         if crate::profiles::repository_gone(&self.repository) {
             self.gone();
         }
@@ -1246,13 +1229,12 @@ impl Scheduler {
 
     /// Whether a worker holds the repository, or binds it now: the host
     /// process's look and a file event read neither, as the worker reads
-    /// it (D14; `an_event_during_a_binding_starts_no_reading_where_passes_are_asked`).
+    /// it (`an_event_during_a_binding_starts_no_reading_where_passes_are_asked`).
     fn holds_or_binds(&self) -> bool {
         self.worker.is_some() || matches!(self.flight, Some(Flight::Bind(..)))
     }
 
-    /// Whether a watch made the repository's task and no change noted it
-    /// (design D5 of the change `a-read-changes-nothing`).
+    /// Whether a watch made the repository's task and no change noted it.
     fn unserved(&self) -> bool {
         self.marks.borrow().unserved
     }
@@ -1276,7 +1258,7 @@ impl Scheduler {
         }
         let every = tick(self.watched());
         // An unserved repository takes no pass: its tick runs from its last
-        // look's end (design D5 of the change `a-read-changes-nothing`).
+        // look's end.
         let last = match self.unserved() {
             true => self.marks.borrow().ended.map(|e| e.at),
             false => self.last_pass,
@@ -1333,7 +1315,7 @@ impl Scheduler {
             locked(&s.tasks.0.refused).remove(&s.repository);
         };
         // A job that can come of a change, or make one, has the document
-        // read after the next reading (design D6).
+        // read after the next reading.
         if matches!(
             job,
             Job::Pass(..) | Job::Step(..) | Job::Wake | Job::Event | Job::Follow(_)
@@ -1352,8 +1334,7 @@ impl Scheduler {
             Job::Hold => {
                 started(self);
                 // A handle of an unserved repository, a watch's, binds no
-                // worker; a change notes the repository before it asks
-                // (design D5 of the change `a-read-changes-nothing`).
+                // worker; a change notes the repository before it asks.
                 if !self.unserved() {
                     self.wants_worker = true;
                 }
@@ -1367,7 +1348,7 @@ impl Scheduler {
             }
             Job::Read(reply) => {
                 // A reading in flight that began after a command last told
-                // of a change answers the read as it ends (D15, D16).
+                // of a change answers the read as it ends.
                 let m = self.marks.borrow().clone();
                 let in_flight =
                     self.looking.is_some() || matches!(self.flight, Some(Flight::Pass { .. }));
@@ -1381,9 +1362,8 @@ impl Scheduler {
             Job::Event => {
                 // While work is in play the worker passes at its tick, and
                 // where passes are taken only when asked, a worker's
-                // repository is read only at an ask (D14). A worker that
-                // binds holds it so too: its binding reads it where work is
-                // in play.
+                // repository is read only at an ask. A worker that binds
+                // holds it so too: its binding reads it where work is in play.
                 let held = self.holds_or_binds() && (self.in_play || self.asked_only());
                 if !held && !(self.worker.is_none() && self.refused()) {
                     self.reading_due = true;
@@ -1401,8 +1381,7 @@ impl Scheduler {
             }
             Job::Follow(kind) => {
                 // A watch of an unserved repository binds no worker: its
-                // readings are looks (design D5 of the change
-                // `a-read-changes-nothing`).
+                // readings are looks.
                 if !(kind == FollowKind::Watch && self.unserved()) {
                     self.wants_worker = true;
                 }
@@ -1412,7 +1391,7 @@ impl Scheduler {
             }
             Job::Unfollowed => {
                 // A repository held again is read afresh: no document of
-                // this holding is sent to the next follower (design D6).
+                // this holding is sent to the next follower.
                 if !self.followed() {
                     self.documents.send_replace(None);
                 }
@@ -1422,7 +1401,7 @@ impl Scheduler {
 
     /// Whether the reading that ended now, having found work in play where
     /// `in_play` and having asked the repository's remote where `asked`,
-    /// can show the followers what their document does not (design D6):
+    /// can show the followers what their document does not:
     /// none was read for this holding yet, work was in play as the reading
     /// began or as it ended, it asked the remote, or something told of a
     /// change since the last document's read began. A reading a timer
@@ -1443,9 +1422,8 @@ impl Scheduler {
     /// Read the repository's document after a reading that ended now, once
     /// for all of its followers, where a follower holds the repository, a
     /// receiver takes its documents and the reading can show a change
-    /// ([`Scheduler::shows_change`]), and send
-    /// it where it changed in a part other than its time (design D6). It
-    /// names its tick (64, 129).
+    /// ([`Scheduler::shows_change`]), and send it where it changed in a
+    /// part other than its time. It names its tick.
     fn document(&mut self, in_play: bool, asked: bool) {
         if !self.followed()
             || self.documents.receiver_count() == 0
@@ -1478,7 +1456,7 @@ impl Scheduler {
 
     /// The repository is gone: its followers get the document that says
     /// so, in the words its last read failed with where it failed, and it
-    /// is held no longer (design D6).
+    /// is held no longer.
     fn gone(&self) {
         send_gone(&self.documents, &self.sent, &self.repository);
     }
@@ -1571,9 +1549,10 @@ impl Scheduler {
         self.flight = Some(Flight::Bind(rx, WorkerLink { work, join }));
     }
 
-    /// Its reading begins now (D7, D16): whether it asks the repository's
-    /// remote, decided and marked as it begins (129 as amended
-    /// 2026-11-19), and whether work is in play as it begins.
+    /// Its reading begins now: whether it asks the repository's remote,
+    /// decided and marked as it begins
+    /// (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`), and
+    /// whether work is in play as it begins.
     fn begin_reading(&mut self) -> bool {
         self.began_in_play = self.in_play || self.held;
         let asked_only = self.asked_only();
@@ -1582,8 +1561,8 @@ impl Scheduler {
         self.marks.send_modify(|m| {
             let now = Stamp::now();
             m.began = Some(now);
-            // An unserved repository's reading asks no remote (design D5 of
-            // the change `a-read-changes-nothing`).
+            // An unserved repository's reading asks no remote
+            // (`a-read-of-sluice-changes-nothing`).
             asks = !m.unserved && (asked_only || m.asks(now, idle_ask));
             if asks {
                 m.asked = Some(now);
@@ -1593,7 +1572,7 @@ impl Scheduler {
     }
 
     /// Its reading ends now, having found work in play where `in_play`,
-    /// a look having made it where `looked` (D16). Where it `asked` the
+    /// a look having made it where `looked`. Where it `asked` the
     /// remote, its words are the remote's refusal, `refused`, or none; a
     /// reading that asked nothing keeps the last ask's.
     fn end_reading(
@@ -1618,7 +1597,7 @@ impl Scheduler {
         });
     }
 
-    /// A pass by the worker, its followers armed (D9).
+    /// A pass by the worker, its followers armed.
     fn pass(
         &mut self,
         at: Option<chrono::DateTime<chrono::Utc>>,
@@ -1644,10 +1623,9 @@ impl Scheduler {
     }
 
     /// A reading due during a step is a look made beside the step, so a
-    /// read during a long step is answered once the look ends (the change
-    /// `sluice-host-answers-every-read`, design D3); where passes are taken
-    /// only when asked, so is one due during any work of the worker's lane
-    /// that is no reading (D14).
+    /// read during a long step is answered once the look ends; where
+    /// passes are taken only when asked, so is one due during any work of
+    /// the worker's lane that is no reading.
     fn look_beside(&mut self) {
         let beside = match &self.flight {
             Some(Flight::Step { .. }) => true,
@@ -1680,9 +1658,8 @@ impl Scheduler {
                 self.worker = Some(link);
                 locked(&self.tasks.0.refused).remove(&self.repository);
                 locked(&self.tasks.0.said).remove(&self.repository);
-                // 129 as amended 2026-11-19: a binding that has asked
-                // nothing lists the branches on a remote by asking it, so
-                // its first pass asks.
+                // A binding that has asked nothing lists the branches on a
+                // remote by asking it, so its first pass asks.
                 self.marks.send_modify(|m| m.due = Some(Stamp::now()));
                 self.changed = Some(Moment::now());
                 if self.asked_only() {
@@ -1695,7 +1672,7 @@ impl Scheduler {
             Landed::Bound(Err(_), _)
                 if self.followed() && crate::profiles::repository_gone(&self.repository) =>
             {
-                // The repository is gone: held no longer (design D6).
+                // The repository is gone: held no longer.
                 self.wants_worker = false;
                 self.ended = true;
                 self.gone();
@@ -1729,9 +1706,9 @@ impl Scheduler {
                 let mut report = report;
                 self.in_play = report.as_ref().map_or(true, |r| r.in_play && !r.no_sluice);
                 self.held = report.as_ref().is_ok_and(|r| r.held);
-                // 122, 123: the report, numbered, goes to the followers
-                // before the reading's end is marked, so a step that waits
-                // for the reading's end finds the report sent.
+                // The report, numbered, goes to the followers before the
+                // reading's end is marked, so a step that waits for the
+                // reading's end finds the report sent.
                 let mut sent = None;
                 if let Ok(r) = report.as_mut() {
                     let n = self.marks.borrow().passes + 1;
@@ -1771,7 +1748,7 @@ impl Scheduler {
             },
             Landed::Looked(looked, _) if looked.gone => {
                 // A look that found the repository gone: held no longer,
-                // whatever reading went before it (design D6).
+                // whatever reading went before it.
                 self.wants_worker = false;
                 self.ended = true;
                 self.gone();
@@ -1788,8 +1765,7 @@ impl Scheduler {
                 self.in_play = looked.in_play;
                 self.held = looked.held;
                 // An unserved repository's work binds no worker: it is
-                // looked at again at its tick (design D5 of the change
-                // `a-read-changes-nothing`).
+                // looked at again at its tick.
                 if looked.in_play && !self.refused() && !self.stopping && !self.unserved() {
                     self.wants_worker = true;
                 }
@@ -1815,7 +1791,7 @@ impl Scheduler {
 }
 
 /// Send `doc` to a repository's followers, where any follows and it
-/// changed in a part other than its time (design D6). A document whose
+/// changed in a part other than its time. A document whose
 /// read `began` before the read of the newest document `sent` is older
 /// than it, and is not sent: the reads of one repository's documents end
 /// in any order, and its followers get them in the order of the state
@@ -1823,7 +1799,7 @@ impl Scheduler {
 /// is gone, is always the newest.
 /// Send `repository`'s followers on `documents` the document that says it
 /// is gone: the error its last read sent, where one did, else words of its
-/// own, marked `gone` (design D6).
+/// own, marked `gone`.
 fn send_gone(
     documents: &watch::Sender<Option<serde_json::Value>>,
     sent: &Mutex<Option<Moment>>,
@@ -1903,8 +1879,10 @@ async fn worker(
             return WorkerEnd::LetGo;
         }
     };
-    // 77: the binding's sign of life, on its own clock for as long as the
-    // worker holds the binding, whatever a pass takes.
+    // The binding's sign of life, on its own clock for as long as the
+    // worker holds the binding, whatever a pass takes, so no claim of this
+    // host lapses while it lives
+    // (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`).
     let beside = held.beside();
     let keeping = CancellationToken::new();
     // A worker that panics ends its keeper too.
@@ -1918,8 +1896,10 @@ async fn worker(
         let Some(work) = inbox.recv().await else {
             break WorkerEnd::LetGo;
         };
-        // 97, previews-1 101: each pass begins a release apart from it,
-        // where none is under way, which the pass waits for in no way.
+        // Each pass begins a release of the places whose working copy is
+        // gone apart from it, where none is under way, which the pass waits
+        // for in no way
+        // (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
         if let (Work::Pass { .. }, Some(apart)) = (&work, &beside) {
             if apart.begin_release() {
                 let (tasks, apart) = (scope.clone(), apart.clone());
@@ -1968,11 +1948,11 @@ async fn worker(
     end
 }
 
-/// 77 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`): show
-/// this host's sign of life through `alive` at each of its own intervals,
-/// half the bound apart from one start to the next, on tokio's clock,
-/// until `stop`. A show that panics is logged, and the next comes at its
-/// time.
+/// Show this host's sign of life through `alive` at each of its own
+/// intervals, half the bound apart from one start to the next, on tokio's
+/// clock, until `stop`, so no claim of this host lapses while it lives
+/// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`). A show
+/// that panics is logged, and the next comes at its time.
 async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationToken) {
     let mut next = Instant::now() + alive.alive_every();
     loop {
@@ -1995,7 +1975,7 @@ async fn keep_alive(tasks: Resident, alive: Arc<dyn Beside>, stop: CancellationT
 /// The host's settings as the host process holds them, and how many
 /// changes of them it took up: each repository's worker binds afresh at
 /// the start of its next pass once the count moves, so no pass runs under
-/// two settings (135; record 0107; rules core.14, core.54; design D19).
+/// two settings (`host-settings-apply-from-the-next-round`).
 pub struct Settings {
     taken: AtomicU64,
     instance: Mutex<Instance>,
@@ -2032,8 +2012,7 @@ impl Settings {
 /// How a repository's worker binds it in the host process: its own
 /// binding, of the host's settings as `settings` holds them, its
 /// identity's tokens held in the host process's `tokens`, holding its
-/// parts of `room`, passing at each ask of its scheduler (design D5, D14,
-/// D19; record 0108 as amended 2026-11-19).
+/// parts of `room`, passing at each ask of its scheduler.
 pub fn repository_bind(
     room: Shared,
     asked_only: bool,
@@ -2069,8 +2048,7 @@ pub fn open_dir(common: &Path) -> PathBuf {
     }
 }
 
-/// How long a worker waits between its passes while work is in play (64,
-/// 129).
+/// How long a worker waits between its passes while work is in play.
 fn tick(watched: bool) -> Duration {
     Duration::from_secs(if watched { 1 } else { 3 })
 }
@@ -2092,11 +2070,11 @@ struct RepositoryWorker {
     bound: Arc<Bound>,
     /// What the worker does beside its passes, sharing its binding.
     apart: Arc<Apart>,
-    /// 129: each policy read, by revision, kept across the worker's passes,
-    /// and read once more under a binding made afresh (record 0107).
+    /// Each policy read, by revision, kept across the worker's passes, and
+    /// read once more under a binding made afresh.
     policies: sluice_core::Policies,
     /// In a test's host process, a pass's time moves on by its tick as a
-    /// waiting command's does (design D14).
+    /// waiting command's does.
     skipped: Skipped,
     clock: TokioClock,
     task: Task,
@@ -2143,8 +2121,8 @@ impl RepositoryWorker {
             skipped: Skipped::new(tick(false)),
             clock: TokioClock::new(),
         };
-        // 87: a host whose config names a system it is not claims no run
-        // here.
+        // A host whose config names a system it is not claims no run here
+        // (`a-run-is-taken-only-by-its-system-and-a-listed-key`).
         if let Err(e) =
             sluice_of(&worker.bound, &worker.policies, &worker.clock).check_host_systems()
         {
@@ -2156,9 +2134,10 @@ impl RepositoryWorker {
         Ok(worker)
     }
 
-    /// D19: a pass, or a step, under settings the host process took up
-    /// since this binding was made binds afresh first, its reader's lock,
-    /// followers and parts kept, as `Task` and the room hold them.
+    /// A pass, or a step, under settings the host process took up since
+    /// this binding was made binds afresh first, its reader's lock,
+    /// followers and parts kept, as `Task` and the room hold them
+    /// (`host-settings-apply-from-the-next-round`).
     /// Settings that do not bind here leave it on its binding.
     fn bind_afresh(&mut self) {
         let (now, instance) = self.settings.current();
@@ -2210,7 +2189,7 @@ impl Worker for RepositoryWorker {
         tick: Duration,
     ) -> Result<Report, String> {
         self.bind_afresh();
-        // D14: the pass's time is its asker's where it names one, so two
+        // The pass's time is its asker's where it names one, so two
         // waits asking passes move it no faster than one; else it moves on
         // by its tick after the pass.
         if let (true, Some(at)) = (self.asked_only, at) {
@@ -2220,15 +2199,15 @@ impl Worker for RepositoryWorker {
             true => &self.skipped,
             false => &self.clock,
         };
-        // 77, 97, previews-1 101: its rounds keep the sign of life they
-        // show, and release nothing the release apart from them releases.
+        // Its rounds keep the sign of life they show, and release nothing
+        // the release apart from them releases.
         let s = sluice_of(&self.bound, &self.policies, clock)
             .showing(&self.apart.alive)
             .releasing_apart();
         let _ = tick;
         // What the release apart freed since the last pass; where passes
         // are taken only when asked, the pass releases first itself, the
-        // host having no clock of its own beside its passes (D14).
+        // host having no clock of its own beside its passes.
         let released = match self.asked_only {
             true => {
                 let _one = locked(&self.apart.one_release);
@@ -2258,9 +2237,8 @@ impl Worker for RepositoryWorker {
             true => &self.skipped,
             false => &self.clock,
         };
-        // 97, previews-1 101: a step's round releases what it finds, as
-        // `sluice step` says, one release at a time with the release apart
-        // from the passes.
+        // A step's round releases what it finds, as `sluice step` says, one
+        // release at a time with the release apart from the passes.
         let _one = locked(&self.apart.one_release);
         let s = sluice_of(&self.bound, &self.policies, clock).showing(&self.apart.alive);
         let answer =
@@ -2282,7 +2260,7 @@ impl Worker for RepositoryWorker {
     }
 
     /// Where passes are taken only when asked, nothing: the host has no
-    /// clock of its own beside its passes there (D14).
+    /// clock of its own beside its passes there.
     fn beside(&self) -> Option<Arc<dyn Beside>> {
         match self.asked_only {
             true => None,
@@ -2301,15 +2279,15 @@ struct Apart {
     bound: Mutex<Arc<Bound>>,
     /// Half the sign-of-life bound of the binding's settings.
     every: Mutex<Duration>,
-    /// 77: the sign of life the worker's rounds last showed.
+    /// The sign of life the worker's rounds last showed.
     alive: SignOfLife,
     /// Whether the last pass or step ended with work in play, and how many
     /// times a round had shown the sign of life by then.
     ended: Mutex<(bool, u64)>,
     /// A release apart from the passes is under way.
     releasing: AtomicBool,
-    /// 97: one release at a time: the one apart from the passes, or a
-    /// step's round's.
+    /// One release at a time: the one apart from the passes, or a step's
+    /// round's.
     one_release: Mutex<()>,
     /// What the releases freed since a pass last told it.
     released: Mutex<Released>,
@@ -2330,7 +2308,7 @@ impl Apart {
         }
     }
 
-    /// Half the sign-of-life bound of `bound`'s settings (77).
+    /// Half the sign-of-life bound of `bound`'s settings.
     fn half(bound: &Bound) -> Duration {
         bound.peer().alive / 2
     }
@@ -2370,9 +2348,9 @@ impl Beside for Apart {
         *locked(&self.every)
     }
 
-    /// 77: the sign of life its rounds last showed, shown again while the
-    /// work it keeps is in play; a show that fails is logged, and the next
-    /// comes at its time.
+    /// The sign of life its rounds last showed, shown again while the work
+    /// it keeps is in play; a show that fails is logged, and the next comes
+    /// at its time.
     fn show_alive(&self) {
         if !self.live() {
             return;
@@ -2394,8 +2372,9 @@ impl Beside for Apart {
             .is_ok()
     }
 
-    /// 97, previews-1 101: the places whose worktree is gone and the
-    /// previews nobody can use, released apart from the passes.
+    /// The places whose worktree is gone and the previews nobody can use,
+    /// released apart from the passes
+    /// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
     fn release(&self) {
         struct Ends<'a>(&'a AtomicBool);
         impl Drop for Ends<'_> {
@@ -2432,9 +2411,8 @@ impl Drop for Apart {
 
 /// `common`'s binding, of the settings `instance`: its parts held of the
 /// host's room, its results from the host process's index, its tokens the
-/// host process's (design D12, D17; record 0108 as amended 2026-11-19), and
-/// each write of its records committed to its drive's store among
-/// `stores` (the change `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+/// host process's, and each write of its records committed to its drive's
+/// store among `stores` (`each-tool-keeps-its-own-store-for-each-drive`).
 fn bind(
     common: &Path,
     room: &Shared,
@@ -2875,8 +2853,7 @@ mod tests {
         }
     }
 
-    /// host-events, "An idle host process on a paused clock"
-    /// (`tokio-streams-before-rxrust@0b9fc11cda8b`): a scheduler with
+    /// `tokio-streams-before-rxrust@0b9fc11cda8b`: a scheduler with
     /// nothing in play, its clock paused and moved ten minutes, woke once a
     /// minute for the backstop's timer and once for the end of the reading
     /// it started, and for no poll and no job.
@@ -2908,9 +2885,10 @@ mod tests {
         });
     }
 
-    /// host-events, "Three idle repositories for a minute": with no event
-    /// and no command, each repository the host process holds is read once
-    /// in the minute after its start, at the minute's backstop.
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`:
+    /// with no event and no command, each of three idle repositories the
+    /// host process holds is read once in the minute after its start, at
+    /// the minute's backstop.
     #[test]
     fn three_idle_repositories_are_read_once_a_minute() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -2941,9 +2919,9 @@ mod tests {
         });
     }
 
-    /// 26, 135 (design D5): a worker that panics ends its own thread alone,
-    /// and is bound again at its next tick; another repository's worker
-    /// passes meanwhile.
+    /// `each-repositorys-queues-move-apart`: a worker that panics ends its
+    /// own thread alone, and is bound again at its next tick; another
+    /// repository's worker passes meanwhile.
     #[test]
     fn a_worker_that_panics_is_bound_again_at_its_next_tick() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -2976,11 +2954,10 @@ mod tests {
         });
     }
 
-    /// 77 (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`;
-    /// the fix `a-hosts-sign-of-life-keeps-its-own-clock`): while a pass
-    /// waits ten minutes on a release or a round, the worker shows this
-    /// host's sign of life on its own clock, half the bound apart, once a
-    /// minute; once the worker lets its binding go, it shows none.
+    /// `a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`: while a
+    /// pass waits ten minutes on a release or a round, the worker shows
+    /// this host's sign of life on its own clock, half the bound apart,
+    /// once a minute; once the worker lets its binding go, it shows none.
     #[test]
     fn a_long_pass_keeps_the_hosts_sign_of_life_on_its_own_clock() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3020,9 +2997,9 @@ mod tests {
         });
     }
 
-    /// 97, previews-1 101 (the fix `a-hosts-sign-of-life-keeps-its-own-clock`):
-    /// each pass begins a release apart from it, one at a time; a release
-    /// that waits holds no pass, and the pass after it ends begins the next.
+    /// Each pass begins a release of the places whose working copy is gone
+    /// apart from it, one at a time; a release that waits holds no pass,
+    /// and the pass after it ends begins the next.
     #[test]
     fn a_release_apart_from_the_passes_holds_none_of_them() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3058,8 +3035,8 @@ mod tests {
         });
     }
 
-    /// 26 (`each-repositorys-queues-move-apart@10fb57a9adb7`,
-    /// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`): a
+    /// `each-repositorys-queues-move-apart@10fb57a9adb7`,
+    /// `a-branch-that-cannot-be-read-is-refused-alone@c8d236d40181`: a
     /// repository whose `main` has a policy sluice refuses holds no round
     /// of another repository. Its pass passes `main` by in the refusal's
     /// words and keeps its work in play; the other's pass and a round of
@@ -3210,9 +3187,10 @@ mod tests {
         });
     }
 
-    /// D13, D14: a part of the host's bound that frees has the repository
-    /// it is owed to, one waiting with none under test, pass at once; under
-    /// passes when asked, nothing passes by itself.
+    /// `a-freed-part-goes-to-the-repository-with-the-fewest-runs-under-test`:
+    /// a part of the host's bound that frees has the repository it is owed
+    /// to, one waiting with none under test, pass at once; under passes
+    /// when asked, nothing passes by itself.
     #[test]
     fn a_freed_part_wakes_the_repository_it_is_owed_to() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3254,10 +3232,10 @@ mod tests {
         });
     }
 
-    /// 129 (design D16): a read is answered once a reading of its
-    /// repository is current: one ended within its tick at once; with none,
-    /// a look's or the worker's next pass's, its refusal named; under passes
-    /// when asked, from a look, though a worker holds the repository.
+    /// A read is answered once a reading of its repository is current: one
+    /// ended within its tick at once; with none, a look's or the worker's
+    /// next pass's, its refusal named; under passes when asked, from a look,
+    /// though a worker holds the repository.
     #[test]
     fn a_read_is_answered_once_a_reading_is_current() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3292,7 +3270,7 @@ mod tests {
             assert_eq!(fakes.seen.looks(&repo).len(), 2);
 
             // With a worker holding it, its next pass is the reading: a wait's
-            // follow asks a pass of its own first (D9), which asks the remote,
+            // follow asks a pass of its own first, which asks the remote,
             // as a binding made afresh has asked nothing yet.
             let _held = tasks.handle(&repo).follow(FollowKind::Wait);
             // The bind's own pass and the follow's are one pass, or two where
@@ -3309,8 +3287,8 @@ mod tests {
             let read = tasks.read(&repo, tick, within, false).await;
             assert!(read.current, "{read:?}");
             // Nothing in play and the remote asked within the minute: the pass
-            // asked nothing, and the last ask's refusal stands (129 as amended
-            // 2026-11-19).
+            // asked nothing, and the last ask's refusal stands
+            // (`a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`).
             assert_eq!(
                 read.refused.as_deref(),
                 Some("origin: 503 Service Unavailable")
@@ -3339,13 +3317,13 @@ mod tests {
         });
     }
 
-    /// 129 (design D14, D16): where passes are taken only when asked, a
-    /// file event or the host's look at its index while a worker binds the
-    /// repository starts no reading, as none starts while a worker holds
-    /// it: the repository is read only at an ask. A look that such an
-    /// event started, held up, was under way and had begun within a tick
-    /// of the last reading's end, so it counted as current, and a read
-    /// after it was answered at once from the reading before
+    /// Where passes are taken only when asked, a file event or the host's
+    /// look at its index while a worker binds the repository starts no
+    /// reading, as none starts while a worker holds it: the repository is
+    /// read only at an ask. A look that such an event started, held up,
+    /// was under way and had begun within a tick of the last reading's end,
+    /// so it counted as current, and a read after it was answered at once
+    /// from the reading before
     /// (`a_status_beside_a_slow_look_reads_as_held_and_says_so`, #187 on
     /// main, 2026-11-27: answered in 35 ms).
     #[test]
@@ -3411,10 +3389,10 @@ mod tests {
         });
     }
 
-    /// 129 (design D15, D16): a reading begun before a command told of a
-    /// change, its `serve`, is not current, so the next read reads the
-    /// change, by a look under passes when asked; the look's answer says
-    /// the look made it, which wrote no reader's document.
+    /// A reading begun before a command told of a change, its `serve`, is
+    /// not current, so the next read reads the change, by a look under
+    /// passes when asked; the look's answer says the look made it, which
+    /// wrote no reader's document.
     #[test]
     fn a_read_after_a_change_reads_it() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3441,12 +3419,11 @@ mod tests {
         });
     }
 
-    /// 129 (design D15, D16): a look under way when a command told of a
-    /// change, the look a host process makes of its index as it starts,
-    /// that ends after a read was asked, is not that read's answer: the
-    /// read's trigger during it makes one more look, and the read answers
-    /// from the look begun after the change, so the next read is answered
-    /// at once.
+    /// A look under way when a command told of a change, the look a host
+    /// process makes of its index as it starts, that ends after a read was
+    /// asked, is not that read's answer: the read's trigger during it makes
+    /// one more look, and the read answers from the look begun after the
+    /// change, so the next read is answered at once.
     #[test]
     fn a_reading_under_way_when_told_is_read_again() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3472,12 +3449,11 @@ mod tests {
         });
     }
 
-    /// reader-tick, "An idle tick starts no process" (129, 135; design
-    /// D4): the host process's look binds no worker for a repository with
-    /// nothing in play, binds one for a repository with work, and passes by
-    /// one whose worker could not start, saying why once for each cause,
-    /// until a command asks for it, which binds it again and says nothing
-    /// more where the cause is the same.
+    /// `an-idle-tick-starts-no-process`: the host process's look binds no
+    /// worker for a repository with nothing in play, binds one for a
+    /// repository with work, and passes by one whose worker could not start,
+    /// saying why once for each cause, until a command asks for it, which
+    /// binds it again and says nothing more where the cause is the same.
     #[test]
     fn a_look_binds_a_worker_only_where_work_is_in_play() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3558,9 +3534,8 @@ mod tests {
     const IDLE_ASK_TEST: Duration = Duration::from_secs(61);
 
     /// Tasks that pass only when asked, each document read giving the
-    /// next of `docs` with the moment it began (the change
-    /// `sluice-host-answers-every-read`, design D6), how many documents
-    /// were read, and what moves at each read.
+    /// next of `docs` with the moment it began, how many documents were
+    /// read, and what moves at each read.
     fn documented(kit: &Kit, docs: Vec<serde_json::Value>) -> (Tasks, Arc<AtomicUsize>, Moved) {
         let tasks = Fakes::default().tasks(kit).passes_when_asked();
         let read = Arc::new(AtomicUsize::new(0));
@@ -3593,8 +3568,8 @@ mod tests {
             .expect("the repository's documents");
     }
 
-    /// design D6: a document that changed only in its time, `at`, is not
-    /// sent: a subscriber's receiver does not wake for it.
+    /// A document that changed only in its time, `at`, is not sent: a
+    /// subscriber's receiver does not wake for it.
     #[test]
     fn a_document_that_changed_only_its_time_wakes_no_receiver() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3628,10 +3603,8 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A repository removed as a round writes in
-    /// it" (the change `a-gone-repository-is-told-as-gone`): no worker
-    /// holds a repository, and its look finds it gone: its documents say it
-    /// is gone, and nothing binds it.
+    /// No worker holds a repository, and its look finds it gone: its
+    /// documents say it is gone, and nothing binds it.
     #[test]
     fn a_look_that_finds_the_repository_gone_says_so() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3665,8 +3638,7 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A client that reads nothing for ten
-    /// seconds" (design D6): three passes each change the document while a
+    /// `one-read-in-flight`: three passes each change the document while a
     /// subscriber reads nothing; the next document it reads is the newest,
     /// and the two older ones never reach it.
     #[test]
@@ -3695,12 +3667,10 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A read that ends after a newer one" (the
-    /// change `overviews-reach-a-subscriber-in-order`): three passes each
-    /// read the document, and the first read ends last, as a read does on
-    /// a host under load. Its older document is not sent after the newer
-    /// ones, and a subscriber gets the documents in the order of their
-    /// state.
+    /// Three passes each read the document, and the first read ends last,
+    /// as a read does on a host under load. Its older document is not sent
+    /// after the newer ones, and a subscriber gets the documents in the
+    /// order of their state.
     #[test]
     fn a_document_read_that_ends_late_is_not_sent_after_a_newer_one() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3768,12 +3738,11 @@ mod tests {
         });
     }
 
-    /// resident-reads, "A read past its bound is answered from the last
-    /// state" (the change `sluice-host-answers-every-read`, design D4): a
-    /// read whose reading does not end within `read_for()` is answered as
-    /// not current, with when the last reading ended, so `sluice host`
-    /// answers from the state it last kept. The look holds the paused clock
-    /// while it runs; the test moves the clock past the bound.
+    /// A read past its bound is answered from the last state: a read whose
+    /// reading does not end within `read_for()` is answered as not current,
+    /// with when the last reading ended, so `sluice host` answers from the
+    /// state it last kept. The look holds the paused clock while it runs;
+    /// the test moves the clock past the bound.
     #[test]
     fn a_read_past_its_bound_answers_from_the_held_state() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3818,14 +3787,13 @@ mod tests {
         });
     }
 
-    /// reader-tick, "A remote's records are asked for once a minute where
-    /// nothing is in play" (129 as amended 2026-11-19): the look at an
-    /// idle repository asks its remote, and is not taken again until a
-    /// minute after that ask; a one-shot read within the minute reads it by
-    /// a look that asks nothing, keeping the last ask's refusal; a
-    /// command's change, a forecast's second ask and the minute's end each
-    /// have the next reading ask. Under passes when asked, every reading
-    /// asks.
+    /// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`: the
+    /// look at an idle repository asks its remote, and is not taken again
+    /// until a minute after that ask; a one-shot read within the minute
+    /// reads it by a look that asks nothing, keeping the last ask's
+    /// refusal; a command's change, a forecast's second ask and the
+    /// minute's end each have the next reading ask. Under passes when
+    /// asked, every reading asks.
     #[test]
     fn an_idle_repositorys_remote_is_asked_once_a_minute() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3890,11 +3858,10 @@ mod tests {
         });
     }
 
-    /// reader-tick, "A remote's records are asked for once a minute where
-    /// nothing is in play" (129 as amended 2026-11-19): a worker's pass
-    /// asks the remote where the last reading found work in play, at a
-    /// watch's opening and after a command's change, and otherwise not
-    /// within the minute.
+    /// `a-remote-is-asked-once-a-tick-and-an-idle-one-once-a-minute`: a
+    /// worker's pass asks the remote where the last reading found work in
+    /// play, at a watch's opening and after a command's change, and
+    /// otherwise not within the minute.
     #[test]
     fn a_pass_asks_where_work_is_in_play_or_a_watch_opens() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -3949,12 +3916,11 @@ mod tests {
         });
     }
 
-    /// host-process, "Each repository's queues are moved apart" (135;
-    /// rule core.29): a look whose read of one repository waits on its
-    /// remote holds no other repository's look or worker and no command,
-    /// and counts as the process busy until it ends, when it binds that
-    /// repository's worker where work is in play. A second look while the
-    /// first reads joins one reading after it.
+    /// `each-repositorys-queues-move-apart`: a look whose read of one
+    /// repository waits on its remote holds no other repository's look or
+    /// worker and no command, and counts as the process busy until it ends,
+    /// when it binds that repository's worker where work is in play. A
+    /// second look while the first reads joins one reading after it.
     #[test]
     fn a_slow_look_holds_no_command_and_no_other_look() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4003,8 +3969,8 @@ mod tests {
         });
     }
 
-    /// D3: many triggers while a reading is in flight make one more reading
-    /// after it, and no third.
+    /// `one-read-in-flight`: many triggers while a reading is in flight make
+    /// one more reading after it, and no third.
     #[test]
     fn triggers_during_a_reading_make_one_more() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4036,12 +4002,12 @@ mod tests {
         });
     }
 
-    /// 122, 123 (design D9): a follower is told of each pass begun after it
-    /// came, each report kept for it while it reads none, so a command that
-    /// followed before it submitted hears of the pass its submit started
-    /// however late it reads; a pass that ended before it came is not
-    /// told. The pass's number is the one its report carries, which a
-    /// wait's step that ends the wait names once no reading is in flight.
+    /// A follower is told of each pass begun after it came, each report
+    /// kept for it while it reads none, so a command that followed before
+    /// it submitted hears of the pass its submit started however late it
+    /// reads; a pass that ended before it came is not told. The pass's
+    /// number is the one its report carries, which a wait's step that ends
+    /// the wait names once no reading is in flight.
     #[test]
     fn a_follower_is_told_of_each_pass_begun_after_it_came() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4064,12 +4030,10 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A repository removed as a round writes in
-    /// it" (the change `a-gone-repository-is-told-as-gone`): a worker that
-    /// finds its repository gone at its next work is held no longer, and
-    /// its followers get the document that says the repository is gone. A
-    /// git folder made again at the repository's path by a round that
-    /// writes its records there holds no repository.
+    /// A worker that finds its repository gone at its next work is held no
+    /// longer, and its followers get the document that says the repository
+    /// is gone. A git folder made again at the repository's path by a round
+    /// that writes its records there holds no repository.
     #[test]
     fn a_worker_that_finds_its_repository_gone_says_so() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4107,10 +4071,10 @@ mod tests {
         });
     }
 
-    /// host-events, "Another process writes the records" (D4; design D6 of
-    /// `sluice-host-answers-every-read`): a file event under a repository
-    /// that no worker holds has it read, and its followers get the document
-    /// read after that reading, with no command and no timer.
+    /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop`:
+    /// another process writes the records, and a file event under a
+    /// repository that no worker holds has it read; its followers get the
+    /// document read after that reading, with no command and no timer.
     #[test]
     fn an_event_has_the_repository_read_for_its_followers() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4151,12 +4115,11 @@ mod tests {
         });
     }
 
-    /// resident-reads, "A read makes no reading of its own"
-    /// (`a-read-of-sluice-changes-nothing`; design D4 of the change
-    /// `a-read-changes-nothing`): a one-shot read of a repository the host
-    /// holds no task of makes none, and says the host has not read it; one
-    /// of a repository whose last reading covers every change is answered
-    /// from that reading at once, current, and no reading begins for it.
+    /// `a-read-of-sluice-changes-nothing`: a one-shot read of a repository
+    /// the host holds no task of makes none, and says the host has not read
+    /// it; one of a repository whose last reading covers every change is
+    /// answered from that reading at once, current, and no reading begins
+    /// for it.
     #[test]
     fn a_kept_reading_makes_no_reading_and_no_task() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4188,11 +4151,10 @@ mod tests {
         });
     }
 
-    /// resident-reads, "A read after a change" (design D4 of the change
-    /// `a-read-changes-nothing`): a read that comes after a command told
-    /// of a change waits for a reading that began after the change, which
-    /// the read does not start, and is answered from it; with none within
-    /// its bound, it is answered as not current.
+    /// `a-read-of-sluice-changes-nothing`: a read that comes after a command
+    /// told of a change waits for a reading that began after the change,
+    /// which the read does not start, and is answered from it; with none
+    /// within its bound, it is answered as not current.
     #[test]
     fn a_kept_reading_waits_for_a_changes_reading() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4229,12 +4191,10 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A watch of a repository no change noted"
-    /// (design D5 of the change `a-read-changes-nothing`): a watch of a
-    /// repository that a watch made the task of, with work in play, has
-    /// it looked at alone, each look asking no remote, and binds no worker;
-    /// once a change notes it, its work binds the worker and its readings
-    /// ask the remote.
+    /// `a-read-of-sluice-changes-nothing`: a watch of a repository that a
+    /// watch made the task of, with work in play, has it looked at alone,
+    /// each look asking no remote, and binds no worker; once a change notes
+    /// it, its work binds the worker and its readings ask the remote.
     #[test]
     fn a_watch_of_an_unserved_repository_takes_looks_alone() {
         kit::run(crate::kit_setup(), |kit| async move {
@@ -4273,8 +4233,8 @@ mod tests {
         });
     }
 
-    /// resident-subscriptions, "A watch's folder is read each second" holds
-    /// only while work is in play (`an-idle-tick-starts-no-process@a6aea1a5c1c6`,
+    /// A watch's folder is read each second only while work is in play
+    /// (`an-idle-tick-starts-no-process@a6aea1a5c1c6`,
     /// `residents-learn-of-change-from-events-and-poll-once-a-minute-as-a-backstop@93e1b76a8138`):
     /// a watch of a repository no change noted, with nothing in play, has
     /// it looked at as the watch opens, then once at the minute's

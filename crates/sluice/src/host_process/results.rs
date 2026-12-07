@@ -1,14 +1,13 @@
-//! The host process's results index, one for each repository it holds
-//! (69, 129; design D17; record 0093 as amended 2026-11-13). It reads the
-//! repository's results log from the byte offset it last read, the whole
-//! log again where the file shrank or was replaced, and each signer's ref
-//! by entry, a blob not yet seen verified once with the key the asking
-//! branch's policy lists for its signer and kept by blob, signer and key
-//! digest, as the records profile keeps them for a command. Lines are kept
-//! by key, combination and task, so an ask is answered from them with no
-//! line of the log read again, however long the log grows. It lives for
-//! the host process's life; nothing it keeps decides anything between
-//! steps, and nothing takes a result away (69, 109; rule core.14).
+//! The host process's results index, one for each repository it holds. It
+//! reads the repository's results log from the byte offset it last read,
+//! the whole log again where the file shrank or was replaced, and each
+//! signer's ref by entry, a blob not yet seen verified once with the key
+//! the asking branch's policy lists for its signer and kept by blob, signer
+//! and key digest, as the records profile keeps them for a command. Lines
+//! are kept by key, combination and task, so an ask is answered from them
+//! with no line of the log read again, however long the log grows. It lives
+//! for the host process's life; nothing it keeps decides anything between
+//! steps, and nothing takes a result away.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -29,8 +28,8 @@ pub trait SignerRef {
     fn signer(&self) -> &str;
 
     /// A digest of the key the asking branch's policy lists for the
-    /// signer, which tells it from another key the signer is listed with
-    /// elsewhere (78; rule core.22).
+    /// signer, which tells it from another key the signer is listed
+    /// with elsewhere.
     fn digest(&self) -> &str;
 
     /// Each entry of the ref as last fetched: its path and its blob's id,
@@ -46,8 +45,8 @@ pub trait SignerRef {
 }
 
 /// The index of one repository's results, `Send + Sync` behind its mutex:
-/// shared by the repository's task and the connection threads that answer
-/// `results` (design D15, D17).
+/// shared by the repository's task and the connection threads that
+/// answer `results`.
 pub struct Index(Mutex<Inner>);
 
 struct Inner {
@@ -140,8 +139,8 @@ impl Lines {
 /// The host process's index of the results log at `log`, made at its
 /// first ask and kept for the process's life: one for each log of each
 /// repository it holds, the repository's own and each remote's replays,
-/// shared by the repository's task and the connection threads that answer
-/// `results` (design D17).
+/// shared by the repository's task and the connection threads that
+/// answer `results`.
 pub fn of(log: &Path) -> Arc<Index> {
     static INDEXES: OnceLock<Mutex<BTreeMap<PathBuf, Arc<Index>>>> = OnceLock::new();
     let mut all = INDEXES
@@ -170,8 +169,8 @@ impl Index {
     /// The lines `ask` names, one JSON document per line: the host's own,
     /// read from the log where it was last read to, then each signer's of
     /// `signed`, read from its ref by entry, a blob first seen with a key
-    /// verified once with it, in the order `signed` gives them (78; rule
-    /// core.22). An ask for nothing reads nothing.
+    /// verified once with it, in the order `signed` gives them. An ask for
+    /// nothing reads nothing.
     pub fn answer(&self, ask: &ResultAsk, signed: &[&dyn SignerRef]) -> Result<Vec<u8>> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
@@ -316,9 +315,9 @@ mod tests {
         String::from_utf8(index.answer(&ResultAsk::every(), &[]).unwrap()).unwrap()
     }
 
-    /// 69 (design D17): a result appended is read from where the log was
-    /// last read to, and a line not yet whole waits for its end; lines are
-    /// answered by key, combination and task.
+    /// A result appended is read from where the log was last read to, and a
+    /// line not yet whole waits for its end; lines are answered by key,
+    /// combination and task.
     #[test]
     fn a_result_appended_is_read_from_the_offset() {
         crate::in_kit(|kit, _| {
@@ -377,8 +376,8 @@ mod tests {
         })
     }
 
-    /// 69 (design D17): a log that shrank, or that another file replaced,
-    /// is read whole again, and no line of the one before is answered.
+    /// A log that shrank, or that another file replaced, is read whole
+    /// again, and no line of the one before is answered.
     #[test]
     fn a_log_replaced_is_read_whole_again() {
         crate::in_kit(|kit, _| {
@@ -451,11 +450,11 @@ mod tests {
         }
     }
 
-    /// 78 (design D17; rule core.22): a blob is verified once for each key
-    /// it is read with: asked again with the same key, nothing is verified
-    /// again; with another key the signer is listed with elsewhere, each
-    /// blob is verified with that key, once; one that does not verify is
-    /// left out, and not verified with its key again.
+    /// A blob is verified once for each key it is read with: asked again
+    /// with the same key, nothing is verified again; with another key the
+    /// signer is listed with elsewhere, each blob is verified with that
+    /// key, once; one that does not verify is left out, and not verified
+    /// with its key again.
     #[test]
     fn a_blob_is_verified_once_for_each_key() {
         crate::in_kit(|kit, _| {

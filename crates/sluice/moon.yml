@@ -17,17 +17,15 @@ dependsOn: [seams, core, fakes, store, forge, forge-fake]
 # Each task that runs the crate's tests runs them under tests/leaks.sh, as
 # `e2e` does: a test process that a signal ended ran no drop, and a host
 # process it started runs on in a session of its own. The script stops it
-# and fails the task (the change `a-test-stops-the-hosts-it-starts`,
-# design D3).
+# and fails the task (`a-leaked-child-fails-its-test`).
 tasks:
   # Everything but the tests that start a sandbox (`sandbox` task) and the
   # bounds on speed (`speed` task).
   test:
     script: "sh tests/leaks.sh cargo nextest run -p sluice -E 'not test(sandbox) and not test(speed)'"
     # The flake module's rendered files, which a unit test reads as sluice
-    # reads the host's settings (record 0098), and the module's options,
-    # whose `prefixes` a unit test holds to the scrub's GitHub token
-    # prefixes (record 0108), among them.
+    # reads the host's settings, and the module's options, whose `prefixes`
+    # a unit test holds to the scrub's GitHub token prefixes, among them.
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/plugins/sluice/skills/**/*', '/e2e/check.sh', '/nix/tests/files/**/*', '/nix/modules/options.nix', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     tags: [cargo-test, check-fast]
     options: {runFromWorkspaceRoot: true}
@@ -70,12 +68,14 @@ tasks:
     inputs: ['/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/schema/**/*', '/crates/sluice-fakes/**/*', '/crates/sluice-forge/**/*', '/crates/sluice-forge-fake/**/*', '/Cargo.toml', '/Cargo.lock', '/.config/nextest.toml', '/devenv.nix', '/devenv.lock']
     env: {CARGO_TARGET_DIR: 'target/speed'}
     options: {runFromWorkspaceRoot: true}
-  # S1 to S4 through wt submit on scratch repositories: the check-e2e tier.
+  # Heads that land in order, conflict, fail, and land once formed again
+  # without a failed one, through wt submit on scratch repositories, as
+  # e2e/e2e.sh drives them: the check-e2e tier.
   # It reads the tools it drives from outside the tree, so it never replays.
   e2e:
     command: 'sh tests/leaks.sh bash e2e/check.sh'
     # What check.sh builds and drives: without them, a change to e2e/ would
-    # keep a key that passed before it (15).
+    # keep a key that passed before it.
     inputs: ['/e2e/**/*', '/tests/leaks.sh', '/crates/sluice/**/*', '/crates/sluice-seams/**/*', '/crates/sluice-core/**/*', '/crates/sluice-store/**/*', '/crates/sluice-forge/**/*', '/schema/**/*', '/Cargo.toml', '/Cargo.lock', '/devenv.nix', '/devenv.lock']
     tags: [check-e2e]
     env: {CARGO_TARGET_DIR: 'target/e2e'}

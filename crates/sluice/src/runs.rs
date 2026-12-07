@@ -1,15 +1,14 @@
 //! A check run under a supervisor: one process group in a place, held to
 //! a time limit, ended with everything it started, and its result written
-//! where a later step reads it (32, 60, 66; rule core.10;
-//! `docs/plans/phase-1-integrations.md` section 4).
+//! where a later step reads it.
 //!
-//! A step holds nothing between steps (rule core.14) and exits while a run
-//! takes minutes, so the step does not wait for the run. [`Runs::start`]
-//! has `sluice supervise <run dir>` started, which outlives the step, runs
-//! the command as the leader of a new process group through its `Direct`,
-//! ends the group with its grace when its time runs out, kills what is
-//! left of it once the command exits, and writes `result.json` last.
-//! [`Runs::state`] reads what it wrote.
+//! A step holds nothing between steps outside the records, and exits
+//! while a run takes minutes, so the step does not wait for the run.
+//! [`Runs::start`] has `sluice supervise <run dir>` started, which
+//! outlives the step, runs the command as the leader of a new process
+//! group through its `Direct`, ends the group with its grace when its time
+//! runs out, kills what is left of it once the command exits, and writes
+//! `result.json` last. [`Runs::state`] reads what it wrote.
 //!
 //! In `sluice host`, the supervisor is a child of the host process, which
 //! its edge starts through its `Children`
@@ -24,10 +23,10 @@
 //!   request.json   what to run; written before the supervisor starts
 //!   lock           held by the supervisor for its whole life; its pid
 //!   started        when the supervisor started: the run's own start,
-//!                  written before it holds `lock` (record 0122; design D3)
+//!                  written before it holds `lock`
 //!   pgid           the command's process group, once it is spawned
 //!   out.log        the command's stdout and stderr
-//!   out.times      when out.log grew: `<length> <time>` a line (ADR 0042)
+//!   out.times      when out.log grew: `<length> <time>` a line
 //!   result.json    how it ended; written last, by rename
 //!   release.log    the release command's stdout and stderr
 //!   released       the release command finished; written last
@@ -38,37 +37,37 @@
 //!                  not ready when the command started
 //! ```
 //!
-//! A request may name a watch (139; design D5 of the change
-//! `a-check-its-executor-refused-has-no-outcome`): a command run beside
-//! the run's, in a process group of its own, which keeps what only a
-//! process running through the run can see. The command starts once the
-//! watch has written its first line to `watch.out`; a watch that exits
-//! first, or writes none within ten seconds, is ended and said in
-//! `watch-error`, and the command starts all the same, so a watch never
-//! holds a run back. It is given a second after the run's group has
-//! ended for what is still on its way, then ended, and [`Runs::end`] ends
-//! a watch left alive whether or not its run has ended (rule core.10).
+//! A request may name a watch: a command run beside the run's, in a
+//! process group of its own, which keeps what only a process running
+//! through the run can see, such as what a sandbox refused the run. The
+//! command starts once the watch has written its first line to
+//! `watch.out`; a watch that exits first, or writes none within ten
+//! seconds, is ended and said in `watch-error`, and the command starts
+//! all the same, so a watch never holds a run back. It is given a second
+//! after the run's group has ended for what is still on its way, then
+//! ended, and [`Runs::end`] ends a watch left alive whether or not its
+//! run has ended.
 //!
-//! A session's place (session-runs-1 clauses 89, 94) keeps a directory
-//! per run, `.runs/<place, flat>/<n>/`, a fresh `n` for each, named
-//! `<place>#<n>` by [`Runs::next_run`]: a run is never cleared into
-//! another, so nothing is released between runs, and
-//! [`Runs::remove_all`] ends them all and runs the release command once.
+//! A session's place keeps a directory per run, `.runs/<place, flat>/<n>/`,
+//! a fresh `n` for each, named `<place>#<n>` by [`Runs::next_run`]: a run
+//! is never cleared into another, so nothing is released between runs,
+//! and [`Runs::remove_all`] ends them all and runs the release command
+//! once.
 //!
-//! A request may carry a release command (ADR 0016): what removes the
-//! things the run handed to another process to keep, which ending its
-//! group does not reach. It runs once the run's group has ended, as the
-//! run did, in a group of its own held to the run's time limit, before
-//! the run's directory is removed; a release that fails is an error, and
-//! is run again by the next removal. A release command whose working copy
-//! is gone is never started there (123): [`Runs::release_gone`] runs the
-//! one a place's last run stored, once, in the directory it is given, and
+//! A request may carry a release command: what removes the things the run
+//! handed to another process to keep, which ending its group does not
+//! reach. It runs once the run's group has ended, as the run did, in a
+//! group of its own held to the run's time limit, before the run's
+//! directory is removed; a release that fails is an error, and is run
+//! again by the next removal. A release command whose working copy is gone
+//! is never started there: [`Runs::release_gone`] runs the one a place's
+//! last run stored, once, in the directory it is given, and
 //! [`Runs::discard`] and [`Runs::discard_all`] end and remove a place's
 //! runs, running no release.
 //!
 //! This module names no tool: the runners and executors in `profiles`
 //! say what to run, and the place seam's profiles end a place's run
-//! through [`Runs::end`] before they remove the place (34).
+//! through [`Runs::end`] before they remove the place.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -92,7 +91,7 @@ pub struct Request {
     /// The command's whole environment; nothing of the supervisor's own
     /// reaches it.
     pub env: BTreeMap<String, String>,
-    /// The run's time limit, in seconds (66).
+    /// The run's time limit, in seconds.
     pub limit: Option<u64>,
     /// How long a group asked to end has before it is killed, in seconds.
     #[serde(default = "default_grace")]
@@ -102,22 +101,21 @@ pub struct Request {
     #[serde(default)]
     pub meta: serde_json::Value,
     /// The release command, run with the same `cwd` and `env` once the
-    /// run has ended, when its place is released (ADR 0016).
+    /// run has ended, when its place is released.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release: Option<Vec<String>>,
     /// A command run beside the run's, with the same `cwd` and `env`, from
-    /// before the command starts until a second after its group has ended
-    /// (139; design D5).
+    /// before the command starts until a second after its group has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<Vec<String>>,
 }
 
 /// How long a watch has to write its first line before the run's command
-/// starts without it (design D5).
+/// starts without it.
 const WATCH_READY: Duration = Duration::from_secs(10);
 
 /// How long a watch is given after the run's group has ended, for what is
-/// still on its way to it (design D5).
+/// still on its way to it.
 const WATCH_AFTER: Duration = Duration::from_secs(1);
 
 fn default_grace() -> u64 {
@@ -131,7 +129,7 @@ pub struct Ended {
     pub exit: Option<i32>,
     /// The signal that ended the command, when one did.
     pub signal: Option<i32>,
-    /// The run hit its time limit and was ended (66).
+    /// The run hit its time limit and was ended.
     pub timed_out: bool,
     /// The command could not be started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -150,14 +148,14 @@ impl Ended {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunState {
     /// Its supervisor was started and its start is not yet heard: it
-    /// reads as going, and its files are read only once it is (the change
-    /// `sluice-runs-on-the-residents-skeleton`, design "The core answers
-    /// that a run's supervisor starts").
+    /// reads as going, and its files are read only once it is, so the core
+    /// never waits on a start
+    /// (`a-residents-core-stays-synchronous-behind-a-tokio-edge`).
     Starting,
     Running,
     Finished(Ended),
     /// The supervisor stopped without a result, its group ended, or the
-    /// run's directory is gone (60).
+    /// run's directory is gone.
     Lost,
 }
 
@@ -204,12 +202,11 @@ impl std::fmt::Debug for dyn Processes {
 /// end its checks with their own grace and let its run go.
 pub const STOP_GRACE: Duration = Duration::from_secs(15);
 
-/// What starts a run's supervisor (the change
-/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
-/// a run's supervisor starts"): the core never blocks on a start in
-/// `sluice host`, whose edge starts it and tells the run's scheduler how
-/// it went; a pool's job starts it through its `Direct` and waits until it
-/// holds the run. A unit test gives a fake.
+/// What starts a run's supervisor: the core never blocks on a start in
+/// `sluice host` (`a-residents-core-stays-synchronous-behind-a-tokio-edge`),
+/// whose edge starts it and tells the run's scheduler how it went; a pool's
+/// job starts it through its `Direct` and waits until it holds the run. A
+/// unit test gives a fake.
 pub trait Supervisors: Send + Sync {
     /// Start `call`, the supervisor of the run `name` in `dir`, which has
     /// `within` to hold the run, on the clock of `processes`. Fails where
@@ -357,9 +354,7 @@ pub const HELD: &str = "held";
 /// A supervisor that the edge started, as the edge hears of it: its word
 /// that it holds its run, its end, and its end asked. Its form for `sluice
 /// host` is a child of the host's children. A unit test gives a fake, so
-/// what the edge decides is proven with no process started (the change
-/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that a
-/// run's supervisor starts, and the edge starts it").
+/// what the edge decides is proven with no process started.
 pub trait Started: Send + 'static {
     /// Whether it said that it holds its run: false where its output ended
     /// first.
@@ -536,15 +531,13 @@ struct Starting {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// The supervisors of `sluice host` (the change
-/// `sluice-runs-on-the-residents-skeleton`, design "The core answers that
-/// a run's supervisor starts, and the edge starts it"): the core gives each
-/// call to the edge and returns at once. A task of the host's `runs` scope
-/// starts it through `starts`, with the grace [`STOP_GRACE`], and hears its
-/// start once it says that it holds its run. It tells the run's scheduler
-/// how the start went, and holds the supervisor for its whole run. A run
-/// whose supervisor failed to start ends with the words of its start; one
-/// whose supervisor the host's stop ended has no result.
+/// The supervisors of `sluice host`: the core gives each call to the edge
+/// and returns at once. A task of the host's `runs` scope starts it through
+/// `starts`, with the grace [`STOP_GRACE`], and hears its start once it
+/// says that it holds its run. It tells the run's scheduler how the start
+/// went, and holds the supervisor for its whole run. A run whose supervisor
+/// failed to start ends with the words of its start; one whose supervisor
+/// the host's stop ended has no result.
 pub struct EdgeSupervisors<S: Starts = HostChildren> {
     starts: Arc<S>,
     runs: weir_resident::tasks::Tasks,
@@ -719,9 +712,8 @@ impl Runs {
     }
 
     /// End every run of the session's place `place`, run the release
-    /// command once, from its last run's request, and remove them all
-    /// (session-runs-1 clauses 94, 95; ADR 0016). Nothing when it has
-    /// none.
+    /// command once, from its last run's request, and remove them all.
+    /// Nothing when it has none.
     pub fn remove_all(&self, place: &str) -> Result<()> {
         self.remove_all_with(place, ReleaseWith::LastRun)
     }
@@ -760,8 +752,8 @@ impl Runs {
         remove_dir(&parent)
     }
 
-    /// 123: end every run of the session's place `place` and remove them
-    /// all, running no release command.
+    /// End every run of the session's place `place` and remove them all,
+    /// running no release command.
     pub fn discard_all(&self, place: &str) -> Result<()> {
         assert!(is_session(place), "{place} is no session's place");
         self.end_all(place)?;
@@ -804,8 +796,8 @@ impl Runs {
     /// process group of its own, which ends with its owner
     /// (`workers-end-with-their-owner@292e869158d6`), and the run reads as
     /// starting until its start is heard. A pool's job starts it through
-    /// its `Direct`, and never in a session of its own (the change
-    /// `sluice-host-runs-a-sessions-checks`; `nothing-detached@f807c7f5fcea`).
+    /// its `Direct`, and never in a session of its own
+    /// (`nothing-detached@f807c7f5fcea`).
     pub fn start(&self, name: &str, request: &Request) -> Result<()> {
         let dir = self.dir(name);
         if session_run(name).is_none() && dir.join("request.json").exists() {
@@ -862,14 +854,13 @@ impl Runs {
 
     /// The run of the place `name`. One whose directory holds no request,
     /// its place released or the directory gone, stopped before it
-    /// reported: it is lost, as one whose supervisor stopped is (60), and
-    /// no one reading it fails for it. [`Runs::start`] writes the request
-    /// first, so a run started reads as going until it ends.
-    ///
-    /// 60, 114, record 0122 (design D8): a run is finished only once its
-    /// supervisor has let go of it, its group ended and `result.json`
-    /// written last: while a supervisor holds it, it goes, whatever its
-    /// directory holds, so no report of it is read before its end.
+    /// reported: it is lost, as one whose supervisor stopped is, and no one
+    /// reading it fails for it. [`Runs::start`] writes the request first,
+    /// so a run started reads as going until it ends.
+    /// A run is finished only once its supervisor has let go of it, its
+    /// group ended and `result.json` written last: while a supervisor holds
+    /// it, it goes, whatever its directory holds, so no report of it is
+    /// read before its end.
     pub fn state(&self, name: &str) -> Result<RunState> {
         let dir = self.dir(name);
         if !dir.join("request.json").exists() {
@@ -890,12 +881,12 @@ impl Runs {
         Ok(RunState::Lost)
     }
 
-    /// Record 0122 (design D3): whether a run was started for the place
-    /// `name`, and its own start, read from the supervisor's own files and
-    /// running nothing: `None` where none was, its directory holding no
-    /// request. The start is the one the supervisor noted as it started
-    /// the command, or its result's, or when its output first grew; for a
-    /// run whose supervisor never noted one, when its request was written.
+    /// Whether a run was started for the place `name`, and its own start,
+    /// read from the supervisor's own files and running nothing: `None`
+    /// where none was, its directory holding no request. The start is the
+    /// one the supervisor noted as it started the command, or its result's,
+    /// or when its output first grew; for a run whose supervisor never
+    /// noted one, when its request was written.
     pub fn found(&self, name: &str) -> Result<Option<String>> {
         let dir = self.dir(name);
         let request = dir.join("request.json");
@@ -924,9 +915,9 @@ impl Runs {
         ))
     }
 
-    /// ADR 0042: when the output of the run of the place `name` grew,
-    /// as its length then and the time, oldest first; none for a run
-    /// whose supervisor noted none.
+    /// When the output of the run of the place `name` grew, as its length
+    /// then and the time, oldest first; none for a run whose supervisor
+    /// noted none.
     pub fn times(&self, name: &str) -> Result<Vec<(u64, String)>> {
         let path = self.dir(name).join(TIMES);
         let text = match std::fs::read_to_string(&path) {
@@ -952,8 +943,9 @@ impl Runs {
 
     /// End the run of the place `name`, if one is left: its group, when
     /// no result says it was ended already, and its watch, whose group is
-    /// ended wherever it is alive, whether or not the run has ended
-    /// (design D5; rule core.10). Nothing when there is no run.
+    /// ended wherever it is alive, whether or not the run has ended, so
+    /// nothing of a lost supervisor outlives its place. Nothing when there
+    /// is no run.
     pub fn end(&self, name: &str) -> Result<()> {
         let dir = self.dir(name);
         // A supervisor still held, as one still starting, ends with its
@@ -988,9 +980,8 @@ impl Runs {
 
     /// End the run of the place `name`, which is no session's, and run its
     /// release command, as [`Runs::remove`] does, keeping its directory:
-    /// what ends after the release command (record 0121) finds the run as
-    /// it stood, and a [`Runs::remove`] after it runs the release command
-    /// no second time.
+    /// what ends after the release command finds the run as it stood, and
+    /// a [`Runs::remove`] after it runs the release command no second time.
     pub fn release_keeping(&self, name: &str) -> Result<()> {
         self.end(name)?;
         let dir = self.dir(name);
@@ -1000,7 +991,7 @@ impl Runs {
 
     /// End the run of the place `name`, which is no session's, as
     /// [`Runs::discard`] does, running no release command and keeping its
-    /// directory for the [`Runs::discard`] after it (record 0121).
+    /// directory for the [`Runs::discard`] after it.
     pub fn end_keeping(&self, name: &str) -> Result<()> {
         self.end(name)?;
         self.let_go(
@@ -1009,7 +1000,7 @@ impl Runs {
         )
     }
 
-    /// 123: end the run of the place `name` and remove its directory, as
+    /// End the run of the place `name` and remove its directory, as
     /// [`Runs::remove`] does, running no release command: how a place
     /// whose working copy is gone, or whose release's failure was
     /// accepted, is freed.
@@ -1023,13 +1014,15 @@ impl Runs {
         remove_dir(&dir)
     }
 
-    /// 123: end the runs of the place `name`, then run once, in `cwd`, the
+    /// End the runs of the place `name`, then run once, in `cwd`, the
     /// release command its last run that stored one stored, with the
     /// environment stored with it, as a release is run: how a place whose
-    /// working copy is gone is released. Its toolchain is not entered
-    /// again: the command reads what the run captured of it. `false` when
-    /// no run stored one, or its release finished already; an error says
-    /// how it failed. The runs stay, for [`Runs::discard`].
+    /// working copy is gone is released
+    /// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
+    /// Its toolchain is not entered again: the command reads what the run
+    /// captured of it. `false` when no run stored one, or its release
+    /// finished already; an error says how it failed. The runs stay, for
+    /// [`Runs::discard`].
     pub fn release_gone(&self, name: &str, cwd: &Path) -> Result<bool> {
         let until = self.processes.now() + Duration::from_secs(30);
         let dirs = if is_session(name) && session_run(name).is_none() {
@@ -1073,8 +1066,9 @@ impl Runs {
             .expect("a stored release names its command");
         let cwd = match cwd {
             Some(c) => c,
-            // 123: a place whose working copy is gone is released only
-            // through `release_gone`, never in a fallback.
+            // A place whose working copy is gone is released only
+            // through `release_gone`, never in a fallback
+            // (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
             None if !request.cwd.is_dir() => bail!(
                 "the release command of {} was not run: its working copy no longer exists",
                 request.cwd.display()
@@ -1326,9 +1320,9 @@ pub fn supervise(dir: &Path) -> Result<()> {
 /// Hold the run in `dir` by its lock, for the whole of its run, through
 /// `system`.
 pub(crate) fn hold(dir: &Path, system: &mut dyn Supervising) -> Result<()> {
-    // Record 0122 (design D3): the run's own start, written before the
-    // supervisor holds the run, so whoever finds the run held, its start
-    // returned among them, finds when it began.
+    // The run's own start, written before the supervisor holds the run, so
+    // whoever finds the run held, its start returned among them, finds when
+    // it began.
     let started = match std::fs::read_to_string(dir.join("started")) {
         Ok(at) if !at.trim().is_empty() => at.trim().to_string(),
         _ => {
@@ -1389,7 +1383,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
             ended: system.noted(),
         });
     };
-    // Design D5: the watch is ready, or said, before the command starts.
+    // The watch is ready, or said, before the command starts.
     let mut watch = match request.watch.as_deref() {
         Some(argv) if !argv.is_empty() => start_watch(dir, &request, argv, system)?,
         _ => None,
@@ -1442,13 +1436,14 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         }
         times.note(false, system);
         // A watch ended from outside is looked at at once, so what is left
-        // of its group is gone for whoever ended it (rule core.10).
+        // of its group is gone for whoever ended it.
         if let Some(w) = watch.as_mut() {
             let _ = w.try_wait();
         }
         system.pause(Duration::from_millis(100));
     }
-    // Every run ends its group, so nothing it started outlives it (32):
+    // Every run ends its group, so nothing it started outlives it
+    // (`nothing-started-in-a-candidates-place-outlives-it`):
     // checks that ended by themselves had what was left of their group
     // killed as their end was looked at, and the rest are ended with
     // their grace.
@@ -1466,8 +1461,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
         }
         return Ok(());
     }
-    // Design D5: a second for reports still on their way, then the watch
-    // is ended.
+    // A second for reports still on their way, then the watch is ended.
     if let Some(w) = watch.as_mut() {
         let until = system.now() + WATCH_AFTER;
         while system.now() < until && w.try_wait().ok().flatten().is_none() {
@@ -1491,7 +1485,7 @@ fn run_held(dir: &Path, started: String, system: &mut dyn Supervising) -> Result
 /// written its first line to `watch.out`. A watch that cannot start,
 /// exits first, or writes none within [`WATCH_READY`] is ended and said in
 /// `watch-error` with what it wrote to `watch.err` and how it ended, and
-/// the run goes on without it (design D5).
+/// the run goes on without it.
 fn start_watch(
     dir: &Path,
     request: &Request,
@@ -1705,7 +1699,7 @@ fn read_pgid_at(path: &Path) -> Result<Option<i32>> {
     }
 }
 
-/// When the run's output grew, kept beside it (ADR 0042).
+/// When the run's output grew, kept beside it.
 const TIMES: &str = "out.times";
 
 /// `out.times`: a line `<length> <time>` each time `out.log` has grown,
@@ -2447,13 +2441,12 @@ mod tests {
         dir
     }
 
-    /// 60, 114, record 0122 (design D3, D8): a run's state and its start
-    /// are read from its supervisor's files, running nothing. A place with
-    /// no run has none, and reads as lost, as a run whose folder is gone
-    /// does. A run whose supervisor holds its lock goes, whatever its
-    /// directory holds, and is found with the start the supervisor noted;
-    /// once the supervisor lets go, its own result is read. A run whose
-    /// supervisor let go with no result is lost.
+    /// A run's state and its start are read from its supervisor's files,
+    /// running nothing. A place with no run has none, and reads as lost, as
+    /// a run whose folder is gone does. A run whose supervisor holds its
+    /// lock goes, whatever its directory holds, and is found with the start
+    /// the supervisor noted; once the supervisor lets go, its own result is
+    /// read. A run whose supervisor let go with no result is lost.
     #[test]
     fn a_runs_state_and_start_are_read_from_its_supervisors_files() {
         crate::in_kit(|kit, programs| {
@@ -2664,9 +2657,9 @@ mod tests {
         })
     }
 
-    /// ADR 0042: the supervisor notes when the output grew, as its length
-    /// and the time, at most once a second while the command runs and
-    /// once more as it ends; a run whose supervisor noted none has none.
+    /// The supervisor notes when the output grew, as its length and the
+    /// time, at most once a second while the command runs and once more as
+    /// it ends; a run whose supervisor noted none has none.
     #[test]
     fn a_run_notes_when_its_output_grew() {
         crate::in_kit(|kit, programs| {
@@ -2691,8 +2684,9 @@ mod tests {
         })
     }
 
-    /// 66: a run over its time limit has its group ended at the limit and
-    /// is recorded as timed out, which is no pass.
+    /// A run over its time limit has its group ended at the limit and is
+    /// recorded as timed out, which is no pass
+    /// (`a-run-past-its-time-limit-ends-and-reads-as-failed`).
     #[test]
     fn a_run_over_its_limit_is_ended_and_timed_out() {
         crate::in_kit(|kit, programs| {
@@ -2744,11 +2738,9 @@ mod tests {
         })
     }
 
-    /// 139, design D5 (the run-outcome spec's "The command starts once the
-    /// reports are kept"): a watch that takes a second to write its first
-    /// line is ready before the command starts; the run passes, and the
-    /// watch, in a group of its own, is ended a second after the run's
-    /// group.
+    /// A watch that takes a second to write its first line is ready before
+    /// the command starts; the run passes, and the watch, in a group of its
+    /// own, is ended a second after the run's group.
     #[test]
     fn a_watch_is_ready_before_the_command_starts_and_ends_after_it() {
         crate::in_kit(|kit, programs| {
@@ -2797,11 +2789,9 @@ mod tests {
         })
     }
 
-    /// 139, design D5 (the run-outcome spec's "A watch that never
-    /// starts"): a watch that exits before writing a line, or writes none
-    /// in ten seconds, is ended and said in `watch-error`, with what it
-    /// wrote to its errors and how it ended, and the command runs all the
-    /// same.
+    /// A watch that exits before writing a line, or writes none in ten
+    /// seconds, is ended and said in `watch-error`, with what it wrote to
+    /// its errors and how it ended, and the command runs all the same.
     #[test]
     fn a_watch_that_never_gets_ready_is_said_and_the_run_goes_on() {
         crate::in_kit(|kit, programs| {
@@ -2845,10 +2835,9 @@ mod tests {
         })
     }
 
-    /// The change `sluice-runs-on-the-residents-skeleton`, design "The core
-    /// answers that a run's supervisor starts": a run whose supervisor's
-    /// start is not yet heard reads as starting, never as lost, and once its
-    /// start is heard and its supervisor holds it, as going.
+    /// A run whose supervisor's start is not yet heard reads as starting,
+    /// never as lost, and once its start is heard and its supervisor holds
+    /// it, as going.
     #[test]
     fn a_run_reads_as_starting_until_its_outcome() {
         /// Supervisors whose start is heard once the test says so.
@@ -2893,8 +2882,9 @@ mod tests {
         })
     }
 
-    /// 60: a run whose supervisor stopped with no result is lost, and its
-    /// group and its watch's are ended.
+    /// A run whose supervisor stopped with no result is lost, and its
+    /// group and its watch's are ended
+    /// (`a-run-whose-executor-stopped-has-no-outcome`).
     #[test]
     fn a_run_whose_supervisor_died_is_lost_and_ended() {
         crate::in_kit(|kit, _| {
@@ -2913,9 +2903,9 @@ mod tests {
         })
     }
 
-    /// ADR 0016: removing a run runs its release command once, after its
-    /// group has ended, with the run's place and environment; a release
-    /// that fails is an error, and the next removal runs it again.
+    /// Removing a run runs its release command once, after its group has
+    /// ended, with the run's place and environment; a release that fails is
+    /// an error, and the next removal runs it again.
     #[test]
     fn removing_a_run_runs_its_release_once() {
         crate::in_kit(|kit, _| {
@@ -2942,9 +2932,9 @@ mod tests {
         })
     }
 
-    /// Session-runs-1 clauses 94, 95: a session's place keeps a directory
-    /// per run; a second run releases nothing of the first, and removing
-    /// them all ends any still running and runs the release command once.
+    /// A session's place keeps a directory per run; a second run releases
+    /// nothing of the first, and removing them all ends any still running
+    /// and runs the release command once.
     #[test]
     fn a_sessions_runs_are_released_once_and_only_together() {
         crate::in_kit(|kit, _| {
@@ -2980,10 +2970,9 @@ mod tests {
         })
     }
 
-    /// Session-runs-1 clause 95: a session's place released with a release
-    /// command built now runs that command once, not the one its last run
-    /// carried; given none, it runs no command, and its runs go all the
-    /// same.
+    /// A session's place released with a release command built now runs
+    /// that command once, not the one its last run carried; given none, it
+    /// runs no command, and its runs go all the same.
     #[test]
     fn a_sessions_runs_are_released_by_a_command_built_now() {
         crate::in_kit(|kit, _| {
@@ -3011,10 +3000,10 @@ mod tests {
         })
     }
 
-    /// Record 0121: a run ended keeping its directory has its release
-    /// command run once, as a preview's release asks, or none, as a
-    /// preview's free asks; a removal after the first runs that release no
-    /// second time, and a discard after the second runs none.
+    /// A run ended keeping its directory has its release command run once,
+    /// as a preview's release asks, or none, as a preview's free asks; a
+    /// removal after the first runs that release no second time, and a
+    /// discard after the second runs none.
     #[test]
     fn a_run_ended_keeping_its_directory_releases_once_or_not_at_all() {
         crate::in_kit(|kit, _| {
@@ -3061,8 +3050,8 @@ mod tests {
         root
     }
 
-    /// 123: a run discarded is removed with its release command never run,
-    /// where its removal runs it.
+    /// A run discarded is removed with its release command never run, where
+    /// its removal runs it.
     #[test]
     fn a_discarded_run_runs_no_release() {
         crate::in_kit(|kit, _| {
@@ -3092,8 +3081,8 @@ mod tests {
         })
     }
 
-    /// 123: a release command whose working copy is gone is never started;
-    /// the refusal names the directory, and the run stays to be freed.
+    /// A release command whose working copy is gone is never started; the
+    /// refusal names the directory, and the run stays to be freed.
     #[test]
     fn a_release_whose_working_copy_is_gone_is_refused() {
         crate::in_kit(|kit, _| {
@@ -3113,9 +3102,10 @@ mod tests {
         })
     }
 
-    /// 123: a gone place's stored release runs once in the directory given,
-    /// its output kept in its run's `release.log`; a session's from its
-    /// last run that stored one; and nothing runs where none was stored.
+    /// A gone place's stored release runs once in the directory given, its
+    /// output kept in its run's `release.log`; a session's from its last
+    /// run that stored one; and nothing runs where none was stored
+    /// (`a-place-whose-working-copy-is-gone-is-released-once-and-freed`).
     #[test]
     fn a_gone_places_stored_release_runs_once_where_it_is_told() {
         crate::in_kit(|kit, _| {
@@ -3226,9 +3216,9 @@ mod tests {
 }
 
 /// The edge's decisions on a supervisor's start, over a fake of what it
-/// starts, in the kit, whose paused clock passes a start's time at once
-/// (the change `sluice-runs-on-the-residents-skeleton`, design "The core
-/// answers that a run's supervisor starts, and the edge starts it").
+/// starts, in the kit, whose paused clock passes a start's time at once:
+/// the core answers that a run's supervisor starts, and the edge starts
+/// it.
 #[cfg(test)]
 mod edge {
     use super::{read_ended, EdgeSupervisors, Started, Starts, Supervisors};

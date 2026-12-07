@@ -1,4 +1,4 @@
-//! The `moon` runner while telemetry is on (ADR 0014): moon runs with
+//! The `moon` runner while telemetry is on: moon runs with
 //! `--otel`. Over a fake of what the runner asks moon before it runs
 //! anything, so it starts no process. Telemetry is the process's, so this
 //! unit runs in a process of its own, as nextest runs each test.

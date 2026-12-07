@@ -1,5 +1,5 @@
-# Written by `sluice init codebuild`, sluice {{version}} (record 0119): a
-# CodeBuild pool for {{repository}}. Each system's run project runs a
+# Written by `sluice init codebuild`, sluice {{version}}: a CodeBuild
+# pool for {{repository}}. Each system's run project runs a
 # claimed run's checks on a reserved-capacity fleet of that system and
 # holds no key; a run build's end starts the sign project, which runs none
 # of the combination's code, signs the keys its tree bears out with the

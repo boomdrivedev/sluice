@@ -1,8 +1,9 @@
 //! `sluice preview`, `sluice previews` and `sluice release <preview>`: a
 //! running copy of a revision a branch has landed, held until its caller
-//! asks for its release (previews-1 clauses 98 to 103). Its command counts
-//! against the host's bound while it runs, as a session run does, and
-//! never takes the reserve (102).
+//! asks for its release
+//! (`a-preview-is-made-only-at-a-landed-revision-and-decides-nothing`).
+//! Its command counts against the host's bound while it runs, as a
+//! session run does, and never takes the reserve.
 
 use std::io::Write;
 
@@ -37,7 +38,7 @@ fn say(out: &mut dyn Write, json: bool, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Say what was released because nobody could use it (101).
+/// Say what was released because nobody could use it.
 pub fn tell_dropped(out: &mut dyn Write, json: bool, dropped: &[Dropped]) -> Result<()> {
     for d in dropped {
         let text = match (&d.error, &d.failed) {
@@ -133,7 +134,8 @@ fn write_preview(v: &PreviewView, out: &mut dyn Write) -> Result<()> {
             writeln!(out, "  | {line}")?;
         }
     }
-    // 123: kept until it is released by name, or its failure accepted.
+    // Kept until it is released by name, or its failure accepted
+    // (`a-failed-release-holds-its-place-and-never-its-branch`).
     if let Some(f) = &p.release_failed {
         let tries = match f.tries {
             1 => "1 try".to_string(),
@@ -152,7 +154,7 @@ fn write_preview(v: &PreviewView, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-/// A preview's command no longer runs: it counts against nothing (102).
+/// A preview's command no longer runs: it counts against nothing.
 fn uncount(host: &dyn Host, s: &Sluice<'_>, p: &PreviewPlace) -> Result<PreviewState> {
     let state = s.preview_state(p)?;
     if !matches!(state, PreviewState::Starting | PreviewState::Waiting) {
@@ -200,7 +202,7 @@ impl Ask<'_> {
             }
         };
 
-        // 100: a preview whose command has started is given back as it is;
+        // A preview whose command has started is given back as it is;
         // one whose asker stopped while it waited is taken up.
         let existing = s
             .preview_of(&revision)?
@@ -210,10 +212,10 @@ impl Ask<'_> {
                 let _lock = seams.state.wait_lock(&self.branch)?;
                 s.make_preview(&plan)?
             };
-            // 102, 71, 150 (rule core.49; design D12): its room asked of
-            // the host process, which holds the host's bound for every
-            // repository, waiting in its order while it says why, never in
-            // the reserve; a start refused at the bound asks again.
+            // Its room asked of the host process, which holds the host's
+            // bound for every repository, waiting in its order while it
+            // says why, never in the reserve; a start refused at the bound
+            // asks again.
             let here = crate::host_process::Here {
                 s,
                 host: self.host,
@@ -324,7 +326,7 @@ impl Ask<'_> {
     }
 }
 
-/// `sluice previews`: every preview on the host, with its state (101).
+/// `sluice previews`: every preview on the host, with its state.
 pub fn list(s: &Sluice<'_>, host: &dyn Host, json: bool, out: &mut dyn Write) -> Result<i32> {
     tell_dropped(out, json, &s.release_unusable_previews()?)?;
     let mut views = Vec::new();
@@ -349,11 +351,11 @@ pub fn list(s: &Sluice<'_>, host: &dyn Host, json: bool, out: &mut dyn Write) ->
     Ok(LANDED)
 }
 
-/// `sluice release <preview>`: release a preview at its caller's asking
-/// (101; rule core.16). The name may be given whole, `preview/<rev>`, or
-/// as the revision. A release that fails exits 1, saying what failed, and
-/// leaves the preview held (123); with `accept`, it is freed with nothing
-/// run.
+/// `sluice release <preview>`: release a preview at its caller's asking. The
+/// name may be given whole, `preview/<rev>`, or as the revision. A release
+/// that fails exits 1, saying what failed, and leaves the preview held
+/// (`a-failed-release-holds-its-place-and-never-its-branch`); with `accept`,
+/// it is freed with nothing run.
 pub fn release(
     s: &Sluice<'_>,
     host: &dyn Host,

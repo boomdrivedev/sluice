@@ -1,23 +1,22 @@
 //! What reads as a secret, replaced before text leaves the host: in a
-//! telemetry body (ADR 0022), in a failed check's output posted on a pull
-//! request (ADR 0044), and in a credential command's words, which its
-//! failure carries to a report, the branch's log, the host's kept state
-//! and a status (record 0108). It lowers the chance a secret leaves and
-//! does not rule it out.
+//! telemetry body, in a failed check's output posted on a pull request,
+//! and in a credential command's words, which its failure carries to a
+//! report, the branch's log, the host's kept state and a status. It
+//! lowers the chance a secret leaves and does not rule it out.
 
 use regex::Regex;
 
 /// What begins a GitHub token: the flake module's `prefixes`, in
-/// `nix/modules/options.nix`, which it refuses in `forge.credential` (rule
-/// core.51), in its order; a test holds the two lists to each other
-/// (record 0108).
+/// `nix/modules/options.nix`, which it refuses in `forge.credential`
+/// (`sluices-flake-module-writes-the-hosts-own-settings-alone`), in its
+/// order; a test holds the two lists to each other.
 pub const GITHUB_TOKEN_PREFIXES: [&str; 6] =
     ["ghs_", "ghp_", "gho_", "ghu_", "ghr_", "github_pat_"];
 
 /// A GitHub token: one of [`GITHUB_TOKEN_PREFIXES`] followed by sixteen or
-/// more of a token's characters, as flume's design 7 counts a prefixed
-/// token, with no word boundary before it, since a false match here costs
-/// only a word (record 0108).
+/// more of a token's characters, as flume counts a prefixed token, with
+/// no word boundary before it, since a false match here costs only a
+/// word.
 fn github_token() -> String {
     let prefixes: Vec<String> = GITHUB_TOKEN_PREFIXES
         .iter()
@@ -62,7 +61,7 @@ pub struct Scrub {
 
 impl Scrub {
     /// Scrubbing every secret shape and no variable's value: a credential
-    /// command's words (record 0108).
+    /// command's words.
     pub fn shapes() -> Scrub {
         Scrub::new(std::iter::empty())
     }
@@ -136,8 +135,8 @@ mod tests {
         assert_eq!(out.matches("[redacted]").count(), 2);
     }
 
-    /// The forge-identity spec's "Each prefix's token redacted" and "A
-    /// prefix with no token after it" (record 0108).
+    /// A token after each prefix is redacted, and a prefix with no token
+    /// after it is left as it is.
     #[test]
     fn each_github_token_prefix_is_redacted() {
         let s = Scrub::shapes();
@@ -154,9 +153,8 @@ mod tests {
         assert_eq!(s.scrub("ghp_0123456789abcdef_ghij-klm"), "[redacted]");
     }
 
-    /// The forge-identity spec's "The module's list and sluice's differ":
-    /// the module's `prefixes`, the quoted strings between `prefixes = [`
-    /// and the next `];`, are [`GITHUB_TOKEN_PREFIXES`] (record 0108).
+    /// The flake module's `prefixes`, the quoted strings between
+    /// `prefixes = [` and the next `];`, are [`GITHUB_TOKEN_PREFIXES`].
     #[test]
     fn the_github_token_prefixes_are_the_modules() {
         use std::collections::BTreeSet;

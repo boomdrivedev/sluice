@@ -1,9 +1,10 @@
-//! The git the pull request driver reads and writes (C.5 pull request):
-//! a remote's address, the default branch and the branches the host
-//! holds, the messages of a head's commits, and on a remote, the head of
-//! a pull request fetched into the host's own refs and a session's branch
-//! pushed. [`GitRefs`] reads the repository with gix and reaches its
-//! remotes as [`PushedRefs`] does (129, 134).
+//! The git the pull request driver reads and writes: a remote's address, the
+//! default branch and the branches the host holds, the messages of a head's
+//! commits, and on a remote, the head of a pull request fetched into the
+//! host's own refs and a session's branch pushed. [`GitRefs`] reads the
+//! repository with gix, starting no process, and reaches its remotes as
+//! [`PushedRefs`] does, under the one retry policy
+//! (`every-call-to-a-remote-runs-under-one-retry-policy`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -72,8 +73,8 @@ impl RemoteRefs for PushedRefs {
 }
 
 /// The repository whose git directory is `dir`, read with no process
-/// (129) and reaching its remotes as `identity` where it has one, each
-/// call under `retry` (134).
+/// and reaching its remotes as `identity` where it has one, each call
+/// under `retry`.
 pub struct GitRefs {
     dir: PathBuf,
     identity: Option<(Arc<dyn Identity>, PathBuf)>,
@@ -131,8 +132,7 @@ impl RequestRefs for GitRefs {
     }
 
     /// As `git log --reverse --format=%B tip..head` gives them, each
-    /// trimmed, read with gix with no git (the change
-    /// `sluices-clients-reach-sluice-host-alone`).
+    /// trimmed, read with gix with no git.
     fn messages(&self, tip: &Rev, head: &Rev) -> Result<Vec<String>> {
         use gix::bstr::ByteSlice as _;
         let repo = self.local()?.repository().to_thread_local();

@@ -1,10 +1,10 @@
-//! Binding each seam to a profile (52; ADR 0003). The only directory of
-//! this crate that may name a tool (rule core.1).
+//! Binding each seam to a profile. The only directory of this crate that
+//! may name a tool (`each-seam-is-bound-by-naming-one-profile`).
 //!
-//! The profiles are `docs/plans/phase-1-integrations.md`'s: the branch is
-//! bound to [`local_refs`], or [`pushed_refs`] where its policy names a
-//! remote, through [`branches`]; the records to [`local_files`], the check to
-//! [`checks`], the place to [`places`] and the driver to [`worktrunk`].
+//! The branch is bound to [`local_refs`], or [`pushed_refs`] where its
+//! policy names a remote, through [`branches`]; the records to
+//! [`local_files`], the check to [`checks`], the place to [`places`] and the
+//! driver to [`worktrunk`].
 
 pub mod branches;
 pub mod checks;
@@ -35,19 +35,17 @@ use crate::retry;
 /// The tokens of sluice's identity on the forge a process holds, one for
 /// each repository, which every binding given them shares on any thread:
 /// sluice's host process holds one for its life, so no binding it makes
-/// gets a repository's token while one it holds lasts (record 0108 as
-/// amended 2026-11-19).
+/// gets a repository's token while one it holds lasts.
 pub use github::app::Tokens;
 
 /// The stores of the drives the host serves, which sluice's host process
-/// holds and each binding it makes commits its writes through (the change
-/// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D4).
+/// holds and each binding it makes commits its writes through.
 pub use sluice_store::drive::Stores;
 use sluice_store::Recorded;
 
 /// The variables a multiplexer's pane names its session by, as the
-/// driver profile reads them (51): what nothing started outside a pane
-/// carries, sluice's host process among it (135; design D3).
+/// driver profile reads them: what nothing started outside a pane
+/// carries, sluice's host process among it.
 #[cfg(test)]
 pub fn session_variables() -> [&'static str; 2] {
     [worktrunk::herdr::PANE, worktrunk::herdr::SOCKET]
@@ -62,22 +60,20 @@ pub struct Bound {
     pub driver: Drivers,
     /// The branch's records, which a binding sluice host makes commits
     /// each write of to the store of the repository's drive; a binding
-    /// with no stores has the records alone (the change
-    /// `sluice-keeps-a-store-for-each-drive-its-host-serves`, design D4).
+    /// with no stores has the records alone.
     pub state: Recorded<records::Records>,
     /// The pull request driver, which also takes pull requests in.
     pub pulls: Arc<github::pulls::Pulls>,
-    /// 135: sluice's host process, reached through its socket, or, in its
+    /// sluice's host process, reached through its socket, or, in its
     /// own repositories' tasks, read in place.
     pub host_process: Box<dyn crate::host_process::HostProcess>,
     /// The repository as every sluice made for it names it in its metrics,
-    /// read once at the binding (rule core.66; design D3).
+    /// read once at the binding.
     pub repository: String,
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
-/// `pull/<n>`, to the pull request driver, and every other to worktrunk's
-/// (C.5).
+/// `pull/<n>`, to the pull request driver, and every other to worktrunk's.
 pub struct Drivers {
     worktrunk: worktrunk::Worktrunk,
     pulls: Arc<github::pulls::Pulls>,
@@ -91,14 +87,14 @@ impl sluice_seams::Driver for Drivers {
         }
     }
 
-    /// 51: a folder is never a pull request's place, so worktrunk's reads
-    /// who collects there (C.5; record 0099).
+    /// A folder is never a pull request's place, so worktrunk's reads who
+    /// collects there.
     fn recipient(&self, folder: &str) -> Result<Option<sluice_seams::Submitter>> {
         self.worktrunk.recipient(folder)
     }
 
-    /// 124: a branch named is no pull request's place, so worktrunk's
-    /// names its submitter (C.5).
+    /// A branch named is no pull request's place, so worktrunk's names
+    /// its submitter.
     fn named(&self, branch: &str) -> Result<sluice_seams::Submitter> {
         self.worktrunk.named(branch)
     }
@@ -124,10 +120,11 @@ struct Parts<'a> {
 }
 
 impl Bound {
-    /// Bind the repository holding `dir`, a worktree or a git directory,
-    /// for this executable and this instance's settings, every call to a
-    /// remote under the command's `retry` policy (134), each program run
-    /// through `programs`.
+    /// Bind the repository holding `dir`, a worktree or a git directory, for
+    /// this executable and this instance's settings, every call to a remote
+    /// under the command's `retry` policy
+    /// (`every-call-to-a-remote-runs-under-one-retry-policy`), each program
+    /// run through `programs`.
     pub fn open(
         dir: &Path,
         retry: Arc<retry::Policy>,
@@ -161,13 +158,11 @@ impl Bound {
         )
     }
 
-    /// As [`Bound::open_with`], its identity holding its tokens in
-    /// `tokens`, which other bindings of this process hold theirs in too
-    /// (record 0108 as amended 2026-11-19), and each write of its records
-    /// committed to its drive's store among `stores`, where it is given
-    /// them, as sluice's host process gives each binding it makes. Each
-    /// program of its profiles runs through `programs` (the change
-    /// `sluice-runs-on-the-residents-skeleton`).
+    /// As [`Bound::open_with`], its identity holding its tokens in `tokens`,
+    /// which other bindings of this process hold theirs in too, and each
+    /// write of its records committed to its drive's store among `stores`,
+    /// where it is given them, as sluice's host process gives each binding
+    /// it makes. Each program of its profiles runs through `programs`.
     pub fn open_holding(
         dir: &Path,
         program: PathBuf,
@@ -191,12 +186,12 @@ impl Bound {
         )
     }
 
-    /// 124: bind the repository holding `dir` for branch protection, as
-    /// `sluice host` judges what the hook sends: the host's settings and
-    /// each policy read only as far as guarding needs, every other field
-    /// passed over (ADR 0059), every call to a remote under `retry` (134),
-    /// its identity holding its tokens in `tokens` (record 0108 as amended
-    /// 2026-11-19), and each write of its records committed to its drive's
+    /// Bind the repository holding `dir` for branch protection, as `sluice
+    /// host` judges what the hook sends: the host's settings and each
+    /// policy read only as far as guarding needs, every other field passed
+    /// over (`the-protection-passes-what-it-cannot-read-said-once`), every
+    /// call to a remote under `retry`, its identity holding its tokens in
+    /// `tokens`, and each write of its records committed to its drive's
     /// store among `stores`.
     pub fn guarding(
         dir: &Path,
@@ -228,9 +223,9 @@ impl Bound {
             stores,
             programs,
         } = parts;
-        // C.4: the app the host names is sluice's identity on GitHub, and
-        // C.5: what reads and posts pull requests there, holding its
-        // tokens where `tokens` says (record 0108 as amended 2026-11-19).
+        // The app the host names is sluice's identity on GitHub, and what
+        // reads and posts pull requests there, holding its tokens where
+        // `tokens` says.
         let app = match &instance.forge {
             Some(f) => Some(Arc::new(
                 github::App::open(f, retry.clone(), programs.clone())?.holding(tokens.clone()),
@@ -245,17 +240,16 @@ impl Bound {
         let branch =
             branches::Branches::open_as(dir, identity.clone(), retry.clone(), programs.clone())?;
         let common = branch.common_dir()?;
-        // Rule core.66: the repository each metric names, read once.
+        // The repository each metric names, read once.
         let repository = branch.local().repository_name()?;
-        // 136: each branch's open pull requests asked for at the host's
+        // Each branch's open pull requests asked for at the host's
         // interval, what was read of them kept in the host's state.
         let discovery = instance
             .forge
             .as_ref()
             .map_or(crate::instance::DISCOVERY, |f| f.discovery);
-        // 72, 137: this host as its peers name it, and its lease, for the
-        // branches it keeps on their remotes, whose pull requests it alone
-        // takes in (design D21).
+        // This host as its peers name it, and its lease, for the branches it
+        // keeps on their remotes, whose pull requests it alone takes in.
         let peer = sluice_core::Peer {
             name: instance.peers.name.clone().unwrap_or_else(checks::hostname),
             repository: repository.clone(),
@@ -281,12 +275,12 @@ impl Bound {
             discovery,
             peer,
         ));
-        // 51: the host a session's submit is recorded on, as its peers
-        // name it.
+        // The host a session's submit is recorded on, as its peers name it.
         let host = instance.peers.name.clone().unwrap_or_else(checks::hostname);
-        // C.6, record 0122: a branch's records are in the home its records
-        // name, and, where none does, on its remote when its policy names
-        // signers and this host's own files otherwise.
+        // A branch's records are in the home its records name, and, where
+        // none does, on its remote when its policy names signers and this
+        // host's own files otherwise
+        // (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
         let state =
             records::Records::new(&common, branch.again(), instance.signing.clone()).as_host(&host);
         let state = if guarding { state.guarding() } else { state };
@@ -300,7 +294,7 @@ impl Bound {
             // A session's place's release command is the check seam's to
             // build, and the end of a preview's containers the check seam's
             // to make, at each engine a run's is looked for at; the binding
-            // hands both over (rule core.2; record 0121).
+            // hands both over (`each-seam-is-bound-by-naming-one-profile`).
             checkout: {
                 let runs = crate::runs::Runs::new(&common, program.clone(), programs.clone());
                 let releasing = programs.clone();
@@ -320,8 +314,8 @@ impl Bound {
                 .with_containers(Box::new(|place| {
                     checks::end_containers(&checks::engine_endpoints(), place)
                 }));
-                // 35 as amended: the tests' directory standing for the
-                // user's, where they name one.
+                // The tests' directory standing for the user's, where they
+                // name one.
                 match std::env::var_os(places::USER_SCRATCH_VAR).filter(|d| !d.is_empty()) {
                     Some(dir) => places.with_scratch_root(dir.into()),
                     None => places,
@@ -330,8 +324,8 @@ impl Bound {
             tests: {
                 let (aws, alive) = (instance.aws.clone(), instance.peers.alive);
                 let checks = checks::Checks::new(&common, program, instance, programs.clone());
-                // 88: with sluice's app, GitHub Actions is a pool this host
-                // can start runs on; the binding hands it over (core.2).
+                // With sluice's app, GitHub Actions is a pool this host can
+                // start runs on; the binding hands it over.
                 let checks = match &app_for_pool {
                     Some(app) => checks.with_pool(
                         "github",
@@ -339,11 +333,10 @@ impl Bound {
                     ),
                     None => checks,
                 };
-                // Record 0119 (design D5 of the change
-                // `a-codebuild-fleet-runs-a-queues-checks`): a CodeBuild
-                // fleet always, its credentials found at each call by the
-                // host's AWS chain; its run builds read the repository with
-                // a token of sluice's app, which a host with none cannot buy.
+                // A CodeBuild fleet always, its credentials found at each
+                // call by the host's AWS chain; its run builds read the
+                // repository with a token of sluice's app, which a host with
+                // none cannot buy.
                 let reader = app_for_pool.clone().map(|app| {
                     let dir = dir.to_path_buf();
                     Box::new(move |remote: Option<&str>| {
@@ -396,11 +389,10 @@ impl Bound {
     }
 }
 
-/// `sluice forge check [<branch>]`: whether sluice's identity on the
-/// forge `branch`'s remote is on is set up so only sluice may move the
-/// branch there (C.4 pushed refs). `branch` defaults to the one checked
-/// out in `dir`. Says each thing checked, or with `json` one document of
-/// them; exits 1 when any fails.
+/// `sluice forge check [<branch>]`: whether sluice's identity on the forge
+/// `branch`'s remote is on is set up so only sluice may move the branch
+/// there. `branch` defaults to the one checked out in `dir`. Says each thing
+/// checked, or with `json` one document of them; exits 1 when any fails.
 pub fn forge_check(
     dir: &Path,
     branch: Option<&str>,
@@ -538,7 +530,7 @@ fn findings(
         }
     };
     // Under a credential command, the check's first finding, that the
-    // command gives a token, does this work (record 0108).
+    // command gives a token, does this work.
     if let crate::instance::Source::Key(key) = &forge.source {
         said(true, format!("[forge] key {} reads", key.display()));
     }
@@ -549,8 +541,8 @@ fn findings(
         branch,
         operator.as_deref(),
     ));
-    // Record 0119 (design D14): each pool on GitHub the policy names at
-    // the branch's revision, as `sluice init actions` sets it up.
+    // Each pool on GitHub the policy names at the branch's revision, as
+    // `sluice init actions` sets it up.
     match whole_policy(&branches, branch) {
         Ok(None) => {}
         Ok(Some(policy)) => {
@@ -568,13 +560,12 @@ fn findings(
     Ok(found)
 }
 
-/// The policy `sluice forge check` reads `branch`'s pools from: read
-/// whole, at the branch's revision as this host holds it, with no fetch
-/// (56; rule core.15), or at main's for a branch not yet made, which it is
-/// made from; `None` where that revision holds no policy. Routing's
-/// reading, [`branches::Branches::policy_of`], passes the pools over
-/// (record 0069), so it is never read for them (record 0119 as amended
-/// 2026-11-18). A policy that cannot be read whole is refused, naming the
+/// The policy `sluice forge check` reads `branch`'s pools from: read whole,
+/// at the branch's revision as this host holds it, with no fetch, or at
+/// main's for a branch not yet made, which it is made from; `None` where
+/// that revision holds no policy. Routing's reading,
+/// [`branches::Branches::policy_of`], passes the pools over, so it is never
+/// read for them. A policy that cannot be read whole is refused, naming the
 /// revision and that its pools went unread.
 fn whole_policy(
     branches: &branches::Branches,
@@ -602,12 +593,12 @@ fn whole_policy(
         })
 }
 
-/// The repository's default branch, the branch its common directory's
-/// HEAD names, a bare repository's or the main checkout's, with its
-/// revision in the host's own refs, never fetched: one reading for the
-/// overview's order (ADR 0036), the remotes that may hold records and the
-/// branches that take pull requests. `None` when HEAD names no branch.
-/// Read with no process (129).
+/// The repository's default branch, the branch its common directory's HEAD
+/// names, a bare repository's or the main checkout's, with its revision in
+/// the host's own refs, never fetched: one reading for the overview's order
+/// (`the-overview-orders-branches-by-the-default-branchs-policy`), the
+/// remotes that may hold records and the branches that take pull requests.
+/// `None` when HEAD names no branch. Read with no process.
 pub(crate) fn default_branch(
     local: &local_refs::LocalRefs,
 ) -> Result<Option<(String, Option<Rev>)>> {
@@ -618,10 +609,9 @@ pub(crate) fn default_branch(
     Ok(Some((branch, at)))
 }
 
-/// Whether any of `tips` has the policy file (129; rule core.27): a
-/// policy in history, in a tag or in a working copy alone is none a branch
-/// holds. Read with no process, the first tip holding it ending the
-/// reading.
+/// Whether any of `tips` has the policy file: a policy in history, in a tag
+/// or in a working copy alone is none a branch holds. Read with no process,
+/// the first tip holding it ending the reading.
 fn holds_policy(local: &local_refs::LocalRefs, tips: &[Rev]) -> Result<bool> {
     for tip in tips {
         if local
@@ -634,7 +624,7 @@ fn holds_policy(local: &local_refs::LocalRefs, tips: &[Rev]) -> Result<bool> {
     Ok(false)
 }
 
-/// Whether the repository whose git directory is `dir` is gone (129): the
+/// Whether the repository whose git directory is `dir` is gone: the
 /// directory holds no `HEAD` file or no `objects` folder, as git reads a git
 /// directory. A git directory removed or moved away is gone, and so is a
 /// directory made again at its path that holds no repository, as a round in
@@ -674,8 +664,8 @@ fn checked_out(dir: &Path) -> Result<String> {
 
 /// The operator's own GitHub token: the caller's `GH_TOKEN`, else its
 /// `GITHUB_TOKEN`, as the request names them in `sluice host`; no `gh` is
-/// asked (the change `sluices-clients-reach-sluice-host-alone`, design
-/// "The setup commands are asks of sluice host").
+/// asked
+/// (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
 fn operator_token() -> Option<String> {
     ["GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
@@ -754,8 +744,7 @@ impl crate::exec::Host for Bound {
     }
 
     fn revision(&self, rev: &str) -> Result<Option<String>> {
-        // In the folder its caller runs in: a request's in `sluice host`
-        // (the change `sluice-host-makes-each-change`, design D1).
+        // In the folder its caller runs in: a request's in `sluice host`.
         Ok(revision_in(&crate::caller::folder()?, rev))
     }
 
@@ -797,9 +786,8 @@ impl crate::exec::Host for Bound {
 mod tests {
     use super::*;
 
-    /// 129: a repository is there until its git directory is removed, and
-    /// a directory made again at its path that holds no repository is gone
-    /// too (the change `a-gone-repository-is-told-as-gone`).
+    /// A repository is there until its git directory is removed, and a
+    /// directory made again at its path that holds no repository is gone too.
     #[test]
     fn a_repository_is_gone_once_its_git_directory_holds_none() {
         crate::in_kit(|kit, _| {
@@ -816,7 +804,7 @@ mod tests {
     }
 
     // `sluice forge check` over a repository built with gix and the fake
-    // GitHub in this process (C.4 pushed refs; record 0119, design D14).
+    // GitHub in this process.
 
     use crate::profiles::github::fake::api::testing::{skipping, KEY};
     use crate::profiles::github::fake::api::{json as answer, Answering, Api};
@@ -992,13 +980,10 @@ mod tests {
         })
     }
 
-    /// satisfies: record 0119 (design D14, as amended 2026-11-18); the
-    /// forge-identity spec's "The workflow and the policy disagree":
-    /// `sluice forge check` reads the pool from the policy read whole at
-    /// the branch's revision, or at main's for a branch not yet made, and
-    /// names each of its lines, exiting 1 while main holds no workflow and
-    /// 0 once it holds the one init writes, every line ok and in the
-    /// document too.
+    /// `sluice forge check` reads the pool from the policy read whole at the
+    /// branch's revision, or at main's for a branch not yet made, and names
+    /// each of its lines, exiting 1 while main holds no workflow and 0 once
+    /// it holds the one init writes, every line ok and in the document too.
     #[test]
     fn the_check_reads_the_pool_the_branchs_policy_names() {
         crate::in_kit(|kit, _| {
@@ -1071,9 +1056,8 @@ mod tests {
         })
     }
 
-    /// The forge-identity spec's "A policy forge check cannot read whole":
-    /// a policy routing reads, refused whole, is named with its revision,
-    /// and its pools go unread.
+    /// A policy that routing reads but `sluice forge check` cannot read
+    /// whole is named with its revision, and its pools go unread.
     #[test]
     fn a_policy_refused_whole_reads_no_pool() {
         crate::in_kit(|kit, _| {

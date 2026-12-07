@@ -1,7 +1,7 @@
 //! How sluice words a failed check, the same in a waiting `submit` and on
-//! a pull request (ADR 0044), and a required check that can never pass
-//! (ADR 0050). An outcome's notice is the core's, `sluice_core::notice`,
-//! since the round records it as its delivery's message (design D2).
+//! a pull request, and a required check that can never pass. An outcome's
+//! notice is the core's, `sluice_core::notice`, since the round records it
+//! as its delivery's message.
 
 use sluice_core::notice::NO_CHECK_READS;
 use sluice_core::records::{BesideWhy, FlakyKey, Recorded};
@@ -24,7 +24,7 @@ pub fn recorded_place(r: &Recorded) -> String {
     }
 }
 
-/// 19: a key read as flaky, against the result it contradicts.
+/// A key read as flaky, against the result it contradicts.
 pub fn flaky(task: &str, k: &FlakyKey) -> String {
     format!(
         "{task} {} in this run and {} on the same inputs at {} {}",
@@ -35,11 +35,10 @@ pub fn flaky(task: &str, k: &FlakyKey) -> String {
     )
 }
 
-/// 19: how a head whose key reads flaky lands: once a real fix changes
-/// what the test reads, never a change to what it reads only to have it
-/// tested again, and no step of the operator's. A fail the host caused is
-/// a fault of sluice, which sluice fixes so such a run records no outcome
-/// (the change `sluice-host-makes-each-change`, design D4).
+/// How a head whose key reads flaky lands: once a real fix changes what
+/// the test reads, never a change to what it reads only to have it tested
+/// again, and no step of the operator's. A fail the host caused is a fault
+/// of sluice, which sluice fixes so such a run records no outcome.
 pub fn flaky_way_on(tasks: &[&str]) -> String {
     format!(
         "the same head lands once a real fix changes what {} {}; a fail the host caused, not the test, is a fault of sluice",
@@ -48,8 +47,7 @@ pub fn flaky_way_on(tasks: &[&str]) -> String {
     )
 }
 
-/// Time-limit-1 66: the tests a run's time limit ended, which have no
-/// result.
+/// The tests a run's time limit ended, which have no result.
 pub fn cut_off(tasks: &[&str]) -> String {
     format!(
         "timed out: {} {} running when the time limit ended the run",
@@ -60,20 +58,20 @@ pub fn cut_off(tasks: &[&str]) -> String {
 
 /// Who moves a submission on: the agent working in the worktree it came
 /// from, named by that worktree's branch, since the session that built
-/// the work submits it (statement preamble; section 2, actors).
+/// the work submits it.
 pub fn agent_in(branch: &str) -> String {
     format!("the agent working in {branch}")
 }
 
-/// Who moves a submission on, as its way on names them (D10).
+/// Who moves a submission on, as its way on names them.
 #[derive(Clone, Copy, Debug)]
 pub enum Mover<'a> {
     /// The agent working in the worktree it came from, named by that
     /// worktree's branch, a pull request's the one it was opened from.
     Agent(&'a str),
-    /// For `branch` submitted by name to `target`, in which no agent
-    /// works: whoever submits it by name, once a fix lands on the branch
-    /// (124; record 0090; flume 203).
+    /// For `branch` submitted by name to `target`, in which no agent works:
+    /// whoever submits it by name, once a fix lands on the branch
+    /// (`a-submission-by-name-is-the-branchs-own-work`).
     ByName { branch: &'a str, target: &'a str },
 }
 
@@ -91,15 +89,15 @@ impl<'a> Mover<'a> {
     }
 }
 
-/// 124, D10: the submit that moves `branch`'s submission to `target` on,
-/// once a fix lands on the branch.
+/// The submit that moves `branch`'s submission to `target` on, once a fix
+/// lands on the branch.
 fn submit_by_name(branch: &str, target: &str) -> String {
     format!("sluice submit {target} --head {branch}")
 }
 
-/// Time-limit-1 66: the way on after a run its time limit ended, for
-/// `mover`. Nothing was recorded for a test it cut off, so the same head
-/// is tested afresh, a pull request's too (120).
+/// The way on after a run its time limit ended, for `mover`. Nothing was
+/// recorded for a test it cut off, so the same head is tested afresh, a
+/// pull request's too.
 pub fn timed_out_way_on(mover: Mover<'_>, tasks: &[&str]) -> String {
     let (recorded, which) = match tasks {
         [] => (String::new(), "a test".to_string()),
@@ -136,8 +134,7 @@ pub fn fix_way_on(mover: Mover<'_>) -> String {
     }
 }
 
-/// Could-not-run-1 115: the way on after the host could not run `tasks`,
-/// for `mover`.
+/// The way on after the host could not run `tasks`, for `mover`.
 pub fn could_not_run_way_on(mover: Mover<'_>, tasks: &[&str]) -> String {
     let again = match mover {
         Mover::Agent(worktree) => format!("{} submits again", agent_in(worktree)),
@@ -153,9 +150,9 @@ pub fn could_not_run_way_on(mover: Mover<'_>, tasks: &[&str]) -> String {
 
 /// The way on after a conflict with what is ahead of it on `onto`, for
 /// `mover`. A fix to a branch submitted by name merges `onto` at `at`, the
-/// revision it was tested on, or the branch's where it was not tested
-/// (D10); an agent merges or rebases in its own worktree, and `at` is not
-/// read for it.
+/// revision it was tested on, or the branch's where it was not tested; an
+/// agent merges or rebases in its own worktree, and `at` is not read for
+/// it.
 pub fn conflict_way_on(mover: Mover<'_>, onto: &str, at: Option<&Rev>) -> String {
     match mover {
         Mover::Agent(worktree) => format!(
@@ -172,8 +169,8 @@ pub fn conflict_way_on(mover: Mover<'_>, onto: &str, at: Option<&Rev>) -> String
     }
 }
 
-/// 140: a waiting submit's last line for a submission landed beside the
-/// queue as `landed_as`.
+/// A waiting submit's last line for a submission landed beside the queue as
+/// `landed_as`.
 pub fn landed_beside(landed_as: &Rev) -> String {
     format!(
         "landed as {} beside the queue: {NO_CHECK_READS}",
@@ -181,7 +178,7 @@ pub fn landed_beside(landed_as: &Rev) -> String {
     )
 }
 
-/// 122: a waiting submit's last line for a submission whose work
+/// A waiting submit's last line for a submission whose work
 /// `branch` holds by a landing not its own, as `landed_as`.
 pub fn landed_elsewhere(branch: &str, landed_as: &Rev) -> String {
     format!(
@@ -190,9 +187,10 @@ pub fn landed_elsewhere(branch: &str, landed_as: &Rev) -> String {
     )
 }
 
-/// 122, record 0100 D3: a wait's last line for its own submission, whose
-/// work `branch` holds as `landed_as` by the landing of `by`, what carried
-/// that work and the wait followed: `#<b>` or `pull request #<n>`.
+/// A wait's last line for its own submission, whose work `branch` holds
+/// as `landed_as` by the landing of `by`, what carried that work and the
+/// wait followed: `#<b>` or `pull request #<n>`
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 pub fn landed_carried(branch: &str, landed_as: &Rev, by: &str) -> String {
     format!(
         "landed as {}: {branch} holds its work, by {by}'s landing",
@@ -200,18 +198,19 @@ pub fn landed_carried(branch: &str, landed_as: &Rev, by: &str) -> String {
     )
 }
 
-/// 67, record 0100 D3: a wait's last line for its own submission `id`,
-/// which `left` the queue (`withdrawn by <who>`), once `by`, what carried
-/// its work and the wait followed, stopped short as `how` says (`failed`,
+/// A wait's last line for its own submission `id`
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`), which
+/// `left` the queue (`withdrawn by <who>`), once `by`, what carried its
+/// work and the wait followed, stopped short as `how` says (`failed`,
 /// `is in conflict`, `was withdrawn by <who>`, `was closed without
 /// landing`, `was sent back`).
 pub fn carrier_stopped(id: u64, left: &str, by: &str, how: &str) -> String {
     format!("#{id} {left}: {by}, which carried its work, {how}")
 }
 
-/// 140: what a submission that takes the queue though no check reads its
-/// changes at the branch's revision waits for: entry `behind`, whose
-/// checks would read it or whose work it conflicts with.
+/// What a submission that takes the queue though no check reads its changes
+/// at the branch's revision waits for: entry `behind`, whose checks would
+/// read it or whose work it conflicts with.
 pub fn waits_beside(behind: u64, why: BesideWhy) -> String {
     match why {
         BesideWhy::Read => format!("waits behind #{behind}: its checks read this change"),
@@ -219,9 +218,9 @@ pub fn waits_beside(behind: u64, why: BesideWhy) -> String {
     }
 }
 
-/// 51: the line `sluice inbox` ends an outcome with, naming the key to
+/// The line `sluice inbox` ends an outcome with, naming the key to
 /// confirm it by; an expired one's opening with when it expired, still
-/// owed (weir 104; design D8).
+/// owed (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 pub fn confirm_line(o: &sluice_core::OwedOutcome) -> String {
     let confirm = format!(
         "Confirm it once you have acted on it: sluice confirm {}",
@@ -236,8 +235,8 @@ pub fn confirm_line(o: &sluice_core::OwedOutcome) -> String {
     }
 }
 
-/// 51: `sluice confirm`'s line for a key it confirmed: the key, and the
-/// outcome it names on its branch (design D7).
+/// `sluice confirm`'s line for a key it confirmed: the key, and the
+/// outcome it names on its branch.
 pub fn confirmed(key: &str, id: u64, branch: &str) -> String {
     let what = match key.rsplit_once(':').map(|(_, w)| w) {
         Some("landed") => format!("#{id} landed on {branch}"),
@@ -248,29 +247,25 @@ pub fn confirmed(key: &str, id: u64, branch: &str) -> String {
     format!("confirmed {key} ({what})")
 }
 
-/// Could-not-run-1 115: a check that could not run, and why.
+/// A check that could not run, and why.
 pub fn could_not_run(task: &str, why: &str) -> String {
     format!("{task} could not run: {why}")
 }
 
-/// 139 (design D8 of the change
-/// `a-check-its-executor-refused-has-no-outcome`): a run whose executor
-/// could not read what its sandbox refused it, which was read as refused
-/// nothing, with the words of what failed.
+/// A run whose executor could not read what its sandbox refused it, which
+/// was read as refused nothing, with the words of what failed.
 pub fn refusals_unread(why: &str) -> String {
     format!("sluice could not read what its sandbox refused the run: {why}")
 }
 
-/// C.6, 20 (design D5 of the change
-/// `a-signed-run-without-a-sandbox-proves-its-passes`): a check failed
-/// under a key the combination's tree does not bear out, with the check
-/// profile's words for why.
+/// A check failed under a key the combination's tree does not bear out,
+/// with the check profile's words for why.
 pub fn not_borne_out(task: &str, why: &str) -> String {
     format!("{task}: {}", key_not_borne_out(why))
 }
 
-/// C.6, 20: why a check failed under its key, as its row in a report
-/// says it beside the check's name.
+/// Why a check failed under its key, as its row in a report says it beside
+/// the check's name.
 pub fn key_not_borne_out(why: &str) -> String {
     format!("the combination's tree does not bear its key out: {why}")
 }
@@ -291,8 +286,8 @@ pub fn key_held(branch: &str, hold: &sluice_core::records::KeyHold) -> String {
     )
 }
 
-/// 149: a required check its runner skipped for the tasks `by` it depends
-/// on, which ran and failed; the tasks joined with `, ` and the last with
+/// A required check its runner skipped for the tasks `by` it depends on,
+/// which ran and failed; the tasks joined with `, ` and the last with
 /// ` and `.
 pub fn failed_by(check: &str, by: &[String]) -> String {
     let what = if by.len() > 1 {
@@ -311,10 +306,11 @@ pub fn and_list(items: &[String]) -> String {
     }
 }
 
-/// ADR 0050: a submission refused because `branch` requires checks the
-/// task runner in the submitting worktree keeps out of CI: each, through
-/// the tag that names it, with its line of the policy, and the way on for
-/// the agent working in `worktree`.
+/// A submission refused because `branch` requires checks the task runner
+/// in the submitting worktree keeps out of CI: each, through the tag that
+/// names it, with its line of the policy, and the way on for the agent
+/// working in `worktree`
+/// (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
 pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> String {
     let mut s = String::from("refused: ");
     for k in kept {
@@ -343,7 +339,8 @@ pub fn kept_out_refusal(branch: &str, worktree: &str, kept: &[KeptOut]) -> Strin
 mod tests {
     use super::*;
 
-    /// 139, design D8 (the run-outcome spec's "The words").
+    /// A report of what the sandbox refused that could not be read is said
+    /// with the words of what failed.
     #[test]
     fn an_unread_report_is_said() {
         assert_eq!(
@@ -352,8 +349,7 @@ mod tests {
         );
     }
 
-    /// The pass-proof spec's "The words" (design D5 of the change
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`).
+    /// A key the combination's tree does not bear out is said with why.
     #[test]
     fn a_key_not_borne_out_is_said_with_why() {
         assert_eq!(
@@ -366,8 +362,8 @@ mod tests {
         );
     }
 
-    /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`
-    /// (the key-hold spec's "The branch's status").
+    /// A hold on a key is said with its check, its file and the entries it
+    /// holds (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
     #[test]
     fn a_hold_on_a_key_is_said_with_its_check_file_and_entries() {
         let hold = sluice_core::records::KeyHold {
@@ -395,9 +391,9 @@ mod tests {
         }
     }
 
-    /// 120, pull-request-submit: the way on after a time-out, a blame, a
-    /// check the host could not run or a conflict is a submit, which
-    /// sluice takes, a pull request's included; none names a draft.
+    /// The way on after a time-out, a blame, a check the host could not run
+    /// or a conflict is a submit, which sluice takes, a pull request's
+    /// included; none names a draft.
     #[test]
     fn the_ways_on_name_a_submit_and_no_draft() {
         let a = Mover::Agent("unit/a");
@@ -444,11 +440,12 @@ mod tests {
         }
     }
 
-    /// 124, D10: the way on of a branch submitted by name is its caller's:
-    /// a fix landed on the branch, then the submit by name again; for a
-    /// conflict, the fix merges the target at the revision named first. No
-    /// agent works in a branch sluice lands on, so none is named; a
-    /// worktree's own submission and a pull request's still name theirs.
+    /// The way on of a branch submitted by name is its caller's: a fix
+    /// landed on the branch, then the submit by name again; for a conflict,
+    /// the fix merges the target at the revision named first. No agent
+    /// works in a branch sluice lands on, so none is named
+    /// (`a-submission-by-name-is-the-branchs-own-work`); a worktree's own
+    /// submission and a pull request's still name theirs.
     #[test]
     fn the_way_on_by_name_is_its_callers() {
         let named = from("bolt/x", Some("bolt/x"));
@@ -509,8 +506,8 @@ mod tests {
         );
     }
 
-    /// 149: a check failed by the tasks it depends on names each, the
-    /// last joined with ` and `, as design D8 words it.
+    /// A check failed by the tasks it depends on names each, the last
+    /// joined with ` and `.
     #[test]
     fn a_check_failed_by_its_dependencies_names_each() {
         assert_eq!(
@@ -531,8 +528,8 @@ mod tests {
         );
     }
 
-    /// 140: a landing beside the queue, and what an entry that takes the
-    /// queue instead waits behind, in the record's words.
+    /// A landing beside the queue, and what an entry that takes the queue
+    /// instead waits behind, in the record's words.
     #[test]
     fn beside_the_queue_in_words() {
         assert_eq!(

@@ -1,17 +1,14 @@
 //! What the sandbox refused a run, read from the kernel's own reports of
 //! the run's mark, which the run's watch kept in `watch.out` as the run
-//! went, since the persisted log keeps none of them (139; record 0072 as
-//! amended 2026-11-11; design D6 of the change
-//! `a-check-its-executor-refused-has-no-outcome`).
+//! went, since the persisted log keeps none of them.
 //!
-//! The watch is `log stream --style ndjson`, filtered to the Seatbelt
-//! reports that carry the run's mark. A line that is no JSON object, the
-//! stream's first among them, is passed over, and so is one whose message
-//! does not end with the run's mark. From each other it takes
-//! `Sandbox: <process>(<pid>) deny(<n>) <operation> <target>`, after any
-//! `<n> duplicate report(s) for `, and keeps each refusal once, in order.
-//! Nothing a check printed, its exit or how it failed is read (38; rule
-//! core.35).
+//! The watch is `log stream --style ndjson`, filtered to the Seatbelt reports
+//! that carry the run's mark. A line that is no JSON object, the stream's
+//! first among them, is passed over, and so is one whose message does not end
+//! with the run's mark. From each other it takes `Sandbox: <process>(<pid>)
+//! deny(<n>) <operation> <target>`, after any `<n> duplicate report(s) for `,
+//! and keeps each refusal once, in order. Nothing a check printed, its exit or
+//! how it failed is read (`a-refusal-is-read-from-the-executors-own-report`).
 
 /// The resolver's socket: a refusal of it is a name lookup refused.
 const RESOLVER: &str = "/private/var/run/mDNSResponder";
@@ -81,7 +78,7 @@ fn after_duplicates(report: &str) -> &str {
 
 /// What the sandbox refused, in the profile's words: the first three
 /// refusals and how many more, a refusal of the resolver's socket called
-/// a name lookup, since that is what it refused (design D6).
+/// a name lookup, since that is what it refused.
 pub fn words(refusals: &[Refusal]) -> String {
     let named: Vec<String> = refusals
         .iter()
@@ -114,7 +111,7 @@ mod tests {
     const MARK: &str = "sluice-run:0123456789abcdef";
 
     /// A kept line of the stream, as `log stream --style ndjson` writes a
-    /// sandbox's report (design, "What macOS gives").
+    /// sandbox's report on macOS.
     fn kept(message: &str) -> String {
         serde_json::json!({
             "messageType": "Error",
@@ -128,11 +125,10 @@ mod tests {
         .to_string()
     }
 
-    /// 139, design D6 (the run-outcome spec's "The reports read"): of the
-    /// stream's first line, a report of another mark, a duplicate report
-    /// and five refusals of the run's mark, the run's refusals are the
-    /// five, each once, named as the first three and 2 more, a refusal of
-    /// the resolver's socket named as a name lookup.
+    /// Of the stream's first line, a report of another mark, a duplicate
+    /// report and five refusals of the run's mark, the run's refusals are
+    /// the five, each once, named as the first three and 2 more, a refusal
+    /// of the resolver's socket named as a name lookup.
     #[test]
     fn the_runs_marked_reports_are_its_refusals() {
         let ours = |r: &str| kept(&format!("Sandbox: {r}\n{MARK}"));

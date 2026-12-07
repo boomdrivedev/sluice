@@ -1,20 +1,20 @@
-//! The worktrunk driver profile (C.5; 2, 3, 47, 50, 51; ADR 0009;
-//! `docs/plans/phase-1-integrations.md` section 7). Its front door:
-//! worktrunk runs any `wt-<name>` on the path as `wt <name>`, so `wt
-//! submit` runs `wt-submit`, which forwards to `sluice submit` from the
-//! session's worktree. A submit records the herdr pane it ran in, and the
-//! round that decides its outcome, on the same host, types it into that
-//! pane as one line to the agent there ([`herdr`]); a waiting submit's
-//! outcome is also its exit and its last lines. When a waiting submit
-//! lands, `wt-submit` removes the session's worktree as
-//! `wt merge` does (C.4): the driver's, never the core's (rule core.16).
-//! Run again where the worktree's submission stands, at the revision
-//! sluice says a submit from it would send (124), it submits nothing: it
-//! follows that submission with `sluice wait`, removing the worktree on the
-//! same terms once it lands, or under `--no-wait` answers with it. Its own
-//! `--timeout` bounds a wait, a first submit's too, which submits without
-//! waiting and then follows (C.5 worktrunk; record 0065): `sluice wait`
-//! itself removes nothing.
+//! The worktrunk driver profile. Its front door: worktrunk runs any
+//! `wt-<name>` on the path as `wt <name>`, so `wt submit` runs `wt-submit`,
+//! which forwards to `sluice submit` from the session's worktree. A submit
+//! records the herdr pane it ran in, and the round that decides its
+//! outcome, on the same host, types it into that pane as one line to the
+//! agent there ([`herdr`]); a waiting submit's outcome is also its exit and
+//! its last lines. When a waiting submit lands, `wt-submit` removes the
+//! session's worktree as `wt merge` does: the driver's, never the core's
+//! (`a-candidates-place-is-released-at-its-verdict-and-a-sessions-place-never`).
+//! Run again where the worktree's submission stands, at the revision sluice
+//! says a submit from it would send, it submits nothing: it follows that
+//! submission with `sluice wait`, removing the worktree on the same terms
+//! once it lands, or under `--no-wait` answers with it. Its own `--timeout`
+//! bounds a wait, a first submit's too, which submits without waiting and
+//! then follows
+//! (`wt-submit-is-sluice-submit-and-removes-the-worktree-on-landing`):
+//! `sluice wait` itself removes nothing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,8 +38,8 @@ pub struct Worktrunk {
 
 impl Worktrunk {
     /// The driver on `host`, as its peers name it: the instance's
-    /// `[peers] name`, else the hostname, which the binding reads (rule
-    /// core.2), each program it runs run through `programs`.
+    /// `[peers] name`, else the hostname, which the binding reads, each
+    /// program it runs run through `programs`.
     pub fn new(host: impl Into<String>, programs: crate::programs::Programs) -> Worktrunk {
         Worktrunk {
             host: host.into(),
@@ -60,9 +60,9 @@ impl Worktrunk {
             bail!("{worktree} is no git worktree with a commit: its branch has no commit");
         };
         let branch = seen.branch.clone().unwrap_or_default();
-        // 2: a repository with no files checked out, a bare one or a git
+        // A repository with no files checked out, a bare one or a git
         // directory, holds no uncommitted work; nor has it a top level to
-        // find a session by (record 0085).
+        // find a session by.
         let (path, dirty) = match &seen.top {
             None => (None, Vec::new()),
             // Where it was submitted from, for a reader to find the session
@@ -85,9 +85,9 @@ impl Worktrunk {
         Some(self.submitter(branch, path))
     }
 
-    /// 3, 51: who submits from `branch`, empty for none, at `path`: the
-    /// agent the session's harness names, else the branch; the branch as
-    /// its work; this host; the herdr pane it runs in.
+    /// Who submits from `branch`, empty for none, at `path`: the agent the
+    /// session's harness names, else the branch; the branch as its work;
+    /// this host; the herdr pane it runs in.
     fn submitter(&self, branch: &str, path: Option<String>) -> Submitter {
         Submitter {
             agent: agent_or(branch),
@@ -122,7 +122,7 @@ pub fn dirty(status: &[u8]) -> Vec<String> {
 }
 
 /// Who submitted: the session's own name when its harness sets one
-/// (`SLUICE_AGENT`), else `branch` (3).
+/// (`SLUICE_AGENT`), else `branch`.
 fn agent_or(branch: &str) -> String {
     crate::caller::var("SLUICE_AGENT")
         .filter(|a| !a.is_empty())
@@ -130,17 +130,15 @@ fn agent_or(branch: &str) -> String {
 }
 
 impl Driver for Worktrunk {
-    /// 2, 3, 51: a worktree's session: its head, the branch as its work,
-    /// its agent the harness names else the branch, its top level as its
-    /// path, this host, where the outcome is pushed once it is decided,
-    /// its herdr pane, and every path held beyond its commits as git
-    /// status gives it; on no branch, detached. A folder with no files
-    /// checked out has no path and holds nothing beyond its commits, its
-    /// status never read. Each is read with gix, with no git process (the
-    /// change `sluices-clients-reach-sluice-host-alone`).
+    /// A worktree's session: its head, the branch as its work, its agent
+    /// the harness names else the branch, its top level as its path, this
+    /// host, where the outcome is pushed once it is decided, its herdr
+    /// pane, and every path held beyond its commits as git status gives it;
+    /// on no branch, detached. A folder with no files checked out has no
+    /// path and holds nothing beyond its commits, its status never read.
+    /// Each is read with gix, with no git process.
     fn session(&self, worktree: &str) -> Result<Session> {
-        // A request's call reads a relative path from its caller's folder
-        // (the change `sluice-host-makes-each-change`, design D1).
+        // A request's call reads a relative path from its caller's folder.
         let folder = crate::caller::path(worktree);
         let repo = git_read::open(&folder)
             .with_context(|| format!("{worktree} is no git worktree with a commit"))?;
@@ -150,12 +148,14 @@ impl Driver for Worktrunk {
         })
     }
 
-    /// 51: who collects outcomes in `folder`: the branch its `HEAD` names,
-    /// read with gix, so a branch with no commit yet is read all the same; the top level as its path only where files are checked
-    /// out; the agent the session's harness names, else the branch; this
-    /// host; the herdr pane it runs in. No status is read, so a bare repository or a git directory is the worktree on
-    /// its branch with no path (2, 3; record 0099; rule core.48). `None`
-    /// where `HEAD` names no branch.
+    /// Who collects outcomes in `folder`: the branch its `HEAD` names, read
+    /// with gix, so a branch with no commit yet is read all the same; the
+    /// top level as its path only where files are checked out; the agent
+    /// the session's harness names, else the branch; this host; the herdr
+    /// pane it runs in. No status is read, so a bare repository or a git
+    /// directory is the worktree on its branch with no path
+    /// (`a-delivery-read-with-no-files-checked-out-reads-as-a-worktree-on-its-branch`).
+    /// `None` where `HEAD` names no branch.
     fn recipient(&self, folder: &str) -> Result<Option<Submitter>> {
         let dir = crate::caller::path(folder);
         let repo =
@@ -163,11 +163,12 @@ impl Driver for Worktrunk {
         Ok(self.recipient_of(&git_read::seen(&repo, &dir)?))
     }
 
-    /// 124: a branch submitted by name, from anywhere in the repository:
-    /// the agent the session's harness names, else the branch; the branch
-    /// as its work and its head; this host. No path, no pane, and nothing
-    /// read of the folder the command runs in, so no `git status` (rule
-    /// core.48): its outcome is pushed into no session (record 0090).
+    /// A branch submitted by name, from anywhere in the repository: the
+    /// agent the session's harness names, else the branch; the branch as
+    /// its work and its head; this host. No path, no pane, and nothing read
+    /// of the folder the command runs in, so no `git status`: its outcome
+    /// is pushed into no session
+    /// (`a-submission-by-name-is-the-branchs-own-work`).
     fn named(&self, branch: &str) -> Result<Submitter> {
         Ok(Submitter {
             agent: agent_or(branch),
@@ -179,12 +180,13 @@ impl Driver for Worktrunk {
         })
     }
 
-    /// 50, 51: push the outcome into the pane the submit ran in, ending with
-    /// the key it is confirmed by: a hand-over by `notice` to the pane once
-    /// herdr takes it, which confirms nothing. A submit in no pane, or on
-    /// another host, is not handed over, and nothing is called; herdr's
-    /// refusal is not handed over, in its words (record 0102; design D5,
-    /// D10).
+    /// Push the outcome into the pane the submit ran in
+    /// (`a-notice-goes-to-the-submitting-session-alone`), ending with the
+    /// key it is confirmed by: a hand-over by `notice` to the pane once
+    /// herdr takes it, which confirms nothing
+    /// (`a-hand-over-confirms-nothing-by-itself`). A submit in no pane, or
+    /// on another host, is not handed over, and nothing is called; herdr's
+    /// refusal is not handed over, in its words.
     fn notify(&self, n: &Notification) -> Result<Delivery> {
         let undelivered = |why: String| Ok(Delivery::Undelivered { why });
         let Some(session) = &n.to.session else {
@@ -200,7 +202,8 @@ impl Driver for Worktrunk {
         let Some((pane, socket)) = herdr::pane_of(session) else {
             return undelivered(format!("{session} is no herdr pane"));
         };
-        // 51, D10: the notice, then the key the agent confirms it by.
+        // The notice, then the key the agent confirms it by, so the agent
+        // in the pane knows the key.
         let notice = format!(
             "{} sluice confirm {} once you have read it.",
             sluice_core::notice(n.submission, &n.branch, &n.decided),
@@ -226,8 +229,8 @@ pub fn forward(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     out
 }
 
-/// What `wt submit` does: the arguments for sluice, and the submit from
-/// one worktree, if it is one; or why its command line is refused (64)
+/// What `wt submit` does: the arguments for sluice, and the submit from one
+/// worktree, if it is one; or why its command line is refused, exiting 64
 /// with nothing run.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Submit {
@@ -262,10 +265,11 @@ impl Submit {
     /// `--no-remove` and `--timeout` are `wt submit`'s own; the rest is
     /// read as sluice reads it, so that only a submit from one worktree
     /// reads what stands, follows or removes anything: not one that
-    /// submits nothing (`--check`, `--status`), a branch by name (124) or
-    /// several worktrees as one act (125), and not `--help`, `--version` or arguments sluice
-    /// refuses, which exit as they do with nothing submitted. `--timeout`
-    /// bounds a wait, so it is refused on a run that does not wait.
+    /// submits nothing (`--check`, `--status`), a branch by name or
+    /// several worktrees as one act, and not `--help`, `--version` or
+    /// arguments sluice refuses, which exit as they do with nothing
+    /// submitted. `--timeout` bounds a wait, so it is refused on a run
+    /// that does not wait.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Submit {
         let mut keep = false;
         let mut timeout: Option<OsString> = None;
@@ -351,7 +355,7 @@ impl Submit {
         }
         // Several worktrees are one act of `sluice submit`'s, which none
         // follows and none is removed by; a branch submitted by name is no
-        // worktree's (124).
+        // worktree's (`a-submission-by-name-is-the-branchs-own-work`).
         let single = (!check && !status && head.is_none() && worktree.len() <= 1).then(|| Single {
             branch,
             worktree: worktree.first().map_or(".", String::as_str).into(),
@@ -369,19 +373,19 @@ impl Submit {
     }
 }
 
-/// What stands of a worktree's last submission to a branch, at the
-/// revision a submit from the worktree would send now (124; record 0065).
+/// What stands of a worktree's last submission to a branch, at the revision
+/// a submit from the worktree would send now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
     /// A submission of that revision, undecided or landed.
     Submission { id: u64, landed: bool },
     /// The worktree's pull request at that revision: open and ready, not
-    /// yet decided, or `landed` there, on whichever host takes the
-    /// branch's pull requests in (137; record 0096).
+    /// yet decided, or `landed` there, on whichever host takes the branch's
+    /// pull requests in.
     PullRequest { number: u64, landed: bool },
     /// None: never submitted, or of another revision, or blamed,
     /// conflicting, withdrawn or closed, a pull request sent back on any
-    /// host among them (67, 120; record 0096).
+    /// host among them.
     Nothing,
 }
 
@@ -391,9 +395,11 @@ const STANDS: [&str; 6] = [
 ];
 
 /// [`Standing`] read from `sluice submit <branch> --status --json`'s exit
-/// `code` and output, against the revision it says a submit would send,
-/// its `sends`; or, when sluice gave no answer to read, its words. The
-/// driver never decides that revision itself (rule core.27).
+/// `code` and output, against the revision it says a submit would send, its
+/// `sends`; or, when sluice gave no answer to read, its words. The driver
+/// never decides that revision itself: which remote the branch is on, and
+/// so what a submit sends, is sluice's to read
+/// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
 pub fn standing(
     code: Option<i32>,
     stdout: &[u8],
@@ -434,9 +440,10 @@ pub fn standing(
     let Some(sends) = doc["sends"].as_str() else {
         return Err(words());
     };
-    // Sent back, failed or in conflict, on whichever host took it in,
-    // it stands at no revision, as a failed submission does, and the
-    // worktree submits it again (67, 120; record 0096).
+    // Sent back, failed or in conflict, on whichever host took it in, it
+    // stands at no revision, as a failed submission does, and the worktree
+    // submits it again
+    // (`sluice-submits-in-a-submitters-name-only-on-that-submitters-act`).
     if pull.is_some() && matches!(state, "failed" | "conflict") {
         return Ok(Standing::Nothing);
     }
@@ -452,8 +459,7 @@ pub fn standing(
         });
     }
     if let Some(number) = pull {
-        // Landed on another host, it stands where it landed, draft or not
-        // (137; record 0096).
+        // Landed on another host, it stands where it landed, draft or not.
         let landed = state == "landed";
         let ready = doc["draft"] == false;
         return Ok(if at && (landed || ready) {
@@ -466,10 +472,8 @@ pub fn standing(
 }
 
 /// `sluice` with `args`, asked of `sluice host` in this process as the
-/// binary asks it (the change `sluices-clients-reach-sluice-host-alone`,
-/// design "The client half of `main` moves into the library"): what it
-/// prints on `out`, what it says on `err`, and its exit. It starts no
-/// `sluice`.
+/// binary asks it: what it prints on `out`, what it says on `err`, and its
+/// exit. It starts no `sluice`.
 pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
     let words = std::iter::once(OsString::from("sluice")).chain(args.iter().cloned());
     let cli = match <crate::Cli as clap::Parser>::try_parse_from(words) {
@@ -496,11 +500,11 @@ pub fn asked(args: &[OsString], out: &mut dyn std::io::Write, err: &mut dyn std:
 /// What stands of `worktree`'s last submission to `branch`, as sluice
 /// records it, at the revision a submit from the worktree would send now;
 /// or why it could not be read. It asks `sluice host` in this process.
-/// `wt submit` is a change, so it reaches `sluice host` first, starting
-/// one where none answers as a change does, and holds that connection
-/// while it reads, so the host does not end for being idle meanwhile: the
-/// read alone, `sluice submit --status`, starts none (the change
-/// `a-read-changes-nothing`, design D1).
+/// `wt submit` is a change, so it reaches `sluice host` first, starting one
+/// where none answers as a change does, and holds that connection while it
+/// reads, so the host does not end for being idle meanwhile: the read
+/// alone, `sluice submit --status`, starts none
+/// (`a-read-of-sluice-changes-nothing`).
 pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standing, String> {
     let _held = crate::host_process::client::Client::host()
         .and_then(|c| c.reach())
@@ -521,9 +525,8 @@ pub fn standing_in(branch: &str, worktree: &Path) -> std::result::Result<Standin
 /// Whether worktrunk removes a worktree once it lands: the user's
 /// `[merge] remove`, true when unset, as `wt merge` reads it, read from
 /// worktrunk's user config file, `$XDG_CONFIG_HOME/worktrunk/config.toml`,
-/// else `~/.config/worktrunk/config.toml`. It starts no `wt` (the change
-/// `sluices-clients-reach-sluice-host-alone`, design "wt-submit reads
-/// worktrunk's setting from its file").
+/// else `~/.config/worktrunk/config.toml`. It starts no `wt`
+/// (`clients-never-fetch-or-start-a-tool`).
 pub fn removes_on_landing() -> bool {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|d| !d.is_empty())
@@ -542,11 +545,10 @@ fn removes_in(text: Option<&str>) -> bool {
         .unwrap_or(true)
 }
 
-/// Session-runs-1 clause 95, C.5 worktrunk: `sluice release` in the
-/// landed session's worktree, before worktrunk removes it, so a
-/// `post-remove` hook finds nothing of its runs left. It asks `sluice
-/// host` in this process; what it says goes to stderr, so a `--json`
-/// submit's stdout stays its one document.
+/// `sluice release` in the landed session's worktree, before worktrunk
+/// removes it, so a `post-remove` hook finds nothing of its runs left. It
+/// asks `sluice host` in this process; what it says goes to stderr, so a
+/// `--json` submit's stdout stays its one document.
 pub fn release(worktree: &Path) -> Result<()> {
     let args: Vec<OsString> = vec!["release".into(), "--worktree".into(), worktree.into()];
     let mut err = std::io::stderr();
@@ -580,12 +582,12 @@ pub fn remove(worktree: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// C.4: a waiting submit from one worktree removes it once it lands,
-    /// unless told not to; one that does not wait never does, nor does
-    /// asking for help or arguments sluice refuses. A `--no-wait` submit
-    /// from one worktree reads what stands as a waiting one does.
-    /// `--timeout` is `wt submit`'s own, kept for the wait and refused on
-    /// a run that does not wait, or with a value sluice cannot read.
+    /// A waiting submit from one worktree removes it once it lands, unless
+    /// told not to; one that does not wait never does, nor does asking for
+    /// help or arguments sluice refuses. A `--no-wait` submit from one
+    /// worktree reads what stands as a waiting one does. `--timeout` is
+    /// `wt submit`'s own, kept for the wait and refused on a run that does
+    /// not wait, or with a value sluice cannot read.
     #[test]
     fn what_a_submit_removes() {
         let parse = |a: &[&str]| Submit::parse(a.iter().map(OsString::from));
@@ -768,11 +770,10 @@ mod tests {
         );
     }
 
-    /// Record 0065, 124: a run again follows a submission of the revision
-    /// sluice says a submit would send, undecided or landed, or its pull
-    /// request open and ready there; anything else is submitted, and an
-    /// answer sluice did not give, or one that names no such revision, is
-    /// no answer.
+    /// A run again follows a submission of the revision sluice says a
+    /// submit would send, undecided or landed, or its pull request open and
+    /// ready there; anything else is submitted, and an answer sluice did
+    /// not give, or one that names no such revision, is no answer.
     #[test]
     fn what_stands_at_what_a_submit_sends() {
         const SENDS: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -811,9 +812,9 @@ mod tests {
         }
         assert_eq!(read(0, record("queued", OTHER)), Ok(Standing::Nothing));
         assert_eq!(read(0, record("landed", OTHER)), Ok(Standing::Nothing));
-        // 124: from a worktree on a branch sluice lands on, its copy
-        // behind, the record is of the remote's revision, which is what a
-        // submit sends; the worktree's own head is never read.
+        // From a worktree on a branch sluice lands on, its copy behind, the
+        // record is of the remote's revision, which is what a submit sends;
+        // the worktree's own head is never read.
         let bolt = serde_json::json!({
             "id": 8, "branch": "main", "state": "queued", "head": OTHER, "sends": OTHER,
             "copy": { "branch": "bolt/x", "copy": SENDS, "at": OTHER, "how": "behind" },
@@ -855,9 +856,8 @@ mod tests {
             ),
             Ok(Standing::Nothing)
         );
-        // Record 0096, 137: sent back on another host, failed or in
-        // conflict, draft or not, it stands nowhere; landed there, it
-        // stands at the revision it landed.
+        // Sent back on another host, failed or in conflict, draft or not, it
+        // stands nowhere; landed there, it stands at the revision it landed.
         for state in ["failed", "conflict"] {
             for draft in [true, false] {
                 assert_eq!(
@@ -994,10 +994,11 @@ mod tests {
         ("HERDR_SOCKET_PATH", "/run/herdr.sock"),
     ];
 
-    /// 124 (record 0090; rule core.50): a branch submitted by name, from a
-    /// pane or not, is the agent the harness names, else the branch; the
-    /// branch as its work and its head; this host; and no path and no
-    /// pane, nothing of the folder read (`named_records_no_worktree`).
+    /// `a-submission-by-name-is-the-branchs-own-work`: a branch submitted
+    /// by name, from a pane or not, is the agent the harness names, else
+    /// the branch; the branch as its work and its head; this host; and no
+    /// path and no pane, nothing of the folder read
+    /// (`named_records_no_worktree`).
     #[test]
     fn a_branch_by_name_records_no_worktree() {
         crate::in_kit(|_kit, programs| {
@@ -1049,9 +1050,9 @@ mod tests {
         }
     }
 
-    /// 50, 51 (record 0102, D5): a submission in no pane, one on another
-    /// host, and one whose session is no herdr pane are handed nothing,
-    /// and herdr is never called; each says why
+    /// `a-notice-goes-to-the-submitting-session-alone`: a submission in no
+    /// pane, one on another host, and one whose session is no herdr pane
+    /// are handed nothing, and herdr is never called; each says why
     /// (`a_submit_in_no_pane_is_pushed_nothing`,
     /// `a_submission_from_another_host_is_not_pushed`).
     #[test]
@@ -1108,11 +1109,10 @@ mod tests {
         })
     }
 
-    /// 2, 3, 51; record 0099; rule core.48: a worktree on a branch is its
-    /// session: its head, the branch as its work, the branch as its agent
-    /// unless the harness names one, its top level as its path, this host,
-    /// its herdr pane, and every path its status holds beyond its commits.
-    /// Its recipient is the same submitter.
+    /// A worktree on a branch is its session: its head, the branch as its
+    /// work, the branch as its agent unless the harness names one, its top
+    /// level as its path, this host, its herdr pane, and every path its
+    /// status holds beyond its commits. Its recipient is the same submitter.
     #[test]
     fn a_worktree_on_a_branch_is_its_session() {
         crate::in_kit(|_kit, programs| {
@@ -1147,7 +1147,7 @@ mod tests {
         })
     }
 
-    /// 51: a worktree on no branch is detached, and no one collects
+    /// A worktree on no branch is detached, and no one collects
     /// outcomes there.
     #[test]
     fn a_detached_worktree_is_no_ones() {
@@ -1160,11 +1160,12 @@ mod tests {
         })
     }
 
-    /// 2, record 0085, rule core.48: a folder with no files checked out, a
-    /// bare repository or a git directory, is the worktree on its branch
-    /// with no path, holding nothing beyond its commits, its status never
-    /// read; a branch with no commit yet is read all the same by the one
-    /// who collects outcomes there, and is no session.
+    /// `a-delivery-read-with-no-files-checked-out-reads-as-a-worktree-on-its-branch`:
+    /// a folder with no files checked out, a bare repository or a git
+    /// directory, is the worktree on its branch with no path, holding
+    /// nothing beyond its commits, its status never read; a branch with no
+    /// commit yet is read all the same by the one who collects outcomes
+    /// there, and is no session.
     #[test]
     fn a_folder_with_no_files_checked_out_has_no_path() {
         crate::in_kit(|_kit, programs| {
@@ -1216,10 +1217,9 @@ mod tests {
         })
     }
 
-    /// The change `sluices-clients-reach-sluice-host-alone`, design
-    /// "wt-submit reads worktrunk's setting from its file": worktrunk's
-    /// `[merge] remove` is read from its user config file; a missing file,
-    /// table or key, or a file that cannot be read, removes.
+    /// `clients-never-fetch-or-start-a-tool`: worktrunk's `[merge] remove`
+    /// is read from its user config file, with no `wt` started; a missing
+    /// file, table or key, or a file that cannot be read, removes.
     #[test]
     fn worktrunks_remove_is_read_from_its_file() {
         assert!(!removes_in(Some("[merge]\nremove = false\n")));

@@ -1,25 +1,26 @@
-//! What the host keeps of its calls to GitHub, in `forge/` under the
-//! host's state, for every process of sluice on the host (134, 136; rules
-//! core.29, core.32; ADR 0071):
+//! What the host keeps of its calls to GitHub, in `forge/` under the host's
+//! state, for every process of sluice on the host:
 //!
 //! - `answers/<h>.json`: the last answer at each address, its ETag and
-//!   last-modified time with its body, `<h>` the first 32 hex digits of
-//!   the address's SHA-256. It is used only on GitHub's 304 for it, so it
-//!   decides nothing GitHub did not just confirm (rule core.11).
+//!   last-modified time with its body, `<h>` the first 32 hex digits of the
+//!   address's SHA-256. It is used only on GitHub's 304 for it, so it
+//!   decides nothing GitHub did not just confirm
+//!   (`every-forge-read-is-conditional`).
 //! - `pauses/<app>-<owner>-<resource>.json`: until when GitHub said an
 //!   allowance is spent, in its words, and how many such answers came in a
 //!   row; `owner` is the account the repository is on, which names the
 //!   app's one installation there, whichever way its token came, minted
 //!   from the app's key or given by the host's credential command, which
-//!   tells no installation's id (record 0108); `resource` is GitHub's own
-//!   name for the allowance, `core` for REST and `graphql`.
+//!   tells no installation's id; `resource` is GitHub's own name for the
+//!   allowance, `core` for REST and `graphql`
+//!   (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
 //! - `requests/<owner>/<repo>/<base>.json`: each branch's readings, as of
-//!   the asking of the list it last read, at which revision of the
-//!   branch and version of its records, and what was last read and posted
-//!   of each request ([`Readings`]), changed under the exclusive lock of
-//!   the `.lock` beside it, which goes with its process. It says only what
-//!   was last read, so that a request that has not moved is not read
-//!   again (rule core.14).
+//!   the asking of the list it last read, at which revision of the branch
+//!   and version of its records, and what was last read and posted of each
+//!   request ([`Readings`]), changed under the exclusive lock of the
+//!   `.lock` beside it, which goes with its process. It says only what was
+//!   last read, so that a request that has not moved is not read again
+//!   (`a-pull-request-is-read-again-only-once-it-moved`).
 //! - `requests/<owner>/<repo>/.listed.json`: when the repository's open
 //!   pull requests were last asked for, in one list for every branch of
 //!   it, so that every process of the host asks once in the interval
@@ -30,20 +31,20 @@
 //! - `follows/<owner>/<repo>/<base>.json`: on a host that does not keep
 //!   the branch, each pull request it follows ([`Follows`]): one a submit
 //!   on the host opened, updated or marked ready, or one a wait or status
-//!   on it followed, by number, with when
-//!   GitHub was last read for it, what that read found of it and sluice's
-//!   check on its head; changed under the exclusive lock of the `.lock`
-//!   beside it, so that every process of the host reads a request once in
-//!   a quarter of the interval between them (137, design D3, D4).
+//!   on it followed, by number, with when GitHub was last read for it,
+//!   what that read found of it and sluice's check on its head; changed
+//!   under the exclusive lock of the `.lock` beside it, so that every
+//!   process of the host reads a request once in a quarter of the interval
+//!   between them.
 //!
 //! - `authors/<app>.json`: the app's bot, its login and its user id, and
-//!   when they were read ([`Bot`]), which every commit sluice pushes as
-//!   the app names as its author and committer, read from GitHub again a
-//!   day after and standing while that read fails (record 0019 as amended
-//!   2026-11-18; rule core.43). The sweep of unused answers leaves it.
+//!   when they were read ([`Bot`]), which every commit sluice pushes as the
+//!   app names as its author and committer, read from GitHub again a day
+//!   after and standing while that read fails. The sweep of unused answers
+//!   leaves it.
 //!
-//! An `intake/` an older sluice kept here is read by nothing, and may be
-//! removed (design D23).
+//! An `intake/` an older sluice kept here is read by nothing, and may
+//! be removed.
 //!
 //! Each file is written whole to a file of its own and renamed over the
 //! last, so a reader finds a whole one or the one before; a file that does
@@ -92,7 +93,7 @@ pub struct Pause {
 
 /// Which allowance a pause is of: the app's installation, named by the
 /// account it is on, since an app has one installation on an account, and
-/// GitHub's name for the allowance (134; record 0108).
+/// GitHub's name for the allowance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Allowance {
     pub app: u64,
@@ -100,9 +101,9 @@ pub struct Allowance {
     pub resource: String,
 }
 
-/// A branch's readings: when its open pull requests were last asked for,
-/// at which revision of the branch and which version of its records, and
-/// what was last read of each open request, by number (136).
+/// A branch's readings: when its open pull requests were last asked for, at
+/// which revision of the branch and which version of its records, and what
+/// was last read of each open request, by number.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readings {
     pub asked: Option<DateTime<Utc>>,
@@ -120,7 +121,7 @@ struct Listed {
     asked: Option<DateTime<Utc>>,
 }
 
-/// What was last read and posted of one pull request (128, 136).
+/// What was last read and posted of one pull request.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
     /// Its head, last change and draft mark as the list last said.
@@ -154,15 +155,15 @@ pub struct Reading {
     pub whole: bool,
 }
 
-/// 137: the pull requests into a branch a host that does not take them
-/// in follows, by number (design D3).
+/// The pull requests into a branch a host that does not take them in
+/// follows, by number.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Follows {
     #[serde(default)]
     pub requests: BTreeMap<u64, Follow>,
 }
 
-/// 137: what a host last read of one pull request it follows.
+/// What a host last read of one pull request it follows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Follow {
     /// When a process of the host last read it and sluice's check on its
@@ -205,7 +206,7 @@ fn unflat(flat: &str) -> Option<String> {
 }
 
 /// The app's bot as GitHub last gave it: its login, its user id, and when
-/// they were read (record 0019 as amended 2026-11-18).
+/// they were read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bot {
     pub login: String,
@@ -389,12 +390,10 @@ impl Kept {
     }
 
     /// Each branch of `repo` whose open pull requests the host keeps
-    /// readings of or follows, with the head of each request into it by
-    /// its number, and the branch each one it follows is opened from: what
-    /// the guard finds a pull request's base among (the change
-    /// `sluices-clients-reach-sluice-host-alone`, design "The Claude Code
-    /// guard asks sluice host through `sluice guard`"). A file whose name
-    /// is shortened names no branch, and is passed over.
+    /// readings of or follows, with the head of each request into it by its
+    /// number, and the branch each one it follows is opened from: what the
+    /// guard finds a pull request's base among. A file whose name is
+    /// shortened names no branch, and is passed over.
     pub fn held_requests(&self, repo: &Repo) -> Vec<HeldRequest> {
         let mut held = Vec::new();
         for (kind, followed) in [("requests", false), ("follows", true)] {
@@ -441,23 +440,23 @@ impl Kept {
         held
     }
 
-    /// 137: the pull requests into `base` of `repo` the host follows; none
-    /// when none are kept, or the file is torn.
+    /// The pull requests into `base` of `repo` the host follows; none when
+    /// none are kept, or the file is torn.
     pub fn follows(&self, repo: &Repo, base: &str) -> Follows {
         read(&self.follows_path(repo, base, "json")).unwrap_or_default()
     }
 
-    /// 137, design D5: when the pull requests into `base` of `repo` the
-    /// host follows were last written, so a reader's document carries them
-    /// again only once it moved; `None` where none are kept.
+    /// When the pull requests into `base` of `repo` the host follows were
+    /// last written, so a reader's document carries them again only once it
+    /// moved; `None` where none are kept.
     pub fn follows_modified(&self, repo: &Repo, base: &str) -> Option<SystemTime> {
         std::fs::metadata(self.follows_path(repo, base, "json"))
             .and_then(|m| m.modified())
             .ok()
     }
 
-    /// 137: change the pull requests into `base` of `repo` the host follows
-    /// by `f`, under their lock, and keep what it leaves, written whole.
+    /// Change the pull requests into `base` of `repo` the host follows by
+    /// `f`, under their lock, and keep what it leaves, written whole.
     pub fn change_follows<T>(
         &self,
         repo: &Repo,
@@ -616,8 +615,8 @@ mod tests {
         })
     }
 
-    /// 136: a branch's readings are kept under their lock and read back,
-    /// each branch apart, and torn ones read as none.
+    /// A branch's readings are kept under their lock and read back, each
+    /// branch apart, and torn ones read as none.
     #[test]
     fn readings_are_kept_under_their_lock_and_read_back() {
         crate::in_kit(|kit, _| {
@@ -659,8 +658,8 @@ mod tests {
         })
     }
 
-    /// 136: a submit's touch newer than the last asking asks at once; one
-    /// older does not, and none never does.
+    /// A submit's touch newer than the last asking asks at once; one older
+    /// does not, and none never does.
     #[test]
     fn a_move_newer_than_the_asking_asks_at_once() {
         crate::in_kit(|kit, _| {
@@ -682,9 +681,9 @@ mod tests {
         })
     }
 
-    /// 137: a followed request is kept under its lock with what was read
-    /// of it, read back, each branch apart, and leaves when taken out; a
-    /// torn file reads as none.
+    /// A followed request is kept under its lock with what was read of it,
+    /// read back, each branch apart, and leaves when taken out; a torn file
+    /// reads as none.
     #[test]
     fn a_followed_request_is_kept_and_leaves() {
         crate::in_kit(|kit, _| {
@@ -775,9 +774,8 @@ mod tests {
         })
     }
 
-    /// The forge-allowance spec's "A command's token honours the pause": a
-    /// pause is kept under the app, the repository's owner and the
-    /// allowance, whichever way the token came (134; record 0108).
+    /// A pause is kept under the app, the repository's owner and the
+    /// allowance, whichever way the token came.
     #[test]
     fn a_pause_is_kept_under_the_owner() {
         crate::in_kit(|kit, _| {

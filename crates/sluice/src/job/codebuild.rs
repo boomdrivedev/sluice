@@ -1,6 +1,7 @@
 //! `sluice job sign --build` and `sluice job record --build`, a CodeBuild
-//! pool's sign build (record 0119; design D6 and D7 of the change
-//! `a-codebuild-fleet-runs-a-queues-checks`; 78, 109; rule core.62).
+//! pool's sign build
+//! (`a-launched-run-runs-in-one-job-and-is-signed-in-another`,
+//! `a-signers-run-records-are-only-added-to`).
 //!
 //! The run builds share one role, so a check could write another build's
 //! object in the hand-over bucket: the sign build keeps a run build's
@@ -96,10 +97,10 @@ fn kms_of(identity: &(String, Setting), signer: &str) -> Result<(String, String)
     Ok((text("key")?, text("public")?))
 }
 
-/// Design D6: the run build's hand-over, where CodeBuild recorded one and
-/// its SHA-256 is the one CodeBuild recorded; otherwise why it is none. A
-/// read AWS could not answer is an error, so the sign build fails and its
-/// run is read again.
+/// The run build's hand-over, where CodeBuild recorded one and its SHA-256
+/// is the one CodeBuild recorded; otherwise why it is none. A read AWS
+/// could not answer is an error, so the sign build fails and its run is
+/// read again.
 fn handed(aws: &dyn Aws, build: &Build) -> Result<Result<Vec<u8>, String>> {
     let Some(artifact) = &build.artifact else {
         return Ok(Err(format!(
@@ -169,13 +170,13 @@ fn unpack(zip: &[u8], dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `sluice job sign --build <arn> --out <dir>` (design D6, D7): the run
-/// build read from CodeBuild, refused where it is of a project the
-/// branch's pool names for no system, has not ended or names no claim or
-/// branch; its hand-over kept in `<dir>/run` only as CodeBuild recorded
-/// it, and one that differs read as one with no report; the keys the
-/// combination's tree bears out signed with the pool's key in KMS into
-/// `<dir>/record.json`, and none written where none is borne out.
+/// `sluice job sign --build <arn> --out <dir>`: the run build read from
+/// CodeBuild, refused where it is of a project the branch's pool names for
+/// no system, has not ended or names no claim or branch; its hand-over
+/// kept in `<dir>/run` only as CodeBuild recorded it, and one that differs
+/// read as one with no report; the keys the combination's tree bears out
+/// signed with the pool's key in KMS into `<dir>/record.json`, and none
+/// written where none is borne out.
 pub(super) fn sign(
     s: &Sluice<'_>,
     arn: &str,
@@ -261,12 +262,12 @@ pub(super) fn sign(
     Ok(0)
 }
 
-/// `sluice job record --build <arn> --from <dir>` (design D6): the claim
-/// and the branch read from the run build again, `<dir>/record.json`,
-/// where the sign build wrote one, added among the pool's signer's runs,
-/// and the run written ended and closed under its claim in one write, as
-/// `--claim` writes it; refused with nothing written where the claim no
-/// longer holds the run.
+/// `sluice job record --build <arn> --from <dir>`: the claim and the
+/// branch read from the run build again, `<dir>/record.json`, where the
+/// sign build wrote one, added among the pool's signer's runs, and the run
+/// written ended and closed under its claim in one write, as `--claim`
+/// writes it; refused with nothing written where the claim no longer holds
+/// the run.
 pub(super) fn record(
     s: &Sluice<'_>,
     arn: &str,

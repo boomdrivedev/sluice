@@ -1,6 +1,6 @@
-//! What a command asks of sluice's host process (design D2, D14), as one
-//! interface: the binding asks the host process through its socket, and
-//! the tests' host answers in the test's own process (design D14).
+//! What a command asks of sluice's host process, as one interface: the
+//! binding asks the host process through its socket, and the tests' host
+//! answers in the test's own process.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,11 +39,10 @@ pub enum Holds {
     Held(Part),
 }
 
-/// A subscription to the host process, while it lives (the change
-/// `sluice-host-answers-every-read`, design D6 to D8).
+/// A subscription to the host process, while it lives.
 pub trait Subscription {
     /// Whether the host process passes only when asked: its follower asks
-    /// a pass at each of its ticks (D14).
+    /// a pass at each of its ticks.
     fn asked_only(&self) -> bool;
     /// Send an `add` or a `remove` line.
     fn say(&mut self, ask: &SubscriptionAsk) -> Result<()>;
@@ -52,21 +51,21 @@ pub trait Subscription {
     fn next(&mut self, wait: Duration) -> Result<Option<SubscriptionLine>>;
 }
 
-/// A session's or a preview's ask for room, while it lives (D12).
+/// A session's or a preview's ask for room, while it lives.
 pub trait Holding {
     /// What it is told next, waiting up to `wait`; `None` where nothing
     /// changed. An error where the host process ended under it.
     fn next(&mut self, wait: Duration) -> Result<Option<Holds>>;
 }
 
-/// The requests of design D2, as a command asks them.
+/// The requests a command makes of the host process, as it asks them.
 pub trait HostProcess: Send + Sync {
-    /// Whether the host process passes only when asked (D14): a follower
-    /// asks a pass at each of its ticks.
+    /// Whether the host process passes only when asked: a follower asks a
+    /// pass at each of its ticks.
     fn asked_only(&self) -> bool;
 
     /// List the repository in the host's index where it is not there and
-    /// has sluice (135; D4).
+    /// has sluice.
     fn note(&self, here: &Here<'_, '_>) -> Result<()>;
 
     /// The repository has work: the host process, started where none
@@ -74,22 +73,22 @@ pub trait HostProcess: Send + Sync {
     fn serve(&self, here: &Here<'_, '_>) -> Result<()>;
 
     /// The host process, started where none answers, which holds every
-    /// repository in its index with work in play (135; D15).
+    /// repository in its index with work in play.
     fn reach(&self, here: &Here<'_, '_>) -> Result<()>;
 
-    /// One round of `branch` (D10): `{document, said, line}`.
+    /// One round of `branch`: `{document, said, line}`.
     fn step(&self, here: &Here<'_, '_>, branch: &str) -> Result<serde_json::Value>;
 
-    /// A pass of the repository now, once it ends (D14).
+    /// A pass of the repository now, once it ends.
     fn pass(&self, here: &Here<'_, '_>) -> Result<Report>;
 
     /// A reading of the repository, once one is current, or with `afresh`
     /// once one begun after the ask ends, the host process started where
-    /// none answers (D16).
+    /// none answers.
     fn read(&self, here: &Here<'_, '_>, afresh: bool) -> Result<Reading>;
 
     /// Ask for a session's or a preview's room for the place `place`, held
-    /// for `branch`, the branch its run is held to (154).
+    /// for `branch`, the branch its run is held to.
     fn hold<'a>(
         &'a self,
         here: &Here<'a, '_>,
@@ -103,16 +102,15 @@ pub trait HostProcess: Send + Sync {
     fn room(&self, here: &Here<'_, '_>) -> Result<Option<(Named, RoomView)>>;
 
     /// A subscription of `folders`, the host process started where none
-    /// answers (design D6). `here` is the binding a test's host process
-    /// reads in; the socket's takes none.
+    /// answers. `here` is the binding a test's host process reads in; the
+    /// socket's takes none.
     fn subscribe<'a>(
         &'a self,
         here: Option<&'a Here<'a, 'a>>,
         folders: Vec<Added>,
     ) -> Result<Box<dyn Subscription + 'a>>;
 
-    /// A wait's step of `ask`, from the folder `folder` (the change
-    /// `sluice-host-answers-every-read`, design D8). `here` as for
+    /// A wait's step of `ask`, from the folder `folder`. `here` as for
     /// [`HostProcess::subscribe`].
     fn wait(
         &self,
@@ -121,9 +119,9 @@ pub trait HostProcess: Send + Sync {
         ask: &super::protocol::WaitAsk,
     ) -> Result<super::protocol::WaitStep>;
 
-    /// A pass of `repository` now, at the asker's time on `clock`, once it ends:
-    /// a follower's ask at its tick where passes are taken only when asked
-    /// (D14). `here` as for [`HostProcess::subscribe`].
+    /// A pass of `repository` now, at the asker's time on `clock`, once it
+    /// ends: a follower's ask at its tick where passes are taken only when
+    /// asked. `here` as for [`HostProcess::subscribe`].
     fn pass_of(
         &self,
         here: Option<&Here<'_, '_>>,
@@ -137,7 +135,7 @@ pub trait HostProcess: Send + Sync {
 pub struct Socketed {
     client: std::sync::OnceLock<Result<Client, String>>,
     /// Whether the process last followed passes only when asked, as its
-    /// `hello` said (design D14).
+    /// `hello` said.
     mode: std::sync::Mutex<Option<bool>>,
 }
 
@@ -161,7 +159,7 @@ impl Socketed {
 
 impl HostProcess for Socketed {
     /// As the process this command last followed said of itself, else as
-    /// the environment of its client says (design D14).
+    /// the environment of its client says.
     fn asked_only(&self) -> bool {
         let mode = *self.mode.locked();
         mode.unwrap_or_else(|| match self.client() {
@@ -190,8 +188,7 @@ impl HostProcess for Socketed {
         self.client()?.reach().map(drop)
     }
 
-    /// `sluice step` names its folder, which `sluice host` resolves (the
-    /// change `sluice-host-makes-each-change`, design D5).
+    /// `sluice step` names its folder, which `sluice host` resolves.
     fn step(&self, _: &Here<'_, '_>, branch: &str) -> Result<serde_json::Value> {
         self.client()?.step(&crate::caller::folder()?, branch)
     }
@@ -202,14 +199,13 @@ impl HostProcess for Socketed {
     }
 
     /// A command reads through `sluice host`'s reads, never a reading of
-    /// its own (the change `sluice-host-answers-every-read`, design D1).
+    /// its own.
     fn read(&self, _: &Here<'_, '_>, _: bool) -> Result<Reading> {
         Err(anyhow!("a read is asked of sluice's host process"))
     }
 
     /// A session's or a preview's slot is held in `sluice host`, which
-    /// runs its command (the change `sluice-host-runs-a-sessions-checks`,
-    /// design D3): a command asks none.
+    /// runs its command: a command asks none.
     fn hold<'a>(
         &'a self,
         _: &Here<'a, '_>,
@@ -222,8 +218,8 @@ impl HostProcess for Socketed {
         ))
     }
 
-    /// `sluice host` renders the room with each read (design D9): a
-    /// command asks it for none of its own.
+    /// `sluice host` renders the room with each read: a command asks it for
+    /// none of its own.
     fn room(&self, _: &Here<'_, '_>) -> Result<Option<(Named, RoomView)>> {
         Ok(None)
     }
@@ -265,7 +261,7 @@ impl HostProcess for Socketed {
     }
 }
 
-/// A subscription on the host process's socket (design D6).
+/// A subscription on the host process's socket.
 struct Subscribed(Connection);
 
 impl Subscription for Subscribed {
@@ -286,7 +282,7 @@ impl Subscription for Subscribed {
 }
 
 /// Whether the repository `here` binds has sluice, records or a policy at a
-/// revision the host holds, read with no process started (129).
+/// revision the host holds, read with no process started.
 pub fn has_sluice(here: &Here<'_, '_>) -> Result<bool> {
     if !here.s.seams().state.branches()?.is_empty() {
         return Ok(true);
@@ -295,10 +291,10 @@ pub fn has_sluice(here: &Here<'_, '_>) -> Result<bool> {
     here.host.holds_policy(&tips)
 }
 
-/// Tell the host process the repository `here` binds has work, starting
-/// it where none answers (135; design D15). One that cannot be reached is
-/// said on stderr, and the command's own work stands: the next command of
-/// sluice's that finds work in play starts it.
+/// Tell the host process the repository `here` binds has work, starting it
+/// where none answers. One that cannot be reached is said on stderr, and
+/// the command's own work stands: the next command of sluice's that finds
+/// work in play starts it.
 pub fn serve(here: &Here<'_, '_>) {
     if let Err(e) = here.host.host_process().serve(here) {
         crate::telemetry::warn(&format!(
@@ -308,20 +304,18 @@ pub fn serve(here: &Here<'_, '_>) {
 }
 
 /// List the repository `here` binds in the host's index where it has
-/// sluice (135; design D4). One that cannot be listed is passed over.
+/// sluice. One that cannot be listed is passed over.
 pub fn note(here: &Here<'_, '_>) {
     let _ = here.host.host_process().note(here);
 }
 
-/// 129 (design D16): the reading of the repository `here` binds that
-/// `sluice host` answers a read with, current within its tick. One that did
-/// not come within the round's retry bound and a tick is said on stderr,
-/// with when `sluice host` last read the repository, and the read is
-/// answered from the records as the host holds them all the same (the
-/// change `sluice-host-answers-every-read`, design D4). A
-/// current reading whose ask a remote refused says so in the remote's
-/// words (133), the records read as last fetched. With `afresh`, the
-/// reading is one begun after the ask.
+/// The reading of the repository `here` binds that `sluice host` answers
+/// a read with, current within its tick. One that did not come within the
+/// round's retry bound and a tick is said on stderr, with when `sluice
+/// host` last read the repository, and the read is answered from the
+/// records as the host holds them all the same. A current reading whose
+/// ask a remote refused says so in the remote's words, the records read as
+/// last fetched. With `afresh`, the reading is one begun after the ask.
 pub fn read(here: &Here<'_, '_>, afresh: bool) -> Option<Reading> {
     let read = here.host.host_process().read(here, afresh);
     if let Some(words) = read_said(&read) {
@@ -459,12 +453,11 @@ mod tests {
         }
     }
 
-    /// 129 (design D16; the change `sluice-host-answers-every-read`,
-    /// design D4): a read whose reading did not come within its bound is
-    /// answered all the same, and says when `sluice host` last read the
-    /// repository, or that it has not; a current reading says nothing but
-    /// a remote's refusal, in the remote's words (133); a host process
-    /// that could not be reached is said with why.
+    /// A read whose reading did not come within its bound is answered all
+    /// the same, and says when `sluice host` last read the repository, or
+    /// that it has not; a current reading says nothing but a remote's
+    /// refusal, in the remote's words; a host process that could not be
+    /// reached is said with why.
     #[test]
     fn a_read_says_when_the_host_process_last_read_the_repository() {
         let late = read_said(&Ok(reading(false, Some("2026-12-02T10:00:00Z"), None))).unwrap();

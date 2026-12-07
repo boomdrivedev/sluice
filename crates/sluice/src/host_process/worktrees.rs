@@ -1,6 +1,5 @@
-//! A followed worktree (the change `sluices-clients-reach-sluice-host-alone`,
-//! design "A subscription follows a worktree";
-//! `a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`).
+//! A followed worktree
+//! (`a-subscription-follows-a-worktrees-head-branch-commits-ahead-and-remotes`).
 //!
 //! `sluice host` reads a worktree's line with gix when a client asks to
 //! follow it: its repository, its top, its branch, its head, how many
@@ -178,11 +177,10 @@ pub(crate) fn follow(hosting: &Arc<Hosting>, folder: PathBuf) -> Followed<Worktr
         };
         // Watched and held as a watch's `add` of the folder holds it, so
         // its events and its documents come; where the host passes only
-        // when asked, its first document is asked now, as an `add` asks
-        // it (D14). A follow is a read: the repository is noted in no index,
-        // and one no change noted is looked at alone
-        // (`a-read-of-sluice-changes-nothing`; design D5 of the change
-        // `a-read-changes-nothing`).
+        // when asked, as a test's host does, its first document is asked
+        // now, as an `add` asks it. A follow is a read: the repository is
+        // noted in no index, and one no change noted is looked at alone
+        // (`a-read-of-sluice-changes-nothing`).
         held.tasks.watched(&repository);
         super::watch_files(&held, &repository);
         let events = held.worktree_events.subscribe(&repository);

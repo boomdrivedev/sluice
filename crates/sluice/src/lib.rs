@@ -1,5 +1,4 @@
-//! The `sluice` command: its arguments, what it says, and its exits
-//! (walkthrough sections 5, 6 and 9).
+//! The `sluice` command: its arguments, what it says, and its exits.
 //!
 //! Every command runs against [`Seams`] it is given, so the same code
 //! runs over the fakes in tests and over the real profiles that
@@ -59,8 +58,7 @@ use sluice_core::{
 use sluice_seams::{Decided, Rev, SessionPlace, Submitter};
 use told::Kind;
 
-/// Exits of a waiting submit and `sluice wait` (walkthrough section 5;
-/// ADR 0041).
+/// Exits of a waiting submit and `sluice wait`.
 pub const LANDED: i32 = 0;
 pub const FAILED: i32 = 1;
 pub const CONFLICT: i32 = 2;
@@ -71,14 +69,16 @@ pub const INTERNAL: i32 = 3;
 pub const WITHDRAWN: i32 = 4;
 /// `sluice wait --timeout` ran out with the submission undecided.
 pub const WAITING: i32 = 5;
-/// 152, record 0124 (design D10): the forge refused the submission's
-/// landing, with the branch where the landing expected it: held, with the
-/// forge's words. No reader takes it as a failure (1).
+/// The forge refused the submission's landing, with the branch where the
+/// landing expected it: held, with the forge's words. No reader takes it
+/// as a failure ([`FAILED`])
+/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
 pub const REFUSED: i32 = 6;
 /// How long a waiting submit or `sluice wait` gives each call to a remote,
 /// tried again under the retry policy through a forge's 5xx answers and
 /// whatever else the remote never judged, before it says it could not read
-/// ([`INTERNAL`]) (134); what it could not read decides nothing.
+/// ([`INTERNAL`]); what it could not read decides nothing
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`).
 pub const UNANSWERED_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 /// A command line sluice cannot read: an unknown command, flag or value.
 /// Kept apart from [`CONFLICT`], so a mistyped flag is never read as a
@@ -88,7 +88,8 @@ pub const USAGE: i32 = 64;
 /// sluice's version: the workspace's in `Cargo.toml`, as the tree it was
 /// built from gives it. main gives 0.0.0, which no release has; a release's
 /// tag names a release commit in which `set-version.sh` wrote the release's,
-/// so a build of the tag says it with nothing given (record 0111; core.55).
+/// so a build of the tag says it with nothing given
+/// (`a-build-takes-its-version-from-its-tree`, `main-names-version-0-0-0`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The root's help: examples, and the telemetry flags every command takes,
@@ -147,7 +148,7 @@ Exit codes:
 Several worktrees are submitted all or none; the exit is 0 when every one
 landed, and otherwise the exit of the first, in the order given, that did not.";
 
-/// `sluice wait --help`'s examples and exits (ADR 0041).
+/// `sluice wait --help`'s examples and exits.
 const WAIT_AFTER_HELP: &str = "\
 Examples:
   $ sluice wait 12
@@ -173,7 +174,7 @@ Exit codes:
        --pull-request with a submission's number
   130  stopped with Ctrl-C; the submission stays queued";
 
-/// `sluice inbox --help`'s examples and exits (51, 135).
+/// `sluice inbox --help`'s examples and exits.
 const INBOX_AFTER_HELP: &str = "\
 Examples:
   $ sluice inbox                    once, when a session starts again
@@ -207,7 +208,7 @@ Exit codes:
        no sluice host runs; or sluice itself failed
   64   a command line sluice cannot read";
 
-/// `sluice confirm --help`'s examples and exits (51).
+/// `sluice confirm --help`'s examples and exits.
 const CONFIRM_AFTER_HELP: &str = "\
 Examples:
   $ sluice confirm 12:landed
@@ -306,7 +307,7 @@ impl<T> Locked<T> for std::sync::Mutex<T> {
 }
 
 /// `--timeout`'s value, read as the policy reads a duration; one it cannot
-/// read is a command line sluice cannot read (64). `wt submit`'s own
+/// read is a command line sluice cannot read, exit 64. `wt submit`'s own
 /// `--timeout` is read by it too.
 pub fn timeout(text: &str) -> std::result::Result<std::time::Duration, String> {
     sluice_core::policy::parse_duration(text).map_err(|e| format!("{e:#}"))
@@ -331,16 +332,16 @@ pub struct Cli {
     #[arg(long)]
     pub json: bool,
     /// With no command: the worktree to show.
-    // Record 0114 as amended 2026-11-26: with `status`, `amend` or
-    // `withdraw` of a number more than one branch holds, the worktree
-    // whose submission of it the number names; `sluice host` sets it to
-    // the folder the command ran in.
+    // With `status`, `amend` or `withdraw` of a number more than one
+    // branch holds, the worktree whose submission of it the number names
+    // (`a-number-two-branches-hold-names-neither-alone`); `sluice host`
+    // sets it to the folder the command ran in.
     #[arg(long, default_value = ".")]
     pub worktree: String,
     // The telemetry flags are hidden, here and in every command, and
     // listed in ROOT_AFTER_HELP instead.
     /// Export traces, metrics and logs over OTLP/HTTP, where the host's
-    /// `[telemetry]` in `~/.config/sluice/config.toml` says (151). This
+    /// `[telemetry]` in `~/.config/sluice/config.toml` says. This
     /// flag, or SLUICE_OTEL, chooses for this command alone:
     /// `--otel=false` or SLUICE_OTEL=0 turns the host's `send = true` off.
     /// OTEL_SDK_DISABLED=true turns them all off, and OTEL_TRACES_EXPORTER,
@@ -373,9 +374,10 @@ pub struct Cli {
     /// else 8192.
     #[arg(long, global = true, hide = true, env = "SLUICE_OTEL_LOGS_LIMIT")]
     pub otel_logs_limit: Option<usize>,
-    /// 153: the trace context the command was started under, which `main`
+    /// The trace context the command was started under, which `main`
     /// reads from the environment it started with and clap never parses;
-    /// it names only where the command's span nests (design D1, D7).
+    /// it names only where the command's span nests
+    /// (`a-command-nests-its-span-under-its-callers-trace-context`).
     #[arg(skip)]
     pub caller: Option<telemetry::Caller>,
 }
@@ -432,7 +434,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
         /// Waiting, confirm the outcome it reports on receipt, for a
-        /// caller that keeps what it is given (51).
+        /// caller that keeps what it is given.
         #[arg(long, conflicts_with_all = ["no_wait", "check", "status"])]
         confirm: bool,
         /// Waiting, confirm on receipt a landing alone: `wt submit`'s, for
@@ -459,7 +461,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
         /// Confirm the outcome it reports on receipt, for a caller that
-        /// keeps what it is given (51).
+        /// keeps what it is given.
         #[arg(long)]
         confirm: bool,
         /// Confirm on receipt a landing alone: `wt submit`'s, for a
@@ -542,7 +544,7 @@ pub enum Command {
     },
     /// Follow the host process's passes of the repository, printing each,
     /// until stopped. Nothing needs it: sluice starts its own host
-    /// process, which moves every queue on the host (135).
+    /// process, which moves every queue on the host.
     #[command(hide = true)]
     Run {
         /// Stop after this many passes; a run whose last pass passed a
@@ -719,8 +721,7 @@ pub enum Command {
     #[command(hide = true)]
     Supervise { dir: std::path::PathBuf },
     /// Run as this user's sluice host process, which moves every
-    /// repository's queues on the host; started by the commands that need
-    /// it (135).
+    /// repository's queues on the host; started by the commands that need it.
     #[command(hide = true)]
     Host {
         /// Stop the host process of this state folder, which ends its
@@ -736,7 +737,7 @@ pub enum Command {
     /// once nothing is in play, so nothing needs `sluice daemon`. A machine
     /// that runs queues for others, and runs no sluice command itself, may
     /// keep it running under its service manager: it is the host process,
-    /// in the foreground, and never ends for being idle (135, 137). It
+    /// in the foreground, and never ends for being idle. It
     /// stops on SIGTERM or SIGINT, and its runs end with it.
     #[command(after_help = "Example:\n  $ sluice daemon")]
     Daemon,
@@ -770,10 +771,15 @@ pub enum Command {
     Hook { name: String, state: String },
     /// Run by the Claude Code plugin's guard: a `PreToolUse` input on
     /// stdin, judged by `sluice host`; prints the deny document, or
-    /// nothing (the change `sluices-clients-reach-sluice-host-alone`).
+    /// nothing (`the-guards-judgment-runs-in-sluice-host`).
     #[command(hide = true)]
     Guard,
-    // branches-1 104, 105; 121.
+    // sluice makes a branch only from a branch it lands on
+    // (`sluice-makes-a-branch-only-from-a-branch-it-lands-on`), removes one
+    // only once its work landed elsewhere
+    // (`sluice-removes-a-branch-only-once-its-work-landed-elsewhere`), and
+    // accepts the revision of a branch held for lacking its last landing
+    // (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
     /// Make or remove a branch sluice lands on, on its remote when its
     /// policy names one, or accept the revision a held branch is read at.
     #[command(
@@ -802,7 +808,8 @@ pub enum Command {
         command: PoolCommand,
     },
     /// Run by the workflow `sluice init actions` writes: a pool's job's
-    /// run, its signature and its record (record 0119).
+    /// run, its signature and its record
+    /// (`a-launched-run-runs-in-one-job-and-is-signed-in-another`).
     #[command(
         hide = true,
         after_help = "Example:\n  $ sluice job run --claim pool/forge/3 --branch main --out \"$RUNNER_TEMP/sluice-run\" --checkout \"$RUNNER_TEMP/sluice-checkout\""
@@ -817,8 +824,7 @@ pub enum Command {
     Credential { operation: String },
 }
 
-/// Who pushes a branch that lives on a remote (C.4 pushed refs), for
-/// `sluice status`.
+/// Who pushes a branch that lives on a remote, for `sluice status`.
 pub struct Pusher {
     pub remote: String,
     /// sluice's own identity there; `None` for the host's credentials.
@@ -843,15 +849,15 @@ pub struct Opened {
     /// What it did: the branch pushed, if it pushed one, and the pull
     /// request.
     pub said: String,
-    /// 124: the worktree's head, this host's copy of a branch sluice
-    /// lands on, where it differs from the remote's revision submitted.
+    /// The worktree's head, this host's copy of a branch sluice lands on,
+    /// where it differs from the remote's revision submitted.
     pub copy: Option<CopyDiffers>,
-    /// 125: the submission a group submit queued for it, having taken its
-    /// group whole; `None` for one submit's, which intake takes.
+    /// The submission a group submit queued for it, having taken its group
+    /// whole; `None` for one submit's, which intake takes.
     pub submission: Option<Accepted>,
 }
 
-/// 125: a pull request of a group submit short of its conditions.
+/// A pull request of a group submit short of its conditions.
 pub struct Short {
     /// Its worktree, as the act named it.
     pub worktree: String,
@@ -861,7 +867,7 @@ pub struct Short {
     pub lacks: Vec<String>,
 }
 
-/// 125: why a group submit to a branch with pull requests queued nothing.
+/// Why a group submit to a branch with pull requests queued nothing.
 pub enum GroupRefused {
     /// Worktrees refused before anything was pushed, each with why.
     Worktrees(Vec<(String, SubmitRefusal)>),
@@ -874,7 +880,7 @@ pub enum GroupRefused {
     },
 }
 
-/// 137, C.5: a pull request's queue on the host that posts sluice's check
+/// A pull request's queue on the host that posts sluice's check
 /// on its head, as that check carries it for any host to read: the
 /// posting host; whether its records hold a submission of the request at
 /// that head, that submission's number and state as its record names it,
@@ -900,17 +906,16 @@ pub struct Ahead {
     pub pull_request: Option<u64>,
 }
 
-/// 72, 137 (design D25): the host that keeps a branch on its remote, the
-/// lead its records name, which takes its pull requests in.
+/// The host that keeps a branch on its remote, the lead its records name,
+/// which takes its pull requests in.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TakenInBy {
     pub host: String,
 }
 
-/// 137 (design D25): the pull requests into a branch on its remote that
-/// this host follows and does not keep, its queue holding none at its
-/// head, each as the host that keeps the branch shows it, for `sluice
-/// status <branch>`.
+/// The pull requests into a branch on its remote that this host follows
+/// and does not keep, its queue holding none at its head, each as the host
+/// that keeps the branch shows it, for `sluice status <branch>`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Across {
     /// The host the branch's records name as keeping it; `None` where none
@@ -919,11 +924,11 @@ pub struct Across {
     pub pull_requests: Vec<AcrossRow>,
 }
 
-/// 137, design D5: one pull request a host follows, as last read.
+/// One pull request a host follows, as last read.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AcrossRow {
     pub pull_request: u64,
-    /// Its title, which a person knows it by (26).
+    /// Its title, which a person knows it by.
     pub title: String,
     /// The branch it is opened from.
     pub from: String,
@@ -947,8 +952,8 @@ pub const ACROSS_LANDED: &str = "landed";
 pub const ACROSS_CLOSED: &str = "closed without landing";
 
 impl Across {
-    /// Design D25: the heading of the rows in words: the host that keeps
-    /// `branch` and takes its pull requests in, or that none keeps it yet.
+    /// The heading of the rows in words: the host that keeps `branch` and
+    /// takes its pull requests in, or that none keeps it yet.
     pub fn heading(&self, branch: &str) -> String {
         match &self.taken_in_by {
             Some(by) => format!("pull requests {} takes in:", by.host),
@@ -956,10 +961,9 @@ impl Across {
         }
     }
 
-    /// Design D25: one row in words: its number and title (26), then the
-    /// submission the check names on the host that posted it and where it
-    /// stands there, or that it waits to be taken in by the host that keeps
-    /// the branch and on what.
+    /// One row in words: its number and title, then the submission the check
+    /// names on the host that posted it and where it stands there, or that it
+    /// waits to be taken in by the host that keeps the branch and on what.
     pub fn line(&self, row: &AcrossRow) -> String {
         let mark = self.taken_in_by.as_ref().map(|by| by.host.as_str());
         let held = row
@@ -988,8 +992,7 @@ impl Across {
 
 /// A map by submission number, written as pairs: a wait's ask carries it
 /// inside a request whose fields serde reads flattened, which reads no
-/// number from a key (the change `sluice-host-makes-each-change`, design
-/// D2).
+/// number from a key.
 mod number_keyed {
     use std::collections::BTreeMap;
 
@@ -1016,19 +1019,16 @@ pub enum Followed {
     Open {
         title: String,
         lines: Vec<String>,
-        /// 137, design D25: where another host keeps its branch and takes
-        /// its pull requests in, that host, as the branch's records name
-        /// it; `None` where none keeps it yet, and on the host that keeps
-        /// it.
+        /// Where another host keeps its branch and takes its pull requests
+        /// in, that host, as the branch's records name it; `None` where none
+        /// keeps it yet, and on the host that keeps it.
         taken_in_by: Option<TakenInBy>,
-        /// 137, design D2: where another host takes its branch's pull
-        /// requests in, the queue sluice's check on its current head
-        /// carries; `None` where the check carries none, and on the host
-        /// that takes them in.
+        /// Where another host takes its branch's pull requests in, the queue
+        /// sluice's check on its current head carries; `None` where the check
+        /// carries none, and on the host that takes them in.
         queue: Option<Queue>,
         /// The submission intake took for it on its current head,
-        /// undecided; `None` while it waits to be taken in (C.5 pull
-        /// request, 120).
+        /// undecided; `None` while it waits to be taken in.
         submission: Option<Submission>,
         /// What each submission is called on a pull request, as
         /// [`Followed::Done`] names them.
@@ -1046,20 +1046,20 @@ pub enum Followed {
         Submission,
         #[serde(with = "number_keyed")] BTreeMap<u64, String>,
     ),
-    /// 137: merged, while another host takes its branch's pull requests
-    /// in: sluice's check's title and summary on its head, where it says
-    /// it landed, and the head and draft mark the forge held for it, which
-    /// `--status` answers with (124; record 0096).
+    /// Merged, while another host takes its branch's pull requests in:
+    /// sluice's check's title and summary on its head, where it says it
+    /// landed, and the head and draft mark the forge held for it, which
+    /// `--status` answers with.
     Landed {
         title: String,
         summary: String,
         head: String,
         draft: bool,
     },
-    /// 137: sent back on its head, while another host takes its branch's
-    /// pull requests in: failed, or in conflict, as sluice's check there
-    /// names it, and the head and draft mark the forge holds for it, which
-    /// `--status` answers with (124; record 0096).
+    /// Sent back on its head, while another host takes its branch's pull
+    /// requests in: failed, or in conflict, as sluice's check there names
+    /// it, and the head and draft mark the forge holds for it, which
+    /// `--status` answers with.
     SentBack {
         conflict: bool,
         title: String,
@@ -1071,9 +1071,8 @@ pub enum Followed {
     Closed,
 }
 
-/// 128 (design D26): one cause an intake pass met: what it asked,
-/// `<branch>'s pull requests` or `pull/<n>`, and the words it was refused
-/// with.
+/// One cause an intake pass met: what it asked, `<branch>'s pull requests`
+/// or `pull/<n>`, and the words it was refused with.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IntakeCause {
     pub asked: String,
@@ -1091,9 +1090,8 @@ impl IntakeCause {
     }
 }
 
-/// What one intake pass did (design D26): whether the branch takes pull
-/// requests, whether the pass asked the forge for them, and each cause it
-/// met.
+/// What one intake pass did: whether the branch takes pull requests,
+/// whether the pass asked the forge for them, and each cause it met.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Intake {
     pub takes: bool,
@@ -1101,9 +1099,9 @@ pub struct Intake {
     pub causes: Vec<IntakeCause>,
 }
 
-/// A branch whose work arrives as pull requests on its remote (C.5 pull
-/// request, C.7 `pull_requests`): the driver that takes them into its
-/// queue and opens them for `submit`.
+/// A branch whose work arrives as pull requests on its remote, as its
+/// policy's `pull_requests` says: the driver that takes them into its queue
+/// and opens them for `submit`.
 pub trait PullRequests {
     /// The branches `sluice run` serves for their pull requests, beside
     /// those with records: each the policy on the default branch's
@@ -1112,25 +1110,23 @@ pub trait PullRequests {
 
     /// Before a round of `branch`: submit each pull request ready, withdraw
     /// each changed, and post each one's state, where this host keeps the
-    /// branch on its remote (137; design D21). Whether the branch takes
-    /// pull requests, and each cause the pass met, printing none of them
-    /// (128; design D26).
+    /// branch on its remote. Whether the branch takes pull requests, and
+    /// each cause the pass met, printing none of them.
     fn intake(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str) -> Result<Intake>;
 
     /// After a round of `branch` that stepped: each pull request a submit
     /// opened whose submission that round sent back is marked a draft and
     /// shown held for the next submit, before any follower reads the pass,
     /// with nothing asked of the forge: the requests as this pass's intake
-    /// read them, and what the host keeps of them (120, 136; rule core.32;
-    /// design D5). Each cause it met, printing none of them (128; design
-    /// D26).
+    /// read them, and what the host keeps of them. Each cause it met,
+    /// printing none of them.
     fn settle(&self, _seams: Seams<'_>, _clock: &dyn Clock, _branch: &str) -> Result<Intake> {
         Ok(Intake::default())
     }
 
-    /// 137 (design D25): whether another host keeps `branch` on its remote
-    /// and takes its pull requests in, as this process last found it, by
-    /// its intake or by following a request into it.
+    /// Whether another host keeps `branch` on its remote and takes its pull
+    /// requests in, as this process last found it, by its intake or by
+    /// following a request into it.
     fn elsewhere(&self, _branch: &str) -> bool {
         false
     }
@@ -1139,10 +1135,10 @@ pub trait PullRequests {
     /// the one open, and mark it ready; `subject`, the submitter's line
     /// saying what lands, titles it, and the branch where none is given.
     /// A worktree's branch sluice lands on nowhere is pushed first; a
-    /// branch sluice lands on, a worktree's or one named (124), is asked
-    /// for as its remote holds it, and nothing is pushed. A branch named
-    /// is read through the core's session, never the driver's (C.5; record
-    /// 0090).
+    /// branch sluice lands on, a worktree's or one named, is asked for as
+    /// its remote holds it, and nothing is pushed
+    /// (`a-submit-pushes-nothing-to-a-branch-sluice-lands-on`). A branch
+    /// named is read through the core's session, never the driver's.
     fn open(
         &self,
         seams: Seams<'_>,
@@ -1152,7 +1148,7 @@ pub trait PullRequests {
         subject: Option<&str>,
     ) -> Result<Result<Opened, SubmitRefusal>>;
 
-    /// 125: push each of `worktrees`' branches and open or update its
+    /// Push each of `worktrees`' branches and open or update its
     /// pull request into `branch`, in order, each marked one of the group
     /// and titled by its own of `subjects`, which are empty or one per
     /// worktree, or none of them when any worktree is refused; then, for
@@ -1181,7 +1177,7 @@ pub trait PullRequests {
 
     /// Whether the forge holds pull request `number`, open or closed, into
     /// `branch`: what a wait by pull request reads before it follows one
-    /// (record 0130 D3).
+    /// (`a-pull-requests-wait-is-named-by-its-number`).
     fn holds(&self, seams: Seams<'_>, clock: &dyn Clock, branch: &str, number: u64)
         -> Result<bool>;
 
@@ -1195,12 +1191,11 @@ pub trait PullRequests {
         number: u64,
     ) -> Result<Followed>;
 
-    /// 137, design D5: the pull requests into `branch` this host follows
-    /// whose submissions its queue does not hold at their heads, each read
-    /// as the host's one bound allows (design D4), with the host the
-    /// branch's intake mark names; one read merged or closed is given once
-    /// and followed no longer (design D3). `None` where it follows none, or
-    /// the branch's records are on its remote (26, 80).
+    /// The pull requests into `branch` this host follows whose submissions
+    /// its queue does not hold at their heads, each read as the host's one
+    /// bound allows, with the host the branch's intake mark names; one read
+    /// merged or closed is given once and followed no longer. `None` where
+    /// it follows none, or the branch's records are on its remote.
     fn across(
         &self,
         _seams: Seams<'_>,
@@ -1210,11 +1205,10 @@ pub trait PullRequests {
         Ok(None)
     }
 
-    /// 137, design D5: as [`PullRequests::across`], as the host last kept
-    /// them, reading GitHub for none of them and following none no longer:
-    /// for a reader's document, which reads them again only once what the
-    /// host keeps of them, or the intake mark, moved (129; rules core.25,
-    /// core.31).
+    /// As [`PullRequests::across`], as the host last kept them, reading
+    /// GitHub for none of them and following none no longer: for a reader's
+    /// document, which reads them again only once what the host keeps of
+    /// them, or the intake mark, moved (`a-read-of-sluice-changes-nothing`).
     fn kept_across(
         &self,
         _seams: Seams<'_>,
@@ -1229,7 +1223,7 @@ pub trait PullRequests {
         None
     }
 
-    /// 137: whether `sub` was withdrawn by its host's hand-over of its
+    /// Whether `sub` was withdrawn by its host's hand-over of its
     /// branch's pull requests to another host.
     fn handed_over(&self, _sub: &Submission) -> bool {
         false
@@ -1274,12 +1268,13 @@ impl PullRequests for () {
 /// Take in `branch`'s pull requests before its round. One that cannot be
 /// read is said and the round goes on, landing what is queued; a failure
 /// that stands is said once, as a round's is, until intake reads again or
-/// it fails in other words (26, 133). A spent
-/// allowance of GitHub's calls is the error returned: one the retry
-/// policy stopped on at once, a round's, is said once for its pause on
-/// `out`, or on stderr under `--json` (133, 134; ADR 0071); one it waited
-/// out to its end, a wait's deadline or Ctrl-C, carries how long, and
-/// was said on stderr as the wait began.
+/// it fails in other words
+/// (`a-refused-remote-read-is-logged-once-per-cause-and-host`). A spent
+/// allowance of GitHub's calls is the error returned: one the retry policy
+/// stopped on at once, a round's, is said once for its pause on `out`, or
+/// on stderr under `--json`; one it waited out to its end, a wait's
+/// deadline or Ctrl-C, carries how long, and was said on stderr as the
+/// wait began.
 fn intake(
     pulls: &dyn PullRequests,
     s: &Sluice<'_>,
@@ -1297,7 +1292,7 @@ fn intake(
         Ok(i) => return Intaken::noted(s, branch, i.asked, i.causes),
         Err(e) => e,
     };
-    // 128 (design D26): a pass that failed whole met one cause, its list.
+    // A pass that failed whole met one cause, its list.
     let Some(limited) = retry::limited(&e) else {
         let causes = vec![IntakeCause {
             asked: format!("{branch}'s pull requests"),
@@ -1322,8 +1317,8 @@ fn intake(
 
 /// After a round of `branch` that stepped, what it sent back of a pull
 /// request shown on it, a submit's request marked a draft, with nothing
-/// asked of the forge (120, 136; design D5): each cause it met noted as an
-/// intake's are, ending none. A spent allowance is said by the next
+/// asked of the forge: each cause it met noted as an intake's are, ending
+/// none. A spent allowance is said by the next
 /// intake, which meets it first.
 fn settle(pulls: &dyn PullRequests, s: &Sluice<'_>, clock: &dyn Clock, branch: &str) -> Intaken {
     match pulls.settle(s.seams(), clock, branch) {
@@ -1343,7 +1338,7 @@ fn settle(pulls: &dyn PullRequests, s: &Sluice<'_>, clock: &dyn Clock, branch: &
     }
 }
 
-/// What [`intake`] met (design D26, D27): each cause, which a step and a
+/// What [`intake`] met: each cause, which a step and a
 /// submit say; those whose lines its note wrote to the branch's log, which
 /// a pass says in the host process's log; and a spent allowance, said once
 /// for its pause.
@@ -1354,11 +1349,12 @@ struct Intaken {
 }
 
 impl Intaken {
-    /// 133, rule core.28 (design D27): `causes`, an intake pass's of
-    /// `branch`, noted in this host's refusal of its intake, each logged
-    /// once; a pass that `asked` the forge and met none ends the refusal,
-    /// and one that asked nothing leaves it as it stands. A note that fails
-    /// is warned of, and logs nothing.
+    /// `causes`, an intake pass's of `branch`, noted in this host's refusal
+    /// of its intake, each logged once
+    /// (`a-refused-remote-read-is-logged-once-per-cause-and-host`); a pass
+    /// that `asked` the forge and met none ends the refusal, and one that
+    /// asked nothing leaves it as it stands. A note that fails is warned of,
+    /// and logs nothing.
     fn noted(s: &Sluice<'_>, branch: &str, asked: bool, causes: Vec<IntakeCause>) -> Intaken {
         let remote = s.remote_of(branch).ok().flatten().unwrap_or_default();
         let noted = match (causes.is_empty(), asked) {
@@ -1399,8 +1395,7 @@ impl Intaken {
         }
     }
 
-    /// Each cause, said on stderr as a warning: a submit's own first
-    /// intake's (design D26).
+    /// Each cause, said on stderr as a warning: a submit's own first intake's.
     fn say(&self, branch: &str) {
         for c in &self.causes {
             telemetry::warn(&format!("sluice: warning: {}", c.line(branch)));
@@ -1409,7 +1404,7 @@ impl Intaken {
 }
 
 /// A branch command, as `sluice branch` and its request to `sluice host`
-/// name it (the change `sluice-host-makes-each-change`, design D1).
+/// name it.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "command", rename_all = "kebab-case")]
 pub enum BranchCommand {
@@ -1690,10 +1685,10 @@ pub(crate) fn was_interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
-/// Ctrl-C ends a wait and nothing else: the submission stays queued (5).
+/// Ctrl-C ends a wait and nothing else: the submission stays queued
+/// (`an-entry-leaves-only-by-landing-withdrawal-or-a-bound-the-policy-states`).
 /// A session's command, which `sluice host` runs, asks it to stop as
-/// Ctrl-C stopped it (the change `sluice-host-runs-a-sessions-checks`,
-/// design D4).
+/// Ctrl-C stopped it.
 pub fn stop_on_interrupt() -> Result<()> {
     use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
     let action = SigAction::new(
@@ -1706,10 +1701,9 @@ pub fn stop_on_interrupt() -> Result<()> {
     Ok(())
 }
 
-/// Record 0016 (design D8 of the change
-/// `a-codebuild-fleet-runs-a-queues-checks`): a pool stopping a job's run
-/// ends it as Ctrl-C does, so `sluice job run` ends its run and releases
-/// its checkout before it exits.
+/// A pool stopping a job's run ends it as Ctrl-C does, so `sluice job run`
+/// ends its run and releases its checkout before it exits
+/// (`a-pools-job-releases-its-checkout-before-it-ends`).
 pub fn stop_on_terminate() -> Result<()> {
     use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
     let action = SigAction::new(
@@ -1743,10 +1737,10 @@ impl Skipped {
 }
 
 impl Skipped {
-    /// Its time set to `at`, a command's that asked for a pass (design
-    /// D14): each pass of a test's host process is at the time of the
-    /// command that asked for it, however many ask, and a command started
-    /// later starts from its own time.
+    /// Its time set to `at`, a command's that asked for a pass: each pass
+    /// of a test's host process is at the time of the command that asked
+    /// for it, however many ask, and a command started later starts from
+    /// its own time.
     pub fn set(&self, at: chrono::DateTime<chrono::Utc>) {
         match (at - self.start.get()).to_std() {
             Ok(moved) => self.moved.set(moved),
@@ -1773,9 +1767,9 @@ impl Clock for Skipped {
     }
 }
 
-/// How long a command pauses between its reads, the tick its reader names
-/// (64, 129): a watching overview reads about once a second; a run, a
-/// waiting submit or `sluice wait` rounds every three.
+/// How long a command pauses between its reads, the tick its reader names:
+/// a watching overview reads about once a second; a run, a waiting submit
+/// or `sluice wait` rounds every three.
 pub fn tick(command: Option<&Command>) -> Duration {
     match command {
         Some(Command::Overview { .. }) => Duration::from_secs(1),
@@ -1810,9 +1804,9 @@ fn requester(by: &str) -> Requester {
 }
 
 impl Cli {
-    /// 151: what this command was given of telemetry, by its flags or
-    /// its `SLUICE_OTEL*` variables, which choose for it alone over the
-    /// host's `[telemetry]` (record 0106; design D2).
+    /// What this command was given of telemetry, by its flags or its
+    /// `SLUICE_OTEL*` variables, which choose for it alone over the host's
+    /// `[telemetry]` (`sluices-telemetry-is-the-hosts-own-setting`).
     pub fn choices(&self) -> telemetry::Choices {
         telemetry::Choices {
             otel: self.otel,
@@ -1824,7 +1818,7 @@ impl Cli {
 
     /// The command's words as `sluice --help` lists them: `sluice exec`,
     /// `sluice job run`, and `sluice` for the home view, which name its
-    /// span in its caller's trace (153; design D2).
+    /// span in its caller's trace.
     pub fn words(&self) -> String {
         let words = match &self.command {
             None => return "sluice".into(),
@@ -1917,9 +1911,9 @@ impl Cli {
 }
 
 /// What a kept `sluice run`, a follower of sluice's host process, carries
-/// from one pass to the next (135; design D11): the passes it followed
-/// toward its `--rounds`, and whether it said that nothing needs it. It
-/// holds nothing its settings decide but its own telemetry.
+/// from one pass to the next: the passes it followed toward its `--rounds`,
+/// and whether it said that nothing needs it. It holds nothing its settings
+/// decide but its own telemetry.
 pub struct Following {
     rounds: Option<usize>,
     /// How long it waits for the host process's next pass.
@@ -1942,8 +1936,7 @@ impl Following {
 
     /// A `sluice run` started afresh from one that handed it `doc`, ending
     /// once `rounds` passes, those already followed among them, where it
-    /// names a bound; it says again nothing the run said (135; record
-    /// 0107; design D11).
+    /// names a bound; it says again nothing the run said.
     pub fn handed(rounds: Option<usize>, doc: &hand_over::HandOver) -> Following {
         Following {
             n: doc.passes,
@@ -1968,12 +1961,12 @@ impl Following {
     }
 
     /// Its start, where it was not handed over: said once that nothing
-    /// needs `sluice run` (design D11). `sluice host` checks the host's
-    /// systems as it binds the repository (87).
+    /// needs `sluice run`. `sluice host` checks the host's systems as it
+    /// binds the repository.
     pub fn start(&mut self) -> Result<()> {
         if !self.told {
-            // D13 of `sluice-runs-as-a-daemon`: a machine that chooses to
-            // keep the host process running keeps `sluice daemon`.
+            // A machine that chooses to keep the host process running
+            // keeps `sluice daemon`.
             telemetry::warn(
                 "sluice: sluice starts its own host process; nothing needs `sluice run`, and \
                  `sluice daemon` keeps it running on a machine that chooses to",
@@ -1985,7 +1978,7 @@ impl Following {
 
     /// One pass followed: the host process's next pass's report, asked of
     /// it where passes are taken only when asked, its lines printed as a
-    /// pass of `sluice run` printed them (135; design D11). A follower
+    /// pass of `sluice run` printed them. A follower
     /// that could not reach the process, or was told no pass within its
     /// tick, pauses and reaches it again at its next.
     pub fn next(
@@ -2007,8 +2000,8 @@ impl Following {
         out.flush()?;
         self.n += 1;
         if self.rounds.is_some_and(|r| self.n >= r) {
-            // 26: one line per branch, as `main` writes a failed step's,
-            // said whether or not stdout said it this pass.
+            // One line per branch, as `main` writes a failed step's, said
+            // whether or not stdout said it this pass.
             for (branch, words) in &report.failed {
                 telemetry::error(&format!("sluice: {branch}: {words}"));
             }
@@ -2038,8 +2031,8 @@ pub enum Driven {
 }
 
 /// Run one command; returns its exit code. Started under a caller's trace
-/// context, its whole run is one span in the caller's trace (153; design
-/// D2).
+/// context, its whole run is one span in the caller's trace
+/// (`a-command-nests-its-span-under-its-callers-trace-context`).
 pub fn run(
     cli: Cli,
     seams: Seams<'_>,
@@ -2058,9 +2051,8 @@ pub fn run(
 }
 
 /// A round of a branch as `sluice host` answered `step` with it, printed
-/// as `sluice step` prints it (rule core.14; design D10): every warning
-/// its round's intake met on stderr (128; design D26), what it said, and
-/// its line, or its document under `--json`.
+/// as `sluice step` prints it: every warning its round's intake met on
+/// stderr, what it said, and its line, or its document under `--json`.
 pub fn say_step(stepped: &serde_json::Value, json: bool, out: &mut dyn Write) -> Result<i32> {
     let warnings = stepped["warnings"].as_array().cloned().unwrap_or_default();
     for w in warnings.iter().filter_map(|w| w.as_str()) {
@@ -2082,10 +2074,10 @@ pub fn say_step(stepped: &serde_json::Value, json: bool, out: &mut dyn Write) ->
     Ok(0)
 }
 
-/// `sluice submit`, made in `sluice host` (the change
-/// `sluice-host-makes-each-change`, design D2): what it made, which a
-/// waiting submit's command follows. Started under a caller's trace
-/// context, it is one span in the caller's trace (153; design D2).
+/// `sluice submit`, made in `sluice host`: what it made, which a waiting
+/// submit's command follows. Started under a caller's trace context, it is
+/// one span in the caller's trace
+/// (`a-command-nests-its-span-under-its-callers-trace-context`).
 pub fn submit_run(
     cli: Cli,
     seams: Seams<'_>,
@@ -2138,8 +2130,8 @@ pub fn submit_run(
             pulls,
             clock,
         };
-        // 153 (design D4): the context the command was started under, which
-        // each submission it makes keeps.
+        // The context the command was started under, which each submission
+        // it makes keeps (`a-round-links-to-each-submissions-trace-context`).
         let trace = caller.as_ref().map(|c| c.traceparent.clone());
         let submitted = submit_command(&here, pushers, ask, false, trace, out)?;
         let code = match &submitted {
@@ -2163,8 +2155,7 @@ fn dispatch(
     pause: &dyn Pause,
     out: &mut dyn Write,
 ) -> Result<i32> {
-    // Record 0119 (design D11): a pool's job holds the records only as it
-    // read them, and writes none.
+    // A pool's job holds the records only as it read them, and writes none.
     let cli = match cli.command {
         Some(Command::Job { command }) => {
             return job::run(command, seams, host, clock, pause, out);
@@ -2172,13 +2163,13 @@ fn dispatch(
         command => Cli { command, ..cli },
     };
     let s = Sluice::new(seams, clock).as_peer(host.peer());
-    // 129 (design D16): a one-shot read, a status in each form, a one-shot
-    // overview, the home view and a forecast, asks sluice's host process
-    // for a reading of the repository current within its tick, starting it
-    // where none answers, and then reads every branch as the host holds it,
-    // fetching nothing of its own: a forecast beside a reader that keeps
-    // its tick is answered at once, and forms from that reader's document
-    // where it holds what the forecast forms from.
+    // A one-shot read, a status in each form, a one-shot overview, the home
+    // view and a forecast, asks sluice's host process for a reading of the
+    // repository current within its tick, starting it where none answers,
+    // and then reads every branch as the host holds it, fetching nothing of
+    // its own (`reads-go-through-the-resident`): a forecast beside a reader
+    // that keeps its tick is answered at once, and forms from that reader's
+    // document where it holds what the forecast forms from.
     let one_shot = matches!(
         &cli.command,
         None | Some(Command::Status { .. })
@@ -2209,19 +2200,20 @@ fn dispatch(
     let Some(command) = cli.command else {
         return home::run(&s, host, &cli.worktree, cli.json, out);
     };
-    // 153 (design D4): the context the command was started under, which
-    // each submission it makes keeps, whether or not it sends telemetry.
+    // The context the command was started under, which each submission it
+    // makes keeps, whether or not it sends telemetry
+    // (`a-round-links-to-each-submissions-trace-context`).
     let trace = cli.caller.as_ref().map(|c| c.traceparent.clone());
-    // 135 (design D4): the repository, where it has sluice, listed for the
-    // host process to find again.
+    // The repository, where it has sluice, listed for the host process to
+    // find again.
     if matches!(
         command,
         Command::Exec { .. } | Command::Preview { .. } | Command::Equip { .. }
     ) {
         host_process::ask::note(&here);
     }
-    // 135 (design D15): what changes a queue tells the host process,
-    // starting it where none answers.
+    // What changes a queue tells the host process, starting it where
+    // none answers.
     let serve = || host_process::ask::serve(&here);
     match command {
         Command::Submit {
@@ -2255,8 +2247,7 @@ fn dispatch(
             };
             match submit_command(&here, pushers, ask, check, trace, out)? {
                 Submitted::Done(code) => Ok(code),
-                // The change `sluice-host-makes-each-change`, design D2:
-                // the wait follows `sluice host`, which takes its steps.
+                // The wait follows `sluice host`, which takes its steps.
                 Submitted::Wait { ask, queued } => follow_wait(
                     host.host_process(),
                     Some(&here),
@@ -2283,10 +2274,8 @@ fn dispatch(
             let deadline = timeout.map(|t| {
                 clock.now() + chrono::Duration::from_std(t).unwrap_or(chrono::Duration::MAX)
             });
-            // The change `sluice-host-answers-every-read`, design D8, and
-            // `sluice-host-makes-each-change`, design D2: the wait follows
-            // `sluice host`, which takes each of its steps, a pull
-            // request's among them.
+            // The wait follows `sluice host`, which takes each of its steps,
+            // a pull request's among them.
             let ask = host_process::protocol::WaitAsk {
                 target,
                 branch,
@@ -2324,7 +2313,7 @@ fn dispatch(
         } => confirm(&s, &keys, who.is_some(), &worktree, json, out),
         Command::Job { .. } => unreachable!("a job is run before the instance"),
         // A setup command runs in `sluice host`, in its caller's folder
-        // (the change `sluices-clients-reach-sluice-host-alone`).
+        // (`a-setup-command-runs-in-sluice-host-with-the-callers-token-and-aws-profile`).
         Command::Init {
             command: InitCommand::Actions { worktree, force },
         } => init::actions(&caller::path(&worktree), force, out),
@@ -2357,15 +2346,15 @@ fn dispatch(
             out,
         ),
         Command::Step { branch, json } => {
-            // Rule core.14 (design D10): the host process's round of the
-            // branch, between its passes, printed as a step prints it.
+            // The host process's round of the branch, between its passes,
+            // printed as a step prints it.
             let stepped = host.host_process().step(&here, &branch)?;
             say_step(&stepped, json, out)
         }
         Command::Run { rounds } => {
-            // 135 (design D11): kept so a host's unit that runs it keeps
-            // working, as a follower of the host process, which moves every
-            // repository on the host; it runs no round itself.
+            // Kept so a host's unit that runs it keeps working, as a
+            // follower of the host process, which moves every repository on
+            // the host; it runs no round itself.
             let mut following = Following::new(rounds);
             following.start()?;
             let folder = std::env::current_dir()?;
@@ -2395,7 +2384,7 @@ fn dispatch(
         } => {
             let places = s.session_places()?;
             let held = s.held()?;
-            // 71, 150 (design D12): the host's room, as the overview has it.
+            // The host's room, as the overview has it.
             let (room, process) = overview::room_and_process(&s, host, clock)?;
             if json {
                 writeln!(
@@ -2442,12 +2431,11 @@ fn dispatch(
                 }
                 (Lookup::Found(sub), _) if json => {
                     let mut doc = with_waiting(&s, &sub, decided_document(&s, &sub, None)?);
-                    // 51, D13: a decided submission's delivery.
+                    // A decided submission's delivery.
                     if let Some(d) = s.delivery_of(&sub)? {
                         doc["delivery"] = d.to_json();
                     }
-                    // Record 0122 (design D4): left for its host in a closed
-                    // remote home.
+                    // Left for its host in a closed remote home.
                     if let Some((home, host)) = s.left_for_host(&sub.branch, sub.id)? {
                         doc["left_for"] = serde_json::json!({ "home": home, "host": host });
                     }
@@ -2456,8 +2444,8 @@ fn dispatch(
                     Ok(0)
                 }
                 (Lookup::Found(sub), _) => {
-                    // Record 0122 (design D5, D6): carried under another
-                    // number, named as it is now.
+                    // Carried under another number, named as it is now
+                    // (`a-carried-submission-keeps-its-number-where-the-new-home-holds-none`).
                     if sub.id != id {
                         let from = sub
                             .carried_from
@@ -2479,8 +2467,9 @@ fn dispatch(
                     let names = status_names(&status, std::slice::from_ref(&sub));
                     let testing =
                         progress::lines(&s, &branch, Some(sub.id), clock.now(), Some(&names))?;
-                    // 124, D10: no session of its own moves a submission by
-                    // name on, so its status names its way on.
+                    // No session of its own moves a submission by name on
+                    // (`a-submission-by-name-is-the-branchs-own-work`), so its
+                    // status names its way on.
                     let ways = if sub.from.by_name() {
                         ways_on(&s, &sub, &branch)?
                     } else {
@@ -2498,8 +2487,7 @@ fn dispatch(
                     for w in ways {
                         writeln!(out, "{w}")?;
                     }
-                    // Record 0122 (design D4): a submission its host has not
-                    // taken home says so.
+                    // A submission its host has not taken home says so.
                     if let Some((home, host)) = left {
                         writeln!(
                             out,
@@ -2531,29 +2519,29 @@ fn dispatch(
                     return Ok(FAILED);
                 }
                 // The queue by default; its history, read from the finished
-                // records too, only when asked (131).
+                // records too, only when asked
+                // (`live-reads-take-the-live-records-and-the-index-alone`).
                 let shown: Vec<Submission> = if all {
                     s.history(&target)?
                 } else {
                     in_queue(&status.submissions).cloned().collect()
                 };
-                // 137, design D5: the pull requests this host follows that
-                // another host takes in, as that host shows them; one that
-                // cannot be read is warned of, and the queue still shown.
-                // 129 (design D16): as the host last kept them; the host
-                // process's reading reads each one that falls due.
+                // The pull requests this host follows that another host
+                // takes in, as that host shows them; one that cannot be read
+                // is warned of, and the queue still shown. They are as the
+                // host last kept them; the host process's reading reads each
+                // one that falls due.
                 let across = pulls
                     .kept_across(s.seams(), clock, &target)
                     .unwrap_or_else(|e| {
                         telemetry::warn(&format!("sluice: warning: {e:#}"));
                         None
                     });
-                // 51, D13: what the branch's readers are owed, shown after
-                // its queue.
+                // What the branch's readers are owed, shown after its queue.
                 let owed = s.owed_on_branch(&target)?;
                 if json {
                     let mut doc = status_json(&s, &status, &shown)?;
-                    // 84, record 0074: what each combination waits for.
+                    // What each combination waits for.
                     doc["waiting"] = progress::waiting_json(&s.branch_view_of(&target)?);
                     doc["owed"] = owed_json(&owed);
                     if let Some(a) = &across {
@@ -2597,8 +2585,7 @@ fn dispatch(
                 Ok(0)
             }
         },
-        // The change `sluice-host-answers-every-read`, design D7: a watch
-        // follows `sluice host` on a subscription of its folder.
+        // A watch follows `sluice host` on a subscription of its folder.
         Command::Overview { watch: true, .. } => {
             let folder = std::env::current_dir()?;
             subscriber::watch(host.host_process(), Some(&here), folder, clock, pause, out)
@@ -2616,9 +2603,9 @@ fn dispatch(
                 Some(b) => s.amend_on(b, id, &requester(&by), after.clone(), priority),
                 None => s.amend(id, &requester(&by), after.clone(), priority),
             };
-            // Record 0114 as amended 2026-11-26: a number more than one
-            // branch holds, asked in the worktree that made one of them,
-            // amends that one.
+            // A number more than one branch holds, asked in the worktree that
+            // made one of them, amends that one
+            // (`a-number-two-branches-hold-names-neither-alone`).
             let amended = match (amend(branch.as_deref())?, &branch) {
                 (Err(AmendRefusal::Several(several)), None) => {
                     match submitted_here(&s, &cli.worktree, id, &several)? {
@@ -2635,8 +2622,8 @@ fn dispatch(
             match amended {
                 Ok(()) if json => {
                     serve();
-                    // Record 0114: another branch may take the number between
-                    // the amend and this read, which then finds none.
+                    // Another branch may take the number between the amend
+                    // and this read, which then finds none.
                     let doc = match state(&s, id, branch.as_deref())? {
                         Some(sub) => serde_json::json!({
                             "id": id, "after": sub.after, "priority": sub.priority,
@@ -2719,9 +2706,9 @@ fn dispatch(
                 Some(b) => s.withdraw_on(b, id, &requester(&by)),
                 None => s.withdraw(id, &requester(&by)),
             };
-            // Record 0114 as amended 2026-11-26: a number more than one
-            // branch holds, asked in the worktree that made one of them,
-            // withdraws that one.
+            // A number more than one branch holds, asked in the worktree that
+            // made one of them, withdraws that one
+            // (`a-number-two-branches-hold-names-neither-alone`).
             let withdrew = match (withdraw(branch.as_deref())?, &branch) {
                 (Err(WithdrawRefusal::Several(several)), None) => {
                     match submitted_here(&s, &cli.worktree, id, &several)? {
@@ -2860,10 +2847,10 @@ fn dispatch(
             json,
         } => {
             let released = exec::release(&s, host, &worktree, accept_failure, json, out)?;
-            // 135, record 0120 as amended 2026-11-17 (D10): only a release
-            // that freed something can move a queue, so one that freed
-            // nothing, or failed, tells no host process and starts none,
-            // and a release with nothing to free makes nothing (core.10).
+            // Only a release that freed something can move a queue, so one
+            // that freed nothing, or failed, tells no host process and starts
+            // none, and a release with nothing to free makes nothing
+            // (`a-worktrees-release-that-frees-nothing-writes-nothing-and-starts-no-host-process`).
             if released.released {
                 serve();
             }
@@ -2919,7 +2906,8 @@ fn dispatch(
                 let installed =
                     protect::install(&dir, &std::fs::canonicalize(std::env::current_exe()?)?)?;
                 // The hook guards the branch; a worktree holding it is
-                // only said, never moved (ADR 0024).
+                // only said, never moved
+                // (`a-worktree-on-a-branch-sluice-lands-on-is-reported-and-never-moved`).
                 let held = s.held();
                 if json {
                     let held = match held {
@@ -2953,8 +2941,8 @@ fn dispatch(
             Ok(0)
         }
         Command::Branch { command } => {
-            // D15: a branch made, accepted or removed changes what the
-            // host process reads of the repository.
+            // A branch made, accepted or removed changes what the host
+            // process reads of the repository.
             let changes = matches!(
                 command,
                 BranchCommand::Create { .. }
@@ -2990,30 +2978,28 @@ fn dispatch(
             identity::helper(&operation, &mut std::io::stdin().lock(), out)?;
             Ok(0)
         }
-        // The hook binds no repository: it asks `sluice host` (the change
-        // `the-git-hook-asks-sluice-host`, design D1).
+        // The hook binds no repository: it asks `sluice host`
+        // (`the-git-hook-asks-sluice-host`).
         Command::Hook { name, .. } => anyhow::bail!("sluice's {name} hook binds no repository"),
-        // The guard binds no repository: it asks `sluice host` (the change
-        // `sluices-clients-reach-sluice-host-alone`).
+        // The guard binds no repository: it asks `sluice host`
+        // (`the-guards-judgment-runs-in-sluice-host`).
         Command::Guard => anyhow::bail!("sluice guard binds no repository"),
     }
 }
 
 /// A submit's `--drive`, held to a drive's form as weir's store holds it,
 /// so sluice and the store agree on it; refused with weir's words, which
-/// name the drive, before anything is read (design decision 2 of the
-/// change `sluices-store-syncs-a-landing-live`).
+/// name the drive, before anything is read.
 fn drive_id(drive: &str) -> std::result::Result<String, String> {
     weir_resident::store::DriveId::new(drive)
         .map(|id| id.as_str().to_owned())
         .map_err(|refused| refused.to_string())
 }
 
-/// `sluice submit`, as `sluice host` makes it (the change
-/// `sluice-host-makes-each-change`, design D2): the submission written,
-/// its pull request opened where its branch takes them, and what it says;
-/// then, for a waiting submit, the wait it follows, which its command
-/// follows. With `check`, the forecast, which writes nothing.
+/// `sluice submit`, as `sluice host` makes it: the submission written, its
+/// pull request opened where its branch takes them, and what it says; then,
+/// for a waiting submit, the wait it follows, which its command follows.
+/// With `check`, the forecast, which writes nothing.
 pub fn submit_command(
     here: &host_process::Here<'_, '_>,
     pushers: &dyn Pushers,
@@ -3038,8 +3024,8 @@ pub fn submit_command(
         confirm_landing,
     } = ask;
     let confirms = Confirms::of(confirm, confirm_landing);
-    // 124, D1: a submit by name reads no worktree, and has no last
-    // submission of one to report.
+    // A submit by name reads no worktree, and has no last submission of
+    // one to report (`a-submission-by-name-is-the-branchs-own-work`).
     if head.is_some() && !check {
         let why = if !worktree.is_empty() {
             Some(
@@ -3066,8 +3052,8 @@ pub fn submit_command(
     } else {
         worktree
     };
-    // 125: several worktrees are one act, which neither forecasts nor
-    // reports one worktree's last submission.
+    // Several worktrees are one act, which neither forecasts nor reports
+    // one worktree's last submission.
     if worktree.len() > 1 && (check || status) {
         let flag = if check { "--check" } else { "--status" };
         writeln!(
@@ -3076,8 +3062,8 @@ pub fn submit_command(
         )?;
         return Ok(Submitted::Done(USAGE));
     }
-    // C.5 pull request, 23: a subject is one line; 125: a group gives one
-    // per worktree, in their order, or none.
+    // A subject is one line; a group gives one per worktree, in their
+    // order, or none.
     let why = if subject.iter().any(|s| s.trim().is_empty()) {
         Some("--subject is empty; a subject is one line saying what lands".to_string())
     } else if subject.iter().any(|s| s.contains(['\n', '\r'])) {
@@ -3096,8 +3082,9 @@ pub fn submit_command(
         writeln!(out, "sluice submit: {why}")?;
         return Ok(Submitted::Done(USAGE));
     }
-    // 137 (design D22): a branch that takes pull requests on records each
-    // host keeps is refused, before anything is pushed or opened.
+    // A branch that takes pull requests on records each host keeps is
+    // refused, before anything is pushed or opened
+    // (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
     if let Err(e) = takes_pulls(s, &branch) {
         if let Some(refused) = no_intake(&e) {
             let text = format!("refused: {refused}");
@@ -3135,8 +3122,8 @@ pub fn submit_command(
         )?;
         return Ok(Submitted::Done(code));
     }
-    // 124: a branch sluice lands on, submitted by name; to a branch that
-    // takes pull requests, by the request from it (C.5).
+    // A branch sluice lands on, submitted by name; to a branch that takes
+    // pull requests, by the request from it.
     if let Some(named) = head {
         if takes_pulls(s, &branch)? {
             let mode = PullMode::Open {
@@ -3210,8 +3197,9 @@ pub fn submit_command(
     )
 }
 
-/// 152, record 0124 (design D10): a branch whose landing the forge
-/// refused, held with the forge's words, and the ways out.
+/// A branch whose landing the forge refused, held with the forge's words,
+/// and the ways out
+/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
 pub(crate) fn refused_landing_line(
     branch: &str,
     ids: &[u64],
@@ -3227,8 +3215,9 @@ pub(crate) fn refused_landing_line(
     )
 }
 
-/// 121: a branch held because the revision it is read at lacks its last
-/// landing, with both revisions and the two ways out.
+/// A branch held because the revision it is read at lacks its last
+/// landing, with both revisions and the two ways out
+/// (`a-round-forms-nothing-on-a-revision-that-lacks-the-last-landing`).
 pub(crate) fn held_line(branch: &str, hold: &BranchHold) -> String {
     let (read, lacks) = (hold.read.short(), hold.lacks.short());
     format!(
@@ -3237,7 +3226,7 @@ pub(crate) fn held_line(branch: &str, hold: &BranchHold) -> String {
     )
 }
 
-/// 121: say `branch`'s hold once: when it begins, and again for another
+/// Say `branch`'s hold once: when it begins, and again for another
 /// revision read lacking the landing. `said` is what was said last.
 fn tell_hold(
     out: &mut dyn Write,
@@ -3255,11 +3244,12 @@ fn tell_hold(
     Ok(())
 }
 
-/// 26, 121, rule core.14: say that `sluice run` passed `branch` by, its
-/// status read or round failing with `words`, once while those words
-/// stand: when it begins, and again for other words. `said` holds the
-/// words each branch was last passed by with; a branch that reads leaves
-/// it, so a refusal after a pass that read it is said again.
+/// Say that `sluice run` passed `branch` by, its status read or round
+/// failing with `words`, once while those words stand: when it begins,
+/// and again for other words. `said` holds the words each branch was last
+/// passed by with; a branch that reads leaves it, so a refusal after a
+/// pass that read it is said again. One branch passed by stops no other
+/// (`a-branch-that-cannot-be-read-is-refused-alone`).
 fn tell_passed(
     out: &mut dyn Write,
     branch: &str,
@@ -3273,13 +3263,14 @@ fn tell_passed(
     Ok(())
 }
 
-/// 121: the hold as `--json` carries it.
+/// The hold as `--json` carries it.
 pub(crate) fn held_json(hold: &BranchHold) -> serde_json::Value {
     serde_json::json!({ "read": hold.read, "lacks": hold.lacks, "since": hold.since })
 }
 
-/// Each submission's name as a view's lines show it (26), by its number:
-/// its subject, or the branch it was submitted from, on one line.
+/// Each submission's name as a view's lines show it, by its number: its
+/// subject, or the branch it was submitted from, on one line
+/// (`an-entry-is-shown-by-its-number-and-its-subject`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names(BTreeMap<u64, String>);
 
@@ -3307,7 +3298,7 @@ impl Names {
     }
 }
 
-/// Each of `ids` as one line names it (26): `#12 Batch review cards` the
+/// Each of `ids` as one line names it: `#12 Batch review cards` the
 /// first time the line shows it, where `names` has a name for it, and
 /// `#12` after, or with no name; `said` holds what the line has named.
 pub(crate) fn named(ids: &[u64], names: Option<&Names>, said: &mut BTreeSet<u64>) -> Vec<String> {
@@ -3362,8 +3353,7 @@ fn worktree_name(s: &Sluice<'_>, worktree: &str) -> String {
 }
 
 /// What a refusal names `head` by: a place as [`worktree_name`] names
-/// it; a branch named as it was given, since no worktree is read for it
-/// (124; rule core.48).
+/// it; a branch named as it was given, since no worktree is read for it.
 fn head_name(s: &Sluice<'_>, head: &SubmitHead) -> String {
     match head {
         SubmitHead::Worktree(w) => worktree_name(s, w),
@@ -3441,7 +3431,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
     }
 }
 
-/// 64, 124, 129: `sluice submit --check`: formed on the branch and its
+/// `sluice submit --check`: formed on the branch and its
 /// queue as the host's live reader last read them, asking the remote
 /// nothing, where that reader keeps its tick and its read holds all the
 /// forecast forms from. Otherwise the forecast forms on every branch as the
@@ -3450,7 +3440,7 @@ fn refusal_next(r: &SubmitRefusal, branch: &str) -> Vec<String> {
 /// branch that current reading still brings no revision of is no branch,
 /// refused as one (exit 2); anything else still lacking, or a branch
 /// lacking where the reading was not current or a remote refused it, is a
-/// read it could not make, exit 3 (design D16).
+/// read it could not make, exit 3.
 #[allow(clippy::too_many_arguments)]
 fn forecast(
     here: &host_process::Here<'_, '_>,
@@ -3463,9 +3453,9 @@ fn forecast(
     out: &mut dyn Write,
 ) -> Result<i32> {
     let s = here.s;
-    // 64, 129 (the change `sluice-host-answers-every-read`, design D3):
     // `sluice host` forms it on the branch and its records as it holds
-    // them after its current reading, fetching nothing.
+    // them after its current reading, fetching nothing
+    // (`reads-go-through-the-resident`).
     let formed = || -> Result<Result<Forecasted, SubmitRefusal>> {
         Ok(match from {
             Some(from) => s.forecast_branch(from, branch, after)?,
@@ -3478,8 +3468,8 @@ fn forecast(
             let whole = reading.is_some_and(|r| r.current && r.refused.is_none());
             match formed() {
                 Err(e) => match e.downcast_ref::<sluice_core::Unheld>() {
-                    // 64: once a reading is current, a branch the host holds
-                    // no revision of, at its own ref or a remote's, is none.
+                    // Once a reading is current, a branch the host holds no
+                    // revision of, at its own ref or a remote's, is none.
                     Some(sluice_core::Unheld::Branch(name)) if whole => match name == branch {
                         true => Err(SubmitRefusal::NoBranch),
                         false => Err(SubmitRefusal::NoHead(name.clone())),
@@ -3519,7 +3509,7 @@ fn forecast(
 }
 
 /// A forecast as `submit --check --json` and `exec --json` print it: its
-/// conflict, or null, and what it was formed from (64, 65).
+/// conflict, or null, and what it was formed from.
 pub(crate) fn forecast_json(f: &Forecasted) -> serde_json::Value {
     let conflict = match &f.forecast {
         Forecast::Clear => serde_json::Value::Null,
@@ -3552,7 +3542,8 @@ pub(crate) fn forecast_text(f: &Forecast, branch: &str) -> String {
 }
 
 /// `sluice submit` to a branch with no pull requests: the subject, where
-/// given, names the work its landing commit lands (23).
+/// given, names the work its landing commit lands
+/// (`a-landing-writes-one-commit-per-entry-naming-its-work-and-its-verdict`).
 #[allow(clippy::too_many_arguments)]
 fn submit(
     s: &Sluice<'_>,
@@ -3578,8 +3569,8 @@ fn submit(
     };
     let id = accepted.id;
     let copy = accepted.copy.as_ref();
-    // 135: its entry written, the host process is told of it, and started
-    // where none answers; the submit then returns or waits as asked.
+    // Its entry written, the host process is told of it, and started where
+    // none answers; the submit then returns or waits as asked.
     host_process::ask::serve(&host_process::Here {
         s,
         host,
@@ -3587,15 +3578,17 @@ fn submit(
         clock,
     });
     if json && no_wait {
-        // Record 0114 as amended 2026-11-26: the command that follows it
-        // from any folder, whatever other branch holds its number.
+        // The command that follows it from any folder, whatever other
+        // branch holds its number (`a-number-two-branches-hold-names-neither-alone`).
         let mut doc = serde_json::json!({
             "id": id,
             "branch": req.branch,
             "ahead": accepted.ahead,
             "wait": wait_command(id, &req.branch),
         });
-        // ADR 0050: only a submission taken unchecked has any.
+        // Only a submission taken without the runner asked which required
+        // checks it keeps out of CI has any
+        // (`a-submit-is-refused-while-its-gate-requires-a-check-the-runner-never-runs`).
         if !accepted.warnings.is_empty() {
             doc["warnings"] = serde_json::json!(accepted.warnings);
         }
@@ -3604,7 +3597,7 @@ fn submit(
     }
     if !json {
         let ahead = queued_ahead(&accepted.ahead, |i| format!("#{i}"));
-        // 124, D9: a branch named is said by its name.
+        // A branch named is said by its name.
         let from = match &req.head {
             SubmitHead::Worktree(_) => String::new(),
             SubmitHead::Branch(b) => format!(" from {b}"),
@@ -3623,9 +3616,9 @@ fn submit(
     if no_wait {
         return Ok(Submitted::Done(0));
     }
-    // The change `sluice-host-answers-every-read`, design D8: the wait
-    // follows `sluice host`, which takes each of its steps. 124: a branch
-    // named is handed over to nothing (record 0090).
+    // The wait follows `sluice host`, which takes each of its steps. A
+    // branch named is handed over to nothing
+    // (`a-submission-by-name-is-the-branchs-own-work`).
     Ok(Submitted::Wait {
         ask: host_process::protocol::WaitAsk {
             target: id.to_string(),
@@ -3659,12 +3652,13 @@ fn queued_ahead(ahead: &[u64], name: impl Fn(u64) -> String) -> String {
     }
 }
 
-/// 125: `sluice submit` of several worktrees as one act: every head in the
-/// order given, all queued or none. Waiting, it waits on each in that
-/// order, which runs the rounds that decide the rest (rule core.4), then
-/// reports each one's outcome in order, and exits with the first, in
-/// that order, that did not land. Under `--json`, one document however it
-/// ends.
+/// `sluice submit` of several worktrees as one act: every head in the
+/// order given, all queued or none
+/// (`several-heads-submitted-as-one-act-are-taken-all-or-none`). Waiting,
+/// it waits on each in that order, which runs the rounds that decide the
+/// rest, then reports each one's outcome in order, and exits with the
+/// first, in that order, that did not land. Under `--json`, one document
+/// however it ends.
 #[allow(clippy::too_many_arguments)]
 fn submit_group(
     s: &Sluice<'_>,
@@ -3688,7 +3682,7 @@ fn submit_group(
     };
     let names = req.names();
     let items: Vec<(&String, Accepted)> = names.iter().zip(accepted).collect();
-    // 135: every entry written, the host process is told of them.
+    // Every entry written, the host process is told of them.
     host_process::ask::serve(&host_process::Here {
         s,
         host,
@@ -3705,7 +3699,8 @@ fn submit_group(
                     "ahead": a.ahead,
                     "wait": wait_command(a.id, branch),
                 });
-                // ADR 0050: only a submission taken unchecked has any.
+                // Only a submission taken without the runner asked which
+                // required checks it keeps out of CI has any.
                 if !a.warnings.is_empty() {
                     doc["warnings"] = serde_json::json!(a.warnings);
                 }
@@ -3737,8 +3732,7 @@ fn submit_group(
     if no_wait {
         return Ok(Submitted::Done(0));
     }
-    // The change `sluice-host-makes-each-change`, design D2: the wait on
-    // each in turn, whose steps `sluice host` takes.
+    // The wait on each in turn, whose steps `sluice host` takes.
     Ok(Submitted::Wait {
         ask: host_process::protocol::WaitAsk {
             target: branch.clone(),
@@ -3761,12 +3755,11 @@ fn submit_group(
     })
 }
 
-/// 125: how the wait on an act of several worktrees ends, once each is
-/// decided, or with `stopped` where it stopped before (the change
-/// `sluice-host-makes-each-change`, design D2): each one's outcome in the
+/// How the wait on an act of several worktrees ends, once each is decided,
+/// or with `stopped` where it stopped before: each one's outcome in the
 /// order given, the rest as they stand, and the exit the first's, in that
 /// order, that did not land. Under `--json`, one document. Each ends with
-/// what carried its work, where that was another (record 0100 D3).
+/// what carried its work, where that was another.
 fn group_end(
     s: &Sluice<'_>,
     waiting: &Waiting<'_>,
@@ -3906,7 +3899,7 @@ fn group_again(req: &GroupRequest) -> String {
     )
 }
 
-/// 125: an act under pull requests refused for its pull requests'
+/// An act under pull requests refused for its pull requests'
 /// conditions: what it pushed and opened, each pull request short of its
 /// conditions with what it lacks, and that every one of the act is a
 /// draft at its head, which the same act takes once each meets them.
@@ -3955,7 +3948,7 @@ fn short_group(
     Ok(CONFLICT)
 }
 
-/// 124: a submit's `--json` document, carrying `copy` where the host's
+/// A submit's `--json` document, carrying `copy` where the host's
 /// copy differs from the remote's revision it submitted.
 fn with_copy(mut doc: serde_json::Value, copy: Option<&CopyDiffers>) -> Result<serde_json::Value> {
     if let Some(copy) = copy {
@@ -3977,23 +3970,23 @@ fn record_json(sub: &Submission, copy: Option<&CopyDiffers>) -> Result<String> {
 struct Waiting<'a> {
     clock: &'a dyn Clock,
     /// On a branch that takes pull requests: its pull requests, which carry
-    /// a withdrawn submission's work on (137).
+    /// a withdrawn submission's work on.
     pulls: Option<&'a dyn PullRequests>,
     json: bool,
-    /// 124: how the host's copy differed from what the submit waited on
+    /// How the host's copy differed from what the submit waited on
     /// submitted, carried by its `--json` document.
     copy: Option<&'a CopyDiffers>,
-    /// 51: the worktree that waits, whose own outcome the wait hands over
+    /// The worktree that waits, whose own outcome the wait hands over
     /// when it reports it; none for a wait that hands over nothing.
     worktree: Option<&'a str>,
-    /// 51: whether its hand-over confirms on receipt (design D5).
+    /// Whether its hand-over confirms on receipt.
     confirms: Confirms,
 }
 
-/// 51: whether a wait's hand-over of the outcome it reports confirms it on
+/// Whether a wait's hand-over of the outcome it reports confirms it on
 /// receipt: never, unless its caller says so, for any outcome or, for
-/// `wt submit`, for a landing whose worktree it removes (weir 103; design
-/// D5).
+/// `wt submit`, for a landing whose worktree it removes
+/// (`a-hand-over-confirms-nothing-by-itself`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Confirms {
     No,
@@ -4020,9 +4013,7 @@ impl Confirms {
     }
 }
 
-/// A wait's step, as `sluice host` takes it (the change
-/// `sluice-host-answers-every-read`, design D8; the change
-/// `sluice-host-makes-each-change`, design D2).
+/// A wait's step, as `sluice host` takes it.
 #[derive(Debug)]
 pub enum WaitStepped {
     /// The wait ends with this exit, its report written and its hand-over
@@ -4038,9 +4029,9 @@ pub enum WaitStepped {
 }
 
 /// Where a wait on `own` stands, read from the records as the host holds
-/// them (record 0100): decided, with what carried its work where that was
-/// another; or what it follows, its own or what carries its work; or the
-/// pull request that carries its work.
+/// them: decided, with what carried its work where that was another; or
+/// what it follows, its own or what carries its work; or the pull request
+/// that carries its work.
 enum Resolved {
     Decided(Submission, Option<CarriedBy>),
     Follow(Submission),
@@ -4048,10 +4039,11 @@ enum Resolved {
 }
 
 /// Where the wait on `own` stands, reading `following` where it follows
-/// what carries its work (record 0100 D1, D2): a decided submission it
-/// reads ends the wait, or has it follow what carries its work on, read in
-/// turn; a branch that took the work it follows ends it landed (122).
-/// What it says of what carries its work goes to `out`.
+/// what carries its work: a decided submission it reads ends the wait, or
+/// has it follow what carries its work on, read in turn; a branch that
+/// took the work it follows ends it landed
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`). What it
+/// says of what carries its work goes to `out`.
 fn resolve(
     s: &Sluice<'_>,
     waiting: &Waiting<'_>,
@@ -4068,7 +4060,8 @@ fn resolve(
     // Each carrier is read once: a chain of them ends.
     let mut seen = BTreeSet::new();
     loop {
-        // 152, record 0124 (design D10): held, its end for the wait.
+        // Held for its submitters, the forge having refused its landing:
+        // its end for the wait.
         if read.state == State::Refused {
             return Ok(Resolved::Decided(read, None));
         }
@@ -4083,8 +4076,8 @@ fn resolve(
                 Next::Follow(e) => return Ok(Resolved::Follow(e)),
             }
         }
-        // 122: the branch took the work it follows; record 0100 D2: what
-        // it follows landed, its own end.
+        // The branch took the work it follows: what it follows landed, its
+        // own end (`a-landing-stands-once-the-branch-holds-its-work`).
         return Ok(match landed(s, read.id, &read.branch) {
             Some(l) if l.id == own.id => Resolved::Decided(l, None),
             Some(l) => {
@@ -4097,15 +4090,13 @@ fn resolve(
     }
 }
 
-/// One step of a wait, as `sluice host` answers `wait` (the change
-/// `sluice-host-answers-every-read`, design D8; the change
-/// `sluice-host-makes-each-change`, design D2): the wait's own
+/// One step of a wait, as `sluice host` answers `wait`: the wait's own
 /// submission, found from its target where `ask` names none, and the
 /// submission it follows, read from the records as the host holds them. A
 /// decided submission ends the wait, its report written to `out` and its
 /// outcome handed over to the waiting worktree, as `sluice wait` reported
 /// and handed it over; a withdrawn one whose work goes on has the wait
-/// follow what carries it (record 0100). A pull request it follows is read
+/// follow what carries it. A pull request it follows is read
 /// once on the forge for each step, as is each of an act's; an act of
 /// several worktrees is followed one in turn. A target, a number or a
 /// branch, that names nothing, is refused as `sluice wait` refused it.
@@ -4121,7 +4112,7 @@ pub fn wait_step(
     let named = ask.branch.as_deref();
     let worktree = ask.worktree.as_deref().unwrap_or(".");
     let confirms = Confirms::of(ask.confirm, ask.confirm_landing);
-    // 125: an act's pull requests, each read once.
+    // An act's pull requests, each read once.
     if let Some(group) = &ask.pulls {
         let mut group = (**group).clone();
         if let Some(code) = ask.stopped {
@@ -4145,8 +4136,8 @@ pub fn wait_step(
         return pull_step(s, host, pulls, clock, pull, ask, out);
     }
     let branch_of = |b: &str| takes_pulls(s, b).unwrap_or(false).then_some(pulls);
-    // 125: an act of several worktrees, one in turn: the first not yet
-    // decided is followed, and once each is, the act ends.
+    // An act of several worktrees, one in turn: the first not yet decided
+    // is followed, and once each is, the act ends.
     if let Some(group) = &ask.group {
         let waiting = Waiting {
             clock,
@@ -4179,8 +4170,9 @@ pub fn wait_step(
         None => {
             let target = ask.target.as_str();
             let number = target.parse::<u64>();
-            // Record 0130 D3: a pull request is into a branch, so its
-            // number goes with a branch's name, never a submission's.
+            // A pull request is into a branch, so its number goes with a
+            // branch's name, never a submission's
+            // (`a-pull-requests-wait-is-named-by-its-number`).
             if number.is_ok() && ask.pull_request.is_some() {
                 writeln!(out, "sluice wait: {PULL_REQUEST_GOES_WITH_A_BRANCH}")?;
                 return Ok(WaitStepped::Ended(USAGE));
@@ -4190,9 +4182,9 @@ pub fn wait_step(
                 return Ok(WaitStepped::Ended(USAGE));
             }
             match number {
-                // Record 0114 as amended 2026-11-26: a number more than
-                // one branch holds, asked in the worktree that made one of
-                // them, follows that one.
+                // A number more than one branch holds, asked in the
+                // worktree that made one of them, follows that one
+                // (`a-number-two-branches-hold-names-neither-alone`).
                 Ok(id) => match lookup_here(s, worktree, id, named)?.0 {
                     Lookup::Found(sub) => sub,
                     Lookup::Unfound(unread) if unread.is_empty() => {
@@ -4209,8 +4201,8 @@ pub fn wait_step(
                         return Ok(WaitStepped::Ended(code));
                     }
                 },
-                // Record 0130 D2: a pull request into the branch the target
-                // names, or the one the worktree's branch opened.
+                // A pull request into the branch the target names, or the
+                // one the worktree's branch opened.
                 Err(_) if ask.pull_request.is_some() || takes_pulls(s, target)? => {
                     return match pull_of(
                         s,
@@ -4238,8 +4230,8 @@ pub fn wait_step(
             }
         }
     };
-    // A policy the wait cannot read is the host process's rounds' to say
-    // (133): the wait follows its submission all the same.
+    // A policy the wait cannot read is the host process's rounds' to say:
+    // the wait follows its submission all the same.
     let waiting = Waiting {
         clock,
         pulls: branch_of(&own.branch),
@@ -4267,7 +4259,8 @@ pub fn wait_step(
         }
         Resolved::Follow(read) => Ok(WaitStepped::Follow(own, read)),
         // Withdrawn, while its pull request carries its work: the wait
-        // follows the request for it (67, 137; record 0100 D4).
+        // follows the request for it
+        // (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
         Resolved::Request(sub, number) => {
             let pull = host_process::protocol::PullWait {
                 branch: sub.branch.clone(),
@@ -4281,10 +4274,9 @@ pub fn wait_step(
     }
 }
 
-/// One read of the pull request `pull` names, as a wait's step (design
-/// D2): its end, or the request as the step left it; taken in as another
-/// than its own, the wait on its own goes on as `sluice wait <id>` does
-/// (record 0100 D4).
+/// One read of the pull request `pull` names, as a wait's step: its end,
+/// or the request as the step left it; taken in as another than its own,
+/// the wait on its own goes on as `sluice wait <id>` does.
 fn pull_step(
     s: &Sluice<'_>,
     host: &dyn exec::Host,
@@ -4329,10 +4321,8 @@ enum Stepped {
     Pulls(Box<host_process::protocol::PullGroupWait>),
 }
 
-/// A wait as a client of `sluice host` (the change
-/// `sluice-host-answers-every-read`, design D8; the change
-/// `sluice-host-makes-each-change`, design D2): it asks a step of `ask`,
-/// then follows what the step names. It follows a submission on a
+/// A wait as a client of `sluice host`: it asks a step of `ask`, then
+/// follows what the step names. It follows a submission on a
 /// subscription of `folder` as `wait`, saying its state and its
 /// combination's progress, its branch's hold and what each pass released,
 /// from each document; where a document no longer holds what it follows,
@@ -4387,8 +4377,8 @@ pub fn follow_waiting<'a>(
     out: &mut dyn Write,
 ) -> Result<i32> {
     ask.deadline = deadline.map(|d| d.to_rfc3339());
-    // 122, 123: what the passes since its submit released, said before a
-    // step that finds the submission decided ends the wait.
+    // What the passes since its submit released, said before a step that
+    // finds the submission decided ends the wait.
     if let Some(own) = &ask.own {
         tell_released(&waiter.came(), &own.branch, ask.json, out)?;
     }
@@ -4460,7 +4450,7 @@ pub fn follow_waiting<'a>(
 /// said. A step that ends the wait names the last pass reported once the
 /// passes in flight as it read had ended: a wait that followed before its
 /// submission, on `waiter`, says what each pass up to that one released
-/// before it prints the end (122, 123).
+/// before it prints the end.
 fn wait_ask(
     process: &dyn host_process::HostProcess,
     here: Option<&host_process::Here<'_, '_>>,
@@ -4471,7 +4461,7 @@ fn wait_ask(
     out: &mut dyn Write,
 ) -> Result<Stepped> {
     use host_process::protocol::WaitStep;
-    // Design D14: each step at the wait's own time.
+    // Each step at the wait's own time.
     ask.at = clock.now();
     Ok(match process.wait(here, folder, ask)? {
         WaitStep::Ended(o) => {
@@ -4521,10 +4511,9 @@ fn wait_ask(
 }
 
 /// Follow the pull request, or the act's pull requests, that `ask` names,
-/// one tick at a time (design D2): what each pass released and the
-/// branch's hold said from the subscription, then a step, which reads the
-/// forge in `sluice host`. Out of time or stopped, a last step says it as
-/// it stands.
+/// one tick at a time: what each pass released and the branch's hold said
+/// from the subscription, then a step, which reads the forge in
+/// `sluice host`. Out of time or stopped, a last step says it as it stands.
 #[allow(clippy::too_many_arguments)]
 fn follow_pull(
     process: &dyn host_process::HostProcess,
@@ -4543,7 +4532,7 @@ fn follow_pull(
         (_, Some(g)) => g.branch.clone(),
         _ => ask.target.clone(),
     };
-    // 121: the branch's hold as last said, so each is said once.
+    // The branch's hold as last said, so each is said once.
     let mut said_hold = None;
     let stop = |code: i32, ask: &mut host_process::protocol::WaitAsk, out: &mut dyn Write| {
         ask.stopped = Some(code);
@@ -4555,9 +4544,9 @@ fn follow_pull(
     if deadline.is_some_and(|d| clock.now() >= d) {
         return stop(WAITING, ask, out);
     }
-    // 135: the host process runs the rounds; the wait follows it, says
-    // what its passes released as a wait does, and says the branch's hold
-    // as its reader's document has it (121).
+    // The host process runs the rounds; the wait follows it, says what its
+    // passes released as a wait does, and says the branch's hold as its
+    // reader's document has it.
     let reports = waiter.tick(clock);
     tell_released(&reports, &branch, json, out)?;
     if !json {
@@ -4575,8 +4564,7 @@ fn follow_pull(
 }
 
 /// Follow the submission a step named, `followed`'s second, for its own,
-/// the first, on the subscription's documents (the change
-/// `sluice-host-answers-every-read`, design D8), until a step names
+/// the first, on the subscription's documents, until a step names
 /// something else to follow or ends the wait.
 #[allow(clippy::too_many_arguments)]
 fn follow_submission(
@@ -4648,8 +4636,8 @@ fn follow_submission(
             other => Some(other),
         }
     };
-    // 122, 123: what each pass before the first document released is said
-    // first, so a document that ends the wait ends it after them.
+    // What each pass before the first document released is said first, so
+    // a document that ends the wait ends it after them.
     tell_released(&waiter.look(), &branch, json, out)?;
     loop {
         // The document: the submission it follows as it holds it, or a
@@ -4665,7 +4653,8 @@ fn follow_submission(
                 .and_then(|v| v.submissions.iter().find(|x| x.id == follows.id))
                 .filter(|x| sluice_core::home::same_work(x, &follows))
                 .cloned();
-            // 152, record 0124: held, as a decided one, is a step's to end.
+            // One held after the forge refused its landing is, as a
+            // decided one, a step's to end.
             let decided = held
                 .as_ref()
                 .is_some_and(|x| x.state == State::Refused || x.state.is_out());
@@ -4733,7 +4722,7 @@ fn follow_submission(
             }
             Ok(Stepped::Ended(code))
         };
-        // Its first pass is the host process's whatever its deadline (1).
+        // Its first pass is the host process's whatever its deadline.
         if !first {
             if deadline.is_some_and(|d| clock.now() >= d) {
                 return undecided(WAITING, ask, out);
@@ -4756,7 +4745,7 @@ fn follow_submission(
             .filter_map(|r| r.failed.get(&branch).cloned())
             .next_back();
         if let Some(words) = failed {
-            // 122: the branch may have taken the work it follows, and what
+            // The branch may have taken the work it follows, and what
             // failed came after: a step says.
             let stepped = wait_ask(process, here, folder, ask, clock, Some(waiter), out)?;
             if let Some(other) = next(stepped, &mut own, &mut follows, &mut said, ask) {
@@ -4770,13 +4759,13 @@ fn follow_submission(
     }
 }
 
-/// 51, D8: a submission's document, its record as it is, with, for one
+/// A submission's document, its record as it is, with, for one
 /// landed, failed or conflicting, its `notice`: the words the round pushes
 /// into its session and `sluice inbox` gives it, from `decided` where the
 /// round's outbox item names its outcome, else from the record's own. One
 /// whose landing the forge refused has `refused`, the forge's `words` and
 /// when (`at`), read from the branch's held landing, and the notice of
-/// that refusal, which decides no outcome (152, record 0124). A withdrawn,
+/// that refusal, which decides no outcome. A withdrawn,
 /// queued or testing one has none. The one document `sluice inbox
 /// --json`, `sluice status <branch> [--all] --json`, `sluice status <n>
 /// --json`, `sluice wait --json` and a waiting submit give a submission: a
@@ -4814,7 +4803,7 @@ fn document(
     Ok(doc)
 }
 
-/// 49, 69 (design D17): `doc`, `sub`'s record, with `checks`, a row for
+/// `doc`, `sub`'s record, with `checks`, a row for
 /// each required check of the combination it was last tested in, as its
 /// report gives them, read from the results of that combination alone. It
 /// decides nothing, so a read that fails adds nothing, and says so.
@@ -4829,10 +4818,9 @@ fn with_checks(s: &Sluice<'_>, sub: &Submission, doc: &mut serde_json::Value) {
     }
 }
 
-/// 84, record 0074; 114, record 0105: `doc`, `sub`'s record, with what its
-/// combination under test waits for and why its last run had no outcome,
-/// as [`under_test`] gives them. It decides nothing, so a read that fails
-/// adds nothing.
+/// `doc`, `sub`'s record, with what its combination under test waits for
+/// and why its last run had no outcome, as [`under_test`] gives them. It
+/// decides nothing, so a read that fails adds nothing.
 fn with_waiting(s: &Sluice<'_>, sub: &Submission, mut doc: serde_json::Value) -> serde_json::Value {
     let view = s.branch_view_of(&sub.branch).ok();
     if let Some(c) = view.as_ref().and_then(|v| progress::own(v, sub.id)) {
@@ -4843,11 +4831,9 @@ fn with_waiting(s: &Sluice<'_>, sub: &Submission, mut doc: serde_json::Value) ->
 
 /// What `doc`, a submission's document, gives of `c`, its combination
 /// under test: under `waiting`, the hosts that turned its run down each
-/// with why, where any did (84, record 0074); under `lost`, each run whose
-/// last run had no outcome, its host, its system where the policy names
-/// one and each check it left not run with why, whatever the cause, until
-/// that run's next result (114; record 0105, design D7 of the change
-/// `a-pass-nothing-proves-blames-no-one`).
+/// with why, where any did; under `lost`, each run whose last run had no
+/// outcome, its host, its system where the policy names one and each check
+/// it left not run with why, whatever the cause, until that run's next result.
 fn under_test(doc: &mut serde_json::Value, c: &CandidateView) {
     if !c.waiting.is_empty() {
         doc["waiting"] = serde_json::json!(c.waiting);
@@ -4857,15 +4843,15 @@ fn under_test(doc: &mut serde_json::Value, c: &CandidateView) {
     }
 }
 
-/// 51: report `sub`, decided, as [`report`] does, its document giving its
+/// Report `sub`, decided, as [`report`] does, its document giving its
 /// `delivery`; when it is owed to the waiting `worktree`'s reader, it is
 /// recorded handed over by `wait` once the report is written and flushed,
 /// confirmed with it where `confirms` says, and the document gives it as
 /// that leaves it. A hand-over that fails to be recorded is said and leaves
 /// the outcome owed for `sluice inbox`. Only `sub` is handed over, the
 /// submission the wait reports as its own, never `by`, what carried its
-/// work, whose outcome stays owed for its own carriers (record 0100 D3;
-/// design D5, D13).
+/// work, whose outcome stays owed for its own carriers
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[allow(clippy::too_many_arguments)]
 fn report_delivering(
     s: &Sluice<'_>,
@@ -4911,14 +4897,15 @@ fn report_delivering(
 
 /// How a wait ended: always with the submission it waits on, its own,
 /// and, where it followed what carried its work in its stead, that, as
-/// it stands (record 0100 D1, D2).
+/// it stands.
 enum Waited {
     /// Landed, failed, conflict or withdrawn: whatever the host process's
-    /// round failed after a landing, it is landed (122; rule core.48).
+    /// round failed after a landing, it is landed
+    /// (`a-landing-stands-once-the-branch-holds-its-work`).
     Decided(Submission, Option<CarriedBy>),
     /// Withdrawn, while pull request `n`, on a head that carries its work,
     /// is still to be taken in or is taken in on another host: the wait
-    /// follows the request (67, 137).
+    /// follows the request.
     Request(Submission, u64),
 }
 
@@ -4931,7 +4918,7 @@ enum Next {
     Follow(Submission),
 }
 
-/// Record 0100 D2: what a wait on `own` does with `read`, decided: `own`
+/// What a wait on `own` does with `read`, decided: `own`
 /// itself, or the submission it follows. What carries `read`'s work on is
 /// followed; otherwise the wait ends with `own`, as decided where `read`
 /// is `own`, and as [`own_end`] has it where `read` carried its work.
@@ -4973,31 +4960,30 @@ fn decided(
 /// What a wait does with a submission it read decided.
 enum WorkGoes {
     /// Its outcome, to report, with the number of its pull request where
-    /// that was read closed, which ended its work (record 0100 D2).
+    /// that was read closed, which ended its work.
     Outcome(Submission, Option<u64>),
     /// Landed by the landing of what carried its work, a later submission
-    /// from its place: its record as that landing landed it, and that
-    /// submission (record 0100 D2).
+    /// from its place: its record as that landing landed it, and that submission.
     Landed(Submission, Submission),
     /// A later submission from its place that carries its work, to follow
-    /// in its stead (67).
+    /// in its stead.
     Entry(Submission),
-    /// Its pull request, to follow (137).
+    /// Its pull request, to follow.
     Request(u64),
 }
 
-/// 122, 67, 137: a submission withdrawn whose work goes on is never
-/// reported withdrawn. Its branch holds its head: it landed, as the commit
-/// that landed it, whichever landing that was; where a later submission
-/// from its place that holds its head landed, by that one's landing,
-/// which names it, however long ago it landed (record 0100 D2, D3; a
-/// branch landing by fast-forward would otherwise give its own head as
-/// the commit that landed it). A later submission from
-/// its place holds its head: the wait follows that one. Its pull request
-/// is open, no draft, on a head that holds its head: the wait follows the
-/// request, taken in again here or on another host, or the submission it
-/// was taken in as. Any other outcome, and a withdrawal no work goes on
-/// from, is reported as it stands.
+/// A submission withdrawn whose work goes on is never reported withdrawn
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`). Its
+/// branch holds its head: it landed, as the commit that landed it,
+/// whichever landing that was; where a later submission from its place
+/// that holds its head landed, by that one's landing, which names it,
+/// however long ago it landed (a branch landing by fast-forward would
+/// otherwise give its own head as the commit that landed it). A later
+/// submission from its place holds its head: the wait follows that one.
+/// Its pull request is open, no draft, on a head that holds its head: the
+/// wait follows the request, taken in again here or on another host, or
+/// the submission it was taken in as. Any other outcome, and a withdrawal
+/// no work goes on from, is reported as it stands.
 fn carried(
     s: &Sluice<'_>,
     waiting: &Waiting<'_>,
@@ -5044,7 +5030,7 @@ fn carried(
         Ok(None) => {}
         Err(e) => unread(&sub.branch, e),
     }
-    // 137: a hand-over's withdrawal says the host it handed over to.
+    // A hand-over's withdrawal says the host it handed over to.
     let left = left(&sub);
     let follows = |what: String, out: &mut dyn Write| -> Result<()> {
         if !waiting.json {
@@ -5081,7 +5067,7 @@ fn carried(
     let closed = matches!(followed, Followed::Closed).then_some(n);
     // Its request open on the head it had carries on only where another
     // host takes it in: a withdrawal by its submitter, its planner or the
-    // operator rests it there (120).
+    // operator rests it there.
     let goes_on = match followed {
         Followed::Done(e, _)
         | Followed::Open {
@@ -5113,12 +5099,12 @@ fn carried(
     })
 }
 
-/// Record 0100 D2: the later submission from `sub`'s place, a worktree's or
-/// a pull request's, that `carries` its head and landed, whose landing is
-/// the one that took `sub`'s work: the first such in the branch's live
-/// records, else its place's latest, which the finished index names once
-/// it has left them (rule core.41). `None` where none landed, as where
-/// another queue's landing took it (record 0085).
+/// The later submission from `sub`'s place, a worktree's or a pull
+/// request's, that `carries` its head and landed, whose landing is the one
+/// that took `sub`'s work: the first such in the branch's live records,
+/// else its place's latest, which the finished index names once it has
+/// left them (`live-reads-take-the-live-records-and-the-index-alone`).
+/// `None` where none landed, as where another queue's landing took it.
 fn landed_carrier(
     s: &Sluice<'_>,
     sub: &Submission,
@@ -5139,15 +5125,16 @@ fn landed_carrier(
 }
 
 /// Whether `e` is a spent allowance of GitHub's calls the retry policy
-/// waited out to its end, a wait's deadline: the wait's time is up (134).
+/// waited out to its end, a wait's deadline: the wait's time is up.
 fn waited_out(e: &anyhow::Error) -> bool {
     retry::limited(e).is_some() && e.downcast_ref::<retry::Spent>().is_some()
 }
 
 /// `e`, a wait's read or round that failed, when it failed as a forge
 /// could not answer for as long as the retry policy tried, which ends the
-/// wait as it could not read (134; rule core.29); any other failure is
-/// the wait's own.
+/// wait as it could not read
+/// (`every-call-to-a-remote-runs-under-one-retry-policy`); any other
+/// failure is the wait's own.
 fn unread(e: anyhow::Error) -> Result<anyhow::Error> {
     if sluice_seams::unanswered(&e) {
         Ok(e)
@@ -5184,7 +5171,7 @@ fn could_not_read(
     Ok(INTERNAL)
 }
 
-/// 97, 123: what the host process's passes in `reports` freed, and what
+/// What the host process's passes in `reports` freed, and what
 /// their rounds of `branch` released, as a waiting command's own rounds
 /// said them: beside its lines, or on stderr under `--json`.
 fn tell_released(
@@ -5209,14 +5196,15 @@ fn tell_released(
     Ok(())
 }
 
-/// 121: `branch`'s hold, as the last document `sluice host` sent the
+/// `branch`'s hold, as the last document `sluice host` sent the
 /// wait has it; `None` where it has none or none came.
 fn hold_in(doc: Option<&serde_json::Value>, branch: &str) -> Option<BranchHold> {
     branch_in(doc?, branch)?.held
 }
 
 /// Submission `id`'s record, from the records of `branch` alone, whatever
-/// other branch holds its number or cannot be read (26; record 0114).
+/// other branch holds its number or cannot be read
+/// (`a-number-two-branches-hold-names-neither-alone`).
 fn record(s: &Sluice<'_>, id: u64, branch: &str) -> Result<Submission> {
     match s.lookup_on(branch, id)? {
         Lookup::Found(sub) => Ok(sub),
@@ -5234,7 +5222,7 @@ fn record(s: &Sluice<'_>, id: u64, branch: &str) -> Result<Submission> {
 }
 
 /// `branch`'s part of an overview document; `None` when it has none, or
-/// when the reader could not read it (26).
+/// when the reader could not read it.
 fn branch_in(doc: &serde_json::Value, branch: &str) -> Option<BranchView> {
     let b = doc["branches"]
         .as_array()?
@@ -5245,12 +5233,12 @@ fn branch_in(doc: &serde_json::Value, branch: &str) -> Option<BranchView> {
         .filter(|b| b.unread.is_none())
 }
 
-/// 122: `branch`'s submission `id` as landed, when its work is on the
-/// branch: its record, or the record the next round writes when the round
-/// that moved the branch stopped before writing it (24). `None` when it is
-/// not, or when the records cannot be read, which leaves the round's own
-/// error the outcome. `branch` alone is read, whatever other branch holds
-/// the number (26; record 0114).
+/// `branch`'s submission `id` as landed, when its work is on the branch
+/// (`a-landing-stands-once-the-branch-holds-its-work`): its record, or the
+/// record the next round writes when the round that moved the branch
+/// stopped before writing it. `None` when it is not, or when the records
+/// cannot be read, which leaves the round's own error the outcome.
+/// `branch` alone is read, whatever other branch holds the number.
 fn landed(s: &Sluice<'_>, id: u64, branch: &str) -> Option<Submission> {
     let to = s.landed_as_on(branch, id).ok()??;
     let mut sub = s.state_on(branch, id).ok()??;
@@ -5260,8 +5248,7 @@ fn landed(s: &Sluice<'_>, id: u64, branch: &str) -> Option<Submission> {
 }
 
 /// A submission's outcome, as a waiting submit ends with it; `by`, what
-/// carried its work, where the wait followed one in its stead (record 0100
-/// D3).
+/// carried its work, where the wait followed one in its stead.
 #[allow(clippy::too_many_arguments)]
 fn report(
     s: &Sluice<'_>,
@@ -5283,17 +5270,17 @@ fn report(
         }
         s
     };
-    // 152, record 0124 (design D10): held, with the forge's refusal.
+    // Held, with the forge's refusal.
     let refusal = match sub.state {
         State::Refused => landing_refusal(s, branch, id)?,
         _ => None,
     };
     if json {
         // The submission's record as `sluice status <n> --json` gives it,
-        // its notice and its refusal among it (51, 152).
+        // its notice and its refusal among it.
         let doc = document(sub, None, refusal.as_ref())?;
         let mut doc = with_carried(with_copy(doc, copy)?, by);
-        // 51, D13: a decided submission's delivery, where it has one.
+        // A decided submission's delivery, where it has one.
         if let Some(delivery) = delivery {
             doc["delivery"] = delivery;
         }
@@ -5327,16 +5314,16 @@ fn report(
         State::Landed => {
             let to = sub.landed_as.clone().expect("a landed submission");
             match sub.beside {
-                // Record 0100 D3: by the landing of what carried its work.
+                // By the landing of what carried its work.
                 _ if sub.landed_elsewhere && by.is_some_and(CarriedBy::landed) => {
                     let by = by.expect("what carried its work").name();
                     writeln!(out, "{}", words::landed_carried(branch, &to, &by))?
                 }
-                // 122: no verdict of its own landed it.
+                // No verdict of its own landed it.
                 _ if sub.landed_elsewhere => {
                     writeln!(out, "{}", words::landed_elsewhere(branch, &to))?
                 }
-                // 140: nothing was run, so nothing passed.
+                // Nothing was run, so nothing passed.
                 Some(Beside::Landed) => writeln!(out, "{}", words::landed_beside(&to))?,
                 _ => writeln!(out, "passed · landed as {}", to.short())?,
             }
@@ -5361,9 +5348,8 @@ fn report(
                 let named: Vec<String> = ran.iter().map(|f| failed_name(f)).collect();
                 writeln!(out, "failed: {}", named.join(", "))?;
             }
-            // C.6, 20 (design D5 of the change
-            // `a-signed-run-without-a-sandbox-proves-its-passes`): a check
-            // whose key the combination's tree does not bear out, and why.
+            // A check whose key the combination's tree does not bear out,
+            // and why (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
             for f in &ran {
                 if let Some(why) = &f.unsigned {
                     writeln!(out, "  {}", words::not_borne_out(&f.task, why))?;
@@ -5375,7 +5361,7 @@ fn report(
             if !not_run.is_empty() {
                 writeln!(out, "not run: {}", not_run.join(", "))?;
             }
-            // ADR 0044: a required check its task runner keeps out of CI.
+            // A required check its task runner keeps out of CI.
             let combination_log: Vec<_> = log
                 .iter()
                 .filter(|l| matches!(&l.event, Event::Detail { combination, .. } if *combination == t.combination))
@@ -5390,9 +5376,8 @@ fn report(
                     )?;
                 }
             }
-            // 139: what the sandbox refused a run of it, beside the fails,
-            // which stand (design D1 of the change
-            // `the-gate-sandbox-lets-the-tools-write`), and, design D8, a
+            // What the sandbox refused a run of it, beside the fails, which
+            // stand (`a-fail-stands-whatever-the-sandbox-refused`), and a
             // run whose executor could not read it, read as refused nothing.
             let mut said: Vec<String> = Vec::new();
             for l in &combination_log {
@@ -5417,7 +5402,7 @@ fn report(
             for line in said {
                 writeln!(out, "  {line}")?;
             }
-            // Could-not-run-1 115: a test that could not run, and why.
+            // A test that could not run, and why.
             for f in &could_not {
                 let why = f.not_run.as_deref().unwrap_or_default();
                 writeln!(out, "  {}", words::could_not_run(&f.task, why))?;
@@ -5446,8 +5431,8 @@ fn report(
                         .join(", ")
                 )?,
             }
-            // 20: where what each failed task printed is kept; for one read
-            // as flaky, the run it contradicts and where that is kept (19).
+            // Where what each failed task printed is kept; for one read as
+            // flaky, the run it contradicts and where that is kept.
             for f in &sub.failed {
                 let Some(k) = &f.flaky else {
                     if let Some(at) = &f.log {
@@ -5491,8 +5476,8 @@ fn report(
                 writeln!(out, "{w}")?;
             }
         }
-        // Record 0100 D3: what carried its work stopped short, said as
-        // what carried it, with where to read it.
+        // What carried its work stopped short, said as what carried it,
+        // with where to read it.
         State::Withdrawn if by.is_some() => {
             let by = by.expect("what carried its work");
             writeln!(
@@ -5504,7 +5489,7 @@ fn report(
                 writeln!(out, "sluice status {}", e.id)?;
             }
         }
-        // 152, record 0124 (design D10): held, with the forge's words.
+        // Held, with the forge's words.
         State::Refused => {
             let words = refusal.map(|r| r.words).unwrap_or_default();
             writeln!(out, "held: the forge refused its landing: {words}")?;
@@ -5514,15 +5499,15 @@ fn report(
     Ok(exit_for(sub))
 }
 
-/// Record 0100 D1, D3: what a wait followed in its own submission's stead,
-/// a later submission of this host's or the pull request, and how it
-/// stands, which the wait's document names as `carried_by`.
+/// What a wait followed in its own submission's stead, a later submission
+/// of this host's or the pull request, and how it stands, which the wait's
+/// document names as `carried_by`.
 #[derive(Clone, Debug)]
 enum CarriedBy {
-    /// A later submission that carries its work (67).
+    /// A later submission that carries its work.
     Entry(Submission),
     /// Its pull request, with no submission of it on this host that the
-    /// wait follows (137).
+    /// wait follows.
     Request(u64, RequestEnd),
 }
 
@@ -5591,7 +5576,7 @@ impl CarriedBy {
 }
 
 /// `doc`, a wait's document, with `carried_by` where it followed what
-/// carried its work (record 0100 D3).
+/// carried its work.
 fn with_carried(mut doc: serde_json::Value, by: Option<&CarriedBy>) -> serde_json::Value {
     if let Some(by) = by {
         doc["carried_by"] = by.json();
@@ -5600,7 +5585,7 @@ fn with_carried(mut doc: serde_json::Value, by: Option<&CarriedBy>) -> serde_jso
 }
 
 /// How `sub` left the queue, in a wait's words: `withdrawn by <who>`, or,
-/// for a hand-over's withdrawal, `handed over to <host>` (137).
+/// for a hand-over's withdrawal, `handed over to <host>`.
 fn left(sub: &Submission) -> String {
     match sub.withdrawn.as_ref() {
         Some(w) => match &w.handed_over_to {
@@ -5611,17 +5596,17 @@ fn left(sub: &Submission) -> String {
     }
 }
 
-/// Record 0100 D2: the wait's own submission `own`'s end, once `by`, what
-/// carried its work, is decided: landed, as the commit that landed its
-/// head, where its branch, read as a round reads it, holds that head,
-/// whichever landing took it; otherwise as its record stands, withdrawn,
-/// even where what carried its work landed, never a landing the branch
-/// does not show. The commit that landed it is the landing of `by` where
-/// `by` is a submission that landed, as record 0100 has it, "by the
-/// carrier's landing", which a branch landing by fast-forward would
-/// otherwise give as `own`'s head itself; else the oldest of the branch's
-/// first-parent history holding its head (record 0085). Its record kept
-/// is never changed (5, 67, 122).
+/// The wait's own submission `own`'s end, once `by`, what carried its
+/// work, is decided: landed, as the commit that landed its head, where its
+/// branch, read as a round reads it, holds that head, whichever landing
+/// took it; otherwise as its record stands, withdrawn, even where what
+/// carried its work landed, never a landing the branch does not show
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`). The
+/// commit that landed it is the landing of `by` where `by` is a submission
+/// that landed, by the carrier's landing, which a branch landing by
+/// fast-forward would otherwise give as `own`'s head itself; else the
+/// oldest of the branch's first-parent history holding its head. Its
+/// record kept is never changed.
 fn own_end(s: &Sluice<'_>, own: Submission, by: Option<&CarriedBy>) -> Result<Submission> {
     if own.state == State::Landed {
         return Ok(own);
@@ -5651,20 +5636,21 @@ fn own_end(s: &Sluice<'_>, own: Submission, by: Option<&CarriedBy>) -> Result<Su
 struct Failure<'a> {
     /// The checks that ran and failed, each with its key.
     ran: Vec<&'a FailedTask>,
-    /// 149: the checks failed by the tasks they depend on, with no key of
-    /// their own and never run: said after the tasks that failed them,
-    /// never as not run or cut off.
+    /// The checks failed by the tasks they depend on, with no key of their
+    /// own and never run: said after the tasks that failed them, never as
+    /// not run or cut off
+    /// (`a-task-that-failed-a-check-fails-it-under-its-own-key`).
     failed_by: Vec<&'a FailedTask>,
-    /// Its run's time limit ended it (time-limit-1 66).
+    /// Its run's time limit ended it.
     timed_out: bool,
     /// The checks the time limit cut off: with no key, and able to run.
     cut: Vec<&'a str>,
-    /// The checks left without a result (15), not cut off: not run, most
+    /// The checks left without a result, not cut off: not run, most
     /// often behind a check that failed.
     not_run: Vec<&'a str>,
-    /// 19: read as failed for its key holding a pass and a fail.
+    /// Read as failed for its key holding a pass and a fail.
     flaky: Vec<&'a str>,
-    /// Could-not-run-1 115: the checks the host could not run.
+    /// The checks the host could not run.
     could_not: Vec<&'a FailedTask>,
 }
 
@@ -5713,8 +5699,8 @@ impl<'a> Failure<'a> {
 /// The ways on of a failed or conflicting submission to `branch`, in the
 /// order its report gives them, for whoever moves it on: the agent working
 /// in the worktree it came from, or, for a branch submitted by name, its
-/// caller, who lands a fix on the branch and submits it by name again
-/// (D10). A fix by name to a conflict merges `branch` at the revision the
+/// caller, who lands a fix on the branch and submits it by name again. A
+/// fix by name to a conflict merges `branch` at the revision the
 /// submission was tested on, or at the branch's own where it was not.
 /// None for any other state.
 fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>> {
@@ -5750,7 +5736,7 @@ fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>
     Ok(ways)
 }
 
-/// 51, 135: `sluice inbox`: hand over every outcome still owed to the
+/// `sluice inbox`: hand over every outcome still owed to the
 /// readers of `worktree`, or with `new` only those no way has handed over
 /// yet: print each in the notice the round pushes and what `sluice wait
 /// <id>` prints, then, unless `confirms`, the line naming the key to
@@ -5758,7 +5744,7 @@ fn ways_on(s: &Sluice<'_>, sub: &Submission, branch: &str) -> Result<Vec<String>
 /// with it where `confirms`. What it prints is written before it records,
 /// so a collect stopped between them hands it over again; each branch it
 /// collects from is locked meanwhile, so no round pushes the same outcome
-/// (record 0102; design D8).
+/// (`the-round-pushes-an-outcome-at-most-once`).
 fn inbox(
     s: &Sluice<'_>,
     worktree: &str,
@@ -5787,7 +5773,7 @@ fn inbox(
     }
     if json {
         // Each element is the record with the notice the round pushes for
-        // it, and its delivery as this run leaves it (D8, D13).
+        // it, and its delivery as this run leaves it.
         let outcomes = owed
             .outcomes
             .iter()
@@ -5836,14 +5822,14 @@ fn inbox(
 /// position, in branch then number order, and the position at the end of
 /// what it read; each branch the position does not name is read from its
 /// first outcome. It takes no lock, records no hand-over and no
-/// confirmation, and holds no position (a-reader-keeps-its-own-position).
+/// confirmation, and holds no position (`a-reader-keeps-its-own-position`).
 /// Under `--json`, one document: `outcomes`, each the submission's record
 /// as `sluice wait <id> --json` prints it, with its `notice` and its
 /// `delivery`, and `position`, `[{"branch","number"}]`; otherwise each
 /// notice, then `position:` and the position's JSON text. A `--after` that
 /// does not read is refused, exit 2. A branch it could not read keeps its
 /// number in `position`, is named under `unread` and on stderr, and the
-/// command exits 3 (rule core.11).
+/// command exits 3 (`a-branch-that-cannot-be-read-is-refused-alone`).
 fn outcomes(s: &Sluice<'_>, after: Option<&str>, json: bool, out: &mut dyn Write) -> Result<i32> {
     let given = match after.map(read_position).transpose() {
         Ok(given) => given.unwrap_or_default(),
@@ -5936,14 +5922,16 @@ fn read_position(text: &str) -> std::result::Result<BTreeMap<String, u64>, Strin
     Ok(position)
 }
 
-/// 51: `sluice confirm <key>...`: confirm each key for the readers
-/// `worktree` reads as, or, `as_operator`, for each outcome's own reader,
-/// and say each: confirmed, at or before its reader's position and where
-/// that position stands, not found, or owed
-/// to another reader, in the order given. The exit is the worst of the
-/// keys', 3 over 2 over 1: a branch it could not read where a key was not
-/// found is 3 (rule core.11). Under `--json`, one document of the keys
-/// confirmed, or the error document of the worst refusal (design D7).
+/// `sluice confirm <key>...`: confirm each key for the readers `worktree`
+/// reads as, or, `as_operator`, for each outcome's own reader, and say
+/// each: confirmed, at or before its reader's position and where that
+/// position stands, not found, or owed to another reader, in the order
+/// given. An outcome stays owed until its reader confirms it
+/// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+/// The exit is the worst of the keys', 3 over 2 over 1: a key not found
+/// while a branch could not be read is 3, since that branch may hold it
+/// (`a-branch-that-cannot-be-read-is-refused-alone`). Under `--json`, one
+/// document of the keys confirmed, or the error document of the worst refusal.
 fn confirm(
     s: &Sluice<'_>,
     keys: &[String],
@@ -6076,13 +6064,13 @@ fn confirm(
     Ok(code)
 }
 
-/// 51: who works in `worktree`, and the name an outcome is delivered to
+/// Who works in `worktree`, and the name an outcome is delivered to
 /// there: the session as its driver names it, else the worktree's path,
-/// else, where no files are checked out, the agent (record 0099's D3).
-/// None where its `HEAD` names no branch, a place that submitted nothing
-/// (3). A folder with no files checked out is the worktree on the branch
-/// its `HEAD` names, read with neither its files nor its `HEAD`'s commit
-/// (2; rule core.48).
+/// else, where no files are checked out, the agent. None where its `HEAD`
+/// names no branch, a place that submitted nothing. A folder with no files
+/// checked out is the worktree on the branch its `HEAD` names, read with
+/// neither its files nor its `HEAD`'s commit
+/// (`a-delivery-read-with-no-files-checked-out-reads-as-a-worktree-on-its-branch`).
 fn recipient(s: &Sluice<'_>, worktree: &str) -> Result<Option<(Submitter, String)>> {
     let Some(me) = s.seams().driver.recipient(worktree)? else {
         return Ok(None);
@@ -6095,11 +6083,11 @@ fn recipient(s: &Sluice<'_>, worktree: &str) -> Result<Option<(Submitter, String
     Ok(Some((me, to)))
 }
 
-/// 51: `sub`, decided, locked and ready to mark delivered with the name to
+/// `sub`, decided, locked and ready to mark delivered with the name to
 /// mark, when it is `worktree`'s own and pending; None otherwise, saying
 /// nothing, as for another worktree's, wherever it is read, and when what
 /// it needs could not be read, which is said and leaves it pending for the
-/// next carrier (record 0099; rule core.48).
+/// next carrier.
 fn delivering<'s, 'a>(
     s: &'s Sluice<'a>,
     worktree: &str,
@@ -6125,16 +6113,18 @@ fn delivering<'s, 'a>(
 }
 
 /// Whether `branch`, at its revision, takes its work as pull requests
-/// (C.7 `pull_requests`).
-/// 137 (design D22): the refusal of a branch that takes pull requests on
-/// records each host keeps, where `e` is one.
+/// (its policy's `pull_requests` table).
+/// The refusal of a branch that takes pull requests on records each host
+/// keeps, where `e` is one
+/// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
 fn no_intake(e: &anyhow::Error) -> Option<&sluice_core::policy::NoIntake> {
     e.chain()
         .find_map(|c| c.downcast_ref::<sluice_core::policy::NoIntake>())
 }
 
 fn takes_pulls(s: &Sluice<'_>, branch: &str) -> Result<bool> {
-    // 129 (design D16): a sluice that reads held fetches nothing for it.
+    // A sluice that reads each branch as the host holds it, as a one-shot
+    // read does, fetches nothing for it.
     let Some(tip) = s.branch_read(branch)? else {
         return Ok(false);
     };
@@ -6146,7 +6136,7 @@ fn takes_pulls(s: &Sluice<'_>, branch: &str) -> Result<bool> {
 /// `branch` stands.
 /// A refusal's words for a number that names no submission, on the
 /// branch the command was given, or on any, and the command that moves
-/// its reader on (26; record 0114).
+/// its reader on.
 fn no_submission(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
     match branch {
         Some(b) => (
@@ -6162,8 +6152,7 @@ fn no_submission(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
 
 /// What `sluice wait <n>` and `sluice status <n>` say of a number that
 /// names no submission, on the branch they were given, or on any, every
-/// branch read, and the command that moves their reader on (26; record
-/// 0114).
+/// branch read, and the command that moves their reader on.
 fn no_such(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
     match branch {
         Some(b) => (
@@ -6178,8 +6167,8 @@ fn no_such(id: u64, branch: Option<&str>) -> (String, Vec<String>) {
 }
 
 /// Submission `id` as last written, read on `branch` alone where the
-/// command was given it, and on every branch where it was not (26; record
-/// 0114).
+/// command was given it, and on every branch where it was not
+/// (`a-number-two-branches-hold-names-neither-alone`).
 fn state(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<Option<Submission>> {
     match branch {
         Some(b) => s.state_on(b, id),
@@ -6189,7 +6178,8 @@ fn state(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<Option<Submiss
 
 /// `ask` for submission `id`, naming `branch` where the command was given
 /// it, so every command a refusal or a line suggests for the submission
-/// reads the one it was asked of (26; record 0114).
+/// reads the one it was asked of
+/// (`a-number-two-branches-hold-names-neither-alone`).
 fn asked(ask: &str, id: u64, branch: Option<&str>) -> String {
     match branch {
         Some(b) => format!("{ask} {id} --branch {b}"),
@@ -6198,7 +6188,8 @@ fn asked(ask: &str, id: u64, branch: Option<&str>) -> String {
 }
 
 /// Submission `id`, looked up on `branch` alone where the command was
-/// given it, and on every branch where it was not (26; record 0114).
+/// given it, and on every branch where it was not
+/// (`a-number-two-branches-hold-names-neither-alone`).
 fn lookup(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<Lookup> {
     match branch {
         Some(b) => s.lookup_on(b, id),
@@ -6206,16 +6197,17 @@ fn lookup(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<Lookup> {
     }
 }
 
-/// 26, record 0114 as amended 2026-11-26: of the branches `several` names
-/// for submission `id`, the one whose submission `id` the worktree at
-/// `worktree` made, by the one reading the inbox and a wait's delivery
-/// take of a worktree's own (`Sluice::made`, design D6): its own by the
-/// work it names, or a pull request's opened from its branch where sluice
-/// lands on that branch nowhere. `None`, and the number refused as before,
-/// where any branch could not be read, where the folder holds no session
-/// its driver names, or where that worktree made submission `id` on no
-/// branch, or on more than one. A submission by name is no worktree's
-/// (124; rule core.50).
+/// Of the branches `several` names for submission `id`, the one whose
+/// submission `id` the worktree at `worktree` made
+/// (`a-number-two-branches-hold-names-neither-alone`), by the one reading
+/// the inbox and a wait's delivery take of a worktree's own
+/// (`Sluice::made`): its own by the work it names, or a pull request's
+/// opened from its branch where sluice lands on that branch nowhere.
+/// `None`, and the number refused as before, where any branch could not
+/// be read, where the folder holds no session its driver names, or where
+/// that worktree made submission `id` on no branch, or on more than one. A
+/// submission by name is no worktree's
+/// (`a-submission-by-name-is-the-branchs-own-work`).
 fn submitted_here(
     s: &Sluice<'_>,
     worktree: &str,
@@ -6247,7 +6239,7 @@ fn submitted_here(
 /// branch holds the number and the command named none, on the one branch
 /// whose submission `id` the worktree at `worktree` made
 /// ([`submitted_here`]); with the branch it was read on alone, `branch`
-/// or that one (26; record 0114 as amended 2026-11-26).
+/// or that one.
 fn lookup_here(
     s: &Sluice<'_>,
     worktree: &str,
@@ -6264,14 +6256,16 @@ fn lookup_here(
 }
 
 /// The command that follows submission `id` on `branch` from any folder,
-/// as a submit's answer gives it (26; record 0114 as amended 2026-11-26).
+/// as a submit's answer gives it.
 fn wait_command(id: u64, branch: &str) -> String {
     format!("sluice wait {id} --branch {branch}")
 }
 
 /// Why `--branch` beside `target`, a branch, is a command line sluice
-/// cannot read (record 0114).
-/// Record 0130 D3: `--pull-request` given a submission's number.
+/// cannot read.
+/// Why `--pull-request` given a submission's number is a command line
+/// sluice cannot read: it names a pull request into a branch
+/// (`a-pull-requests-wait-is-named-by-its-number`).
 const PULL_REQUEST_GOES_WITH_A_BRANCH: &str =
     "--pull-request names a pull request into a branch, as sluice wait <branch> --pull-request <n>";
 
@@ -6279,10 +6273,10 @@ fn branch_goes_with_a_number(target: &str) -> String {
     format!("--branch names the branch of a submission's number; {target} is a branch")
 }
 
-/// 26: the words for submission `id` on none of the branches sluice
-/// could read, while those `unread` could not be: that line, then each
-/// branch with the words it was refused with, whole (133), as the
-/// overview words a branch it could not read.
+/// The words for submission `id` on none of the branches sluice could
+/// read, while those `unread` could not be: that line, then each branch
+/// with the words it was refused with, whole, as the overview words a
+/// branch it could not read.
 fn unfound_lines(id: u64, unread: &[Unread]) -> Vec<String> {
     std::iter::once(format!(
         "submission {id} is on none of the branches sluice could read"
@@ -6295,9 +6289,10 @@ fn unfound_lines(id: u64, unread: &[Unread]) -> Vec<String> {
     .collect()
 }
 
-/// 26: say that submission `id` is on none of the branches sluice could
-/// read, naming each it could not, and never that there is no such
-/// submission, since whether there is one is not known (rule core.11);
+/// Say that submission `id` is on none of the branches sluice could read,
+/// naming each it could not, and never that there is no such submission,
+/// since whether there is one is not known
+/// (`a-branch-that-cannot-be-read-is-refused-alone`);
 /// exit [`INTERNAL`]. Under `--json`, the internal error document, its
 /// message the lines joined by `; `, next `sluice overview`.
 fn unfound(id: u64, unread: &[Unread], json: bool, out: &mut dyn Write) -> Result<i32> {
@@ -6308,11 +6303,12 @@ fn unfound(id: u64, unread: &[Unread], json: bool, out: &mut dyn Write) -> Resul
     Ok(INTERNAL)
 }
 
-/// 26, record 0114: the words for submission `id` on more than one
-/// branch, which names none of them alone: the refusal naming each branch
-/// that holds it, in the records' order, and the command `ask` with
-/// `--branch` for the first, then each branch that could not be read with
-/// the words it was refused with, as [`unfound_lines`] words them.
+/// The words for submission `id` on more than one branch, which names
+/// none of them alone (`a-number-two-branches-hold-names-neither-alone`):
+/// the refusal naming each branch that holds it, in the records' order,
+/// and the command `ask` with `--branch` for the first, then each branch
+/// that could not be read with the words it was refused with, as
+/// [`unfound_lines`] words them.
 fn several_lines(id: u64, ask: &str, several: &Several) -> Vec<String> {
     let first = several.branches.first().map_or("", String::as_str);
     std::iter::once(format!(
@@ -6329,12 +6325,12 @@ fn several_lines(id: u64, ask: &str, several: &Several) -> Vec<String> {
     .collect()
 }
 
-/// 26, record 0114: refuse submission `id`, which more than one branch
-/// holds, naming each and each branch that could not be read; exit
-/// `code`, `2` as every refusal of `status`, `amend` and `withdraw`, and
-/// [`USAGE`] for a wait, whose `2` is a conflict. Under `--json`, the
-/// refused document, its message the lines joined by `; `, and next
-/// `ask` with `--branch` once for each branch that holds it.
+/// Refuse submission `id`, which more than one branch holds, naming each
+/// and each branch that could not be read; exit `code`, `2` as every
+/// refusal of `status`, `amend` and `withdraw`, and [`USAGE`] for a wait,
+/// whose `2` is a conflict. Under `--json`, the refused document, its
+/// message the lines joined by `; `, and next `ask` with `--branch` once
+/// for each branch that holds it.
 fn refuse_several(
     id: u64,
     ask: &str,
@@ -6356,7 +6352,7 @@ fn refuse_several(
 
 /// The commands a refusal for another's submission `id` moves on with:
 /// `ask` again as its agent, or as the operator. Read on `branch` alone
-/// where the command was given it (record 0114).
+/// where the command was given it.
 fn owner_next(s: &Sluice<'_>, id: u64, branch: Option<&str>, ask: &str) -> Result<Vec<String>> {
     let agent = match state(s, id, branch)? {
         Some(sub) => sub.from.agent,
@@ -6369,7 +6365,7 @@ fn owner_next(s: &Sluice<'_>, id: u64, branch: Option<&str>, ask: &str) -> Resul
 }
 
 /// Who may ask for submission `id`'s change, for a refusal to say, read
-/// on `branch` alone where the command was given it (record 0114).
+/// on `branch` alone where the command was given it.
 fn owner(s: &Sluice<'_>, id: u64, branch: Option<&str>) -> Result<String> {
     Ok(match state(s, id, branch)? {
         Some(sub) => format!("ask --as {}, its agent, or --as operator", sub.from.agent),
@@ -6401,9 +6397,8 @@ fn last_submitted(
 }
 
 /// `doc` with `sends`: the revision a submit from `worktree` would send
-/// now, as the core decides it (124), so a driver reading `--status
-/// --json` can tell whether the submission stands at it without deciding
-/// that itself (record 0065; rule core.27).
+/// now, as the core decides it, so a driver reading `--status --json` can
+/// tell whether the submission stands at it without deciding that itself.
 fn with_sends(
     mut doc: serde_json::Value,
     s: &Sluice<'_>,
@@ -6458,14 +6453,14 @@ enum PullMode<'a> {
 
 /// The wait that follows pull request `n` into `branch` from any folder of
 /// the repository, on any host: the one handle a request's work keeps
-/// from the submit to its landing (record 0130 D1; rule core.48).
+/// from the submit to its landing
+/// (`a-pull-requests-wait-is-named-by-its-number`).
 fn pull_wait(branch: &str, n: u64) -> String {
     format!("sluice wait {branch} --pull-request {n}")
 }
 
-/// What a submit made, as `sluice host` answers it (the change
-/// `sluice-host-makes-each-change`, design D2): its exit where it ends,
-/// or, for a waiting submit, the wait it follows next.
+/// What a submit made, as `sluice host` answers it: its exit where it
+/// ends, or, for a waiting submit, the wait it follows next.
 pub enum Submitted {
     /// It ends with this exit.
     Done(i32),
@@ -6477,17 +6472,18 @@ pub enum Submitted {
     },
 }
 
-/// `sluice submit` to a branch with pull requests (C.5 pull request):
-/// push the worktree's branch and open or update its pull request, which
-/// waits for its conditions, and take it in, as the submit's own first
-/// pass; then, unless it does not wait, the wait that follows it, whose
-/// steps `sluice host` takes (the change `sluice-host-makes-each-change`,
-/// design D2). [`PullMode::Status`] only says where it stands. A branch
-/// named (124) opens the request from that branch, reading no worktree,
-/// and its outcome is handed over to none: the request carries it (C.5;
-/// record 0090). A waiting submit takes as its own the first submission of
-/// the request it reads; once the request is taken in as another, it waits
-/// on its own as `sluice wait <id>` does (record 0100 D4).
+/// `sluice submit` to a branch with pull requests: push the worktree's
+/// branch and open or update its pull request, which waits for its
+/// conditions, and take it in, as the submit's own first pass; then,
+/// unless it does not wait, the wait that follows it, whose steps
+/// `sluice host` takes. [`PullMode::Status`] only says where it stands. A
+/// branch named as the head opens the request from that branch, reading
+/// no worktree, and its outcome is handed over to none: the request
+/// carries it (`a-submission-by-name-is-the-branchs-own-work`). A waiting
+/// submit takes as its own the first submission of the request it reads;
+/// once the request is taken in as another, it waits on its own as
+/// `sluice wait <id>` does
+/// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
 #[allow(clippy::too_many_arguments)]
 fn submit_pull(
     s: &Sluice<'_>,
@@ -6511,7 +6507,7 @@ fn submit_pull(
     };
     let status = matches!(mode, PullMode::Status);
     let no_wait = matches!(mode, PullMode::Open { no_wait: true, .. });
-    // 124: how the host's copy differed from what the submit opened.
+    // How the host's copy differed from what the submit opened.
     let mut copy = None;
     let number = match mode {
         PullMode::Status => match pulls.find(seams, clock, branch, worktree)? {
@@ -6539,16 +6535,16 @@ fn submit_pull(
             }
         },
     };
-    // 135: the first pass's intake is a submit's own, and `--status`'s:
-    // the answer names what it took in. Every other is sluice's host
+    // The first pass's intake is a submit's own, and `--status`'s: the
+    // answer names what it took in. Every other is sluice's host
     // process's. The user, 2026-10-28: a submit that does not wait fails at
-    // once on a spent allowance, naming when it ends (134).
+    // once on a spent allowance, naming when it ends.
     let intaken = intake(pulls, s, clock, branch, json, out);
     intaken.say(branch);
     if let (Some(e), true) = (intaken.limited, no_wait) {
         return Err(e);
     }
-    // 135: the host process is told of the request it takes in.
+    // The host process is told of the request it takes in.
     if !status {
         host_process::ask::serve(&host_process::Here {
             s,
@@ -6622,17 +6618,17 @@ enum Pulled {
     /// It stands open and undecided: the wait follows it on.
     Open,
     /// It was taken in as another submission than its own: the wait follows
-    /// its own as `sluice wait <id>` does (record 0100 D4).
+    /// its own as `sluice wait <id>` does
+    /// (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
     Own(Submission),
 }
 
 /// One read of the pull request `pull` names, as a step of the wait that
-/// follows it, its state kept in `pull` for the next (the change
-/// `sluice-host-makes-each-change`, design D2): each state it reaches is
-/// said, once, and an outcome is reported, handed over to the worktree
-/// whose branch opened it, as [`await_submission`] hands one over (51). A
-/// read the forge could not answer for the retry policy's time ends the
-/// wait as it could not read (134).
+/// follows it, its state kept in `pull` for the next: each state it
+/// reaches is said, once, and an outcome is reported, handed over to the
+/// worktree whose branch opened it, as [`await_submission`] hands one
+/// over. A read the forge could not answer for the retry policy's time
+/// ends the wait as it could not read.
 fn pull_once(
     s: &Sluice<'_>,
     pulls: &dyn PullRequests,
@@ -6654,9 +6650,9 @@ fn pull_once(
     let follows_for = pull.follows_for.clone();
     let follows_for = follows_for.as_ref();
     let what = format!("#{number}");
-    // Record 0130 D4: the wait that follows it by its number, from any
-    // folder; `sluice wait <id>` for a wait that follows it for submission
-    // `<id>`.
+    // The wait that follows it by its number, from any folder
+    // (`a-pull-requests-wait-is-named-by-its-number`); `sluice wait <id>`
+    // for a wait that follows it for submission `<id>`.
     let again = match follows_for {
         Some(own) => format!("sluice wait {}", own.id),
         None => pull_wait(branch, number),
@@ -6692,9 +6688,10 @@ fn pull_once(
                 )?;
                 return Ok(Pulled::Ended(0));
             }
-            // Record 0100 D2, D4: a wait that follows the request for its
-            // own ends with its own, the submission decided what carried
-            // its work, or the request where it is its own.
+            // A wait that follows the request for its own ends with its
+            // own, the submission decided what carried its work, or the
+            // request where it is its own
+            // (`a-wait-reports-its-own-submissions-end-and-never-anothers`).
             if let Some(own) = follows_for {
                 let (end, by) = match sub.id == own.id {
                     true => {
@@ -6730,9 +6727,10 @@ fn pull_once(
                 }
                 _ => {}
             }
-            // 51: the request was opened from this worktree's branch, so
-            // the outcome a waiting submit reports is its own; a branch
-            // named's is no one's (124).
+            // The request was opened from this worktree's branch, so the
+            // outcome a waiting submit reports is its own; a branch
+            // named's is no one's
+            // (`a-submission-by-name-is-the-branchs-own-work`).
             let code = report_delivering(
                 s,
                 delivered_to,
@@ -6747,15 +6745,15 @@ fn pull_once(
             )?;
             return Ok(Pulled::Ended(code));
         }
-        // 124, 137: `--status` says where it stands, and exits 0, as it
-        // does where this host takes the request in; a wait and a waiting
-        // submit report the outcome with its exit (record 0096).
+        // `--status` says where it stands, and exits 0, as it does where
+        // this host takes the request in; a wait and a waiting submit
+        // report the outcome with its exit.
         f @ (Followed::Landed { .. } | Followed::SentBack { .. }) if status => {
             let code = across_status(s, worktree, number, branch, &f, copy, json, out)?;
             return Ok(Pulled::Ended(code));
         }
-        // Record 0100 D2: a wait that follows the request for its own ends
-        // with its own, landed where the branch holds its head.
+        // A wait that follows the request for its own ends with its own,
+        // landed where the branch holds its head.
         f @ (Followed::Landed { .. } | Followed::SentBack { .. } | Followed::Closed)
             if follows_for.is_some() =>
         {
@@ -6806,9 +6804,8 @@ fn pull_once(
             head,
             draft,
         } => {
-            // 137, design D5: where another host takes it in, the host the
-            // mark names and the queue its check carries, said again only
-            // when it changes.
+            // Where another host takes it in, the host the mark names and
+            // the queue its check carries, said again only when it changes.
             pull.there = pulls
                 .elsewhere(branch)
                 .then_some(There { taken_in_by, queue });
@@ -6831,8 +6828,8 @@ fn pull_once(
                     .map(|x| x.id)
                     .collect();
                 if json {
-                    // Record 0130 D4: the wait that follows the request
-                    // from any folder, beside the submission.
+                    // The wait that follows the request from any folder,
+                    // beside the submission.
                     let doc = serde_json::json!({
                         "id": sub.id, "branch": branch, "ahead": ahead,
                         "pull_request": number, "wait": pull_wait(branch, number),
@@ -6850,8 +6847,8 @@ fn pull_once(
                 }
                 return Ok(Pulled::Ended(0));
             }
-            // Record 0100 D4: its own is the first submission of the
-            // request it reads; taken in as another, it waits on its own.
+            // Its own is the first submission of the request it reads;
+            // taken in as another, it waits on its own.
             if let (true, Some(e)) = (pull.takes_own, &submission) {
                 match &pull.own {
                     None => pull.own = Some(e.clone()),
@@ -6863,8 +6860,7 @@ fn pull_once(
             if pull.last.as_ref() != Some(&now) {
                 if json && status {
                     // Its head and draft mark, for a driver to tell
-                    // whether it stands at what the worktree would send
-                    // (record 0065).
+                    // whether it stands at what the worktree would send.
                     let doc = serde_json::json!({
                         "pull_request": number, "branch": branch, "state": now.0,
                         "head": head, "draft": draft, "wait": pull_wait(branch, number),
@@ -6890,8 +6886,8 @@ fn pull_once(
         }
     }
     if no_wait || status {
-        // Record 0130 D4: the request still open and undecided, the wait
-        // that follows it, on a line of its own after its state.
+        // The request still open and undecided, the wait that follows
+        // it, on a line of its own after its state.
         if !json {
             writeln!(out, "wait: {}", pull_wait(branch, number))?;
         }
@@ -6901,12 +6897,10 @@ fn pull_once(
 }
 
 /// A wait on the pull request `pull` names that stops with `code`, out of
-/// time or stopped (the change `sluice-host-makes-each-change`, design
-/// D2): taken in, its submission's record as it stands now, as `sluice
-/// wait <id>` ends; otherwise the document `--status` prints, or where to
-/// read it again. A wait that follows the request for its own ends with
-/// its own record, and what carries its work as it stands (record 0100
-/// D2).
+/// time or stopped: taken in, its submission's record as it stands now,
+/// as `sluice wait <id>` ends; otherwise the document `--status` prints,
+/// or where to read it again. A wait that follows the request for its own
+/// ends with its own record, and what carries its work as it stands.
 fn pull_still(
     s: &Sluice<'_>,
     pull: &host_process::protocol::PullWait,
@@ -6955,10 +6949,9 @@ fn pull_still(
 }
 
 /// The pull request a wait on `target` follows where it names no
-/// submission (the change `sluice-host-makes-each-change`, design D2): pull
-/// request `number` where the wait names one, from any folder, its outcome
-/// still handed over to the worktree the wait runs for (record 0130 D2,
-/// D3); else the one the worktree's branch opened. `Err` with the wait's
+/// submission: pull request `number` where the wait names one, from any
+/// folder, its outcome still handed over to the worktree the wait runs
+/// for; else the one the worktree's branch opened. `Err` with the wait's
 /// exit, its words written, where it follows none.
 fn pull_of(
     s: &Sluice<'_>,
@@ -6971,8 +6964,8 @@ fn pull_of(
     out: &mut dyn Write,
 ) -> Result<std::result::Result<host_process::protocol::PullWait, i32>> {
     let found = match number {
-        // Record 0130 D3: a branch that takes no pull requests, or a forge
-        // that holds no such one into it, follows nothing.
+        // A branch that takes no pull requests, or a forge that holds no
+        // such one into it, follows nothing.
         Some(n) => match takes_pulls(s, target)? {
             false => Ok(None),
             true => pulls
@@ -7017,16 +7010,16 @@ fn pull_of(
     }))
 }
 
-/// 125: `sluice submit` of several worktrees to a branch with pull
-/// requests: every worktree's branch pushed and its pull request opened or
-/// updated, each marked one of the group, or none when any worktree is
-/// refused; then every pull request marked ready and queued, each
-/// submission said after its pull request, or none when any falls short
-/// of its conditions, each such named. It takes them in, as its own first
-/// pass, and says where each stands; then, unless `no_wait`, the wait that
-/// follows each, whose steps `sluice host` takes until every one is
-/// decided, and which reports each one's outcome in the order given (the
-/// change `sluice-host-makes-each-change`, design D2).
+/// `sluice submit` of several worktrees to a branch with pull requests:
+/// every worktree's branch pushed and its pull request opened or updated,
+/// each marked one of the group, or none when any worktree is refused;
+/// then every pull request marked ready and queued, each submission said
+/// after its pull request, or none when any falls short of its conditions,
+/// each such named (`several-heads-submitted-as-one-act-are-taken-all-or-none`).
+/// It takes them in, as its own first pass, and says where each stands;
+/// then, unless `no_wait`, the wait that follows each, whose steps
+/// `sluice host` takes until every one is decided, and which reports each
+/// one's outcome in the order given.
 #[allow(clippy::too_many_arguments)]
 fn submit_pull_group(
     s: &Sluice<'_>,
@@ -7113,14 +7106,14 @@ fn submit_pull_group(
             })
             .collect(),
     };
-    // 135: as `submit_pull`, the first pass's intake the submit's own,
-    // every other sluice's host process's.
+    // As `submit_pull`, the first pass's intake the submit's own, every
+    // other sluice's host process's.
     let intaken = intake(pulls, s, clock, branch, json, out);
     intaken.say(branch);
     if let (Some(e), true) = (intaken.limited, no_wait) {
         return Err(e);
     }
-    // 135: the host process is told of the requests it takes in.
+    // The host process is told of the requests it takes in.
     host_process::ask::serve(&host_process::Here {
         s,
         host,
@@ -7145,11 +7138,9 @@ fn submit_pull_group(
 }
 
 /// One read of each pull request of `group` not yet decided, as a step of
-/// the wait that follows them (125; the change
-/// `sluice-host-makes-each-change`, design D2): each state it reaches said
-/// once, and each decided kept. `Some` with the wait's exit where a read
-/// the forge could not answer for the retry policy's time stops it, said on
-/// stderr.
+/// the wait that follows them: each state it reaches said once, and each
+/// decided kept. `Some` with the wait's exit where a read the forge could
+/// not answer for the retry policy's time stops it, said on stderr.
 fn pulls_once(
     s: &Sluice<'_>,
     pulls: &dyn PullRequests,
@@ -7189,7 +7180,7 @@ fn pulls_once(
                 queue,
                 ..
             } => {
-                // 137, design D5: as `submit_pull`'s.
+                // Where another host takes it in, as `submit_pull`'s.
                 o.there = pulls
                     .elsewhere(branch)
                     .then_some(There { taken_in_by, queue });
@@ -7210,8 +7201,8 @@ fn pulls_once(
                     }
                     o.last = Some(now);
                 }
-                // Record 0130 D4: still open and undecided, the wait that
-                // follows it, after its state.
+                // Still open and undecided, the wait that follows it, after
+                // its state.
                 if no_wait && !json {
                     writeln!(out, "wait: {}", pull_wait(branch, o.number))?;
                 }
@@ -7223,7 +7214,7 @@ fn pulls_once(
 }
 
 /// How the wait on `group` ends, with `stopped` where it stopped before
-/// every one was decided (125): under `--json`, one document of every pull
+/// every one was decided: under `--json`, one document of every pull
 /// request as it stands; then, unless the submit does not wait, each one's
 /// outcome in the order given, the exit the first's, in that order, that
 /// did not land.
@@ -7294,7 +7285,7 @@ fn pulls_end(
                 FAILED
             }
             _ => {
-                // Record 0130 D4: the wait that follows it by its number.
+                // The wait that follows it by its number.
                 if !json {
                     writeln!(out, "still open: #{n}; {}", pull_wait(branch, n))?;
                 }
@@ -7308,9 +7299,9 @@ fn pulls_end(
     Ok(stopped.unwrap_or(code))
 }
 
-/// 137, design D25: where a pull request another host takes in stands, as
-/// a wait last read it: the host that keeps its branch, as the branch's
-/// records name it, and the queue sluice's check on its head carries.
+/// Where a pull request another host takes in stands, as a wait last read
+/// it: the host that keeps its branch, as the branch's records name it,
+/// and the queue sluice's check on its head carries.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct There {
     taken_in_by: Option<TakenInBy>,
@@ -7318,9 +7309,9 @@ pub struct There {
 }
 
 impl There {
-    /// Design D25: pull request `n` into `branch` in words: the submission
-    /// the check names on the host that posted it, taken in by the host
-    /// that keeps the branch; or that it waits to be taken in by that host.
+    /// Pull request `n` into `branch` in words: the submission the check
+    /// names on the host that posted it, taken in by the host that keeps
+    /// the branch; or that it waits to be taken in by that host.
     fn line(&self, n: u64, branch: &str) -> String {
         let held = self
             .queue
@@ -7339,9 +7330,8 @@ impl There {
         }
     }
 
-    /// Design D5: `doc` with `taken_in_by` and `queue`, `null` where
-    /// neither reads, for a pull request another host takes in; `doc` as
-    /// it is otherwise.
+    /// `doc` with `taken_in_by` and `queue`, `null` where neither reads,
+    /// for a pull request another host takes in; `doc` as it is otherwise.
     fn with(mut doc: serde_json::Value, there: Option<&There>) -> Result<serde_json::Value> {
         if let Some(t) = there {
             doc["taken_in_by"] = serde_json::to_value(&t.taken_in_by)?;
@@ -7351,7 +7341,7 @@ impl There {
     }
 }
 
-/// 137: the outcome GitHub shows of pull request `number`, which another
+/// The outcome GitHub shows of pull request `number`, which another
 /// host took in: said with the words a submission's report gives for the
 /// same outcome, as sluice's check on its head names it, and its exit.
 fn across(
@@ -7373,14 +7363,14 @@ fn across(
     Ok(across_exit(f))
 }
 
-/// 124, 137: `--status` of pull request `number`, which another host
-/// landed or sent back: under `json`, [`across_json`]'s document with the
-/// check's summary, the head and draft mark the forge holds, and `sends`,
-/// the revision a submit from `worktree` would send now, so a driver
-/// reads it as it reads a decided submission's record, landed standing at
-/// `sends` and sent back standing nowhere; otherwise the check's title and
-/// summary in words. It exits 0, as `--status` does wherever it finds the
-/// worktree's pull request (record 0096).
+/// `--status` of pull request `number`, which another host landed or sent
+/// back: under `json`, [`across_json`]'s document with the check's
+/// summary, the head and draft mark the forge holds, and `sends`, the
+/// revision a submit from `worktree` would send now, so a driver reads it
+/// as it reads a decided submission's record, landed standing at `sends`
+/// and sent back standing nowhere; otherwise the check's title and summary
+/// in words. It exits 0, as `--status` does wherever it finds the
+/// worktree's pull request.
 #[allow(clippy::too_many_arguments)]
 fn across_status(
     s: &Sluice<'_>,
@@ -7427,7 +7417,7 @@ fn across_status(
     Ok(0)
 }
 
-/// 137: [`across`]'s words: `passed · landed as …` for a landing, and
+/// [`across`]'s words: `passed · landed as …` for a landing, and
 /// sluice's check's title and summary for a pull request sent back.
 fn across_lines(f: &Followed, out: &mut dyn Write) -> Result<()> {
     match f {
@@ -7443,7 +7433,7 @@ fn across_lines(f: &Followed, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-/// 137: [`across`]'s document: the state, and sluice's check's title.
+/// [`across`]'s document: the state, and sluice's check's title.
 fn across_json(f: &Followed) -> serde_json::Value {
     match f {
         Followed::Landed { title, .. } => serde_json::json!({ "state": "landed", "title": title }),
@@ -7461,7 +7451,7 @@ fn across_json(f: &Followed) -> serde_json::Value {
     }
 }
 
-/// 137: [`across`]'s exit, a submission's for the same outcome.
+/// [`across`]'s exit, a submission's for the same outcome.
 fn across_exit(f: &Followed) -> i32 {
     match f {
         Followed::Landed { .. } => LANDED,
@@ -7475,10 +7465,9 @@ fn s_state<'a>(s: &'a Sluice<'a>) -> &'a dyn sluice_seams::State {
     s.seams().state
 }
 
-/// 152, record 0124 (design D10): the forge's refusal of the landing that
-/// holds `branch`'s submission `id`, as the branch's records keep it, or,
-/// once the landing has gone from them, as its `forge_refused` line logged
-/// it.
+/// The forge's refusal of the landing that holds `branch`'s submission
+/// `id`, as the branch's records keep it, or, once the landing has gone
+/// from them, as its `forge_refused` line logged it.
 fn landing_refusal(
     s: &Sluice<'_>,
     branch: &str,
@@ -7512,7 +7501,7 @@ fn exit_for(sub: &Submission) -> i32 {
 }
 
 /// A failed task as a person reads it: its system where the policy names
-/// one (85), and `(flaky)` when its key holds both outcomes (19).
+/// one, and `(flaky)` when its key holds both outcomes.
 fn failed_name(f: &sluice_core::records::FailedTask) -> String {
     let mut name = f.task.clone();
     if let Some(s) = &f.system {
@@ -7527,7 +7516,8 @@ fn failed_name(f: &sluice_core::records::FailedTask) -> String {
 }
 
 /// A branch's landing the forge refused, held: its submissions and the
-/// forge's refusal (152; record 0124).
+/// forge's refusal
+/// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
 type HeldLanding = (Vec<u64>, sluice_core::records::LandingRefused);
 
 /// What a row says of `s` after its columns, naming the submissions it
@@ -7541,8 +7531,8 @@ fn detail(
     said: &mut BTreeSet<u64>,
 ) -> String {
     let shown = detail_of_state(branch, s, held, names, said);
-    // 140: what work no check reads at the branch's revision waits behind,
-    // until it lands.
+    // What work no check reads at the branch's revision waits behind,
+    // until it lands (`work-no-required-check-reads-lands-beside-the-chain`).
     match &s.beside {
         Some(Beside::Behind { behind, why }) if !s.state.is_out() => {
             let waits = words::waits_beside(*behind, *why);
@@ -7565,7 +7555,7 @@ fn detail_of_state(
 ) -> String {
     match s.state {
         State::Failed => {
-            // 19: as a waiting submit names it.
+            // As a waiting submit names it.
             let tasks: Vec<String> = s.failed.iter().map(failed_name).collect();
             let what = if tasks.is_empty() {
                 s.result.clone().unwrap_or_default()
@@ -7583,7 +7573,8 @@ fn detail_of_state(
                 .as_ref()
                 .map(|t| combination(branch, &t.submissions, names, said))
                 .unwrap_or_default();
-            // 117: what a held submission waits for, and until when.
+            // What a held submission waits for, and until when
+            // (`a-passed-candidate-waits-for-a-deeper-one-no-longer-than-the-hold`).
             match &s.held {
                 Some(h) => format!(
                     "{tested}, held for {} until {}",
@@ -7604,8 +7595,8 @@ fn detail_of_state(
         State::Waiting => {
             let after =
                 (!s.after.is_empty()).then(|| format!("after {}", hashes(&s.after, names, said)));
-            // 152, record 0124 (design D10): what it waits behind while the
-            // branch's landing the forge refused is held.
+            // What it waits behind while the branch's landing the forge
+            // refused is held.
             let behind = held
                 .filter(|(ids, _)| !ids.contains(&s.id))
                 .map(|(ids, _)| {
@@ -7620,13 +7611,13 @@ fn detail_of_state(
                 .collect::<Vec<_>>()
                 .join(" · ")
         }
-        // 152, record 0124 (design D10): held, with the forge's words.
+        // Held, with the forge's words.
         State::Refused => match held {
             Some((_, refused)) => format!("held: the forge refused its landing: {}", refused.words),
             None => "held: the forge refused its landing".to_string(),
         },
-        // 120, 137: withdrawn at a hand-over of intake, which holds no
-        // request: the host it went to.
+        // Withdrawn at a hand-over of intake, which holds no request: the
+        // host it went to.
         State::Withdrawn => s
             .withdrawn
             .as_ref()
@@ -7637,7 +7628,7 @@ fn detail_of_state(
     }
 }
 
-/// Each submission a branch's status may name (26): those in its live
+/// Each submission a branch's status may name: those in its live
 /// records, those moved to its finished records, and the rows it shows,
 /// which carry their own.
 fn status_names(status: &Status, subs: &[Submission]) -> Names {
@@ -7653,8 +7644,8 @@ fn status_names(status: &Status, subs: &[Submission]) -> Names {
 
 /// A branch's status as text: its counts, where it is pushed, its
 /// warnings, `testing`, a line per combination under test that is to be
-/// shown (ADR 0042), and a row per submission in `subs`, each beginning
-/// with its number and its name (26).
+/// shown, and a row per submission in `subs`, each beginning with its
+/// number and its name (`an-entry-is-shown-by-its-number-and-its-subject`).
 fn write_status(
     status: &Status,
     pusher: Option<&Pusher>,
@@ -7675,7 +7666,8 @@ fn write_status(
         .count();
     let held = overview::held_clause(room, queued, status.testing, status.window);
     if status.gone {
-        // 105: its records stay and are read; nothing is formed on it.
+        // A removed branch: its records stay and are read; nothing is
+        // formed on it.
         writeln!(
             out,
             "{}",
@@ -7690,7 +7682,8 @@ fn write_status(
             status.testing
         )?;
     }
-    // Record 0122 (design D11): where its queue lives, and its move.
+    // Where its queue lives, and its move
+    // (`a-queues-home-is-read-from-its-records-and-moves-in-written-steps`).
     if let Some(home) = &status.home {
         writeln!(out, "its queue is {}", home.line())?;
     }
@@ -7725,7 +7718,7 @@ fn write_status(
     if let Some(hold) = &status.key_held {
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
-    // 152, record 0124 (design D10): the landing the forge refused, held.
+    // The landing the forge refused, held.
     if let Some((ids, refused)) = &status.landing_refused {
         writeln!(
             out,
@@ -7787,8 +7780,8 @@ fn write_status(
     Ok(())
 }
 
-/// 51, D13: a branch's `owed`: each reader owed something, whether any
-/// reader has confirmed under its name, and its deliveries.
+/// A branch's `owed`: each reader owed something, whether any reader has
+/// confirmed under its name, and its deliveries.
 fn owed_json(owed: &[sluice_core::ReaderView]) -> serde_json::Value {
     owed.iter()
         .map(|r| {
@@ -7818,11 +7811,12 @@ fn owed_json(owed: &[sluice_core::ReaderView]) -> serde_json::Value {
         .collect()
 }
 
-/// 51, D13 (weir 104 to 106; S77): the branch's `OWED` section, after its
-/// queue: each reader owed something, marked `never confirmed` where no
-/// reader has confirmed under its name, and under it each delivery by key
-/// and submission, owed until or expired at its expiry, with each
-/// hand-over's way and time; nothing where nothing is owed.
+/// The branch's `OWED` section, after its queue: each reader owed
+/// something, marked `never confirmed` where no reader has confirmed under
+/// its name, and under it each delivery by key and submission, owed until
+/// or expired at its expiry, with each hand-over's way and time; nothing
+/// where nothing is owed. An expired delivery is still shown
+/// (`an-expired-outcome-stays-shown-until-its-reader-confirms`).
 fn write_owed(owed: &[sluice_core::ReaderView], out: &mut dyn Write) -> Result<()> {
     if owed.is_empty() {
         return Ok(());
@@ -7859,8 +7853,8 @@ fn write_owed(owed: &[sluice_core::ReaderView], out: &mut dyn Write) -> Result<(
     Ok(())
 }
 
-/// 123: the branch's checkouts whose release failed, each with how many
-/// tries and what failed, and how to release one or give up on it.
+/// The branch's checkouts whose release failed, each with how many tries
+/// and what failed, and how to release one or give up on it.
 fn write_failed_releases(
     failed: &[sluice_core::records::FailedRelease],
     out: &mut dyn Write,
@@ -7944,7 +7938,7 @@ fn status_json(
     if let Some(refused) = &status.refused {
         json["refused"] = serde_json::json!(refused);
     }
-    // 133 (design D27): this host's standing refusal of the intake.
+    // This host's standing refusal of the intake.
     if let Some(refused) = &status.intake_refused {
         json["intake_refused"] = serde_json::json!(refused);
     }
@@ -7954,10 +7948,11 @@ fn status_json(
 /// The names of a combination's checkout begin so: `sluice/try/<branch>/<n>`.
 const CHECKOUT: &str = "sluice/try/";
 
-/// 123: `sluice release sluice/try/<branch>/<n>`: the held checkout of
-/// that name on this host, its release run once more under its branch's
-/// lock, or with `accept` freed with nothing run. Exits 1, saying what
-/// failed, when its release fails again.
+/// `sluice release sluice/try/<branch>/<n>`: the held checkout of that
+/// name on this host, its release run once more under its branch's lock,
+/// or with `accept` freed with nothing run. Exits 1, saying what failed,
+/// when its release fails again
+/// (`a-failed-release-holds-its-place-and-never-its-branch`).
 fn release_checkout(
     s: &Sluice<'_>,
     name: &str,
@@ -8020,8 +8015,9 @@ fn release_checkout(
     Ok(if failed.is_some() { FAILED } else { LANDED })
 }
 
-/// 124, S58: the worktree's head, this host's copy of a branch sluice
-/// lands on, where it differs from the remote's revision submitted.
+/// The worktree's head, this host's copy of a branch sluice lands on,
+/// where it differs from the remote's revision submitted
+/// (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
 pub(crate) fn copy_differs_line(copy: &CopyDiffers) -> String {
     format!(
         "this host's {} is at {}, {} {}'s {}; submitted {}",
@@ -8034,8 +8030,8 @@ pub(crate) fn copy_differs_line(copy: &CopyDiffers) -> String {
     )
 }
 
-/// 133: this host's refusal of the branch's remote, git's words on as
-/// many lines as git gave them.
+/// This host's refusal of the branch's remote, git's words on as many
+/// lines as git gave them.
 fn refused_lines(refused: &sluice_core::Refused) -> String {
     let rounds = match refused.rounds {
         1 => "1 round".to_string(),
@@ -8055,8 +8051,8 @@ fn refused_lines(refused: &sluice_core::Refused) -> String {
     text
 }
 
-/// 133 (design D27): this host's refusal of `branch`'s intake, the
-/// forge's words on as many lines as it gave them.
+/// This host's refusal of `branch`'s intake, the forge's words on as many
+/// lines as it gave them.
 fn intake_refused_lines(branch: &str, refused: &sluice_core::Refused) -> String {
     let rounds = match refused.rounds {
         1 => "1 round".to_string(),
@@ -8075,11 +8071,12 @@ fn intake_refused_lines(branch: &str, refused: &sluice_core::Refused) -> String 
     text
 }
 
-/// 148: the writes sluice's protection refused on the branch whose causes
+/// The writes sluice's protection refused on the branch whose causes
 /// stand, newest first, each by its command and then by its host, count,
 /// first, last and last revisions; then what to do, in the words of the
-/// copy's refusal where the branch is kept on a remote and of the
-/// refusal itself where it is not (124; design D5).
+/// copy's refusal where the branch is kept on a remote and of the refusal
+/// itself where it is not. A cause is shown once, with its count
+/// (`a-refused-write-is-logged-once-per-cause-and-counted-in-the-live-records`).
 fn write_refused_writes(status: &Status, out: &mut dyn Write) -> Result<()> {
     if status.refused_writes.is_empty() {
         return Ok(());
@@ -8122,8 +8119,7 @@ fn write_refused_writes(status: &Status, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-/// 124, S64: this host's copy of `branch` left behind its landing, and
-/// why.
+/// This host's copy of `branch` left behind its landing, and why.
 fn copy_behind_line(branch: &str, copy: &CopyBehind) -> String {
     let at = copy.at.as_ref().map_or("nothing", |r| r.short());
     format!(
@@ -8133,8 +8129,8 @@ fn copy_behind_line(branch: &str, copy: &CopyBehind) -> String {
     )
 }
 
-/// Session-runs-1 clause 97: every worktree sluice holds ports or runs
-/// for, for a person or a tool to release.
+/// Every worktree sluice holds ports or runs for, for a person or a tool
+/// to release.
 fn write_worktrees(places: &[SessionPlace], out: &mut dyn Write) -> Result<()> {
     if places.is_empty() {
         writeln!(out, "no worktree holds ports or runs here")?;
@@ -8168,8 +8164,7 @@ fn write_worktrees(places: &[SessionPlace], out: &mut dyn Write) -> Result<()> {
             );
         }
         writeln!(out, "{}", line.trim_end())?;
-        // 123: held until its release runs again, or its failure is
-        // accepted.
+        // Held until its release runs again, or its failure is accepted.
         if let Some(f) = &p.release_failed {
             writeln!(
                 out,
@@ -8191,8 +8186,9 @@ fn write_worktrees(places: &[SessionPlace], out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-/// ADR 0024: each worktree that has checked out a branch sluice lands
-/// on, which sluice moves under it.
+/// Each worktree that has checked out a branch sluice lands on, which
+/// sluice moves under it: warned of, and never moved
+/// (`a-worktree-on-a-branch-sluice-lands-on-is-reported-and-never-moved`).
 fn write_held(held: &[Held], out: &mut dyn Write) -> Result<()> {
     for h in held {
         writeln!(
@@ -8235,7 +8231,7 @@ fn sessions_json(places: &[SessionPlace], held: &[Held]) -> Vec<serde_json::Valu
 
 /// How a worktree's last run ended, as `sluice status` says it: `passed
 /// on 1a2b3c4, recorded`, or a command's `command passed on 1a2b3c4`
-/// (session-runs-1 clauses 92, 97).
+/// (`a-sessions-place-keeps-its-last-runs-result`).
 fn last_result_text(r: &sluice_seams::LastResult) -> String {
     use sluice_seams::{RunOutcome, SessionRunKind};
     let how = match r.outcome {
@@ -8255,7 +8251,7 @@ fn last_result_text(r: &sluice_seams::LastResult) -> String {
 }
 
 /// One worktree sluice holds, as `sluice status --json` lists it; its
-/// `last_result` only once a run has ended there (97).
+/// `last_result` only once a run has ended there.
 fn worktree_json(p: &SessionPlace) -> serde_json::Value {
     let mut v = serde_json::json!({
         "worktree": p.worktree,
@@ -8277,8 +8273,8 @@ fn worktree_json(p: &SessionPlace) -> serde_json::Value {
 mod tests {
     use super::*;
 
-    /// core.55: the version is the workspace's in `Cargo.toml`, the tree's
-    /// alone, and `--version` says it (record 0111).
+    /// The version is the workspace's in `Cargo.toml`, the tree's alone,
+    /// and `--version` says it (`a-build-takes-its-version-from-its-tree`).
     #[test]
     fn the_version_is_the_workspaces() {
         let manifest: toml::Table = toml::from_str(include_str!("../../../Cargo.toml")).unwrap();
@@ -8291,10 +8287,11 @@ mod tests {
         assert_eq!(error.to_string(), format!("sluice {workspace}\n"));
     }
 
-    /// 151: `--otel` takes no value, on, or a boolean, `--otel=false` off
-    /// for the command, and never the word after it for its value; with
-    /// neither it nor `SLUICE_OTEL` it chooses nothing. A command's flags
-    /// follow its name, and `--otel` alone is the home view's (design D2).
+    /// `--otel` takes no value, on, or a boolean, `--otel=false` off for the
+    /// command, and never the word after it for its value; with neither it
+    /// nor `SLUICE_OTEL` it chooses nothing
+    /// (`sluices-telemetry-is-the-hosts-own-setting`). A command's flags
+    /// follow its name, and `--otel` alone is the home view's.
     #[test]
     fn otel_takes_no_value_or_a_boolean() {
         std::env::remove_var("SLUICE_OTEL");
@@ -8328,8 +8325,9 @@ mod tests {
         names
     }
 
-    /// 26: a line names a submission with its name the first time it shows
-    /// it, and by its number alone after.
+    /// A line names a submission with its name the first time it shows it,
+    /// and by its number alone after
+    /// (`an-entry-is-shown-by-its-number-and-its-subject`).
     #[test]
     fn a_line_names_each_submission_once() {
         let names = names();
@@ -8350,8 +8348,8 @@ mod tests {
         );
     }
 
-    /// 26: a name is kept as a line shows it, on one line; one that shows
-    /// as nothing leaves its submission to its number.
+    /// A name is kept as a line shows it, on one line; one that shows as
+    /// nothing leaves its submission to its number.
     #[test]
     fn a_name_is_kept_as_shown() {
         let mut names = Names::default();
@@ -8363,10 +8361,9 @@ mod tests {
         );
     }
 
-    /// 137 (design D25): the rows' heading names the host that keeps the
-    /// branch, which takes its pull requests in, or that none keeps it
-    /// yet; a row and a wait's words name that host as the one a request
-    /// waits to be taken in by.
+    /// The rows' heading names the host that keeps the branch, which takes
+    /// its pull requests in, or that none keeps it yet; a row and a wait's
+    /// words name that host as the one a request waits to be taken in by.
     #[test]
     fn the_rows_heading_names_the_host_that_keeps_the_branch() {
         let row = AcrossRow {
@@ -8419,10 +8416,10 @@ mod tests {
         );
     }
 
-    /// 129 (design D16): `sluice status` on a branch whose remote is
-    /// GitHub's says who pushes it: with no `[forge]`, that sluice has no
-    /// identity of its own there; with one, the app. Neither asks GitHub
-    /// anything, so a status gets no token of its own.
+    /// `sluice status` on a branch whose remote is GitHub's says who pushes
+    /// it: with no `[forge]`, that sluice has no identity of its own there;
+    /// with one, the app. Neither asks GitHub anything, so a status gets no
+    /// token of its own.
     #[test]
     fn status_says_who_pushes_the_branch() {
         crate::in_kit(|kit, programs| {
@@ -8484,9 +8481,9 @@ mod tests {
         })
     }
 
-    /// branches-1 104: a branch whose revision cannot be read is refused,
-    /// saying how to make it on its remote where its policy names one, and
-    /// that there is no such branch where it names none.
+    /// A branch whose revision cannot be read is refused, saying how to
+    /// make it on its remote where its policy names one, and that there is
+    /// no such branch where it names none.
     #[test]
     fn a_branch_not_on_its_remote_is_refused_saying_how_to_make_it() {
         struct OnOrigin;

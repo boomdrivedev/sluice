@@ -1,16 +1,16 @@
-//! The branch seam's `local refs` profile (C.4): one host's repository.
-//! gix reads refs and objects, writes commits, moves a branch from its
-//! expected revision and answers ancestry and merge bases by git's own
-//! walk; the git command forms candidates, so a conflict is exactly what
-//! `git merge` would report (ADR 0009), and walks the line a landing is
-//! on. `docs/plans/phase-1-integrations.md` section 1 is the reference.
+//! The branch seam's `local refs` profile: one host's repository. gix reads
+//! refs and objects, writes commits, moves a branch from its expected
+//! revision and answers ancestry and merge bases by git's own walk; the git
+//! command forms candidates, so a conflict is exactly what `git merge` would
+//! report (`sluice-forms-a-combination-with-gits-own-merge`), and walks the
+//! line a landing is on.
 //!
 //! Every commit is written by a fixed name, never read from git's
 //! configuration: a combination as [`Author::sluice`] at the time 0, so one
-//! combination forms one commit on every host, and a landing as
+//! combination forms one commit on every host
+//! (`a-candidate-is-its-head-merged-onto-its-revision`), and a landing as
 //! [`Author::sluice`] here, or as the author its caller gives through
-//! [`LocalRefs::commit_as`], the one its remote is pushed as (record 0019
-//! as amended 2026-11-18; rules core.6, core.17, core.43, core.58).
+//! [`LocalRefs::commit_as`], the one its remote is pushed as.
 
 use crate::Locked as _;
 use std::collections::BTreeMap;
@@ -35,7 +35,7 @@ pub struct LocalRefs {
     /// The repository as its configuration was when `<common>/config` had
     /// the length and modification time kept with it: gix reads the
     /// configuration once, when it opens a repository, so a remote added
-    /// since is seen by opening it again (129).
+    /// since is seen by opening it again.
     config: Mutex<(Option<Stamp>, gix::Repository)>,
     /// The child call its git runs through, for what gix has no
     /// equivalent of, where what opened it gave one: a profile's, which
@@ -51,14 +51,14 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some((m.len(), m.modified().ok()?))
 }
 
-/// The repository as its metrics name it, `sluice.repository` (rule
-/// core.66): the last two names of the path of an `origin` whose URL names
-/// a host, `scheme://[user@]host[:port]/…` or `[user@]host:…`, a trailing
-/// `/` and `.git` dropped; else the repository's folder's name, the folder
-/// holding `common` where that is `.git`, else `common`'s own name with
-/// `.git` dropped. Nothing else of the URL is kept, a credential least of
-/// all; no forge is named (core.1), as Flume names a place's repository
-/// (flume 218; design D3).
+/// The repository as its metrics name it, `sluice.repository`
+/// (`metrics-grow-with-branches-not-submissions`): the last two names of the
+/// path of an `origin` whose URL names a host,
+/// `scheme://[user@]host[:port]/…` or `[user@]host:…`, a trailing `/` and
+/// `.git` dropped; else the repository's folder's name, the folder holding
+/// `common` where that is `.git`, else `common`'s own name with `.git`
+/// dropped. Nothing else of the URL is kept, a credential least of all; no
+/// forge is named, as Flume names a place's repository.
 pub fn repository_named(origin: Option<&str>, common: &Path) -> String {
     origin
         .and_then(hosted_path)
@@ -155,7 +155,7 @@ impl LocalRefs {
 
     /// The repository with its configuration as `<common>/config` holds it
     /// now, opened again only when that file's length or modification time
-    /// moved since it was last read (129).
+    /// moved since it was last read.
     fn configured(&self) -> Result<gix::Repository> {
         let now = stamp(&self.repo().common_dir().join("config"));
         if self.config.locked().0 != now {
@@ -168,7 +168,7 @@ impl LocalRefs {
     }
 
     /// The names of the repository's remotes, as `git remote` lists them,
-    /// read with no process (129).
+    /// read with no process.
     pub fn remotes(&self) -> Result<Vec<String>> {
         Ok(self
             .configured()?
@@ -180,7 +180,7 @@ impl LocalRefs {
 
     /// The fetch address of the remote `remote` as configured, before any
     /// `insteadOf`: the forge it names is the one an identity is for. Read
-    /// with no process (129).
+    /// with no process.
     pub fn remote_url(&self, remote: &str) -> Result<String> {
         match self.configured_url(remote)? {
             Some(url) => Ok(url),
@@ -202,7 +202,7 @@ impl LocalRefs {
 
     /// The repository as its metrics name it, by the URL of `origin` as
     /// configured and its common directory, [`repository_named`]; read with
-    /// no process and no fetch (129; rule core.66; design D3).
+    /// no process and no fetch.
     pub fn repository_name(&self) -> Result<String> {
         let origin = self.configured_url("origin")?;
         Ok(repository_named(origin.as_deref(), &self.common_dir()?))
@@ -211,7 +211,7 @@ impl LocalRefs {
     /// The repository's default branch: the branch its common directory's
     /// HEAD names, a bare repository's or the main checkout's, as `git
     /// symbolic-ref --short -q HEAD` names it there. `None` when HEAD names
-    /// no branch. Read with no process (129).
+    /// no branch. Read with no process.
     pub fn default_branch(&self) -> Result<Option<String>> {
         let repo = self.repo();
         let head = repo
@@ -224,7 +224,7 @@ impl LocalRefs {
     }
 
     /// The repository's branches, `refs/heads/*`, by name, read with no
-    /// process (129).
+    /// process.
     pub fn branch_names(&self) -> Result<Vec<String>> {
         let repo = self.repo();
         let refs = repo
@@ -244,8 +244,7 @@ impl LocalRefs {
     }
 
     /// The tips of every branch the host holds, its own and each remote's
-    /// tracking branch as last fetched, each once, read with no process
-    /// (129).
+    /// tracking branch as last fetched, each once, read with no process.
     pub fn tips(&self) -> Result<Vec<Rev>> {
         let repo = self.repo();
         let refs = repo
@@ -269,7 +268,7 @@ impl LocalRefs {
     }
 
     /// The repository's common git directory, the same from every
-    /// worktree, canonicalized (section 1, *Common dir and opening*).
+    /// worktree, canonicalized.
     pub fn common_dir(&self) -> Result<PathBuf> {
         std::fs::canonicalize(self.repo().common_dir())
             .context("canonicalizing the common git directory")
@@ -292,9 +291,9 @@ impl LocalRefs {
         Ok(Some(Rev::new(id.to_string())))
     }
 
-    /// Every ref under `prefix`, such as `refs/sluice-fetched/origin/state/`,
-    /// by the rest of its name, with the revision it names; read with no
-    /// process (129).
+    /// Every ref under `prefix`, such as
+    /// `refs/sluice-fetched/origin/state/`, by the rest of its name, with
+    /// the revision it names; read with no process.
     pub fn refs_under(&self, prefix: &str) -> Result<Vec<(String, Rev)>> {
         let repo = self.repo();
         let refs = repo
@@ -316,9 +315,9 @@ impl LocalRefs {
         Ok(out)
     }
 
-    /// Every file of `commit`'s tree, by path, with its blob and its
-    /// bytes, read with no process (129): what `git ls-tree -r` lists and
-    /// `git cat-file --batch` reads of it.
+    /// Every file of `commit`'s tree, by path, with its blob and its bytes,
+    /// read with no process: what `git ls-tree -r` lists and `git cat-file
+    /// --batch` reads of it.
     pub fn tree_files(&self, commit: &str) -> Result<BTreeMap<String, (String, Vec<u8>)>> {
         let id = ObjectId::from_hex(commit.as_bytes())
             .map_err(|e| anyhow!("{commit} is not an object id: {e}"))?;
@@ -333,9 +332,8 @@ impl LocalRefs {
         Ok(files)
     }
 
-    /// Every file of a commit's tree, by path, with its blob's id, no
-    /// blob read: what an index that reads only blobs it has not seen
-    /// lists (design D17).
+    /// Every file of a commit's tree, by path, with its blob's id, no blob
+    /// read: what an index that reads only blobs it has not seen lists.
     pub fn tree_entries(&self, commit: &str) -> Result<Vec<(String, String)>> {
         let id = ObjectId::from_hex(commit.as_bytes())
             .map_err(|e| anyhow!("{commit} is not an object id: {e}"))?;
@@ -414,8 +412,8 @@ impl LocalRefs {
 
     /// Set `branch`, the host's copy of a branch kept on a remote, to `to`
     /// from exactly `expected`, or from its absence when `expected` is
-    /// `None` (124); a copy found elsewhere is reported, never forced (rule
-    /// core.5).
+    /// `None`; a copy found elsewhere is reported, never forced
+    /// (`a-remote-branchs-host-ref-is-a-copy-sluice-levels-and-never-reads`).
     pub fn level_copy(&self, branch: &str, expected: Option<&Rev>, to: &Rev) -> Result<Moved> {
         let previous = match expected {
             Some(rev) => PreviousValue::MustExistAndMatch(Target::Object(self.id(rev)?)),
@@ -435,7 +433,8 @@ impl LocalRefs {
     }
 
     /// Move `branch` to `to` from `expected`; a branch found elsewhere is
-    /// reported, never retried blind (24, rule core.5).
+    /// reported, never retried blind
+    /// (`a-branch-moves-only-from-the-revision-it-expects`).
     fn edit(&self, branch: &str, expected: PreviousValue, to: &Rev) -> Result<Moved> {
         self.edit_as(branch, expected, to, &format!("sluice: land on {branch}"))
     }
@@ -554,8 +553,7 @@ impl LocalRefs {
     }
 
     /// The landing `commit` written as `author`, its author and its
-    /// committer, at the time now: the one the branch's remote is pushed as
-    /// (record 0019 as amended 2026-11-18; rule core.43).
+    /// committer, at the time now: the one the branch's remote is pushed as.
     pub fn commit_as(&self, commit: &LandingCommit, author: &Author) -> Result<Rev> {
         let tested = self.id(&commit.tree_of)?;
         let tree = self
@@ -575,8 +573,8 @@ impl LocalRefs {
 
     /// The candidate of `base` and `top` whose tree is `tree`. Its name and
     /// time are fixed, whatever the remote is pushed as, so one combination
-    /// forms one commit wherever and whenever it is formed (rules core.6,
-    /// core.17, core.58).
+    /// forms one commit wherever and whenever it is formed
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     fn candidate(&self, tree: ObjectId, base: ObjectId, top: ObjectId) -> Result<Rev> {
         self.write_commit(
             tree,
@@ -720,8 +718,8 @@ impl Branch for LocalRefs {
         self.read(branch)
     }
 
-    /// 64: an object lookup; a revision that names no object id is none
-    /// the host holds.
+    /// An object lookup; a revision that names no object id is none the
+    /// host holds.
     fn holds(&self, rev: &Rev) -> Result<bool> {
         Ok(ObjectId::from_hex(rev.as_str().as_bytes()).is_ok_and(|id| self.repo().has_object(id)))
     }
@@ -785,8 +783,8 @@ impl Branch for LocalRefs {
 
     fn contains(&self, tip: &Rev, rev: &Rev) -> Result<bool> {
         let tip = self.id(tip)?;
-        // 121: a commit this host does not have, as another host's landing
-        // the remote has since lost, is in no revision read here.
+        // A commit this host does not have, as another host's landing the
+        // remote has since lost, is in no revision read here.
         let rev = ObjectId::from_hex(rev.as_str().as_bytes())
             .map_err(|e| anyhow!("{rev} is not an object id: {e}"))?;
         let commit = {
@@ -811,14 +809,12 @@ impl Branch for LocalRefs {
         Ok(self.base(a, b)?.map(|id| Rev::new(id.to_string())))
     }
 
-    /// 122: the oldest commit of `tip`'s first-parent line that descends
-    /// from `rev`, as the last of `git rev-list --first-parent
-    /// --ancestry-path rev..tip` names it, found by a first-parent walk
-    /// with gix that stops at `rev` or at the first commit that does not
-    /// descend from it (the change
-    /// `sluices-clients-reach-sluice-host-alone`): the commit that landed
-    /// it, or, where its first parent is `rev`, the commit after `rev` on
-    /// the line, which then landed itself.
+    /// The oldest commit of `tip`'s first-parent line that descends from
+    /// `rev`, as the last of `git rev-list --first-parent --ancestry-path
+    /// rev..tip` names it, found by a first-parent walk with gix that stops
+    /// at `rev` or at the first commit that does not descend from it: the
+    /// commit that landed it, or, where its first parent is `rev`, the
+    /// commit after `rev` on the line, which then landed itself.
     fn landed_by(&self, tip: &Rev, rev: &Rev) -> Result<Option<Rev>> {
         if !self.contains(tip, rev)? {
             return Ok(None);
@@ -907,7 +903,7 @@ mod tests {
         (repo, main, x)
     }
 
-    /// 1, 42: an existing, a missing and a packed branch are read.
+    /// An existing, a missing and a packed branch are read.
     #[test]
     fn read_existing_missing_and_packed() {
         crate::in_kit(|kit, _| {
@@ -931,9 +927,9 @@ mod tests {
         })
     }
 
-    /// Rule core.66 (design D3): a repository is named by the `origin` it
-    /// configures, its owner and name and nothing else of the URL, read
-    /// with no fetch; with no origin, by its folder.
+    /// A repository is named by the `origin` it configures, its owner and
+    /// name and nothing else of the URL, read with no fetch; with no origin,
+    /// by its folder.
     #[test]
     fn a_repository_is_named_by_the_origin_it_configures() {
         crate::in_kit(|kit, _| {
@@ -966,8 +962,8 @@ mod tests {
         })
     }
 
-    /// 124: a branch in this host's refs is its own copy, and a levelling
-    /// of it is refused, moving nothing.
+    /// A branch in this host's refs is its own copy, and a levelling of it
+    /// is refused, moving nothing.
     #[test]
     fn a_branch_in_this_hosts_refs_has_no_copy_apart() {
         crate::in_kit(|kit, _| {
@@ -979,10 +975,11 @@ mod tests {
         })
     }
 
-    /// 7, S8, 24, 45: a branch moves from the expected revision, with
-    /// sluice's reflog line; one from a stale revision is found elsewhere,
-    /// reported, and left where it is; a lock git holds is an error, tried
-    /// again by a later step; a deleted branch is reported.
+    /// A branch moves from the expected revision, with sluice's reflog line;
+    /// one from a stale revision is found elsewhere, reported, and left
+    /// where it is; a lock git holds is an error, tried again by a later
+    /// step; a deleted branch is reported
+    /// (`a-branch-moves-only-from-the-revision-it-expects`).
     #[test]
     fn move_to_from_expected_only() {
         crate::in_kit(|kit, _| {
@@ -1012,8 +1009,8 @@ mod tests {
         })
     }
 
-    /// 8, 46: two moves from one expected revision at once; exactly one
-    /// succeeds.
+    /// Two moves from one expected revision at once; exactly one succeeds
+    /// (`a-branch-moves-only-from-the-revision-it-expects`).
     #[test]
     fn two_moves_from_one_revision_one_wins() {
         crate::in_kit(|kit, _| {
@@ -1041,9 +1038,8 @@ mod tests {
         })
     }
 
-    /// 9: gix runs no hooks, so a refusing reference-transaction hook, as
-    /// the branch protection installs one, does not stop sluice's own
-    /// move.
+    /// As gix runs no hooks, a refusing reference-transaction hook, as the
+    /// branch protection installs one, does not stop sluice's own move.
     #[test]
     fn a_refusing_hook_does_not_stop_move_to() {
         crate::in_kit(|kit, _| {
@@ -1060,8 +1056,9 @@ mod tests {
         })
     }
 
-    /// 10, 56, S12: a file is read from the branch's revision, never from
-    /// a worktree holding another version of it.
+    /// A file is read from the branch's revision, never from a worktree
+    /// holding another version of it
+    /// (`a-branchs-gate-is-read-from-its-current-revision`).
     #[test]
     fn read_file_reads_the_revision_not_the_worktree() {
         crate::in_kit(|kit, _| {
@@ -1081,9 +1078,9 @@ mod tests {
         })
     }
 
-    /// 24, 121: a landing found under a branch moved again since is in its
-    /// history; a revision this host lacks, or one that is no commit, is in
-    /// nothing read here.
+    /// A landing found under a branch moved again since is in its history; a
+    /// revision this host lacks, or one that is no commit, is in nothing
+    /// read here.
     #[test]
     fn contains_answers_ancestry() {
         crate::in_kit(|kit, _| {
@@ -1106,9 +1103,8 @@ mod tests {
         })
     }
 
-    /// 36, 70: a worktree's own changes are read from where its head left
-    /// the branch: the revision two lines share, and nothing for two
-    /// roots.
+    /// A worktree's own changes are read from where its head left the
+    /// branch: the revision two lines share, and nothing for two roots.
     #[test]
     fn a_merge_base_is_where_two_revisions_part() {
         crate::in_kit(|kit, _| {
@@ -1124,9 +1120,9 @@ mod tests {
         })
     }
 
-    /// 129: the default branch, read with no process, is the branch the
-    /// common directory's HEAD names, and none while that HEAD is
-    /// detached; the branches are every branch, packed or loose.
+    /// The default branch, read with no process, is the branch the common
+    /// directory's HEAD names, and none while that HEAD is detached; the
+    /// branches are every branch, packed or loose.
     #[test]
     fn the_default_branch_and_the_branches_are_read_as_git_names_them() {
         crate::in_kit(|kit, _| {
@@ -1149,10 +1145,10 @@ mod tests {
         })
     }
 
-    /// 129: the remotes and a remote's fetch address are read with no
-    /// process, as `git remote` and `git config --get remote.<name>.url`
-    /// answer them, in order of name and with an `insteadOf` left
-    /// unapplied; a remote the repository lacks has no address.
+    /// The remotes and a remote's fetch address are read with no process, as
+    /// `git remote` and `git config --get remote.<name>.url` answer them, in
+    /// order of name and with an `insteadOf` left unapplied; a remote the
+    /// repository lacks has no address.
     #[test]
     fn the_remotes_and_their_addresses_read_as_git_answers_them() {
         crate::in_kit(|kit, _| {
@@ -1204,10 +1200,10 @@ mod tests {
         ObjectId::from_hex(rev.as_str().as_bytes()).unwrap()
     }
 
-    /// 3, 5, 12, 65: `git merge-tree`'s answer is its tree on exit 0, and
-    /// on exit 1 each path in conflict once, in git's order, up to the
-    /// empty field; an exit of its own, or an answer that begins with no
-    /// tree, is an error and never a conflict.
+    /// `git merge-tree`'s answer is its tree on exit 0, and on exit 1 each
+    /// path in conflict once, in git's order, up to the empty field; an exit
+    /// of its own, or an answer that begins with no tree, is an error and
+    /// never a conflict.
     #[test]
     fn git_merge_trees_answer_is_a_tree_or_its_conflicts() {
         let tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -1234,11 +1230,11 @@ mod tests {
         assert_eq!(merged(format!("{tree}\0").as_bytes(), None), None);
     }
 
-    /// 2, 43; rules core.6, core.17, core.58: a candidate is one commit of
-    /// both revisions over the merge's tree, written by sluice at the
-    /// epoch, whatever identity the remote is pushed as, so one
-    /// combination forms one commit whenever and by whichever binding it
-    /// is formed.
+    /// A candidate is one commit of both revisions over the merge's tree,
+    /// written by sluice at the epoch, whatever identity the remote is
+    /// pushed as, so one combination forms one commit whenever and by
+    /// whichever binding it is formed
+    /// (`a-candidate-is-its-head-merged-onto-its-revision`).
     #[test]
     fn a_candidate_is_one_commit_of_both_by_sluice_at_the_epoch() {
         crate::in_kit(|kit, _| {
@@ -1283,8 +1279,8 @@ mod tests {
         })
     }
 
-    /// 5: a revision this host lacks is an error before anything is
-    /// merged, never a conflict.
+    /// A revision this host lacks is an error before anything is merged,
+    /// never a conflict.
     #[test]
     fn a_revision_this_host_lacks_forms_nothing() {
         crate::in_kit(|kit, _| {
@@ -1296,11 +1292,10 @@ mod tests {
         })
     }
 
-    /// 6, 23, 44; record 0019 as amended 2026-11-18; rule core.43: a
-    /// landing is one commit of the branch's revision and the head, over
+    /// A landing is one commit of the branch's revision and the head, over
     /// the tested candidate's tree, with its message whole; written by
     /// sluice, or as the author its caller gives, its author and its
-    /// committer both.
+    /// committer both (`a-landing-commit-holds-the-tested-tree`).
     #[test]
     fn a_landing_is_written_over_the_tested_tree_as_its_author() {
         crate::in_kit(|kit, _| {
@@ -1366,8 +1361,8 @@ mod tests {
         std::fs::write(at.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
     }
 
-    /// Section 1, *Common dir and opening*: the common directory is the
-    /// same, canonicalized, from the main worktree and from a linked one.
+    /// The common directory is the same, canonicalized, from the main
+    /// worktree and from a linked one.
     #[test]
     fn the_common_dir_is_one_from_every_worktree() {
         crate::in_kit(|kit, _| {
@@ -1381,9 +1376,9 @@ mod tests {
         })
     }
 
-    /// 129: in a bare repository with worktrees, the default branch is the
-    /// bare repository's HEAD from every worktree, whatever each has
-    /// checked out, and the branches are the repository's.
+    /// In a bare repository with worktrees, the default branch is the bare
+    /// repository's HEAD from every worktree, whatever each has checked out,
+    /// and the branches are the repository's.
     #[test]
     fn a_bare_repositorys_default_branch_is_its_own_heads() {
         crate::in_kit(|kit, _| {

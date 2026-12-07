@@ -1,7 +1,7 @@
 //! The branch seam as an instance binds it: each branch to the profile
 //! its policy chooses, `pushed refs` for a branch that names a `remote`
-//! and `local refs` for any other (C.4, C.7 `remote`). Calls that name no
-//! branch go to local refs, since every object is on this host.
+//! and `local refs` for any other. Calls that name no branch go to
+//! local refs, since every object is on this host.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,15 +21,15 @@ pub struct Branches {
     local: LocalRefs,
     dir: PathBuf,
     identity: Option<(Arc<dyn Identity>, PathBuf)>,
-    /// The retry policy every call to a remote runs under (134).
+    /// The retry policy every call to a remote runs under.
     retry: Arc<retry::Policy>,
     /// The way to every remote: git, or a unit test's fake.
     transport: Arc<dyn Transport>,
     /// The child call each git of its remotes' profiles runs through.
     programs: crate::programs::Programs,
     pushed: Mutex<BTreeMap<String, Arc<PushedRefs>>>,
-    /// 129: each policy the routing read, by the revision it was read at:
-    /// as far as guarding needs, or the words it was refused with; and the
+    /// Each policy the routing read, by the revision it was read at: as
+    /// far as guarding needs, or the words it was refused with; and the
     /// revisions this pass used, the rest dropped at the next.
     guarded: Mutex<BTreeMap<Rev, std::result::Result<Option<Policy>, String>>>,
     used: Mutex<std::collections::BTreeSet<Rev>>,
@@ -91,7 +91,7 @@ impl Branches {
         Branches { transport, ..self }
     }
 
-    /// 129: start a pass, a tick or a wait's read: the policies the last
+    /// Start a pass, a tick or a wait's read: the policies the last
     /// did not use are forgotten.
     pub fn next_pass(&self) {
         let used = std::mem::take(&mut *self.used.locked());
@@ -108,12 +108,12 @@ impl Branches {
         self.local.common_dir()
     }
 
-    /// The repository's remotes, read with no process (129).
+    /// The repository's remotes, read with no process.
     pub fn remotes(&self) -> Result<Vec<String>> {
         self.local.remotes()
     }
 
-    /// The repository's default branch, read with no process (129).
+    /// The repository's default branch, read with no process.
     pub fn default_branch(&self) -> Result<Option<String>> {
         self.local.default_branch()
     }
@@ -124,36 +124,36 @@ impl Branches {
     }
 
     /// The remote `branch` is on: the one the policy at any revision of
-    /// it this host holds names, its own ref or a remote's tracking ref as
-    /// last fetched, with no fetch made to decide it (124; rule core.27).
-    /// Each revision's policy is read only as far as the deciding needs,
-    /// the remote it names for `branch` and whether it names signers, so a
-    /// revision refused elsewhere in its policy decides as any other does
-    /// (record 0069). A revision that lags, holds no policy or names no
-    /// remote decides nothing against one that names a remote, and two
-    /// naming different remotes are refused. The gate, and the rest of the
-    /// policy, are read whole from the revision the profile reads (56;
-    /// rule core.15).
+    /// it this host holds names, its own ref or a remote's tracking ref
+    /// as last fetched, with no fetch made to decide it
+    /// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`).
+    /// Each revision's policy is read only as far as the deciding
+    /// needs, the remote it names for `branch` and whether it names
+    /// signers, so a revision refused elsewhere in its policy decides
+    /// as any other does. A revision that lags, holds no policy or
+    /// names no remote decides nothing against one that names a remote,
+    /// and two naming different remotes are refused. The gate, and the
+    /// rest of the policy, are read whole from the revision the profile
+    /// reads (`a-branchs-gate-is-read-from-its-current-revision`).
     pub fn remote(&self, branch: &str) -> Result<Option<String>> {
         Ok(self.routing(branch, branch)?.remote)
     }
 
-    /// The remote `branch` would be made on from `from` (branches-1 104):
-    /// the one the policy at any revision of `from` this host holds names
-    /// for `branch`, each read as [`Branches::remote`] reads it, only as far
-    /// as the deciding needs, with no fetch (124; record 0069; rule
-    /// core.27).
+    /// The remote `branch` would be made on from `from`: the one the policy
+    /// at any revision of `from` this host holds names for `branch`, each
+    /// read as [`Branches::remote`] reads it, only as far as the deciding
+    /// needs, with no fetch.
     pub fn remote_if_made_from(&self, branch: &str, from: &str) -> Result<Option<String>> {
         Ok(self.routing(branch, from)?.remote)
     }
 
-    /// The policy `branch` is routed by, and the revision it was read at:
-    /// the first revision this host holds whose policy names the remote
-    /// [`Branches::remote`] reads, or, when none names one, the first
-    /// holding a policy, with no fetch (124; rule core.27). The policy is
-    /// read only as far as the deciding needs, the remote each pattern
-    /// names and whether signers are named, every other table and field
-    /// left at its defaults (record 0069).
+    /// The policy `branch` is routed by, and the revision it was read
+    /// at: the first revision this host holds whose policy names the
+    /// remote [`Branches::remote`] reads, or, when none names one, the
+    /// first holding a policy, with no fetch. The policy is read only as
+    /// far as the deciding needs, the remote each pattern names and
+    /// whether signers are named, every other table and field left at
+    /// its defaults.
     pub fn policy_of(&self, branch: &str) -> Result<Option<(Rev, Policy)>> {
         Ok(self.routing(branch, branch)?.at)
     }
@@ -164,7 +164,7 @@ impl Branches {
     }
 
     /// Whether this host has fetched any branch's state from `remote`,
-    /// read with no process (129).
+    /// read with no process.
     pub fn fetched_state(&self, remote: &str) -> Result<bool> {
         Ok(!self
             .local
@@ -179,8 +179,8 @@ impl Branches {
 
     /// The revisions of `branch` this host holds, each with its ref as the
     /// user knows it: its own ref first, then each remote's tracking ref
-    /// of it as last fetched, remotes in the order git lists them (124).
-    /// Nothing is fetched.
+    /// of it as last fetched, remotes in the order git lists them. Nothing
+    /// is fetched.
     fn revisions(&self, branch: &str) -> Result<Vec<(String, Rev)>> {
         let mut out = Vec::new();
         if let Some(rev) = self.local.read(branch)? {
@@ -203,7 +203,7 @@ impl Branches {
     }
 
     /// The remote the policy at `rev` names for `branch`, read as the
-    /// routing reads it (124; record 0069).
+    /// routing reads it.
     fn named(&self, branch: &str, rev: &Rev) -> Result<Option<String>> {
         let Some(policy) = self.policy_at(branch, rev)? else {
             return Ok(None);
@@ -215,11 +215,10 @@ impl Branches {
     /// only as far as deciding where a branch is needs: the remote each
     /// `[branches]` pattern names and whether `[signers]` names a signer,
     /// [`Policy::guarding`], every other table and field passed over,
-    /// whatever this binding is for (124; record 0069; rule core.27). Only
-    /// a `remote` or a `[signers]` it can't read refuses, naming `name` and
-    /// `rev`.
+    /// whatever this binding is for. Only a `remote` or a `[signers]` it
+    /// can't read refuses, naming `name` and `rev`.
     ///
-    /// 129: read from git once per revision while it is kept, a refusal in
+    /// Read from git once per revision while it is kept, a refusal in
     /// the same words; a read that failed is made again.
     fn policy_at(&self, name: &str, rev: &Rev) -> Result<Option<Policy>> {
         self.used.locked().insert(rev.clone());
@@ -271,8 +270,8 @@ struct Routing {
 }
 
 /// The policy a file holds, `None` for none, read only as far as deciding
-/// where a branch is needs ([`Policy::guarding`]; record 0069); or the
-/// words it was refused with.
+/// where a branch is needs ([`Policy::guarding`]); or the words it was
+/// refused with.
 fn guarded(file: Option<&[u8]>) -> std::result::Result<Option<Policy>, String> {
     match file {
         None => Ok(None),
@@ -295,16 +294,17 @@ fn read_as(
 }
 
 /// Where `branch` is, read off `revisions`, the revisions of `from` this
-/// host holds, each with its ref as the user knows it, its own first (124;
-/// rule core.27): the remote any of their policies names for `branch`,
-/// with the first revision naming it and its policy, or, when none names
-/// one, the first revision holding a policy. `policy_at` reads each
-/// revision's policy only as far as the deciding needs, the remote named
-/// for `branch` and whether signers are named, so a revision this sluice
-/// refuses elsewhere in its policy votes as every other does (record
-/// 0069). A revision that holds no policy or names no remote decides
-/// nothing; two naming different remotes are refused, naming both, since
-/// nothing the host holds says which is right (record 0060).
+/// host holds, each with its ref as the user knows it, its own first
+/// (`the-remote-of-a-branch-is-read-from-every-revision-the-host-holds`):
+/// the remote any of their policies names for `branch`, with the first
+/// revision naming it and its policy, or, when none names one, the first
+/// revision holding a policy. `policy_at` reads each revision's policy
+/// only as far as the deciding needs, the remote named for `branch` and
+/// whether signers are named, so a revision this sluice refuses
+/// elsewhere in its policy votes as every other does. A revision that
+/// holds no policy or names no remote decides nothing; two naming
+/// different remotes are refused, naming both, since nothing the host
+/// holds says which is right.
 fn routing(
     branch: &str,
     from: &str,
@@ -322,7 +322,7 @@ fn routing(
         let Some(policy) = policy_at(&name, &rev)? else {
             continue;
         };
-        // core.27 (design D22): the remote whatever the table refuses.
+        // The remote, whatever else of the policy is refused.
         let remote = policy.remote_of(branch)?;
         match (remote, &named) {
             (Some(remote), None) => named = Some((remote, name, rev, policy)),
@@ -412,8 +412,7 @@ impl Branch for Branches {
     }
 
     /// A landing is written by the profile its branch is routed to, so one
-    /// pushed to a remote names whoever pushes it (record 0019 as amended
-    /// 2026-11-18; rule core.43).
+    /// pushed to a remote names whoever pushes it.
     fn commit(&self, branch: &str, commit: &LandingCommit) -> Result<Rev> {
         match self.route(branch)? {
             Some(p) => p.commit(branch, commit),
@@ -462,7 +461,7 @@ mod tests {
     use super::*;
 
     /// A `[[checkout.cache]]` table, which sluice no longer keeps and whose
-    /// policy it refuses whole (ADR 0049).
+    /// policy it refuses whole.
     const CACHE: &str = "[[checkout.cache]]\nkey = [\"Cargo.lock\"]\npaths = [\"target\"]\n";
 
     /// `branch` routed off the revisions of `from` in `held`, each its ref
@@ -484,10 +483,10 @@ mod tests {
     const ORIGIN: &str =
         "[branches.main]\nremote = \"origin\"\n[branches.\"bolt/*\"]\nremote = \"origin\"\n";
 
-    /// 124 (rule core.27): a host's own `main` from before the policy file
-    /// decides nothing, and origin's copy as last fetched routes `main` to
-    /// origin, by origin's revision; a branch made from it is made there.
-    /// Nothing is fetched to decide (`the_router_reads_a_copy_from_before_the_policy_as_origins`,
+    /// A host's own `main` from before the policy file decides nothing, and
+    /// origin's copy as last fetched routes `main` to origin, by origin's
+    /// revision; a branch made from it is made there. Nothing is fetched to
+    /// decide (`the_router_reads_a_copy_from_before_the_policy_as_origins`,
     /// `made_from_and_policy_of_read_a_copy_from_before_the_policy_as_origins`,
     /// `the_router_decides_with_the_remote_out_of_reach`).
     #[test]
@@ -503,9 +502,9 @@ mod tests {
         assert_eq!(made.remote.as_deref(), Some("origin"));
     }
 
-    /// 124: a host's `main` whose policy names no remote decides nothing
-    /// against origin's later copy, which names origin; with no copy naming
-    /// one, `main` stays local, routed by the host's own revision
+    /// A host's `main` whose policy names no remote decides nothing against
+    /// origin's later copy, which names origin; with no copy naming one,
+    /// `main` stays local, routed by the host's own revision
     /// (`the_router_follows_a_later_copy_naming_a_remote`,
     /// `the_router_keeps_a_branch_no_copy_routes_local`).
     #[test]
@@ -535,9 +534,9 @@ mod tests {
         assert_eq!(r.at.unwrap().0, Rev::new("aaaaaaa0"));
     }
 
-    /// 124 (record 0060, 0069): two revisions naming different remotes are
-    /// refused, naming each remote and its ref, whatever else one of them
-    /// is refused for (`the_router_refuses_two_remotes_named`,
+    /// Two revisions naming different remotes are refused, naming each
+    /// remote and its ref, whatever else one of them is refused for
+    /// (`the_router_refuses_two_remotes_named`,
     /// `two_remotes_are_still_refused_when_one_copy_is_refused_elsewhere`).
     #[test]
     fn two_remotes_named_are_refused_naming_each() {
@@ -563,10 +562,10 @@ mod tests {
         }
     }
 
-    /// 124, record 0069: a revision whose policy sluice refuses elsewhere,
-    /// for a `[[checkout.cache]]` table, still names its branch's remote,
-    /// beside a clean copy and as the one revision naming it; and the policy
-    /// it routes by keeps what the deciding reads, its signers among it
+    /// A revision whose policy sluice refuses elsewhere, for a
+    /// `[[checkout.cache]]` table, still names its branch's remote, beside a
+    /// clean copy and as the one revision naming it; and the policy it
+    /// routes by keeps what the deciding reads, its signers among it
     /// (`a_copy_refused_elsewhere_still_says_where_the_branch_is`,
     /// `the_one_revision_naming_the_remote_is_refused_elsewhere`,
     /// `made_from_and_policy_of_read_a_refused_copy_as_remote_does`).
@@ -595,8 +594,8 @@ mod tests {
         assert_eq!(made.remote.as_deref(), Some("origin"));
     }
 
-    /// 124, record 0069: a `remote` that is not a remote's name refuses the
-    /// routing, naming the copy, its revision and what `remote` must be
+    /// A `remote` that is not a remote's name refuses the routing,
+    /// naming the copy, its revision and what `remote` must be
     /// (`a_remote_that_cant_be_read_refuses_naming_the_copy`).
     #[test]
     fn a_remote_that_cannot_be_read_refuses_naming_the_copy() {
@@ -651,10 +650,9 @@ mod tests {
         })
     }
 
-    /// 124, rule core.27: a bolt another host made is on the remote and,
-    /// here, only as its tracking ref: it is routed by the policy that ref
-    /// holds to its remote, read there, and a landing on it goes to the
-    /// remote.
+    /// A bolt another host made is on the remote and, here, only as its
+    /// tracking ref: it is routed by the policy that ref holds to its
+    /// remote, read there, and a landing on it goes to the remote.
     #[test]
     fn a_bolt_only_fetched_here_lands_on_its_remote() {
         crate::in_kit(|kit, programs| {

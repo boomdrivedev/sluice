@@ -1,36 +1,36 @@
 //! The `moon` runner: which required tasks a candidate affects, `moon
 //! exec` of exactly those in its place, and what moon's run report says
-//! of each (C.2; 15, 16, 36 to 38, 70; rules core.7, core.9;
-//! `docs/plans/phase-1-integrations.md` section 3). moon 2.6 or later.
+//! of each (`the-moon-runner-runs-the-affected-tasks-in-ci-mode`).
+//! moon 2.6 or later.
 //!
 //! The project and task graph is read from the place, which holds the
 //! candidate; every moon command gets the run's environment, so nothing of
 //! `MOON_*` in sluice's own reaches it, and stdin from `/dev/null`, but
 //! the affected reading of a run's plan, which is handed the files the run
-//! changed on its stdin (36; design D3 of
-//! a-worktrees-checks-run-only-what-its-own-changes-affect).
+//! changed on its stdin.
 //!
 //! A required task moon skipped is read through the dependencies the plan
-//! kept (149; C.2). moon's run report names no edge of its graph, so the
-//! plan keeps each target's dependencies at any depth from the `moon query
-//! tasks` it reads, leaving out a `cleanup` one, which moon runs after its
-//! task and never skips the task for. A target moon skipped for a task it
-//! depends on that ran and failed is failed by that task, whose result the
-//! report gives under its own key; one skipped for a task that exited as
-//! `[tests] not_run` names is not run (114); any other is left without a
-//! result (15). In a run its time limit ended nothing is read through a
-//! dependency (66).
+//! kept (`a-task-that-failed-a-check-fails-it-under-its-own-key`). moon's
+//! run report names no edge of its graph, so the plan keeps each target's
+//! dependencies at any depth from the `moon query tasks` it reads, leaving
+//! out a `cleanup` one, which moon runs after its task and never skips the
+//! task for. A target moon skipped for a task it depends on that ran and
+//! failed is failed by that task, whose result the report gives under its
+//! own key; one skipped for a task that exited as `[tests] not_run` names is
+//! not run; any other is left without a result. In a run its time limit
+//! ended nothing is read through a dependency.
 //!
 //! Before any moon command, the working copy is equipped by the check
-//! profile's one sequence (147; rule core.46; [`super::checks::Equipping`]):
-//! the repository's toolchain, then the steps [`Moon::steps`] gives, each
-//! outside the executor with the repository's toolchain sourced: `proto
-//! install` where the working copy has a `.prototools` (the file listing
-//! the exact version of each tool the repository uses, moon among them),
-//! `moon --version`, and `moon setup`. moon cannot run until it is
-//! installed, and nothing is installed inside the executor. A working copy
-//! moon is only asked a question in is equipped up to the version check;
-//! one moon runs a task in, through the setup.
+//! profile's one sequence ([`super::checks::Equipping`],
+//! `every-working-copy-is-equipped-by-one-sequence`): the repository's
+//! toolchain, then the steps [`Moon::steps`] gives, each outside the
+//! executor with the repository's toolchain sourced: `proto install` where
+//! the working copy has a `.prototools` (the file listing the exact version
+//! of each tool the repository uses, moon among them), `moon --version`, and
+//! `moon setup`. moon cannot run until it is installed, and nothing is
+//! installed inside the executor. A working copy moon is only asked a
+//! question in is equipped up to the version check; one moon runs a task in,
+//! through the setup.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -53,12 +53,12 @@ const CHECKPOINT: &str = "\u{25AE}\u{25AE}\u{25AE}\u{25AE} ";
 
 /// The oldest moon the runner reads: 2.6 added `wait` and `cleanup`
 /// dependencies, which a repository's checks use to bring up what they
-/// need (31).
+/// need (`checks-bring-up-what-they-need-in-their-place`).
 const FLOOR: (u64, u64) = (2, 6);
 
 pub struct Moon;
 
-/// 147: one of the runner's steps of equipping a working copy, the name
+/// One of the runner's steps of equipping a working copy, the name
 /// its record gives it, with how far an equip goes before it is run.
 pub struct Step {
     pub name: &'static str,
@@ -71,19 +71,18 @@ struct Task {
     tags: Vec<String>,
     /// Whether moon runs it in its CI mode (`runInCI`).
     in_ci: bool,
-    /// 149; C.2: the tasks it depends on directly, every one of its
-    /// `deps` but a `cleanup` one, which moon runs after it and never
-    /// skips it for.
+    /// The tasks it depends on directly, every one of its `deps` but a
+    /// `cleanup` one, which moon runs after it and never skips it for.
     deps: Vec<String>,
 }
 
-/// 149; design D2: what a run's report says of its required checks.
+/// What a run's report says of its required checks.
 #[derive(Debug, Default)]
 pub struct Read {
-    /// The results of the checks the run judged (15, 16, 38).
+    /// The results of the checks the run judged.
     pub tasks: Vec<TaskResult>,
-    /// The checks it did not judge (could-not-run-1 114), a check whose
-    /// dependency could not run among them.
+    /// The checks it did not judge, a check whose dependency could not run
+    /// among them.
     pub not_run: Vec<NotRun>,
     /// The result of each task a check of `failed_by` was failed by that
     /// is no check of the run, each once.
@@ -91,7 +90,8 @@ pub struct Read {
     /// The checks moon skipped for a task they depend on that ran and
     /// failed.
     pub failed_by: Vec<FailedBy>,
-    /// What moon says of the run (119).
+    /// What moon says of the run
+    /// (`a-runners-own-figures-are-shown-and-never-read`).
     pub detail: Option<RunDetail>,
 }
 
@@ -146,14 +146,13 @@ impl Moon {
                 }
             }
         }
-        // 36, 70: what the run changed since `since`, an ancestor of its
+        // What the run changed since `since`, an ancestor of its
         // revision, read once, with the paths a worktree holds beyond its
-        // revision (design D2); every required task when there is no
-        // `since`, or when a setting every check reads changed (140,
-        // `own_setting`). moon is handed the files rather than the range
-        // (design D3); a project's own `moon.yml` affects that project's
-        // tasks and what depends on them (the change
-        // `the-gate-runs-in-five-minutes`, design D1).
+        // revision; every required task when there is no `since`, or when
+        // a setting every check reads changed (`own_setting`). moon is
+        // handed the files rather than the range; a project's own
+        // `moon.yml` affects that project's tasks and what depends on
+        // them (`a-projects-own-moon-yml-affects-that-projects-checks`).
         if let Some(since) = &request.since {
             let mut changed = asks.changed(since.as_str(), request.revision.as_str())?;
             for path in &request.beyond {
@@ -171,12 +170,12 @@ impl Moon {
             }
         }
         let targets: Vec<String> = wanted.into_iter().collect();
-        // 149: the run report names no edge of the graph, so the plan
+        // The run report names no edge of the graph, so the plan
         // keeps what each target depends on, for the reading to find the
         // task a skipped target was skipped for.
         let deps = dependencies(&tasks, &targets);
-        // ADR 0044: moon runs in its CI mode, which runs no task the
-        // repository keeps out of CI; each such target reads missing.
+        // moon runs in its CI mode, which runs no task the repository keeps
+        // out of CI; each such target reads missing.
         let kept_out: Vec<String> = kept_out(&tasks, &request.required)
             .into_iter()
             .map(|k| k.task)
@@ -213,16 +212,15 @@ impl Moon {
         })
     }
 
-    /// ADR 0050: which of the required checks moon keeps out of its CI
-    /// mode in the place, read as `plan` reads them, before any run, by
-    /// `moon query tasks` in a working copy equipped up to the version
-    /// check (147). Runs no task.
+    /// Which of the required checks moon keeps out of its CI mode in the
+    /// place, read as `plan` reads them, before any run, by `moon query tasks`
+    /// in a working copy equipped up to the version check. Runs no task.
     pub fn kept_out(&self, cx: &Context) -> Result<Vec<KeptOutTask>> {
         let tasks = self.tasks(&InPlace(cx), Affected::All)?;
         Ok(kept_out(&tasks, &cx.request.required))
     }
 
-    /// 140: for each change of `pairs`, the required tasks it affects,
+    /// For each change of `pairs`, the required tasks it affects,
     /// dependents included, read by `moon query tasks --affected` in the
     /// place, which holds the first change's second revision; every task
     /// for a change to a setting of moon's own, and for a change whose
@@ -302,13 +300,13 @@ impl Moon {
     }
 
     /// Each required target's result from moon's run report: a task that
-    /// ran, `Ran` with its outcome; one answered from the cache,
-    /// `Replayed`; one that failed with an exit `not_run` names, not run
-    /// (could-not-run-1 114). A target with no result of its own is read
-    /// through `deps`, what the plan kept of each target's dependencies
-    /// (149; design D2): failed by the tasks it depends on that ran and
-    /// failed, then not run where one could not run, then no result (15,
-    /// 16, 38; rule core.9). With them, what moon says of the run (119).
+    /// ran, `Ran` with its outcome; one answered from the cache, `Replayed`;
+    /// one that failed with an exit `not_run` names, not run. A target with
+    /// no result of its own is read through `deps`, what the plan kept of
+    /// each target's dependencies: failed by the tasks it depends on that
+    /// ran and failed, then not run where one could not run, then no result
+    /// (`an-outcome-is-observed-and-a-replay-says-it-is-one`). With them,
+    /// what moon says of the run.
     pub fn read(
         &self,
         place: &Path,
@@ -327,16 +325,16 @@ impl Moon {
         Ok(read_report(&report, targets, deps, not_run, host))
     }
 
-    /// ADR 0028: where each of `targets` has got in a run still going,
-    /// started at `started_ms` (milliseconds since the epoch), from what
-    /// moon writes as it goes. A task's end is its run record,
-    /// `lastRun.json` in its state directory (`state_dir`) in the place,
-    /// written at or after the run's start (C.2); its start, its time and
-    /// whether it was answered from the cache are moon's checkpoints in
-    /// the run's output. A running task started when its start checkpoint
-    /// was printed: the first of `times`, the output's length and the
-    /// time as it grew, to reach that line's end (ADR 0042). Never a
-    /// result: the run report is (37, 38).
+    /// Where each of `targets` has got in a run still going, started at
+    /// `started_ms` (milliseconds since the epoch), from what moon writes as
+    /// it goes. A task's end is its run record, `lastRun.json` in its state
+    /// directory (`state_dir`) in the place, written at or after the run's
+    /// start; its start, its time and whether it was answered from the cache
+    /// are moon's checkpoints in the run's output. A running task started
+    /// when its start checkpoint was printed: the first of `times`, the
+    /// output's length and the time as it grew, to reach that line's end
+    /// (`a-runs-output-is-timed-as-it-arrives`). Never a result: the run
+    /// report is.
     pub fn progress(
         &self,
         place: &Path,
@@ -389,13 +387,13 @@ impl Moon {
             .collect()
     }
 
-    /// Time-limit-1 66: which of `targets` the time limit cut off, in a run
-    /// started at `started_ms` that it ended at `limit_ms` (milliseconds
-    /// since the epoch). One cut off started in the run, by its result,
-    /// its run record or its start checkpoint, and has no run record from
-    /// before the limit: moon reads one it ended as failed when it caught
-    /// the signal and exited, as `bun test` does, and as skipped when it
-    /// died of it. A replay ran nothing, so none is cut off.
+    /// Which of `targets` the time limit cut off, in a run started at
+    /// `started_ms` that it ended at `limit_ms` (milliseconds since the
+    /// epoch). One cut off started in the run, by its result, its run record
+    /// or its start checkpoint, and has no run record from before the limit:
+    /// moon reads one it ended as failed when it caught the signal and
+    /// exited, as `bun test` does, and as skipped when it died of it. A
+    /// replay ran nothing, so none is cut off.
     pub fn cut_off(
         &self,
         place: &Path,
@@ -425,7 +423,7 @@ impl Moon {
             .collect()
     }
 
-    /// 147: the runner's steps of equipping `working_copy`, in the order
+    /// The runner's steps of equipping `working_copy`, in the order
     /// they run, after the toolchain: `proto install` where it has a
     /// `.prototools`, and `moon --version`, before moon is asked anything;
     /// then `moon setup`, before moon runs a task.
@@ -470,7 +468,7 @@ impl Moon {
         self.step(cx, name, &["moon", "setup"]).0
     }
 
-    /// 147: `argv` run as [`Moon::run`] runs it, as the step `name`, with
+    /// `argv` run as [`Moon::run`] runs it, as the step `name`, with
     /// what it printed where it could be run.
     fn step(&self, cx: &Context, name: &str, argv: &[&str]) -> (EquipStep, Option<Output>) {
         let out = match self.spawn(cx, argv, &[], None) {
@@ -552,13 +550,13 @@ impl Moon {
         }
     }
 
-    /// Design D1 of `the-gate-runs-in-five-minutes`: the tasks a changed
-    /// project's own `moon.yml` affects among `changed`: every task of
-    /// that project, and every task that depends on one of them at any
-    /// depth, by the `deps` of `tasks`. moon reads such a file as
-    /// affecting a task only where the task names it as an input, so the
+    /// The tasks a changed project's own `moon.yml` affects among `changed`:
+    /// every task of that project, and every task that depends on one of
+    /// them at any depth, by the `deps` of `tasks`. moon reads such a file
+    /// as affecting a task only where the task names it as an input, so the
     /// projects are read by `moon query projects`, asked only where a
-    /// `moon.yml` changed.
+    /// `moon.yml` changed
+    /// (`a-projects-own-moon-yml-affects-that-projects-checks`).
     fn settings_affect(
         &self,
         asks: &dyn Asks,
@@ -617,10 +615,10 @@ enum Affected<'a> {
     /// Every task moon knows.
     All,
     /// Those the change from the first revision to the second affects, by
-    /// `MOON_BASE` and `MOON_HEAD` (140).
+    /// `MOON_BASE` and `MOON_HEAD`.
     Range(&'a str, &'a str),
     /// Those the files a run changed affect, handed to moon on its stdin
-    /// as `{"files": [...]}` (36; design D3).
+    /// as `{"files": [...]}`.
     Files(&'a [String]),
 }
 
@@ -658,11 +656,11 @@ fn query_tasks(json: &Value) -> BTreeMap<String, Task> {
     tasks
 }
 
-/// 149; C.2: the task one item of a task's `deps` names, as `moon query
-/// tasks` prints it: a target, or an object's `target`. `None` for a
-/// `cleanup` one, which moon runs after its task and never skips the task
-/// for, and for an item of any other shape, which names nothing sluice
-/// reads, so a target skipped for it stays missing (15).
+/// The task one item of a task's `deps` names, as `moon query tasks` prints
+/// it: a target, or an object's `target`. `None` for a `cleanup` one, which
+/// moon runs after its task and never skips the task for, and for an item of
+/// any other shape, which names nothing sluice reads, so a target skipped
+/// for it stays missing.
 fn dependency(item: &Value) -> Option<String> {
     match item {
         Value::String(target) => Some(target.clone()),
@@ -673,9 +671,9 @@ fn dependency(item: &Value) -> Option<String> {
     }
 }
 
-/// 149; design D1: each of `targets`' dependencies at any depth of the
-/// graph, each once, sorted; a target with none is left out. A cycle ends
-/// where it comes back, and no target is its own dependency.
+/// Each of `targets`' dependencies at any depth of the graph, each once,
+/// sorted; a target with none is left out. A cycle ends where it comes back,
+/// and no target is its own dependency.
 fn dependencies(
     tasks: &BTreeMap<String, Task>,
     targets: &[String],
@@ -697,9 +695,8 @@ fn dependencies(
         .collect()
 }
 
-/// Design D1 of `the-gate-runs-in-five-minutes`: every task of
-/// `projects`, by the project its target names before its last `:`, and
-/// every task that depends on one of them at any depth.
+/// Every task of `projects`, by the project its target names before its last
+/// `:`, and every task that depends on one of them at any depth.
 fn own_and_dependents(
     tasks: &BTreeMap<String, Task>,
     projects: &BTreeSet<&str>,
@@ -725,10 +722,10 @@ fn own_and_dependents(
     }
 }
 
-/// ADR 0044, 0050: the tasks `required` names, by name or through a tag
-/// they carry, that moon keeps out of its CI mode, each with the entry
-/// that names it: its own name before the first tag. `plan` and
-/// `Moon::kept_out` both read them so, so the two cannot differ.
+/// The tasks `required` names, by name or through a tag they carry, that
+/// moon keeps out of its CI mode, each with the entry that names it: its own
+/// name before the first tag. `plan` and `Moon::kept_out` both read them so,
+/// so the two cannot differ.
 fn kept_out(tasks: &BTreeMap<String, Task>, required: &[String]) -> Vec<KeptOutTask> {
     tasks
         .iter()
@@ -749,11 +746,12 @@ fn kept_out(tasks: &BTreeMap<String, Task>, required: &[String]) -> Vec<KeptOutT
 }
 
 /// moon's run of `targets` in its CI mode, carrying on past a failure, on
-/// the run's share of the cores, `jobs` (71, 83); with `--otel` where
-/// sluice sends telemetry, since moon reads no parent trace and the run's
-/// resource attributes tie its spans to the round, its metrics off by the
-/// run's environment (ADR 0014; 151 as amended 2026-11-18; rule core.66);
-/// and with `--force` where the gate may not replay (28).
+/// the run's share of the cores, `jobs`; with `--otel` where sluice sends
+/// telemetry, since moon reads no parent trace and the run's resource
+/// attributes tie its spans to the round, its metrics off by the run's
+/// environment (`a-runs-checks-get-traces-and-logs-and-never-metrics`); and
+/// with `--force` where the gate may not replay
+/// (`a-replay-counts-only-through-a-trusted-pass-for-its-key`).
 fn exec_argv(targets: &[String], jobs: usize, replay: bool, otel: bool) -> Vec<String> {
     let mut argv = vec!["moon".to_string()];
     if otel {
@@ -769,7 +767,7 @@ fn exec_argv(targets: &[String], jobs: usize, replay: bool, otel: bool) -> Vec<S
     argv
 }
 
-/// 35: whether any of `targets` is a test `cold` names, by its own name
+/// Whether any of `targets` is a test `cold` names, by its own name
 /// or by a tag it carries, as `[tests] cold` names them.
 fn holds_cold(tasks: &BTreeMap<String, Task>, targets: &[String], cold: &[String]) -> bool {
     targets.iter().any(|target| {
@@ -782,14 +780,12 @@ fn holds_cold(tasks: &BTreeMap<String, Task>, targets: &[String], cold: &[String
     })
 }
 
-/// 140: whether `path` is a setting every check reads: moon's workspace
-/// configuration, the versions proto installs, a file the toolchain a
-/// place enters is set up from, at the repository's root, or the
-/// branch's policy. A change to one changes what every check runs with,
-/// so it reads every check. A project's own `moon.yml` is none: it
-/// affects that project's tasks and what depends on them
-/// ([`Moon::settings_affect`]; the change `the-gate-runs-in-five-minutes`,
-/// design D1).
+/// Whether `path` is a setting every check reads: moon's workspace
+/// configuration, the versions proto installs, a file the toolchain a place
+/// enters is set up from, at the repository's root, or the branch's policy.
+/// A change to one changes what every check runs with, so it reads every
+/// check. A project's own `moon.yml` is none: it affects that project's
+/// tasks and what depends on them ([`Moon::settings_affect`]).
 fn own_setting(path: &str) -> bool {
     const TOOLCHAIN: [&str; 11] = [
         ".prototools",
@@ -810,10 +806,9 @@ fn own_setting(path: &str) -> bool {
         || TOOLCHAIN.contains(&path)
 }
 
-/// 147: the step `name` as `out` judges it: its words are what it
-/// printed, its output then its error stream, each trimmed, and one that
-/// did not pass is given its exit, or the signal that ended it, before
-/// them.
+/// The step `name` as `out` judges it: its words are what it printed, its
+/// output then its error stream, each trimmed, and one that did not pass is
+/// given its exit, or the signal that ended it, before them.
 fn judged(name: &str, out: &Output) -> EquipStep {
     let said = printed(&[&out.stdout, &out.stderr]);
     match why(out.status) {
@@ -822,7 +817,7 @@ fn judged(name: &str, out: &Output) -> EquipStep {
     }
 }
 
-/// 147, C.2: why the version check refuses what `moon --version` printed
+/// Why the version check refuses what `moon --version` printed
 /// on its output, quoting it: a version it cannot read, or one below
 /// `FLOOR`; `None` where the runner reads it.
 fn refused_version(stdout: &[u8]) -> Option<String> {
@@ -847,11 +842,12 @@ fn parse_version(text: &str) -> Option<(u64, u64)> {
 
 /// A file of `revision`'s tree, read as moon reads a task's input to hash
 /// it: a tracked symlink by the content of the file it names, followed
-/// within the tree, as git's `--follow-symlinks` does (C.2 moon row, C.6).
-/// `None` when the tree has no such file, or the path, followed, is no
-/// file of the tree: a link out of it, one that names nothing, a loop or a
-/// directory, none of which the tree bears out. A reader of many files
-/// reads them through one [`Tree`].
+/// within the tree, as git's `--follow-symlinks` does
+/// (`a-keys-input-that-the-tree-holds-as-a-link-is-read-as-the-file-it-names`).
+/// `None` when the tree has no such file, or the path, followed, is no file
+/// of the tree: a link out of it, one that names nothing, a loop or a
+/// directory, none of which the tree bears out. A reader of many files reads
+/// them through one [`Tree`].
 pub fn file_at(place: &Path, revision: &str, path: &str) -> Option<Vec<u8>> {
     Tree::new(place, revision).file(path)
 }
@@ -955,9 +951,8 @@ fn parts(path: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// The files that differ between two revisions, as `git diff --name-only
-/// --no-renames` names them, read with gix in the place's repository with
-/// no git (the change `sluices-clients-reach-sluice-host-alone`): each
-/// file added, deleted or changed, a move as its two paths.
+/// --no-renames` names them, read with gix in the place's repository with no
+/// git: each file added, deleted or changed, a move as its two paths.
 fn changed_files(place: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     use gix::bstr::ByteSlice as _;
     let repo = gix::open(place)
@@ -1054,7 +1049,7 @@ impl<'a> Action<'a> {
     }
 
     /// The exit `not_run` names that this failed with, where moon read it
-    /// as no failure it allows (114).
+    /// as no failure it allows.
     fn could_not_run(&self, not_run: &[i32]) -> Option<i32> {
         (self.status == Some("failed") && !self.allow_failure)
             .then_some(self.exit)
@@ -1063,7 +1058,7 @@ impl<'a> Action<'a> {
     }
 
     /// It ran and failed, with a hash, a failure moon allows not and one
-    /// that could not run not (149).
+    /// that could not run not.
     fn failed(&self, not_run: &[i32]) -> bool {
         self.status == Some("failed")
             && !self.allow_failure
@@ -1072,18 +1067,17 @@ impl<'a> Action<'a> {
     }
 }
 
-/// What a run report says of `targets`, and of the run (119). Only
-/// `RunTask(…)` actions are checks: a `wait` dependency's
-/// `RunPersistentTask(…)` is a helper. A target moon skipped, with no
-/// result of its own and not one that failed with an exit `not_run`
-/// names, is read through its dependencies in `deps`, both kinds of
-/// action alike (149; design D2): failed by those that ran and failed,
+/// What a run report says of `targets`, and of the run. Only `RunTask(…)`
+/// actions are checks: a `wait` dependency's `RunPersistentTask(…)` is a
+/// helper. A target moon skipped, with no result of its own and not one that
+/// failed with an exit `not_run` names, is read through its dependencies in
+/// `deps`, both kinds of action alike: failed by those that ran and failed,
 /// each that is no target giving its result to `dependencies` once;
 /// otherwise not run, naming the first that could not run; otherwise left
-/// without a result (15). A target the report does not name as skipped,
-/// one moon keeps out of its CI mode among them (ADR 0044), was skipped
-/// for nothing it depends on, and an empty `deps`, as a run its time
-/// limit ended is read with, reads nothing through a dependency (66).
+/// without a result. A target the report does not name as skipped, one moon
+/// keeps out of its CI mode among them, was skipped for nothing it depends
+/// on, and an empty `deps`, as a run its time limit ended is read with,
+/// reads nothing through a dependency.
 fn read_report(
     report: &Value,
     targets: &[String],
@@ -1183,8 +1177,8 @@ fn read_report(
     read
 }
 
-/// Proposed 119: what moon's run report says of the whole run, `None`
-/// when it says nothing of it.
+/// What moon's run report says of the whole run, `None` when it says nothing
+/// of it.
 fn run_detail(report: &Value) -> Option<RunDetail> {
     let context = &report["context"];
     // moon 2 names them `changedFiles`; moon 1 named them `touchedFiles`.
@@ -1349,12 +1343,10 @@ fn timestamp(ms: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-/// Design D2 of the change `a-pass-nothing-proves-blames-no-one` (C.6;
-/// record 0105): a manifest a key needs is missing from the store, the
-/// key's own or a dependency's at any depth, so the run kept no proof of
-/// the key. `task` is the task whose manifest is missing, `key` its key.
-/// Every other failure of [`Walk::check`] is a key the tree does not bear
-/// out.
+/// A manifest a key needs is missing from the store, the key's own or a
+/// dependency's at any depth, so the run kept no proof of the key. `task` is
+/// the task whose manifest is missing, `key` its key. Every other failure of
+/// [`Walk::check`] is a key the tree does not bear out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoManifest {
     pub task: String,
@@ -1369,7 +1361,7 @@ impl std::fmt::Display for NoManifest {
 
 impl std::error::Error for NoManifest {}
 
-/// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch` (C.6):
+/// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`:
 /// a key's manifest, the task's own or a dependency's, names an input
 /// `path` that the combination's tree does not hold: absent from the tree,
 /// or held there with other content. No submission's work makes a file the
@@ -1399,7 +1391,7 @@ impl std::error::Error for NotHeld {}
 /// dependency with no outputs; `passthrough`, for an edge the graph
 /// ignores or a dependency that passed through; and `outputs` and
 /// `outputs-passthrough`, for one whose outputs are among the task's
-/// inputs, which the manifest's inputs then name (C.2 moon row, C.6).
+/// inputs, which the manifest's inputs then name.
 pub const DEPENDENCY_MARKS: [&str; 4] =
     ["ignored", "passthrough", "outputs", "outputs-passthrough"];
 
@@ -1439,20 +1431,18 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Design D9 (C.6): whether `key` is moon's key for `task` on the
-    /// combination's tree, checked without running anything. moon keeps each
-    /// task's hash manifest in its blob store under its key, the key the
-    /// sha256 of the manifest; the manifest names the task, every input with
-    /// the sha256 of its content, and each dependency's key or one of the
-    /// four marks moon 2.6.1's `dep_hash_input` writes for a dependency that
-    /// gives the task no key ([`DEPENDENCY_MARKS`]), which names no manifest
-    /// and is walked no further (design D2 of the change
-    /// `a-signed-run-without-a-sandbox-proves-its-passes`). Any other value
-    /// that is not a key is refused. The walk's `blob` reads the store, and
-    /// its `tree` a path of the combination's tree. A signer signs only keys
-    /// this passes. Where a
-    /// manifest the walk needs is missing, it fails with [`NoManifest`]; where
-    /// a manifest names an input the tree does not hold, with [`NotHeld`].
+    /// Whether `key` is moon's key for `task` on the combination's tree,
+    /// checked without running anything. moon keeps each task's hash
+    /// manifest in its blob store under its key, the key the sha256 of the
+    /// manifest; the manifest names the task, every input with the sha256 of
+    /// its content, and each dependency's key or one of the four marks moon
+    /// 2.6.1's `dep_hash_input` writes for a dependency that gives the task
+    /// no key ([`DEPENDENCY_MARKS`]), which names no manifest and is walked
+    /// no further. Any other value that is not a key is refused. The walk's
+    /// `blob` reads the store, and its `tree` a path of the combination's
+    /// tree. A signer signs only keys this passes. Where a manifest the walk
+    /// needs is missing, it fails with [`NoManifest`]; where a manifest
+    /// names an input the tree does not hold, with [`NotHeld`].
     pub fn check(&self, key: &str, task: &str) -> Result<()> {
         self.go(key, task, 0)
     }
@@ -1535,11 +1525,10 @@ pub fn blob_in(store: &Path, key: &str) -> Option<Vec<u8>> {
     std::fs::read(store.join("blobs").join(&key[..2]).join(&key[2..])).ok()
 }
 
-/// Design D3 of the change `a-signed-run-without-a-sandbox-proves-its-
-/// passes` (114; record 0105): what a store a manifest is missing from
-/// says of itself, read from the store after the run with nothing run,
-/// never from what moon printed (rule core.35). The first that holds is
-/// the one given, ordered so it names first what the host must change.
+/// What a store a manifest is missing from says of itself, read from the
+/// store after the run with nothing run, never from what moon printed. The
+/// first that holds is the one given, ordered so it names first what the
+/// host must change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreFact {
     /// The store is not a directory.
@@ -1609,17 +1598,17 @@ fn user() -> String {
     }
 }
 
-/// Design D8 (C.2 moon row, 35): where moon keeps the blobs and hash
-/// manifests of a run in `checkout` whose command starts in `env`, found as
-/// moon 2.6.1 finds it (`crates/app/src/session.rs`, `get_cache_engine`),
-/// and never from where the host's `[[caches]]` says. `env` is the
-/// environment as the command sees it, `[tests] toolchain` sourced
+/// Where moon keeps the blobs and hash manifests of a run in `checkout`
+/// whose command starts in `env`, found as moon 2.6.1 finds it
+/// (`crates/app/src/session.rs`, `get_cache_engine`), and never from where
+/// the host's `[[caches]]` says. `env` is the environment as the command
+/// sees it, `[tests] toolchain` sourced
 /// ([`super::checks::Context::command_env`]): a toolchain that sets
-/// `MOON_HOME` moves moon's home, as sluice's own devenv does. With moon's shared worktree
-/// setting on in a linked worktree, it is the repository's base checkout's
-/// `.moon/cache` when the base holds `.moon`, else `cache/shared` under
-/// moon's home; otherwise, the base checkout itself among it, the
-/// checkout's own `.moon/cache`.
+/// `MOON_HOME` moves moon's home, as sluice's own devenv does. With moon's
+/// shared worktree setting on in a linked worktree, it is the repository's
+/// base checkout's `.moon/cache` when the base holds `.moon`, else
+/// `cache/shared` under moon's home; otherwise, the base checkout itself
+/// among it, the checkout's own `.moon/cache`.
 pub fn store(checkout: &Path, env: &BTreeMap<String, String>) -> PathBuf {
     // moon's working directory is the checkout, resolved.
     let checkout = checkout
@@ -1649,11 +1638,10 @@ pub fn store(checkout: &Path, env: &BTreeMap<String, String>) -> PathBuf {
     }
 }
 
-/// Design D3 of the change `the-gate-sandbox-lets-the-tools-write`: where
-/// moon keeps a run's task archives in `checkout`, the workspace's own
+/// Where moon keeps a run's task archives in `checkout`, the workspace's own
 /// `.moon/cache/outputs` whatever its shared worktree setting (moon 2.6.1),
-/// a link there leading wherever the repository's toolchain points it.
-/// The sandbox opens it where it resolves.
+/// a link there leading wherever the repository's toolchain points it. The
+/// sandbox opens it where it resolves.
 pub fn archives(checkout: &Path) -> PathBuf {
     checkout.join(".moon/cache/outputs")
 }
@@ -1755,10 +1743,9 @@ mod telemetry_tests;
 mod tests {
     use super::*;
 
-    /// The exec-checks spec's "The toolchain" (36, 140): a change to a
-    /// file the toolchain is set up from, or to moon's workspace, is the
-    /// repository's own and affects every required check; a project's own
-    /// `moon.yml`, and any other file, is not.
+    /// A change to a file the toolchain is set up from, or to moon's
+    /// workspace, is the repository's own and affects every required check;
+    /// a project's own `moon.yml`, and any other file, is not.
     #[test]
     fn the_toolchains_files_affect_every_check() {
         for path in [
@@ -1775,7 +1762,7 @@ mod tests {
         }
     }
 
-    /// ADR 0050: a task kept out of CI is named with the entry that names
+    /// A task kept out of CI is named with the entry that names
     /// it, its own name before a tag; one in CI, or not required, is not.
     #[test]
     fn a_required_task_kept_out_of_ci_is_named_with_its_entry() {
@@ -1807,7 +1794,7 @@ mod tests {
         );
     }
 
-    /// 35: a run is cold when it holds a test `[tests] cold` names, by
+    /// A run is cold when it holds a test `[tests] cold` names, by
     /// its name or a tag it carries; tests it does not hold make it warm.
     #[test]
     fn a_run_holding_a_cold_test_is_cold() {
@@ -1836,7 +1823,7 @@ mod tests {
         assert!(!holds_cold(&tasks, &s(&["app:test"]), &s(&["#app:test"])));
     }
 
-    /// 35: `[tests] cold` is a list of tests; anything else is refused.
+    /// `[tests] cold` is a list of tests; anything else is refused.
     #[test]
     fn a_cold_that_is_no_list_is_refused() {
         use sluice_seams::{Setting, Settings};
@@ -1979,8 +1966,7 @@ mod tests {
             assert!(e.to_string().starts_with("a:test:"), "{e}");
         }
 
-        /// Design D2 of `a-signed-run-without-a-sandbox-proves-its-passes`:
-        /// a dependency moon 2.6.1 names by one of its four marks gives no
+        /// A dependency moon 2.6.1 names by one of its four marks gives no
         /// key and is walked no further, so the key is borne out walking
         /// its keyed dependency alone; any other value that is no key is
         /// refused as one.
@@ -2015,7 +2001,7 @@ mod tests {
             assert_eq!(e.to_string(), "c:lint: \"stale\" is no key");
         }
 
-        /// Design D2: a missing manifest, the key's own or a dependency's,
+        /// A missing manifest, the key's own or a dependency's,
         /// is a proof the run did not keep, told apart by its type and
         /// naming the task whose manifest is missing; a manifest that does
         /// not hash to its key, or an input the tree does not hold, is a
@@ -2070,11 +2056,11 @@ mod tests {
             assert_eq!(missing(&e), None, "{e}");
         }
 
-        /// The decision `a-key-the-tree-does-not-bear-out-holds-the-branch`
-        /// (C.6): a key whose manifest, its own or a dependency's, names an
-        /// input the tree lacks or holds with other content is told apart
-        /// by its type, naming the task and the file; a manifest that does
-        /// not hash to its key names no file.
+        /// A key whose manifest, its own or a dependency's, names an input
+        /// the tree lacks or holds with other content is told apart by its
+        /// type, naming the task and the file; a manifest that does not hash
+        /// to its key names no file
+        /// (`a-key-the-tree-does-not-bear-out-holds-the-branch`).
         #[test]
         fn a_file_the_tree_does_not_hold_is_named() {
             let not_held = |e: &anyhow::Error| e.downcast_ref::<NotHeld>().cloned();
@@ -2180,16 +2166,17 @@ mod tests {
             (r, id)
         }
 
-        /// Record 0129 (C.2 moon row, C.6): moon hashes a task's input
-        /// through a tracked link, so the tree is read through it, from the
-        /// link's own folder, as git's `--follow-symlinks` reads it:
-        /// flume's `.claude/rules/core-details.md`, a link to
+        /// moon hashes a task's input through a tracked link, so the tree is
+        /// read through it, from the link's own folder, as git's
+        /// `--follow-symlinks` reads it: flume's
+        /// `.claude/rules/core-details.md`, a link to
         /// `docs/architecture/core-details.md`, read as the link's own text
         /// refused root:format's key on 2026-11-19. A link that leaves the
         /// tree, names a path the tree does not hold, loops, or names a
-        /// folder is no file of the tree, nor is a folder or a path the
-        /// tree lacks, and a key naming it is still refused. Every file is
-        /// read by gix, with no process started.
+        /// folder is no file of the tree, nor is a folder or a path the tree
+        /// lacks, and a key naming it is still refused. Every file is read
+        /// by gix, with no process started
+        /// (`a-keys-input-that-the-tree-holds-as-a-link-is-read-as-the-file-it-names`).
         #[test]
         fn a_tracked_link_is_read_as_the_file_it_names() {
             crate::in_kit(|kit, _| {
@@ -2247,8 +2234,8 @@ mod tests {
         }
     }
 
-    /// Design D8: where moon 2.6.1 keeps a run's manifests, over
-    /// repositories laid out as git lays them out.
+    /// Where moon 2.6.1 keeps a run's manifests, over repositories laid out
+    /// as git lays them out.
     mod stores {
         use super::super::*;
         use crate::instance::HostCache;
@@ -2290,8 +2277,7 @@ mod tests {
 
         const ON: (&str, &str) = ("MOON_CACHE_SHARED_WORKTREE_CACHE", "true");
 
-        /// Design D3 of `a-signed-run-without-a-sandbox-proves-its-passes`:
-        /// a store a manifest is missing from says, in turn, that it does
+        /// A store a manifest is missing from says, in turn, that it does
         /// not exist, that its user cannot write it or the key's directory
         /// of it, and whether moon kept the run's other manifests there,
         /// each case in a directory of its own. `access(2)` refuses root
@@ -2493,7 +2479,7 @@ mod tests {
         }
     }
 
-    /// Shapes captured from moon's run reports (section 3).
+    /// Shapes captured from moon's run reports.
     #[test]
     fn reads_runs_replays_failures_and_helpers() {
         let report: Value = serde_json::from_str(
@@ -2545,7 +2531,7 @@ mod tests {
                 ("c:test", "h3", Outcome::Fail, false),
             ]
         );
-        // Could-not-run-1 114: an exit `not_run` names is no fail.
+        // An exit `not_run` names is no fail.
         let Read {
             tasks: got,
             not_run: unjudged,
@@ -2561,10 +2547,9 @@ mod tests {
         );
     }
 
-    /// A run report as moon 2.6.1 wrote it for `moon exec app:test
-    /// app:retry app:serve --ci`, trimmed: `app:retry` failed its first try
-    /// and passed its second, and `app:serve`, marked `runInCI: false`, is
-    /// absent (119; ADR 0044).
+    /// A run report as moon 2.6.1 wrote it for `moon exec app:test app:retry
+    /// app:serve --ci`, trimmed: `app:retry` failed its first try and passed
+    /// its second, and `app:serve`, marked `runInCI: false`, is absent.
     #[test]
     fn reads_times_attempts_and_the_runs_estimate() {
         let report: Value = serde_json::from_str(
@@ -2619,9 +2604,8 @@ mod tests {
     /// A `moon query tasks` document as moon 2.6.1 prints it, trimmed to
     /// what the runner reads: each dependency an object with `target`,
     /// `args`, `env` and `cacheStrategy`, and `type` for a `wait` or a
-    /// `cleanup` one; a task with none has no `deps`. `root:all` also
-    /// names `ui:test` as a bare target, and an item of no shape moon
-    /// prints (149; C.2).
+    /// `cleanup` one; a task with none has no `deps`. `root:all` also names
+    /// `ui:test` as a bare target, and an item of no shape moon prints.
     const QUERY: &str = r#"{"tasks":{
       "alpha":{
         "serve":{"target":"alpha:serve","tags":[],"options":{"runInCI":true,"persistent":true}},
@@ -2650,10 +2634,10 @@ mod tests {
         query_tasks(&serde_json::from_str(QUERY).unwrap())
     }
 
-    /// 149; C.2: a task's dependencies are each item of its `deps`, a
-    /// bare target or an object's `target`, with or without a `type`, a
-    /// `wait` one kept; a `cleanup` one, which moon runs after the task,
-    /// and an item of any other shape are left out.
+    /// A task's dependencies are each item of its `deps`, a bare target or
+    /// an object's `target`, with or without a `type`, a `wait` one kept; a
+    /// `cleanup` one, which moon runs after the task, and an item of any
+    /// other shape are left out.
     #[test]
     fn a_tasks_dependencies_are_read_from_moon_query_tasks() {
         let tasks = query();
@@ -2667,9 +2651,9 @@ mod tests {
         assert_eq!(tasks["root:all"].tags, ["check-fast"]);
     }
 
-    /// 149; design D1: each target's dependencies at any depth, each once
-    /// and sorted; a cycle ends where it comes back, and a target with
-    /// none is left out of the map.
+    /// Each target's dependencies at any depth, each once and sorted; a
+    /// cycle ends where it comes back, and a target with none is left out of
+    /// the map.
     #[test]
     fn a_targets_dependencies_at_any_depth() {
         let tasks = query();
@@ -2762,7 +2746,7 @@ mod tests {
     }
 
     /// Nothing read of a target: no result, not run or failed by a
-    /// dependency, so the check names it as left without a result (15).
+    /// dependency, so the check names it as left without a result.
     fn nothing(r: &Read) -> bool {
         r.tasks.is_empty()
             && r.not_run.is_empty()
@@ -2770,7 +2754,7 @@ mod tests {
             && r.dependencies.is_empty()
     }
 
-    /// 149; #1305's shape: a `noop` target moon skipped, `operations: []`,
+    /// #1305's shape: a `noop` target moon skipped, `operations: []`,
     /// for the one task it depends on that ran and failed is failed by
     /// it, and that task's result, which is no target, is the run's, ran
     /// on this host with its hash, time and tries; a dependency that
@@ -2809,7 +2793,7 @@ mod tests {
         );
     }
 
-    /// 149: a target is failed by the task that ran two steps down, and
+    /// A target is failed by the task that ran two steps down, and
     /// the task between, which moon skipped and the run does not require,
     /// is named nowhere; where it is a target too, it is failed by the
     /// same task, which is listed once.
@@ -2848,7 +2832,7 @@ mod tests {
         assert_eq!(named(&r.dependencies), [("api:test", "t1", Outcome::Fail)]);
     }
 
-    /// 149: a target two of whose dependencies failed is failed by both,
+    /// A target two of whose dependencies failed is failed by both,
     /// and each is listed once with its key.
     #[test]
     fn two_failed_dependencies_both_fail_the_target() {
@@ -2879,7 +2863,7 @@ mod tests {
         );
     }
 
-    /// 149: a dependency that is itself a target is in `tasks` with its
+    /// A dependency that is itself a target is in `tasks` with its
     /// fail, and not in `dependencies`.
     #[test]
     fn a_dependency_that_is_a_target_is_listed_as_a_target() {
@@ -2895,9 +2879,9 @@ mod tests {
         assert_eq!(by(&r), [("beta:test", vec!["alpha:test"])]);
     }
 
-    /// 114, 149: a target skipped for a dependency whose exit `not_run`
-    /// names is not run, saying which task could not run and why, and
-    /// gives that task's result nowhere.
+    /// A target skipped for a dependency whose exit `not_run` names is not
+    /// run, saying which task could not run and why, and gives that task's
+    /// result nowhere.
     #[test]
     fn a_dependency_that_could_not_run_leaves_the_target_not_run() {
         let report = run_report(vec![
@@ -2923,7 +2907,7 @@ mod tests {
         );
     }
 
-    /// 149: one dependency that failed outweighs another that could not
+    /// One dependency that failed outweighs another that could not
     /// run: the target is failed by the first alone.
     #[test]
     fn a_failed_dependency_outweighs_one_that_could_not_run() {
@@ -2946,7 +2930,7 @@ mod tests {
         );
     }
 
-    /// 15, 149: a dependency whose failure moon allows fails no target,
+    /// A dependency whose failure moon allows fails no target,
     /// so one skipped for another reason is left without a result.
     #[test]
     fn a_failure_moon_allows_fails_no_target() {
@@ -2962,7 +2946,7 @@ mod tests {
         assert!(nothing(&r), "{r:?}");
     }
 
-    /// 15, 149: a target moon skipped while no task it depends on failed
+    /// A target moon skipped while no task it depends on failed
     /// or could not run is left without a result.
     #[test]
     fn a_target_skipped_for_no_dependency_is_left_without_a_result() {
@@ -2979,7 +2963,7 @@ mod tests {
         assert!(nothing(&r), "{r:?}");
     }
 
-    /// 149: a helper the target waits on is a task it depends on, so its
+    /// A helper the target waits on is a task it depends on, so its
     /// failure fails the target, and its result is the run's.
     #[test]
     fn a_persistent_dependency_that_failed_fails_the_target() {
@@ -2997,10 +2981,9 @@ mod tests {
         assert_eq!(named(&r.dependencies), [("api:serve", "s1", Outcome::Fail)]);
     }
 
-    /// 114, 119, 149: a dependency moon tried twice is judged by its last
-    /// try: a not-run exit first and a fail last fails the target, with
-    /// both tries counted; a fail first and a not-run exit last leaves
-    /// the target not run.
+    /// A dependency moon tried twice is judged by its last try: a not-run
+    /// exit first and a fail last fails the target, with both tries counted;
+    /// a fail first and a not-run exit last leaves the target not run.
     #[test]
     fn a_retried_dependency_is_judged_by_its_last_try() {
         let report = run_report(vec![
@@ -3028,10 +3011,9 @@ mod tests {
         );
     }
 
-    /// 15, 149; ADR 0044: a target the report does not name, as one moon
-    /// keeps out of its CI mode is not, was skipped for nothing it depends
-    /// on, though a task it depends on failed another target, and is left
-    /// without a result.
+    /// A target the report does not name, as one moon keeps out of its CI
+    /// mode is not, was skipped for nothing it depends on, though a task it
+    /// depends on failed another target, and is left without a result.
     #[test]
     fn a_target_moon_never_skipped_is_read_through_nothing() {
         let report = run_report(vec![failed("alpha:test", "a1"), skipped("beta:test")]);
@@ -3051,8 +3033,8 @@ mod tests {
         );
     }
 
-    /// 15, 66, 149: with no map, as a run its time limit ended is read, a
-    /// skipped target is read through nothing and left without a result.
+    /// With no map, as a run its time limit ended is read, a skipped target
+    /// is read through nothing and left without a result.
     #[test]
     fn a_run_read_with_no_map_reads_a_skipped_target_through_nothing() {
         let report = run_report(vec![
@@ -3063,8 +3045,7 @@ mod tests {
         assert!(nothing(&r), "{r:?}");
     }
 
-    /// Checkpoints and run records as moon 2.6.1 writes them while a run
-    /// goes (ADR 0028; the change's design, D3).
+    /// Checkpoints and run records as moon 2.6.1 writes them while a run goes.
     #[test]
     fn a_runs_tasks_from_its_checkpoints_and_run_records() {
         crate::in_kit(|kit, _| {
@@ -3145,7 +3126,7 @@ mod tests {
         })
     }
 
-    /// ADR 0042: a running task started when its start line was printed,
+    /// A running task started when its start line was printed,
     /// the first note of the output's length to reach that line's end; a
     /// run with no notes gives it no start.
     #[test]
@@ -3187,11 +3168,10 @@ mod tests {
         })
     }
 
-    /// Time-limit-1 66: a task the limit cut off is named however moon
-    /// read it: failed with the exit it took on the signal, as on a loaded
-    /// host, skipped, or started with no run record at all. What ended
-    /// before the limit stands, a fail too, and a replay or a task never
-    /// started is not named.
+    /// A task the limit cut off is named however moon read it: failed with
+    /// the exit it took on the signal, as on a loaded host, skipped, or
+    /// started with no run record at all. What ended before the limit stands,
+    /// a fail too, and a replay or a task never started is not named.
     #[test]
     fn a_task_the_limit_cut_off_is_named_however_moon_read_it() {
         crate::in_kit(|kit, _| {
@@ -3271,8 +3251,7 @@ mod tests {
         assert!((2, 5) < FLOOR && (2, 6) >= FLOOR && (3, 0) > FLOOR && (2, 10) > FLOOR);
     }
 
-    /// 147: a working copy of a test's own, and a request whose place it
-    /// is.
+    /// A working copy of a test's own, and a request whose place it is.
     struct Copy {
         dir: PathBuf,
         request: sluice_seams::RunRequest,
@@ -3334,10 +3313,9 @@ mod tests {
         }
     }
 
-    /// 147: a step's words are what it printed, its output then its error
-    /// stream, each trimmed; one that did not pass is given its exit, or
-    /// the signal that ended it, before them, or alone where it printed
-    /// nothing.
+    /// A step's words are what it printed, its output then its error stream,
+    /// each trimmed; one that did not pass is given its exit, or the signal
+    /// that ended it, before them, or alone where it printed nothing.
     #[test]
     fn a_step_is_given_its_exit_then_what_it_printed() {
         let step = |status, out, err| judged("moon setup", &left(status, out, err));
@@ -3363,7 +3341,7 @@ mod tests {
         assert_eq!(killed.words, "ended by signal 9");
     }
 
-    /// 147: a step whose program could not be started says why.
+    /// A step whose program could not be started says why.
     #[test]
     fn a_step_whose_program_could_not_be_run_says_why() {
         crate::in_kit(|kit, programs| {
@@ -3384,13 +3362,12 @@ mod tests {
         })
     }
 
-    /// 147, C.2: the version check refuses a moon below 2.6 in words that
-    /// name it and the oldest the runner reads, and a version moon cannot
-    /// say quoting what it said; it reads 2.6 and later.
-    /// 71, 83; the run-bound spec's "Six cores each": moon runs its
-    /// targets in its CI mode with the run's share of the cores as
-    /// `--concurrency`; `--otel` where sluice sends telemetry, and
-    /// `--force` where the gate may not replay (28).
+    /// The version check refuses a moon below 2.6 in words that name it and
+    /// the oldest the runner reads, and a version moon cannot say quoting
+    /// what it said; it reads 2.6 and later. moon runs its targets in its
+    /// CI mode with the run's share of the cores as `--concurrency`;
+    /// `--otel` where sluice sends telemetry, and `--force` where the gate
+    /// may not replay.
     #[test]
     fn moon_runs_its_targets_on_the_runs_share_of_the_cores() {
         let targets = ["alpha:test".to_string(), "beta:test".to_string()];
@@ -3639,11 +3616,11 @@ mod tests {
 
         const EVERY: [&str; 2] = ["#check-fast", "#check-tools"];
 
-        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "A
-        /// project's moon.yml": a project's own `moon.yml`, which moon reads
-        /// as affecting no task, runs every task of its project and what
-        /// depends on them, and no other task: the project read from `moon
-        /// query projects` by the folder the file is in.
+        /// A project's own `moon.yml`, which moon reads as affecting no
+        /// task, runs every task of its project and what depends on them,
+        /// and no other task: the project read from `moon query projects` by
+        /// the folder the file is in
+        /// (`a-projects-own-moon-yml-affects-that-projects-checks`).
         #[test]
         fn a_projects_moon_yml_runs_its_project_and_its_dependents() {
             crate::in_kit(|kit, programs| {
@@ -3671,10 +3648,8 @@ mod tests {
             })
         }
 
-        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "The
-        /// workspace's settings" and "The branch's policy" (140): a change
-        /// to a setting every check reads runs every required check, and
-        /// moon is asked nothing of what it affects.
+        /// A change to a setting every check reads runs every required
+        /// check, and moon is asked nothing of what it affects.
         #[test]
         fn the_workspaces_settings_and_the_policy_run_every_check() {
             crate::in_kit(|kit, programs| {
@@ -3696,9 +3671,9 @@ mod tests {
             })
         }
 
-        /// 36; design D2, D3: the paths a worktree holds beyond its
-        /// revision count among what it changed, handed to moon on its
-        /// stdin, so an edit not yet committed affects what reads it.
+        /// The paths a worktree holds beyond its revision count among what
+        /// it changed, handed to moon on its stdin, so an edit not yet
+        /// committed affects what reads it.
         #[test]
         fn a_plan_reads_the_paths_a_worktree_holds_beyond_its_revision() {
             crate::in_kit(|kit, programs| {
@@ -3716,10 +3691,10 @@ mod tests {
             })
         }
 
-        /// 15, 37: a candidate that affects no required task plans no
-        /// command and no target, so it passes with nothing run; a report
-        /// an earlier run left in the place is removed, and the place,
-        /// holding none, reads no result.
+        /// A candidate that affects no required task plans no command and no
+        /// target, so it passes with nothing run; a report an earlier run
+        /// left in the place is removed, and the place, holding none, reads
+        /// no result.
         #[test]
         fn an_unaffected_candidate_runs_nothing() {
             crate::in_kit(|kit, programs| {
@@ -3744,11 +3719,10 @@ mod tests {
             })
         }
 
-        /// 70: with no revision to read changes since, every required task
-        /// runs, and moon is asked only its tasks: two tags run the union of
-        /// their tasks, a tag no task carries adds none, and a task named
-        /// alone runs alone, in moon's CI mode on the run's share of the
-        /// cores.
+        /// With no revision to read changes since, every required task runs,
+        /// and moon is asked only its tasks: two tags run the union of their
+        /// tasks, a tag no task carries adds none, and a task named alone
+        /// runs alone, in moon's CI mode on the run's share of the cores.
         #[test]
         fn every_required_task_of_every_tag() {
             crate::in_kit(|kit, programs| {
@@ -3783,7 +3757,7 @@ mod tests {
             })
         }
 
-        /// 140: the affected reading, asked outside any run, by the range
+        /// The affected reading, asked outside any run, by the range
         /// of each change: a file no task reads reads no check, an input
         /// reads its task and its dependents, and moon's own configuration
         /// every check. A change whose first revision differs from the
@@ -3827,10 +3801,10 @@ mod tests {
             })
         }
 
-        /// Design D1 of `the-gate-runs-in-five-minutes`; moon-runner's "Work
-        /// beside the chain" (140): a project's `moon.yml` reads only that
-        /// project's checks and what depends on them, so the `moon.yml` of a
-        /// project no required check names or depends on reads none.
+        /// A project's `moon.yml` reads only that project's checks and what
+        /// depends on them, so the `moon.yml` of a project no required check
+        /// names or depends on reads none
+        /// (`a-projects-own-moon-yml-affects-that-projects-checks`).
         #[test]
         fn a_moon_yml_no_check_reads_lands_beside() {
             crate::in_kit(|kit, programs| {
@@ -3859,11 +3833,11 @@ mod tests {
         }
     }
 
-    /// How the check profile proves a moon run's keys (design D9; record
-    /// 0105, 0119): [`crate::profiles::checks::Checks`]'s `proven`,
-    /// `keep_proof` and `proven_from`, over a run's folder as a run leaves
-    /// it, the run's revision in a repository built with gix, and moon's
-    /// store holding manifests written as moon writes them. Nothing runs.
+    /// How the check profile proves a moon run's keys:
+    /// [`crate::profiles::checks::Checks`]'s `proven`, `keep_proof` and
+    /// `proven_from`, over a run's folder as a run leaves it, the run's
+    /// revision in a repository built with gix, and moon's store holding
+    /// manifests written as moon writes them. Nothing runs.
     mod proofs {
         use super::super::*;
         use crate::instance::Instance;
@@ -4066,14 +4040,11 @@ mod tests {
             tasks
         }
 
-        /// Design D9: the profile's `proven` keeps every task whose key the
-        /// candidate's tree bears out, and drops one whose manifest was
-        /// changed after the run. Design D5 of
-        /// `a-signed-run-without-a-sandbox-proves-its-passes`, the
-        /// pass-proof spec's "The check profile says why": the dropped task
-        /// is answered among the refused with its key and the words
-        /// `check_key` gave, blaming it, since a manifest that does not
-        /// hash to its key names no file the tree lacks.
+        /// The profile's `proven` keeps every task whose key the candidate's
+        /// tree bears out, and drops one whose manifest was changed after
+        /// the run. The dropped task is answered among the refused with its
+        /// key and the words `check_key` gave, blaming it, since a manifest
+        /// that does not hash to its key names no file the tree lacks.
         #[test]
         fn proven_drops_a_key_the_tree_does_not_bear_out() {
             crate::in_kit(|kit, _| {
@@ -4106,12 +4077,12 @@ mod tests {
             })
         }
 
-        /// Record 0119 (design D11; 78, 109): what a pool's run job keeps of
-        /// its run proves its keys to the sign job, which runs nothing:
-        /// `keep_proof` keeps each manifest the keys' walk reads, and
-        /// `proven_from` holds each key to the combination's tree by those
-        /// alone, refusing one whose kept manifest was changed, and leaving
-        /// unkept a pass whose manifest the job did not keep.
+        /// What a pool's run job keeps of its run proves its keys to the
+        /// sign job, which runs nothing: `keep_proof` keeps each manifest
+        /// the keys' walk reads, and `proven_from` holds each key to the
+        /// combination's tree by those alone, refusing one whose kept
+        /// manifest was changed, and leaving unkept a pass whose manifest
+        /// the job did not keep.
         #[test]
         fn a_run_jobs_kept_proof_proves_its_keys_and_no_forged_one() {
             crate::in_kit(|kit, _| {
@@ -4152,16 +4123,11 @@ mod tests {
             })
         }
 
-        /// Record 0105, design D2 to D4 of the change
-        /// `a-pass-nothing-proves-blames-no-one` (114): a pass whose
-        /// manifest is gone from the store the profile reads is neither
-        /// proven nor dropped as a key the tree does not bear out. It is
-        /// unkept, saying why and naming the store, read from the file's
-        /// absence alone. Design D3 of
-        /// `a-signed-run-without-a-sandbox-proves-its-passes`, the
-        /// pass-proof spec's "A manifest gone from the store": it names the
-        /// missing manifest's key, and what the store says of itself, which
-        /// kept `beta:test`'s.
+        /// A pass whose manifest is gone from the store the profile reads is
+        /// neither proven nor dropped as a key the tree does not bear out.
+        /// It is unkept, saying why and naming the store, read from the
+        /// file's absence alone. It names the missing manifest's key, and
+        /// what the store says of itself, which kept `beta:test`'s.
         #[test]
         fn a_pass_whose_manifest_is_gone_is_unkept_naming_the_store() {
             crate::in_kit(|kit, _| {
@@ -4186,8 +4152,7 @@ mod tests {
             })
         }
 
-        /// Design D3 of the change `a-pass-nothing-proves-blames-no-one`
-        /// (114): only a pass is unkept. A check that failed and whose
+        /// Only a pass is unkept. A check that failed and whose
         /// manifest is gone from the store is named neither proven nor
         /// unkept, read as before.
         #[test]
@@ -4207,10 +4172,7 @@ mod tests {
             })
         }
 
-        /// Design D1 of the change `a-signed-run-without-a-sandbox-proves-
-        /// its-passes` (C.2 moon row; rule core.9), the pass-proof spec's
-        /// "moon kept the manifest in the checkout" and "Neither store holds
-        /// it": a manifest moon kept in the checkout's own `.moon/cache` and
+        /// A manifest moon kept in the checkout's own `.moon/cache` and
         /// not in the shared store the run's record names proves its key;
         /// one in neither is a pass the run kept no proof of, naming the
         /// shared store.

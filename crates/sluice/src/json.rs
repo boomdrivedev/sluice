@@ -5,8 +5,7 @@
 //! serde_json's `preserve_order` in sluice's build, so a document built as a
 //! `serde_json::Value` keeps its keys in the order it was built. sluice
 //! prints each with its keys sorted, as it did before, so its outputs are
-//! byte for byte as they were (design D8 of the change
-//! `sluice-keeps-a-store-for-each-drive-its-host-serves`).
+//! byte for byte as they were.
 
 use serde_json::Value;
 

@@ -1,12 +1,13 @@
-//! [`Forge`] over GitHub's REST API, as the app with its installation
-//! token: pull requests, their reviews, the checks on their heads and
-//! their timelines read; sluice's check run and comments posted. A list
-//! is read a hundred at a time until a page comes back short. A branch's
-//! open pull requests are read whole by one GraphQL query, fifty at a
-//! time, from GraphQL's own allowance (136). A pull request is marked a
-//! draft or ready for review through GraphQL, the one API that can. A check run, a comment or a pull request whose making's
-//! answer was not read is read back on GitHub before it is made again
-//! (134; rule core.29).
+//! [`Forge`] over GitHub's REST API, as the app with its installation token:
+//! pull requests, their reviews, the checks on their heads and their
+//! timelines read; sluice's check run and comments posted. A list is read a
+//! hundred at a time until a page comes back short. A branch's open pull
+//! requests are read whole by one GraphQL query, fifty at a time, from
+//! GraphQL's own allowance. A pull request is marked a draft or ready for
+//! review through GraphQL, the one API that can. A check run, a comment or a
+//! pull request whose making's answer was not read is read back on GitHub
+//! before it is made again
+//! (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -22,7 +23,7 @@ use super::forge::{
 const PAGE: usize = 100;
 
 /// The query that reads a branch's open pull requests whole, fifty to a
-/// page: about three points of GraphQL's allowance a page (136).
+/// page: about three points of GraphQL's allowance a page.
 const REQUESTS: &str = "query($owner: String!, $name: String!, $base: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
@@ -62,7 +63,7 @@ impl App {
     }
 
     /// [`App::all`], and whether GitHub sent any page afresh rather than
-    /// answering that what the host keeps of it stands (136).
+    /// answering that what the host keeps of it stands.
     fn pages(
         &self,
         repo: &Repo,
@@ -88,11 +89,12 @@ impl App {
         Ok((out, changed))
     }
 
-    /// Make something on `repo` with a `POST` of `body` to `path`, read
-    /// from GitHub's answer by `answer` (134; rule core.29). A call whose
-    /// answer was not read is not made again until `held` reads whether
-    /// GitHub holds what it made: what it holds is carried on, and what it
-    /// lacks is made then, once more.
+    /// Make something on `repo` with a `POST` of `body` to `path`, read from
+    /// GitHub's answer by `answer`
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
+    /// A call whose answer was not read is not made again until `held` reads
+    /// whether GitHub holds what it made: what it holds is carried on, and
+    /// what it lacks is made then, once more.
     fn make<T>(
         &self,
         repo: &Repo,
@@ -677,7 +679,7 @@ mod tests {
         fake::repo()
     }
 
-    /// 136: a pull request is read with when GitHub last changed it, and
+    /// A pull request is read with when GitHub last changed it, and
     /// whether it was merged.
     #[test]
     fn a_pull_request_reads_its_last_change_and_its_merge() {
@@ -849,7 +851,7 @@ mod tests {
         .unwrap()
     }
 
-    /// 136: the query's answer read as the reads per request read: a
+    /// The query's answer read as the reads per request read: a
     /// bot's login as REST gives it, the latest check run of each name
     /// other systems posted, sluice's own told apart by the app's id, a
     /// status's standing, the ready marks, and the reviews counted by
@@ -979,9 +981,9 @@ mod tests {
         assert!(e.contains("no repository's pull requests"), "{e}");
     }
 
-    /// 134 as amended 2026-10-28: GitHub's `RATE_LIMITED` answer to the
-    /// query is a `Limited` failure, until the reset GitHub named, and no
-    /// second query is made.
+    /// GitHub's `RATE_LIMITED` answer to the query is a `Limited` failure,
+    /// until the reset GitHub named, and no second query is made
+    /// (`a-spent-forge-allowance-pauses-every-process-on-the-host`).
     #[test]
     fn a_rate_limited_answer_is_limited() {
         crate::in_kit(|kit, _| {
@@ -1100,8 +1102,8 @@ mod tests {
 
             app.comment(&r, a, "blamed").unwrap();
             assert_eq!(app.comments(&r, a).unwrap(), ["blamed"]);
-            // ADR 0044: a check per check is sluice's and no other system's,
-            // and a comment is edited in place.
+            // A check per check is sluice's and no other system's, and a
+            // comment is edited in place.
             app.post_named(&r, "aaa", "sluice / a:test (linux-x64)", None, &waiting())
                 .unwrap();
             let names: Vec<String> = app
@@ -1146,9 +1148,9 @@ mod tests {
         })
     }
 
-    /// The remote-retry spec's "A draft mark answered 502" and "A check
-    /// run's update cut after it was sent": a write that sets a state is
-    /// made again.
+    /// A write that sets a state, such as a draft mark answered 502 or a
+    /// check run's update cut after it was sent, is made again
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
     #[test]
     fn a_write_that_sets_a_state_is_made_again() {
         crate::in_kit(|kit, _| {
@@ -1179,11 +1181,10 @@ mod tests {
         })
     }
 
-    /// The remote-retry spec's "A comment posted, its answer lost", "A
-    /// comment not taken" and "A check run made, its answer lost": a write
-    /// that makes something whose answer was not read is read back on
-    /// GitHub, carried on when GitHub holds it and made once more when it
-    /// does not.
+    /// A write that makes something whose answer was not read, a comment
+    /// posted or not taken or a check run made, is read back on GitHub,
+    /// carried on when GitHub holds it and made once more when it does not
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
     #[test]
     fn a_write_that_makes_something_is_read_back_before_it_is_made_again() {
         crate::in_kit(|kit, _| {
@@ -1228,9 +1229,9 @@ mod tests {
         })
     }
 
-    /// The remote-retry spec's "A connection never made": a comment whose
-    /// first try makes no connection is made again blind, with no read of
-    /// whether GitHub holds it, and posted once (core.29).
+    /// A comment whose first try makes no connection is made again blind,
+    /// with no read of whether GitHub holds it, and posted once
+    /// (`a-forge-write-that-makes-something-is-read-back-before-it-is-made-again`).
     #[test]
     fn a_comment_whose_first_try_cannot_connect_is_posted_once() {
         crate::in_kit(|kit, _| {
@@ -1245,8 +1246,8 @@ mod tests {
         })
     }
 
-    /// 136; rule core.32: more open pull requests than a page holds are
-    /// read fifty at a time, each page after the last one's cursor.
+    /// More open pull requests than a page holds are read fifty at a
+    /// time, each page after the last one's cursor.
     #[test]
     fn the_query_reads_fifty_to_a_page() {
         crate::in_kit(|kit, _| {
@@ -1273,8 +1274,9 @@ mod tests {
         })
     }
 
-    /// 136: the list says whether it changed since the host last read it:
-    /// not on GitHub's 304 for what the host keeps, and so on a 200.
+    /// The list says whether it changed since the host last read it: not on
+    /// GitHub's 304 for what the host keeps, and so on a 200
+    /// (`every-forge-read-is-conditional`).
     #[test]
     fn the_list_says_whether_it_changed() {
         crate::in_kit(|kit, _| {
