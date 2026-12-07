@@ -1,8 +1,11 @@
 //! A run whose tests could not be started: recorded with why, its
 //! checkout released, nothing under any key and nobody blamed, ended with
-//! no outcome and followed up by a run open to any host, and counted
-//! toward the runs in a row after which its combination is not passed
+//! no outcome and followed up by a run open to any host. Its gate never
+//! started, so it counts toward no runs in a row, however many times it is
+//! tried, and it is kept as the queue's own fault for its host, with the
+//! step that failed and its words
 //! (`a-check-the-run-did-not-judge-has-no-outcome`,
+//! `a-run-whose-gate-never-started-blames-no-one`,
 //! `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`). A run
 //! whose checkout could not be made never began, and counts toward
 //! nothing; a claimed run's checkout is made at its combination, fetched
@@ -14,7 +17,7 @@ use std::time::Duration;
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
 use sluice_core::records::{Event, RunState, State, SystemRun};
 use sluice_core::{Peer, Sluice, Started};
-use sluice_seams::{Decided, State as _};
+use sluice_seams::State as _;
 
 /// What a toolchain that fails to enter says.
 const TOOLCHAIN: &str =
@@ -403,57 +406,87 @@ fn a_run_refused_at_the_bound_is_recorded_as_nothing_and_counts_for_nothing() {
     assert_eq!(h.sub(one).state, State::Landed);
 }
 
-/// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
-/// `a-failed-candidate-blames-the-newest-entry-of-the-first-failed-candidate`,
-/// `only-the-culprits-session-is-told-of-a-failure`,
-/// `a-notice-goes-to-the-submitting-session-alone`: three starts that fail
-/// leave the combination not passed, with why.
+/// Each `start-failed` line in the branch's log: its host, step and words.
+fn start_failed_lines(h: &Harness) -> Vec<(String, String, String)> {
+    h.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::StartFailed { host, step, words } => Some((host, step, words)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one`,
+/// `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`: an
+/// equip that fails run after run, past the runs in a row, leaves every
+/// submission waiting, blamed on none and told nothing, counted toward no
+/// runs in a row; the queue's fault names equip and its words, logged once,
+/// and ends when the host starts a run, after which both land.
 #[test]
-fn three_starts_that_fail_leave_the_combination_not_passed_with_why() {
+fn an_equip_that_fails_run_after_run_blames_no_one_and_names_equip() {
     let h = Harness::bolt();
     h.w().start_fails(Some(TOOLCHAIN));
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
     let one = h.submit("unit/a");
-    h.settle();
-    let why = could_not_start(TOOLCHAIN);
-    let sub = h.sub(one);
-    assert_eq!(sub.state, State::Failed);
-    assert_eq!(not_run(&h).len(), 2, "two runs opened again");
-    assert_eq!(h.w().made_places().len(), 3, "no fourth checkout");
-    assert!(h.w().live_places().is_empty());
-    assert_eq!(sub.failed.len(), 1, "{:?}", sub.failed);
-    assert_eq!(sub.failed[0].task, "#gate");
-    assert!(sub.failed[0].hash.is_empty(), "no key: it has no result");
-    assert_eq!(sub.failed[0].not_run.as_deref(), Some(why.as_str()));
-    assert!(h.w().results_log().is_empty());
-    let told = h.delivered_to("agent-a");
-    assert_eq!(told.len(), 1);
-    match &told[0].decided {
-        Decided::Failed { failed, .. } => assert_eq!(failed, &vec!["#gate".to_string()]),
-        other => panic!("delivered {other:?}"),
+    let two = h.submit("unit/b");
+    for _ in 0..5 {
+        h.step();
     }
-    let report = told[0].report.as_ref().expect("the notice's report");
+    for id in [one, two] {
+        let sub = h.sub(id);
+        assert_ne!(sub.state, State::Failed, "#{id}");
+        assert!(sub.failed.is_empty(), "#{id}: {:?}", sub.failed);
+    }
+    assert!(h.w().delivered().is_empty(), "nobody is blamed or told");
+    assert!(h.w().results_log().is_empty(), "nothing under any key");
     assert!(
-        report
-            .rows
-            .iter()
-            .any(|r| r.not_run.as_deref() == Some(why.as_str())),
-        "{:?}",
-        report.rows
+        h.doc().candidates.iter().all(|c| c.not_run_runs == 0),
+        "none counts toward the runs in a row"
     );
+    assert!(
+        h.w().made_places().len() > 2 * sluice_core::step::NOT_RUN_BOUND as usize,
+        "tried past the runs in a row"
+    );
+    assert!(h.w().live_places().is_empty(), "each checkout released");
+    // The queue's own fault, its step and words.
+    let failures = h.doc().start_failures;
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    let f = &failures[0];
+    assert_eq!((f.step.as_str(), f.words.as_str()), ("equip", TOOLCHAIN));
+    assert_eq!(f.runs as usize, h.w().made_places().len());
+    let lines = start_failed_lines(&h);
+    assert_eq!(
+        lines,
+        [(f.host.clone(), "equip".to_string(), TOOLCHAIN.to_string())],
+        "logged once"
+    );
+
+    h.w().start_fails(None);
+    h.settle();
+    assert_eq!(h.sub(one).state, State::Landed);
+    assert_eq!(h.sub(two).state, State::Landed);
+    assert!(h.doc().start_failures.is_empty(), "the fault ended");
+    let ended = h.events().into_iter().any(|e| {
+        matches!(e, Event::StartedAgain { step, runs, .. }
+            if step == "equip" && runs == failures[0].runs)
+    });
+    assert!(ended, "its end is logged");
 }
 
 /// satisfies: `a-candidate-with-no-outcome-in-runs-in-a-row-reads-not-passed`,
-/// `a-check-the-run-did-not-judge-has-no-outcome`: starts that fail and
-/// checks that could not run count together toward the runs in a row.
+/// `a-check-the-run-did-not-judge-has-no-outcome`,
+/// `a-run-whose-gate-never-started-blames-no-one`: starts that fail count
+/// toward nothing beside checks that could not run, which count as before.
 #[test]
-fn starts_that_fail_and_checks_that_could_not_run_count_together() {
+fn starts_that_fail_count_toward_nothing_beside_checks_that_could_not_run() {
     let h = Harness::bolt();
     h.w().start_fails(Some(TOOLCHAIN));
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     let one = h.submit("unit/a");
     h.step();
-    assert_eq!(in_a_row(&h), 1);
+    assert_eq!(in_a_row(&h), 0, "a start that fails counts toward nothing");
 
     // The second run starts, and leaves its check not run.
     h.w().start_fails(None);
@@ -464,13 +497,19 @@ fn starts_that_fail_and_checks_that_could_not_run_count_together() {
     // Its report is read, and the third run's start fails.
     h.w().start_fails(Some(TOOLCHAIN));
     h.step();
+    assert_eq!(in_a_row(&h), 1, "only the check that could not run counts");
     assert_eq!(
         not_run(&h),
         [
             gate_not_run(&could_not_start(TOOLCHAIN)),
             vec![("a:test".to_string(), NOT_RUN.to_string())],
+            vec![("a:test".to_string(), could_not_start(TOOLCHAIN))],
         ]
     );
+    assert_ne!(h.sub(one).state, State::Failed);
+
+    // Its starts succeed, and the check cannot run twice more.
+    h.w().start_fails(None);
     h.settle();
     let sub = h.sub(one);
     assert_eq!(sub.state, State::Failed);
@@ -479,11 +518,10 @@ fn starts_that_fail_and_checks_that_could_not_run_count_together() {
         .iter()
         .map(|f| (f.task.clone(), f.not_run.clone()))
         .collect();
-    // The follow-up held only the check the run before left not run.
     assert_eq!(
         named,
-        [("a:test".to_string(), Some(could_not_start(TOOLCHAIN)))],
+        [("a:test".to_string(), Some(NOT_RUN.to_string()))],
         "named with the reason of the run that ended it"
     );
-    assert_eq!(h.w().made_places().len(), 3);
+    assert_eq!(h.w().requests().len(), 3, "three runs of its check started");
 }

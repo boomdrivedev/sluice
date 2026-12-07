@@ -1271,6 +1271,58 @@ fn blamed_and_left_alone() {
     });
 }
 
+/// What an equip that fails says: its toolchain's step and words.
+const EQUIP_FAILS: &str = "toolchain: devenv print-dev-env exited 1: error: no such file";
+
+/// satisfies: `a-run-whose-gate-never-started-blames-no-one`: an equip that
+/// fails run after run, past the runs in a row, leaves each pull request's
+/// submission waiting and blamed on none, with no comment, report or failed
+/// check posted on either; the status names the queue's own fault, its
+/// step equip and its words. Once the equip succeeds, both land.
+#[test]
+fn an_equip_that_fails_blames_no_one_and_posts_nothing() {
+    support::in_kit(|kit| {
+        let g = OnGitHub::new(&kit, "");
+        g.f.world.start_fails(Some(EQUIP_FAILS));
+        let (one, first) = g.by_hand("unit/equip-a", &[("a.txt", Some("a\n"))], false);
+        let (two, second) = g.by_hand("unit/equip-b", &[("b.txt", Some("b\n"))], false);
+        for _ in 0..6 {
+            g.step();
+        }
+        for (n, head) in [(one, &first), (two, &second)] {
+            let subs = g.of(n);
+            assert_eq!(subs.len(), 1, "#{n}: {subs:?}");
+            assert_ne!(subs[0]["state"], "failed", "#{n}: {subs:?}");
+            assert!(g.comments(n).is_empty(), "#{n}: {:?}", g.comments(n));
+            if let Some((status, title, _)) = g.posted(head) {
+                assert_ne!(status, Status::Failure, "#{n}: {title}");
+            }
+        }
+        let doc = g.status_document();
+        let failures = doc["start_failures"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{doc}"));
+        assert_eq!(failures.len(), 1, "{doc}");
+        assert_eq!(failures[0]["step"], "equip", "{doc}");
+        assert_eq!(failures[0]["words"], EQUIP_FAILS, "{doc}");
+        assert!(failures[0]["runs"].as_u64().unwrap() > 3, "{doc}");
+        let words = g.status_words();
+        assert!(
+            words.contains("its equip failing, so nobody is blamed"),
+            "{words}"
+        );
+
+        g.f.world.start_fails(None);
+        g.step_until("both landed", |g| {
+            [one, two]
+                .iter()
+                .all(|n| g.of(*n).first().is_some_and(|s| s["state"] == "landed"))
+        });
+        assert!(g.report(one).is_none_or(|r| !r.contains("to blame")));
+        assert!(g.report(two).is_none_or(|r| !r.contains("to blame")));
+    });
+}
+
 /// A pull request opened by hand, approved and submitted, whose
 /// submission the operator withdraws with `sluice withdraw`; returns its
 /// number and head.

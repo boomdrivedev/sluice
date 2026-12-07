@@ -25,8 +25,8 @@ use anyhow::{anyhow, bail, Result};
 use sluice_seams::{
     read_refused, AtBound, Contested, CoveringVerdict, Delivery, Formed, HostCopy, Job,
     LandingCommit, Limits, Moved, NotRun, Notification, Outcome, Part, Progress, ReadRefused,
-    Reading, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, Source, Submitter, TaskLog,
-    Written,
+    Reading, Refusals, Rev, RunHandle, RunKind, RunReport, RunRequest, Source, StartFailed,
+    Submitter, TaskLog, Written,
 };
 use tracing::{info, info_span, warn};
 
@@ -42,7 +42,7 @@ use crate::records::{
 use crate::refused::Refusal;
 use crate::release::{ReleaseOutcome, Releasing};
 use crate::text::{beside_message, landing_message};
-use crate::{proof, verdict, SignOfLife, Sluice, OUTPUT};
+use crate::{proof, start_failures, verdict, SignOfLife, Sluice, OUTPUT};
 
 /// The deployment's bound on a candidate's runs in a row that leave a
 /// check not run and fail none on its own result, past which it reads not
@@ -141,8 +141,6 @@ struct StartFrom {
     verified: bool,
     policy: crate::policy::Policy,
     rules: Rules,
-    /// The policy's name for the system this host is.
-    home: Option<String>,
     /// The claim a pool's job starts its run under, where it is not this
     /// instance's own.
     claim: Option<String>,
@@ -1049,9 +1047,12 @@ impl Sluice<'_> {
                     };
                     let kind = from.policy.limits.executor.as_deref().unwrap_or("open");
                     let why = unmet.found().unwrap_or_default().to_string();
-                    let report = unstarted(&checks, kind, why);
-                    let home = from.home.as_deref();
-                    self.not_started(branch, &c, i, &name, &report, home, releases)?;
+                    let report = unstarted(&checks, kind, why.clone());
+                    let failed = StartFailed {
+                        step: StartFailed::EXECUTOR.into(),
+                        words: why,
+                    };
+                    self.not_started(branch, &c, i, &name, &report, &failed, releases)?;
                     continue;
                 }
             }
@@ -1133,7 +1134,7 @@ impl Sluice<'_> {
     /// start, as a round starts its own: the host read afresh first, then
     /// its checkout, at its combination fetched here where this host lacks
     /// it, and its tests' start; a start that fails or a host that cannot
-    /// meet what the run needs recorded as a run whose tests could not run,
+    /// meet what the run needs recorded as a run whose gate never started,
     /// and a checkout that cannot be made as a run that never began. `None`
     /// where no run of the claim waits to start. Under the branch's lock,
     /// waited for. It holds the run's part of the host's bound before its
@@ -1344,7 +1345,6 @@ impl Sluice<'_> {
                 .values()
                 .filter_map(|s| Some((s.id, s.trace.clone()?)))
                 .collect(),
-            home: self.home_system(&base)?,
             verified: line.doc.verified,
             base,
             policy,
@@ -1362,10 +1362,13 @@ impl Sluice<'_> {
     /// and counting toward nothing. Then the tests' start; a start refused
     /// at the bound is open again, counting toward nothing, and any other
     /// start that fails, a remote's unanswered read aside, leaves each
-    /// check not run with the error's words. Either is read as a run whose
-    /// tests could not run. The run starts in `part`, its room in the
-    /// host's bound; a part not started is dropped, its room given back
-    /// at once.
+    /// check not run with the error's words. A host that cannot meet what
+    /// the run needs, and a start that fails, are a run whose gate never
+    /// started: the queue's own fault, kept for the host with the step that
+    /// failed, blaming nobody and counting toward nothing
+    /// ([`Sluice::not_started`]). The run starts in `part`, its room in the
+    /// host's bound; a part not started is dropped, its room given back at
+    /// once.
     #[allow(clippy::too_many_arguments)]
     fn start_run(
         &self,
@@ -1395,11 +1398,14 @@ impl Sluice<'_> {
         } else {
             r.checks.clone()
         };
-        let home = from.home.as_deref();
         if !self.meets(unmet) {
             let why = unmet.found().unwrap_or_default().to_string();
             let report = unstarted(&checks, kind, why.clone());
-            self.not_started(branch, c, i, &name, &report, home, releases)?;
+            let failed = StartFailed {
+                step: StartFailed::EXECUTOR.into(),
+                words: why.clone(),
+            };
+            self.not_started(branch, c, i, &name, &report, &failed, releases)?;
             return Ok(Started::NotRun(why));
         }
         // A run of the gate, a candidate's first or a follow-up given every
@@ -1472,7 +1478,18 @@ impl Sluice<'_> {
         };
         let why = could_not_start(&e);
         let report = unstarted(&checks, kind, why.clone());
-        self.not_started(branch, c, i, &name, &report, home, releases)?;
+        // The step the check seam names, or its start as a whole.
+        let failed = match sluice_seams::start_failed(&e) {
+            Some(f) => StartFailed {
+                step: f.step.clone(),
+                words: capped(&f.words),
+            },
+            None => StartFailed {
+                step: START.into(),
+                words: capped(&format!("{e:#}")),
+            },
+        };
+        self.not_started(branch, c, i, &name, &report, &failed, releases)?;
         Ok(Started::NotRun(why))
     }
 
@@ -1520,6 +1537,11 @@ impl Sluice<'_> {
                     run: i,
                 },
             );
+            // A run started here ends this host's failure to start one
+            // (`a-run-whose-gate-never-started-blames-no-one`).
+            for line in start_failures::end(&mut l.doc.start_failures, &self.peer.name, &now) {
+                l.log(&now, line);
+            }
             Ok(())
         })
     }
@@ -1613,12 +1635,17 @@ impl Sluice<'_> {
     }
 
     /// Run `i` of candidate `c`, decided into `place`, whose tests could not
-    /// be started, read as `report`, a run whose every check was not run.
-    /// The run is written ended once, read as any run that left checks not
-    /// run, its follow-up holding them under the bound and past it each
-    /// check named with why; its checkout, where one was made, is released
-    /// only once that end is written, as a run refused at the bound has its
-    /// released ([`Sluice::release_ended`]).
+    /// be started, read as `report`, a run whose every check was not run,
+    /// at the step `failed` names with its words. Its gate never started:
+    /// as a run whose checkout could not be made, it has no outcome, counts
+    /// toward no runs in a row and blames nobody, and its follow-up is open
+    /// for any host, its record saying why until its next run has a result.
+    /// It is the queue's own fault, kept for this host with the step and
+    /// its words until the host starts a run of the branch, and the
+    /// operator is told as the host's failure begins
+    /// (`a-run-whose-gate-never-started-blames-no-one`). Its checkout,
+    /// where one was made, is released only once that end is written, as a
+    /// run refused at the bound has its released ([`Sluice::release_ended`]).
     #[allow(clippy::too_many_arguments)]
     fn not_started(
         &self,
@@ -1627,42 +1654,63 @@ impl Sluice<'_> {
         i: usize,
         place: &str,
         report: &RunReport,
-        home: Option<&str>,
+        failed: &StartFailed,
         releases: &mut Vec<ReleaseOutcome>,
     ) -> Result<()> {
         let made = self.seams.checkout.made()?.iter().any(|p| p == place);
-        self.update(branch, |l| {
+        let host = &self.peer.name;
+        let begun = self.update(branch, |l| {
             let now = self.now();
             let Some(xr) = l.candidate_mut(&c.id).and_then(|x| x.runs.get_mut(i)) else {
-                return Ok(());
+                return Ok(false);
             };
             if xr.state != RunState::Claimed || xr.place.as_deref() != Some(place) {
-                return Ok(());
+                return Ok(false);
             }
             // A checkout made stays the run's until its release, after this
             // end; with none made, the run closes as it ends.
             if !made {
                 xr.place = None;
             }
-            let system = xr.system.clone();
-            let system = system.as_deref().or(home);
-            let host = &self.peer.name;
-            // Ended, failed past the bound, and otherwise with no outcome,
-            // its follow-up holding its checks.
-            let ended = match read_not_run(l, c, i, &report.not_run, false, system, host, &now) {
-                Some(named) => {
-                    let ended = failing(&named, &now);
-                    l.candidate_mut(&c.id)
-                        .expect("a read candidate")
-                        .failed
-                        .extend(named);
-                    ended
-                }
-                None => with_none(&report.not_run, &now),
-            };
-            end_run(l, &c.id, i, ended, &now);
-            Ok(())
+            xr.lost = Some(LostRun {
+                host: host.clone(),
+                system: xr.system.clone(),
+                not_run: report.not_run.clone(),
+            });
+            l.log(
+                &now,
+                Event::Lost {
+                    combination: c.revision.clone(),
+                    not_run: report.not_run.clone(),
+                },
+            );
+            let lines = start_failures::note(
+                &mut l.doc.start_failures,
+                host,
+                &failed.step,
+                &failed.words,
+                &now,
+            );
+            let begun = !lines.is_empty();
+            for line in lines {
+                l.log(&now, line);
+            }
+            // Ended with no outcome, counting toward nothing, its follow-up
+            // holding its checks.
+            end_run(l, &c.id, i, with_none(&report.not_run, &now), &now);
+            Ok(begun)
         })?;
+        if begun {
+            warn!(
+                sluice.branch = branch,
+                sluice.host = %host,
+                sluice.step = %failed.step,
+                "a run of {branch} could not start on {host}: {} failed: {}; \
+                 nobody is blamed, and its submissions wait to be tried again",
+                failed.step,
+                failed.words
+            );
+        }
         if made {
             self.release_ended(branch, &c.id, i, place, releases)?;
         }
@@ -5153,10 +5201,9 @@ impl Sluice<'_> {
 }
 
 /// The checks run `i` of `c` left not run, `not_run`, read from its report
-/// alone and no run handle, so a run that came back and one whose tests
-/// could not be started are read alike; a check judged by nothing among
-/// them. `judged` says a check failed on its own result or the time limit
-/// ended the run. Unjudged and under the bound, the checks have no
+/// alone and no run handle; a check judged by nothing among them. `judged`
+/// says a check failed on its own result or the time limit ended the
+/// run. Unjudged and under the bound, the checks have no
 /// outcome, the run's loss is logged, and nobody is blamed
 /// (`a-check-the-run-did-not-judge-has-no-outcome`): `None`, and the
 /// caller ends the run with no outcome for them, which its follow-up runs
@@ -5248,26 +5295,34 @@ fn passes_through(e: &anyhow::Error) -> bool {
 const START_SAID: usize = 2048;
 
 /// Why a run's tests could not be started, in the error's words, its whole
-/// chain; what a failing program printed among them, past the first line,
-/// which names what failed, kept to its last [`START_SAID`] bytes.
+/// chain, [`capped`].
 fn could_not_start(e: &anyhow::Error) -> String {
-    let text = format!("{e:#}");
+    format!("could not start: {}", capped(&format!("{e:#}")))
+}
+
+/// `text`, what a failing program printed past its first line, which names
+/// what failed, kept to its last [`START_SAID`] bytes.
+fn capped(text: &str) -> String {
     let (head, rest) = match text.split_once('\n') {
         Some((head, rest)) if head.len() <= START_SAID => (Some(head), rest),
-        _ => (None, text.as_str()),
+        _ => (None, text),
     };
     if rest.len() <= START_SAID {
-        return format!("could not start: {text}");
+        return text.to_string();
     }
     let mut cut = rest.len() - START_SAID;
     while !rest.is_char_boundary(cut) {
         cut += 1;
     }
     match head {
-        Some(head) => format!("could not start: {head}\n…{}", &rest[cut..]),
-        None => format!("could not start: …{}", &rest[cut..]),
+        Some(head) => format!("{head}\n…{}", &rest[cut..]),
+        None => format!("…{}", &rest[cut..]),
     }
 }
+
+/// The step a start that failed is kept at where the check seam named
+/// none: the start as a whole.
+const START: &str = "start";
 
 /// What a run whose tests never started is named by where neither it nor
 /// its gate names a check: the tests its policy's `[tests]` would have
@@ -5471,7 +5526,7 @@ const EVERY_CHECK: &str = "every check of the run";
 /// checks in `none` with why: counted toward the runs in a row, with no
 /// outcome under the bound, its follow-up holding them, and past it each
 /// named failed with why, as a run whose checks could not run is
-/// ([`Sluice::not_started`]). Nothing of it is recorded under a key.
+/// ([`read_not_run`]). Nothing of it is recorded under a key.
 fn lapsed_end(
     line: &mut Line,
     c: &Candidate,

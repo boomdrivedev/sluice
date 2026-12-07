@@ -7714,6 +7714,10 @@ fn write_status(
     if let Some(hold) = &status.key_held {
         writeln!(out, "{}", words::key_held(&status.branch, hold))?;
     }
+    // The queue's own fault: runs that could not start, each host's.
+    for failure in &status.start_failures {
+        writeln!(out, "{}", words::start_failed(&status.branch, failure))?;
+    }
     // The landing the forge refused, held.
     if let Some((ids, refused)) = &status.landing_refused {
         writeln!(
@@ -7926,6 +7930,7 @@ fn status_json(
         "stale": status.stale,
         "held": status.held.as_ref().map(held_json),
         "key_held": status.key_held,
+        "start_failures": status.start_failures,
         "held_checkouts": held_checkouts,
         "copy": status.copy,
         "refused_writes": status.refused_writes,

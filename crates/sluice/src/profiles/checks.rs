@@ -67,8 +67,8 @@ use serde::{Deserialize, Serialize};
 use sluice_seams::{
     log_tail, AtBound, Enforced, Equip, EquipStep, Equipped, Found, HostRun, KeptOutTask, Limits,
     Network, NotRun, Outcome, Part, Place, Progress, Proof, Reading, Reads, Refusals, Rev,
-    RunHandle, RunKind, RunReport, RunRequest, Running, Setting, Settings, Source, TaskLog,
-    TaskProgress, TaskResult, TaskState, Tests, Through,
+    RunHandle, RunKind, RunReport, RunRequest, Running, Setting, Settings, Source, StartFailed,
+    TaskLog, TaskProgress, TaskResult, TaskState, Tests, Through,
 };
 
 use super::moon::{self, Moon};
@@ -1981,7 +1981,8 @@ impl Tests for Checks {
             .to_string();
         toolchain_argv(&request.tests)?;
         // Refuse before anything runs.
-        let kind = choose(&request.limits)?;
+        let kind =
+            choose(&request.limits).map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         outside_checkout(&request.place.path, &self.instance.caches)?;
         let jobs = self.instance.jobs();
         // What the checks export is found beside the round.
@@ -2010,7 +2011,9 @@ impl Tests for Checks {
         // Equipped up to the version check before the runner is asked
         // anything, and through the setup only where it runs a check.
         let mut equipping = Equipping::new(request, &env, jobs, &script, self.runs.programs())?;
-        equipping.ready(Through::Reading)?;
+        equipping
+            .ready(Through::Reading)
+            .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
         let cx = equipping.context();
         let sourced = cx.toolchain.is_some();
         let not_run = not_run_exits(&request.tests)?;
@@ -2026,7 +2029,9 @@ impl Tests for Checks {
             (None, _) => None,
         };
         let plan = match (command, runner.as_str()) {
-            (None, "moon") => Moon.plan(&cx)?,
+            (None, "moon") => Moon
+                .plan(&cx)
+                .map_err(|e| StartFailed::at(StartFailed::RUNNER, e))?,
             (Some(command), _) => {
                 Plan {
                     argv: Some(cx.argv(&["/bin/sh", "-c", command])),
@@ -2051,7 +2056,9 @@ impl Tests for Checks {
             }
         };
         if plan.argv.is_some() {
-            equipping.ready(Through::Running)?;
+            equipping
+                .ready(Through::Running)
+                .map_err(|e| StartFailed::at(StartFailed::EQUIP, e))?;
         }
         // What the run's results, progress and logs are read by.
         let runner = match command {
@@ -2191,20 +2198,24 @@ impl Tests for Checks {
             nix_system: system,
             mark,
         };
-        self.runs.start(
-            name,
-            &Request {
-                // Nothing affected: nothing of the repository's is run.
-                argv,
-                cwd: request.place.path.clone(),
-                env,
-                limit: request.limit.map(|d| d.as_secs().max(1)),
-                grace: 10,
-                meta: serde_json::to_value(&meta)?,
-                release,
-                watch,
-            },
-        )?;
+        let meta = serde_json::to_value(&meta)?;
+        // The executor's supervisor, which holds the run, could not start.
+        self.runs
+            .start(
+                name,
+                &Request {
+                    // Nothing affected: nothing of the repository's is run.
+                    argv,
+                    cwd: request.place.path.clone(),
+                    env,
+                    limit: request.limit.map(|d| d.as_secs().max(1)),
+                    grace: 10,
+                    meta,
+                    release,
+                    watch,
+                },
+            )
+            .map_err(|e| StartFailed::at(StartFailed::EXECUTOR, e))?;
         // Its supervisor holds the run directory, which keeps it counted.
         begun.started();
         Ok(RunHandle(name.clone()))
@@ -4484,6 +4495,55 @@ mod tests {
             );
             let argv = checks.runs().request(&handle.0).unwrap().argv;
             assert!(argv.iter().any(|a| a == "app:test"), "{argv:?}");
+        })
+    }
+
+    /// A run whose working copy could not be equipped fails its start at
+    /// equip, and one whose limit its executor cannot hold at the executor,
+    /// each in the words a start that failed has always said
+    /// (`a-run-whose-gate-never-started-blames-no-one`).
+    #[test]
+    fn a_start_that_failed_names_its_step() {
+        crate::in_kit(|kit, _| {
+            use std::os::unix::process::ExitStatusExt as _;
+            let host = Host::new(kit.state(), "start-failed-step");
+            let fake = crate::runs::fake::Host::new();
+            let checks = faked(&host, Vec::new(), fake.clone());
+            let mut answer = moon_answers(Default::default());
+            fake.running(move |c, input| {
+                if said(c) == "moon setup" {
+                    return Ok(std::process::Output {
+                        status: std::process::ExitStatus::from_raw(1 << 8),
+                        stdout: Vec::new(),
+                        stderr: b"error: no such toolchain".to_vec(),
+                    });
+                }
+                answer(c, input)
+            });
+            let failed_at = |request: &RunRequest| {
+                let part = checks
+                    .hold(RunKind::Queue, "main")
+                    .unwrap()
+                    .expect("a part of the room");
+                let e = checks.start(request, part).unwrap_err();
+                let failed = sluice_seams::start_failed(&e).expect("a start failed at a step");
+                assert_eq!(format!("{e:#}"), failed.words, "its words alone");
+                failed.clone()
+            };
+            let equip = failed_at(&moon_run(&host, "p1"));
+            assert_eq!(equip.step, StartFailed::EQUIP);
+            assert!(equip.words.starts_with("moon setup: "), "{}", equip.words);
+            assert!(equip.words.contains("no such toolchain"), "{}", equip.words);
+
+            let mut request = moon_run(&host, "p2");
+            request.limits.memory = Some(1 << 30);
+            let executor = failed_at(&request);
+            assert_eq!(executor.step, StartFailed::EXECUTOR);
+            assert!(
+                executor.words.contains("cannot hold a memory limit"),
+                "{}",
+                executor.words
+            );
         })
     }
 
