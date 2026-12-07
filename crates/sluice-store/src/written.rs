@@ -1,7 +1,10 @@
-//! The events of one write of a branch's records: one for each line the
-//! write appends to the branch's log of a kind the schema names, in the
-//! log's order, read from the write and nothing else, each beside the
-//! numbers of the submissions it names, whose drives it goes to.
+//! The store's events, and those of one write of a branch's records: one
+//! for each line the write appends to the branch's log of a kind the
+//! schema names, in the log's order, read from the write and nothing else,
+//! each beside the numbers of the submissions it names, whose drives it
+//! goes to. A preview's events come from its record, which no branch's log
+//! holds (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`),
+//! so no write gives one.
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
@@ -11,9 +14,10 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::v1;
+use crate::events::{v1, v2};
 
-/// One event of the store, of version 1 of its schema.
+/// One event of the store: the five of a branch's records, of version 1
+/// of its schema, and the three of a preview, of version 2.
 #[derive(Clone, Debug)]
 pub enum Event {
     Submitted(v1::Submitted),
@@ -21,10 +25,13 @@ pub enum Event {
     Judged(v1::Judged),
     Blamed(v1::Blamed),
     Landed(v1::Landed),
+    PreviewStarted(v2::PreviewStarted),
+    PreviewUp(v2::PreviewUp),
+    PreviewEnded(v2::PreviewEnded),
 }
 
 impl Event {
-    /// Its name in the store, `v1.<Name>`.
+    /// Its name in the store, `v<N>.<Name>`.
     pub fn name(&self) -> &'static str {
         use livestore_schema::Event as _;
         match self {
@@ -33,6 +40,9 @@ impl Event {
             Event::Judged(_) => v1::Judged::NAME,
             Event::Blamed(_) => v1::Blamed::NAME,
             Event::Landed(_) => v1::Landed::NAME,
+            Event::PreviewStarted(_) => v2::PreviewStarted::NAME,
+            Event::PreviewUp(_) => v2::PreviewUp::NAME,
+            Event::PreviewEnded(_) => v2::PreviewEnded::NAME,
         }
     }
 }
@@ -45,6 +55,9 @@ impl From<Event> for EventInput {
             Event::Judged(e) => e.into(),
             Event::Blamed(e) => e.into(),
             Event::Landed(e) => e.into(),
+            Event::PreviewStarted(e) => e.into(),
+            Event::PreviewUp(e) => e.into(),
+            Event::PreviewEnded(e) => e.into(),
         }
     }
 }
@@ -326,6 +339,50 @@ mod tests {
         let input: EventInput = events[0].0.clone().into();
         let (name, args) = input.into_parts();
         json!({ "name": name, "args": args })
+    }
+
+    /// Each preview event, of version 2, has its name, and its input's
+    /// arguments are its fields.
+    #[test]
+    fn each_preview_event_has_its_name_and_input() {
+        const PREVIEW: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        let started = json!({
+            "repository": "o/r",
+            "branch": "main",
+            "preview": PREVIEW,
+            "revision": COMBINATION,
+            "addresses": { "web": "https://web.localhost" },
+            "started_at": AT,
+        });
+        let up = json!({ "repository": "o/r", "preview": PREVIEW, "up_at": AT });
+        let ended = json!({
+            "repository": "o/r",
+            "preview": PREVIEW,
+            "how": "released",
+            "ended_at": AT,
+        });
+        for (event, name, fields) in [
+            (
+                Event::PreviewStarted(serde_json::from_value(started.clone()).unwrap()),
+                "v2.PreviewStarted",
+                started,
+            ),
+            (
+                Event::PreviewUp(serde_json::from_value(up.clone()).unwrap()),
+                "v2.PreviewUp",
+                up,
+            ),
+            (
+                Event::PreviewEnded(serde_json::from_value(ended.clone()).unwrap()),
+                "v2.PreviewEnded",
+                ended,
+            ),
+        ] {
+            assert_eq!(event.name(), name);
+            let (input, args) = EventInput::from(event).into_parts();
+            assert_eq!(input, name);
+            assert_eq!(args, fields, "{name}");
+        }
     }
 
     #[test]
