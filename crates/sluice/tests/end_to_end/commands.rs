@@ -913,6 +913,54 @@ mod previews {
             assert!(out.status.success(), "{}", text(&out));
         });
     }
+
+    /// A preview's life reaches its drive's store through the real `sluice
+    /// host` (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`,
+    /// `a-previews-drive-is-the-one-its-caller-names`): a preview of `main`
+    /// that names the drive `d1`, waited for and then released, puts its
+    /// start, its up and its end naming `released`, in that order, in
+    /// `host/stores/sluice_d1/`, and none of them in
+    /// `host/stores/sluice_local/`.
+    #[test]
+    fn a_previews_life_reaches_its_drives_store() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-preview-store", &policy("true"));
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            let rev = d.repo.rev("main");
+            let out = d.output(command(
+                &d,
+                &engine,
+                &["preview", "main", &rev, "--drive", "d1", "--wait", "--json"],
+            ));
+            let doc: serde_json::Value =
+                serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+            assert_eq!(doc["state"], "up", "{doc}");
+            let name = doc["name"].as_str().unwrap().to_string();
+            let out = d.output(command(&d, &engine, &["release", &name]));
+            assert!(out.status.success(), "{}", text(&out));
+            crate::resident::stopped(&d);
+
+            let events = crate::resident::drive_store_events(&d, "d1");
+            let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                ["v2.PreviewStarted", "v2.PreviewUp", "v2.PreviewEnded"],
+                "{events:?}"
+            );
+            assert_eq!(events[0].1["revision"], rev.as_str(), "{events:?}");
+            assert_eq!(events[2].1["how"], "released", "{events:?}");
+            let local = d.state.join("sluice/host/stores/sluice_local");
+            if local.join("eventlog.db").is_file() {
+                let previews: Vec<String> = crate::resident::drive_store_events(&d, "local")
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .filter(|name| name.starts_with("v2.Preview"))
+                    .collect();
+                assert!(previews.is_empty(), "{previews:?}");
+            }
+        });
+    }
 }
 
 #[cfg(feature = "tools")]

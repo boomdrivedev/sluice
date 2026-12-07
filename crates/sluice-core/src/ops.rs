@@ -2246,6 +2246,7 @@ mod tests {
             _: &str,
             _: &Rev,
             _: &str,
+            _: Option<&str>,
             _: &Settings,
             _: &BTreeMap<String, String>,
             _: &str,
@@ -2254,6 +2255,10 @@ mod tests {
         }
 
         fn preview_run(&self, _: &str, _: &RunHandle) -> Result<()> {
+            unreachable!("a submit previews nothing")
+        }
+
+        fn preview_up(&self, _: &str, _: &str) -> Result<bool> {
             unreachable!("a submit previews nothing")
         }
 

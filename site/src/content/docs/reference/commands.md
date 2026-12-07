@@ -25,7 +25,7 @@ sidebar:
 | `sluice exec <branch>` | Run the tests the worktree's own changes affect since it left the branch, its uncommitted and untracked files included, in the worktree, under the host's bound, with the worktree's ports and the branch's limits. `-- <command>` runs a command instead. `--json` for scripts. |
 | `sluice equip <branch>` | Make this worktree ready for the branch's runner, as sluice makes every checkout ready before it runs anything there: the toolchain, then under moon the tool versions `.prototools` lists installed, moon's version checked and `moon setup`. It holds nothing. `--at <revision>` reads the policy at that revision; `--json` for scripts ([below](#sluice-equip)). |
 | `sluice release` | Release this worktree: run the policy's release command, end what its runs left running, and free its ports. The worktree stays. In a worktree sluice holds nothing for, it runs the default branch's release command all the same ([below](#worktrees-sluice-holds)). Where no host process answers, it frees nothing, says so and exits `0`. `--accept-failure` frees its ports and ends its runs without running the release command. `--json` for scripts. |
-| `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--wait` returns once its command has ended; `--json` for scripts. |
+| `sluice preview <branch> <revision>` | Bring up a revision the branch has landed in a checkout of its own, at addresses a person opens, until it is released. `--drive <id>` names the drive that the preview belongs to, and its events go to that drive's store; with no `--drive`, it has none ([the drive's store](/sluice/reference/state/#the-drives-store)). `--wait` returns once its command has ended; `--json` for scripts. |
 | `sluice previews` | Every preview on the host, with its addresses and state, as sluice's host process answers it ([below](#changes)). In a repository with no queue on this host, it says so and starts none. `--json` for scripts. |
 | `sluice release <name>` | Release a preview, by its name or its revision: its release command runs, its checkout goes, its ports and names are free. Given a checkout held because its release failed, `sluice/try/<branch>/<n>`, run its release once more. `--accept-failure` frees either without running the release command. `--json` for scripts. |
 | `sluice branch create <branch> --from <branch>` | Make a branch sluice lands on, such as a feature branch, at another such branch's current revision: on its remote when its policy names one. `--json` for scripts. |
@@ -894,6 +894,15 @@ Asking again for a revision that has a preview gives that preview, its
 names, ports and state unchanged, and starts nothing, so a caller that
 cannot tell whether it asked can ask. A revision has one preview on the
 host, whichever branch it was asked for through.
+
+`--drive <id>` names the drive that the preview belongs to, as its
+caller names it: letters, digits, `-` and `_`, as `sluice submit
+--drive` takes. The preview keeps it, and its start, its up and its end
+go to that drive's store. With no `--drive`, the preview has none, and
+they go to the host's own drive, `local`
+([the drive's store](/sluice/reference/state/#the-drives-store)).
+Asking again gives the preview with the drive it was made with. A drive
+of another form is refused, exiting `64`, before anything is made.
 
 A preview is `waiting` for room, `starting` while its command runs,
 `up` once the command exited 0, or `failed`. A failed preview is

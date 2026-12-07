@@ -392,6 +392,9 @@ struct Inner {
     fail_release: bool,
     /// Previews made and not yet released, by name.
     previews: BTreeMap<String, PreviewPlace>,
+    /// How many previews' ids were made: each id is the next number, so a
+    /// test can name it.
+    preview_ids: u64,
     /// Each preview released, and whether it was kept as failed.
     preview_releases: Vec<(String, bool)>,
     /// Preview commands started from now fail.
@@ -1938,6 +1941,16 @@ impl World {
     /// Preview commands started from now exit non-zero, or zero again.
     pub fn preview_fails(&self, fails: bool) {
         self.0.locked().preview_fails = fails;
+    }
+
+    /// A preview's record as an earlier sluice wrote it: no drive, no id
+    /// and no up.
+    pub fn earlier_preview(&self, name: &str) {
+        if let Some(p) = self.0.locked().previews.get_mut(name) {
+            p.drive = None;
+            p.id = None;
+            p.up = None;
+        }
     }
 
     /// A preview's checkout is removed by hand, with nothing released.
@@ -3661,11 +3674,15 @@ impl Checkout for FakeCheckout {
         }
     }
 
+    /// A preview as the places profile makes one, its ports and names the
+    /// world's own; its id the next of `00000000-0000-4000-8000-000000000001`
+    /// and on, so a test can name it.
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
+        drive: Option<&str>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -3716,6 +3733,14 @@ impl Checkout for FakeCheckout {
             gone: false,
             failed: None,
             release_failed: None,
+            drive: drive.map(str::to_owned),
+            id: None,
+            up: None,
+        };
+        inner.preview_ids += 1;
+        let preview = PreviewPlace {
+            id: Some(fake_preview_id(inner.preview_ids)),
+            ..preview
         };
         inner.places.insert(name.into(), rev.clone());
         inner.made.push(name.into());
@@ -3731,6 +3756,19 @@ impl Checkout for FakeCheckout {
             .ok_or_else(|| anyhow!("no preview {name}"))?;
         p.run = Some(run.clone());
         Ok(())
+    }
+
+    fn preview_up(&self, name: &str, at: &str) -> Result<bool> {
+        let mut inner = self.0 .0.locked();
+        let p = inner
+            .previews
+            .get_mut(name)
+            .ok_or_else(|| anyhow!("no preview {name}"))?;
+        if p.up.is_some() {
+            return Ok(false);
+        }
+        p.up = Some(at.into());
+        Ok(true)
     }
 
     fn previews(&self) -> Result<Vec<PreviewPlace>> {
@@ -3772,6 +3810,12 @@ impl Checkout for FakeCheckout {
         }
         Ok(true)
     }
+}
+
+/// The fake checkout's `n`th preview id, from 1: a UUID of version 4 in
+/// form, `00000000-0000-4000-8000-00000000000n`.
+pub fn fake_preview_id(n: u64) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
 }
 
 impl Driver for FakeDriver {
@@ -5490,5 +5534,77 @@ mod tests {
             .materialize("candidate-1", &f.world.tip("main"), &Settings::new())
             .unwrap();
         assert!(f.checkout.ran("candidate-1", &last(Pass)).is_err());
+    }
+
+    /// A fake preview keeps the drive it was made with and an id made in
+    /// order, both given back when it is asked again, and is recorded up
+    /// once, as the places profile does; a name that is no preview's is an
+    /// error.
+    #[test]
+    fn a_fake_preview_keeps_its_drive_its_id_and_its_up() {
+        let f = Fakes::new();
+        let first = f.world.init("main", &[("x", "1")]);
+        let second = f.world.hand_commit("main", &[("x", Some("2"))]);
+        let none = BTreeMap::new();
+        let (_, one) = f
+            .checkout
+            .preview(
+                "preview/one",
+                &first,
+                "main",
+                Some("d1"),
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        let (_, two) = f
+            .checkout
+            .preview(
+                "preview/two",
+                &second,
+                "main",
+                None,
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!(one.drive.as_deref(), Some("d1"));
+        assert_eq!(
+            one.id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000001")
+        );
+        assert_eq!(two.drive, None);
+        assert_eq!(
+            two.id.as_deref(),
+            Some("00000000-0000-4000-8000-000000000002")
+        );
+        let (_, again) = f
+            .checkout
+            .preview(
+                "preview/one",
+                &first,
+                "main",
+                Some("d2"),
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!((again.drive, again.id), (one.drive, one.id));
+
+        assert!(f
+            .checkout
+            .preview_up("preview/one", "2026-11-30T09:26:48Z")
+            .unwrap());
+        assert!(!f
+            .checkout
+            .preview_up("preview/one", "2026-11-30T09:30:00Z")
+            .unwrap());
+        let up = f.checkout.previews().unwrap();
+        assert_eq!(up[0].up.as_deref(), Some("2026-11-30T09:26:48Z"));
+        assert_eq!(up[1].up, None);
+        assert!(f.checkout.preview_up("preview/none", "t").is_err());
     }
 }

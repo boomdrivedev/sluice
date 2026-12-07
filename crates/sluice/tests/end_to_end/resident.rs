@@ -158,7 +158,7 @@ fn ends(d: &OnDisk) {
 
 /// Stop `d`'s host process, where one runs, with `sluice host --stop`,
 /// which returns once the process has exited, having ended its children.
-fn stopped(d: &OnDisk) {
+pub(crate) fn stopped(d: &OnDisk) {
     let out = d.sluice(&["host", "--stop"]);
     assert!(out.status.success(), "{}", text(&out));
 }
@@ -920,7 +920,7 @@ fn the_host_process_owns_its_workers() {
 /// The events of the store of the drive `drive` of `d`'s host,
 /// `host/stores/sluice_<drive>/`, opened as `sluice host` opens it, read
 /// once no host process holds it.
-fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value)> {
+pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_json::Value)> {
     let folder = d.state.join(format!("sluice/host/stores/sluice_{drive}"));
     assert!(
         folder.join("eventlog.db").is_file(),

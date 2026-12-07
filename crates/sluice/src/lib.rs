@@ -680,6 +680,11 @@ pub enum Command {
         branch: String,
         /// The revision.
         revision: String,
+        /// The drive the preview belongs to, as its caller names it:
+        /// letters, digits, `-` and `_`. Its events go to that drive's
+        /// store; with none, to the host's own drive, `local`.
+        #[arg(long, value_name = "ID", value_parser = drive_id)]
+        drive: Option<String>,
         /// Return once its command has ended, exiting 1 if it failed.
         #[arg(long)]
         wait: bool,
@@ -2807,11 +2812,13 @@ fn dispatch(
         Command::Preview {
             branch,
             revision,
+            drive,
             wait,
             json,
         } => preview::Ask {
             branch,
             revision,
+            drive,
             wait,
             json,
             host,
@@ -2987,9 +2994,9 @@ fn dispatch(
     }
 }
 
-/// A submit's `--drive`, held to a drive's form as weir's store holds it,
-/// so sluice and the store agree on it; refused with weir's words, which
-/// name the drive, before anything is read.
+/// A submit's or a preview's `--drive`, held to a drive's form as weir's
+/// store holds it, so sluice and the store agree on it; refused with weir's
+/// words, which name the drive, before anything is read.
 fn drive_id(drive: &str) -> std::result::Result<String, String> {
     weir_resident::store::DriveId::new(drive)
         .map(|id| id.as_str().to_owned())

@@ -483,6 +483,11 @@ pub enum Request {
         otel: crate::telemetry::Choices,
         branch: String,
         revision: String,
+        /// The drive the preview belongs to, as the command names it; none
+        /// where it names none
+        /// (`a-previews-drive-is-the-one-its-caller-names`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wait: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1265,6 +1270,7 @@ mod tests {
                 otel: Default::default(),
                 branch: "main".into(),
                 revision: "2eb676c".into(),
+                drive: Some("d1".into()),
                 wait: true,
                 json: true,
             },

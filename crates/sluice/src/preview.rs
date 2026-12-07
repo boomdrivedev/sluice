@@ -20,6 +20,9 @@ use crate::{Pause, CONFLICT, FAILED, LANDED, STOPPED};
 pub struct Ask<'a> {
     pub branch: String,
     pub revision: String,
+    /// The drive the preview belongs to, as its caller named it
+    /// (`a-previews-drive-is-the-one-its-caller-names`).
+    pub drive: Option<String>,
     /// Return once the command has ended, not once it has started.
     pub wait: bool,
     pub json: bool,
@@ -210,7 +213,7 @@ impl Ask<'_> {
         if existing.is_none() {
             let (place, preview) = {
                 let _lock = seams.state.wait_lock(&self.branch)?;
-                s.make_preview(&plan)?
+                s.make_preview(&plan, self.drive.as_deref())?
             };
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it
@@ -317,7 +320,11 @@ impl Ask<'_> {
         Ok(code)
     }
 
+    /// The preview of `revision` as it stands, each preview read up
+    /// recorded so first: after its command starts, at each look while
+    /// `--wait` waits, and before it prints.
     fn view(&self, s: &Sluice<'_>, revision: &Rev) -> Result<PreviewView> {
+        s.record_previews_up()?;
         let place = s
             .preview_of(revision)?
             .ok_or_else(|| anyhow::anyhow!("the preview of {revision} was released meanwhile"))?;
@@ -326,9 +333,11 @@ impl Ask<'_> {
     }
 }
 
-/// `sluice previews`: every preview on the host, with its state.
+/// `sluice previews`: every preview on the host, with its state, each
+/// read up recorded so before it lists.
 pub fn list(s: &Sluice<'_>, host: &dyn Host, json: bool, out: &mut dyn Write) -> Result<i32> {
     tell_dropped(out, json, &s.release_unusable_previews()?)?;
+    s.record_previews_up()?;
     let mut views = Vec::new();
     for place in s.seams().checkout.previews()? {
         let state = uncount(host, s, &place)?;

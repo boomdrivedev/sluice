@@ -457,6 +457,14 @@ pub struct PreviewPlace {
     pub failed: Option<String>,
     /// Its release failed, and how.
     pub release_failed: Option<ReleaseFailure>,
+    /// The drive it belongs to, as its first asking named it; none where
+    /// that named none (`a-previews-drive-is-the-one-its-caller-names`).
+    pub drive: Option<String>,
+    /// Its id, a UUID of version 4 made with its record; none for a record
+    /// an earlier sluice made.
+    pub id: Option<String>,
+    /// When sluice first read its command ended well; none until then.
+    pub up: Option<String>,
 }
 
 /// How the release of a place whose working copy was gone went.
@@ -588,14 +596,17 @@ pub trait Checkout {
 
     /// A preview named `name` holding exactly `rev`, made as a candidate's
     /// place is, with its caches and ports, and a name for each port; each of
-    /// `addresses` filled in with the names and ports. An address that names
-    /// a port `checkout` does not list is refused before anything is made. A
-    /// preview of that name that exists already is given back as it is.
+    /// `addresses` filled in with the names and ports. Its record keeps
+    /// `drive`, the drive its caller named, and an id made with it. An
+    /// address that names a port `checkout` does not list is refused before
+    /// anything is made. A preview of that name that exists already is given
+    /// back as it is, its drive and its id included.
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
+        drive: Option<&str>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -603,6 +614,11 @@ pub trait Checkout {
 
     /// The preview `name`'s command has started as `run`.
     fn preview_run(&self, name: &str, run: &RunHandle) -> Result<()>;
+
+    /// Keep `at` as when the preview `name` was first read up, once:
+    /// `true` where this kept it, `false` where its record holds an up
+    /// already. An error for a name that is no preview's.
+    fn preview_up(&self, name: &str, at: &str) -> Result<bool>;
 
     /// Every preview the repository holds.
     fn previews(&self) -> Result<Vec<PreviewPlace>>;

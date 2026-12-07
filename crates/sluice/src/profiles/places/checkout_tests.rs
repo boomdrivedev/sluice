@@ -1066,6 +1066,7 @@ fn ported_preview(p: &Places, rev: &Rev) -> (String, Place) {
             &name,
             rev,
             "main",
+            None,
             &ported(&["web"], &ports(1).to_string()),
             &BTreeMap::new(),
             "now",
@@ -1096,6 +1097,7 @@ fn a_preview_is_made_kept_apart_and_released() {
                 &name,
                 &rev(),
                 "bolt/x",
+                None,
                 &settings,
                 &urls,
                 "2026-10-14T09:00:00Z",
@@ -1133,6 +1135,7 @@ fn a_preview_is_made_kept_apart_and_released() {
                 &name,
                 &rev(),
                 "main",
+                None,
                 &ported(&["web"], &from.to_string()),
                 &BTreeMap::new(),
                 "later",
@@ -1169,6 +1172,173 @@ fn a_preview_is_made_kept_apart_and_released() {
     })
 }
 
+/// A preview's record, as the places profile keeps it.
+fn preview_record(repo: &Repo, name: &str) -> serde_json::Value {
+    let flat = format!("{}.json", name.replace('/', "%2F"));
+    let path = repo.common.join("sluice/.previews").join(flat);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Whether `id` is a UUID of version 4, hyphenated and in lower case.
+fn is_uuid_v4(id: &str) -> bool {
+    regex::Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        .unwrap()
+        .is_match(id)
+}
+
+/// A preview's record keeps the drive its caller named and an id of its
+/// own, a UUID of version 4, which no other preview's shares; a preview
+/// whose caller named no drive keeps none.
+#[test]
+fn a_preview_keeps_its_drive_and_an_id() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-drive");
+        let p = repo.places();
+        let settings = ported(&["web"], &ports(2).to_string());
+        let name = preview_name(&rev());
+        let (_, preview) = p
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                Some("d1"),
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
+            .unwrap();
+        assert_eq!(preview.drive.as_deref(), Some("d1"));
+        let id = preview.id.clone().expect("a preview has an id");
+        assert!(is_uuid_v4(&id), "{id}");
+        assert_eq!(preview.up, None);
+        let record = preview_record(&repo, &name);
+        assert_eq!(record["drive"], "d1");
+        assert_eq!(record["id"], id.as_str());
+        assert!(record.get("up").is_none(), "{record}");
+
+        let other = Rev::new("d00d000000000000000000000000000000000000");
+        let other_name = preview_name(&other);
+        let (_, second) = p
+            .preview(
+                &other_name,
+                &other,
+                "main",
+                None,
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
+            .unwrap();
+        assert_eq!(second.drive, None);
+        assert!(preview_record(&repo, &other_name).get("drive").is_none());
+        let second_id = second.id.expect("a preview has an id");
+        assert!(is_uuid_v4(&second_id), "{second_id}");
+        assert_ne!(second_id, id);
+        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&other_name, None, 3).unwrap();
+    })
+}
+
+/// A preview asked again, with another drive, is given back with the drive
+/// and the id it was made with.
+#[test]
+fn a_preview_asked_again_keeps_its_first_drive() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-drive-again");
+        let p = repo.places();
+        let settings = ported(&["web"], &ports(1).to_string());
+        let name = preview_name(&rev());
+        let (_, first) = p
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                Some("d1"),
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
+            .unwrap();
+        let (_, again) = p
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                Some("d2"),
+                &settings,
+                &BTreeMap::new(),
+                "later",
+            )
+            .unwrap();
+        assert_eq!(again.drive.as_deref(), Some("d1"));
+        assert_eq!(again.id, first.id);
+        assert_eq!(preview_record(&repo, &name)["drive"], "d1");
+        p.release_preview(&name, None, 3).unwrap();
+    })
+}
+
+/// A preview is recorded up once: the first `preview_up` keeps its time
+/// and a second keeps nothing; a name that is no preview's is an error.
+#[test]
+fn a_preview_is_recorded_up_once() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-up");
+        let p = repo.places();
+        let (name, _) = ported_preview(&p, &rev());
+        assert!(p.preview_up(&name, "2026-11-30T09:26:48Z").unwrap());
+        assert!(!p.preview_up(&name, "2026-11-30T09:30:00Z").unwrap());
+        let listed = p.previews().unwrap();
+        assert_eq!(listed[0].up.as_deref(), Some("2026-11-30T09:26:48Z"));
+        assert_eq!(preview_record(&repo, &name)["up"], "2026-11-30T09:26:48Z");
+        let e = p
+            .preview_up("preview/d00d00000000", "2026-11-30T09:26:48Z")
+            .unwrap_err();
+        assert!(
+            format!("{e:#}").contains("no preview preview/d00d00000000"),
+            "{e:#}"
+        );
+        p.release_preview(&name, None, 3).unwrap();
+    })
+}
+
+/// A preview's record that an earlier sluice wrote, with no drive, id or
+/// up, reads with none of them, and its up is kept all the same.
+#[test]
+fn an_earlier_preview_record_reads_with_no_id() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-earlier");
+        let p = repo.places();
+        let name = preview_name(&rev());
+        p.preview(
+            &name,
+            &rev(),
+            "main",
+            Some("d1"),
+            &ported(&["web"], &ports(1).to_string()),
+            &BTreeMap::new(),
+            "now",
+        )
+        .unwrap();
+        let mut earlier = preview_record(&repo, &name);
+        let fields = earlier.as_object_mut().unwrap();
+        fields.remove("drive");
+        fields.remove("id");
+        let flat = format!("{}.json", name.replace('/', "%2F"));
+        std::fs::write(
+            repo.common.join("sluice/.previews").join(flat),
+            earlier.to_string(),
+        )
+        .unwrap();
+        let listed = p.previews().unwrap();
+        assert_eq!(
+            (&listed[0].drive, &listed[0].id, &listed[0].up),
+            (&None, &None, &None)
+        );
+        assert!(p.preview_up(&name, "2026-11-30T09:26:48Z").unwrap());
+        p.release_preview(&name, None, 3).unwrap();
+    })
+}
+
 /// An address that names a port the policy does not list is refused before
 /// anything is made.
 #[test]
@@ -1182,6 +1352,7 @@ fn a_preview_naming_an_unlisted_port_is_refused() {
                 &name,
                 &rev(),
                 "main",
+                None,
                 &ported(&["web"], "41750"),
                 &addresses(&[("api", "https://{name.api}.localhost")]),
                 "now",
@@ -1233,7 +1404,15 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
         let settings = ported(&["web"], &ports(1).to_string());
         let name = preview_name(&rev());
         let (_, first) = p
-            .preview(&name, &rev(), "main", &settings, &BTreeMap::new(), "now")
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                None,
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
             .unwrap();
         let short = first.names["SLUICE_NAME_WEB"].clone();
         // Another revision's preview that took the same name.
@@ -1252,7 +1431,15 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
         p.release_preview(&name, None, 3).unwrap();
 
         let (_, again) = p
-            .preview(&name, &rev(), "main", &settings, &BTreeMap::new(), "now")
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                None,
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
             .unwrap();
         let long = &again.names["SLUICE_NAME_WEB"];
         assert_ne!(*long, short);
