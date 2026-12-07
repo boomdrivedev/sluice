@@ -312,12 +312,14 @@ impl Sluice<'_> {
     }
 
     /// Whether a preview on this host is one to drop, or comes to be one or
-    /// not as its command ends: its checkout gone, or its command failed,
-    /// timed out, lost or still running. These are what
-    /// [`Sluice::release_unusable_previews`] would take, read from the
-    /// previews' places and their runs alone, with no process started, so
-    /// an idle tick reads them. A preview up, waiting for room, kept as
-    /// failed, or held with its checkout in place is none.
+    /// not as its command ends, or is up and not recorded so: its checkout
+    /// gone, its command failed, timed out, lost or still running, or ended
+    /// well with no up on its record. These are what
+    /// [`Sluice::release_unusable_previews`] and
+    /// [`Sluice::record_previews_up`] would take, read from the previews'
+    /// places and their runs alone, with no process started, so an idle tick
+    /// reads them. A preview recorded up, waiting for room, kept as failed,
+    /// or held with its checkout in place is none.
     pub fn previews_in_play(&self) -> Result<bool> {
         for p in self.seams.checkout.previews()? {
             let held = p.release_failed.as_ref().is_some_and(|f| f.stopped);
@@ -333,10 +335,41 @@ impl Sluice<'_> {
             match self.seams.tests.progress(run)? {
                 Progress::Running | Progress::Lost => return Ok(true),
                 Progress::Finished(r) if r.timed_out || r.failed() => return Ok(true),
+                Progress::Finished(_) if p.up.is_none() => return Ok(true),
                 Progress::Finished(_) => {}
             }
         }
         Ok(false)
+    }
+
+    /// Record up, at the core's clock, each preview whose record holds a
+    /// run and no up and whose run ended with every check passed and none
+    /// timed out: the state that reads `up`. Whichever read sees it first
+    /// records it, and once (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`).
+    /// Each takes its branch's lock, never waiting for it: a preview whose
+    /// branch a round holds, or whose branch cannot be read, is left to a
+    /// later read. The names of the previews it recorded up.
+    pub fn record_previews_up(&self) -> Result<Vec<String>> {
+        let mut recorded = Vec::new();
+        for p in self.seams.checkout.previews()? {
+            if p.up.is_some() || p.failed.is_some() {
+                continue;
+            }
+            let Some(run) = &p.run else {
+                continue;
+            };
+            match self.seams.tests.progress(run)? {
+                Progress::Finished(r) if !r.timed_out && !r.failed() => {}
+                _ => continue,
+            }
+            let Some(_lock) = self.release_lock(&p.branch, false) else {
+                continue;
+            };
+            if self.seams.checkout.preview_up(&p.name, &self.now())? {
+                recorded.push(p.name);
+            }
+        }
+        Ok(recorded)
     }
 
     /// Release every preview nobody can use: one whose command failed,
@@ -488,4 +521,125 @@ pub fn shell_line(argv: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{DateTime, TimeZone, Utc};
+    use sluice_fakes::Fakes;
+    use sluice_seams::{Checkout, PreviewPlace, RunKind, State as _, Tests};
+
+    use crate::policy::POLICY_PATH;
+    use crate::{Clock, Seams, Sluice};
+
+    struct Noon;
+
+    impl Clock for Noon {
+        fn now(&self) -> DateTime<Utc> {
+            Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap()
+        }
+    }
+
+    const NOON: &str = "2026-11-30T12:00:00Z";
+
+    const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n\n\
+                          [preview]\ncommand = \"make preview\"\n";
+
+    /// A sluice over `f`'s seams.
+    fn sluice(f: &Fakes) -> Sluice<'_> {
+        let seams = Seams {
+            checkout: &f.checkout,
+            tests: &f.tests,
+            branch: &f.branch,
+            driver: &f.driver,
+            state: &f.state,
+        };
+        Sluice::new(seams, &Noon)
+    }
+
+    /// `main` landed with a preview table, and its preview made and its
+    /// command started, held running until the world completes it; the
+    /// preview's name.
+    fn started(f: &Fakes) -> String {
+        f.world.hold_runs(true);
+        let rev = f.world.init("main", &[(POLICY_PATH, POLICY), ("lib", "1")]);
+        let s = sluice(f);
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, None).unwrap();
+        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap();
+        made.name
+    }
+
+    fn listed(f: &Fakes, name: &str) -> PreviewPlace {
+        f.checkout
+            .previews()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+    }
+
+    /// A preview whose command ended well is recorded up at the core's
+    /// clock by the first read, and a second read records nothing.
+    #[test]
+    fn a_preview_read_up_is_recorded_once() {
+        let f = Fakes::new();
+        let name = started(&f);
+        let s = sluice(&f);
+        assert!(s.record_previews_up().unwrap().is_empty(), "still running");
+        f.world.complete_all();
+        assert_eq!(s.record_previews_up().unwrap(), std::slice::from_ref(&name));
+        assert_eq!(listed(&f, &name).up.as_deref(), Some(NOON));
+        assert!(s.record_previews_up().unwrap().is_empty());
+    }
+
+    /// A preview up and not recorded so is in play, so the host's tick
+    /// takes a pass that records it.
+    #[test]
+    fn a_preview_up_and_not_recorded_is_in_play() {
+        let f = Fakes::new();
+        started(&f);
+        f.world.complete_all();
+        assert!(sluice(&f).previews_in_play().unwrap());
+    }
+
+    /// A preview recorded up is not in play.
+    #[test]
+    fn a_recorded_preview_is_not_in_play() {
+        let f = Fakes::new();
+        started(&f);
+        f.world.complete_all();
+        let s = sluice(&f);
+        s.record_previews_up().unwrap();
+        assert!(!s.previews_in_play().unwrap());
+    }
+
+    /// A preview whose command failed is never recorded up.
+    #[test]
+    fn a_failed_preview_is_never_recorded_up() {
+        let f = Fakes::new();
+        f.world.preview_fails(true);
+        let name = started(&f);
+        f.world.complete_all();
+        let s = sluice(&f);
+        assert!(s.record_previews_up().unwrap().is_empty());
+        assert_eq!(listed(&f, &name).up, None);
+        assert!(s.previews_in_play().unwrap(), "in play to be released");
+    }
+
+    /// A preview whose branch a round holds is left to a later read.
+    #[test]
+    fn a_preview_whose_branch_is_held_is_left_to_a_later_read() {
+        let f = Fakes::new();
+        let name = started(&f);
+        f.world.complete_all();
+        let s = sluice(&f);
+        let lock = f.state.lock("main").unwrap().expect("the branch is free");
+        assert!(s.record_previews_up().unwrap().is_empty());
+        assert_eq!(listed(&f, &name).up, None);
+        drop(lock);
+        assert_eq!(s.record_previews_up().unwrap(), [name]);
+    }
 }
