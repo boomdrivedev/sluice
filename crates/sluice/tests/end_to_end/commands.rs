@@ -1764,4 +1764,100 @@ mod reads {
             );
         });
     }
+
+    /// What sluice keeps of the repository in its git folder: every file
+    /// under each `sluice*` folder there, by its path.
+    fn sluice_state(d: &OnDisk) -> BTreeMap<String, Option<Vec<u8>>> {
+        let git = d.repo.dir().join(".git");
+        std::fs::read_dir(&git)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("sluice"))
+            })
+            .flat_map(|p| {
+                let top = p.file_name().unwrap().to_string_lossy().into_owned();
+                let mut found = files(&p)
+                    .into_iter()
+                    .map(|(k, v)| (format!("{top}/{k}"), v))
+                    .collect::<Vec<_>>();
+                found.push((top, None));
+                found
+            })
+            .collect()
+    }
+
+    /// A listing of previews and a wait start no queue
+    /// (`a-read-of-sluice-changes-nothing`): with `sluice host` running
+    /// and the repository in no index of its, `sluice previews` says that
+    /// the repository has no queue on this host and exits 0, `--json`
+    /// printing the empty list, and `sluice wait main` says that there is
+    /// nothing to wait for and exits 1. The host's index, sluice's state in
+    /// the repository, the hook of another sluice and the refs hold what
+    /// they held, and the host's log names no change of the repository. A
+    /// change, `sluice exec`, then starts its queue, and the listing is
+    /// answered as before.
+    #[test]
+    fn a_listing_or_a_wait_starts_no_queue() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-no-queue", POLICY);
+            let w = d.session("a");
+            let plain = support::folder(&kit, "e2e-no-queue-plain");
+            let _daemon = d.daemon(&plain);
+            let hooks = hooked(&d);
+            let index = d.client(&w).paths().index();
+            let (hooked, refs_before, state) = (files(&hooks), refs(&d), sluice_state(&d));
+            assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new());
+            const NONE: &str = "this repository has no queue on this host";
+
+            let mut c = d.command(&w);
+            c.args(["previews"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("no previews: {NONE}\n")
+            );
+            let mut c = d.command(&w);
+            c.args(["previews", "--json"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            let listed: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|e| panic!("{e}: {}", text(&out)));
+            assert_eq!(listed, serde_json::json!([]));
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(NONE),
+                "{}",
+                text(&out)
+            );
+            let mut c = d.command(&w);
+            c.args(["wait", "main", "--timeout", "1m"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(sluice::FAILED), "{}", text(&out));
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("nothing to wait for: {NONE}\n")
+            );
+
+            assert_eq!(index.list().unwrap(), Vec::<PathBuf>::new(), "a queue");
+            assert_eq!(sluice_state(&d), state, "a read made a queue's state");
+            assert!(state.is_empty(), "{state:?}");
+            assert_eq!(files(&hooks), hooked, "a read rewrote the hooks");
+            assert_eq!(refs(&d), refs_before, "a read moved a ref");
+            let log = std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default();
+            assert!(!log.contains(": change {"), "{log}");
+
+            let mut c = d.command(&w);
+            c.args(["exec", "main", "--", "true"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert_eq!(index.list().unwrap().len(), 1, "a change started no queue");
+            let mut c = d.command(&w);
+            c.args(["previews"]);
+            let out = d.output(c);
+            assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "no previews\n");
+        });
+    }
 }
