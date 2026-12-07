@@ -270,8 +270,6 @@ impl Marks {
         }
     }
 
-    /// Whether the reading that last ended ended at or after `asked` and
-    /// began after a command last told of a change, so it reads that change.
     /// Whether the reading that last ended began after a command last told
     /// of a change: no reading is owed to a read
     /// (`a-read-of-sluice-changes-nothing`).

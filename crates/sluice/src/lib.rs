@@ -6112,8 +6112,6 @@ fn delivering<'s, 'a>(
     }
 }
 
-/// Whether `branch`, at its revision, takes its work as pull requests
-/// (its policy's `pull_requests` table).
 /// The refusal of a branch that takes pull requests on records each host
 /// keeps, where `e` is one
 /// (`a-branch-in-each-hosts-own-files-takes-no-pull-requests`).
@@ -6261,8 +6259,6 @@ fn wait_command(id: u64, branch: &str) -> String {
     format!("sluice wait {id} --branch {branch}")
 }
 
-/// Why `--branch` beside `target`, a branch, is a command line sluice
-/// cannot read.
 /// Why `--pull-request` given a submission's number is a command line
 /// sluice cannot read: it names a pull request into a branch
 /// (`a-pull-requests-wait-is-named-by-its-number`).
