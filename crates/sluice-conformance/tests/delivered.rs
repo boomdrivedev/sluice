@@ -1,12 +1,14 @@
 //! An outcome's notice pushed into the session that submitted it, and each
-//! hand-over recorded on its carrier's word, confirming nothing
+//! hand-over recorded on its carrier's word as an event of its delivery's
+//! store, confirming nothing, the host's log saying where it reached
 //! (`a-notice-goes-to-the-submitting-session-alone`,
-//! `a-hand-over-confirms-nothing-by-itself`).
+//! `a-hand-over-confirms-nothing-by-itself`,
+//! `sluices-outcomes-are-events-of-its-store`).
 
 use sluice_conformance::{Harness, Rig, BRANCH};
-use sluice_core::line::Line;
+use sluice_core::deliveries::{StoreKey, StoreReader};
 use sluice_core::records::{Event, State};
-use sluice_seams::Written;
+use sluice_core::Collect;
 
 const PANE: &str = "herdr:w1:p2@/run/herdr.sock";
 
@@ -21,27 +23,39 @@ fn pending_lines(h: &Harness) -> Vec<(u64, String)> {
         .collect()
 }
 
-/// The `handed` lines of the branch's log, by submission, key, way and
-/// where each reached.
+/// The hand-overs the host's log says, by submission, key, way and where
+/// each reached.
 fn handed_lines(h: &Harness) -> Vec<(u64, String, String, String)> {
-    h.events()
-        .into_iter()
-        .filter_map(|e| match e {
-            Event::Handed { id, key, by, to } => Some((id, key, by, to)),
-            _ => None,
+    h.said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(" #")?;
+            let (id, rest) = rest.split_once(' ')?;
+            let (key, rest) = rest.split_once(": handed over by ")?;
+            let (by, to) = rest.split_once(", reaching ")?;
+            Some((id.parse().ok()?, key.into(), by.into(), to.into()))
         })
         .collect()
 }
 
-/// Whether the outcome under `key` is owed to `reader`, as weir reads it.
+/// Whether the outcome on the branch under `key`, as sluice prints it, is
+/// owed to `reader`, a worktree's branch, as weir reads the store.
 fn owed_to(h: &Harness, key: &str, reader: &str) -> bool {
     weir_delivery::pending(&h.deliveries(), "2026-10-11T09:00:00Z")
         .unwrap()
         .readers
         .iter()
-        .filter(|o| o.reader.as_str() == reader)
+        .filter(|o| StoreReader::read(o.reader.as_str()).is_some_and(|r| r.work == reader))
         .flat_map(|o| &o.deliveries)
-        .any(|d| d.delivery.key().as_str() == key)
+        .any(|d| {
+            StoreKey::read(d.delivery.key().as_str())
+                .is_some_and(|k| k.branch == BRANCH && k.printed() == key)
+        })
+}
+
+/// Whether the branch's log holds a `handed` line.
+fn handed_in_the_branchs_log(h: &Harness) -> bool {
+    h.events().iter().any(|e| matches!(e, Event::Handed { .. }))
 }
 
 /// herdr took the prompt: one hand-over by `notice`, and the outcome stays
@@ -67,6 +81,7 @@ fn a_notice_taken_into_the_pane_is_a_hand_over_that_confirms_nothing() {
         handed_lines(&h),
         [(one, key.clone(), "notice".to_string(), PANE.to_string())]
     );
+    assert!(!handed_in_the_branchs_log(&h));
     assert!(pending_lines(&h).is_empty());
     assert!(!h
         .events()
@@ -132,23 +147,11 @@ fn an_outcome_already_handed_over_is_not_pushed() {
     // `sluice inbox` hands it over first.
     let key = format!("{one}:landed");
     let s = h.sluice();
-    let state = s.seams().state;
-    let lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap()).unwrap();
-    assert!(line
-        .hand(
-            one,
-            &key,
-            "unit/a",
-            "inbox",
-            "/w/unit-a",
-            false,
-            "2026-10-11T09:05:00Z"
-        )
-        .unwrap());
-    let written = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(written, Written::Written(_)));
-    drop(lock);
+    let me = s.seams().driver.session(&h.place("unit/a")).unwrap().from;
+    let owed = s.owed(&me, Collect::All).unwrap();
+    assert_eq!(owed.outcomes.len(), 1);
+    owed.hand("inbox", "/w/unit-a", false).unwrap();
+    drop(s);
 
     h.settle();
     assert_eq!(h.delivered_to("agent-a").len(), 1, "pushed no more");
@@ -157,10 +160,12 @@ fn an_outcome_already_handed_over_is_not_pushed() {
     assert!(pending_lines(&h).is_empty());
 }
 
-/// Each hand-over is one `handed` line naming the submission, the key, the
-/// way and where it reached.
+/// Each hand-over is one line of the host's log naming the submission,
+/// the key, the way and where it reached; the branch's log holds no
+/// `handed` line, and no event of the store holds where it reached.
 ///
-/// satisfies: `a-hand-over-confirms-nothing-by-itself`
+/// satisfies: `a-hand-over-confirms-nothing-by-itself`,
+/// `sluices-outcomes-are-events-of-its-store`
 #[test]
 fn the_log_says_where_each_hand_over_reached() {
     let h = Harness::bolt();
@@ -190,6 +195,14 @@ fn the_log_says_where_each_hand_over_reached() {
             ),
         ]
     );
+    assert!(!handed_in_the_branchs_log(&h));
+    for n in h.deliveries() {
+        let spelled = weir_delivery::json::write(&n.event);
+        assert!(
+            !spelled.contains(PANE) && !spelled.contains("agent-b"),
+            "{spelled}"
+        );
+    }
 }
 
 /// satisfies: `a-notice-goes-to-the-submitting-session-alone`,
@@ -221,6 +234,7 @@ fn of_two_tested_together_only_the_blamed_ones_session_hears_of_the_failure() {
 /// outcome no carrier takes (`a-submission-by-name-is-the-branchs-own-work`).
 mod by_name {
     use sluice_conformance::{Harness, Rig, BRANCH};
+    use sluice_core::deliveries::StoreKey;
     use sluice_core::line::Line;
     use sluice_core::records::{submission_file, Event, State};
 
@@ -248,11 +262,12 @@ mod by_name {
             .collect()
     }
 
-    /// No delivery of `id`'s is among the branch's records.
+    /// No delivery of `id`'s is in the store.
     fn no_delivery(h: &Harness, id: u64) -> bool {
-        let prefix = format!("{id}:");
-        !h.deliveries().iter().any(|r| match r {
-            weir_delivery::Record::Delivery(d) => d.key().as_str().starts_with(&prefix),
+        !h.deliveries().iter().any(|n| match &n.event {
+            weir_delivery::Event::Delivery(d) => {
+                StoreKey::read(d.key().as_str()).is_some_and(|k| k.branch == BRANCH && k.id == id)
+            }
             _ => false,
         })
     }

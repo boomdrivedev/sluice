@@ -1,5 +1,379 @@
 // Written by `weir schema gen` from versions 1, 2, 3 and 4 of the store's schema. Do not edit it by hand.
+#![allow(dead_code, missing_docs, clippy::all, clippy::pedantic, clippy::nursery)]
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+/// The number of each version of the schema, in order.
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4];
+/// The name `v<N>.<Name>` of each event or body, by version and
+/// then by name.
+pub const NAMES: &[&str] = &[
+    "v1.Blamed",
+    "v1.Combined",
+    "v1.Judged",
+    "v1.Landed",
+    "v1.Submitted",
+    "v2.PreviewEnded",
+    "v2.PreviewStarted",
+    "v2.PreviewUp",
+    "v3.PreviewAsked",
+    "v3.PreviewDeclined",
+    "v3.PreviewStopAsked",
+    "v4.Confirmation",
+    "v4.Delivery",
+    "v4.Handover",
+    "v4.Known",
+];
+/// The text of each version's files.
+const SCHEMA: &[::weir_instance::Version<'static>] = &[
+    v1::SCHEMA,
+    v2::SCHEMA,
+    v3::SCHEMA,
+    v4::SCHEMA,
+];
+/// Holds `args` to the file of `name`, `v<N>.<Name>`, as weir's one
+/// check does: every limit and format of the file, with the
+/// version's own shared definitions, fetching nothing.
+pub fn check(
+    name: &str,
+    args: &::serde_json::Value,
+) -> ::std::result::Result<(), ::weir_instance::Refused> {
+    ::weir_instance::check(SCHEMA, name, args)
+}
+/// Each event of each version: `<Name>` in the lowest version that
+/// holds `<Name>`, and `V<N><Name>` in each later version `<N>`.
+#[derive(Clone, Debug)]
+pub enum Event {
+    Blamed(v1::Blamed),
+    Combined(v1::Combined),
+    Judged(v1::Judged),
+    Landed(v1::Landed),
+    Submitted(v1::Submitted),
+    PreviewEnded(v2::PreviewEnded),
+    PreviewStarted(v2::PreviewStarted),
+    PreviewUp(v2::PreviewUp),
+    PreviewAsked(v3::PreviewAsked),
+    PreviewDeclined(v3::PreviewDeclined),
+    PreviewStopAsked(v3::PreviewStopAsked),
+    Confirmation(v4::Confirmation),
+    Delivery(v4::Delivery),
+    Handover(v4::Handover),
+    Known(v4::Known),
+}
+impl ::std::convert::From<v1::Blamed> for Event {
+    fn from(event: v1::Blamed) -> Self {
+        Event::Blamed(event)
+    }
+}
+impl ::std::convert::From<v1::Combined> for Event {
+    fn from(event: v1::Combined) -> Self {
+        Event::Combined(event)
+    }
+}
+impl ::std::convert::From<v1::Judged> for Event {
+    fn from(event: v1::Judged) -> Self {
+        Event::Judged(event)
+    }
+}
+impl ::std::convert::From<v1::Landed> for Event {
+    fn from(event: v1::Landed) -> Self {
+        Event::Landed(event)
+    }
+}
+impl ::std::convert::From<v1::Submitted> for Event {
+    fn from(event: v1::Submitted) -> Self {
+        Event::Submitted(event)
+    }
+}
+impl ::std::convert::From<v2::PreviewEnded> for Event {
+    fn from(event: v2::PreviewEnded) -> Self {
+        Event::PreviewEnded(event)
+    }
+}
+impl ::std::convert::From<v2::PreviewStarted> for Event {
+    fn from(event: v2::PreviewStarted) -> Self {
+        Event::PreviewStarted(event)
+    }
+}
+impl ::std::convert::From<v2::PreviewUp> for Event {
+    fn from(event: v2::PreviewUp) -> Self {
+        Event::PreviewUp(event)
+    }
+}
+impl ::std::convert::From<v3::PreviewAsked> for Event {
+    fn from(event: v3::PreviewAsked) -> Self {
+        Event::PreviewAsked(event)
+    }
+}
+impl ::std::convert::From<v3::PreviewDeclined> for Event {
+    fn from(event: v3::PreviewDeclined) -> Self {
+        Event::PreviewDeclined(event)
+    }
+}
+impl ::std::convert::From<v3::PreviewStopAsked> for Event {
+    fn from(event: v3::PreviewStopAsked) -> Self {
+        Event::PreviewStopAsked(event)
+    }
+}
+impl ::std::convert::From<v4::Confirmation> for Event {
+    fn from(event: v4::Confirmation) -> Self {
+        Event::Confirmation(event)
+    }
+}
+impl ::std::convert::From<v4::Delivery> for Event {
+    fn from(event: v4::Delivery) -> Self {
+        Event::Delivery(event)
+    }
+}
+impl ::std::convert::From<v4::Handover> for Event {
+    fn from(event: v4::Handover) -> Self {
+        Event::Handover(event)
+    }
+}
+impl ::std::convert::From<v4::Known> for Event {
+    fn from(event: v4::Known) -> Self {
+        Event::Known(event)
+    }
+}
+impl Event {
+    /// The name `v<N>.<Name>` of each event, by version and then by
+    /// name.
+    pub const NAMES: &'static [&'static str] = self::NAMES;
+    /// The event's name, `v<N>.<Name>`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Event::Blamed(_) => "v1.Blamed",
+            Event::Combined(_) => "v1.Combined",
+            Event::Judged(_) => "v1.Judged",
+            Event::Landed(_) => "v1.Landed",
+            Event::Submitted(_) => "v1.Submitted",
+            Event::PreviewEnded(_) => "v2.PreviewEnded",
+            Event::PreviewStarted(_) => "v2.PreviewStarted",
+            Event::PreviewUp(_) => "v2.PreviewUp",
+            Event::PreviewAsked(_) => "v3.PreviewAsked",
+            Event::PreviewDeclined(_) => "v3.PreviewDeclined",
+            Event::PreviewStopAsked(_) => "v3.PreviewStopAsked",
+            Event::Confirmation(_) => "v4.Confirmation",
+            Event::Delivery(_) => "v4.Delivery",
+            Event::Handover(_) => "v4.Handover",
+            Event::Known(_) => "v4.Known",
+        }
+    }
+    /// The number of the event's version.
+    pub fn version(&self) -> u32 {
+        match self {
+            Event::Blamed(_) => 1,
+            Event::Combined(_) => 1,
+            Event::Judged(_) => 1,
+            Event::Landed(_) => 1,
+            Event::Submitted(_) => 1,
+            Event::PreviewEnded(_) => 2,
+            Event::PreviewStarted(_) => 2,
+            Event::PreviewUp(_) => 2,
+            Event::PreviewAsked(_) => 3,
+            Event::PreviewDeclined(_) => 3,
+            Event::PreviewStopAsked(_) => 3,
+            Event::Confirmation(_) => 4,
+            Event::Delivery(_) => 4,
+            Event::Handover(_) => 4,
+            Event::Known(_) => 4,
+        }
+    }
+    /// The event's arguments, the JSON its type writes: null where
+    /// its type could not write it, which its check refuses.
+    pub fn args(&self) -> ::serde_json::Value {
+        let written = match self {
+            Event::Blamed(event) => ::serde_json::to_value(event),
+            Event::Combined(event) => ::serde_json::to_value(event),
+            Event::Judged(event) => ::serde_json::to_value(event),
+            Event::Landed(event) => ::serde_json::to_value(event),
+            Event::Submitted(event) => ::serde_json::to_value(event),
+            Event::PreviewEnded(event) => ::serde_json::to_value(event),
+            Event::PreviewStarted(event) => ::serde_json::to_value(event),
+            Event::PreviewUp(event) => ::serde_json::to_value(event),
+            Event::PreviewAsked(event) => ::serde_json::to_value(event),
+            Event::PreviewDeclined(event) => ::serde_json::to_value(event),
+            Event::PreviewStopAsked(event) => ::serde_json::to_value(event),
+            Event::Confirmation(event) => ::serde_json::to_value(event),
+            Event::Delivery(event) => ::serde_json::to_value(event),
+            Event::Handover(event) => ::serde_json::to_value(event),
+            Event::Known(event) => ::serde_json::to_value(event),
+        };
+        written.unwrap_or(::serde_json::Value::Null)
+    }
+    /// Holds the event's arguments to its version.
+    pub fn check(&self) -> ::std::result::Result<(), ::weir_instance::Refused> {
+        self::check(self.name(), &self.args())
+    }
+    /// Reads the event of `name` from its arguments, only once they
+    /// pass its check: a name of no event is refused, and so are
+    /// arguments the check refuses, as it refuses them.
+    pub fn read(
+        name: &str,
+        args: ::serde_json::Value,
+    ) -> ::std::result::Result<Event, ::weir_instance::Refused> {
+        self::check(name, &args)?;
+        let unread = || ::weir_instance::Refused::Unread {
+            name: name.to_string(),
+        };
+        match name {
+            "v1.Blamed" => {
+                ::serde_json::from_value(args).map(Event::Blamed).map_err(|_| unread())
+            }
+            "v1.Combined" => {
+                ::serde_json::from_value(args).map(Event::Combined).map_err(|_| unread())
+            }
+            "v1.Judged" => {
+                ::serde_json::from_value(args).map(Event::Judged).map_err(|_| unread())
+            }
+            "v1.Landed" => {
+                ::serde_json::from_value(args).map(Event::Landed).map_err(|_| unread())
+            }
+            "v1.Submitted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::Submitted)
+                    .map_err(|_| unread())
+            }
+            "v2.PreviewEnded" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewEnded)
+                    .map_err(|_| unread())
+            }
+            "v2.PreviewStarted" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewStarted)
+                    .map_err(|_| unread())
+            }
+            "v2.PreviewUp" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewUp)
+                    .map_err(|_| unread())
+            }
+            "v3.PreviewAsked" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewAsked)
+                    .map_err(|_| unread())
+            }
+            "v3.PreviewDeclined" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewDeclined)
+                    .map_err(|_| unread())
+            }
+            "v3.PreviewStopAsked" => {
+                ::serde_json::from_value(args)
+                    .map(Event::PreviewStopAsked)
+                    .map_err(|_| unread())
+            }
+            "v4.Confirmation" => {
+                ::serde_json::from_value(args)
+                    .map(Event::Confirmation)
+                    .map_err(|_| unread())
+            }
+            "v4.Delivery" => {
+                ::serde_json::from_value(args).map(Event::Delivery).map_err(|_| unread())
+            }
+            "v4.Handover" => {
+                ::serde_json::from_value(args).map(Event::Handover).map_err(|_| unread())
+            }
+            "v4.Known" => {
+                ::serde_json::from_value(args).map(Event::Known).map_err(|_| unread())
+            }
+            _ => {
+                Err(::weir_instance::Refused::Unknown {
+                    name: name.to_string(),
+                })
+            }
+        }
+    }
+    /// LiveStore's input of the event, only once it passes its check.
+    pub fn input(
+        &self,
+    ) -> ::std::result::Result<
+        ::livestore_schema::EventInput,
+        ::weir_instance::Refused,
+    > {
+        self.check()?;
+        Ok(
+            match self {
+                Event::Blamed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Combined(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Judged(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Landed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Submitted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewEnded(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewStarted(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewUp(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewAsked(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewDeclined(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::PreviewStopAsked(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Confirmation(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Delivery(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Handover(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::Known(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+            },
+        )
+    }
+}
+impl ::std::cmp::PartialEq for Event {
+    fn eq(&self, other: &Self) -> bool {
+        self.name() == other.name() && self.args() == other.args()
+    }
+}
+impl ::std::cmp::Eq for Event {}
+impl ::serde::Serialize for Event {
+    fn serialize<S: ::serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> ::std::result::Result<S::Ok, S::Error> {
+        use ::serde::ser::SerializeStruct;
+        let mut form = serializer.serialize_struct("Event", 2)?;
+        form.serialize_field("name", self.name())?;
+        form.serialize_field("args", &self.args())?;
+        form.end()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for Event {
+    fn deserialize<D: ::serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> ::std::result::Result<Self, D::Error> {
+        #[derive(::serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Form {
+            name: ::std::string::String,
+            args: ::serde_json::Value,
+        }
+        let form = Form::deserialize(deserializer)?;
+        Event::read(&form.name, form.args).map_err(::serde::de::Error::custom)
+    }
+}

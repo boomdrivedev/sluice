@@ -491,14 +491,16 @@ fn a_held_landing_is_owed_to_its_submitter() {
         h.step();
     }
     let key = format!("{one}:refused");
-    let s = h.sluice();
-    let line =
-        sluice_core::line::Line::load(BRANCH, s.seams().state.read(BRANCH).unwrap()).unwrap();
-    let owed: Vec<&weir_delivery::Delivery> = line
-        .deliveries()
+    let events = h.deliveries();
+    let owed: Vec<&weir_delivery::Delivery> = events
         .iter()
-        .filter_map(|r| match r {
-            weir_delivery::Record::Delivery(d) if d.key().as_str() == key => Some(d),
+        .filter_map(|n| match &n.event {
+            weir_delivery::Event::Delivery(d)
+                if sluice_core::deliveries::StoreKey::read(d.key().as_str())
+                    .is_some_and(|k| k.branch == BRANCH && k.printed() == key) =>
+            {
+                Some(d)
+            }
             _ => None,
         })
         .collect();
@@ -514,7 +516,7 @@ fn a_held_landing_is_owed_to_its_submitter() {
             .iter()
             .map(|r| r.as_str())
             .collect::<Vec<_>>(),
-        ["unit/a"],
+        ["this-repository:unit/a"],
         "owed to its work"
     );
     let told = h.delivered_to("agent-a");

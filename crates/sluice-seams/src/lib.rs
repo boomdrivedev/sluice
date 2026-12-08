@@ -2036,6 +2036,30 @@ pub trait Deliveries {
     fn say(&self, line: &str);
 }
 
+/// A reference to deliveries is deliveries, so the core's adapter of one
+/// drive takes the binding's by reference and a test's by value.
+impl<T: Deliveries + ?Sized> Deliveries for &T {
+    fn kept(&self) -> Result<Vec<String>> {
+        (**self).kept()
+    }
+
+    fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>> {
+        (**self).read(drive)
+    }
+
+    fn add(&self, drive: &str, events: &[StoreEvent]) -> Result<()> {
+        (**self).add(drive, events)
+    }
+
+    fn hold<'a>(&'a self, drive: &str) -> Box<dyn Guard + 'a> {
+        (**self).hold(drive)
+    }
+
+    fn say(&self, line: &str) {
+        (**self).say(line)
+    }
+}
+
 /// The deliveries of a binding that keeps no store: a process other than
 /// `sluice host`, which alone opens a drive's store
 /// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). It keeps

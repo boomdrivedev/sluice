@@ -33,19 +33,20 @@ const NAMES: [(&str, &str); 4] = [
     ("Known", v4::Known::NAME),
 ];
 
-/// The deliveries of the stores `stores` keeps.
+/// The deliveries of the stores `stores` keeps, held one act at a time by
+/// the stores' holds, which every binding of the host process shares.
 pub struct StoreDeliveries {
     stores: Arc<Stores>,
     /// The drives whose deliveries are held, and the wait for a hold to be
-    /// let go.
+    /// let go: the stores' own.
     holds: Arc<(Mutex<BTreeSet<String>>, Condvar)>,
 }
 
 impl StoreDeliveries {
     pub fn new(stores: Arc<Stores>) -> StoreDeliveries {
         StoreDeliveries {
+            holds: stores.holds.clone(),
             stores,
-            holds: Arc::default(),
         }
     }
 }

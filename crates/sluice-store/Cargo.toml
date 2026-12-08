@@ -22,6 +22,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 weir-resident.workspace = true
 weir-attach.workspace = true
+# The check of an event against its version, which the Rust that weir's
+# generator writes calls.
+weir-instance.workspace = true
 
 [dev-dependencies]
 sluice-fakes = { path = "../sluice-fakes" }

@@ -6,10 +6,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{Contested, Formed, HostCopy, Rev, Session, Submitter};
 
+use crate::deliveries::{confirmed_line, store_name, DriveStore, StoreReader};
 use crate::line::Line;
 use crate::order::{self, Entry};
 use crate::overview::{after_landed, BranchView};
@@ -697,6 +698,7 @@ impl Sluice<'_> {
             ids.push(self.seams.state.allocate_id(&req.branch)?);
         }
         let ids = std::cell::RefCell::new(ids);
+        let acted = std::cell::RefCell::new(Vec::new());
         let now = self.now();
         let _lock = self.seams.state.wait_lock(&req.branch)?;
         let accepted = self.update(&req.branch, |l| {
@@ -711,19 +713,28 @@ impl Sluice<'_> {
                 *ids.borrow_mut() = again;
             }
             let ids = ids.borrow();
+            let mut acted = acted.borrow_mut();
+            acted.clear();
             let mut accepted = Vec::new();
             // The act's heads, named by its first, where it has several.
             let act = (ids.len() > 1).then(|| ids[0]);
             for (k, ((&id, session), head)) in ids.iter().zip(&sessions).zip(&submitted).enumerate()
             {
                 let subject = req.subjects.get(k).cloned();
-                accepted.push(admit(l, req, id, act, session, head, subject, &now));
+                accepted.push(admit(
+                    l, req, id, act, session, head, subject, &now, &mut acted,
+                ));
             }
             // A held landing whose submission a later one from its place
             // withdrew goes with it, so nothing pushes it.
             l.drop_left_landing();
             Ok(accepted)
         })?;
+        // Once the submit's write stands, each blame or conflict it
+        // withdrew is confirmed for its reader, who acted on it.
+        for withdrawn in acted.into_inner() {
+            self.confirm_resubmitted(&req.branch, &withdrawn);
+        }
         let accepted = accepted
             .into_iter()
             .zip(warnings)
@@ -1768,9 +1779,68 @@ pub fn kept_out_warning(branch: &str, task: &str) -> String {
     )
 }
 
+/// A blame or a conflict that a submit from its worktree withdrew: its
+/// reader acted on it by submitting again, which confirms it (5, 67).
+struct ActedOn {
+    id: u64,
+    /// Its key as sluice prints it, `<id>:<outcome>`.
+    key: String,
+    /// Its reader's work, the worktree's branch.
+    reader: String,
+    /// The drive whose store holds its delivery.
+    drive: String,
+}
+
+impl Sluice<'_> {
+    /// Commit, in the store of `withdrawn`'s drive and under its hold, its
+    /// reader's confirmation of the blame or conflict a submit on `branch`
+    /// withdrew, with weir's `confirm`, and say it on the host's log naming
+    /// `resubmission` as who confirmed; one at or before the reader's
+    /// position adds nothing. A commit that fails is said there and leaves
+    /// the outcome owed (`sluices-outcomes-are-events-of-its-store`).
+    fn confirm_resubmitted(&self, branch: &str, withdrawn: &ActedOn) {
+        let deliveries = self.seams.deliveries;
+        let repository = self.peer.repository.as_str();
+        let _hold = deliveries.hold(&withdrawn.drive);
+        let store = DriveStore::new(deliveries, &withdrawn.drive);
+        let key = format!("{repository}:{branch}:{}", withdrawn.key);
+        let reader = StoreReader::of(repository, &withdrawn.reader).to_string();
+        let now = self.now();
+        let confirmed = store.events().and_then(|events| {
+            match weir_delivery::confirm(&events, &key, &reader, &now)
+                .map_err(|refused| anyhow!("weir refuses its confirmation: {refused}"))?
+            {
+                weir_delivery::Confirmed::Add(add) => store.commit(&add).map(|()| true),
+                weir_delivery::Confirmed::AlreadyConfirmed(_) => Ok(false),
+            }
+        });
+        match confirmed {
+            Ok(true) => deliveries.say(&confirmed_line(
+                repository,
+                branch,
+                withdrawn.id,
+                &withdrawn.key,
+                &withdrawn.reader,
+                "resubmission",
+            )),
+            Ok(false) => {}
+            Err(e) => deliveries.say(&format!(
+                "{repository}: {branch} #{} {}: the resubmission's confirmation for {} is not \
+                 recorded in {}, so it stays owed: {e:#}",
+                withdrawn.id,
+                withdrawn.key,
+                withdrawn.reader,
+                store_name(&withdrawn.drive)
+            )),
+        }
+    }
+}
+
 /// Withdraw the earlier submissions from `session`'s place and queue the
 /// head it submits, `submitted`, as submission `id`, in `l`, keeping its
-/// `subject` (`a-new-submission-from-a-place-withdraws-its-earlier-entry`).
+/// `subject` (`a-new-submission-from-a-place-withdraws-its-earlier-entry`);
+/// each blame or conflict it withdraws goes into `acted`, to be confirmed
+/// once the write stands.
 #[allow(clippy::too_many_arguments)]
 fn admit(
     l: &mut Line,
@@ -1781,6 +1851,7 @@ fn admit(
     submitted: &SubmittedHead,
     subject: Option<String>,
     now: &str,
+    acted: &mut Vec<ActedOn>,
 ) -> Accepted {
     let mine: Vec<u64> = l
         .subs
@@ -1790,17 +1861,18 @@ fn admit(
         .collect();
     let attempt = l.from_worktree(&session.from.worktree) as u32 + 1;
     let mut withdrew = Vec::new();
-    let mut acted_on = Vec::new();
     for &old in &mine {
         let s = l.sub_mut(old);
         if !s.state.is_final() && s.state != State::Landing {
             // A blame or a conflict submitted again is its reader acting on
             // it, which confirms it.
             if matches!(s.state, State::Failed | State::Conflict) {
-                acted_on.extend(
-                    s.notification()
-                        .map(|key| (old, key, s.from.worktree.clone())),
-                );
+                acted.extend(s.notification().map(|key| ActedOn {
+                    id: old,
+                    key,
+                    reader: s.from.worktree.clone(),
+                    drive: crate::deliveries::drive_of(s).to_owned(),
+                }));
             }
             s.state = State::Withdrawn;
             s.withdrawn = Some(Withdrawal {
@@ -1820,9 +1892,6 @@ fn admit(
                 handed_over_to: None,
             },
         );
-    }
-    for (old, key, reader) in acted_on {
-        l.confirm_resubmitted(old, &key, &reader, now);
     }
     l.subs.insert(
         id,
@@ -1923,6 +1992,8 @@ mod tests {
         /// The results log as each branch's gate reads it, each a branch
         /// with records.
         results: RefCell<BTreeMap<String, Vec<u8>>>,
+        /// The stores of the host's drives, the fakes' in memory.
+        stores: sluice_fakes::Fakes,
     }
 
     impl Host {
@@ -1965,7 +2036,7 @@ mod tests {
                 branch: self,
                 driver: self,
                 state: self,
-                deliveries: &sluice_seams::NoStores,
+                deliveries: &self.stores.deliveries,
             };
             Sluice::new(seams, &Noon)
         }
@@ -2382,27 +2453,48 @@ mod tests {
         }
     }
 
-    /// The delivery of submission `id`'s outcome under `key`, owed to
-    /// `reader`, among the records' deliveries, as a round records it.
+    /// The repository a test's sluice names, `Peer::default()`'s.
+    const REPO: &str = "this-repository";
+
+    /// `local`'s store of the host's drives.
+    fn store(h: &Host) -> crate::deliveries::DriveStore<&sluice_fakes::FakeDeliveries> {
+        crate::deliveries::DriveStore::new(&h.stores.deliveries, crate::deliveries::LOCAL)
+    }
+
+    /// The events weir's call `call` gives over `local`'s store, added
+    /// there.
+    fn add_to(
+        h: &Host,
+        call: impl FnOnce(&[weir_delivery::Numbered]) -> Vec<weir_delivery::Event>,
+    ) {
+        let store = store(h);
+        let added = call(&store.events().unwrap());
+        store.commit(&added).unwrap();
+    }
+
+    /// The delivery of the outcome under `key` on `branch`, owed to
+    /// `reader`, in `local`'s store, as a round records it.
+    fn owe_on(h: &Host, branch: &str, key: &str, reader: &str) {
+        add_to(h, |held| {
+            match weir_delivery::record(
+                held,
+                &format!("{REPO}:{branch}:{key}"),
+                "[sluice] an outcome.",
+                &[&format!("{REPO}:{reader}")],
+                "2026-10-23T11:00:00Z",
+                168 * 3600,
+            )
+            .unwrap()
+            {
+                weir_delivery::Recorded::Add(d) => vec![d.into()],
+                weir_delivery::Recorded::Held { .. } => panic!("{key} recorded twice"),
+            }
+        });
+    }
+
+    /// The delivery of the outcome under `key` on `main`, owed to `reader`.
     fn owe(h: &Host, key: &str, reader: &str) {
-        let mut records = h.records.borrow_mut();
-        let file = records
-            .files
-            .entry(crate::records::DELIVERIES_FILE.into())
-            .or_default();
-        let held = weir_delivery::json::read_lines(std::str::from_utf8(file).unwrap()).unwrap();
-        let weir_delivery::Recorded::Add(add) = weir_delivery::record(
-            &held,
-            key,
-            "[sluice] an outcome.",
-            &[reader],
-            "2026-10-23T11:00:00Z",
-            168 * 3600,
-        )
-        .unwrap() else {
-            panic!("{key} recorded twice");
-        };
-        file.extend(weir_delivery::json::write_lines(&add).into_bytes());
+        owe_on(h, BRANCH, key, reader);
     }
 
     /// `s` kept among the live records, and, decided, its outcome owed to
@@ -2457,60 +2549,58 @@ mod tests {
         keep(&h, &decided(2, "unit-a", State::Queued));
         keep(&h, &decided(3, "unit-a", State::Testing));
         keep_owed(&h, &decided(4, "unit-a", State::Failed));
-        {
-            let mut records = h.records.borrow_mut();
-            let file = records
-                .files
-                .get_mut(crate::records::DELIVERIES_FILE)
-                .unwrap();
-            let held = weir_delivery::json::read_lines(std::str::from_utf8(file).unwrap()).unwrap();
-            let weir_delivery::Confirmed::Add(add) =
-                weir_delivery::confirm(&held, "4:failed", "unit-a", "2026-10-23T11:30:00Z")
-                    .unwrap()
-            else {
-                panic!("confirmed before");
-            };
-            file.extend(weir_delivery::json::write_lines(&add).into_bytes());
-        }
+        position_at(&h, "4:failed", "unit-a");
         assert!(found(&h, "unit-a").is_empty());
     }
 
-    /// Add `records` to the branch's live deliveries, as a write does.
-    fn add_records(
-        h: &Host,
-        add: impl FnOnce(&[weir_delivery::Record]) -> Vec<weir_delivery::Record>,
-    ) {
-        let mut records = h.records.borrow_mut();
-        let file = records
-            .files
-            .entry(crate::records::DELIVERIES_FILE.into())
-            .or_default();
-        let held = weir_delivery::json::read_lines(std::str::from_utf8(file).unwrap()).unwrap();
-        let added = add(&held);
-        file.extend(weir_delivery::json::write_lines(&added).into_bytes());
-    }
-
-    /// `reader`'s confirmation of the delivery under `key`, moving its
-    /// position there.
+    /// `reader`'s confirmation of the delivery under `key` on `main`,
+    /// moving its position there.
     fn position_at(h: &Host, key: &str, reader: &str) {
-        add_records(h, |held| {
-            match weir_delivery::confirm(held, key, reader, "2026-10-23T11:30:00Z").unwrap() {
+        let (key, reader) = (format!("{REPO}:{BRANCH}:{key}"), format!("{REPO}:{reader}"));
+        add_to(h, |held| {
+            match weir_delivery::confirm(held, &key, &reader, "2026-10-23T11:30:00Z").unwrap() {
                 weir_delivery::Confirmed::Add(add) => add,
                 weir_delivery::Confirmed::AlreadyConfirmed(_) => Vec::new(),
             }
         });
     }
 
-    /// The delivery under `key` handed to `reader` by the round's notice.
+    /// The delivery under `key` on `main` handed to `reader` by the
+    /// round's notice.
     fn handed_over(h: &Host, key: &str, reader: &str) {
-        add_records(h, |held| {
-            match weir_delivery::deliver(held, key, reader, "notice", "2026-10-23T11:01:00Z", false)
-                .unwrap()
+        let (key, reader) = (format!("{REPO}:{BRANCH}:{key}"), format!("{REPO}:{reader}"));
+        add_to(h, |held| {
+            match weir_delivery::deliver(
+                held,
+                &key,
+                &reader,
+                "notice",
+                "2026-10-23T11:01:00Z",
+                false,
+            )
+            .unwrap()
             {
                 weir_delivery::Delivered::Add(add) => add,
                 weir_delivery::Delivered::AlreadyConfirmed(_) => Vec::new(),
             }
         });
+    }
+
+    /// The ways the delivery under `key` on `main` was handed over, in
+    /// order.
+    fn handed(h: &Host, key: &str) -> Vec<String> {
+        let key = format!("{REPO}:{BRANCH}:{key}");
+        store(h)
+            .events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|n| match n.event {
+                weir_delivery::Event::Handover(o) if o.key.as_str() == key => {
+                    Some(o.by.to_string())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn found_new(h: &Host, worktree: &str) -> Vec<u64> {
@@ -2519,11 +2609,11 @@ mod tests {
         owed.outcomes.iter().map(|o| o.submission.id).collect()
     }
 
-    /// `a-reader-keeps-its-own-position@d51065348f25`: a folder's reader is
-    /// owed each delivery naming it that lies past the position sluice
-    /// holds for it on the branch, a confirmation passing every earlier
-    /// delivery of that reader there, and every one where it holds none;
-    /// `--new` takes only those no way handed over.
+    /// `a-reader-keeps-its-own-position`: a folder's reader is owed each
+    /// delivery naming it that lies past the position sluice holds for it
+    /// in the store, a confirmation passing every earlier delivery of that
+    /// reader there, and every one where it holds none; `--new` takes only
+    /// those no way handed over.
     #[test]
     fn a_reader_is_owed_each_delivery_past_its_position() {
         let h = Host::new();
@@ -2547,8 +2637,9 @@ mod tests {
     }
 
     /// A landing moved to the finished records and owed is found, and
-    /// handed over in the branch's deliveries alone, its record and the
-    /// index left as they were; it stays owed.
+    /// handed over in its store alone, its record, the index and the
+    /// branch's log left as they were, the host's log saying where it
+    /// reached; it stays owed.
     #[test]
     fn a_finished_owed_landing_is_found_and_handed_over() {
         let h = Host::new();
@@ -2589,13 +2680,12 @@ mod tests {
             h.records.borrow().files[crate::records::FINISHED_INDEX],
             index
         );
-        let log = String::from_utf8(h.records.borrow().files["log.jsonl"].clone()).unwrap();
+        assert!(!h.records.borrow().files.contains_key("log.jsonl"));
+        assert_eq!(handed(&h, "5:landed"), ["inbox"]);
+        let said = h.stores.world.said().join("\n");
         assert!(
-            log.contains(
-                "\"event\":\"handed\",\"id\":5,\"key\":\"5:landed\",\"by\":\"inbox\",\
-                 \"to\":\"/w/unit-a\""
-            ),
-            "{log}"
+            said.contains("#5 5:landed") && said.contains("inbox") && said.contains("/w/unit-a"),
+            "{said}"
         );
         assert_eq!(found(&h, "unit-a"), [5], "owed until it is confirmed");
     }
@@ -2699,11 +2789,11 @@ mod tests {
         owed.hand("inbox", "herdr:w1:p2@/run/herdr.sock", false)
             .unwrap();
         assert_eq!(line(&h).doc.outbox.len(), 1, "the round's to let go");
-        let log = String::from_utf8(h.records.borrow().files["log.jsonl"].clone()).unwrap();
-        assert!(log.contains("\"key\":\"4:failed\""), "{log}");
+        assert_eq!(handed(&h, "4:failed"), ["inbox"]);
+        let said = h.stores.world.said().join("\n");
         assert!(
-            log.contains("\"to\":\"herdr:w1:p2@/run/herdr.sock\""),
-            "{log}"
+            said.contains("4:failed") && said.contains("herdr:w1:p2@/run/herdr.sock"),
+            "{said}"
         );
     }
 
@@ -2808,6 +2898,7 @@ mod tests {
         let h = Host::new();
         h.unreadable.borrow_mut().push("bolt/x".into());
         keep_owed(&h, &decided(2, "unit-a", State::Landed));
+        owe_on(&h, "bolt/x", "7:failed", "unit-a");
         let s = h.sluice();
         let owed = s.owed(&me("unit-a"), crate::owed::Collect::All).unwrap();
         assert_eq!(owed.outcomes.len(), 1);

@@ -73,6 +73,11 @@ pub struct Bound {
     /// The repository as every sluice made for it names it in its metrics,
     /// read once at the binding.
     pub repository: String,
+    /// The deliveries of the stores of the drives the host serves, which a
+    /// binding sluice host makes reads and commits each outcome through
+    /// (`sluices-outcomes-are-events-of-its-store`); a binding with no
+    /// stores keeps none.
+    pub deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync>,
 }
 
 /// The driver seam as an instance binds it: a pull request's place,
@@ -291,6 +296,10 @@ impl Bound {
             Some(stores) => Recorded::new(state, &repository, stores.clone()),
             None => Recorded::alone(state),
         };
+        let deliveries: Box<dyn sluice_seams::Deliveries + Send + Sync> = match stores {
+            Some(stores) => Box::new(sluice_store::StoreDeliveries::new(stores.clone())),
+            None => Box::new(sluice_seams::NoStores),
+        };
         let jobs = instance.jobs();
         let caches = instance.caches.clone();
         Ok(Bound {
@@ -383,6 +392,7 @@ impl Bound {
             pulls,
             host_process: Box::new(crate::host_process::Socketed::default()),
             repository,
+            deliveries,
         })
     }
 
@@ -393,7 +403,7 @@ impl Bound {
             branch: &self.branch,
             driver: &self.driver,
             state: &self.state,
-            deliveries: &sluice_seams::NoStores,
+            deliveries: &*self.deliveries,
         }
     }
 }

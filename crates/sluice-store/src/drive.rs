@@ -43,7 +43,8 @@ use livestore_schema::{EventInput, SqlValue};
 use serde::Deserialize;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
-use weir_attach::{read_attachment, Attachment, HostKey, KeyError, KeyName, KeyStore, Words};
+use weir_attach::{read_attachment, Attachment, CallLabels, HostKey, KeyError, KeyName, KeyStore};
+use weir_resident::check::Spoken;
 use weir_resident::store::{OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
@@ -55,6 +56,20 @@ use crate::written::Event;
 
 /// The name of sluice's store, which each drive's store is named by.
 pub const STORE: &str = "sluice";
+
+/// sluice's store as the cloud speaks it, against which weir checks each
+/// event before it commits it: the versions of the schema it offers, the
+/// check weir writes for them, and no event that names its maker
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). Version
+/// 4 holds a delivery's four events; a release of sluice that offers it
+/// waits on boomdrive-cloud's pin of it (`the-cloud-leads-each-stores-schema`,
+/// `each-tool-offers-only-schema-versions-the-cloud-speaks`), as versions 2
+/// and 3 did.
+pub const SPOKEN: Spoken = Spoken {
+    versions: &[1, 2, 3, 4],
+    check: crate::events::check,
+    makers: &[],
+};
 
 /// The first word of host calls version 1, as flume's attach names it.
 pub const HOST_CALLS_WORD: &str = "boomdrive";
@@ -68,8 +83,9 @@ pub const HOST_TOML: &str = "host.toml";
 
 /// The words of host calls version 1, by which a store's sync asks the
 /// cloud for its tokens.
-pub fn host_calls() -> Words {
-    Words::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME).expect("host calls version 1's words are words")
+pub fn host_calls() -> CallLabels {
+    CallLabels::new(HOST_CALLS_WORD, HOST_CALLS_SCHEME)
+        .expect("host calls version 1's words are words")
 }
 
 /// The host's credential store, reached through
@@ -95,7 +111,7 @@ impl KeyStore for HostCredentials {
 pub struct Accounts {
     pub folder: PathBuf,
     pub keys: Arc<dyn KeyStore + Send + Sync>,
-    pub words: Words,
+    pub words: CallLabels,
 }
 
 /// A drive, by its id.
@@ -213,6 +229,13 @@ pub struct Stores {
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
     clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
+    /// The drives whose deliveries are held for one act, and the wait for a
+    /// hold to be let go: one for the host process, whichever binding holds
+    /// it ([`crate::deliveries::StoreDeliveries`]).
+    pub(crate) holds: Arc<(
+        Mutex<std::collections::BTreeSet<String>>,
+        std::sync::Condvar,
+    )>,
 }
 
 impl Stores {
@@ -231,6 +254,7 @@ impl Stores {
             open: Mutex::default(),
             say: Box::new(|line| tracing::warn!("{line}")),
             clock: Box::new(chrono::Utc::now),
+            holds: Arc::default(),
         }
     }
 
@@ -285,6 +309,7 @@ impl Stores {
             let tokens = AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
             let backend = Backend::Cloud {
                 origin: attachment.cloud_origin,
+                host: attachment.host_id,
             };
             let attached = Attached {
                 host_toml: path,
@@ -537,7 +562,7 @@ impl Stores {
             let store = open.remove(drive).expect("just found");
             self.runtime.block_on(store.shut())?;
         }
-        let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema());
+        let mut opening = Opening::new(&self.host, STORE, drive.id(), tables::schema(), SPOKEN);
         opening.attached = attaching.map(|(attached, _)| attached);
         let scope = self
             .scope
@@ -740,6 +765,7 @@ mod tests {
     fn cloud(origin: &str) -> Backend {
         Backend::Cloud {
             origin: Origin::of_address(origin).unwrap(),
+            host: HOST.into(),
         }
     }
 
@@ -1062,7 +1088,7 @@ mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_1()),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_1(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1117,7 +1143,7 @@ mod tests {
             });
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_2()),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_2(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )
@@ -1163,7 +1189,7 @@ mod tests {
             let (host, _) = folders(&kit);
             let scope = kit.tasks().scope();
             let earlier = weir_resident::store::open(
-                Opening::new(&host, STORE, "d1", tables::schema_of_version_3()),
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_3(), SPOKEN),
                 scope.tracker(),
                 scope.token().child_token(),
             )

@@ -4,10 +4,9 @@
 
 use anyhow::{bail, Result};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::line::Line;
 use sluice_core::records::{Event, State};
 use sluice_core::{Collect, Sluice, SubmitHead, SubmitRequest};
-use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter, Written};
+use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter};
 
 /// Where a collect in place `worktree` says it reached: the session its
 /// driver names, else its worktree's path, else its branch.
@@ -41,27 +40,23 @@ fn collect(h: &Harness, worktree: &str) -> Vec<(String, u64)> {
     collect_as(h, worktree, Collect::All, false)
 }
 
-/// The `handed` lines of `branch`'s log for submission `id`, by key, way
-/// and where each reached.
+/// The hand-overs of `branch`'s submission `id` that the host's log says,
+/// by key, way and where each reached; the branch's log holds none.
 fn handed_lines(h: &Harness, branch: &str, id: u64) -> Vec<(String, String, String)> {
-    let s = h.sluice();
-    let snap = s.seams().state.read(branch).unwrap();
-    Line::read_log(&snap)
-        .unwrap()
-        .into_iter()
-        .filter_map(|l| match l.event {
-            Event::Handed {
-                id: handed,
-                key,
-                by,
-                to,
-            } if handed == id => Some((key, by, to)),
-            _ => None,
+    assert!(!h.events().iter().any(|e| matches!(e, Event::Handed { .. })));
+    let marker = format!(": {branch} #{id} ");
+    h.said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(&marker)?;
+            let (key, rest) = rest.split_once(": handed over by ")?;
+            let (by, to) = rest.split_once(", reaching ")?;
+            Some((key.to_string(), by.to_string(), to.to_string()))
         })
         .collect()
 }
 
-/// The keys of `branch`'s `handed` lines for submission `id`.
+/// The keys of `branch`'s hand-overs of submission `id`.
 fn handed_keys(h: &Harness, branch: &str, id: u64) -> Vec<String> {
     handed_lines(h, branch, id)
         .into_iter()
@@ -69,25 +64,14 @@ fn handed_keys(h: &Harness, branch: &str, id: u64) -> Vec<String> {
         .collect()
 }
 
-/// `reader` confirms the outcome under `key` on `BRANCH`, as `sluice
-/// confirm` does, over the branch's whole feed.
-fn confirm(h: &Harness, key: &str, reader: &str) {
-    let s = h.sluice();
-    let state = s.seams().state;
-    let _lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let finished = state
-        .read_finished(BRANCH, sluice_core::records::FINISHED_DELIVERIES)
-        .unwrap();
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap())
-        .and_then(|l| l.with_finished(finished.as_deref()))
-        .unwrap();
-    if let weir_delivery::Confirmed::Add(add) =
-        weir_delivery::confirm(line.deliveries(), key, reader, "2026-10-11T10:00:00Z").unwrap()
-    {
-        line.add_deliveries(&add);
-    }
-    let written = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(written, Written::Written(_)));
+/// The reader in place `worktree` confirms the outcome under `key` on
+/// `BRANCH`, as `sluice confirm` does there.
+fn confirm(h: &Harness, key: &str, worktree: &str) {
+    let answers = h.confirm_in(worktree, key);
+    assert!(
+        matches!(&answers[..], [sluice_core::Confirmation::Confirmed { .. }]),
+        "{answers:?}"
+    );
 }
 
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,

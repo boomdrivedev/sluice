@@ -7,6 +7,7 @@
 //! nothing between steps outside the records.
 
 pub mod branches;
+pub mod deliveries;
 pub mod equip;
 pub mod home;
 pub mod life;
@@ -48,7 +49,7 @@ pub use ops::{
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
-    OwedView, ReadOutcome, ReaderView,
+    OwedView, ReadOutcome, ReaderView, UnreadStore,
 };
 pub use step::{Round, SignedResult, Started, Step};
 
@@ -397,19 +398,7 @@ impl<'a> Sluice<'a> {
     }
 
     fn read_line(&self, branch: &str) -> Result<Line> {
-        let line = Line::load(branch, self.state_read(branch)?)?;
-        let finished = self.finished_read(branch, records::FINISHED_DELIVERIES)?;
-        line.with_finished(finished.as_deref())
-    }
-
-    /// One file of the branch's finished records, by its name: as the host
-    /// holds it since the last ask where this sluice reads held, and read
-    /// as a round reads it otherwise.
-    fn finished_read(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        match self.held {
-            true => self.seams.state.read_finished_held(branch, name),
-            false => self.seams.state.read_finished(branch, name),
-        }
+        Line::load(branch, self.state_read(branch)?)
     }
 
     /// The branch's live records: as the host holds them since the last

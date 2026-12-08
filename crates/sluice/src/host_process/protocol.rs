@@ -425,13 +425,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         new: bool,
     },
-    /// `sluice outcomes`, past the position `after` gives, as its JSON
-    /// text (`sluice-outcomes-reads-every-delivery-after-a-position`).
+    /// `sluice outcomes`, in the store of the drive `drive`, `local` where
+    /// it names none, past the number `after` gives, as its text
+    /// (`sluice-outcomes-reads-every-delivery-after-a-position`).
     Outcomes {
         folder: PathBuf,
         /// The caller's session variables.
         #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
         caller: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -914,7 +917,8 @@ mod tests {
             Request::Outcomes {
                 folder: "/w/feat".into(),
                 caller: BTreeMap::new(),
-                after: Some(r#"[{"branch":"main","number":4}]"#.into()),
+                drive: Some("d1".into()),
+                after: Some("4".into()),
                 json: true,
             },
         ];

@@ -139,47 +139,49 @@ backon = { version = "1.6", default-features = false, features = [
   "std-blocking-sleep",
 ] }
 
-# A submission's outcome is a weir delivery
-# (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`):
-# weir's form, its calls and its pack. A try of a call to a remote runs no
-# longer than the family's limit, and is ended with everything it started,
-# through weir's crate for it. Every weir crate is taken at one
-# revision of weir's main, 184d9747, the landing of
-# `bolt/weirs-readers-keep-their-own-positions`, which lands weir's change
-# `weirs-deliveries-are-owed-past-each-readers-position`: each
-# deliverer's deliveries numbered in one log, pending for a reader while
-# they lie after its position, and the calls `record`, `deliver`,
-# `confirm`, `pending`, `read_after`, `prune` and `upgrade`. It comes after
-# `fix/a-core-call-can-answer-its-panic-as-words` and
-# `fix/a-stores-end-lets-its-locks-go`. At it weir-resident holds the
-# resident's skeleton that sluice runs on: the child call through which
-# sluice host, a run's supervisor and a pool's job start their processes,
-# `Children` on sluice host's edge and `Direct` in a process with no
-# runtime, a direct child's look and end with its grace,
-# and the count of live children (weir's fix
-# `a-direct-child-looks-and-ends-with-its-grace`); the tasks under one
-# tracker and one stop, a core call whose panic comes back to its caller
-# as words, which each core call that answers a client or a hook takes,
-# and the one runtime that `main` builds; the test
-# kit, which the tests take with the feature `kit`; and a store's end that
-# returns only once its locks are free. It opens a tool's store for a
-# drive with no first client id, and limits the open of the store's sync
-# socket to the family's limit, `weir-bounded`'s `TRY_FOR`. weir-attach
-# signs the upgrade of a host's socket.
-weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
-weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
-weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
+# A submission's outcome is a weir delivery, an event of sluice's store for
+# its drive (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+# `sluices-outcomes-are-events-of-its-store`): weir's form, its calls and
+# its pack. A try of a call to a remote runs no longer than the family's
+# limit, and is ended with everything it started, through weir's crate for
+# it. Every weir crate is taken at one revision of weir's main, 47487cc3,
+# the landing of `bolt/weirs-deliveries-are-events-of-a-store`: a
+# delivery's four events, `Delivery`, `Handover`, `Confirmation` and
+# `Known`, none with a number, each call taking the store's events with
+# their numbers in its order, `read_after` for a reader with storage of its
+# own, and the store seam that weir's pack holds a deliverer's store to. It
+# comes after weir's landings of each store's sync health, the check of
+# each event before it commits, a host's download of a drive's files and a
+# store that opens again once its last holder lets go. At it weir-resident
+# holds the resident's skeleton that sluice runs on: the child call through
+# which sluice host, a run's supervisor and a pool's job start their
+# processes, `Children` on sluice host's edge and `Direct` in a process
+# with no runtime, a direct child's look and end with its grace, and the
+# count of live children; the tasks under one tracker and one stop, a core
+# call whose panic comes back to its caller as words, which each core call
+# that answers a client or a hook takes, and the one runtime that `main`
+# builds; the test kit, which the tests take with the feature `kit`; and a
+# store's end that returns only once its locks are free. It opens a tool's
+# store for a drive with no first client id, and limits the open of the
+# store's sync socket to the family's limit, `weir-bounded`'s `TRY_FOR`.
+# weir-attach signs the upgrade of a host's socket.
+weir-delivery = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+weir-pack = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+weir-bounded = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
 # The check that the store's committed Rust is what weir's generator writes
 # from `schema/`, with no weir binary and no Node.
-weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
+weir-schema = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
 # Each drive's store, opened through weir's one way for a tool to open its
 # store and synced while an account's `host.toml` names its drive
 # (`a-tool-opens-its-store-for-a-drive-through-weir-resident`), and the
 # host's attachment that names the drives and signs the store's
 # sync tokens
 # (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
-weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
-weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed344751c96bcb5b7b54b1f0d5c95dd" }
+weir-resident = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
+# The one check of an event against its schema version, which the Rust
+# that weir's generator writes for the store calls.
+weir-instance = { git = "https://github.com/boomdrivedev/weir", rev = "47487cc3b530ca373cf59ae531976bc45a1774e3" }
 
 # The drive's store, through LiveStore's Rust client: its typed events and
 # tables, its leader that keeps a store in a folder, and the store that

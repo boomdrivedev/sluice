@@ -451,7 +451,7 @@ mod tests {
     #[test]
     fn each_event_writes_its_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(&store, each_event()).await;
             assert_eq!(
                 rows(&store, "submissions"),
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn an_event_read_twice_leaves_one_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let landed: v1::Landed = example("Landed", 0);
             commit(&store, vec![Event::Landed(landed.clone())]).await;
             commit(&store, vec![Event::Landed(landed)]).await;
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn a_previews_events_make_one_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let started: v2::PreviewStarted = example_of(2, "PreviewStarted", 0);
             commit(&store, vec![Event::PreviewStarted(started.clone())]).await;
             let row = json!({
@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn an_up_or_an_end_with_no_start_writes_no_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn an_asks_events_make_one_row() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
             commit(&store, vec![Event::PreviewAsked(asked)]).await;
             assert_eq!(rows(&store, "preview_asks"), [asked_row()]);
@@ -646,7 +646,7 @@ mod tests {
     #[test]
     fn each_fact_of_an_ask_keeps_its_first_write() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             let asked: v3::PreviewAsked = example_of(3, "PreviewAsked", 0);
             let mut again = asked.clone();
             again.expires_at = "2026-12-08T13:00:00Z".into();
@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn a_preview_no_ask_named_writes_no_ask() {
         kit::run(Setup::default(), |kit| async move {
-            let store = kit.store(super::schema()).await;
+            let store = kit.store(super::schema(), crate::drive::SPOKEN).await;
             commit(
                 &store,
                 vec![

@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use sluice_core::records::State;
 use sluice_core::{Seams, Sluice, SubmitHead, SubmitRequest};
 use sluice_fakes::{FakeState, Fakes};
-use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, STORE};
+use sluice_store::drive::{host_calls, Accounts, Drive, Stores, HOST_TOML, SPOKEN, STORE};
 use sluice_store::{tables, Recorded};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -71,15 +71,19 @@ struct Keeping {
 }
 
 impl Tokens for Keeping {
-    fn token(
-        &self,
-        store_id: &str,
+    fn token<'a>(
+        &'a self,
+        store_id: &'a str,
         held: Option<SyncToken>,
-        halt: &Halt,
-    ) -> Result<SyncToken, CallError> {
-        let token = self.attached.token(store_id, held, halt)?;
-        self.given.lock().unwrap().push(token.token().to_string());
-        Ok(token)
+        halt: &'a Halt,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<SyncToken, CallError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let token = self.attached.token(store_id, held, halt).await?;
+            self.given.lock().unwrap().push(token.token().to_string());
+            Ok(token)
+        })
     }
 }
 
@@ -161,15 +165,19 @@ fn attached_host(code: &str, machine: &str) -> Host {
     std::fs::create_dir_all(host_toml.parent().unwrap()).unwrap();
     let keys = Arc::new(MemoryKeys::default());
     let key = key_for_attach(&host_toml, keys.as_ref(), false).unwrap();
-    let attachment = attach(
-        &host_calls(),
-        &origin(),
-        code,
-        &key,
-        machine,
-        &Halt::default(),
-    )
-    .unwrap();
+    let attachment = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(attach(
+            &host_calls(),
+            &origin(),
+            code,
+            &key,
+            machine,
+            &Halt::default(),
+        ))
+        .unwrap();
     write_attachment(&host_toml, &attachment).unwrap();
     Host {
         accounts,
@@ -278,7 +286,7 @@ fn a_landing_reaches_a_second_host() {
         given: Mutex::default(),
     });
     let tasks = TaskTracker::new();
-    let mut opening = Opening::new(second.state.path(), STORE, &drive, tables::schema());
+    let mut opening = Opening::new(second.state.path(), STORE, &drive, tables::schema(), SPOKEN);
     opening.attached = Some(Attached {
         host_toml: second.host_toml.clone(),
         tokens: tokens.clone(),
