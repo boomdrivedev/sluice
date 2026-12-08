@@ -393,6 +393,7 @@ impl Bound {
             branch: &self.branch,
             driver: &self.driver,
             state: &self.state,
+            deliveries: &sluice_seams::NoStores,
         }
     }
 }

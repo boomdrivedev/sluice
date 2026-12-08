@@ -1965,6 +1965,7 @@ mod tests {
                 branch: self,
                 driver: self,
                 state: self,
+                deliveries: &sluice_seams::NoStores,
             };
             Sluice::new(seams, &Noon)
         }
@@ -3114,6 +3115,7 @@ mod tests {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         let s = Sluice::new(seams, &Noon);
         let (revisions, files) = (f.world.revision_reads(), f.world.file_reads());
@@ -3192,6 +3194,7 @@ mod forecasts {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         Sluice::new(seams, &Noon)
     }

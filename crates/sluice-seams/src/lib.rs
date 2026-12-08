@@ -1982,6 +1982,97 @@ pub trait Driver {
 }
 
 // ---------------------------------------------------------------------------
+// A drive's deliveries
+// ---------------------------------------------------------------------------
+
+/// One delivery event of a drive's store: its name there without its
+/// version, `Delivery`, `Handover`, `Confirmation` or `Known`, and its
+/// arguments as JSON, weir-delivery's fields with `format` first
+/// (`weir-delivery-alone-spells-a-deliverys-records`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreEvent {
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+/// A delivery event as its store gives it: its number in the store's
+/// order, from 1 and rising, and the event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NumberedEvent {
+    pub number: u64,
+    pub event: StoreEvent,
+}
+
+/// The deliveries of each drive's store that `sluice host` keeps: each
+/// outcome, hand-over, confirmation and known name is an event of the store
+/// of its submission's drive, numbered by the store's order
+/// (`sluices-outcomes-are-events-of-its-store`). Not a sixth seam that a
+/// profile binds: the host's stores, or none, beside the five, so the core
+/// reaches a store through this trait and keeps its direction of
+/// dependency. It speaks JSON, not weir's types; the core spells each
+/// event through `weir-delivery`.
+pub trait Deliveries {
+    /// The drives whose stores the host keeps, by id: `local` and each
+    /// named drive.
+    fn kept(&self) -> Result<Vec<String>>;
+
+    /// The delivery events of `drive`'s store, in its order, each with its
+    /// number there; none for a drive whose store the host does not keep.
+    /// It fails naming the store where the store cannot be read.
+    fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>>;
+
+    /// Commit `events` to `drive`'s store after every event it holds, in
+    /// the order given: all or none, failing naming the store.
+    fn add(&self, drive: &str, events: &[StoreEvent]) -> Result<()>;
+
+    /// `drive`'s deliveries, held for one act until the guard drops: no
+    /// other read, call and add on that drive's deliveries runs under it,
+    /// so the round and a command never both hand over one outcome
+    /// (`the-round-pushes-an-outcome-at-most-once`).
+    fn hold<'a>(&'a self, drive: &str) -> Box<dyn Guard + 'a>;
+
+    /// Say `line` on the host's log: where a hand-over reached, who
+    /// confirmed, and a commit that failed.
+    fn say(&self, line: &str);
+}
+
+/// The deliveries of a binding that keeps no store: a process other than
+/// `sluice host`, which alone opens a drive's store
+/// (`a-tool-opens-its-store-for-a-drive-through-weir-resident`). It keeps
+/// no drive, reads every drive as empty, refuses every add, and says each
+/// line on stderr.
+pub struct NoStores;
+
+/// A hold of a binding that keeps no store, which holds nothing.
+struct Unheld;
+
+impl Guard for Unheld {}
+
+impl Deliveries for NoStores {
+    fn kept(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn read(&self, _drive: &str) -> Result<Vec<NumberedEvent>> {
+        Ok(Vec::new())
+    }
+
+    fn add(&self, drive: &str, _events: &[StoreEvent]) -> Result<()> {
+        anyhow::bail!(
+            "sluice_{drive} is kept by sluice host alone, and this process keeps no store"
+        )
+    }
+
+    fn hold<'a>(&'a self, _drive: &str) -> Box<dyn Guard + 'a> {
+        Box::new(Unheld)
+    }
+
+    fn say(&self, line: &str) {
+        eprintln!("{line}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The records
 // ---------------------------------------------------------------------------
 

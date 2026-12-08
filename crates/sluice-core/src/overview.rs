@@ -1647,6 +1647,7 @@ mod tests {
                 branch: &f.branch,
                 driver: &f.driver,
                 state: &f.state,
+                deliveries: &f.deliveries,
             },
             &Noon,
         );
