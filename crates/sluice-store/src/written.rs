@@ -14,10 +14,12 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2};
+use crate::events::{v1, v2, v3};
 
 /// One event of the store: the five of a branch's records, of version 1
-/// of its schema, and the three of a preview, of version 2.
+/// of its schema; the three of a preview, of version 2; and the ask of a
+/// preview, its stop and its decline, of version 3. sluice commits the
+/// decline, and the cloud the ask and the stop, which sluice only reads.
 #[derive(Clone, Debug)]
 pub enum Event {
     Submitted(v1::Submitted),
@@ -28,6 +30,9 @@ pub enum Event {
     PreviewStarted(v2::PreviewStarted),
     PreviewUp(v2::PreviewUp),
     PreviewEnded(v2::PreviewEnded),
+    PreviewAsked(v3::PreviewAsked),
+    PreviewStopAsked(v3::PreviewStopAsked),
+    PreviewDeclined(v3::PreviewDeclined),
 }
 
 impl Event {
@@ -43,6 +48,9 @@ impl Event {
             Event::PreviewStarted(_) => v2::PreviewStarted::NAME,
             Event::PreviewUp(_) => v2::PreviewUp::NAME,
             Event::PreviewEnded(_) => v2::PreviewEnded::NAME,
+            Event::PreviewAsked(_) => v3::PreviewAsked::NAME,
+            Event::PreviewStopAsked(_) => v3::PreviewStopAsked::NAME,
+            Event::PreviewDeclined(_) => v3::PreviewDeclined::NAME,
         }
     }
 }
@@ -58,6 +66,9 @@ impl From<Event> for EventInput {
             Event::PreviewStarted(e) => e.into(),
             Event::PreviewUp(e) => e.into(),
             Event::PreviewEnded(e) => e.into(),
+            Event::PreviewAsked(e) => e.into(),
+            Event::PreviewStopAsked(e) => e.into(),
+            Event::PreviewDeclined(e) => e.into(),
         }
     }
 }
@@ -376,6 +387,58 @@ mod tests {
                 Event::PreviewEnded(serde_json::from_value(ended.clone()).unwrap()),
                 "v2.PreviewEnded",
                 ended,
+            ),
+        ] {
+            assert_eq!(event.name(), name);
+            let (input, args) = EventInput::from(event).into_parts();
+            assert_eq!(input, name);
+            assert_eq!(args, fields, "{name}");
+        }
+    }
+
+    /// Each event of version 3, the ask of a preview, its stop and its
+    /// decline, has its name, and its input's arguments are its fields.
+    #[test]
+    fn each_ask_event_has_its_name_and_input() {
+        const PREVIEW: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        const MEMBER: &str = "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f";
+        let asked = json!({
+            "preview": PREVIEW,
+            "repository": "o/r",
+            "branch": "main",
+            "revision": COMBINATION,
+            "host": "hst-0123456789abcdef0123456789abcdef",
+            "member": MEMBER,
+            "asked_at": AT,
+            "expires_at": "2026-11-30T11:15:00Z",
+        });
+        let stop = json!({
+            "preview": PREVIEW,
+            "repository": "o/r",
+            "member": MEMBER,
+            "asked_at": AT,
+        });
+        let declined = json!({
+            "preview": PREVIEW,
+            "repository": "o/r",
+            "lacks": "main has not landed it",
+            "declined_at": AT,
+        });
+        for (event, name, fields) in [
+            (
+                Event::PreviewAsked(serde_json::from_value(asked.clone()).unwrap()),
+                "v3.PreviewAsked",
+                asked,
+            ),
+            (
+                Event::PreviewStopAsked(serde_json::from_value(stop.clone()).unwrap()),
+                "v3.PreviewStopAsked",
+                stop,
+            ),
+            (
+                Event::PreviewDeclined(serde_json::from_value(declined.clone()).unwrap()),
+                "v3.PreviewDeclined",
+                declined,
             ),
         ] {
             assert_eq!(event.name(), name);
