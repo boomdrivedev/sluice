@@ -919,6 +919,15 @@ A failed preview's document carries `output`, the end of what its
 command printed. Nothing of a preview is recorded as a test result, and
 no submission waits on it.
 
+A preview that the cloud asked for through a drive's store carries
+`lease`, the time its lease ends, and the text prints `until <time>`
+after its state. `sluice host` releases it at that time, or sooner when
+the cloud asks it to stop
+([the drive's store](/sluice/reference/state/#the-drives-store)). A
+preview asked for by `sluice preview` has no lease, and the document has
+no `lease`. Asking with `sluice preview` for a revision whose preview the
+cloud asked for gives that preview, its lease included.
+
 `sluice previews` lists the host's previews the same way, as a list
 with `--json`. It first releases any preview whose command failed, and
 any whose checkout someone removed by hand. For the latter, the release

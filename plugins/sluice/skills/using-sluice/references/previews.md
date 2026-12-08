@@ -26,6 +26,10 @@ preview/2eb676c8e45d of feature/x at 2eb676c: starting
 - `--wait` returns once the command has ended (exit `1` if it failed);
   `--json` prints one document with `name`, `state`, `addresses`, `ports`,
   `names`, and `output` when failed.
+- A preview with a `lease` was asked for from the cloud, through its drive's
+  store; the text prints `until <time>` after its state. sluice ends it at
+  its lease's end, or sooner when the cloud asks it to stop. A preview that
+  `sluice preview` made has no lease.
 
 ```sh
 sluice previews [--json]          # every preview on the host; releases failed or orphaned ones first

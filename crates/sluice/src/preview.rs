@@ -115,15 +115,25 @@ pub(crate) fn preview_json(v: &PreviewView) -> serde_json::Value {
     if let Some(f) = &p.release_failed {
         doc["release_failed"] = serde_json::json!(f);
     }
+    // An ask's preview: when its lease ends, and with it the preview.
+    if let Some(lease) = &p.lease {
+        doc["lease"] = lease.clone().into();
+    }
     doc
 }
 
-/// One preview as text: its name, revision and state, then each address.
+/// One preview as text: its name, revision and state, and for an ask's
+/// preview when its lease ends, then each address.
 fn write_preview(v: &PreviewView, out: &mut dyn Write) -> Result<()> {
     let p = &v.place;
+    let until = p
+        .lease
+        .as_ref()
+        .map(|lease| format!(" until {lease}"))
+        .unwrap_or_default();
     writeln!(
         out,
-        "{} of {} at {}: {}",
+        "{} of {} at {}: {}{until}",
         p.name,
         p.branch,
         p.revision.short(),
