@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A confirmation",
+  "description": "A reader's confirmation of the last delivery it took, by its key, in weir's form weir-confirmation/3. The reader's position in the store moves to that delivery's number.",
+  "x-permission": "sluice.deliver",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "key", "reader", "at"],
+  "properties": {
+    "format": {
+      "description": "The form of the event, weir-confirmation/3.",
+      "type": "string",
+      "const": "weir-confirmation/3"
+    },
+    "key": {
+      "description": "The key of the delivery confirmed.",
+      "$ref": "shared.schema.json#/$defs/key"
+    },
+    "reader": {
+      "description": "The reader that confirmed it.",
+      "$ref": "shared.schema.json#/$defs/reader"
+    },
+    "at": {
+      "description": "When the reader confirmed it.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "format": "weir-confirmation/3",
+      "key": "o/r:main:12:landed",
+      "reader": "o/r:unit-a",
+      "at": "2026-12-08T10:05:00Z"
+    },
+    {
+      "format": "weir-confirmation/3",
+      "key": "shop:bolt/checkout:20:failed",
+      "reader": "shop:pull/41",
+      "at": "2026-12-08T10:02:45+01:00"
+    }
+  ]
+}
