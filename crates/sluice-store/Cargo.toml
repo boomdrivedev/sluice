@@ -36,6 +36,10 @@ weir-bounded.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 weir-schema.workspace = true
+# weir's pack of delivery cases, which a drive's store passes, and its
+# spelling of a delivery's events, which version 4's examples read through.
+weir-pack.workspace = true
+weir-delivery.workspace = true
 # The resident's test kit: the store harnesses open their store in it, on
 # tokio's paused clock (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
 weir-resident = { workspace = true, features = ["kit"] }

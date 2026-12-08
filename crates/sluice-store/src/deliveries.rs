@@ -358,4 +358,38 @@ mod tests {
             stores.shut().await;
         });
     }
+
+    /// The deliveries of a fresh drive's store, in its own folder for each
+    /// case, pass every delivery case of weir's pack through `sluice-core`'s
+    /// adapter, as `sluice host` opens the store.
+    #[test]
+    fn a_drives_store_passes_weirs_pack() {
+        kit::run(Setup::default(), |kit| async move {
+            let tasks = kit.tasks().clone();
+            let state = kit.state().to_path_buf();
+            let verdicts = kit
+                .tasks()
+                .core(move || {
+                    let mut case = 0;
+                    Ok::<_, anyhow::Error>(weir_pack::conform_deliveries(
+                        &weir_pack::Pack::embedded(),
+                        || {
+                            case += 1;
+                            let host = state.join(format!("case-{case}"));
+                            std::fs::create_dir_all(&host).unwrap();
+                            let stores = Arc::new(Stores::new(&host, &tasks));
+                            sluice_core::deliveries::DriveStore::new(
+                                StoreDeliveries::new(stores),
+                                "local",
+                            )
+                        },
+                    ))
+                })
+                .await
+                .unwrap();
+            assert!(!verdicts.is_empty(), "the pack holds delivery cases");
+            let failed: Vec<_> = verdicts.iter().filter(|(_, v)| v.is_err()).collect();
+            assert!(failed.is_empty(), "{failed:#?}");
+        });
+    }
 }

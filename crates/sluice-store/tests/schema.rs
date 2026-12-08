@@ -255,13 +255,27 @@ fn an_asks_fields() {
 }
 
 /// Each delivery event's examples, in version 4, read as its schema gives
-/// them, and write back the same.
+/// them, through its generated type and through `weir-delivery`'s JSON
+/// spelling, and write back the same both ways.
 #[test]
 fn each_delivery_events_examples_read_back() {
     reads_and_writes_back_of::<v4::Delivery>(4, "Delivery");
     reads_and_writes_back_of::<v4::Handover>(4, "Handover");
     reads_and_writes_back_of::<v4::Confirmation>(4, "Confirmation");
     reads_and_writes_back_of::<v4::Known>(4, "Known");
+    for event in ["Delivery", "Handover", "Confirmation", "Known"] {
+        let examples = file_of(4, event)["examples"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for example in examples {
+            let read = weir_delivery::json::read(&example.to_string())
+                .unwrap_or_else(|refused| panic!("weir refuses {example}: {refused}"));
+            assert_eq!(read.name(), event);
+            let written: Value = serde_json::from_str(&weir_delivery::json::write(&read)).unwrap();
+            assert_eq!(written, example, "{event}");
+        }
+    }
 }
 
 /// The fields each event of version 4 requires, weir-delivery's in their

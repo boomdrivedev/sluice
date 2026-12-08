@@ -5666,7 +5666,9 @@ dependencies = [
  "ureq",
  "weir-attach",
  "weir-bounded",
+ "weir-delivery",
  "weir-instance",
+ "weir-pack",
  "weir-resident",
  "weir-schema",
 ]
