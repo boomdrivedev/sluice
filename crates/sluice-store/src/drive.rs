@@ -388,7 +388,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::v1;
+    use crate::events::{v1, v2};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -812,6 +812,61 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(read, (1, 1, 0), "submissions, landings and previews");
+            stores.shut().await;
+        });
+    }
+
+    /// A store that a sluice of versions 1 and 2 made, with the tables of
+    /// a branch's records and of previews, opens with the table of asks
+    /// added: LiveStore makes its tables again from its event log, every
+    /// row stays, and no ask is made up.
+    #[test]
+    fn a_store_of_versions_1_and_2_opens_with_the_asks_table() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let started = Event::PreviewStarted(v2::PreviewStarted {
+                repository: v2::Repository("o/r".into()),
+                branch: v2::Branch("main".into()),
+                preview: v2::Preview("7c9e6679-7425-40de-944b-e07fc1f90ae7".into()),
+                revision: v2::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
+                addresses: Default::default(),
+                started_at: "2026-11-30T09:26:10Z".into(),
+            });
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_2()),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            earlier
+                .commit(vec![landed("o/r").into(), started.into()])
+                .await
+                .unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let s = stores.clone();
+            let read = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    let count = |table: &str| {
+                        s.rows(&d1, &format!("select count(*) as n from \"{table}\""))
+                            .map(|rows| rows[0]["n"].as_i64().unwrap())
+                    };
+                    Ok::<_, anyhow::Error>((
+                        count("landings")?,
+                        count("previews")?,
+                        count("preview_asks")?,
+                    ))
+                })
+                .await
+                .unwrap();
+            assert_eq!(read, (1, 1, 0), "landings, previews and asks");
             stores.shut().await;
         });
     }
