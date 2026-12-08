@@ -21,6 +21,15 @@
 //! the drive gives its backend
 //! (`a-drives-store-syncs-through-the-first-accounts-host-toml-that-names-it`).
 //! The drive `local` never syncs, and reads no `host.toml`.
+//!
+//! sluice host serves the store of each drive that a `host.toml` names
+//! from its start, not only from its first commit, so the cloud's ask of a
+//! preview reaches it (`flume-host-serves-each-drive-an-attachment-or-a-held-place-names`
+//! is flume's rule for its own store, held here for sluice's); each such
+//! drive is served with the host's id that its `host.toml` gives, which
+//! the asks name. A watch of a served drive's open asks follows their rows
+//! and wakes on each commit and each minute
+//! (`a-wait-follows-one-things-rows-and-wakes-on-its-commits-and-each-minute`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,13 +37,19 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Result};
-use livestore_schema::EventInput;
+use livestore::live_queries::Decoder;
+use livestore::{query_db, DbQueryDef, QueryInput};
+use livestore_schema::{EventInput, SqlValue};
+use serde::Deserialize;
 use tokio::runtime::Handle;
-use weir_attach::{read_attachment, HostKey, KeyError, KeyName, KeyStore, Words};
+use tokio_util::sync::CancellationToken;
+use weir_attach::{read_attachment, Attachment, HostKey, KeyError, KeyName, KeyStore, Words};
 use weir_resident::store::{OpenStore, Opening};
 use weir_resident::sync::{Attached, AttachedTokens, Backend};
 use weir_resident::tasks::Tasks;
+use weir_resident::wait::{Ended, Watch};
 
+use crate::events::{v2, v3};
 use crate::tables;
 use crate::written::Event;
 
@@ -115,6 +130,67 @@ impl fmt::Display for Drive {
     }
 }
 
+/// A drive that sluice host serves from its start: one that an account's
+/// `host.toml` names, with the host's id that the file gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Served {
+    pub drive: Drive,
+    /// The host's id, `hst-` and 32 hexadecimal digits, as the cloud names
+    /// the host for this drive.
+    pub host: String,
+}
+
+/// The most characters a decline's words hold, as version 3 gives them.
+pub const LACKS: usize = 500;
+
+/// An open ask of a preview, as the store's row of it holds it: one with
+/// no decline and no end.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct PreviewAsk {
+    /// The id the preview is made under.
+    pub preview: String,
+    pub repository: String,
+    pub branch: String,
+    pub revision: String,
+    pub host: String,
+    pub asked_at: String,
+    /// The end of the preview's lease.
+    pub expires_at: String,
+    /// When its stop was asked, where it was.
+    pub stop_asked_at: Option<String>,
+    /// When its preview started, where it did.
+    pub started_at: Option<String>,
+}
+
+/// The query of the open asks naming a host, in the order they were
+/// asked.
+const OPEN_ASKS: &str = "select preview, repository, branch, revision, host, asked_at, \
+     expires_at, stop_asked_at, started_at from \"preview_asks\" where host = ? and \
+     declined_at is null and ended_at is null order by asked_at, preview";
+
+/// A watch of the open asks of a served drive's store that name one host:
+/// it follows their rows, and wakes on each commit that changes them,
+/// local or synced, and each minute.
+pub struct AsksWatch {
+    watch: Watch<DbQueryDef<Vec<PreviewAsk>>>,
+}
+
+impl AsksWatch {
+    /// Marks the open asks as they stand now seen, and gives them, so a
+    /// commit during the read that follows still wakes the next
+    /// [`AsksWatch::changed`].
+    pub fn seen(&mut self) -> Vec<PreviewAsk> {
+        self.watch.seen()
+    }
+
+    /// Returns at the first commit that changed the open asks since they
+    /// were last seen, or at the minute; ends, saying why, at `stop` or
+    /// where the store shut.
+    pub async fn changed(&mut self, stop: &CancellationToken) -> Result<(), Ended> {
+        self.watch.changed(stop).await
+    }
+}
+
 /// Each drive's store on the host, kept under `<host folder>/stores/` and
 /// opened by the host process alone, through `weir-resident`: each opened
 /// at its first commit, and held open until [`Stores::shut`]. A commit
@@ -135,6 +211,8 @@ pub struct Stores {
     scope: Mutex<Tasks>,
     open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
     say: Box<dyn Fn(&str) + Send + Sync>,
+    /// The time a decline or an ask's end names when it is committed.
+    clock: Box<dyn Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync>,
 }
 
 impl Stores {
@@ -152,7 +230,18 @@ impl Stores {
             scope: Mutex::new(tasks.scope()),
             open: Mutex::default(),
             say: Box::new(|line| tracing::warn!("{line}")),
+            clock: Box::new(chrono::Utc::now),
         }
+    }
+
+    /// The same stores, the times they commit read from `clock`: the host
+    /// process's, so its clock decides an ask's times.
+    pub fn clocked(
+        mut self,
+        clock: impl Fn() -> chrono::DateTime<chrono::Utc> + Send + Sync + 'static,
+    ) -> Stores {
+        self.clock = Box::new(clock);
+        self
     }
 
     /// The same stores, what fails of them said through `say`: the host
@@ -188,37 +277,20 @@ impl Stores {
         let Some(accounts) = self.accounts.as_ref().filter(|_| *drive != Drive::local()) else {
             return Ok(None);
         };
-        let mut folders: Vec<PathBuf> = match std::fs::read_dir(&accounts.folder) {
-            Ok(entries) => entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| path.is_dir())
-                .collect(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => bail!(
-                "the accounts folder {} could not be read: {error}",
-                accounts.folder.display()
-            ),
-        };
-        folders.sort();
-        let mut unread = Vec::new();
-        for folder in folders {
-            let path = folder.join(HOST_TOML);
-            match read_attachment(&path) {
-                Ok(Some(attachment)) if attachment.drives.iter().any(|d| d.id == drive.id()) => {
-                    let tokens =
-                        AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
-                    let backend = Backend::Cloud {
-                        origin: attachment.cloud_origin,
-                    };
-                    let attached = Attached {
-                        host_toml: path,
-                        tokens: Arc::new(tokens),
-                    };
-                    return Ok(Some((attached, backend)));
-                }
-                Ok(_) => {}
-                Err(error) => unread.push(error.to_string()),
-            }
+        let (read, unread) = self.attachments()?;
+        if let Some((path, attachment)) = read
+            .into_iter()
+            .find(|(_, attachment)| attachment.drives.iter().any(|d| d.id == drive.id()))
+        {
+            let tokens = AttachedTokens::new(&path, accounts.keys.clone(), accounts.words.clone());
+            let backend = Backend::Cloud {
+                origin: attachment.cloud_origin,
+            };
+            let attached = Attached {
+                host_toml: path,
+                tokens: Arc::new(tokens),
+            };
+            return Ok(Some((attached, backend)));
         }
         match unread.is_empty() {
             true => Ok(None),
@@ -228,6 +300,173 @@ impl Stores {
                 unread.join("; ")
             ),
         }
+    }
+
+    /// Each `<account>/host.toml` of the accounts folder that reads, in the
+    /// order of the accounts' ids, by its path, beside the refusals of each
+    /// that does not read; none with no accounts folder.
+    fn attachments(&self) -> Result<(Vec<(PathBuf, Attachment)>, Vec<String>)> {
+        let Some(accounts) = self.accounts.as_ref() else {
+            return Ok(Default::default());
+        };
+        let mut folders: Vec<PathBuf> = match std::fs::read_dir(&accounts.folder) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.is_dir())
+                .collect(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Default::default())
+            }
+            Err(error) => bail!(
+                "the accounts folder {} could not be read: {error}",
+                accounts.folder.display()
+            ),
+        };
+        folders.sort();
+        let (mut read, mut unread) = (Vec::new(), Vec::new());
+        for folder in folders {
+            let path = folder.join(HOST_TOML);
+            match read_attachment(&path) {
+                Ok(Some(attachment)) => read.push((path, attachment)),
+                Ok(None) => {}
+                Err(error) => unread.push(error.to_string()),
+            }
+        }
+        Ok((read, unread))
+    }
+
+    /// Each drive that an account's `host.toml` names, but `local`, in the
+    /// order of its id, with the host's id that the file gives: the first
+    /// `host.toml` that reads and names it, in the order of the accounts'
+    /// ids, as gives the drive its backend. None with no accounts folder.
+    pub fn served(&self) -> Result<Vec<Served>> {
+        let (read, _) = self.attachments()?;
+        let mut served: BTreeMap<Drive, String> = BTreeMap::new();
+        for (_, attachment) in read {
+            for drive in &attachment.drives {
+                let drive = Drive::named(&drive.id);
+                if drive != Drive::local() {
+                    served
+                        .entry(drive)
+                        .or_insert_with(|| attachment.host_id.clone());
+                }
+            }
+        }
+        Ok(served
+            .into_iter()
+            .map(|(drive, host)| Served { drive, host })
+            .collect())
+    }
+
+    /// Opens the store of each drive [`Stores::served`] gives that is not
+    /// open, with its backend, and opens again with its own backend a store
+    /// open with another, as its next commit would; and gives each drive
+    /// served whose store is open. It drops no store open: a drive no
+    /// longer named keeps its store, whose backend goes at its next commit.
+    /// A store that does not open is said, naming it, and tried again at
+    /// the next call. It blocks the calling thread, which is not one of the
+    /// runtime's.
+    pub fn serve(&self) -> Vec<Served> {
+        let served = match self.served() {
+            Ok(served) => served,
+            Err(error) => {
+                (self.say)(&format!("sluice host serves no drive's store: {error:#}"));
+                return Vec::new();
+            }
+        };
+        served
+            .into_iter()
+            .filter(|served| match self.store(&served.drive) {
+                Ok(_) => true,
+                Err(error) => {
+                    (self.say)(&format!(
+                        "sluice host does not serve the store {}: {error:#}",
+                        served.drive.store()
+                    ));
+                    false
+                }
+            })
+            .collect()
+    }
+
+    /// A watch of the open asks in `drive`'s store that name the host
+    /// `host`: those with no decline and no end, in the order they were
+    /// asked. The store opens where it is not. It blocks the calling
+    /// thread, which is not one of the runtime's.
+    pub fn open_asks(&self, drive: &Drive, host: &str) -> Result<AsksWatch> {
+        let decode: Decoder<Vec<PreviewAsk>> = Arc::new(|rows| {
+            rows.into_iter()
+                .map(|row| {
+                    serde_json::from_value(serde_json::Value::Object(row))
+                        .map_err(|error| format!("an ask's row does not read: {error}"))
+                })
+                .collect()
+        });
+        let query = query_db(QueryInput::new(
+            OPEN_ASKS,
+            vec![SqlValue::Text(host.to_owned())],
+            decode,
+        ));
+        let watch = self
+            .store(drive)?
+            .watch(query)
+            .map_err(|ended| anyhow!("the store {}: {ended}", drive.store()))?;
+        Ok(AsksWatch { watch })
+    }
+
+    /// Commits the decline of the ask of the preview `preview` of
+    /// `repository` to `drive`'s store: `v3.PreviewDeclined`, its words
+    /// `lacks` cut to [`LACKS`] characters at a character's end, at the
+    /// stores' clock. A commit that fails is said once, naming the store
+    /// and the ask's id; it gives whether the store holds it.
+    pub fn decline(&self, drive: &Drive, repository: &str, preview: &str, lacks: &str) -> bool {
+        let lacks: String = match lacks.trim() {
+            "" => "the host cannot make this preview".to_owned(),
+            words => words.chars().take(LACKS).collect(),
+        };
+        let event = Event::PreviewDeclined(v3::PreviewDeclined {
+            preview: v3::Preview(preview.to_owned()),
+            repository: v3::Repository(repository.to_owned()),
+            lacks,
+            declined_at: self.now(),
+        });
+        self.commit_ask(drive, preview, "decline", event)
+    }
+
+    /// Commits the end of the ask of the preview `preview` of
+    /// `repository`, whose preview never started, to `drive`'s store:
+    /// `v2.PreviewEnded` naming `released`, at the stores' clock, so the
+    /// ask stopped before its start has an end. A commit that fails is said
+    /// once, naming the store and the ask's id; it gives whether the store
+    /// holds it.
+    pub fn end_unstarted(&self, drive: &Drive, repository: &str, preview: &str) -> bool {
+        let event = Event::PreviewEnded(v2::PreviewEnded {
+            repository: v2::Repository(repository.to_owned()),
+            preview: v2::Preview(preview.to_owned()),
+            how: v2::PreviewEndedHow::Released,
+            ended_at: self.now(),
+        });
+        self.commit_ask(drive, preview, "end", event)
+    }
+
+    /// Commits `event`, the `what` of the ask of `preview`, to `drive`'s
+    /// store, saying once where it fails.
+    fn commit_ask(&self, drive: &Drive, preview: &str, what: &str, event: Event) -> bool {
+        match self.commit(drive, vec![event]) {
+            Ok(()) => true,
+            Err(error) => {
+                (self.say)(&format!(
+                    "the store {} holds no {what} of the ask {preview}: {error:#}",
+                    drive.store()
+                ));
+                false
+            }
+        }
+    }
+
+    /// The stores' clock now, as a store's time.
+    fn now(&self) -> String {
+        (self.clock)().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 
     /// Says `line`, a failure of a store, once.
@@ -388,7 +627,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2};
+    use crate::events::{v1, v2, v3};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -415,11 +654,25 @@ mod tests {
     /// Writes the account `account`'s `host.toml` in `accounts`, attaching
     /// the host to the cloud at `origin` for `drives`; its path.
     pub(crate) fn attach(accounts: &Path, account: &str, origin: &str, drives: &[&str]) -> PathBuf {
+        attach_as(accounts, account, HOST, origin, drives)
+    }
+
+    /// The host's id that [`attach`] writes.
+    const HOST: &str = "hst-21fe31dfa154a261626bf854046fd227";
+
+    /// [`attach`], the file naming the host's id `host`.
+    fn attach_as(
+        accounts: &Path,
+        account: &str,
+        host: &str,
+        origin: &str,
+        drives: &[&str],
+    ) -> PathBuf {
         let folder = accounts.join(account);
         std::fs::create_dir_all(&folder).unwrap();
         let path = folder.join(HOST_TOML);
         let attachment = Attachment {
-            host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+            host_id: host.into(),
             account_id: account.into(),
             cloud_origin: Origin::of_address(origin).unwrap(),
             drives: drives
@@ -867,6 +1120,288 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(read, (1, 1, 0), "landings, previews and asks");
+            stores.shut().await;
+        });
+    }
+
+    /// Each drive an account's `host.toml` names is served, but `local`,
+    /// with the host's id of the first file in the order of the accounts'
+    /// ids that reads and names it; a file that does not read serves none.
+    #[test]
+    fn served_names_each_drive_a_host_toml_names_with_its_host() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            const A: &str = "hst-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            const B: &str = "hst-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+            attach_as(&accounts, "acct-b", B, REFUSING, &["d1", "d2"]);
+            attach_as(&accounts, "acct-a", A, REFUSING, &["d1", "d0", "local"]);
+            std::fs::create_dir_all(accounts.join("acct-0")).unwrap();
+            std::fs::write(accounts.join("acct-0/host.toml"), "not [toml").unwrap();
+            let served = |stores: Stores| {
+                stores
+                    .served()
+                    .unwrap()
+                    .into_iter()
+                    .map(|s| (s.drive.id().to_owned(), s.host))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                served(attached(&host, &accounts, kit.tasks())),
+                [
+                    ("d0".to_owned(), A.to_owned()),
+                    ("d1".to_owned(), A.to_owned()),
+                    ("d2".to_owned(), B.to_owned()),
+                ]
+            );
+            assert_eq!(served(Stores::new(&host, kit.tasks())), []);
+            assert_eq!(
+                served(attached(&host, &accounts.join("none"), kit.tasks())),
+                []
+            );
+        });
+    }
+
+    /// A served drive's store opens with its backend at the serve, with no
+    /// commit, and holds no event.
+    #[test]
+    fn a_served_drive_opens_with_no_commit() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            attach(&accounts, "acct-1", REFUSING, &["d1"]);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    assert!(!s.folder(&d1).exists());
+                    let served = s.serve();
+                    assert_eq!(
+                        served,
+                        [Served {
+                            drive: d1.clone(),
+                            host: HOST.into()
+                        }]
+                    );
+                    assert!(s.folder(&d1).exists(), "the store of d1 is open");
+                    assert_eq!(s.backend(&d1).unwrap(), cloud(REFUSING));
+                    assert_eq!(s.events(&d1).unwrap(), []);
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// A `host.toml` written while the host runs serves its drive at the
+    /// next serve: a store open with no backend takes the cloud's object as
+    /// its backend with no commit after the file.
+    #[test]
+    fn a_host_toml_written_later_serves_its_drive_with_its_backend() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, accounts) = folders(&kit);
+            let stores = Arc::new(attached(&host, &accounts, kit.tasks()));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![landed("o/a")]).unwrap();
+                    assert_eq!(s.serve(), []);
+                    assert_eq!(s.backend(&d1).unwrap(), Backend::None);
+
+                    attach(&accounts, "acct-1", REFUSING, &["d1"]);
+                    assert_eq!(s.serve().len(), 1);
+                    let open = s.open.lock().unwrap();
+                    assert_eq!(*open[&d1].backend(), cloud(REFUSING));
+                    drop(open);
+                    assert_eq!(s.events(&d1).unwrap().len(), 1, "no commit after the file");
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// The preview id of the asks the tests commit.
+    const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    /// An ask of the preview `preview` naming the host `host`.
+    fn asked(preview: &str, host: &str) -> Event {
+        Event::PreviewAsked(v3::PreviewAsked {
+            preview: v3::Preview(preview.into()),
+            repository: v3::Repository("o/r".into()),
+            branch: v3::Branch("main".into()),
+            revision: v3::Revision("9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d".into()),
+            host: v3::Host(host.into()),
+            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
+            asked_at: "2026-12-08T10:00:00Z".into(),
+            expires_at: "2026-12-08T12:00:00Z".into(),
+        })
+    }
+
+    /// The stores of the kit's host folder, `d1`'s watch of its open asks
+    /// naming [`HOST`], and `d1`.
+    async fn watching(kit: &Kit) -> (Arc<Stores>, AsksWatch) {
+        let (host, _) = folders(kit);
+        let stores = Arc::new(Stores::new(&host, kit.tasks()));
+        let s = stores.clone();
+        let watch = kit
+            .tasks()
+            .core(move || s.open_asks(&Drive::named("d1"), HOST))
+            .await
+            .unwrap();
+        (stores, watch)
+    }
+
+    /// Commits `events` to `d1`'s store of `stores`.
+    async fn commit_d1(kit: &Kit, stores: &Arc<Stores>, events: Vec<Event>) {
+        let s = stores.clone();
+        kit.tasks()
+            .core(move || s.commit(&Drive::named("d1"), events))
+            .await
+            .unwrap();
+    }
+
+    /// Whether `watch` wakes before half the minute passes.
+    async fn wakes(watch: &mut AsksWatch) -> bool {
+        let stop = CancellationToken::new();
+        tokio::time::timeout(std::time::Duration::from_secs(30), watch.changed(&stop))
+            .await
+            .map(|ended| ended.unwrap())
+            .is_ok()
+    }
+
+    /// An ask committed that names the watch's host wakes the watch, which
+    /// then holds it.
+    #[test]
+    fn the_watch_of_open_asks_wakes_on_an_ask_for_its_host() {
+        kit::run(Setup::default(), |kit| async move {
+            let (stores, mut watch) = watching(&kit).await;
+            assert_eq!(watch.seen(), []);
+            commit_d1(&kit, &stores, vec![asked(ASKED, HOST)]).await;
+            assert!(wakes(&mut watch).await, "the ask wakes the watch");
+            let seen = watch.seen();
+            assert_eq!(
+                seen.iter().map(|a| a.preview.as_str()).collect::<Vec<_>>(),
+                [ASKED]
+            );
+            assert_eq!(seen[0].expires_at, "2026-12-08T12:00:00Z");
+            assert_eq!(seen[0].started_at, None);
+            // With no commit, it wakes at the minute.
+            let stop = CancellationToken::new();
+            let at = tokio::time::Instant::now();
+            watch.changed(&stop).await.unwrap();
+            assert_eq!(at.elapsed(), weir_resident::wait::BACKSTOP);
+            drop(watch);
+            stores.shut().await;
+        });
+    }
+
+    /// An ask that names another host neither wakes the watch nor is in
+    /// it.
+    #[test]
+    fn an_ask_for_another_host_is_not_watched() {
+        kit::run(Setup::default(), |kit| async move {
+            let (stores, mut watch) = watching(&kit).await;
+            commit_d1(
+                &kit,
+                &stores,
+                vec![asked(ASKED, "hst-ffffffffffffffffffffffffffffffff")],
+            )
+            .await;
+            assert!(!wakes(&mut watch).await, "another host's ask wakes nothing");
+            assert_eq!(watch.seen(), []);
+            drop(watch);
+            stores.shut().await;
+        });
+    }
+
+    /// An ask declined, or ended, leaves the watch's open asks.
+    #[test]
+    fn an_ask_declined_or_ended_leaves_the_watch() {
+        kit::run(Setup::default(), |kit| async move {
+            const OTHER: &str = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+            let (stores, mut watch) = watching(&kit).await;
+            commit_d1(&kit, &stores, vec![asked(ASKED, HOST), asked(OTHER, HOST)]).await;
+            assert!(wakes(&mut watch).await);
+            assert_eq!(watch.seen().len(), 2);
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || assert!(s.decline(&Drive::named("d1"), "o/r", ASKED, "no table")))
+                .await;
+            assert!(wakes(&mut watch).await);
+            assert_eq!(
+                watch
+                    .seen()
+                    .iter()
+                    .map(|a| a.preview.as_str())
+                    .collect::<Vec<_>>(),
+                [OTHER]
+            );
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || assert!(s.end_unstarted(&Drive::named("d1"), "o/r", OTHER)))
+                .await;
+            assert!(wakes(&mut watch).await);
+            assert_eq!(watch.seen(), []);
+            drop(watch);
+            stores.shut().await;
+        });
+    }
+
+    /// A decline's words are cut to 500 characters at a character's end,
+    /// and its time is the stores' clock.
+    #[test]
+    fn a_decline_is_cut_at_500_characters() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:00:02Z".parse().unwrap();
+            let stores = Arc::new(Stores::new(&host, kit.tasks()).clocked(move || at));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![asked(ASKED, HOST)]).unwrap();
+                    let words = "é".repeat(600);
+                    assert!(s.decline(&d1, "o/r", ASKED, &words));
+                    let events = s.events(&d1).unwrap();
+                    let (name, args) = events.last().unwrap();
+                    assert_eq!(name, "v3.PreviewDeclined");
+                    assert_eq!(args["lacks"].as_str().unwrap(), "é".repeat(500));
+                    assert_eq!(args["declined_at"], "2026-12-08T10:00:02Z");
+                    assert_eq!(args["preview"], ASKED);
+                    let rows = s.rows(&d1, "select declined_at from preview_asks").unwrap();
+                    assert_eq!(rows[0]["declined_at"], "2026-12-08T10:00:02Z");
+                })
+                .await;
+            stores.shut().await;
+        });
+    }
+
+    /// The end of an ask whose preview never started is `v2.PreviewEnded`
+    /// naming `released`, which closes its row and writes no preview.
+    #[test]
+    fn an_unstarted_asks_end_closes_its_row() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let at: chrono::DateTime<chrono::Utc> = "2026-12-08T10:30:01Z".parse().unwrap();
+            let stores = Arc::new(Stores::new(&host, kit.tasks()).clocked(move || at));
+            let s = stores.clone();
+            kit.tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![asked(ASKED, HOST)]).unwrap();
+                    assert!(s.end_unstarted(&d1, "o/r", ASKED));
+                    let events = s.events(&d1).unwrap();
+                    let (name, args) = events.last().unwrap();
+                    assert_eq!(name, "v2.PreviewEnded");
+                    assert_eq!(args["how"], "released");
+                    assert_eq!(args["ended_at"], "2026-12-08T10:30:01Z");
+                    let rows = s
+                        .rows(&d1, "select started_at, ended_at from preview_asks")
+                        .unwrap();
+                    assert_eq!(rows[0]["ended_at"], "2026-12-08T10:30:01Z");
+                    assert_eq!(rows[0]["started_at"], serde_json::Value::Null);
+                    assert_eq!(s.rows(&d1, "select * from previews").unwrap(), []);
+                })
+                .await;
             stores.shut().await;
         });
     }
