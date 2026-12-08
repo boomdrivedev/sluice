@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-starts-a-preview-its-store-asks-for",
+  "log": "sluice/log@1",
+  "base": "c1250c5fc41f85dfdbdfddb33a1e94b9872b8c1d",
+  "verified": true,
+  "covered_by": {
+    "at": "c1250c5fc41f85dfdbdfddb33a1e94b9872b8c1d",
+    "result": "passed",
+    "ran": 3,
+    "replayed": 5
+  },
+  "window": 4,
+  "next_place": 3,
+  "next_candidate": 2,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "c1250c5fc41f85dfdbdfddb33a1e94b9872b8c1d",
+  "kept": "2026-12-08T03:31:04Z"
+}

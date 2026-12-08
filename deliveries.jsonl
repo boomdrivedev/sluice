@@ -1,0 +1,4 @@
+{"format": "weir-delivery/1", "key": "7:landed", "readers": ["change/sluice-starts-and-stops-a-preview-that-its-store-asks-for"], "message": "[sluice] #7 landed on bolt/sluice-starts-a-preview-its-store-asks-for as c1250c5.", "recorded_at": "2026-12-08T03:26:05Z", "expires_at": "2026-12-15T03:26:05Z"}
+{"format": "weir-handover/1", "key": "7:landed", "reader": "change/sluice-starts-and-stops-a-preview-that-its-store-asks-for", "by": "inbox", "at": "2026-12-08T03:30:56Z"}
+{"format": "weir-confirmation/1", "key": "7:landed", "reader": "change/sluice-starts-and-stops-a-preview-that-its-store-asks-for", "at": "2026-12-08T03:31:04Z"}
+{"format": "weir-known/1", "reader": "change/sluice-starts-and-stops-a-preview-that-its-store-asks-for", "known_at": "2026-12-08T03:31:04Z"}

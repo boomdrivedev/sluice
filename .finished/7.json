@@ -1,0 +1,28 @@
+{
+  "schema": "sluice/submission@1",
+  "id": 7,
+  "branch": "bolt/sluice-starts-a-preview-its-store-asks-for",
+  "head": "4090e47337a529c23aafcfb116a205eb898f60f1",
+  "from": {
+    "agent": "change/sluice-starts-and-stops-a-preview-that-its-store-asks-for",
+    "worktree": "change/sluice-starts-and-stops-a-preview-that-its-store-asks-for",
+    "path": "/Users/chuck/.local/share/flume/places/2db1db6f889b/change--sluice-starts-and-stops-a-preview-that-its-store-asks-for",
+    "host": "deneb"
+  },
+  "submitted": "2026-12-08T03:23:16Z",
+  "after": [],
+  "priority": 0,
+  "attempt": 1,
+  "state": "landed",
+  "tested": {
+    "combination": "22e51c17aaec9a7151a6fd92acbc7f169f457036",
+    "on": "3233ae80ad42ba6d4653886fa22c6818ae87897f",
+    "submissions": [
+      7
+    ]
+  },
+  "result": "passed",
+  "landed_as": "c1250c5fc41f85dfdbdfddb33a1e94b9872b8c1d",
+  "drive": "32eaa027-ca86-8bc8-aaa8-f77481c0a7c1",
+  "under_test_ms": 138000
+}
