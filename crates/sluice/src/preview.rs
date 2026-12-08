@@ -199,6 +199,10 @@ impl Ask<'_> {
                         "no [preview] table in .config/sluice.toml at {}",
                         revision.short()
                     ),
+                    PreviewRefusal::Standing(name) => format!(
+                        "the preview {name} of {} stands under another id",
+                        revision.short()
+                    ),
                 };
                 told::tell(out, json, Kind::Refused, &format!("refused: {why}"), &next)?;
                 return Ok(CONFLICT);
@@ -213,7 +217,8 @@ impl Ask<'_> {
         if existing.is_none() {
             let (place, preview) = {
                 let _lock = seams.state.wait_lock(&self.branch)?;
-                s.make_preview(&plan, self.drive.as_deref())?
+                s.make_preview(&plan, self.drive.as_deref(), None)?
+                    .map_err(|r| anyhow::anyhow!("{r:?}"))?
             };
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it

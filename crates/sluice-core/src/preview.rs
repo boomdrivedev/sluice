@@ -13,7 +13,7 @@
 
 use anyhow::Result;
 use sluice_seams::{
-    GoneRelease, Limits, Part, Place, PreviewPlace, Progress, Rev, RunHandle, RunRequest,
+    Asked, GoneRelease, Limits, Part, Place, PreviewPlace, Progress, Rev, RunHandle, RunRequest,
 };
 
 use crate::policy::{Policy, Preview};
@@ -50,6 +50,23 @@ pub enum PreviewRefusal {
     NotLanded,
     /// The previewed revision's policy has no `[preview]` table.
     NoTable,
+    /// For the cloud's ask: a preview of the revision stands on the host
+    /// under another id, by its name, whatever its state. One revision has
+    /// one preview on a host, and the ask's id is in its events, so the ask
+    /// is declined and the preview left as it is.
+    Standing(String),
+}
+
+/// How the release of a preview made for the cloud's ask went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskRelease {
+    /// Released, as `sluice release` releases it.
+    Released,
+    /// A round holds its branch, or the branch cannot be read: left to a
+    /// later pass.
+    Left,
+    /// No preview of that name holds a lease: nothing was released.
+    NotAsked,
 }
 
 /// A preview's state, read from its record and its run.
@@ -162,21 +179,60 @@ impl Sluice<'_> {
     /// Make the preview `plan` names, of the drive `drive` its caller
     /// named, or give back the one there is, with its place and the drive
     /// it was made with (`a-previews-drive-is-the-one-its-caller-names`).
+    /// For `asked`, the cloud's ask, the preview is made under the ask's id
+    /// with its lease, and a preview of the revision that stands under
+    /// another id refuses it, [`PreviewRefusal::Standing`]; a caller's
+    /// asking is given the preview that stands, whatever made it.
     pub fn make_preview(
         &self,
         plan: &PreviewPlan,
         drive: Option<&str>,
-    ) -> Result<(Place, PreviewPlace)> {
-        self.seams.checkout.preview(
+        asked: Option<&Asked>,
+    ) -> Result<Result<(Place, PreviewPlace), PreviewRefusal>> {
+        if let Some(asked) = asked {
+            if let Some(standing) = self.preview_of(&plan.revision)? {
+                if standing.id.as_deref() != Some(asked.preview.as_str()) {
+                    return Ok(Err(PreviewRefusal::Standing(standing.name)));
+                }
+            }
+        }
+        Ok(Ok(self.seams.checkout.preview(
             &Sluice::preview_name(&plan.revision),
             &plan.revision,
             &plan.branch,
             drive,
-            None,
+            asked,
             &plan.policy.checkout,
             &plan.preview.addresses,
             &self.now(),
-        )
+        )?))
+    }
+
+    /// Release the preview `name` made for the cloud's ask, at its stop or
+    /// its lease's end, as `sluice release` releases a preview: only one
+    /// whose record holds a lease, so no stop ends a caller's preview
+    /// (`sluice-starts-a-preview-only-at-the-clouds-asking`). It takes its
+    /// branch's lock, never waiting for it, and leaves a preview whose
+    /// branch a round holds to a later pass. A release that fails is an
+    /// error, and the profile keeps the preview held with its failure.
+    pub fn release_asked(&self, name: &str) -> Result<AskRelease> {
+        let Some(p) = self
+            .seams
+            .checkout
+            .previews()?
+            .into_iter()
+            .find(|p| p.name == name && p.lease.is_some())
+        else {
+            return Ok(AskRelease::NotAsked);
+        };
+        let Some(_lock) = self.release_lock(&p.branch, false) else {
+            return Ok(AskRelease::Left);
+        };
+        let retries = self.release_retries(&p.branch);
+        match self.seams.checkout.release_preview(name, None, retries)? {
+            true => Ok(AskRelease::Released),
+            false => Ok(AskRelease::NotAsked),
+        }
     }
 
     /// The run of a preview's command: the previewed revision's `[tests]`,
@@ -528,8 +584,9 @@ pub fn shell_line(argv: &[String]) -> String {
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
     use sluice_fakes::Fakes;
-    use sluice_seams::{Checkout, PreviewPlace, RunKind, State as _, Tests};
+    use sluice_seams::{Asked, Checkout, PreviewPlace, RunKind, State as _, Tests};
 
+    use super::{AskRelease, PreviewRefusal};
     use crate::policy::POLICY_PATH;
     use crate::{Clock, Seams, Sluice};
 
@@ -567,7 +624,7 @@ mod tests {
         let rev = f.world.init("main", &[(POLICY_PATH, POLICY), ("lib", "1")]);
         let s = sluice(f);
         let plan = s.preview_plan("main", &rev).unwrap().unwrap();
-        let (place, made) = s.make_preview(&plan, None).unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
         let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
         s.start_preview(&plan, place, part).unwrap();
         made.name
@@ -642,5 +699,107 @@ mod tests {
         assert_eq!(listed(&f, &name).up, None);
         drop(lock);
         assert_eq!(s.record_previews_up().unwrap(), [name]);
+    }
+
+    /// The cloud's ask of a preview, by the id `id`.
+    fn asked(id: &str) -> Asked {
+        Asked {
+            preview: id.into(),
+            lease: "2026-11-30T14:00:00Z".into(),
+        }
+    }
+
+    const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    /// `main` landed with a preview table, and the preview of its tip made
+    /// for the ask `ASKED`, its command started; the preview's name.
+    fn asked_and_started(f: &Fakes) -> String {
+        f.world.hold_runs(true);
+        let rev = f.world.init("main", &[(POLICY_PATH, POLICY), ("lib", "1")]);
+        let s = sluice(f);
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let (place, made) = s
+            .make_preview(&plan, Some("d1"), Some(&asked(ASKED)))
+            .unwrap()
+            .unwrap();
+        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap();
+        made.name
+    }
+
+    /// A preview made for an ask keeps the ask's id and lease, and is given
+    /// back as it is when the ask is taken again.
+    #[test]
+    fn an_asks_preview_keeps_the_asks_id_and_lease() {
+        let f = Fakes::new();
+        let rev = f.world.init("main", &[(POLICY_PATH, POLICY), ("lib", "1")]);
+        let s = sluice(&f);
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let (_, made) = s
+            .make_preview(&plan, Some("d1"), Some(&asked(ASKED)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(made.id.as_deref(), Some(ASKED));
+        assert_eq!(made.lease.as_deref(), Some("2026-11-30T14:00:00Z"));
+        assert_eq!(made.drive.as_deref(), Some("d1"));
+        let (_, again) = s
+            .make_preview(&plan, Some("d1"), Some(&asked(ASKED)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, made);
+    }
+
+    /// An ask of a revision whose preview stands under another id is
+    /// refused, naming that preview, which stays as it is; a caller's
+    /// asking is given the preview that stands.
+    #[test]
+    fn an_ask_of_a_revision_whose_preview_stands_is_refused() {
+        let f = Fakes::new();
+        let name = started(&f);
+        let s = sluice(&f);
+        let rev = f.world.tip("main");
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let before = listed(&f, &name);
+        assert_eq!(
+            s.make_preview(&plan, Some("d1"), Some(&asked(ASKED)))
+                .unwrap()
+                .unwrap_err(),
+            PreviewRefusal::Standing(name.clone())
+        );
+        assert_eq!(listed(&f, &name), before);
+        let (_, callers) = s.make_preview(&plan, None, None).unwrap().unwrap();
+        assert_eq!(callers, before);
+    }
+
+    /// The release of a preview made for an ask ends it, as `sluice
+    /// release` does; a caller's preview is no ask's, and is left.
+    #[test]
+    fn the_release_of_an_asked_preview_ends_it() {
+        let f = Fakes::new();
+        let name = asked_and_started(&f);
+        let s = sluice(&f);
+        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
+        assert!(f.checkout.previews().unwrap().is_empty());
+        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+
+        let f = Fakes::new();
+        let name = started(&f);
+        let s = sluice(&f);
+        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::NotAsked);
+        assert_eq!(f.checkout.previews().unwrap().len(), 1);
+    }
+
+    /// An ask's preview whose branch a round holds is left to a later
+    /// pass.
+    #[test]
+    fn an_asked_preview_whose_branch_is_held_is_left() {
+        let f = Fakes::new();
+        let name = asked_and_started(&f);
+        let s = sluice(&f);
+        let lock = f.state.lock("main").unwrap().expect("the branch is free");
+        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Left);
+        assert_eq!(f.checkout.previews().unwrap().len(), 1);
+        drop(lock);
+        assert_eq!(s.release_asked(&name).unwrap(), AskRelease::Released);
     }
 }

@@ -476,7 +476,7 @@ mod tests {
         let rev = f.world.init("main", &[(".config/sluice.toml", POLICY)]);
         let s = Sluice::new(f.seams(), &f.clock);
         let plan = s.preview_plan("main", &rev).unwrap().unwrap();
-        let (place, made) = s.make_preview(&plan, None).unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
         let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
         s.start_preview(&plan, place, part).unwrap();
         f.world.complete_all();

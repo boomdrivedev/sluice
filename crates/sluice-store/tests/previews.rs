@@ -93,7 +93,7 @@ impl Life {
             .preview_plan(BRANCH, &self.fakes.world.tip(BRANCH))
             .unwrap()
             .unwrap();
-        s.make_preview(&plan, drive).unwrap().1.name
+        s.make_preview(&plan, drive, None).unwrap().unwrap().1.name
     }
 
     /// The preview of main's tip made, of the drive `drive`, and its command
@@ -105,7 +105,7 @@ impl Life {
             .preview_plan(BRANCH, &self.fakes.world.tip(BRANCH))
             .unwrap()
             .unwrap();
-        let (place, made) = s.make_preview(&plan, drive).unwrap();
+        let (place, made) = s.make_preview(&plan, drive, None).unwrap().unwrap();
         let part = self
             .fakes
             .tests
@@ -294,7 +294,7 @@ fn a_preview_with_no_id_has_no_event() {
             .preview_plan(BRANCH, &life.fakes.world.tip(BRANCH))
             .unwrap()
             .unwrap();
-        let (place, _) = s.make_preview(&plan, None).unwrap();
+        let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
         let part = life
             .fakes
             .tests

@@ -1269,7 +1269,10 @@ fn preview_up(h: &impl Rig, rev: &sluice_seams::Rev) -> sluice_seams::PreviewPla
         .preview_plan(BRANCH, rev)
         .expect("the branch reads")
         .expect("a landed revision with a preview table");
-    let (place, _) = s.make_preview(&plan, None).expect("the preview is made");
+    let (place, _) = s
+        .make_preview(&plan, None, None)
+        .expect("the preview is made")
+        .unwrap();
     let part = session_part(&s);
     s.start_preview(&plan, place, part)
         .expect("its command starts");
@@ -1300,7 +1303,7 @@ pub fn s30_a_landed_revision_is_previewed_at_its_addresses(h: &impl Rig) {
     assert_eq!(h.sub(one).state, State::Landed);
     let landed = h.tip();
     let plan = s.preview_plan(BRANCH, &landed).unwrap().unwrap();
-    let (_, made) = s.make_preview(&plan, None).unwrap();
+    let (_, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
     assert_eq!(made.name, Sluice::preview_name(&landed));
     assert_eq!(
         made.addresses["web"],
@@ -1367,7 +1370,7 @@ pub fn s32_asking_again_gives_back_the_same_preview(h: &impl Rig) {
     let rev = h.tip();
     let up = preview_up(h, &rev);
     let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-    let (_, again) = s.make_preview(&plan, None).unwrap();
+    let (_, again) = s.make_preview(&plan, None, None).unwrap().unwrap();
     assert_eq!(again, up);
     let listed = s.previews().unwrap();
     assert_eq!(listed.len(), 1);
