@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A preview declined",
+  "description": "The host asked for a preview cannot make it, and says the first thing it lacks.",
+  "x-permission": "sluice.preview",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["preview", "repository", "lacks", "declined_at"],
+  "properties": {
+    "preview": {
+      "description": "The id of the preview declined, the one its ask gave.",
+      "$ref": "shared.schema.json#/$defs/preview"
+    },
+    "repository": {
+      "description": "The repository the ask named.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "lacks": {
+      "description": "The first thing the host lacks to make the preview, in sluice's words.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "declined_at": {
+      "description": "When the host declined.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "repository": "o/studio",
+      "lacks": "no repository named o/studio is held with sluice on this host",
+      "declined_at": "2026-12-08T10:00:02Z"
+    },
+    {
+      "preview": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "repository": "shop",
+      "lacks": "bolt/checkout has not landed 5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d",
+      "declined_at": "2026-12-08T10:02:43+01:00"
+    }
+  ]
+}

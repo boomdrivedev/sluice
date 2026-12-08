@@ -52,6 +52,7 @@
 //! its pid and its socket, so whatever keeps it running keeps the new image.
 
 pub mod ask;
+pub mod asks;
 pub mod changes;
 pub mod client;
 pub mod clock;
@@ -421,6 +422,12 @@ pub(crate) struct Hosting {
     /// which it shuts after every task's last round, before it ends or
     /// hands over.
     pub stores: Arc<crate::profiles::Stores>,
+    /// The cloud's asks of its previews, read from the store of each drive
+    /// a `host.toml` names, which it serves from its start ([`asks`]).
+    pub asks: Arc<asks::Asks>,
+    /// flume's accounts folder, whose `host.toml` attach the host to its
+    /// drives; none where the host has no home to name it.
+    pub accounts: Option<PathBuf>,
     /// The child call each program of its bindings runs through, and its
     /// name, which each git command of theirs carries to the git hook.
     pub programs: crate::programs::Programs,
@@ -1219,12 +1226,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // the drive, its tokens signed by the key the host's credential store
     // keeps. The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
+    // The host's clock decides the times its stores commit and when an
+    // ask's lease ends.
+    let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident).saying(|line| {
-            log(&format!("sluice host: {line}"));
-            tracing::warn!("{line}");
-        })
+        crate::profiles::Stores::new(&paths.dir, &resident)
+            .saying(|line| {
+                log(&format!("sluice host: {line}"));
+                tracing::warn!("{line}");
+            })
+            .clocked(move || sluice_core::Clock::now(&host_clock))
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
@@ -1233,7 +1245,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     });
-    let stores = Arc::new(match accounts {
+    let stores = Arc::new(match accounts.clone() {
         Some(folder) => stores.attached(sluice_store::drive::Accounts {
             folder,
             keys: Arc::new(sluice_store::drive::HostCredentials),
@@ -1241,6 +1253,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }),
         None => stores,
     });
+    // The cloud's asks of the host's previews, read from the store of each
+    // drive a `host.toml` names ([`asks`]).
+    let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
     let ending = runtime.block_on(async {
         // Its children, owned on its folder before its first worker, as a
         // scope of its tasks: the sweep of what a stopped host process left
@@ -1291,6 +1306,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
+        let looked_asking = asks.clone();
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1300,6 +1316,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 tokens.clone(),
                 stores.clone(),
                 programs.clone(),
+                Some(asks.clone()),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1309,6 +1326,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     &looked_storing,
                     asks,
                     &looked_running,
+                    Some(&looked_asking),
                 )
                 .unwrap_or(tasks::Looked {
                     in_play: true,
@@ -1347,9 +1365,23 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             settings,
             tokens,
             stores,
+            asks: asks.clone(),
+            accounts,
             programs: programs.clone(),
             children,
         });
+        // An ask is taken on a call of its own, as `sluice host` runs a
+        // change, and its repository's reading is due once the call answers.
+        let taking = Arc::downgrade(&hosting);
+        let waking = hosting.tasks.clone();
+        asks.taking_with(
+            Arc::new(move |repository, open| {
+                if let Some(hosting) = taking.upgrade() {
+                    commands::take_ask(&hosting, repository, open);
+                }
+            }),
+            Arc::new(move |repository: &Path| waking.event(repository)),
+        );
         // Each repository's document is the one-shot overview's read,
         // joined with it.
         let documenting = Arc::downgrade(&hosting);
@@ -1832,9 +1864,15 @@ async fn serve(
     if let Some(w) = &mut watch {
         w.state(&hosting.paths.state, &hosting.paths.dir);
         w.settings(take_up.settings.path());
+        if let Some(accounts) = &hosting.accounts {
+            w.accounts(accounts);
+        }
     }
     // Each repository in its index is watched and looked at as it starts.
     scan_with(hosting, watch.as_mut());
+    // The store of each drive a `host.toml` names is open from its start,
+    // and its asks followed.
+    serve_asks(hosting);
     watch_runs(&registry, watch.as_mut());
     // What the streams' starts may have missed, the scan above read.
     if let Some(w) = &mut watch {
@@ -2037,6 +2075,7 @@ async fn serve(
                 }
                 take_up.look(hosting);
                 scan_with(hosting, watch.as_mut());
+                serve_asks(hosting);
                 unwatched(hosting, watch.as_ref());
                 runs_changed(hosting, &registry, watch.as_mut());
                 send_room(hosting, telemetry, &mut sent, &mut names);
@@ -2070,14 +2109,27 @@ fn ending(daemon: bool, idle: bool, ends_at: Option<Instant>, now: Instant) -> O
 }
 
 /// Whether nothing keeps a host process that is no daemon: no scheduler busy,
-/// no connection open, no part held or run waiting, and no child of its own
+/// no connection open, no part held or run waiting, no child of its own
 /// running, which would end with it: a run's supervisor that a hand-over owned
-/// again counts (`an-idle-host-process-ends@6928bb83d559`).
+/// again counts; and no `host.toml` attaching it to a drive, so a cloud's
+/// ask reaches it and a lease ends on time. This is the new version of
+/// `an-idle-host-process-ends` that this change proposes: "A host process
+/// that is no daemon ends once no queue that it holds has work in play,
+/// nothing follows it and no `host.toml` attaches it to a drive."
 fn idle(hosting: &Hosting) -> bool {
     *hosting.children.count().borrow() == 0
         && !hosting.tasks.any()
         && hosting.connections.none()
         && !hosting.room.lock().busy(Instant::now())
+        && !attached(&hosting.stores)
+}
+
+/// Whether a `host.toml` attaches the host to a drive: [`Stores::served`]
+/// names one. A folder that cannot be read attaches nothing.
+///
+/// [`Stores::served`]: crate::profiles::Stores::served
+fn attached(stores: &crate::profiles::Stores) -> bool {
+    stores.served().is_ok_and(|served| !served.is_empty())
 }
 
 /// The process ends: every connection ends, and every scheduler finishes
@@ -2142,6 +2194,12 @@ async fn act(
     }
     if seen.runs {
         runs_changed(hosting, registry, Some(w));
+    }
+    if seen.accounts {
+        if let Some(accounts) = &hosting.accounts {
+            w.accounts(accounts);
+        }
+        serve_asks(hosting);
     }
     for repository in &seen.repositories {
         let _ = w.repository(repository);
@@ -2214,6 +2272,43 @@ fn unwatched(hosting: &Hosting, watch: Option<&watch::Watch>) {
             hosting.tasks.event(&repository);
         }
     }
+}
+
+/// Opens the store of each drive that an account's `host.toml` names, with
+/// its backend, before any commit, and follows the asks of each that no
+/// task follows yet; on the pool for blocking work, so the edge never
+/// waits on a store. What the host does as it starts, at each change of
+/// the accounts folder, and at the minute's backstop.
+fn serve_asks(hosting: &Arc<Hosting>) {
+    if hosting.accounts.is_none() {
+        return;
+    }
+    let held = hosting.clone();
+    hosting.resident.spawn(move |_| async move {
+        let stores = held.stores.clone();
+        let served = held.resident.core(move || stores.serve()).await;
+        if served.is_empty() {
+            return;
+        }
+        let index = held.index();
+        let find: asks::Find = Arc::new(move |name: &str| {
+            let named: Vec<(PathBuf, String)> = index
+                .list()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|r| {
+                    let named = crate::profiles::local_refs::LocalRefs::open(&r)
+                        .and_then(|refs| refs.repository_name())
+                        .ok()?;
+                    Some((r, named))
+                })
+                .collect();
+            asks::found(&named, name)
+        });
+        let tasks = held.tasks.clone();
+        let wake: asks::Wake = Arc::new(move |repository: &Path| tasks.event(repository));
+        held.asks.serve(served, find, wake, &held.resident);
+    });
 }
 
 /// [`scan_with`], with no watch to keep.
@@ -3327,6 +3422,52 @@ mod tests {
         assert_eq!(ending(false, false, Some(at), later), None, "kept again");
         assert_eq!(ending(true, true, None, now), None, "a daemon");
         assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
+    }
+
+    /// A host process that a `host.toml` attaches to a drive does not end
+    /// when idle, so a cloud's ask reaches it and a lease ends on time; it
+    /// ends idle again once no `host.toml` attaches it (the new version of
+    /// `an-idle-host-process-ends`).
+    #[test]
+    fn an_attached_host_process_does_not_end_when_idle() {
+        crate::in_kit(|kit, _| {
+            let host = Scratch::new(kit.state(), "attached-host");
+            let accounts = host.0.join("accounts");
+            let stores = crate::profiles::Stores::new(&host.0, kit.tasks()).attached(
+                sluice_store::drive::Accounts {
+                    folder: accounts.clone(),
+                    keys: Arc::new(sluice_store::drive::HostCredentials),
+                    words: sluice_store::drive::host_calls(),
+                },
+            );
+            assert!(!attached(&stores), "no accounts folder");
+            let file = accounts.join("acct-1/host.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            weir_attach::write_attachment(
+                &file,
+                &weir_attach::Attachment {
+                    host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    account_id: "acct-1".into(),
+                    cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                    drives: vec![weir_attach::Drive {
+                        id: "d1".into(),
+                        name: None,
+                    }],
+                    tools: Default::default(),
+                },
+            )
+            .unwrap();
+            assert!(attached(&stores), "a host.toml names d1");
+            let now = Instant::now();
+            let idle = |attached: bool| !attached;
+            assert_eq!(ending(false, idle(attached(&stores)), None, now), None);
+            std::fs::remove_file(&file).unwrap();
+            assert!(!attached(&stores));
+            assert_eq!(
+                ending(false, idle(attached(&stores)), None, now),
+                Some(now + IDLE_LINGER)
+            );
+        })
     }
 
     /// A daemon started in a folder that is in no repository notes nothing

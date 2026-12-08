@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A preview asked",
+  "description": "The drive asked a host for a preview of a revision that a branch has landed, at a member's asking, under the preview's own lease.",
+  "x-permission": "boomdrive.preview.ask",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "preview",
+    "repository",
+    "branch",
+    "revision",
+    "host",
+    "member",
+    "asked_at",
+    "expires_at"
+  ],
+  "properties": {
+    "preview": {
+      "description": "The id the preview is made under.",
+      "$ref": "shared.schema.json#/$defs/preview"
+    },
+    "repository": {
+      "description": "The repository the preview is of.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "branch": {
+      "description": "The branch the preview is asked through.",
+      "$ref": "shared.schema.json#/$defs/branch"
+    },
+    "revision": {
+      "description": "The commit the preview is to hold, one the branch has landed.",
+      "$ref": "shared.schema.json#/$defs/revision"
+    },
+    "host": {
+      "description": "The host asked to make the preview.",
+      "$ref": "shared.schema.json#/$defs/host"
+    },
+    "member": {
+      "description": "The member the drive asked for.",
+      "$ref": "shared.schema.json#/$defs/member"
+    },
+    "asked_at": {
+      "description": "When the drive asked.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "description": "The end of the preview's lease: when the host ends the preview, if no stop ends it first.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "repository": "o/r",
+      "branch": "main",
+      "revision": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+      "host": "hst-0123456789abcdef0123456789abcdef",
+      "member": "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f",
+      "asked_at": "2026-12-08T10:00:00Z",
+      "expires_at": "2026-12-08T12:00:00Z"
+    },
+    {
+      "preview": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "repository": "shop",
+      "branch": "bolt/checkout",
+      "revision": "5c4b3a2f1e0d9e8d7c6b5a4f3e2d1c0b9a8f7e6d",
+      "host": "hst-fedcba9876543210fedcba9876543210",
+      "member": "mbr-0e1d2c3b-4a59-4687-b6a5-948372615049",
+      "asked_at": "2026-12-08T10:02:41+01:00",
+      "expires_at": "2026-12-08T12:02:41+01:00"
+    }
+  ]
+}

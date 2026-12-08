@@ -465,6 +465,20 @@ pub struct PreviewPlace {
     pub id: Option<String>,
     /// When sluice first read its command ended well; none until then.
     pub up: Option<String>,
+    /// The end of its lease, for a preview made for the cloud's ask; none
+    /// for one a caller asked for, and for a record an earlier sluice made.
+    pub lease: Option<String>,
+}
+
+/// The cloud's ask of a preview, read from its drive's store: the id the
+/// preview is made under and the end of its lease
+/// (`sluice-starts-a-preview-only-at-the-clouds-asking`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The ask's preview id, a UUID of version 4 the cloud made.
+    pub preview: String,
+    /// The end of its lease, as the ask gives it.
+    pub lease: String,
 }
 
 /// How the release of a place whose working copy was gone went.
@@ -597,16 +611,20 @@ pub trait Checkout {
     /// A preview named `name` holding exactly `rev`, made as a candidate's
     /// place is, with its caches and ports, and a name for each port; each of
     /// `addresses` filled in with the names and ports. Its record keeps
-    /// `drive`, the drive its caller named, and an id made with it. An
-    /// address that names a port `checkout` does not list is refused before
-    /// anything is made. A preview of that name that exists already is given
-    /// back as it is, its drive and its id included.
+    /// `drive`, the drive its caller named, and an id made with it; for
+    /// `asked`, the cloud's ask, the ask's id in place of one it makes and
+    /// the ask's lease. An address that names a port `checkout` does not
+    /// list is refused before anything is made. A preview of that name that
+    /// exists already is given back as it is, its drive, its id and its
+    /// lease included.
+    #[allow(clippy::too_many_arguments)]
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
         drive: Option<&str>,
+        asked: Option<&Asked>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -1452,6 +1470,21 @@ impl fmt::Display for AtBound {
 }
 
 impl std::error::Error for AtBound {}
+
+/// An address of `[preview] addresses` names a port that `[checkout]
+/// ports` does not list: the preview is refused before anything is made.
+/// The core finds it by downcasting `preview`'s error; its words name the
+/// address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnlistedPort(pub String);
+
+impl fmt::Display for UnlistedPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnlistedPort {}
 
 /// A session run going on the host, as the host's state keeps it beside
 /// its count. It decides nothing.

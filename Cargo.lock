@@ -5563,6 +5563,7 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "ureq",
+ "weir-attach",
  "weir-bounded",
  "weir-resident",
  "yaml-rust2",

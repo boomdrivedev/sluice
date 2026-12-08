@@ -106,6 +106,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # and the kit ends what the test started
 # (`weir-residents-kit-makes-a-unit-test-the-easy-test`).
 weir-resident = { workspace = true, features = ["kit"] }
+# A host's `host.toml`, written as flume's attach writes it, for the tests
+# of the cloud's asks of a preview.
+weir-attach.workspace = true
 ssh-key.workspace = true
 sluice-fakes = { path = "../sluice-fakes" }
 sluice-conformance = { path = "../sluice-conformance" }
