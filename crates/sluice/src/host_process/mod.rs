@@ -1220,12 +1220,17 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
     // the drive, its tokens signed by the key the host's credential store
     // keeps. The host process's tasks, of which the stores' are a scope.
     let resident = Resident::new();
+    // The host's clock decides the times its stores commit and when an
+    // ask's lease ends.
+    let host_clock = clock::TokioClock::new();
     let stores = {
         let _entered = runtime.enter();
-        crate::profiles::Stores::new(&paths.dir, &resident).saying(|line| {
-            log(&format!("sluice host: {line}"));
-            tracing::warn!("{line}");
-        })
+        crate::profiles::Stores::new(&paths.dir, &resident)
+            .saying(|line| {
+                log(&format!("sluice host: {line}"));
+                tracing::warn!("{line}");
+            })
+            .clocked(move || sluice_core::Clock::now(&host_clock))
     };
     let accounts = crate::instance::flume_accounts_in(|name| {
         successor
@@ -1234,7 +1239,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.clone())
     });
-    let stores = Arc::new(match accounts {
+    let stores = Arc::new(match accounts.clone() {
         Some(folder) => stores.attached(sluice_store::drive::Accounts {
             folder,
             keys: Arc::new(sluice_store::drive::HostCredentials),
@@ -1242,6 +1247,9 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         }),
         None => stores,
     });
+    // The cloud's asks of the host's previews, read from the store of each
+    // drive a `host.toml` names ([`asks`]).
+    let asks = asks::Asks::new(stores.clone(), move || sluice_core::Clock::now(&host_clock));
     let ending = runtime.block_on(async {
         // Its children, owned on its folder before its first worker, as a
         // scope of its tasks: the sweep of what a stopped host process left
@@ -1292,6 +1300,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_holding = tokens.clone();
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
+        let looked_asking = asks.clone();
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1301,6 +1310,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 tokens.clone(),
                 stores.clone(),
                 programs.clone(),
+                Some(asks.clone()),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1310,6 +1320,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                     &looked_storing,
                     asks,
                     &looked_running,
+                    Some(&looked_asking),
                 )
                 .unwrap_or(tasks::Looked {
                     in_play: true,

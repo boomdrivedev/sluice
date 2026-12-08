@@ -153,8 +153,8 @@ pub fn has_sluice(repository: &Path, programs: &crate::programs::Programs) -> Re
 /// work in play, read as an idle tick reads it: where it `asks`, each
 /// remote that keeps branches' records asked once, so work another host
 /// wrote there is found, and otherwise each read as the last ask fetched
-/// it; then its branches' records and its previews, with no other process
-/// started. Records in the host's own files cost no process at all, and a
+/// it; then its branches' records and its previews, and the cloud's open
+/// asks of its previews that `asked` keeps, with no other process started. Records in the host's own files cost no process at all, and a
 /// remote that refuses leaves its branches read as last fetched. A
 /// repository that is gone has none, and the look says it is gone. The ask
 /// is a round's, which passes a spent allowance by rather than waiting
@@ -166,6 +166,7 @@ pub fn in_play(
     stores: &std::sync::Arc<crate::profiles::Stores>,
     asks: bool,
     programs: &crate::programs::Programs,
+    asked: Option<&super::asks::Asks>,
 ) -> Result<super::tasks::Looked> {
     if crate::profiles::repository_gone(repository) {
         return Ok(super::tasks::Looked {
@@ -218,7 +219,7 @@ pub fn in_play(
         super::pass::push_held(&s);
     }
     Ok(super::tasks::Looked {
-        in_play: super::pass::in_play(&s),
+        in_play: super::pass::in_play(&s, asked.map(|asked| (asked, repository))),
         held: super::pass::held(&s),
         refused,
         stale: bound.state.stale_all(),

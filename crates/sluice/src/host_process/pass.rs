@@ -295,6 +295,19 @@ impl Released {
     }
 }
 
+/// The open asks of one repository, as the cloud asked for its previews
+/// through a drive's store ([`super::asks`]), and whether the pass's remote
+/// ask answered.
+#[derive(Clone, Copy)]
+pub struct Answered<'a> {
+    pub asks: &'a super::asks::Asks,
+    /// The repository's common folder, as the host's index lists it.
+    pub repository: &'a std::path::Path,
+    /// The pass's remote ask answered: an ask is acted on only then, so no
+    /// ask is declined for a revision the host could not fetch.
+    pub answered: bool,
+}
+
 /// The release `sluice host` runs apart from its passes: each session place
 /// whose worktree is gone and each preview nobody can use, released by `s`,
 /// each taking its own branch's lock, so a long release holds no round of
@@ -302,8 +315,10 @@ impl Released {
 /// (`a-claim-lapses-only-when-its-holder-shows-no-sign-of-life`); then each
 /// preview read up recorded so, which a preview asked for without `--wait`
 /// needs when no command of sluice runs after it. A listing it could not
-/// make is said with its words, and the next release tries again.
-pub fn release(s: &Sluice<'_>) -> Released {
+/// make is said with its words, and the next release tries again. Given
+/// the repository's open asks, after a remote ask that answered, it then
+/// acts on each, as [`super::asks::Asks::act`] gives it.
+pub fn release(s: &Sluice<'_>, asks: Option<Answered<'_>>) -> Released {
     let mut released = Released::default();
     match s.release_abandoned() {
         Ok(abandoned) => released.abandoned = abandoned,
@@ -322,7 +337,19 @@ pub fn release(s: &Sluice<'_>) -> Released {
             .refused
             .push(format!("recording the previews that are up failed: {e:#}"));
     }
+    if let Some(asks) = asks {
+        release_asks(s, asks);
+    }
     released
+}
+
+/// Acts on each open ask of the repository `asks` names, where the pass's
+/// remote ask answered: what the release does for the cloud's asks, which
+/// a worker runs after its pass.
+pub fn release_asks(s: &Sluice<'_>, asks: Answered<'_>) {
+    if asks.answered {
+        asks.asks.act(s, asks.repository);
+    }
 }
 
 /// `said`, a pass's output, as its lines.
@@ -336,14 +363,18 @@ fn lines_of(said: &[u8]) -> Vec<String> {
 /// Whether the repository has work in play: a submission queued or under
 /// test or a checkout to release on any branch, read from the records
 /// alone, or a preview to drop, read from the previews' places and runs, so
-/// an idle tick reads it with no process started. A branch whose records
-/// cannot be read counts, as do previews that cannot be listed.
-pub fn in_play(s: &Sluice<'_>) -> bool {
+/// an idle tick reads it with no process started; or, given its open asks,
+/// an ask still to be acted on, read from the asks kept and the previews'
+/// records. A branch whose records cannot be read counts, as do previews
+/// that cannot be listed.
+pub fn in_play(s: &Sluice<'_>, asks: Option<(&super::asks::Asks, &std::path::Path)>) -> bool {
     let branches = match s.seams().state.branches() {
         Ok(branches) => branches.iter().any(|b| s.in_play(b).unwrap_or(true)),
         Err(_) => true,
     };
-    branches || s.previews_in_play().unwrap_or(true)
+    branches
+        || s.previews_in_play().unwrap_or(true)
+        || asks.is_some_and(|(asks, repository)| asks.in_play(s, repository))
 }
 
 /// How often a branch whose one work is a held landing has its round: a
@@ -481,11 +512,394 @@ mod tests {
         s.start_preview(&plan, place, part).unwrap();
         f.world.complete_all();
 
-        let released = super::release(&s);
+        let released = super::release(&s, None);
         assert!(released.refused.is_empty(), "{:?}", released.refused);
         let up = f.checkout.previews().unwrap();
         assert_eq!(up.len(), 1);
         assert_eq!(up[0].name, made.name);
         assert!(up[0].up.is_some(), "{up:?}");
+    }
+
+    /// The cloud's asks over the fakes, as a test of the release reads
+    /// them.
+    mod asked {
+        use std::path::{Path, PathBuf};
+        use std::sync::{Arc, Mutex};
+
+        use chrono::{DateTime, TimeDelta, Utc};
+        use sluice_core::preview::PreviewRefusal;
+        use sluice_core::Sluice;
+        use sluice_fakes::Fakes;
+        use sluice_seams::{Asked, Checkout, RunKind, Tests};
+        use sluice_store::drive::{Drive, PreviewAsk};
+
+        use super::POLICY;
+        use crate::host_process::asks::{Asks, Open};
+        use crate::host_process::pass::{self, Answered};
+        use crate::preview::Ran;
+        use crate::profiles::Stores;
+
+        const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+        fn repository() -> PathBuf {
+            PathBuf::from("/r")
+        }
+
+        /// The fakes of `main` landed with a preview table, the store of
+        /// `d1`, the asks of `/r` over it at a clock a test moves, and each
+        /// ask taken.
+        struct Asking {
+            f: Fakes,
+            stores: Arc<Stores>,
+            asks: Arc<Asks>,
+            now: Arc<Mutex<DateTime<Utc>>>,
+            taken: Arc<Mutex<Vec<Open>>>,
+        }
+
+        impl Asking {
+            fn new(kit: &weir_resident::kit::Kit) -> Asking {
+                let f = Fakes::new();
+                f.world.hold_runs(true);
+                f.world.init("main", &[(".config/sluice.toml", POLICY)]);
+                let host = kit.state().join("host");
+                std::fs::create_dir_all(&host).unwrap();
+                let now = Arc::new(Mutex::new(
+                    "2026-12-08T10:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+                ));
+                let at = now.clone();
+                let stores =
+                    Arc::new(Stores::new(&host, kit.tasks()).clocked(move || *at.lock().unwrap()));
+                let at = now.clone();
+                let asks = Asks::new(stores.clone(), move || *at.lock().unwrap());
+                let taken: Arc<Mutex<Vec<Open>>> = Arc::default();
+                let took = taken.clone();
+                asks.taking_with(
+                    Arc::new(move |_, open| took.lock().unwrap().push(open)),
+                    Arc::new(|_: &Path| {}),
+                );
+                Asking {
+                    f,
+                    stores,
+                    asks,
+                    now,
+                    taken,
+                }
+            }
+
+            fn s(&self) -> Sluice<'_> {
+                Sluice::new(self.f.seams(), &self.f.clock)
+            }
+
+            /// The ask `ASKED` of `main`'s tip, its lease ending in two
+            /// hours, as the watch of `d1` reads it, stopped at `stop`.
+            fn asked(&self, stop: Option<&str>, started: bool) -> Open {
+                let row = PreviewAsk {
+                    preview: ASKED.into(),
+                    repository: "o/r".into(),
+                    branch: "main".into(),
+                    revision: self.f.world.tip("main").to_string(),
+                    host: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    asked_at: "2026-12-08T10:00:00Z".into(),
+                    expires_at: "2026-12-08T12:00:00Z".into(),
+                    stop_asked_at: stop.map(str::to_owned),
+                    started_at: started.then(|| "2026-12-08T10:00:05Z".to_owned()),
+                };
+                self.asks
+                    .read(&Drive::named("d1"), vec![row], &|_| Some(repository()));
+                self.asks.of(&repository())[0].clone()
+            }
+
+            /// The release after a pass whose remote ask `answered`.
+            fn release(&self, answered: bool) {
+                pass::release(
+                    &self.s(),
+                    Some(Answered {
+                        asks: &self.asks,
+                        repository: &repository(),
+                        answered,
+                    }),
+                );
+            }
+
+            fn in_play(&self) -> bool {
+                pass::in_play(&self.s(), Some((&self.asks, &repository())))
+            }
+
+            /// Whether an ask is still to be acted on, beside what else of
+            /// the repository is in play: a preview whose command runs is.
+            fn ask_in_play(&self) -> bool {
+                self.asks.in_play(&self.s(), &repository())
+            }
+
+            fn taken(&self) -> usize {
+                self.taken.lock().unwrap().len()
+            }
+
+            fn events(&self) -> Vec<(String, serde_json::Value)> {
+                self.stores.events(&Drive::named("d1")).unwrap()
+            }
+
+            fn names(&self) -> Vec<String> {
+                self.events().into_iter().map(|(name, _)| name).collect()
+            }
+
+            /// The preview of `main`'s tip made for the ask, its command
+            /// started where `starts`: its name.
+            fn made(&self, starts: bool) -> String {
+                let s = self.s();
+                let plan = s
+                    .preview_plan("main", &self.f.world.tip("main"))
+                    .unwrap()
+                    .unwrap();
+                let asked = Asked {
+                    preview: ASKED.into(),
+                    lease: "2026-12-08T12:00:00Z".into(),
+                };
+                let (place, made) = s
+                    .make_preview(&plan, Some("d1"), Some(&asked))
+                    .unwrap()
+                    .unwrap();
+                if starts {
+                    let part = self
+                        .f
+                        .tests
+                        .hold(RunKind::Session, "main")
+                        .unwrap()
+                        .unwrap();
+                    s.start_preview(&plan, place, part).unwrap();
+                }
+                made.name
+            }
+
+            fn previews(&self) -> usize {
+                self.f.checkout.previews().unwrap().len()
+            }
+
+            fn at(&self, hours: i64) {
+                *self.now.lock().unwrap() =
+                    "2026-12-08T10:00:00Z".parse::<DateTime<Utc>>().unwrap()
+                        + TimeDelta::hours(hours);
+            }
+        }
+
+        fn in_kit(test: impl FnOnce(Asking) + Send + 'static) {
+            crate::in_kit(move |kit, _| {
+                let asking = Asking::new(&kit);
+                let stores = asking.stores.clone();
+                test(asking);
+                drop(stores);
+            })
+        }
+
+        /// An open ask not taken is work in play for its repository, read
+        /// with no process started.
+        #[test]
+        fn an_open_ask_is_in_play() {
+            in_kit(|a| {
+                assert!(!a.in_play());
+                a.asked(None, false);
+                assert!(a.in_play());
+                assert!(!pass::in_play(&a.s(), None), "no ask without the asks");
+            })
+        }
+
+        /// The release takes an ask not taken, on one call: while it runs,
+        /// a second release takes nothing and the ask is not in play.
+        #[test]
+        fn the_release_takes_an_ask() {
+            in_kit(|a| {
+                let open = a.asked(None, false);
+                a.release(true);
+                assert_eq!(a.taken(), 1);
+                assert_eq!(a.taken.lock().unwrap()[0], open);
+                assert!(!a.in_play(), "its call runs");
+                a.release(true);
+                assert_eq!(a.taken(), 1, "one call at a time for each ask");
+                a.asks.answered(
+                    &repository(),
+                    &open,
+                    Ok(Ran {
+                        code: 0,
+                        refused: None,
+                    }),
+                );
+                assert!(a.names().is_empty());
+            })
+        }
+
+        /// A refusal of `sluice preview` commits the ask's decline with
+        /// its words, and the ask is answered.
+        #[test]
+        fn the_release_declines_a_refused_ask() {
+            in_kit(|a| {
+                let open = a.asked(None, false);
+                a.release(true);
+                let words =
+                    "main has not landed d00d000: only what a branch has landed is previewed";
+                a.asks.answered(
+                    &repository(),
+                    &open,
+                    Ok(Ran {
+                        code: 2,
+                        refused: Some((PreviewRefusal::NotLanded, words.into())),
+                    }),
+                );
+                let events = a.events();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].0, "v3.PreviewDeclined");
+                assert_eq!(events[0].1["lacks"], words);
+                assert_eq!(events[0].1["preview"], ASKED);
+                assert!(a.asks.of(&repository()).is_empty());
+                a.release(true);
+                assert_eq!(a.taken(), 1, "a declined ask is taken no more");
+            })
+        }
+
+        /// A failure that is no refusal declines nothing, and the ask is
+        /// taken again at the next pass.
+        #[test]
+        fn a_failure_that_is_no_refusal_is_taken_again() {
+            in_kit(|a| {
+                let open = a.asked(None, false);
+                a.release(true);
+                a.asks
+                    .answered(&repository(), &open, Err("git worktree add failed".into()));
+                assert!(a.names().is_empty());
+                assert!(a.in_play());
+                a.release(true);
+                assert_eq!(a.taken(), 2);
+            })
+        }
+
+        /// Where the pass's remote ask failed, no ask is acted on.
+        #[test]
+        fn asks_wait_while_the_remote_ask_failed() {
+            in_kit(|a| {
+                a.asked(None, false);
+                a.release(false);
+                assert_eq!(a.taken(), 0);
+                assert!(a.in_play(), "the ask waits for the next pass");
+            })
+        }
+
+        /// A stop of an ask whose preview's command started releases it, as
+        /// `sluice release` does.
+        #[test]
+        fn the_release_stops_an_asked_preview() {
+            in_kit(|a| {
+                a.made(true);
+                a.asked(Some("2026-12-08T10:30:00Z"), true);
+                assert!(a.in_play());
+                a.release(true);
+                assert_eq!(a.previews(), 0);
+                assert_eq!(a.taken(), 0);
+                assert!(a.asks.of(&repository()).is_empty());
+            })
+        }
+
+        /// A stop of an ask whose preview never started ends the ask,
+        /// `released`, and lets go a record made for it; nothing is taken.
+        #[test]
+        fn the_release_ends_a_stop_of_a_preview_never_started() {
+            in_kit(|a| {
+                a.asked(Some("2026-12-08T10:30:00Z"), false);
+                a.release(true);
+                assert_eq!(a.taken(), 0);
+                let events = a.events();
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].0, "v2.PreviewEnded");
+                assert_eq!(events[0].1["how"], "released");
+                assert_eq!(events[0].1["preview"], ASKED);
+                assert!(!a.in_play());
+            });
+            in_kit(|a| {
+                a.made(false);
+                a.asked(Some("2026-12-08T10:30:00Z"), false);
+                a.release(true);
+                assert_eq!(a.previews(), 0, "the waiting preview is let go");
+                assert_eq!(a.names(), ["v2.PreviewEnded"]);
+            })
+        }
+
+        /// A preview made for an ask is released once its lease's end has
+        /// passed.
+        #[test]
+        fn the_release_ends_a_preview_at_its_lease() {
+            in_kit(|a| {
+                a.made(true);
+                a.asked(None, true);
+                assert!(!a.ask_in_play(), "up within its lease");
+                a.at(2);
+                assert!(a.ask_in_play());
+                a.release(true);
+                assert_eq!(a.previews(), 0);
+            })
+        }
+
+        /// An ask whose lease ended before it was taken makes nothing and
+        /// has no event.
+        #[test]
+        fn a_lease_ended_before_the_ask_was_taken_makes_nothing() {
+            in_kit(|a| {
+                a.at(3);
+                a.asked(None, false);
+                assert!(!a.in_play());
+                a.release(true);
+                assert_eq!((a.taken(), a.previews()), (0, 0));
+                assert!(a.names().is_empty());
+            })
+        }
+
+        /// A stop that names a preview a caller made ends nothing.
+        #[test]
+        fn a_stop_of_a_callers_preview_ends_nothing() {
+            in_kit(|a| {
+                let s = a.s();
+                let plan = s
+                    .preview_plan("main", &a.f.world.tip("main"))
+                    .unwrap()
+                    .unwrap();
+                let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
+                let part = a.f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+                s.start_preview(&plan, place, part).unwrap();
+                let row = PreviewAsk {
+                    preview: made.id.clone().unwrap(),
+                    repository: "o/r".into(),
+                    branch: "main".into(),
+                    revision: made.revision.to_string(),
+                    host: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    asked_at: "2026-12-08T10:00:00Z".into(),
+                    expires_at: "2026-12-08T12:00:00Z".into(),
+                    stop_asked_at: Some("2026-12-08T10:30:00Z".into()),
+                    started_at: None,
+                };
+                a.asks
+                    .read(&Drive::named("d1"), vec![row], &|_| Some(repository()));
+                assert!(!a.ask_in_play());
+                a.release(true);
+                assert_eq!(a.previews(), 1, "the caller's preview stands");
+                assert!(a.names().is_empty());
+            })
+        }
+
+        /// A release that fails at a stop holds the preview with its
+        /// failure, and is not run again.
+        #[test]
+        fn a_failed_release_at_a_stop_is_not_run_again() {
+            in_kit(|a| {
+                let name = a.made(true);
+                a.asked(Some("2026-12-08T10:30:00Z"), true);
+                a.f.world
+                    .place_release_fails(&name, Some("the release exited 1"));
+                a.release(true);
+                let held = a.f.checkout.previews().unwrap();
+                assert!(held[0].release_failed.is_some(), "{held:?}");
+                assert!(!a.ask_in_play());
+                a.f.world.place_release_fails(&name, None);
+                a.release(true);
+                assert_eq!(a.previews(), 1, "its release is not run again");
+                assert!(a.names().is_empty());
+            })
+        }
     }
 }
