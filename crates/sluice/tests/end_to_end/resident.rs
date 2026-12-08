@@ -805,6 +805,58 @@ fn the_host_process_hands_over() {
     });
 }
 
+/// An attached host process outlives its queue (the new version of
+/// `an-idle-host-process-ends` that
+/// `sluice-host-takes-a-previews-ask-from-its-drives-store` proposes): with
+/// an account's `host.toml` naming `d1`, the host process that a command
+/// started lands its one submission and still runs three ticks later,
+/// nothing following it; once that `host.toml` is removed, it ends within
+/// two ticks.
+#[test]
+fn an_attached_host_process_outlives_its_queue() {
+    support::in_kit(|kit| {
+        let held = Held::new(&kit, "attached-host-marks");
+        let d = OnDisk::new(&kit, "attached-host", &held.policy());
+        let file = d.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        weir_attach::write_attachment(
+            &file,
+            &weir_attach::Attachment {
+                host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                account_id: "acct-1".into(),
+                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                drives: vec![weir_attach::Drive {
+                    id: "d1".into(),
+                    name: None,
+                }],
+                tools: Default::default(),
+            },
+        )
+        .unwrap();
+        let a = d.session("a");
+        let id = queued_live(&d, &a);
+        held.began();
+        held.go();
+        lands(&d, d.repo.dir(), id);
+        let pid = answering(&d).expect("the host process runs");
+        let tick = std::time::Duration::from_secs(3);
+        std::thread::sleep(tick * 3);
+        assert!(alive(pid), "{}", host_logs(&d));
+        assert_eq!(answering(&d), Some(pid));
+
+        std::fs::remove_file(&file).unwrap();
+        let by = std::time::Instant::now() + tick * 2;
+        while alive(pid) {
+            assert!(
+                std::time::Instant::now() < by,
+                "it runs two ticks on: {}",
+                host_logs(&d)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+}
+
 /// The resident's end, against the real `sluice host`
 /// (`sluices-runs-end-with-its-host-process@e814b716f3b1`): a host process
 /// that a command started ends once its queues are empty and nothing

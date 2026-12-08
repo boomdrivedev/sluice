@@ -3424,6 +3424,52 @@ mod tests {
         assert_eq!(ending(true, true, Some(at), later), None, "a daemon");
     }
 
+    /// A host process that a `host.toml` attaches to a drive does not end
+    /// when idle, so a cloud's ask reaches it and a lease ends on time; it
+    /// ends idle again once no `host.toml` attaches it (the new version of
+    /// `an-idle-host-process-ends`).
+    #[test]
+    fn an_attached_host_process_does_not_end_when_idle() {
+        crate::in_kit(|kit, _| {
+            let host = Scratch::new(kit.state(), "attached-host");
+            let accounts = host.0.join("accounts");
+            let stores = crate::profiles::Stores::new(&host.0, kit.tasks()).attached(
+                sluice_store::drive::Accounts {
+                    folder: accounts.clone(),
+                    keys: Arc::new(sluice_store::drive::HostCredentials),
+                    words: sluice_store::drive::host_calls(),
+                },
+            );
+            assert!(!attached(&stores), "no accounts folder");
+            let file = accounts.join("acct-1/host.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            weir_attach::write_attachment(
+                &file,
+                &weir_attach::Attachment {
+                    host_id: "hst-21fe31dfa154a261626bf854046fd227".into(),
+                    account_id: "acct-1".into(),
+                    cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                    drives: vec![weir_attach::Drive {
+                        id: "d1".into(),
+                        name: None,
+                    }],
+                    tools: Default::default(),
+                },
+            )
+            .unwrap();
+            assert!(attached(&stores), "a host.toml names d1");
+            let now = Instant::now();
+            let idle = |attached: bool| !attached;
+            assert_eq!(ending(false, idle(attached(&stores)), None, now), None);
+            std::fs::remove_file(&file).unwrap();
+            assert!(!attached(&stores));
+            assert_eq!(
+                ending(false, idle(attached(&stores)), None, now),
+                Some(now + IDLE_LINGER)
+            );
+        })
+    }
+
     /// A daemon started in a folder that is in no repository notes nothing
     /// in the host's index, and starts all the same.
     #[test]
