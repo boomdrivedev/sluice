@@ -5649,6 +5649,7 @@ dependencies = [
  "chrono",
  "livestore",
  "livestore-schema",
+ "livestore-sqlite",
  "livestore-sync",
  "rand_core 0.6.4",
  "serde",

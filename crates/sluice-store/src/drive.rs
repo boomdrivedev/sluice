@@ -568,13 +568,43 @@ impl Stores {
     /// The events of `drive`'s store, in its event log's order, each by its
     /// name and its arguments, the store opened where it is not.
     pub fn events(&self, drive: &Drive) -> Result<Vec<(String, serde_json::Value)>> {
+        Ok(self
+            .log(drive, None)?
+            .into_iter()
+            .map(|(_, name, args)| (name, args))
+            .collect())
+    }
+
+    /// Every event of `drive`'s store, or each named in `names`, in its
+    /// leader's event log's order, each with its sequence number there, its
+    /// name and its arguments, the store opened where it is not. The log is
+    /// read whole, not in LiveStore's batch of a stream.
+    pub(crate) fn log(
+        &self,
+        drive: &Drive,
+        names: Option<&[&str]>,
+    ) -> Result<Vec<(u64, String, serde_json::Value)>> {
         let leader = self.leader(drive)?;
         let db = leader.db().lock().expect("no thread panics holding it");
-        Ok(db
-            .query_events(&Default::default())?
+        let query = livestore_sqlite::EventQuery {
+            filter: names.map(|names| names.iter().map(|name| name.to_string()).collect()),
+            batch_size: Some(usize::MAX),
+            ..Default::default()
+        };
+        db.query_events(&query)?
             .into_iter()
-            .map(|event| (event.name, event.args))
-            .collect())
+            .map(|event| {
+                let number = u64::try_from(event.seq_num.global).map_err(|_| {
+                    anyhow!(
+                        "{}'s event {} has the number {}, below 0",
+                        drive.store(),
+                        event.name,
+                        event.seq_num.global
+                    )
+                })?;
+                Ok((number, event.name, event.args))
+            })
+            .collect()
     }
 
     /// The backend of `drive`'s store, opened where it is not.

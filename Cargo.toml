@@ -196,6 +196,8 @@ weir-attach = { git = "https://github.com/boomdrivedev/weir", rev = "184d97470ed
 livestore = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
 livestore-schema = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
 livestore-sync = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
+# Its leader's event log, read whole for a store's delivery events in order.
+livestore-sqlite = { git = "https://github.com/afterthought/livestore-contrib", rev = "fc59ceea48433714d97ba23bd27273d40aac11a2" }
 
 # Keyless signatures: a GitHub Actions job's bundle verified against the
 # trusted roots the crate carries, the public-good instance's and GitHub's,
