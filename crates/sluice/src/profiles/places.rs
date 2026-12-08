@@ -127,7 +127,7 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use sluice_seams::{
-    Adopted, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place, PreviewPlace,
+    Adopted, Asked, CheckedOut, Checkout, GoneRelease, LastResult, Limits, Place, PreviewPlace,
     ReleaseFailure, ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Setting, Settings,
 };
 
@@ -276,6 +276,10 @@ struct Made {
     /// When a preview was first read up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     up: Option<String>,
+    /// The end of the lease of a preview made for the cloud's ask; none
+    /// for a caller's, and on a record an earlier sluice wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lease: Option<String>,
     /// Its scratch directory, named before it is made, under the user's own
     /// directory at a path that grows with neither the place's name nor
     /// where its checkout or the repository is.
@@ -303,6 +307,7 @@ impl Made {
             drive: None,
             id: None,
             up: None,
+            lease: None,
             scratch,
         }
     }
@@ -635,7 +640,10 @@ fn fill(
             _ => None,
         };
         let Some(value) = value else {
-            bail!("[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list");
+            return Err(sluice_seams::UnlistedPort(format!(
+                "[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list"
+            ))
+            .into());
         };
         out.push_str(value);
         rest = &rest[i + close + 1..];
@@ -869,6 +877,7 @@ impl Places {
             drive: made.drive.clone(),
             id: made.id.clone(),
             up: made.up.clone(),
+            lease: made.lease.clone(),
         })
     }
 
@@ -1909,6 +1918,7 @@ impl Checkout for Places {
         rev: &Rev,
         branch: &str,
         drive: Option<&str>,
+        asked: Option<&Asked>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -1942,7 +1952,8 @@ impl Checkout for Places {
             last_run: Some(at.into()),
             revision: Some(rev.clone()),
             drive: drive.map(str::to_owned),
-            id: Some(new_id()),
+            id: Some(asked.map_or_else(new_id, |asked| asked.preview.clone())),
+            lease: asked.map(|asked| asked.lease.clone()),
             ..Made::new(Kind::Preview, METHOD, self.new_scratch(name)?)
         };
         // Written before its ports are held, so a hold names a record that

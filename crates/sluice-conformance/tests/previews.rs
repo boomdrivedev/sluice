@@ -41,7 +41,7 @@ fn s34_previews_share_no_port_or_name() {
     let s = h.sluice();
     let r1 = h.tip();
     let plan = s.preview_plan(BRANCH, &r1).unwrap().unwrap();
-    s.make_preview(&plan, None).unwrap();
+    s.make_preview(&plan, None, None).unwrap().unwrap();
     h.w().hold_runs(true);
     h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
     h.work("unit/b", "agent-b", &[("b/lib", Some("b2"))]);
@@ -53,7 +53,7 @@ fn s34_previews_share_no_port_or_name() {
     h.w().complete_all();
     h.settle();
     let plan = s.preview_plan(BRANCH, &h.tip()).unwrap().unwrap();
-    s.make_preview(&plan, None).unwrap();
+    s.make_preview(&plan, None, None).unwrap().unwrap();
     let previews = h.w().live_previews();
     assert_eq!(previews.len(), 2);
     let ports: Vec<&String> = previews.iter().flat_map(|p| p.ports.values()).collect();
@@ -124,7 +124,7 @@ fn the_command_is_the_previewed_revisions_and_the_limits_the_branchs() {
     let plan = s.preview_plan(BRANCH, &old).unwrap().unwrap();
     assert_eq!(plan.preview.command, ["/bin/sh", "-c", "make preview"]);
     assert_eq!(plan.timeout, Some(std::time::Duration::from_secs(300)));
-    let (place, _) = s.make_preview(&plan, None).unwrap();
+    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
     let request = Sluice::preview_request(&plan, place);
     assert_eq!(request.command.as_deref(), Some("make preview"));
     // The checkout is equipped by the runner the policy names.
@@ -141,7 +141,7 @@ fn asking_again_gives_the_same_preview() {
     let s = h.sluice();
     let rev = h.tip();
     let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-    let (place, made) = s.make_preview(&plan, None).unwrap();
+    let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
     assert_eq!(made.name, Sluice::preview_name(&rev));
     // Addresses are known before anything runs.
     assert_eq!(
@@ -160,7 +160,7 @@ fn asking_again_gives_the_same_preview() {
     assert_eq!(again.names, made.names);
     assert_eq!(again.ports, made.ports);
     assert!(again.run.is_some());
-    let (_, given) = s.make_preview(&plan, None).unwrap();
+    let (_, given) = s.make_preview(&plan, None, None).unwrap().unwrap();
     assert_eq!(given, again);
     assert_eq!(h.w().requests().len(), 1);
 }
@@ -173,7 +173,7 @@ fn a_preview_comes_up_or_fails_and_decides_nothing() {
     let rev = h.tip();
     let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
     h.w().hold_runs(true);
-    let (place, _) = s.make_preview(&plan, None).unwrap();
+    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
     let p = s.preview_of(&rev).unwrap().unwrap();
@@ -192,7 +192,7 @@ fn a_preview_comes_up_or_fails_and_decides_nothing() {
     let before = h.w().results_log();
     h.w().preview_fails(true);
     let plan = s.preview_plan(BRANCH, &next).unwrap().unwrap();
-    let (place, _) = s.make_preview(&plan, None).unwrap();
+    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
     let failed = s.preview_of(&next).unwrap().unwrap();
@@ -236,7 +236,7 @@ fn a_round_never_releases_a_preview_that_is_up() {
     let s = h.sluice();
     let r1 = h.tip();
     let plan = s.preview_plan(BRANCH, &r1).unwrap().unwrap();
-    let (place, _) = s.make_preview(&plan, None).unwrap();
+    let (place, _) = s.make_preview(&plan, None, None).unwrap().unwrap();
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
     for n in 0..2 {
@@ -269,7 +269,7 @@ fn a_preview_whose_checkout_is_gone_is_freed() {
         h.settle();
         let rev = h.tip();
         let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-        let (place, made) = s.make_preview(&plan, None).unwrap();
+        let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
         s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
             .unwrap();
         h.w().remove_preview_checkout(&made.name);
@@ -315,7 +315,7 @@ fn a_preview_whose_release_fails_is_tried_a_bounded_number_of_times() {
     let rev = h.tip();
     h.w().preview_fails(true);
     let plan = s.preview_plan(BRANCH, &rev).unwrap().unwrap();
-    let (place, made) = s.make_preview(&plan, None).unwrap();
+    let (place, made) = s.make_preview(&plan, None, None).unwrap().unwrap();
     s.start_preview(&plan, place, sluice_conformance::shared::session_part(&s))
         .unwrap();
     h.w()

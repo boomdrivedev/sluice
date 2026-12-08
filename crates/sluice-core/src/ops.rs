@@ -2247,6 +2247,7 @@ mod tests {
             _: &Rev,
             _: &str,
             _: Option<&str>,
+            _: Option<&sluice_seams::Asked>,
             _: &Settings,
             _: &BTreeMap<String, String>,
             _: &str,

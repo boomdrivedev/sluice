@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A preview's stop asked",
+  "description": "The drive asked, at a member's asking, that the preview it asked for end.",
+  "x-permission": "boomdrive.preview.ask",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["preview", "repository", "member", "asked_at"],
+  "properties": {
+    "preview": {
+      "description": "The id of the preview to end, the one its ask gave.",
+      "$ref": "shared.schema.json#/$defs/preview"
+    },
+    "repository": {
+      "description": "The repository the preview is of.",
+      "$ref": "shared.schema.json#/$defs/repository"
+    },
+    "member": {
+      "description": "The member the drive asked for.",
+      "$ref": "shared.schema.json#/$defs/member"
+    },
+    "asked_at": {
+      "description": "When the drive asked.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "preview": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "repository": "o/r",
+      "member": "mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f",
+      "asked_at": "2026-12-08T10:30:00Z"
+    },
+    {
+      "preview": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+      "repository": "shop",
+      "member": "mbr-0e1d2c3b-4a59-4687-b6a5-948372615049",
+      "asked_at": "2026-12-08T10:04:09+01:00"
+    }
+  ]
+}

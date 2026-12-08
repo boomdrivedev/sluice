@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2};
+use sluice_store::events::{v1, v2, v3};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -191,4 +191,65 @@ fn each_event_defines_its_name() {
     defines::<v1::Judged>("Judged");
     defines::<v1::Landed>("Landed");
     defines::<v1::Submitted>("Submitted");
+}
+
+/// Each ask event's examples, in version 3, read as its schema gives them,
+/// and write back the same.
+#[test]
+fn each_ask_events_examples_read_back() {
+    reads_and_writes_back_of::<v3::PreviewAsked>(3, "PreviewAsked");
+    reads_and_writes_back_of::<v3::PreviewStopAsked>(3, "PreviewStopAsked");
+    reads_and_writes_back_of::<v3::PreviewDeclined>(3, "PreviewDeclined");
+}
+
+/// The fields each event of version 3 requires, and the permission it
+/// names: the drive's for the ask and the stop, a host's for the decline.
+#[test]
+fn an_asks_fields() {
+    let fields = |event: &str| -> (Vec<String>, String) {
+        let file = file_of(3, event);
+        let required = file["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap().to_owned())
+            .collect();
+        (required, file["x-permission"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(
+        fields("PreviewAsked"),
+        (
+            [
+                "preview",
+                "repository",
+                "branch",
+                "revision",
+                "host",
+                "member",
+                "asked_at",
+                "expires_at"
+            ]
+            .map(String::from)
+            .to_vec(),
+            "boomdrive.preview.ask".to_owned()
+        )
+    );
+    assert_eq!(
+        fields("PreviewStopAsked"),
+        (
+            ["preview", "repository", "member", "asked_at"]
+                .map(String::from)
+                .to_vec(),
+            "boomdrive.preview.ask".to_owned()
+        )
+    );
+    assert_eq!(
+        fields("PreviewDeclined"),
+        (
+            ["preview", "repository", "lacks", "declined_at"]
+                .map(String::from)
+                .to_vec(),
+            "sluice.preview".to_owned()
+        )
+    );
 }

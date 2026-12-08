@@ -432,3 +432,87 @@ fn a_preview_drive_not_of_a_drives_form_is_refused() {
     assert!(f.world.live_previews().is_empty());
     assert!(f.world.requests().is_empty());
 }
+
+/// The preview of `rev` on `BRANCH` made for the cloud's ask, its lease
+/// ending at `lease`, and its command started: as `sluice host` makes one
+/// from its drive's store.
+fn asked_preview(f: &Fakes, rev: &sluice_seams::Rev, lease: &str) -> String {
+    let s = sluice_core::Sluice::new(f.seams(), &f.clock);
+    let plan = s.preview_plan(BRANCH, rev).unwrap().unwrap();
+    let asked = sluice_seams::Asked {
+        preview: "7c9e6679-7425-40de-944b-e07fc1f90ae7".into(),
+        lease: lease.into(),
+    };
+    let (place, made) = s
+        .make_preview(&plan, Some("d1"), Some(&asked))
+        .unwrap()
+        .unwrap();
+    let part = sluice_seams::Tests::hold(&f.tests, sluice_seams::RunKind::Session, BRANCH)
+        .unwrap()
+        .unwrap();
+    s.start_preview(&plan, place, part).unwrap();
+    made.name
+}
+
+/// The previews `sluice previews --json` lists, by name.
+fn listed(f: &Fakes) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let (code, out) = sluice(f, &["previews", "--json"]);
+    assert_eq!(code, LANDED, "{out}");
+    let docs: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    docs.into_iter()
+        .map(|doc| (doc["name"].as_str().unwrap().to_owned(), doc))
+        .collect()
+}
+
+/// An ask's preview lists its lease, in the document and after its state
+/// in the text, beside a caller's preview, which lists none.
+#[test]
+fn an_asks_preview_lists_its_lease() {
+    let f = setup();
+    f.world.hold_runs(true);
+    let r1 = f.world.tip(BRANCH);
+    let r2 = f
+        .world
+        .hand_commit(BRANCH, &[("plugin/lib/plan.py", Some("plan 2"))]);
+    let asked = asked_preview(&f, &r2, "2026-12-08T12:00:00Z");
+    let (code, out) = sluice(&f, &["preview", BRANCH, r1.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    let callers = format!("preview/{}", &r1.as_str()[..12]);
+    f.world.complete_all();
+    let listed = listed(&f);
+    assert_eq!(listed[&asked]["lease"], "2026-12-08T12:00:00Z");
+    assert!(listed[&callers].get("lease").is_none(), "{listed:?}");
+    let (_, text) = sluice(&f, &["previews"]);
+    assert!(
+        text.contains(&format!(
+            "{asked} of {BRANCH} at {}: up until 2026-12-08T12:00:00Z\n",
+            r2.short()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{callers} of {BRANCH} at {}: up\n", r1.short())),
+        "{text}"
+    );
+}
+
+/// A caller's preview lists no lease, and is still up three hours on,
+/// with the host's passes reading it.
+#[test]
+fn a_callers_preview_lists_no_lease() {
+    let f = setup();
+    let r1 = f.world.tip(BRANCH);
+    let (code, out) = sluice(&f, &["preview", BRANCH, r1.as_str()]);
+    assert_eq!(code, LANDED, "{out}");
+    let name = format!("preview/{}", &r1.as_str()[..12]);
+    f.world.complete_all();
+    for _ in 0..3 {
+        f.world.advance(chrono::Duration::hours(1));
+        listed(&f);
+    }
+    let listed = listed(&f);
+    assert_eq!(listed[&name]["state"], "up");
+    assert!(listed[&name].get("lease").is_none(), "{listed:?}");
+    let (_, text) = sluice(&f, &["previews"]);
+    assert!(!text.contains(" until "), "{text}");
+}

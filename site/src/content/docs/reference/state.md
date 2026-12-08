@@ -312,6 +312,26 @@ stays closed: the write stands, `host/log` names the file and the store,
 and the next write tries again. `sluice_local` never syncs, and reads no
 `host.toml`.
 
+`sluice host` opens the store of each drive that a `host.toml` names as
+it starts, before anything names the drive. It looks again when a file of
+the accounts folder changes, and at each minute, so a host attached while
+it runs serves the drive with no restart. While a `host.toml` attaches it
+to a drive, a host process that is no daemon doesn't end when idle. So
+the cloud's ask of a preview reaches it, and a lease ends on time. It
+ends idle again once no `host.toml` attaches it.
+
+The cloud asks a host for a preview through that store. The schema's
+version 3 holds three events. The drive writes the cloud's ask of a
+preview, `v3.PreviewAsked`, and its stop, `v3.PreviewStopAsked`. The
+host writes its decline, `v3.PreviewDeclined`, which names the first
+thing the host lacks. The store keeps a table of the asks,
+`preview_asks`, one row for each by the preview's id. A row holds what
+the ask asks for and its lease's end. Once they come, it holds the stop,
+the decline and its words, and the preview's start and end. A preview
+made for an ask has the ask's id, so its start, its up and its end are
+the version 2 events above. An ask stopped before its preview started
+has an end and no start.
+
 Every reader still reads the branch's state, and each round still
 decides from it. A write to the store that fails leaves the branch's
 write standing, and the host process says so in `host/log`, naming the

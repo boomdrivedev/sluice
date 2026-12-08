@@ -35,8 +35,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use sluice_core::preview::PREVIEW;
 use sluice_seams::{
-    Adopted, CheckedOut, Checkout, GoneRelease, LastResult, Place, PreviewPlace, ReleasePolicy,
-    Released, Rev, RunHandle, SessionPlace, Settings,
+    Adopted, Asked, CheckedOut, Checkout, GoneRelease, LastResult, Place, PreviewPlace,
+    ReleasePolicy, Released, Rev, RunHandle, SessionPlace, Settings,
 };
 
 use crate::drive::{Drive, Stores};
@@ -230,12 +230,13 @@ impl<C: Checkout> Checkout for Previewed<C> {
         rev: &Rev,
         branch: &str,
         drive: Option<&str>,
+        asked: Option<&Asked>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
     ) -> Result<(Place, PreviewPlace)> {
         self.checkout
-            .preview(name, rev, branch, drive, checkout, addresses, at)
+            .preview(name, rev, branch, drive, asked, checkout, addresses, at)
     }
 
     /// The preview's command started: `v2.PreviewStarted`, where its record

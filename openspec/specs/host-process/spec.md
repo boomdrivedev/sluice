@@ -168,14 +168,7 @@ has no sluice, SHALL be taken out of the index (135).
 
 ### Requirement: The host process ends once nothing is in play and nothing follows it
 
-The host process SHALL end once no repository it holds has work in play
-and nothing follows it, unless it is a daemon. Work in play is a
-submission queued or under test, a checkout to release or a preview to
-drop. A follower is a watch, a wait or a `sluice run`. A run waiting for
-room or holding it from its count to its start also keeps it. It SHALL
-also end at its next tick once its state folder is gone. A command that
-meets it ending SHALL start another, so none is lost between the two
-(135).
+The host process SHALL end once no repository it holds has work in play and nothing follows it, unless it is a daemon or a `host.toml` attaches it to a drive. Work in play is a submission queued or under test, a checkout to release or a preview to drop. A follower is a watch, a wait or a `sluice run`. A run waiting for room or holding it from its count to its start keeps it too. It SHALL end at its next tick once its state folder is gone. A command that meets it ending SHALL start another (135).
 
 #### Scenario: The queue empties
 
@@ -202,6 +195,11 @@ meets it ending SHALL start another, so none is lost between the two
   `sluice daemon` lands, and nothing follows it
 - **THEN** the daemon still runs three ticks after the landing
   (`an_idle_daemon_keeps_running` in `crates/sluice/tests/host_process.rs`)
+
+#### Scenario: An attached host's queues empty
+
+- **WHEN** the one submission queued on a host whose account's `host.toml` names the drive `d1` lands, and nothing follows the host process, which is no daemon
+- **THEN** the host process still runs three ticks after the landing, and ends within two ticks once that `host.toml` is removed
 
 ### Requirement: A host process that stops loses nothing
 

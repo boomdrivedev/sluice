@@ -3392,7 +3392,10 @@ fn fake_fill(
             _ => None,
         };
         let Some(value) = value else {
-            bail!("[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list");
+            return Err(sluice_seams::UnlistedPort(format!(
+                "[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list"
+            ))
+            .into());
         };
         out.push_str(value);
         rest = &rest[i + close + 1..];
@@ -3675,14 +3678,16 @@ impl Checkout for FakeCheckout {
     }
 
     /// A preview as the places profile makes one, its ports and names the
-    /// world's own; its id the next of `00000000-0000-4000-8000-000000000001`
-    /// and on, so a test can name it.
+    /// world's own; its id the ask's, for an ask, else the next of
+    /// `00000000-0000-4000-8000-000000000001` and on, so a test can name
+    /// it; and the ask's lease, for an ask.
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
         drive: Option<&str>,
+        asked: Option<&sluice_seams::Asked>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -3736,10 +3741,17 @@ impl Checkout for FakeCheckout {
             drive: drive.map(str::to_owned),
             id: None,
             up: None,
+            lease: asked.map(|asked| asked.lease.clone()),
         };
-        inner.preview_ids += 1;
+        let id = match asked {
+            Some(asked) => asked.preview.clone(),
+            None => {
+                inner.preview_ids += 1;
+                fake_preview_id(inner.preview_ids)
+            }
+        };
         let preview = PreviewPlace {
-            id: Some(fake_preview_id(inner.preview_ids)),
+            id: Some(id),
             ..preview
         };
         inner.places.insert(name.into(), rev.clone());
@@ -5536,6 +5548,53 @@ mod tests {
         assert!(f.checkout.ran("candidate-1", &last(Pass)).is_err());
     }
 
+    /// A fake preview made for an ask keeps the ask's id and lease, as the
+    /// places profile does, and takes no number of the ids made in order;
+    /// a caller's keeps no lease.
+    #[test]
+    fn a_fake_preview_for_an_ask_keeps_its_id_and_lease() {
+        let f = Fakes::new();
+        let first = f.world.init("main", &[("x", "1")]);
+        let second = f.world.hand_commit("main", &[("x", Some("2"))]);
+        let none = BTreeMap::new();
+        let asked = sluice_seams::Asked {
+            preview: "7c9e6679-7425-40de-944b-e07fc1f90ae7".into(),
+            lease: "2026-12-08T12:00:00Z".into(),
+        };
+        let (_, one) = f
+            .checkout
+            .preview(
+                "preview/one",
+                &first,
+                "main",
+                Some("d1"),
+                Some(&asked),
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!(one.id.as_deref(), Some(asked.preview.as_str()));
+        assert_eq!(one.lease.as_deref(), Some("2026-12-08T12:00:00Z"));
+        let (_, two) = f
+            .checkout
+            .preview(
+                "preview/two",
+                &second,
+                "main",
+                None,
+                None,
+                &Settings::new(),
+                &none,
+                "t",
+            )
+            .unwrap();
+        assert_eq!(
+            (two.id.as_deref(), two.lease),
+            (Some("00000000-0000-4000-8000-000000000001"), None)
+        );
+    }
+
     /// A fake preview keeps the drive it was made with and an id made in
     /// order, both given back when it is asked again, and is recorded up
     /// once, as the places profile does; a name that is no preview's is an
@@ -5553,6 +5612,7 @@ mod tests {
                 &first,
                 "main",
                 Some("d1"),
+                None,
                 &Settings::new(),
                 &none,
                 "t",
@@ -5564,6 +5624,7 @@ mod tests {
                 "preview/two",
                 &second,
                 "main",
+                None,
                 None,
                 &Settings::new(),
                 &none,
@@ -5587,6 +5648,7 @@ mod tests {
                 &first,
                 "main",
                 Some("d2"),
+                None,
                 &Settings::new(),
                 &none,
                 "t",

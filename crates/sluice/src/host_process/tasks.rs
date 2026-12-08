@@ -2019,6 +2019,7 @@ pub fn repository_bind(
     tokens: Tokens,
     stores: Arc<Stores>,
     programs: crate::programs::Programs,
+    asks: Option<Arc<super::asks::Asks>>,
 ) -> Bind {
     Arc::new(move |common: &Path| -> Result<Box<dyn Worker>, String> {
         RepositoryWorker::open(
@@ -2030,6 +2031,7 @@ pub fn repository_bind(
             tokens.clone(),
             stores.clone(),
             programs.clone(),
+            asks.clone(),
         )
         .map(|w| Box::new(w) as Box<dyn Worker>)
     })
@@ -2061,6 +2063,9 @@ struct RepositoryWorker {
     /// The host's child call and name, which its bindings run each program
     /// through.
     programs: crate::programs::Programs,
+    /// The cloud's asks of the host's previews, read from each served
+    /// drive's store; none in a host that serves none.
+    asks: Option<Arc<super::asks::Asks>>,
     settings: Arc<Settings>,
     /// The changes of the settings taken up when this binding was made.
     taken: u64,
@@ -2088,6 +2093,7 @@ impl RepositoryWorker {
         tokens: Tokens,
         stores: Arc<Stores>,
         programs: crate::programs::Programs,
+        asks: Option<Arc<super::asks::Asks>>,
     ) -> Result<RepositoryWorker, String> {
         let (taken, instance) = settings.current();
         let bound =
@@ -2106,6 +2112,7 @@ impl RepositoryWorker {
             tokens,
             stores,
             programs,
+            asks,
             settings,
             taken,
             asked_only,
@@ -2177,7 +2184,11 @@ impl Worker for RepositoryWorker {
             true => &self.skipped,
             false => &self.clock,
         };
-        pass::in_play(&sluice_of(&self.bound, &self.policies, clock))
+        let asks = self
+            .asks
+            .as_deref()
+            .map(|asks| (asks, self.common.as_path()));
+        pass::in_play(&sluice_of(&self.bound, &self.policies, clock), asks)
     }
 
     fn pass(
@@ -2209,11 +2220,31 @@ impl Worker for RepositoryWorker {
         let released = match self.asked_only {
             true => {
                 let _one = locked(&self.apart.one_release);
-                pass::release(&s)
+                pass::release(&s, None)
             }
             false => self.apart.told(),
         };
         let report = self.task.pass(&s, &self.bound, clock, asks, &released);
+        // The cloud's asks of the repository's previews are acted on after
+        // the pass, once its remote ask answered, one release at a time.
+        if let (Some(held), Ok(r)) = (&self.asks, &report) {
+            let _one = locked(&self.apart.one_release);
+            pass::release_asks(
+                &s,
+                pass::Answered {
+                    asks: held,
+                    repository: &self.common,
+                    answered: r.refused.is_none(),
+                },
+            );
+        }
+        let report = match (&self.asks, report) {
+            (Some(held), Ok(r)) => Ok(Report {
+                in_play: r.in_play || held.in_play(&s, &self.common),
+                ..r
+            }),
+            (_, report) => report,
+        };
         drop(s);
         self.apart.ended(self.task.in_play);
         // A release whose words no pass has told yet keeps the worker, so
@@ -2241,7 +2272,11 @@ impl Worker for RepositoryWorker {
         let s = sluice_of(&self.bound, &self.policies, clock).showing(&self.apart.alive);
         let answer =
             pass::step(&s, &*self.bound.pulls, clock, branch).map_err(|e| format!("{e:#}"));
-        let in_play = pass::in_play(&s);
+        let asks = self
+            .asks
+            .as_deref()
+            .map(|asks| (asks, self.common.as_path()));
+        let in_play = pass::in_play(&s, asks);
         self.apart.ended(in_play);
         (answer, in_play)
     }
@@ -2384,7 +2419,7 @@ impl Beside for Apart {
         let _one = locked(&self.one_release);
         let bound = locked(&self.bound).clone();
         let (policies, clock) = (sluice_core::Policies::default(), TokioClock::new());
-        let released = pass::release(&sluice_of(&bound, &policies, &clock));
+        let released = pass::release(&sluice_of(&bound, &policies, &clock), None);
         locked(&self.released).and(released);
     }
 }

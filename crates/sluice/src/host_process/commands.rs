@@ -401,6 +401,108 @@ fn run(
     }
 }
 
+/// Takes `open`, the cloud's ask of a preview of `repository`, as `sluice
+/// preview <branch> <revision> --drive <drive>` runs there: on a call on
+/// the pool for blocking work apart from the repository's passes, bound as
+/// a command's call is, so its wait for room in the host's bound takes
+/// turns with sessions' runs and never holds a round. Its pause ends where
+/// the host stops, the ask's stop is in the store, or its lease's end
+/// passes. Its answer, a refusal with its words among it, goes to the
+/// asks.
+pub(crate) fn take_ask(hosting: &Arc<Hosting>, repository: PathBuf, open: super::asks::Open) {
+    super::log(&format!(
+        "sluice host: {}: takes the preview asked as {} of {} at {}",
+        repository.display(),
+        open.ask.preview,
+        open.ask.branch,
+        open.ask.revision
+    ));
+    let held = hosting.clone();
+    let tasks = hosting.connected.clone();
+    let stopped = hosting.connected.token().child_token();
+    let runtime = tokio::runtime::Handle::current();
+    hosting.connected.spawn(move |_| async move {
+        let (calling, at, asked) = (held.clone(), repository.clone(), open.clone());
+        let ran = tasks
+            .core_caught(move || take(&calling, &at, &asked, stopped, runtime))
+            .await
+            .unwrap_or_else(|panicked| Err(format!("the call ended: {panicked}")));
+        // A decline commits to the drive's store, which blocks.
+        let _ = tasks
+            .core_caught(move || held.asks.answered(&repository, &open, ran))
+            .await;
+    });
+}
+
+/// The ask's one call: bind the repository as the host holds it, from its
+/// own folder, and run `sluice preview`'s code for the ask, its words kept
+/// in a buffer. The binding is dropped before it returns.
+fn take(
+    hosting: &Arc<Hosting>,
+    repository: &Path,
+    open: &super::asks::Open,
+    stopped: CancellationToken,
+    runtime: tokio::runtime::Handle,
+) -> std::result::Result<crate::preview::Ran, String> {
+    let dir = super::tasks::open_dir(repository);
+    crate::caller::in_folder(BTreeMap::new(), Some(dir.clone()), || {
+        let bound = bind(hosting, repository, &dir, runtime.clone(), stopped.clone())
+            .map_err(|e| format!("{e:#}"))?;
+        let pause = Asking {
+            stopped,
+            every: crate::tick(None),
+            runtime,
+            asks: hosting.asks.clone(),
+            preview: open.ask.preview.clone(),
+        };
+        let clock = sluice_core::SystemClock;
+        let s = sluice_core::Sluice::new(bound.seams(), &clock)
+            .as_peer(crate::exec::Host::peer(&bound));
+        let mut said: Vec<u8> = Vec::new();
+        crate::preview::Ask {
+            branch: open.ask.branch.clone(),
+            revision: open.ask.revision.clone(),
+            drive: Some(open.drive.id().to_owned()),
+            asked: Some(open.asked()),
+            wait: false,
+            json: false,
+            host: &bound,
+            clock: &clock,
+            pause: &pause,
+        }
+        .take(&s, &mut said)
+        .map_err(|e| format!("{e:#}"))
+    })
+}
+
+/// An ask's call's pause of `every`, ended at once where the host process
+/// stops, and ended where the ask's stop is in the store or its lease's
+/// end passed.
+struct Asking {
+    stopped: CancellationToken,
+    every: Duration,
+    runtime: tokio::runtime::Handle,
+    asks: Arc<super::asks::Asks>,
+    preview: String,
+}
+
+impl crate::Pause for Asking {
+    fn pause(&self) -> bool {
+        if self.asks.halts(&self.preview) {
+            return false;
+        }
+        let (stopped, every) = (self.stopped.clone(), self.every);
+        let ran = self.runtime.block_on(async move {
+            tokio::select! {
+                biased;
+                () = stopped.cancelled() => false,
+                () = tokio::time::sleep(every) => !stopped.is_cancelled(),
+            }
+        });
+        ran && !self.asks.halts(&self.preview)
+    }
+}
+
 /// The binding a command's call runs in: the host's settings as the file
 /// holds them now, its runs' parts held of the host's room, its results
 /// from the host process's index, and the host process as the call asks it.
