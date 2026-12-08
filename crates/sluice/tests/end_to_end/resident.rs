@@ -1359,6 +1359,78 @@ fn a_wait_follows_the_host_process_and_runs_no_round() {
     });
 }
 
+/// The FIFO at `path` opened for writing, once a process holds it open for
+/// reading. A process's open tells of no file event, so the test tries its
+/// own open, which the system refuses while no process reads the FIFO.
+fn read_by_another(path: &Path) -> std::fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(writer) => return writer,
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("opening {}: {e}", path.display()),
+        }
+    }
+}
+
+/// The host process answers each client while its upkeep waits
+/// (`a-residents-core-stays-synchronous-behind-a-tokio-edge@914dd32ed8dd`):
+/// with a daemon's index made a FIFO that no process writes, the scan that
+/// the index's change starts waits in its read, as a start afresh of a
+/// stream of file events waits on the system. Meanwhile the daemon answers
+/// a hello within a command's own wait, and a read of its repository. Once
+/// the index is written, the scan ends, and the daemon answers on.
+#[test]
+fn the_host_process_answers_while_its_upkeep_waits() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "host-upkeep-waits", POLICY);
+        let paths = d.client(d.repo.dir()).paths().clone();
+        let said = support::Watched::new(&kit);
+        let _daemon = Resident::start(&d, d.repo.dir(), "daemon");
+        said.until_holds(&paths.version(), "\"daemon\":true");
+        let client = d.client(d.repo.dir());
+        client.reach().expect("the daemon answers");
+        // The index as the daemon noted it, and a FIFO moved over it: the
+        // folder's event has the daemon scan its index, and the scan's read
+        // waits for a writer.
+        let index = paths.dir.join("repositories");
+        let listed = std::fs::read(&index).expect("the daemon's index");
+        let fifo = paths.dir.join("index.fifo");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::from_bits_truncate(0o600)).unwrap();
+        std::fs::rename(&fifo, &index).unwrap();
+        let mut writer = read_by_another(&index);
+        // The index's words in a file in the FIFO's place: each later read
+        // reads them, and a scan that held the daemon ends as a failed test
+        // unwinds, so its stop command reaches it.
+        let file = paths.dir.join("index.json");
+        std::fs::write(&file, &listed).unwrap();
+        std::fs::rename(&file, &index).unwrap();
+        // The scan waits on the writer the test holds.
+        assert!(
+            client.answering().unwrap().is_some(),
+            "the daemon answered no hello within {} seconds while its scan waited",
+            sluice::host_process::client::START_WAIT.as_secs()
+        );
+        let doc = overview_of(&d);
+        assert_eq!(
+            doc["host_process"]["daemon"], true,
+            "a read is answered while the scan waits: {doc}"
+        );
+        writer.write_all(&listed).expect("the scan reads the index");
+        drop(writer);
+        assert!(
+            client.answering().unwrap().is_some(),
+            "the daemon answers on"
+        );
+    });
+}
+
 /// A connection to an idle host process: an idle daemon answers each
 /// `hello` as the connection comes, not at a poll's next turn: half of
 /// thirty-one hellos, each after a pause that leaves it idle, are answered

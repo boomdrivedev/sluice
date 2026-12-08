@@ -26,6 +26,11 @@
 //! afresh watches is read as if an event came for it, since no stream saw
 //! the time between the two; and a stream the system would not start is
 //! started again a second later, then read so too.
+//!
+//! The watch is synchronous: a change of a stream's paths waits for the
+//! system, which on macOS under load takes seconds for each start afresh.
+//! The host process's upkeep ([`super::upkeep`]) makes each change on the
+//! blocking pool, so the edge never waits on one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -110,6 +115,16 @@ pub struct Seen {
 impl Seen {
     pub fn is_empty(&self) -> bool {
         self == &Seen::default()
+    }
+
+    /// What `other` touched, with what this touched.
+    pub fn join(&mut self, other: Seen) {
+        self.repositories.extend(other.repositories);
+        self.worktrees.extend(other.worktrees);
+        self.runs |= other.runs;
+        self.state |= other.state;
+        self.settings |= other.settings;
+        self.accounts |= other.accounts;
     }
 }
 
@@ -600,8 +615,8 @@ impl Watch {
     /// Watch each of `repositories`, and no other: a repository the index
     /// adds is watched at once, and one it drops is watched no longer. A
     /// repository already watched is watched again where its branches'
-    /// folders changed.
-    pub fn repositories(&mut self, repositories: &[PathBuf]) {
+    /// folders changed. Each repository it watched afresh.
+    pub fn repositories(&mut self, repositories: &[PathBuf]) -> Vec<PathBuf> {
         let keep: BTreeSet<&PathBuf> = repositories.iter().collect();
         let gone: Vec<PathBuf> = self
             .repositories
@@ -618,9 +633,11 @@ impl Watch {
             self.repository_streams.remove(&r);
             self.names.remove(&r);
         }
-        for r in repositories {
-            let _ = self.repository(r);
-        }
+        repositories
+            .iter()
+            .filter(|r| self.repository(r))
+            .cloned()
+            .collect()
     }
 
     /// Watch `common`'s refs and records, its branches' folders as they
@@ -659,6 +676,15 @@ impl Watch {
     pub fn sees(&self, common: &Path) -> bool {
         self.repositories.contains_key(common)
             && !self.refused.iter().any(|p| p.starts_with(common))
+    }
+
+    /// Each repository it [`Watch::sees`].
+    pub fn seeing(&self) -> BTreeSet<PathBuf> {
+        self.repositories
+            .keys()
+            .filter(|r| self.sees(r))
+            .cloned()
+            .collect()
     }
 
     /// Watch `registry`, the host's registry of running checks, and each
