@@ -31,6 +31,26 @@ preview/2eb676c8e45d of feature/x at 2eb676c: starting
   its lease's end, or sooner when the cloud asks it to stop. A preview that
   `sluice preview` made has no lease.
 
+The cloud asks for a preview through the store of a drive that this
+host's `host.toml` names. `sluice host` serves that store from its start
+and reads each ask that names this host:
+
+- An ask is taken as `sluice preview <branch> <revision> --drive <drive>`
+  would run in the repository it names, found by name without regard to
+  case. The preview gets the ask's id and its lease, waits for room in the
+  bound as any preview, and its start, up and end go to the drive's store.
+- An ask the host can't run is declined once, naming the first thing it
+  lacks: no repository of that name, a branch or revision it can't
+  preview, no `[preview]` table, or a preview of that revision already
+  standing under another id, which stays as it is.
+- A stop from the cloud releases the preview as `sluice release` does, or
+  ends the ask where its preview never started. It never ends a preview
+  that `sluice preview` made.
+- At its lease's end the preview is released. An ask whose lease ended
+  before it was taken makes nothing.
+- A release that fails at a stop or a lease's end holds the preview with
+  its failure; `sluice release <preview> --accept-failure` frees it.
+
 ```sh
 sluice previews [--json]          # every preview on the host; releases failed or orphaned ones first
 sluice release preview/2eb676c8e45d   # or: sluice release 2eb676c
