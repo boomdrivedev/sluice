@@ -781,6 +781,11 @@ mod previews {
     use std::fs::File;
     use std::io::{BufRead, BufReader, Read};
     use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use sluice_store::drive::{Drive, Stores};
+    use sluice_store::events::v3;
+    use sluice_store::written::Event;
 
     use super::workers::{a_worker_of_sluice_host, fifo, text};
     use crate::support::{self, Engine, OnDisk};
@@ -959,6 +964,299 @@ mod previews {
                     .collect();
                 assert!(previews.is_empty(), "{previews:?}");
             }
+        });
+    }
+
+    // The cloud's asks of a preview, through the real `sluice host`
+    // (`sluice-host-takes-a-previews-ask-from-its-drives-store`): each test
+    // attaches the host to the drive `d1` at an origin that refuses every
+    // connection, so its store never syncs, and writes the cloud's events
+    // to `host/stores/sluice_d1/` itself, as the drive's sync would bring
+    // them.
+
+    /// The host's id its `host.toml` gives.
+    const HOST: &str = "hst-21fe31dfa154a261626bf854046fd227";
+    /// The ask's preview id.
+    const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    /// Writes the account `acct-1`'s `host.toml` in `d`'s config,
+    /// attaching the host to `d1` at an origin that refuses every
+    /// connection.
+    fn attach(d: &OnDisk) {
+        let path = d.config.join("flume/accounts/acct-1/host.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        weir_attach::write_attachment(
+            &path,
+            &weir_attach::Attachment {
+                host_id: HOST.into(),
+                account_id: "acct-1".into(),
+                cloud_origin: weir_attach::Origin::of_address("http://127.0.0.1:9").unwrap(),
+                drives: vec![weir_attach::Drive {
+                    id: "d1".into(),
+                    name: None,
+                }],
+                tools: Default::default(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// Commits `events` to `d`'s store of `d1`, which no host process
+    /// holds.
+    fn commit(d: &OnDisk, events: Vec<Event>) {
+        let stores = Stores::new(&d.state.join("sluice/host"), d.kit().tasks());
+        stores.commit(&Drive::named("d1"), events).unwrap();
+        tokio::runtime::Handle::current().block_on(stores.shut());
+    }
+
+    /// The repository as sluice names it.
+    fn named(d: &OnDisk) -> String {
+        sluice::profiles::local_refs::LocalRefs::open(d.repo.dir())
+            .unwrap()
+            .repository_name()
+            .unwrap()
+    }
+
+    /// A lease's end two hours on.
+    fn lease() -> String {
+        (chrono::Utc::now() + chrono::TimeDelta::hours(2))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    }
+
+    /// The cloud's ask of a preview of `main` at `revision` naming this
+    /// host, its lease ending at `lease`.
+    fn asked(d: &OnDisk, revision: &str, lease: &str) -> Event {
+        Event::PreviewAsked(v3::PreviewAsked {
+            preview: v3::Preview(ASKED.into()),
+            repository: v3::Repository(named(d)),
+            branch: v3::Branch("main".into()),
+            revision: v3::Revision(revision.into()),
+            host: v3::Host(HOST.into()),
+            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
+            asked_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            expires_at: lease.into(),
+        })
+    }
+
+    /// The cloud's stop of the ask.
+    fn stop(d: &OnDisk) -> Event {
+        Event::PreviewStopAsked(v3::PreviewStopAsked {
+            preview: v3::Preview(ASKED.into()),
+            repository: v3::Repository(named(d)),
+            member: v3::Member("mbr-3f2b8c1e-5d4a-4c6b-9e7f-1a2b3c4d5e6f".into()),
+            asked_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        })
+    }
+
+    /// The binary in `d`'s repository given `args`, its engine
+    /// `engine`, its host process taking passes of its own.
+    fn hosted(d: &OnDisk, engine: &Engine, args: &[&str]) -> Command {
+        let mut c = d.command(d.repo.dir());
+        c.env(
+            sluice::profiles::checks::ENGINE_SOCKETS_VAR,
+            engine.socket(),
+        )
+        .args(args);
+        c
+    }
+
+    /// The previews `sluice previews --json` lists.
+    fn listed(d: &OnDisk, engine: &Engine) -> Vec<serde_json::Value> {
+        let out = d.output(hosted(d, engine, &["previews", "--json"]));
+        assert!(out.status.success(), "{}", text(&out));
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)))
+    }
+
+    /// The previews listed once `fact` holds of them, within a minute and
+    /// a half: a host whose file events do not reach it reads its accounts
+    /// folder again at the minute's backstop.
+    fn until(
+        d: &OnDisk,
+        engine: &Engine,
+        fact: impl Fn(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let by = Instant::now() + Duration::from_secs(90);
+        loop {
+            let previews = listed(d, engine);
+            if fact(&previews) {
+                return previews;
+            }
+            assert!(Instant::now() < by, "{previews:?}\n{}", log(d));
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    fn log(d: &OnDisk) -> String {
+        std::fs::read_to_string(d.state.join("sluice/host/log")).unwrap_or_default()
+    }
+
+    /// The repository noted in the host's index by a session's command,
+    /// the host then stopped, so the next host process finds it as it
+    /// starts.
+    fn noted(d: &OnDisk, engine: &Engine) {
+        let out = d.output(hosted(d, engine, &["exec", "main", "--", "true"]));
+        assert!(out.status.success(), "{}", text(&out));
+        crate::resident::stopped(d);
+    }
+
+    fn of<'a>(previews: &'a [serde_json::Value], rev: &str) -> Option<&'a serde_json::Value> {
+        previews.iter().find(|p| p["revision"] == rev)
+    }
+
+    fn names(events: &[(String, serde_json::Value)]) -> Vec<&str> {
+        events.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// An ask in an attached drive's store, committed while no host
+    /// process runs, is taken when the host starts: its preview is
+    /// listed with its lease, and comes up; the store holds its start
+    /// and its up under the ask's id.
+    #[test]
+    fn an_ask_in_the_drives_store_starts_its_preview() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-ask", &policy("true"));
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            attach(&d);
+            noted(&d, &engine);
+            let (rev, lease) = (d.repo.rev("main"), lease());
+            commit(&d, vec![asked(&d, &rev, &lease)]);
+
+            let previews = until(&d, &engine, |p| {
+                of(p, &rev).is_some_and(|p| p["state"] == "up")
+            });
+            assert_eq!(of(&previews, &rev).unwrap()["lease"], lease.as_str());
+            crate::resident::stopped(&d);
+            let events = crate::resident::drive_store_events(&d, "d1");
+            assert_eq!(
+                names(&events),
+                ["v3.PreviewAsked", "v2.PreviewStarted", "v2.PreviewUp"],
+                "{events:?}"
+            );
+            assert_eq!(events[1].1["preview"], ASKED);
+            assert_eq!(events[1].1["revision"], rev.as_str());
+            assert_eq!(events[2].1["preview"], ASKED);
+        });
+    }
+
+    /// A stop committed between two runs of the host ends the ask's
+    /// preview, `released`.
+    #[test]
+    fn a_stop_in_the_drives_store_ends_its_preview() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-ask-stop", &policy("true"));
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            attach(&d);
+            noted(&d, &engine);
+            let rev = d.repo.rev("main");
+            commit(&d, vec![asked(&d, &rev, &lease())]);
+            until(&d, &engine, |p| {
+                of(p, &rev).is_some_and(|p| p["state"] == "up")
+            });
+            crate::resident::stopped(&d);
+
+            commit(&d, vec![stop(&d)]);
+            until(&d, &engine, |p| of(p, &rev).is_none());
+            crate::resident::stopped(&d);
+            let events = crate::resident::drive_store_events(&d, "d1");
+            assert_eq!(
+                names(&events),
+                [
+                    "v3.PreviewAsked",
+                    "v2.PreviewStarted",
+                    "v2.PreviewUp",
+                    "v3.PreviewStopAsked",
+                    "v2.PreviewEnded"
+                ],
+                "{events:?}"
+            );
+            assert_eq!(events[4].1["how"], "released");
+            assert_eq!(events[4].1["preview"], ASKED);
+        });
+    }
+
+    /// An ask of a revision `main` has not landed is declined once, its
+    /// words saying so, and nothing is made.
+    #[test]
+    fn an_ask_of_an_unlanded_revision_is_declined() {
+        crate::support::in_kit(|kit| {
+            let d = OnDisk::new(&kit, "e2e-ask-unlanded", &policy("true"));
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            attach(&d);
+            noted(&d, &engine);
+            let unlanded =
+                d.repo
+                    .git(&["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unlanded"]);
+            commit(&d, vec![asked(&d, &unlanded, &lease())]);
+
+            listed(&d, &engine);
+            let by = Instant::now() + Duration::from_secs(60);
+            while !log(&d).contains(&format!("declined the preview asked as {ASKED}")) {
+                assert!(Instant::now() < by, "{}", log(&d));
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            assert!(listed(&d, &engine).is_empty());
+            crate::resident::stopped(&d);
+            let events = crate::resident::drive_store_events(&d, "d1");
+            assert_eq!(
+                names(&events),
+                ["v3.PreviewAsked", "v3.PreviewDeclined"],
+                "{events:?}"
+            );
+            let lacks = events[1].1["lacks"].as_str().unwrap();
+            assert!(lacks.contains("main has not landed"), "{lacks}");
+        });
+    }
+
+    /// An ask that reaches a host whose bound is full waits, its preview
+    /// listed `waiting` with no start; the host stopped and started
+    /// again takes up the same preview, which starts once.
+    #[test]
+    fn an_ask_waits_for_room_and_starts_once() {
+        crate::support::in_kit(|kit| {
+            // The previews' command outlasts the minute the host's backstop
+            // may take to read its accounts folder.
+            let d = OnDisk::new(
+                &kit,
+                "e2e-ask-room",
+                &format!("{}timeout = \"10m\"\n", policy("exec sleep 600")),
+            );
+            std::fs::create_dir_all(d.config.join("sluice")).unwrap();
+            std::fs::write(d.config.join("sluice/config.toml"), "[runs]\nmax = 1\n").unwrap();
+            let engine_dir = support::folder(&kit, "e");
+            let engine = support::containers_engine(&engine_dir);
+            let held = d.repo.rev("main");
+            d.repo.write("lib.txt", "2");
+            d.repo.git(&["add", "-A"]);
+            d.repo.git(&["commit", "-q", "-m", "a second landing"]);
+            let rev = d.repo.rev("main");
+
+            // A caller's preview of the first landing holds the bound.
+            let out = d.output(hosted(&d, &engine, &["preview", "main", &held, "--json"]));
+            assert!(out.status.success(), "{}", text(&out));
+            // The ask, then the host attached while it runs.
+            commit(&d, vec![asked(&d, &rev, &lease())]);
+            attach(&d);
+            let previews = until(&d, &engine, |p| of(p, &rev).is_some());
+            assert_eq!(of(&previews, &rev).unwrap()["state"], "waiting");
+
+            crate::resident::stopped(&d);
+            let events = crate::resident::drive_store_events(&d, "d1");
+            assert_eq!(names(&events), ["v3.PreviewAsked"], "{events:?}");
+            until(&d, &engine, |p| {
+                of(p, &rev).is_some_and(|p| p["state"] == "starting" || p["state"] == "up")
+            });
+            crate::resident::stopped(&d);
+            let events = crate::resident::drive_store_events(&d, "d1");
+            let started: Vec<&serde_json::Value> = events
+                .iter()
+                .filter(|(name, _)| name == "v2.PreviewStarted")
+                .map(|(_, args)| args)
+                .collect();
+            assert_eq!(started.len(), 1, "{events:?}");
+            assert_eq!(started[0]["preview"], ASKED);
         });
     }
 }

@@ -102,6 +102,9 @@ pub struct Seen {
     pub state: bool,
     /// The settings file, or a folder on its way, changed.
     pub settings: bool,
+    /// A file of flume's accounts folder, or a folder on its way, changed:
+    /// a `host.toml` that attaches the host to its drives.
+    pub accounts: bool,
 }
 
 impl Seen {
@@ -374,6 +377,11 @@ pub struct Watch {
     /// names.
     settings: Option<(PathBuf, PathBuf)>,
     settings_names: Vec<PathBuf>,
+    /// flume's accounts folder, and the folder watched for it, itself
+    /// where it is there, else the nearest folder on its way; and the
+    /// accounts folder by each of its names.
+    accounts: Option<(PathBuf, PathBuf)>,
+    accounts_names: Vec<PathBuf>,
     /// The watches the system refused, said once each.
     refused: BTreeSet<PathBuf>,
 }
@@ -409,6 +417,8 @@ impl Watch {
                 state: Vec::new(),
                 settings: None,
                 settings_names: Vec::new(),
+                accounts: None,
+                accounts_names: Vec::new(),
                 refused: BTreeSet::new(),
             },
             bursts,
@@ -496,6 +506,7 @@ impl Watch {
         if std::mem::take(&mut self.steady.restarted) {
             seen.state = !self.state.is_empty();
             seen.settings = self.settings.is_some();
+            seen.accounts = self.accounts.is_some();
             seen.repositories = self
                 .repositories
                 .keys()
@@ -557,6 +568,32 @@ impl Watch {
                 }
             }
             self.settings = Some((file.to_path_buf(), folder));
+        }
+    }
+
+    /// Watch flume's accounts folder `folder`, each `host.toml` in it at any
+    /// depth, where it is there; else the nearest folder on its way, alone,
+    /// until it is made. Watched again where what it watches for it moved.
+    pub fn accounts(&mut self, folder: &Path) {
+        let (watched, mode) = match folder.is_dir() {
+            true => (folder.to_path_buf(), RecursiveMode::Recursive),
+            false => {
+                let Some(on_its_way) = folder.ancestors().skip(1).find(|a| a.is_dir()) else {
+                    return;
+                };
+                (on_its_way.to_path_buf(), RecursiveMode::NonRecursive)
+            }
+        };
+        if let Some((_, held)) = &self.accounts {
+            if *held == watched {
+                return;
+            }
+            let held = held.clone();
+            self.remove(Which::Steady, &held);
+        }
+        if self.add(Which::Steady, &watched, mode) {
+            self.accounts_names = aliases(folder);
+            self.accounts = Some((folder.to_path_buf(), watched));
         }
     }
 
@@ -667,6 +704,11 @@ impl Watch {
                 .any(|s| path == s || path.parent() == Some(s.as_path()))
             {
                 seen.state = true;
+            }
+            if under(path, &self.accounts_names)
+                || self.accounts_names.iter().any(|n| n.starts_with(path))
+            {
+                seen.accounts = true;
             }
             if under(path, &self.registry_names) || under(path, &self.run_names) {
                 seen.runs = true;

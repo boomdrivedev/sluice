@@ -445,6 +445,10 @@ impl Asks {
                     .stores
                     .decline(&open.drive, &open.ask.repository, id, &words)
                 {
+                    log(&format!(
+                        "{}: declined the preview asked as {id}: {words}",
+                        repository.display()
+                    ));
                     self.settle(id);
                 }
             }
@@ -472,6 +476,11 @@ impl Asks {
             if following.contains_key(&served.drive) {
                 continue;
             }
+            log(&format!(
+                "sluice host: serves the store {} and follows the asks naming {}",
+                served.drive.store(),
+                served.host
+            ));
             let stop = tasks.token().child_token();
             following.insert(served.drive.clone(), stop.clone());
             let (asks, find, wake, scope) =
