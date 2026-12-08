@@ -693,4 +693,135 @@ mod tests {
         line.count_no_outcome("gone", &ends[0]);
         assert_eq!(line.sub(1).unwrap().runs_with_no_outcome, 4);
     }
+
+    /// Every path a write's changes name.
+    fn paths(changes: &Changes) -> Vec<String> {
+        changes
+            .put
+            .keys()
+            .chain(changes.append.keys())
+            .chain(changes.remove.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// `sluices-outcomes-are-events-of-its-store`: a decided outcome is
+    /// queued for the round's outbox and nothing of its delivery is
+    /// written: no `deliveries.jsonl`, live or finished, and no `handed` or
+    /// `confirmed` line, whether its submission stays live or moves to the
+    /// finished records once its item goes.
+    #[test]
+    fn a_branchs_records_hold_no_delivery() {
+        let mut line = reading(&[(12, "landed")], &[]);
+        line.push_outcome(OutboxItem {
+            id: "12:landed".into(),
+            submission: 12,
+            outcome: crate::records::DecidedRecord::Landed {
+                landed_as: Rev::new("abc1234"),
+                beside: false,
+                covered_by: None,
+            },
+        });
+        let queued = line.changes();
+        assert_eq!(line.doc.outbox.len(), 1);
+        assert!(
+            !queued.remove.contains(&submission_file(12)),
+            "live while its item stands"
+        );
+        // The queued write stands; the round's next write lets the item go.
+        line.original.extend(queued.put.clone());
+        line.doc.outbox.clear();
+        let moved = line.changes();
+        assert!(moved.remove.contains(&submission_file(12)), "moved");
+        for changes in [queued, moved] {
+            assert!(
+                paths(&changes)
+                    .iter()
+                    .all(|p| !p.ends_with("deliveries.jsonl")),
+                "{:?}",
+                paths(&changes)
+            );
+            let log = changes
+                .append
+                .get(LOG_FILE)
+                .map(|b| String::from_utf8(b.clone()).unwrap())
+                .unwrap_or_default();
+            assert!(
+                !log.contains("\"handed\"") && !log.contains("\"confirmed\""),
+                "{log}"
+            );
+        }
+    }
+
+    /// A `deliveries.jsonl` an earlier sluice left among the branch's live
+    /// records, even one of a format no weir reads, is neither read nor
+    /// refused: the records read, and a write leaves it as it is.
+    #[test]
+    fn an_earlier_deliveries_file_is_neither_read_nor_refused() {
+        let earlier = b"{\"format\": \"weir-delivery/99\", \"key\": \"12:landed\"}\n".to_vec();
+        let files = [
+            (
+                BRANCH_FILE.to_string(),
+                to_document(&BranchDoc::new("main")),
+            ),
+            (submission_file(12), to_document(&record(12, "queued"))),
+            ("deliveries.jsonl".to_string(), earlier),
+        ];
+        let mut line = Line::load(
+            "main",
+            Snapshot {
+                version: 1,
+                files: files.into_iter().collect(),
+            },
+        )
+        .expect("the records read");
+        line.sub_mut(12).state = State::Withdrawn;
+        let changes = line.changes();
+        assert!(!changes.is_empty());
+        assert!(
+            paths(&changes).iter().all(|p| p != "deliveries.jsonl"),
+            "{:?}",
+            paths(&changes)
+        );
+    }
+
+    /// A log an earlier sluice wrote, with its `handed` and `confirmed`
+    /// lines, reads still, each line as it was written.
+    #[test]
+    fn an_earlier_logs_handed_and_confirmed_lines_read() {
+        let log = "{\"schema\":\"sluice/log@1\",\"at\":\"2026-11-08T10:02:01Z\",\
+                   \"event\":\"handed\",\"id\":12,\"key\":\"12:landed\",\"by\":\"notice\",\
+                   \"to\":\"herdr:w1:p2\"}\n\
+                   {\"schema\":\"sluice/log@1\",\"at\":\"2026-11-08T10:05:00Z\",\
+                   \"event\":\"confirmed\",\"id\":12,\"key\":\"12:landed\",\
+                   \"reader\":\"unit/a\",\"by\":\"confirm\"}\n";
+        let snapshot = Snapshot {
+            version: 1,
+            files: [(LOG_FILE.to_string(), log.as_bytes().to_vec())]
+                .into_iter()
+                .collect(),
+        };
+        let events: Vec<Event> = Line::read_log(&snapshot)
+            .expect("the log reads")
+            .into_iter()
+            .map(|l| l.event)
+            .collect();
+        assert_eq!(
+            events,
+            [
+                Event::Handed {
+                    id: 12,
+                    key: "12:landed".into(),
+                    by: "notice".into(),
+                    to: "herdr:w1:p2".into(),
+                },
+                Event::Confirmed {
+                    id: 12,
+                    key: "12:landed".into(),
+                    reader: "unit/a".into(),
+                    by: "confirm".into(),
+                },
+            ]
+        );
+    }
 }

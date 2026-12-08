@@ -1505,9 +1505,9 @@ impl Sluice<'_> {
     }
 
     /// Every submission the branch has had, live and finished, in order:
-    /// its history, for a reader that asks for it. The finished deliveries
-    /// beside the finished submissions are no part of it
-    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
+    /// its history, for a reader that asks for it. A file among the
+    /// finished records that is no finished submission's, such as one an
+    /// earlier sluice left, is no part of it.
     pub fn history(&self, branch: &str) -> Result<Vec<Submission>> {
         let mut all = self.read_line(branch)?.subs;
         for (name, bytes) in self.seams.state.read_all_finished(branch)? {
