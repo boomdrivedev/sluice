@@ -43,6 +43,8 @@ pub struct PreviewPlan {
 /// Why no preview of a revision is made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreviewRefusal {
+    /// The revision named is no commit here.
+    NoRevision,
     NoBranch,
     /// The branch's revision names no `[branches]` table for it.
     NotManaged,
@@ -55,6 +57,9 @@ pub enum PreviewRefusal {
     /// one preview on a host, and the ask's id is in its events, so the ask
     /// is declined and the preview left as it is.
     Standing(String),
+    /// An address of `[preview]` names a port `[checkout]` does not list:
+    /// the words that name it. Refused before anything is made.
+    UnlistedPort(String),
 }
 
 /// How the release of a preview made for the cloud's ask went.
@@ -182,7 +187,9 @@ impl Sluice<'_> {
     /// For `asked`, the cloud's ask, the preview is made under the ask's id
     /// with its lease, and a preview of the revision that stands under
     /// another id refuses it, [`PreviewRefusal::Standing`]; a caller's
-    /// asking is given the preview that stands, whatever made it.
+    /// asking is given the preview that stands, whatever made it. An
+    /// address naming a port the checkout does not list refuses it,
+    /// [`PreviewRefusal::UnlistedPort`].
     pub fn make_preview(
         &self,
         plan: &PreviewPlan,
@@ -196,7 +203,7 @@ impl Sluice<'_> {
                 }
             }
         }
-        Ok(Ok(self.seams.checkout.preview(
+        let made = self.seams.checkout.preview(
             &Sluice::preview_name(&plan.revision),
             &plan.revision,
             &plan.branch,
@@ -205,7 +212,14 @@ impl Sluice<'_> {
             &plan.policy.checkout,
             &plan.preview.addresses,
             &self.now(),
-        )?))
+        );
+        match made {
+            Ok(made) => Ok(Ok(made)),
+            Err(e) => match e.downcast_ref::<sluice_seams::UnlistedPort>() {
+                Some(unlisted) => Ok(Err(PreviewRefusal::UnlistedPort(unlisted.0.clone()))),
+                None => Err(e),
+            },
+        }
     }
 
     /// Release the preview `name` made for the cloud's ask, at its stop or

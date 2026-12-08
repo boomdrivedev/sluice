@@ -1471,6 +1471,21 @@ impl fmt::Display for AtBound {
 
 impl std::error::Error for AtBound {}
 
+/// An address of `[preview] addresses` names a port that `[checkout]
+/// ports` does not list: the preview is refused before anything is made.
+/// The core finds it by downcasting `preview`'s error; its words name the
+/// address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnlistedPort(pub String);
+
+impl fmt::Display for UnlistedPort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnlistedPort {}
+
 /// A session run going on the host, as the host's state keeps it beside
 /// its count. It decides nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

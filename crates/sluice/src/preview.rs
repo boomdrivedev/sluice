@@ -10,7 +10,7 @@ use std::io::Write;
 use anyhow::Result;
 use sluice_core::preview::{Dropped, PreviewRefusal, PreviewState, PreviewView};
 use sluice_core::{Clock, Sluice};
-use sluice_seams::{PreviewPlace, Rev};
+use sluice_seams::{Asked, PreviewPlace, Rev};
 
 use crate::exec::Host;
 use crate::sessions::SessionRun;
@@ -23,6 +23,11 @@ pub struct Ask<'a> {
     /// The drive the preview belongs to, as its caller named it
     /// (`a-previews-drive-is-the-one-its-caller-names`).
     pub drive: Option<String>,
+    /// The cloud's ask this run takes, which `sluice host` reads from the
+    /// store of `drive`; none for a caller's asking. The preview is made
+    /// under the ask's id with its lease, and a preview of the revision that
+    /// stands under another id refuses it.
+    pub asked: Option<Asked>,
     /// Return once the command has ended, not once it has started.
     pub wait: bool,
     pub json: bool,
@@ -166,59 +171,63 @@ fn uncount(host: &dyn Host, s: &Sluice<'_>, p: &PreviewPlace) -> Result<PreviewS
     Ok(state)
 }
 
+/// What a run of `sluice preview` gives its caller: its exit, and where it
+/// refused, the refusal and its words, those it prints after `refused: `,
+/// so a caller in the host process reads no printed text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    pub code: i32,
+    pub refused: Option<(PreviewRefusal, String)>,
+}
+
+impl Ran {
+    fn code(code: i32) -> Ran {
+        Ran {
+            code,
+            refused: None,
+        }
+    }
+}
+
 impl Ask<'_> {
     pub fn run(&self, s: &Sluice<'_>, out: &mut dyn Write) -> Result<i32> {
+        Ok(self.take(s, out)?.code)
+    }
+
+    /// [`Ask::run`], giving back its refusal, where it refused, beside its
+    /// exit.
+    pub fn take(&self, s: &Sluice<'_>, out: &mut dyn Write) -> Result<Ran> {
         let seams = s.seams();
         let json = self.json;
         let Some(revision) = self.host.revision(&self.revision)? else {
-            let text = format!("refused: no revision {}", self.revision);
-            told::tell(out, json, Kind::Refused, &text, &[])?;
-            return Ok(CONFLICT);
+            return self.refuse(out, PreviewRefusal::NoRevision, &Rev::new(&self.revision));
         };
         let revision = Rev::new(revision);
         tell_dropped(out, json, &s.release_unusable_previews()?)?;
         let plan = match s.preview_plan(&self.branch, &revision)? {
             Ok(p) => p,
-            Err(r) => {
-                let next = match r {
-                    PreviewRefusal::NoTable => vec![],
-                    _ => vec!["sluice overview".to_string()],
-                };
-                let why = match r {
-                    PreviewRefusal::NoBranch => format!("no branch {}", self.branch),
-                    PreviewRefusal::NotManaged => format!(
-                        "no [branches] table in .config/sluice.toml on {} names it",
-                        self.branch
-                    ),
-                    PreviewRefusal::NotLanded => format!(
-                        "{} has not landed {}: only what a branch has landed is previewed",
-                        self.branch,
-                        revision.short()
-                    ),
-                    PreviewRefusal::NoTable => format!(
-                        "no [preview] table in .config/sluice.toml at {}",
-                        revision.short()
-                    ),
-                    PreviewRefusal::Standing(name) => format!(
-                        "the preview {name} of {} stands under another id",
-                        revision.short()
-                    ),
-                };
-                told::tell(out, json, Kind::Refused, &format!("refused: {why}"), &next)?;
-                return Ok(CONFLICT);
-            }
+            Err(r) => return self.refuse(out, r, &revision),
         };
 
+        // A preview of the revision that stands under another id refuses
+        // the cloud's ask, and is left as it is.
+        let standing = s.preview_of(&revision)?;
+        if let (Some(asked), Some(p)) = (&self.asked, &standing) {
+            if p.id.as_deref() != Some(asked.preview.as_str()) {
+                return self.refuse(out, PreviewRefusal::Standing(p.name.clone()), &revision);
+            }
+        }
         // A preview whose command has started is given back as it is;
         // one whose asker stopped while it waited is taken up.
-        let existing = s
-            .preview_of(&revision)?
-            .filter(|p| p.run.is_some() || p.failed.is_some());
+        let existing = standing.filter(|p| p.run.is_some() || p.failed.is_some());
         if existing.is_none() {
-            let (place, preview) = {
+            let made = {
                 let _lock = seams.state.wait_lock(&self.branch)?;
-                s.make_preview(&plan, self.drive.as_deref(), None)?
-                    .map_err(|r| anyhow::anyhow!("{r:?}"))?
+                s.make_preview(&plan, self.drive.as_deref(), self.asked.as_ref())?
+            };
+            let (place, preview) = match made {
+                Ok(made) => made,
+                Err(r) => return self.refuse(out, r, &revision),
             };
             // Its room asked of the host process, which holds the host's
             // bound for every repository, waiting in its order while it
@@ -231,7 +240,7 @@ impl Ask<'_> {
                 clock: self.clock,
             };
             let mut told = crate::host_process::room::Told::default();
-            let stopped = |out: &mut dyn Write| -> Result<i32> {
+            let stopped = |out: &mut dyn Write| -> Result<Ran> {
                 say(
                     out,
                     json,
@@ -240,7 +249,7 @@ impl Ask<'_> {
                         preview.name
                     ),
                 )?;
-                Ok(STOPPED)
+                Ok(Ran::code(STOPPED))
             };
             'start: loop {
                 let mut holding = self.host.host_process().hold(
@@ -303,7 +312,7 @@ impl Ask<'_> {
         while self.wait && view.state == PreviewState::Starting {
             if !self.pause.pause() {
                 say(out, json, "stopped: the preview's command goes on")?;
-                return Ok(STOPPED);
+                return Ok(Ran::code(STOPPED));
             }
             view = self.view(s, &revision)?;
         }
@@ -322,7 +331,53 @@ impl Ask<'_> {
         } else {
             write_preview(&view, out)?;
         }
-        Ok(code)
+        Ok(Ran::code(code))
+    }
+
+    /// Says the refusal `r` of a preview of `revision`, and gives it back
+    /// with its words, exiting 2.
+    fn refuse(&self, out: &mut dyn Write, r: PreviewRefusal, revision: &Rev) -> Result<Ran> {
+        let next = match r {
+            PreviewRefusal::NoRevision
+            | PreviewRefusal::NoTable
+            | PreviewRefusal::UnlistedPort(_) => vec![],
+            PreviewRefusal::Standing(_) => vec!["sluice previews".to_string()],
+            _ => vec!["sluice overview".to_string()],
+        };
+        let words = match &r {
+            PreviewRefusal::NoRevision => format!("no revision {}", self.revision),
+            PreviewRefusal::NoBranch => format!("no branch {}", self.branch),
+            PreviewRefusal::NotManaged => format!(
+                "no [branches] table in .config/sluice.toml on {} names it",
+                self.branch
+            ),
+            PreviewRefusal::NotLanded => format!(
+                "{} has not landed {}: only what a branch has landed is previewed",
+                self.branch,
+                revision.short()
+            ),
+            PreviewRefusal::NoTable => format!(
+                "no [preview] table in .config/sluice.toml at {}",
+                revision.short()
+            ),
+            PreviewRefusal::Standing(name) => format!(
+                "the preview {name} of {} stands under another id; one revision has one preview \
+                 on a host",
+                revision.short()
+            ),
+            PreviewRefusal::UnlistedPort(words) => words.clone(),
+        };
+        told::tell(
+            out,
+            self.json,
+            Kind::Refused,
+            &format!("refused: {words}"),
+            &next,
+        )?;
+        Ok(Ran {
+            code: CONFLICT,
+            refused: Some((r, words)),
+        })
     }
 
     /// The preview of `revision` as it stands, each preview read up
@@ -434,4 +489,202 @@ pub fn release(
         writeln!(out, "{text}")?;
     }
     Ok(if failed.is_some() { FAILED } else { LANDED })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+    use std::path::PathBuf;
+
+    use sluice_core::policy::POLICY_PATH;
+    use sluice_fakes::Fakes;
+    use sluice_seams::{Checkout as _, RunHandle, RunKind, TaskProgress, Tests as _};
+
+    use super::*;
+    use crate::exec::Host;
+
+    const POLICY: &str = "[tests]\nrunner = \"fake\"\n\n[checkout]\n\n\
+                          [branches.main]\nrequired = [\"#gate\"]\ntimeout = \"20m\"\n\n\
+                          [preview]\ncommand = \"make preview\"\n";
+
+    const ASKED: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
+    /// A host as a preview whose command has started, or a refusal, asks
+    /// it: the revisions it holds, by name, and the end of a session.
+    /// Nothing else of it is asked.
+    struct Here {
+        revisions: Vec<(String, String)>,
+    }
+
+    impl Host for Here {
+        fn reserved(&self) -> usize {
+            unreachable!("no room is asked")
+        }
+        fn programs(&self) -> Result<crate::programs::Programs> {
+            unreachable!("no program runs")
+        }
+        fn host_process(&self) -> &dyn crate::host_process::HostProcess {
+            unreachable!("no room is asked of the host process")
+        }
+        fn worktree(&self, _: &str) -> Result<String> {
+            unreachable!("no worktree is read")
+        }
+        fn lock_sessions(&self) -> Result<Box<dyn Any>> {
+            unreachable!("no session begins")
+        }
+        fn begin_session(&self, _: &dyn Any, _: &crate::sessions::SessionRun) -> Result<()> {
+            unreachable!("no session begins")
+        }
+        fn end_session(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn session_tasks(&self, _: &str, _: &[TaskProgress]) -> Result<()> {
+            unreachable!("no session runs")
+        }
+        fn run_dir(&self, _: &RunHandle) -> Option<PathBuf> {
+            unreachable!("no run starts")
+        }
+        fn end_run(&self, _: &RunHandle) -> Result<()> {
+            unreachable!("no run ends")
+        }
+        fn revision(&self, rev: &str) -> Result<Option<String>> {
+            Ok(self
+                .revisions
+                .iter()
+                .find(|(name, _)| name == rev)
+                .map(|(_, full)| full.clone()))
+        }
+        fn name(&self) -> String {
+            unreachable!("nothing is recorded")
+        }
+        fn repository(&self) -> Result<String> {
+            unreachable!("no repository is read")
+        }
+        fn repository_gone(&self, _: &str) -> bool {
+            unreachable!("nothing is watched")
+        }
+        fn tips(&self) -> Result<Vec<Rev>> {
+            unreachable!("no tip is read")
+        }
+        fn holds_policy(&self, _: &[Rev]) -> Result<bool> {
+            unreachable!("no tip is read")
+        }
+        fn default_branch(&self) -> Result<Option<sluice_core::overview::OrderFrom>> {
+            unreachable!("nothing is ordered")
+        }
+    }
+
+    struct Never;
+
+    impl Pause for Never {
+        fn pause(&self) -> bool {
+            false
+        }
+    }
+
+    /// `main` landed with a preview table, the host holding its tip by
+    /// the name `R2` and a commit `main` has not landed by `R9`.
+    fn fakes() -> (Fakes, Here) {
+        let f = Fakes::new();
+        f.world.hold_runs(true);
+        let rev = f.world.init("main", &[(POLICY_PATH, POLICY), ("lib", "1")]);
+        let host = Here {
+            revisions: vec![
+                ("R2".into(), rev.to_string()),
+                (
+                    "R9".into(),
+                    "d00d000000000000000000000000000000000000".into(),
+                ),
+            ],
+        };
+        (f, host)
+    }
+
+    /// The run of `sluice preview main <revision>` for `asked` on `host`:
+    /// what it gave back and what it said.
+    fn take(f: &Fakes, host: &Here, revision: &str, asked: Option<Asked>) -> (Ran, String) {
+        let s = Sluice::new(f.seams(), &f.clock);
+        let mut out = Vec::new();
+        let ran = Ask {
+            branch: "main".into(),
+            revision: revision.into(),
+            drive: Some("d1".into()),
+            asked,
+            wait: false,
+            json: false,
+            host,
+            clock: &f.clock,
+            pause: &Never,
+        }
+        .take(&s, &mut out)
+        .unwrap();
+        (ran, String::from_utf8(out).unwrap())
+    }
+
+    /// The preview of `main`'s tip made and its command started, for
+    /// `asked` or a caller; the preview.
+    fn started(f: &Fakes, asked: Option<&Asked>) -> PreviewPlace {
+        let s = Sluice::new(f.seams(), &f.clock);
+        let rev = f.world.tip("main");
+        let plan = s.preview_plan("main", &rev).unwrap().unwrap();
+        let (place, made) = s.make_preview(&plan, Some("d1"), asked).unwrap().unwrap();
+        let part = f.tests.hold(RunKind::Session, "main").unwrap().unwrap();
+        s.start_preview(&plan, place, part).unwrap();
+        made
+    }
+
+    fn asked() -> Asked {
+        Asked {
+            preview: ASKED.into(),
+            lease: "2026-12-08T12:00:00Z".into(),
+        }
+    }
+
+    /// A run for an ask that `sluice preview` refuses gives the refusal
+    /// back with its words, those it prints after `refused: `: a revision
+    /// the branch has not landed, no revision of that name, and a preview
+    /// of the revision that stands under another id, which stays.
+    #[test]
+    fn an_asks_refusal_is_given_back_with_its_words() {
+        let (f, host) = fakes();
+        let (ran, said) = take(&f, &host, "R9", Some(asked()));
+        assert_eq!(ran.code, CONFLICT);
+        let (refusal, words) = ran.refused.unwrap();
+        assert_eq!(refusal, PreviewRefusal::NotLanded);
+        assert_eq!(
+            words,
+            "main has not landed d00d000: only what a branch has landed is previewed"
+        );
+        assert!(said.contains(&format!("refused: {words}")), "{said}");
+
+        let (ran, _) = take(&f, &host, "R7", Some(asked()));
+        assert_eq!(
+            ran.refused,
+            Some((PreviewRefusal::NoRevision, "no revision R7".into()))
+        );
+
+        let callers = started(&f, None);
+        let (ran, said) = take(&f, &host, "R2", Some(asked()));
+        let (refusal, words) = ran.refused.unwrap();
+        assert_eq!(refusal, PreviewRefusal::Standing(callers.name.clone()));
+        assert!(words.contains(&callers.name), "{words}");
+        assert!(said.contains(&format!("refused: {words}")), "{said}");
+        let listed = f.checkout.previews().unwrap();
+        assert_eq!((listed.len(), &listed[0].id), (1, &callers.id));
+    }
+
+    /// A caller's asking of a revision whose ask's preview stands is given
+    /// that preview as it stands, with the ask's id and lease.
+    #[test]
+    fn a_caller_is_given_an_asks_preview_as_it_stands() {
+        let (f, host) = fakes();
+        let made = started(&f, Some(&asked()));
+        let (ran, said) = take(&f, &host, "R2", None);
+        assert_eq!(ran, Ran::code(LANDED));
+        assert!(said.contains(&made.name), "{said}");
+        let listed = f.checkout.previews().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id.as_deref(), Some(ASKED));
+        assert_eq!(listed[0].lease.as_deref(), Some("2026-12-08T12:00:00Z"));
+    }
 }

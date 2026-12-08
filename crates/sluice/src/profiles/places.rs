@@ -640,7 +640,10 @@ fn fill(
             _ => None,
         };
         let Some(value) = value else {
-            bail!("[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list");
+            return Err(sluice_seams::UnlistedPort(format!(
+                "[preview] addresses {label} names {{{inner}}}, a port [checkout] ports does not list"
+            ))
+            .into());
         };
         out.push_str(value);
         rest = &rest[i + close + 1..];

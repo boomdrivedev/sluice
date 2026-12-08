@@ -2819,6 +2819,7 @@ fn dispatch(
             branch,
             revision,
             drive,
+            asked: None,
             wait,
             json,
             host,
