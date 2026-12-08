@@ -6676,7 +6676,9 @@ mod tests {
         s.confirm(&["90:landed".into()], &crate::owed::ConfirmAs::Folder(me))
             .unwrap();
 
+        let lock = s.seams.state.wait_lock("main").unwrap();
         s.perform_outbox("main").unwrap();
+        drop(lock);
         assert!(
             f.world
                 .delivered()
