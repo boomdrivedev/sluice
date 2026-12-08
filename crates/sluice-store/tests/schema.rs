@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2, v3};
+use sluice_store::events::{v1, v2, v3, v4};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -250,6 +250,77 @@ fn an_asks_fields() {
                 .map(String::from)
                 .to_vec(),
             "sluice.preview".to_owned()
+        )
+    );
+}
+
+/// Each delivery event's examples, in version 4, read as its schema gives
+/// them, and write back the same.
+#[test]
+fn each_delivery_events_examples_read_back() {
+    reads_and_writes_back_of::<v4::Delivery>(4, "Delivery");
+    reads_and_writes_back_of::<v4::Handover>(4, "Handover");
+    reads_and_writes_back_of::<v4::Confirmation>(4, "Confirmation");
+    reads_and_writes_back_of::<v4::Known>(4, "Known");
+}
+
+/// The fields each event of version 4 requires, weir-delivery's in their
+/// order with `format` first, the permission each names, and that none
+/// names a number.
+#[test]
+fn a_delivery_events_fields() {
+    let fields = |event: &str| -> (Vec<String>, String) {
+        let file = file_of(4, event);
+        assert!(
+            file["properties"].get("number").is_none(),
+            "{event} names `number`"
+        );
+        let required = file["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap().to_owned())
+            .collect();
+        (required, file["x-permission"].as_str().unwrap().to_owned())
+    };
+    let deliver = || "sluice.deliver".to_owned();
+    assert_eq!(
+        fields("Delivery"),
+        (
+            [
+                "format",
+                "key",
+                "readers",
+                "message",
+                "recorded_at",
+                "expires_at"
+            ]
+            .map(String::from)
+            .to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Handover"),
+        (
+            ["format", "key", "reader", "by", "at"]
+                .map(String::from)
+                .to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Confirmation"),
+        (
+            ["format", "key", "reader", "at"].map(String::from).to_vec(),
+            deliver()
+        )
+    );
+    assert_eq!(
+        fields("Known"),
+        (
+            ["format", "reader", "known_at"].map(String::from).to_vec(),
+            deliver()
         )
     );
 }
