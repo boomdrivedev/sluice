@@ -2911,6 +2911,75 @@ mod tests {
         );
     }
 
+    /// `sluices-outcomes-are-events-of-its-store`: a submit from a worktree
+    /// that withdraws its blamed submission commits, once its write stands,
+    /// that reader's confirmation of the blame in the store, and the host's
+    /// log names `resubmission` as who confirmed.
+    #[test]
+    fn a_resubmission_confirms_the_blame_it_withdraws() {
+        let h = Host::new();
+        h.place("unit-a");
+        keep_owed(&h, &decided(4, "unit-a", State::Failed));
+        assert_eq!(found(&h, "unit-a"), [4]);
+        let got = h
+            .sluice()
+            .submit_group(&h.group(&["unit-a"], &[]))
+            .unwrap()
+            .expect("accepted");
+        assert_eq!(got[0].withdrew, [4]);
+        let events = store(&h).events().unwrap();
+        let owed = weir_delivery::pending(&events, "2026-10-23T12:00:00Z").unwrap();
+        assert!(owed.readers.is_empty(), "owed no more");
+        assert_eq!(
+            owed.positions
+                .iter()
+                .map(|p| (p.reader.to_string(), p.key.to_string()))
+                .collect::<Vec<_>>(),
+            [(
+                format!("{REPO}:unit-a"),
+                format!("{REPO}:{BRANCH}:4:failed")
+            )]
+        );
+        let said = h.stores.world.said().join("\n");
+        assert!(
+            said.contains("4:failed") && said.contains("unit-a") && said.contains("resubmission"),
+            "{said}"
+        );
+    }
+
+    /// A resubmission's confirmation that the store refuses is said on the
+    /// host's log, the submit stands, and the blame stays owed.
+    #[test]
+    fn a_resubmissions_confirmation_that_fails_leaves_the_blame_owed() {
+        let h = Host::new();
+        h.place("unit-a");
+        keep_owed(&h, &decided(4, "unit-a", State::Failed));
+        h.stores
+            .world
+            .fail_store_adds("local", Some("the disk is full"));
+        let got = h
+            .sluice()
+            .submit_group(&h.group(&["unit-a"], &[]))
+            .unwrap()
+            .expect("accepted");
+        assert_eq!(got[0].withdrew, [4]);
+        let said = h.stores.world.said().join("\n");
+        assert!(
+            said.contains("4:failed") && said.contains("the disk is full"),
+            "{said}"
+        );
+        h.stores.world.fail_store_adds("local", None);
+        let s = h.sluice();
+        let events = store(&h).events().unwrap();
+        let owed = weir_delivery::pending(&events, "2026-10-23T12:00:00Z").unwrap();
+        assert!(
+            owed.positions.is_empty(),
+            "no reader confirmed: {:?}",
+            owed.positions
+        );
+        assert_eq!(s.state(4).unwrap().unwrap().state, State::Withdrawn);
+    }
+
     /// A dirty second place refuses the act whole: nothing is written, no
     /// number is taken, and the refusal names that place.
     #[test]
