@@ -3675,14 +3675,16 @@ impl Checkout for FakeCheckout {
     }
 
     /// A preview as the places profile makes one, its ports and names the
-    /// world's own; its id the next of `00000000-0000-4000-8000-000000000001`
-    /// and on, so a test can name it.
+    /// world's own; its id the ask's, for an ask, else the next of
+    /// `00000000-0000-4000-8000-000000000001` and on, so a test can name
+    /// it; and the ask's lease, for an ask.
     fn preview(
         &self,
         name: &str,
         rev: &Rev,
         branch: &str,
         drive: Option<&str>,
+        asked: Option<&sluice_seams::Asked>,
         checkout: &Settings,
         addresses: &BTreeMap<String, String>,
         at: &str,
@@ -3736,10 +3738,17 @@ impl Checkout for FakeCheckout {
             drive: drive.map(str::to_owned),
             id: None,
             up: None,
+            lease: asked.map(|asked| asked.lease.clone()),
         };
-        inner.preview_ids += 1;
+        let id = match asked {
+            Some(asked) => asked.preview.clone(),
+            None => {
+                inner.preview_ids += 1;
+                fake_preview_id(inner.preview_ids)
+            }
+        };
         let preview = PreviewPlace {
-            id: Some(fake_preview_id(inner.preview_ids)),
+            id: Some(id),
             ..preview
         };
         inner.places.insert(name.into(), rev.clone());
@@ -5553,6 +5562,7 @@ mod tests {
                 &first,
                 "main",
                 Some("d1"),
+                None,
                 &Settings::new(),
                 &none,
                 "t",
@@ -5564,6 +5574,7 @@ mod tests {
                 "preview/two",
                 &second,
                 "main",
+                None,
                 None,
                 &Settings::new(),
                 &none,
@@ -5587,6 +5598,7 @@ mod tests {
                 &first,
                 "main",
                 Some("d2"),
+                None,
                 &Settings::new(),
                 &none,
                 "t",

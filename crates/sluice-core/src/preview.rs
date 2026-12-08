@@ -172,6 +172,7 @@ impl Sluice<'_> {
             &plan.revision,
             &plan.branch,
             drive,
+            None,
             &plan.policy.checkout,
             &plan.preview.addresses,
             &self.now(),

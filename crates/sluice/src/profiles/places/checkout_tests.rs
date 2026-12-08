@@ -13,7 +13,7 @@ use crate::profiles::places::{Listed, PlaceRuns, Places, Worktrees};
 use crate::runs::ReleaseWith;
 use crate::Locked as _;
 use anyhow::{bail, Result};
-use sluice_seams::{CheckedOut, Checkout, Place, Rev, Setting, Settings};
+use sluice_seams::{Asked, CheckedOut, Checkout, Place, Rev, Setting, Settings};
 
 const NAME: &str = "sluice/try/bolt/x/1";
 
@@ -1067,6 +1067,7 @@ fn ported_preview(p: &Places, rev: &Rev) -> (String, Place) {
             rev,
             "main",
             None,
+            None,
             &ported(&["web"], &ports(1).to_string()),
             &BTreeMap::new(),
             "now",
@@ -1097,6 +1098,7 @@ fn a_preview_is_made_kept_apart_and_released() {
                 &name,
                 &rev(),
                 "bolt/x",
+                None,
                 None,
                 &settings,
                 &urls,
@@ -1135,6 +1137,7 @@ fn a_preview_is_made_kept_apart_and_released() {
                 &name,
                 &rev(),
                 "main",
+                None,
                 None,
                 &ported(&["web"], &from.to_string()),
                 &BTreeMap::new(),
@@ -1202,6 +1205,7 @@ fn a_preview_keeps_its_drive_and_an_id() {
                 &rev(),
                 "main",
                 Some("d1"),
+                None,
                 &settings,
                 &BTreeMap::new(),
                 "now",
@@ -1223,6 +1227,7 @@ fn a_preview_keeps_its_drive_and_an_id() {
                 &other_name,
                 &other,
                 "main",
+                None,
                 None,
                 &settings,
                 &BTreeMap::new(),
@@ -1254,6 +1259,7 @@ fn a_preview_asked_again_keeps_its_first_drive() {
                 &rev(),
                 "main",
                 Some("d1"),
+                None,
                 &settings,
                 &BTreeMap::new(),
                 "now",
@@ -1265,6 +1271,7 @@ fn a_preview_asked_again_keeps_its_first_drive() {
                 &rev(),
                 "main",
                 Some("d2"),
+                None,
                 &settings,
                 &BTreeMap::new(),
                 "later",
@@ -1314,6 +1321,7 @@ fn an_earlier_preview_record_reads_with_no_id() {
             &rev(),
             "main",
             Some("d1"),
+            None,
             &ported(&["web"], &ports(1).to_string()),
             &BTreeMap::new(),
             "now",
@@ -1339,6 +1347,114 @@ fn an_earlier_preview_record_reads_with_no_id() {
     })
 }
 
+/// A preview made for the cloud's ask keeps the ask's id in place of one
+/// it makes, and the ask's lease; asked again by a caller, it is given back
+/// with both; a caller's preview keeps no lease.
+#[test]
+fn a_preview_for_an_ask_keeps_its_id_and_lease() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-asked");
+        let p = repo.places();
+        let settings = ported(&["web"], &ports(2).to_string());
+        let name = preview_name(&rev());
+        let asked = Asked {
+            preview: "7c9e6679-7425-40de-944b-e07fc1f90ae7".into(),
+            lease: "2026-12-08T12:00:00Z".into(),
+        };
+        let (_, preview) = p
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                Some("d1"),
+                Some(&asked),
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
+            .unwrap();
+        assert_eq!(preview.id.as_deref(), Some(asked.preview.as_str()));
+        assert_eq!(preview.lease.as_deref(), Some("2026-12-08T12:00:00Z"));
+        let record = preview_record(&repo, &name);
+        assert_eq!(record["id"], asked.preview.as_str());
+        assert_eq!(record["lease"], "2026-12-08T12:00:00Z");
+        let (_, again) = p
+            .preview(
+                &name,
+                &rev(),
+                "main",
+                None,
+                None,
+                &settings,
+                &BTreeMap::new(),
+                "later",
+            )
+            .unwrap();
+        assert_eq!(
+            (again.id, again.lease),
+            (preview.id.clone(), preview.lease.clone())
+        );
+        assert_eq!(p.previews().unwrap()[0].lease, preview.lease);
+
+        let other = Rev::new("d00d000000000000000000000000000000000000");
+        let other_name = preview_name(&other);
+        let (_, callers) = p
+            .preview(
+                &other_name,
+                &other,
+                "main",
+                None,
+                None,
+                &settings,
+                &BTreeMap::new(),
+                "now",
+            )
+            .unwrap();
+        assert_eq!(callers.lease, None);
+        assert!(preview_record(&repo, &other_name).get("lease").is_none());
+        p.release_preview(&name, None, 3).unwrap();
+        p.release_preview(&other_name, None, 3).unwrap();
+    })
+}
+
+/// A preview's record that an earlier sluice wrote, with no lease, reads
+/// with none.
+#[test]
+fn an_earlier_preview_record_reads_with_no_lease() {
+    crate::in_kit(|kit, _| {
+        let repo = Repo::new(kit.state(), "checkouts-preview-earlier-lease");
+        let p = repo.places();
+        let name = preview_name(&rev());
+        let asked = Asked {
+            preview: "7c9e6679-7425-40de-944b-e07fc1f90ae7".into(),
+            lease: "2026-12-08T12:00:00Z".into(),
+        };
+        p.preview(
+            &name,
+            &rev(),
+            "main",
+            Some("d1"),
+            Some(&asked),
+            &ported(&["web"], &ports(1).to_string()),
+            &BTreeMap::new(),
+            "now",
+        )
+        .unwrap();
+        let mut earlier = preview_record(&repo, &name);
+        earlier.as_object_mut().unwrap().remove("lease");
+        let flat = format!("{}.json", name.replace('/', "%2F"));
+        std::fs::write(
+            repo.common.join("sluice/.previews").join(flat),
+            earlier.to_string(),
+        )
+        .unwrap();
+        let listed = p.previews().unwrap();
+        assert_eq!(listed[0].lease, None);
+        assert_eq!(listed[0].id.as_deref(), Some(asked.preview.as_str()));
+        p.release_preview(&name, None, 3).unwrap();
+    })
+}
+
 /// An address that names a port the policy does not list is refused before
 /// anything is made.
 #[test]
@@ -1352,6 +1468,7 @@ fn a_preview_naming_an_unlisted_port_is_refused() {
                 &name,
                 &rev(),
                 "main",
+                None,
                 None,
                 &ported(&["web"], "41750"),
                 &addresses(&[("api", "https://{name.api}.localhost")]),
@@ -1409,6 +1526,7 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
                 &rev(),
                 "main",
                 None,
+                None,
                 &settings,
                 &BTreeMap::new(),
                 "now",
@@ -1435,6 +1553,7 @@ fn a_name_another_preview_holds_takes_the_longer_revision() {
                 &name,
                 &rev(),
                 "main",
+                None,
                 None,
                 &settings,
                 &BTreeMap::new(),
