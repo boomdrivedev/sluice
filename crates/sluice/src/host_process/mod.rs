@@ -71,6 +71,7 @@ pub mod room;
 pub mod subscription;
 pub mod tasks;
 pub mod transaction;
+pub mod upkeep;
 pub mod version;
 pub mod watch;
 pub mod worktrees;
@@ -1788,7 +1789,6 @@ async fn start_afresh(
         }
     }
     hosting.tasks.resume();
-    scan(hosting);
     drop(start);
     why
 }
@@ -1851,35 +1851,21 @@ async fn serve(
     telemetry: Option<&crate::telemetry::Telemetry>,
     mut controls: mpsc::UnboundedReceiver<Control>,
 ) -> Result<Ending> {
-    let (mut watch, mut seen) = match watch::Watch::new() {
-        Ok((w, bursts)) => (Some(w), Some(bursts)),
-        Err(e) => {
-            log(&format!(
-                "sluice host: watching files: {e:#}; the minute's backstop reads each repository"
-            ));
-            (None, None)
-        }
-    };
-    let registry = crate::host_count::HostCount::host()?;
-    if let Some(w) = &mut watch {
-        w.state(&hosting.paths.state, &hosting.paths.dir);
-        w.settings(take_up.settings.path());
-        if let Some(accounts) = &hosting.accounts {
-            w.accounts(accounts);
-        }
+    // What it watches is kept by a task of its own, whose each step this
+    // loop asks and never waits on.
+    let mut upkeep = upkeep::Upkeep::start(hosting, crate::host_count::HostCount::host()?);
+    let mut kept = true;
+    upkeep.state(&hosting.paths.state, &hosting.paths.dir);
+    upkeep.settings(take_up.settings.path());
+    if let Some(accounts) = &hosting.accounts {
+        upkeep.accounts(accounts);
     }
     // Each repository in its index is watched and looked at as it starts.
-    scan_with(hosting, watch.as_mut());
+    upkeep.scan();
+    upkeep.runs();
     // The store of each drive a `host.toml` names is open from its start,
     // and its asks followed.
     serve_asks(hosting);
-    watch_runs(&registry, watch.as_mut());
-    // What the streams' starts may have missed, the scan above read.
-    if let Some(w) = &mut watch {
-        w.missed();
-    }
-    // When a stream the system would not start is started again.
-    let mut revive_at: Option<Instant> = None;
     // The folder held tells of its own removal or move.
     let mut moves = hosting.folder.moves().unwrap_or_else(|e| {
         log(&format!(
@@ -1921,19 +1907,6 @@ async fn serve(
                 drop(start);
             }
         }
-        if let Some(w) = watch.as_mut() {
-            let missed = w.missed();
-            if !missed.is_empty() {
-                if let Some(ending) = act(hosting, &mut take_up, w, &registry, missed).await {
-                    return ending;
-                }
-            }
-            revive_at = match (w.stalled(), revive_at) {
-                (false, _) => None,
-                (true, None) => Some(Instant::now() + watch::STALLED_FOR),
-                (true, at) => at,
-            };
-        }
         let lapse = hosting.room.lock().next_lapse();
         let again = take_up.again;
         let ending = ends_at.filter(|at| *at > Instant::now());
@@ -1971,10 +1944,9 @@ async fn serve(
                     Some(Control::HandOver { program, by, .. }) => (program, by),
                     Some(Control::Noted(repository)) => {
                         // A repository the watch takes in now is read once
-                        // more, for a change made before its watch began.
-                        if watch.as_mut().is_some_and(|w| w.repository(&repository)) {
-                            hosting.tasks.event(&repository);
-                        }
+                        // more once its watch began, for a change made
+                        // before: the upkeep tells of it.
+                        upkeep.repository(&repository);
                         continue;
                     }
                     None => continue,
@@ -1994,10 +1966,14 @@ async fn serve(
                     (None, Err(why)) => Err(why.clone()),
                 };
                 let (shown, why) = match &program {
-                    Ok(p) => (
-                        p.display().to_string(),
-                        start_afresh(hosting, &listener, lock, successor, telemetry, p).await,
-                    ),
+                    Ok(p) => {
+                        let why =
+                            start_afresh(hosting, &listener, lock, successor, telemetry, p).await;
+                        // Its schedulers resumed: each repository is looked
+                        // at again.
+                        upkeep.scan();
+                        (p.display().to_string(), why)
+                    }
                     Err(why) => ("its own executable".to_string(), why.clone()),
                 };
                 log(&format!(
@@ -2005,22 +1981,25 @@ async fn serve(
                      start afresh as {shown}, so it goes on as it was: {why}"
                 ));
             }
-            burst = async { seen.as_mut()?.next().await }, if seen.is_some() => {
+            seen = upkeep.next(), if kept => {
                 count(&EDGE.events);
-                let Some(burst) = burst else {
-                    seen = None;
+                let Some(seen) = seen else {
+                    log(
+                        "sluice host: its upkeep of what it watches ended; the minute's \
+                         backstop reads each repository something follows",
+                    );
+                    kept = false;
                     continue;
                 };
-                if let Some(ending) = take_events(
-                    hosting, &mut take_up, watch.as_mut(), &registry, burst,
-                ).await {
+                if let Some(ending) = act(hosting, &mut take_up, &upkeep, seen).await {
                     return ending;
                 }
             }
             bound = take_up.bound() => {
                 count(&EDGE.events);
                 if let Some(ending) = taken(
-                    hosting, &mut listener, &mut take_up, lock, successor, telemetry, bound,
+                    hosting, &mut listener, &mut take_up, &upkeep, lock, successor, telemetry,
+                    bound,
                 ).await {
                     return Ok(ending);
                 }
@@ -2037,13 +2016,6 @@ async fn serve(
                     return end(hosting).await;
                 }
             }
-            () = tokio::time::sleep_until(revive_at.unwrap_or(far)), if revive_at.is_some() => {
-                count(&EDGE.timers);
-                revive_at = None;
-                if let Some(w) = watch.as_mut() {
-                    w.revive();
-                }
-            }
             () = tokio::time::sleep_until(again.unwrap_or(far)), if again.is_some() => {
                 count(&EDGE.timers);
                 take_up.again = None;
@@ -2054,12 +2026,12 @@ async fn serve(
             // its run ended.
             Ok(()) = children.changed() => {
                 count(&EDGE.events);
-                runs_changed(hosting, &registry, watch.as_mut());
+                runs_changed(hosting, &upkeep);
             }
             _ = activity.changed() => count(&EDGE.events),
             _ = room.changed() => {
                 count(&EDGE.events);
-                watch_runs(&registry, watch.as_mut());
+                upkeep.runs();
                 send_room(hosting, telemetry, &mut sent, &mut names);
             }
             () = tokio::time::sleep_until(lapse.unwrap_or(far)), if lapse.is_some() => {
@@ -2074,10 +2046,10 @@ async fn serve(
                     return end(hosting).await;
                 }
                 take_up.look(hosting);
-                scan_with(hosting, watch.as_mut());
+                upkeep.scan();
                 serve_asks(hosting);
-                unwatched(hosting, watch.as_ref());
-                runs_changed(hosting, &registry, watch.as_mut());
+                unwatched(hosting, kept.then_some(&upkeep));
+                runs_changed(hosting, &upkeep);
                 send_room(hosting, telemetry, &mut sent, &mut names);
                 hosting.worktree_events.all();
             }
@@ -2140,41 +2112,13 @@ async fn end(hosting: &Arc<Hosting>) -> Result<Ending> {
     Ok(Ending::Ended)
 }
 
-/// A burst of file events: the state folder, the index, the settings, the
-/// runs and each repository's refs and records. `Some` where the process
-/// ends.
-async fn take_events(
-    hosting: &Arc<Hosting>,
-    take_up: &mut TakeUp,
-    watch: Option<&mut watch::Watch>,
-    registry: &crate::host_count::HostCount,
-    burst: notify_debouncer_full::DebounceEventResult,
-) -> Option<Result<Ending>> {
-    let events = match burst {
-        Ok(events) => events,
-        Err(errors) => {
-            for e in errors {
-                log(&format!("sluice host: watching files: {e}"));
-            }
-            return None;
-        }
-    };
-    let w = watch?;
-    let seen = w.seen(
-        events
-            .iter()
-            .flat_map(|e| e.paths.iter().map(PathBuf::as_path)),
-    );
-    act(hosting, take_up, w, registry, seen).await
-}
-
 /// What a burst of events touched, or what the watch may have missed,
-/// acted on. `Some` where the process ends.
+/// acted on: each step of the upkeep it needs asked, and never waited on.
+/// `Some` where the process ends.
 async fn act(
     hosting: &Arc<Hosting>,
     take_up: &mut TakeUp,
-    w: &mut watch::Watch,
-    registry: &crate::host_count::HostCount,
+    upkeep: &upkeep::Upkeep,
     seen: watch::Seen,
 ) -> Option<Result<Ending>> {
     if seen.state {
@@ -2185,24 +2129,24 @@ async fn act(
             log("sluice host: its state folder is gone; it ends");
             return Some(end(hosting).await);
         }
-        scan_with(hosting, Some(w));
+        upkeep.scan();
     }
     if seen.settings {
-        w.settings(take_up.settings.path());
+        upkeep.settings(take_up.settings.path());
         take_up.look(hosting);
         take_up.again = Some(Instant::now() + Duration::from_secs(1));
     }
     if seen.runs {
-        runs_changed(hosting, registry, Some(w));
+        runs_changed(hosting, upkeep);
     }
     if seen.accounts {
         if let Some(accounts) = &hosting.accounts {
-            w.accounts(accounts);
+            upkeep.accounts(accounts);
         }
         serve_asks(hosting);
     }
     for repository in &seen.repositories {
-        let _ = w.repository(repository);
+        upkeep.repository(repository);
         hosting.tasks.event(repository);
     }
     for repository in &seen.worktrees {
@@ -2218,6 +2162,7 @@ async fn taken(
     hosting: &Arc<Hosting>,
     listener: &mut UnixListener,
     take_up: &mut TakeUp,
+    upkeep: &upkeep::Upkeep,
     lock: &mut Option<File>,
     successor: &Successor,
     telemetry: Option<&crate::telemetry::Telemetry>,
@@ -2229,7 +2174,12 @@ async fn taken(
     // A host process starts afresh in place as the executable it started
     // as, and keeps its workers.
     let why = match &successor.program {
-        Ok(program) => start_afresh(hosting, listener, lock, successor, telemetry, program).await,
+        Ok(program) => {
+            let why = start_afresh(hosting, listener, lock, successor, telemetry, program).await;
+            // Its schedulers resumed: each repository is looked at again.
+            upkeep.scan();
+            why
+        }
         Err(why) => why.clone(),
     };
     take_up.not_handed(&tables, "it could not start afresh", &why);
@@ -2239,36 +2189,23 @@ async fn taken(
 /// A run ended or began, or the registry changed: the run that ended frees
 /// its part for the repository it is owed to, each run the registry counts
 /// now is watched, and the room says it changed.
-fn runs_changed(
-    hosting: &Hosting,
-    registry: &crate::host_count::HostCount,
-    watch: Option<&mut watch::Watch>,
-) {
+fn runs_changed(hosting: &Hosting, upkeep: &upkeep::Upkeep) {
     let owed = hosting.room.lock().freed(Instant::now()).ok().flatten();
     if let Some(r) = owed {
         hosting.tasks.owed(&r);
     }
-    watch_runs(registry, watch);
+    upkeep.runs();
     hosting.room.changed();
 }
 
-/// Watch the registry, and the folder of each run it counts now.
-fn watch_runs(registry: &crate::host_count::HostCount, watch: Option<&mut watch::Watch>) {
-    let Some(w) = watch else {
-        return;
-    };
-    let dirs = registry.run_dirs().unwrap_or_default();
-    w.runs(registry.dir(), &dirs);
-}
-
 /// The minute's backstop of each repository something follows whose files
-/// `watch` does not see, or of every one where the host process holds no
-/// watch: read as a file event has it read, so its followers get the change
-/// no event told of. A repository the watch sees is read at its own
+/// the watch does not see, or of every one where the host process keeps no
+/// `upkeep`: read as a file event has it read, so its followers get the
+/// change no event told of. A repository the watch sees is read at its own
 /// events alone.
-fn unwatched(hosting: &Hosting, watch: Option<&watch::Watch>) {
+fn unwatched(hosting: &Hosting, upkeep: Option<&upkeep::Upkeep>) {
     for repository in hosting.tasks.followed() {
-        if !watch.is_some_and(|w| w.sees(&repository)) {
+        if !upkeep.is_some_and(|u| u.sees(&repository)) {
             hosting.tasks.event(&repository);
         }
     }
@@ -2309,46 +2246,6 @@ fn serve_asks(hosting: &Arc<Hosting>) {
         let wake: asks::Wake = Arc::new(move |repository: &Path| tasks.event(repository));
         held.asks.serve(served, find, wake, &held.resident);
     });
-}
-
-/// [`scan_with`], with no watch to keep.
-fn scan(hosting: &Hosting) {
-    scan_with(hosting, None);
-}
-
-/// Each repository in the index whose directory is gone leaves it, and is
-/// watched no longer; each other is watched, and looked at where nothing
-/// holds it and its remote is due to be asked, so work another host wrote
-/// to its records is found and an idle repository costs that read alone.
-/// Each read runs on tokio's pool for blocking work, so the edge never
-/// waits on a remote.
-fn scan_with(hosting: &Hosting, watch: Option<&mut watch::Watch>) {
-    let index = hosting.index();
-    match index.prune(crate::profiles::repository_gone) {
-        Ok(gone) => {
-            for r in gone {
-                log(&format!("{}: gone; out of the index", r.display()));
-                hosting.tasks.forget(&r);
-            }
-        }
-        Err(e) => log(&format!("sluice host: reading the index: {e:#}")),
-    }
-    let repositories = index.list().unwrap_or_default();
-    // The files of each repository something follows stay watched beside
-    // the index's.
-    if let Some(w) = watch {
-        let mut watched = repositories.clone();
-        for followed in hosting.tasks.followed() {
-            if !watched.contains(&followed) {
-                watched.push(followed);
-            }
-        }
-        w.repositories(&watched);
-    }
-    for repository in repositories {
-        hosting.tasks.served(&repository);
-        hosting.tasks.look(&repository);
-    }
 }
 
 /// Take every connection queued now, each answered on a task of its own:
