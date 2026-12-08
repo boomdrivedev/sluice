@@ -627,7 +627,7 @@ mod tests {
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-    use crate::events::{v1, v2, v3};
+    use crate::events::{v1, v2, v3, v4};
 
     /// A store of hosts' keys in memory, so no test reads the host's
     /// credential store.
@@ -1120,6 +1120,55 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(read, (1, 1, 0), "landings, previews and asks");
+            stores.shut().await;
+        });
+    }
+
+    /// A store that a sluice of versions 1 to 3 made takes a delivery: the
+    /// store opens with version 4's events named, keeps what it held, and
+    /// reads the delivery after it in its log's order.
+    #[test]
+    fn a_store_of_versions_1_to_3_takes_a_delivery() {
+        kit::run(Setup::default(), |kit| async move {
+            let (host, _) = folders(&kit);
+            let scope = kit.tasks().scope();
+            let earlier = weir_resident::store::open(
+                Opening::new(&host, STORE, "d1", tables::schema_of_version_3()),
+                scope.tracker(),
+                scope.token().child_token(),
+            )
+            .await
+            .unwrap();
+            earlier.commit(vec![landed("o/r").into()]).await.unwrap();
+            earlier.shut().await.unwrap();
+            drop(earlier);
+            scope.stop().await;
+
+            let delivery = v4::Delivery {
+                format: v4::DeliveryFormat::WeirDelivery3,
+                key: v4::Key("o/r:main:12:landed".into()),
+                readers: vec![v4::Reader("o/r:unit-a".into())],
+                message: "[sluice] #12 landed on main as abc1234.".into(),
+                recorded_at: v4::Time("2026-12-08T10:00:00Z".into()),
+                expires_at: v4::Time("2026-12-15T10:00:00Z".into()),
+            };
+            let stores = Arc::new(Stores::new(&host, kit.tasks()));
+            let s = stores.clone();
+            let names = kit
+                .tasks()
+                .core(move || {
+                    let d1 = Drive::named("d1");
+                    s.commit(&d1, vec![Event::Delivery(delivery)])?;
+                    Ok::<_, anyhow::Error>(
+                        s.events(&d1)?
+                            .into_iter()
+                            .map(|(name, _)| name)
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .await
+                .unwrap();
+            assert_eq!(names, ["v1.Landed", "v4.Delivery"]);
             stores.shut().await;
         });
     }

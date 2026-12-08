@@ -4,7 +4,9 @@
 //! each beside the numbers of the submissions it names, whose drives it
 //! goes to. A preview's events come from its record, which no branch's log
 //! holds (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`),
-//! so no write gives one.
+//! so no write gives one; nor does a write give a delivery's event, which
+//! `sluice host` commits from the round's outbox and its commands
+//! (`sluices-outcomes-are-events-of-its-store`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
@@ -14,12 +16,14 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2, v3};
+use crate::events::{v1, v2, v3, v4};
 
 /// One event of the store: the five of a branch's records, of version 1
-/// of its schema; the three of a preview, of version 2; and the ask of a
-/// preview, its stop and its decline, of version 3. sluice commits the
-/// decline, and the cloud the ask and the stop, which sluice only reads.
+/// of its schema; the three of a preview, of version 2; the ask of a
+/// preview, its stop and its decline, of version 3, of which sluice commits
+/// the decline, and the cloud the ask and the stop, which sluice only
+/// reads; and a delivery's four events, of version 4, in weir-delivery's
+/// fields, which `sluice host` commits.
 #[derive(Clone, Debug)]
 pub enum Event {
     Submitted(v1::Submitted),
@@ -33,6 +37,10 @@ pub enum Event {
     PreviewAsked(v3::PreviewAsked),
     PreviewStopAsked(v3::PreviewStopAsked),
     PreviewDeclined(v3::PreviewDeclined),
+    Delivery(v4::Delivery),
+    Handover(v4::Handover),
+    Confirmation(v4::Confirmation),
+    Known(v4::Known),
 }
 
 impl Event {
@@ -51,6 +59,10 @@ impl Event {
             Event::PreviewAsked(_) => v3::PreviewAsked::NAME,
             Event::PreviewStopAsked(_) => v3::PreviewStopAsked::NAME,
             Event::PreviewDeclined(_) => v3::PreviewDeclined::NAME,
+            Event::Delivery(_) => v4::Delivery::NAME,
+            Event::Handover(_) => v4::Handover::NAME,
+            Event::Confirmation(_) => v4::Confirmation::NAME,
+            Event::Known(_) => v4::Known::NAME,
         }
     }
 }
@@ -69,6 +81,10 @@ impl From<Event> for EventInput {
             Event::PreviewAsked(e) => e.into(),
             Event::PreviewStopAsked(e) => e.into(),
             Event::PreviewDeclined(e) => e.into(),
+            Event::Delivery(e) => e.into(),
+            Event::Handover(e) => e.into(),
+            Event::Confirmation(e) => e.into(),
+            Event::Known(e) => e.into(),
         }
     }
 }
@@ -439,6 +455,63 @@ mod tests {
                 Event::PreviewDeclined(serde_json::from_value(declined.clone()).unwrap()),
                 "v3.PreviewDeclined",
                 declined,
+            ),
+        ] {
+            assert_eq!(event.name(), name);
+            let (input, args) = EventInput::from(event).into_parts();
+            assert_eq!(input, name);
+            assert_eq!(args, fields, "{name}");
+        }
+    }
+
+    /// Each event of version 4, a delivery's four, has its name, and its
+    /// input's arguments are its fields, weir-delivery's.
+    #[test]
+    fn each_delivery_event_has_its_name_and_input() {
+        const KEY: &str = "o/r:main:12:landed";
+        const READER: &str = "o/r:unit-a";
+        let delivery = json!({
+            "format": "weir-delivery/3",
+            "key": KEY,
+            "readers": [READER],
+            "message": "[sluice] #12 landed on main as abc1234.",
+            "recorded_at": AT,
+            "expires_at": "2026-12-07T09:15:00Z",
+        });
+        let handover = json!({
+            "format": "weir-handover/1",
+            "key": KEY,
+            "reader": READER,
+            "by": "notice",
+            "at": AT,
+        });
+        let confirmation = json!({
+            "format": "weir-confirmation/3",
+            "key": KEY,
+            "reader": READER,
+            "at": AT,
+        });
+        let known = json!({ "format": "weir-known/1", "reader": READER, "known_at": AT });
+        for (event, name, fields) in [
+            (
+                Event::Delivery(serde_json::from_value(delivery.clone()).unwrap()),
+                "v4.Delivery",
+                delivery,
+            ),
+            (
+                Event::Handover(serde_json::from_value(handover.clone()).unwrap()),
+                "v4.Handover",
+                handover,
+            ),
+            (
+                Event::Confirmation(serde_json::from_value(confirmation.clone()).unwrap()),
+                "v4.Confirmation",
+                confirmation,
+            ),
+            (
+                Event::Known(serde_json::from_value(known.clone()).unwrap()),
+                "v4.Known",
+                known,
             ),
         ] {
             assert_eq!(event.name(), name);

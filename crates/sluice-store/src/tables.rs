@@ -8,8 +8,13 @@
 //! the ask: its stop's time, its decline's time and words, and its
 //! preview's start and end, each fact keeping its first write, as the
 //! cloud's tables do. An event of a preview that no ask named writes no
-//! row of the asks. Only the events are shared, and each side keeps its
-//! own tables (`each-stores-events-have-one-schema-and-one-generator`).
+//! row of the asks. A delivery's four events, of version 4, have no table:
+//! the delivery calls read them from the store's log, in its order
+//! (`sluices-outcomes-are-events-of-its-store`), so each is named with a
+//! materializer that writes nothing, and the store neither warns of them
+//! as unknown nor keeps a row of them. Only the events are shared, and
+//! each side keeps its own tables
+//! (`each-stores-events-have-one-schema-and-one-generator`).
 
 use std::sync::{Arc, LazyLock};
 
@@ -17,7 +22,7 @@ use livestore_schema::query_builder::{Filter, OnConflict, QueryBuilderError, Sql
 use livestore_schema::{Column, MaterializeError, Schema, SchemaBuilder, SqlStatement, Table};
 use serde_json::{json, Value};
 
-use crate::events::{v1, v2, v3};
+use crate::events::{v1, v2, v3, v4};
 
 /// Each submission, by its repository, branch and number.
 pub static SUBMISSIONS: LazyLock<Table> = LazyLock::new(|| {
@@ -116,9 +121,21 @@ pub static PREVIEW_ASKS: LazyLock<Table> = LazyLock::new(|| {
         .column(Column::text("ended_at").nullable())
 });
 
-/// The store's LiveStore schema: its seven tables, and the materializer of
-/// each event.
+/// The store's LiveStore schema: its seven tables, the materializer of
+/// each event of versions 1 to 3, and the four events of version 4, which
+/// write no row.
 pub fn schema() -> Arc<Schema> {
+    deliveries(asks(previews(
+        records(Schema::builder()),
+        Some(&PREVIEW_ASKS),
+    )))
+    .build()
+}
+
+/// The schema of a store that sluice made before version 4: the tables of
+/// a branch's records, of previews and of asks, and their materializers.
+#[cfg(test)]
+pub(crate) fn schema_of_version_3() -> Arc<Schema> {
     asks(previews(records(Schema::builder()), Some(&PREVIEW_ASKS))).build()
 }
 
@@ -328,6 +345,17 @@ fn asks(builder: SchemaBuilder) -> SchemaBuilder {
                 ],
             )
         })
+}
+
+/// A delivery's four events, of version 4, each with a materializer that
+/// writes nothing: no table holds them, and the delivery calls read them
+/// from the store's log.
+fn deliveries(builder: SchemaBuilder) -> SchemaBuilder {
+    builder
+        .materialize::<v4::Delivery, _>(|_, _| Ok(()))
+        .materialize::<v4::Handover, _>(|_, _| Ok(()))
+        .materialize::<v4::Confirmation, _>(|_, _| Ok(()))
+        .materialize::<v4::Known, _>(|_, _| Ok(()))
 }
 
 /// The statement that sets `values` of the row of the ask of `preview`,
