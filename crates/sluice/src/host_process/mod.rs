@@ -52,6 +52,7 @@
 //! its pid and its socket, so whatever keeps it running keeps the new image.
 
 pub mod ask;
+pub mod asks;
 pub mod changes;
 pub mod client;
 pub mod clock;
