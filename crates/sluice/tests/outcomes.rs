@@ -513,9 +513,9 @@ fn inbox_keys(f: &Fakes, worktree: &str) -> Vec<String> {
 
 /// Confirming a later delivery confirms the earlier, since a later
 /// confirmation passes an earlier delivery: `sluice confirm` moves its
-/// reader's position on the key's branch to that delivery, so it passes the
-/// reader's earlier deliveries there
-/// (a-reader-keeps-its-own-position@d51065348f25).
+/// reader's position in the store to that delivery, so it passes the
+/// reader's earlier deliveries there, whatever their branch
+/// (`a-reader-keeps-its-own-position`).
 #[test]
 fn confirming_a_later_delivery_confirms_the_earlier() {
     let f = setup();
@@ -544,8 +544,8 @@ fn confirming_a_later_delivery_confirms_the_earlier() {
 
 /// Confirmed twice, or a delivery a later confirmation passed: a `sluice
 /// confirm` at or before its reader's position writes nothing, says
-/// where the position stands, the key and number of its delivery, and
-/// exits 0 (a-reader-keeps-its-own-position@d51065348f25).
+/// where the position stands, the key, branch and number of its delivery,
+/// and exits 0 (`a-reader-keeps-its-own-position`).
 #[test]
 fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
     use sluice_seams::State as _;
@@ -572,7 +572,7 @@ fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
         assert_eq!(
             out.trim_end(),
             format!(
-                "{key} adds nothing: unit/a's position on {BRANCH} stands at {two}, \
+                "{key} adds nothing: unit/a's position stands at {two} on {BRANCH}, \
                  number {number}, since {at}"
             )
         );
@@ -581,6 +581,7 @@ fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
         let v = json(&out);
         assert_eq!(v["confirmed"][0]["first"], false, "{v}");
         assert_eq!(v["confirmed"][0]["position"]["key"], two.as_str(), "{v}");
+        assert_eq!(v["confirmed"][0]["position"]["branch"], BRANCH, "{v}");
         assert_eq!(v["confirmed"][0]["position"]["number"], number, "{v}");
     }
     assert_eq!(
@@ -628,7 +629,7 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     let (_, out) = confirm(&f, &a, &[&key]);
     assert_eq!(
         out.trim_end(),
-        format!("{key} adds nothing: unit/a's position on {BRANCH} stands at {key}, number 1, since {at}")
+        format!("{key} adds nothing: unit/a's position stands at {key} on {BRANCH}, number {}, since {at}", record["delivery"]["number"])
     );
 
     // Another worktree's blame.
@@ -663,13 +664,13 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     assert!(out.contains("sluice inbox"), "{out}");
 }
 
-/// A confirmation's document, and a key no branch holds is not found: under
+/// A confirmation's document, and a key no store holds is not found: under
 /// `--json`, a first confirmation gives its key, branch, reader, time and
-/// `first` true; a key no branch holds is the error document, `not_found`,
+/// `first` true; a key no store holds is the error document, `not_found`,
 /// naming `sluice inbox`, exit 1; several keys exit by the worst of them, a
-/// refusal's 2 over a key not found; and while a branch's records do not
-/// read, a key no branch read holds exits 3, over a refusal, since whether
-/// the key is there is not known.
+/// refusal's 2 over a key not found; and while a store the host keeps does
+/// not read, a key no store read holds exits 3, over a refusal, since
+/// whether the key is there is not known.
 #[test]
 fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
     let f = setup();
@@ -716,19 +717,16 @@ fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
         assert_eq!(json(&out)["error"]["kind"], "refused", "{out}");
     }
 
-    // A branch whose records do not read.
-    f.world.set_branch("bolt/y", &f.world.tip(BRANCH));
-    sluice(&f, &["step", "bolt/y"]);
+    // A store the host keeps that does not read.
+    f.world.keep_store("d1");
     f.world
-        .fail_state_reads("bolt/y", Some("deliveries.jsonl does not read"));
+        .fail_store_reads("d1", Some("its event log is locked"));
     let (code, out) = confirm(&f, &a, &["99:landed"]);
-    // Which branch could not be read is said on stderr, as
-    // cli's the_refusal_names_a_branch_that_could_not_be_read proves.
     assert_eq!(code, INTERNAL, "{out}");
     let (code, out) = confirm(&f, &a, &["99:landed", &blame, "--json"]);
     assert_eq!(code, INTERNAL, "{out}");
     assert_eq!(json(&out)["error"]["kind"], "internal", "{out}");
-    f.world.fail_state_reads("bolt/y", None);
+    f.world.fail_store_reads("d1", None);
     assert_eq!(status(&f, m)["delivery"]["state"], "owed");
 }
 
@@ -1124,9 +1122,36 @@ fn collected_one(f: &Fakes, worktree: &str, args: &[&str]) -> Value {
     e
 }
 
+/// Every field of a collected outcome's `delivery` that the contract
+/// names, its key `<id>:<outcome>` and its reader the work alone, as sluice
+/// prints them, whatever the store holds.
+fn holds_the_delivery_fields(e: &Value, key: &str, reader: &str) {
+    let d = &e["delivery"];
+    assert_eq!(d["key"], key, "{e}");
+    assert_eq!(d["reader"], reader, "{e}");
+    assert!(d["number"].as_u64().is_some_and(|n| n > 0), "{e}");
+    assert_eq!(d["state"], "owed", "{e}");
+    assert!(
+        d["recorded_at"].is_string() && d["expires_at"].is_string(),
+        "{e}"
+    );
+    assert_eq!(
+        d["handed"]
+            .as_array()
+            .and_then(|h| h.last())
+            .map(|h| &h["by"]),
+        Some(&Value::from("inbox")),
+        "{e}"
+    );
+    assert!(d["confirmed"].is_null() && d["known"].is_boolean(), "{e}");
+}
+
 /// The JSON document is a contract: a landing, a blame and a conflict, each
-/// collected as its record with `notice`, and by its state `landed_as`;
-/// `result` and `failed[].task`; `conflict.paths` and `conflict.with[].id`.
+/// collected as its record with `notice`, its `delivery` with every field
+/// the contract names, and by its state `landed_as`; `result` and
+/// `failed[].task`; `conflict.paths` and `conflict.with[].id`. Where the
+/// folder names no pane and no path, as one with no files checked out, the
+/// host's log says the hand-over reached the agent.
 #[test]
 fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     let f = setup();
@@ -1152,6 +1177,14 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     );
     assert_eq!(e["landed_as"], status(&f, na)["landed_as"], "{e}");
     assert!(e["notice"].as_str().unwrap().contains("landed"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{na}:landed"), &a);
+    let said = f.world.said().join("\n");
+    assert!(
+        said.contains(&format!(
+            "#{na} {na}:landed: handed over by inbox, reaching {a}"
+        )),
+        "{said}"
+    );
 
     let e = collected_one(&f, &b, &["--json"]);
     assert_eq!(
@@ -1161,6 +1194,7 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     assert_eq!(e["result"], "failed", "{e}");
     assert_eq!(e["failed"][0]["task"], "src:test", "{e}");
     assert!(e["notice"].as_str().unwrap().contains("failed"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{nb}:failed"), &b);
 
     let e = collected_one(&f, &c, &["--json"]);
     assert_eq!(
@@ -1174,6 +1208,7 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     );
     assert_eq!(e["conflict"]["with"][0]["id"], nd, "{e}");
     assert!(e["notice"].as_str().unwrap().contains("conflicts"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{nc}:conflict"), &c);
 }
 
 /// The round does not push what the command delivered: a session
@@ -1577,6 +1612,49 @@ fn two_branches(f: &Fakes) -> (u64, u64) {
     (landed, blamed)
 }
 
+/// `a-reader-keeps-its-own-position`: a reader's position is one number
+/// of the store, so a later confirmation of `unit/a`'s landing on `bolt/y`
+/// passes its earlier blame on `bolt/x`, and `bolt/x`'s status shows
+/// nothing owed.
+#[test]
+fn status_owes_nothing_a_later_confirmation_on_another_branch_passed() {
+    let f = setup();
+    f.world.set_branch("bolt/y", &f.world.tip(BRANCH));
+    let a = session(&f, "a", "broken");
+    let blamed = submit(&f, &a);
+    assert_eq!(decide(&f, blamed)["state"], "failed");
+    let (_, out) = sluice(&f, &["status", BRANCH]);
+    assert!(out.contains("OWED"), "{out}");
+    again(&f, &a, "a2");
+    let landed = submit_on(&f, "bolt/y", &a);
+    assert_eq!(decide_on(&f, "bolt/y", landed)["state"], "landed");
+    assert!(
+        status(&f, landed)["delivery"]["number"].as_u64()
+            > status(&f, blamed)["delivery"]["number"].as_u64()
+    );
+
+    let (code, out) = confirm(&f, &a, &[&format!("{landed}:landed")]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("OWED"), "{out}");
+    let (_, out) = sluice(&f, &["status", BRANCH, "--json"]);
+    assert_eq!(json(&out)["owed"], serde_json::json!([]), "{out}");
+    assert_eq!(status(&f, blamed)["delivery"]["state"], "done");
+}
+
+/// `sluices-outcomes-are-events-of-its-store`: a landing on `bolt/x` and,
+/// after it, a blame on `bolt/y`, both naming no drive, are numbered in the
+/// order of the one store that holds them.
+#[test]
+fn two_outcomes_of_two_branches_are_numbered_in_their_stores_order() {
+    let f = setup();
+    let (landed, blamed) = two_branches(&f);
+    let number = |id: u64| status(&f, id)["delivery"]["number"].as_u64();
+    assert!(number(landed).is_some(), "{}", status(&f, landed));
+    assert!(number(blamed) > number(landed), "{}", status(&f, blamed));
+}
+
 /// Each element of `sluice outcomes --json`'s `outcomes`, by its
 /// submission's number and branch.
 fn read_ids(doc: &Value) -> Vec<(u64, String)> {
@@ -1594,13 +1672,12 @@ fn read_ids(doc: &Value) -> Vec<(u64, String)> {
 }
 
 /// `sluice outcomes` gives every delivery past a position, each its
-/// submission's record; without `--json` it prints notices and the
-/// position; and each branch's deliveries are one numbered feed: a read
-/// with no `--after` gives every delivery of every branch, in branch then
-/// number order, each its submission's record with its notice and its
-/// delivery, and the position at the end of what it read; a read past that
-/// position gives only what was decided since
-/// (sluice-outcomes-reads-every-delivery-after-a-position).
+/// submission's record: a read with no `--after` gives every delivery of
+/// the repository in `sluice_local`, whatever its branch, in the store's
+/// order, each its submission's record with its notice and its delivery,
+/// numbered by the store, and the position at the end of what it read, one
+/// number; a read past that position gives only what was decided since
+/// (`sluice-outcomes-reads-every-delivery-after-a-position`).
 #[test]
 fn outcomes_gives_every_delivery_past_a_position() {
     let f = setup();
@@ -1624,67 +1701,43 @@ fn outcomes_gives_every_delivery_past_a_position() {
     );
     assert_eq!(l["delivery"]["key"], format!("{landed}:landed"), "{l}");
     assert_eq!(l["delivery"]["reader"], "unit/a", "{l}");
-    assert_eq!(l["delivery"]["number"], 1, "{l}");
     let b = &first["outcomes"][1];
     assert_eq!(b["state"], "failed", "{b}");
     assert!(b["failed"].to_string().contains("src:test"), "{b}");
     assert_eq!(b["delivery"]["key"], format!("{blamed}:failed"), "{b}");
     assert_eq!(b["delivery"]["reader"], "unit/b", "{b}");
-    assert_eq!(b["delivery"]["number"], 1, "feeds are numbered apart: {b}");
-    assert_eq!(
-        first["position"],
-        serde_json::json!([
-            { "branch": BRANCH, "number": 1 },
-            { "branch": "bolt/y", "number": 1 },
-        ])
+    assert!(
+        b["delivery"]["number"].as_u64() > l["delivery"]["number"].as_u64(),
+        "one store numbers both: {first}"
     );
+    let position = first["position"].as_u64().expect("a number");
+    assert_eq!(Some(position), b["delivery"]["number"].as_u64(), "{first}");
 
     let c = session(&f, "c", "broken");
     let third = submit(&f, &c);
     assert_eq!(decide(&f, third)["state"], "failed");
-    let saved = first["position"].to_string();
-    let (code, out) = sluice(&f, &["outcomes", "--after", &saved, "--json"]);
+    let (code, out) = sluice(
+        &f,
+        &["outcomes", "--after", &position.to_string(), "--json"],
+    );
     assert_eq!(code, 0, "{out}");
     let next = json(&out);
     assert_eq!(read_ids(&next), [(third, BRANCH.to_string())]);
-    assert_eq!(next["outcomes"][0]["delivery"]["number"], 2, "{next}");
-    assert_eq!(
-        next["position"],
-        serde_json::json!([
-            { "branch": BRANCH, "number": 2 },
-            { "branch": "bolt/y", "number": 1 },
-        ])
-    );
-    let (code, out) = sluice(
-        &f,
-        &[
-            "outcomes",
-            "--after",
-            &next["position"].to_string(),
-            "--json",
-        ],
-    );
+    let at = next["position"].as_u64().expect("a number");
+    assert!(at > position, "{next}");
+    assert_eq!(next["outcomes"][0]["delivery"]["number"], at, "{next}");
+    let (code, out) = sluice(&f, &["outcomes", "--after", &at.to_string(), "--json"]);
     assert_eq!(code, 0, "{out}");
     let none = json(&out);
     assert_eq!(none["outcomes"], serde_json::json!([]), "{none}");
-    assert_eq!(none["position"], next["position"], "{none}");
-
-    let (code, out) = sluice(&f, &["outcomes"]);
-    assert_eq!(code, 0, "{out}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.len(), 4, "{out}");
-    for (line, id) in lines.iter().zip([landed, third, blamed]) {
-        assert!(line.starts_with(&format!("[sluice] #{id} ")), "{out}");
-    }
-    let position: Value = serde_json::from_str(lines[3].strip_prefix("position: ").unwrap())
-        .unwrap_or_else(|e| panic!("{e}: {out}"));
-    assert_eq!(position, next["position"], "{out}");
+    assert_eq!(none["position"], at, "{none}");
 }
 
 /// A read past a position moves nothing: two reads with no `--after` give
-/// the same landing, write nothing, record no hand-over and no
-/// confirmation, and leave it owed, so `sluice inbox` in its worktree then
-/// hands it over (sluice-outcomes-reads-every-delivery-after-a-position).
+/// the same landing, write nothing to the branch's records or the store,
+/// record no hand-over and no confirmation, and leave it owed, so `sluice
+/// inbox` in its worktree then hands it over
+/// (`sluice-outcomes-reads-every-delivery-after-a-position`).
 #[test]
 fn a_read_past_a_position_moves_nothing() {
     use sluice_seams::State as _;
@@ -1693,6 +1746,7 @@ fn a_read_past_a_position_moves_nothing() {
     let n = submit(&f, &a);
     assert_eq!(decide(&f, n)["state"], "landed");
     let version = f.state.read(BRANCH).unwrap().version;
+    let events = f.world.store_events("local");
 
     let (code, once) = sluice(&f, &["outcomes", "--json"]);
     assert_eq!(code, 0, "{once}");
@@ -1709,6 +1763,7 @@ fn a_read_past_a_position_moves_nothing() {
         version,
         "nothing written"
     );
+    assert_eq!(f.world.store_events("local"), events, "nothing committed");
     let d = &status(&f, n)["delivery"];
     assert_eq!(d["state"], "owed", "{d}");
     assert_eq!(d["handed"], serde_json::json!([]), "{d}");
@@ -1716,60 +1771,202 @@ fn a_read_past_a_position_moves_nothing() {
     assert_eq!(inbox_keys(&f, &a), [format!("{n}:landed")]);
 }
 
-/// A position that does not read is refused: a `--after` that is not a list
-/// of branches, each with a delivery number, is refused naming `--after`
-/// and what it could not read, with the error document under `--json`, and
-/// exits 2 (sluice-outcomes-reads-every-delivery-after-a-position).
+/// A position that is not a number is refused: a `--after` that is not a
+/// whole number, the list of branches of the earlier form among them, or a
+/// `--drive` that is no drive, is refused naming the option and what it
+/// could not read, with the error document under `--json`, exit 2, and
+/// nothing read (`sluice-outcomes-reads-every-delivery-after-a-position`).
 #[test]
 fn a_position_that_does_not_read_is_refused() {
     let f = setup();
     let a = session(&f, "a", "a");
     let n = submit(&f, &a);
     decide(&f, n);
-    for after in [
-        "main:4",
-        "{\"branch\": \"bolt/x\", \"number\": 4}",
-        "[{\"branch\": \"bolt/x\"}]",
-        "[{\"branch\": \"bolt/x\", \"number\": -1}]",
-        "[{\"branch\": \"bolt/x\", \"number\": 4, \"reader\": \"unit/a\"}]",
-        "[{\"branch\": \"bolt/x\", \"number\": 1}, {\"branch\": \"bolt/x\", \"number\": 2}]",
-    ] {
-        let (code, out) = sluice(&f, &["outcomes", "--after", after, "--json"]);
-        assert_eq!(code, CONFLICT, "{after}: {out}");
+    let refused = |args: &[&str], option: &str| {
+        let json_args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+        let (code, out) = sluice(&f, &json_args);
+        assert_eq!(code, CONFLICT, "{args:?}: {out}");
         let doc = json(&out);
-        assert_eq!(doc["error"]["kind"], "refused", "{after}: {doc}");
+        assert_eq!(doc["error"]["kind"], "refused", "{args:?}: {doc}");
         let message = doc["error"]["message"].as_str().unwrap();
-        assert!(message.starts_with("--after: "), "{after}: {doc}");
+        assert!(
+            message.starts_with(&format!("{option}: ")),
+            "{args:?}: {doc}"
+        );
         assert!(
             doc.get("outcomes").is_none(),
-            "{after}: nothing read: {doc}"
+            "{args:?}: nothing read: {doc}"
         );
-        let (code, out) = sluice(&f, &["outcomes", "--after", after]);
-        assert_eq!(code, CONFLICT, "{after}: {out}");
-        assert!(out.contains("--after: "), "{after}: {out}");
-        assert!(!out.contains("position:"), "{after}: nothing read: {out}");
+        let (code, out) = sluice(&f, args);
+        assert_eq!(code, CONFLICT, "{args:?}: {out}");
+        assert!(out.contains(&format!("{option}: ")), "{args:?}: {out}");
+        assert!(!out.contains("position:"), "{args:?}: nothing read: {out}");
+    };
+    for after in [
+        "main:4",
+        "[{\"branch\":\"main\",\"number\":4}]",
+        "-1",
+        "4.5",
+        "",
+    ] {
+        refused(&["outcomes", &format!("--after={after}")], "--after");
     }
+    for drive in ["no drive", "d/1", ""] {
+        refused(&["outcomes", &format!("--drive={drive}")], "--drive");
+    }
+}
+
+/// `sluice outcomes` reads the repository it runs in: a delivery of another
+/// repository in the same store is none of its outcomes, though the read's
+/// position passes it (`sluice-outcomes-reads-every-delivery-after-a-position`).
+#[test]
+fn outcomes_gives_nothing_of_another_repository() {
+    use sluice_seams::Deliveries as _;
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let n = submit(&f, &a);
+    assert_eq!(decide(&f, n)["state"], "landed");
+    f.deliveries
+        .add(
+            "local",
+            &[sluice_seams::StoreEvent {
+                name: "Delivery".into(),
+                args: serde_json::json!({
+                    "format": "weir-delivery/3",
+                    "key": format!("o/s:{BRANCH}:3:landed"),
+                    "readers": ["o/s:unit/a"],
+                    "message": "[sluice] #3 landed.",
+                    "recorded_at": "2026-10-11T09:00:00Z",
+                    "expires_at": "2026-10-18T09:00:00Z",
+                }),
+            }],
+        )
+        .unwrap();
+    let (code, out) = sluice(&f, &["outcomes", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(read_ids(&doc), [(n, BRANCH.to_string())]);
+    let last = f.world.store_events("local").last().unwrap().number;
+    assert_eq!(doc["position"], last, "{doc}");
+}
+
+/// `sluice outcomes --drive <id>` reads that drive's store alone, and with
+/// no `--drive`, `local`'s.
+#[test]
+fn outcomes_reads_the_store_of_the_drive_it_names() {
+    let f = setup();
+    let a = session(&f, "a", "a");
+    let (code, out) = sluice(
+        &f,
+        &[
+            "submit",
+            BRANCH,
+            "--worktree",
+            &a,
+            "--no-wait",
+            "--json",
+            "--drive",
+            "d1",
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    let named = json(&out)["id"].as_u64().unwrap();
+    assert_eq!(decide(&f, named)["state"], "landed");
+    let b = session(&f, "b", "b");
+    let unnamed = submit(&f, &b);
+    assert_eq!(decide(&f, unnamed)["state"], "landed");
+
+    let (code, out) = sluice(&f, &["outcomes", "--drive", "d1", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(read_ids(&json(&out)), [(named, BRANCH.to_string())]);
+    let (code, out) = sluice(&f, &["outcomes", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(read_ids(&json(&out)), [(unnamed, BRANCH.to_string())]);
+}
+
+/// A drive of which this host keeps no store reads as empty, the position
+/// as it was given; one whose store cannot be opened gives nothing, names
+/// the store and why, keeps the position given, and exits 3.
+#[test]
+fn a_drive_with_no_store_here_reads_as_empty() {
+    let f = setup();
+    let (code, out) = sluice(&f, &["outcomes", "--drive", "d9", "--after", "4", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["outcomes"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["position"], 4, "{doc}");
+
+    f.world.keep_store("d2");
+    f.world
+        .fail_store_reads("d2", Some("its event log is locked"));
+    let (code, out) = sluice(&f, &["outcomes", "--drive", "d2", "--after", "4", "--json"]);
+    assert_eq!(code, INTERNAL, "{out}");
+    let doc = json(&out);
+    assert_eq!(doc["outcomes"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["position"], 4, "{doc}");
+    assert_eq!(doc["unread"][0]["store"], "sluice_d2", "{doc}");
+    assert!(
+        doc["unread"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("its event log is locked"),
+        "{doc}"
+    );
+}
+
+/// Without `--json`, `sluice outcomes` prints each delivery past the
+/// position as its notice, in the store's order, then `position:` and the
+/// number `--after` takes.
+#[test]
+fn outcomes_prints_each_notice_then_the_position() {
+    let f = setup();
+    let (landed, blamed) = two_branches(&f);
+    let (code, out) = sluice(&f, &["outcomes"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(
+        lines[0].starts_with(&format!("[sluice] #{landed} ")),
+        "{out}"
+    );
+    assert!(
+        lines[1].starts_with(&format!("[sluice] #{blamed} ")),
+        "{out}"
+    );
+    let position: u64 = lines[2]
+        .strip_prefix("position: ")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{out}"));
+    let (_, again) = sluice(&f, &["outcomes", "--after", &position.to_string()]);
+    assert_eq!(again, format!("position: {position}\n"));
 }
 
 /// A branch that cannot be read keeps its place, and `sluice outcomes` with
 /// no sluice host reads nothing: with `bolt/y`'s records unreadable, a read
-/// past a position naming `bolt/y` at 4 gives `bolt/x`'s landing, names
-/// `bolt/y` under `unread`, keeps `bolt/y` at 4 in its `position`, and
-/// exits 3; and `sluice outcomes` is a read that `sluice host` answers, so
-/// a client with no host running starts none, says so and exits 3, as every
-/// read does (sluice-outcomes-reads-every-delivery-after-a-position).
+/// gives each delivery whose branch it could read, names `bolt/y` under
+/// `unread`, gives as its position the number just before `bolt/y`'s first
+/// delivery, so a later read gives it again, and exits 3; and `sluice
+/// outcomes` is a read that `sluice host` answers, so a client with no host
+/// running starts none, says so and exits 3, as every read does
+/// (`sluice-outcomes-reads-every-delivery-after-a-position`).
 #[test]
 fn an_unreadable_branch_keeps_its_place_in_the_position() {
     let f = setup();
-    let (landed, _) = two_branches(&f);
+    let (landed, blamed) = two_branches(&f);
+    let c = session(&f, "c", "c");
+    let third = submit(&f, &c);
+    assert_eq!(decide(&f, third)["state"], "landed");
+    let blamed_at = status(&f, blamed)["delivery"]["number"].as_u64().unwrap();
     f.world
         .fail_state_reads("bolt/y", Some("remote: Repository not found."));
-    let after = r#"[{"branch": "bolt/x", "number": 0}, {"branch": "bolt/y", "number": 4}]"#;
 
-    let (code, out) = sluice(&f, &["outcomes", "--after", after, "--json"]);
+    let (code, out) = sluice(&f, &["outcomes", "--json"]);
     assert_eq!(code, INTERNAL, "{out}");
     let doc = json(&out);
-    assert_eq!(read_ids(&doc), [(landed, BRANCH.to_string())]);
+    assert_eq!(
+        read_ids(&doc),
+        [(landed, BRANCH.to_string()), (third, BRANCH.to_string())]
+    );
     assert_eq!(doc["unread"][0]["branch"], "bolt/y", "{doc}");
     assert!(
         doc["unread"][0]["error"]
@@ -1778,16 +1975,13 @@ fn an_unreadable_branch_keeps_its_place_in_the_position() {
             .contains("Repository not found"),
         "{doc}"
     );
-    assert_eq!(
-        doc["position"],
-        serde_json::json!([
-            { "branch": BRANCH, "number": 1 },
-            { "branch": "bolt/y", "number": 4 },
-        ])
-    );
-    let (code, out) = sluice(&f, &["outcomes", "--after", after]);
+    assert_eq!(doc["position"], blamed_at - 1, "{doc}");
+    let (code, out) = sluice(&f, &["outcomes"]);
     assert_eq!(code, INTERNAL, "{out}");
-    assert!(out.contains(r#"{"branch":"bolt/y","number":4}"#), "{out}");
+    assert!(
+        out.contains(&format!("position: {}", blamed_at - 1)),
+        "{out}"
+    );
 
     let cli = Cli::try_parse_from(["sluice", "outcomes", "--json"]).unwrap();
     let request = sluice::asks::read_request(&cli, std::path::Path::new("/w/a"))
@@ -1801,6 +1995,7 @@ fn an_unreadable_branch_keeps_its_place_in_the_position() {
         sluice::host_process::protocol::Request::Outcomes {
             json: true,
             after: None,
+            drive: None,
             ..
         }
     ));

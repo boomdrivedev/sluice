@@ -8,17 +8,15 @@
 //! - `log.jsonl`: every submission, run, result, blame and landing, one
 //!   event per line, appended and never rewritten
 //!   (`a-log-line-never-changes-once-written`);
-//! - `deliveries.jsonl`: the deliveries of the live submissions, the
-//!   positions sluice holds and the readers' known names, as weir's
-//!   delivery records, one to a line in weir's JSON form, in the order
-//!   added; `.finished/deliveries.jsonl` holds each finished
-//!   submission's delivery with its handover records;
 //! - `home.json`: where the branch's queue lives, whether this home is
 //!   open, moving or closed, and where a move took it.
 //!
 //! and beside every branch, one `results.jsonl` for the repository: every
 //! check's outcome under its key, for any branch's gate to read
-//! (`a-result-belongs-to-its-key-and-its-system`).
+//! (`a-result-belongs-to-its-key-and-its-system`). No delivery, hand-over,
+//! confirmation or position is among them: each outcome is an event of the
+//! store of its submission's drive
+//! (`sluices-outcomes-are-events-of-its-store`).
 //!
 //! Every JSON document names its schema, and so does each log line, one
 //! written with none read as the log's; `branch.json` names the log's
@@ -50,19 +48,6 @@ pub const BRANCH_FILE: &str = "branch.json";
 pub const LOG_FILE: &str = "log.jsonl";
 /// The home document, beside `branch.json` in each home of the branch.
 pub const HOME_FILE: &str = "home.json";
-/// The branch's deliveries, weir's records in weir's JSON form.
-pub const DELIVERIES_FILE: &str = "deliveries.jsonl";
-
-/// The branch's finished deliveries, under the finished records: each
-/// delivery whose submission moved there, with its handover records, in
-/// number order (a-delivery-moves-to-the-finished-records-with-its-submission).
-pub const FINISHED_DELIVERIES: &str = "deliveries.jsonl";
-
-/// The branch's finished deliveries' file, as a write appends it.
-pub fn finished_deliveries_file() -> String {
-    format!("{}/{FINISHED_DELIVERIES}", sluice_seams::FINISHED)
-}
-
 pub fn submission_file(id: u64) -> String {
     format!("submissions/{id}.json")
 }
@@ -76,8 +61,8 @@ pub fn finished_name(id: u64) -> String {
 }
 
 /// The submission a name under the finished records holds, where it is
-/// a finished submission's: [`FINISHED_DELIVERIES`], beside them, is not
-/// one (a-delivery-moves-to-the-finished-records-with-its-submission).
+/// a finished submission's: any other file there, such as one an earlier
+/// sluice left, is none.
 pub fn finished_id(name: &str) -> Option<u64> {
     let id = name.strip_suffix(".json")?.parse().ok()?;
     (finished_name(id) == name).then_some(id)
@@ -1827,7 +1812,10 @@ pub enum Event {
     /// An outcome handed to its reader `by` a way, `notice`,
     /// `pull-request`, `inbox` or `wait`, reaching `to` as the carrier
     /// names it, the pane, the request, the path or the agent; it confirms
-    /// nothing by itself (`a-hand-over-confirms-nothing-by-itself`).
+    /// nothing by itself (`a-hand-over-confirms-nothing-by-itself`). A line
+    /// an earlier sluice wrote, read still; sluice writes none, since a
+    /// hand-over is an event of the store of its drive and the host's log
+    /// says where it reached (`sluices-outcomes-are-events-of-its-store`).
     Handed {
         id: u64,
         key: String,
@@ -1837,6 +1825,9 @@ pub enum Event {
     /// An outcome confirmed for `reader`, `by` the way that confirmed it
     /// on receipt, `confirm`, `operator` or `resubmission`
     /// (`an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+    /// A line an earlier sluice wrote, read still; sluice writes none, since
+    /// a confirmation is an event of the store of its drive and the host's
+    /// log says who confirmed.
     Confirmed {
         id: u64,
         key: String,

@@ -51,6 +51,13 @@ pub fn previewed(policy: &str, command: &str) -> String {
     )
 }
 
+/// Whether `stored`, a key as a store holds it, is the branch's outcome
+/// `key`, as sluice prints it.
+fn on_branch(stored: &str, key: &str) -> bool {
+    sluice_core::deliveries::StoreKey::read(stored)
+        .is_some_and(|k| k.branch == BRANCH && k.printed() == key)
+}
+
 /// What a scenario needs of a world: `bolt/x` holding three projects,
 /// `a/`, `b/` and `c/`, each with one check `<project>:test` tagged
 /// `gate` that the project's files affect, under a policy.
@@ -202,6 +209,24 @@ pub trait Rig {
         self.try_submit(worktree, &[], 0).expect("accepted").id
     }
 
+    /// The place `worktree`'s head submitted naming the drive `drive`, its
+    /// events to that drive's store.
+    fn submit_to_drive(&self, worktree: &str, drive: &str) -> u64 {
+        self.sluice()
+            .submit(&SubmitRequest {
+                head: SubmitHead::Worktree(self.place(worktree)),
+                branch: BRANCH.into(),
+                after: Vec::new(),
+                priority: 0,
+                subject: None,
+                trace: None,
+                drive: Some(drive.into()),
+            })
+            .expect("submit runs")
+            .expect("accepted")
+            .id
+    }
+
     /// The branch `branch` submitted by name, from no worktree.
     fn try_submit_by_name(&self, branch: &str) -> Result<Accepted, SubmitRefusal> {
         self.sluice()
@@ -329,30 +354,29 @@ pub trait Rig {
         parse_lines(&bytes).expect("the results log parses")
     }
 
-    /// The branch's deliveries, weir's records, the finished ones first and
-    /// then the live ones, each in the order added
-    /// (`a-delivery-moves-to-the-finished-records-with-its-submission`).
-    fn deliveries(&self) -> Vec<weir_delivery::Record> {
+    /// The delivery events of `drive`'s store, as weir reads them, each
+    /// with its number in the store's order
+    /// (`sluices-outcomes-are-events-of-its-store`).
+    fn deliveries_of(&self, drive: &str) -> Vec<weir_delivery::Numbered> {
         let s = self.sluice();
-        let state = s.seams().state;
-        let snap = state.read(BRANCH).expect("records read");
-        let finished = state
-            .read_finished(BRANCH, sluice_core::records::FINISHED_DELIVERIES)
-            .expect("finished records read");
-        Line::load(BRANCH, snap)
-            .and_then(|l| l.with_finished(finished.as_deref()))
-            .expect("the records parse")
-            .deliveries()
-            .to_vec()
+        sluice_core::deliveries::DriveStore::new(s.seams().deliveries, drive)
+            .events()
+            .expect("the store reads")
     }
 
-    /// The hand-overs of the outcome under `key`, by their ways, in the
-    /// order recorded.
+    /// The delivery events of `local`'s store, the drive of a submission
+    /// that names none.
+    fn deliveries(&self) -> Vec<weir_delivery::Numbered> {
+        self.deliveries_of(sluice_core::deliveries::LOCAL)
+    }
+
+    /// The hand-overs of the outcome on the branch under `key`, as sluice
+    /// prints it, `<id>:<outcome>`, by their ways, in the order recorded.
     fn handed(&self, key: &str) -> Vec<String> {
         self.deliveries()
             .into_iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Handover(h) if h.key.as_str() == key => {
+            .filter_map(|n| match n.event {
+                weir_delivery::Event::Handover(h) if on_branch(h.key.as_str(), key) => {
                     Some(h.by.to_string())
                 }
                 _ => None,
@@ -360,13 +384,18 @@ pub trait Rig {
             .collect()
     }
 
-    /// The readers that have confirmed the outcome under `key`.
+    /// The readers, as sluice prints them, that have confirmed the outcome
+    /// on the branch under `key`.
     fn confirmed(&self, key: &str) -> Vec<String> {
         self.deliveries()
             .into_iter()
-            .filter_map(|r| match r {
-                weir_delivery::Record::Confirmation(c) if c.key.as_str() == key => {
-                    Some(c.reader.to_string())
+            .filter_map(|n| match n.event {
+                weir_delivery::Event::Confirmation(c) if on_branch(c.key.as_str(), key) => {
+                    let reader = c.reader.to_string();
+                    Some(
+                        sluice_core::deliveries::StoreReader::read(&reader)
+                            .map_or(reader, |r| r.work),
+                    )
                 }
                 _ => None,
             })
@@ -452,6 +481,68 @@ impl Harness {
 
     pub fn w(&self) -> &World {
         &self.f.world
+    }
+
+    /// The same rig, each sluice it makes naming the repository
+    /// `repository`, as a binding gives it.
+    pub fn of_repository(self, repository: &str) -> Harness {
+        let peer = Peer {
+            repository: repository.into(),
+            ..self.peer.clone().unwrap_or_default()
+        };
+        self.as_peer(peer)
+    }
+
+    /// Each line the host said on its log, in order.
+    pub fn said(&self) -> Vec<String> {
+        self.f.world.said()
+    }
+
+    /// Each hand-over of submission `id` the host's log says, by its key,
+    /// its way and where it reached, in order.
+    pub fn handed_said(&self, id: u64) -> Vec<(String, String, String)> {
+        let marker = format!(" #{id} ");
+        self.said()
+            .iter()
+            .filter(|line| line.contains(&marker))
+            .filter_map(|line| {
+                let (_, rest) = line.split_once(&marker)?;
+                let (key, rest) = rest.split_once(": handed over by ")?;
+                let (by, to) = rest.split_once(", reaching ")?;
+                Some((key.to_string(), by.to_string(), to.to_string()))
+            })
+            .collect()
+    }
+
+    /// Each confirmation of submission `id` the host's log says, by its
+    /// key, its reader and who confirmed it, in order.
+    pub fn confirmed_said(&self, id: u64) -> Vec<(String, String, String)> {
+        let marker = format!(" #{id} ");
+        self.said()
+            .iter()
+            .filter(|line| line.contains(&marker))
+            .filter_map(|line| {
+                let (_, rest) = line.split_once(&marker)?;
+                let (key, rest) = rest.split_once(": confirmed for ")?;
+                let (reader, by) = rest.split_once(" by ")?;
+                Some((key.to_string(), reader.to_string(), by.to_string()))
+            })
+            .collect()
+    }
+
+    /// The reader in place `worktree` confirms the outcome on the branch
+    /// under `key`, as `sluice confirm` does there.
+    pub fn confirm_in(&self, worktree: &str, key: &str) -> Vec<sluice_core::Confirmation> {
+        let s = self.sluice();
+        let me = s
+            .seams()
+            .driver
+            .session(&self.place(worktree))
+            .expect("the place's session")
+            .from;
+        s.confirm(&[key.to_string()], &sluice_core::ConfirmAs::Folder(me))
+            .expect("confirm runs")
+            .answers
     }
 }
 

@@ -7,6 +7,7 @@
 //! nothing between steps outside the records.
 
 pub mod branches;
+pub mod deliveries;
 pub mod equip;
 pub mod home;
 pub mod life;
@@ -33,7 +34,7 @@ pub mod verdict_view;
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, SecondsFormat, Utc};
-use sluice_seams::{Branch, Checkout, Driver, ReadRefused, Rev, State, Tests, Written};
+use sluice_seams::{Branch, Checkout, Deliveries, Driver, ReadRefused, Rev, State, Tests, Written};
 
 use crate::line::Line;
 use crate::policy::{Policy, Rules, POLICY_PATH};
@@ -48,7 +49,7 @@ pub use ops::{
 };
 pub use owed::{
     Collect, ConfirmAs, Confirmation, Confirmations, DeliveryView, OutcomesRead, Owed, OwedOutcome,
-    OwedView, ReadOutcome, ReaderView,
+    OwedView, ReadOutcome, ReaderView, UnreadStore,
 };
 pub use step::{Round, SignedResult, Started, Step};
 
@@ -89,7 +90,9 @@ impl Clock for SystemClock {
 }
 
 /// The five seams, each bound by one profile
-/// (`each-seam-is-bound-by-naming-one-profile`).
+/// (`each-seam-is-bound-by-naming-one-profile`), and the deliveries of the
+/// stores the host keeps, where each outcome is an event of its drive's
+/// store (`sluices-outcomes-are-events-of-its-store`).
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
     pub checkout: &'a dyn Checkout,
@@ -97,6 +100,7 @@ pub struct Seams<'a> {
     pub branch: &'a dyn Branch,
     pub driver: &'a dyn Driver,
     pub state: &'a dyn State,
+    pub deliveries: &'a dyn Deliveries,
 }
 
 /// What a forecast read as the host holds the repository could not form
@@ -394,19 +398,7 @@ impl<'a> Sluice<'a> {
     }
 
     fn read_line(&self, branch: &str) -> Result<Line> {
-        let line = Line::load(branch, self.state_read(branch)?)?;
-        let finished = self.finished_read(branch, records::FINISHED_DELIVERIES)?;
-        line.with_finished(finished.as_deref())
-    }
-
-    /// One file of the branch's finished records, by its name: as the host
-    /// holds it since the last ask where this sluice reads held, and read
-    /// as a round reads it otherwise.
-    fn finished_read(&self, branch: &str, name: &str) -> Result<Option<Vec<u8>>> {
-        match self.held {
-            true => self.seams.state.read_finished_held(branch, name),
-            false => self.seams.state.read_finished(branch, name),
-        }
+        Line::load(branch, self.state_read(branch)?)
     }
 
     /// The branch's live records: as the host holds them since the last
@@ -1100,6 +1092,7 @@ mod tests {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         }
     }
 
@@ -1238,6 +1231,7 @@ mod intake_refusals {
             branch: &f.branch,
             driver: &f.driver,
             state: &f.state,
+            deliveries: &f.deliveries,
         };
         let s = Sluice::new(seams, &Noon);
         let listed = cause("main's pull requests", "GitHub said 401 Bad credentials");

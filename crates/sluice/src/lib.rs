@@ -195,17 +195,18 @@ Exit codes:
 /// (`sluice-outcomes-reads-every-delivery-after-a-position`).
 const OUTCOMES_AFTER_HELP: &str = "\
 Examples:
-  $ sluice outcomes --json      every branch's outcomes, from each one's first
-  $ sluice outcomes --after '[{\"branch\":\"main\",\"number\":4}]' --json
+  $ sluice outcomes --json                  the outcomes in the host's own store
+  $ sluice outcomes --after 41 --json       those past the position 41
+  $ sluice outcomes --drive d1 --after 7    those in the drive d1's store
 
 It records nothing and holds no position for its reader: save the position
 it gives with what you do with the outcomes, and give it back as --after.
 
 Exit codes:
-  0    read every branch
-  2    --after is not a position a read gave
-  3    a branch's records could not be read, its number kept in the position;
-       no sluice host runs; or sluice itself failed
+  0    read the store and each outcome's branch
+  2    --after is not a whole number, or --drive is no drive
+  3    the store, or an outcome's branch, could not be read, the position
+       kept before it; no sluice host runs; or sluice itself failed
   64   a command line sluice cannot read";
 
 /// `sluice confirm --help`'s examples and exits.
@@ -499,17 +500,21 @@ pub enum Command {
         #[arg(long)]
         new: bool,
     },
-    /// Every outcome of every branch past a position, for a tool that keeps
-    /// its own position: each branch's outcomes in number order, and the
-    /// position to give back. It records nothing.
+    /// Every outcome of this repository in one drive's store past a
+    /// position, for a tool that keeps its own position: the outcomes in
+    /// the store's order, and the position to give back. It records nothing.
     #[command(after_help = OUTCOMES_AFTER_HELP)]
     Outcomes {
-        /// The position an earlier read gave, as the JSON text of its
-        /// `position`; without it, each branch is read from its first
-        /// outcome.
-        #[arg(long, value_name = "POSITION")]
+        /// The drive whose store is read: letters, digits, `-` and `_`;
+        /// with none, the host's own drive, `local`.
+        #[arg(long, value_name = "ID")]
+        drive: Option<String>,
+        /// The position an earlier read gave, one whole number of the
+        /// store's order; without it, the store is read from its first
+        /// event.
+        #[arg(long, value_name = "NUMBER")]
         after: Option<String>,
-        /// One JSON document on stdout: `{"outcomes":[...],"position":[...]}`,
+        /// One JSON document on stdout: `{"outcomes":[...],"position":N}`,
         /// each outcome the submission's record with its `notice` and
         /// `delivery`.
         #[arg(long)]
@@ -2309,7 +2314,9 @@ fn dispatch(
             confirm,
             new,
         } => inbox(&s, &worktree, json, confirm, new, out),
-        Command::Outcomes { after, json } => outcomes(&s, after.as_deref(), json, out),
+        Command::Outcomes { drive, after, json } => {
+            outcomes(&s, drive.as_deref(), after.as_deref(), json, out)
+        }
         Command::Confirm {
             keys,
             who,
@@ -5779,6 +5786,9 @@ fn inbox(
             u.branch, u.error
         ));
     }
+    for u in &owed.unread_stores {
+        telemetry::error(&format!("sluice: could not read {}: {}", u.store, u.error));
+    }
     if json {
         // Each element is the record with the notice the round pushes for
         // it, and its delivery as this run leaves it.
@@ -5792,12 +5802,8 @@ fn inbox(
             })
             .collect::<Result<Vec<_>>>()?;
         let mut doc = serde_json::json!({ "outcomes": outcomes });
-        if !owed.unread.is_empty() {
-            let unread: Vec<_> = owed
-                .unread
-                .iter()
-                .map(|u| serde_json::json!({ "branch": u.branch, "error": u.error }))
-                .collect();
+        let unread = unread_json(&owed.unread, &owed.unread_stores);
+        if !unread.is_empty() {
             doc["unread"] = serde_json::Value::Array(unread);
         }
         writeln!(out, "{}", crate::json::pretty(&doc)?)?;
@@ -5820,55 +5826,70 @@ fn inbox(
         }
     }
     out.flush()?;
-    let unread = !owed.unread.is_empty();
+    let unread = !owed.unread.is_empty() || !owed.unread_stores.is_empty();
     owed.hand("inbox", &to, confirms)?;
     Ok(if unread { INTERNAL } else { 0 })
 }
 
 /// `sluice-outcomes-reads-every-delivery-after-a-position`: `sluice
-/// outcomes [--after <position>]`, every outcome of every branch past the
-/// position, in branch then number order, and the position at the end of
-/// what it read; each branch the position does not name is read from its
-/// first outcome. It takes no lock, records no hand-over and no
-/// confirmation, and holds no position (`a-reader-keeps-its-own-position`).
-/// Under `--json`, one document: `outcomes`, each the submission's record
-/// as `sluice wait <id> --json` prints it, with its `notice` and its
-/// `delivery`, and `position`, `[{"branch","number"}]`; otherwise each
-/// notice, then `position:` and the position's JSON text. A `--after` that
-/// does not read is refused, exit 2. A branch it could not read keeps its
-/// number in `position`, is named under `unread` and on stderr, and the
-/// command exits 3 (`a-branch-that-cannot-be-read-is-refused-alone`).
-fn outcomes(s: &Sluice<'_>, after: Option<&str>, json: bool, out: &mut dyn Write) -> Result<i32> {
-    let given = match after.map(read_position).transpose() {
-        Ok(given) => given.unwrap_or_default(),
-        Err(why) => {
-            let text = format!(
-                "--after: {why}: it takes the position a read gave, as \
-                 [{{\"branch\": \"main\", \"number\": 4}}]"
-            );
-            told::tell(
+/// outcomes [--drive <id>] [--after <number>]`, every outcome of this
+/// repository in the store of the drive `<id>`, `local` where none is
+/// given, past the number, in the store's order, and the position at the
+/// end of what it read: one number of that store's order. It takes no
+/// hold, records no hand-over and no confirmation, and holds no position
+/// (`a-reader-keeps-its-own-position`). Under `--json`, one document:
+/// `outcomes`, each the submission's record as `sluice wait <id> --json`
+/// prints it, with its `notice` and its `delivery`, and `position`;
+/// otherwise each notice, then `position:` and the number. A `--after`
+/// that is not a whole number, or a `--drive` that is no drive, is
+/// refused, exit 2, nothing read. A branch it could not read keeps the
+/// position before its first outcome there, and a store it could not read
+/// keeps the position given; each is named under `unread` and on stderr,
+/// and the command exits 3 (`a-branch-that-cannot-be-read-is-refused-alone`).
+fn outcomes(
+    s: &Sluice<'_>,
+    drive: Option<&str>,
+    after: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<i32> {
+    let refuse = |out: &mut dyn Write, text: String| -> Result<i32> {
+        told::tell(
+            out,
+            json,
+            Kind::Refused,
+            &text,
+            &["sluice outcomes --json".to_string()],
+        )?;
+        Ok(CONFLICT)
+    };
+    let drive = match drive.map(drive_id).transpose() {
+        Ok(drive) => drive.unwrap_or_else(|| sluice_core::deliveries::LOCAL.to_string()),
+        Err(why) => return refuse(out, format!("--drive: {why}")),
+    };
+    let given = match after.map(|text| {
+        text.parse::<u64>()
+            .map_err(|_| format!("`{text}` is not a whole number"))
+    }) {
+        None => 0,
+        Some(Ok(number)) => number,
+        Some(Err(why)) => {
+            return refuse(
                 out,
-                json,
-                Kind::Refused,
-                &text,
-                &["sluice outcomes --json".to_string()],
-            )?;
-            return Ok(CONFLICT);
+                format!("--after: {why}: it takes the position a read gave, as 41"),
+            )
         }
     };
-    let read = s.outcomes_after(&given)?;
+    let read = s.outcomes_after(&drive, given)?;
     for u in &read.unread {
         telemetry::error(&format!(
             "sluice: could not read {}'s records: {}",
             u.branch, u.error
         ));
     }
-    let position = serde_json::Value::Array(
-        read.position
-            .iter()
-            .map(|(branch, number)| serde_json::json!({ "branch": branch, "number": number }))
-            .collect(),
-    );
+    for u in &read.unread_stores {
+        telemetry::error(&format!("sluice: could not read {}: {}", u.store, u.error));
+    }
     if json {
         let outcomes = read
             .outcomes
@@ -5880,13 +5901,9 @@ fn outcomes(s: &Sluice<'_>, after: Option<&str>, json: bool, out: &mut dyn Write
                 Ok(doc)
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut doc = serde_json::json!({ "outcomes": outcomes, "position": position });
-        if !read.unread.is_empty() {
-            let unread: Vec<_> = read
-                .unread
-                .iter()
-                .map(|u| serde_json::json!({ "branch": u.branch, "error": u.error }))
-                .collect();
+        let mut doc = serde_json::json!({ "outcomes": outcomes, "position": read.position });
+        let unread = unread_json(&read.unread, &read.unread_stores);
+        if !unread.is_empty() {
             doc["unread"] = serde_json::Value::Array(unread);
         }
         writeln!(out, "{}", crate::json::pretty(&doc)?)?;
@@ -5894,40 +5911,29 @@ fn outcomes(s: &Sluice<'_>, after: Option<&str>, json: bool, out: &mut dyn Write
         for o in &read.outcomes {
             writeln!(out, "{}", o.notice)?;
         }
-        writeln!(out, "position: {}", crate::json::line(&position))?;
+        writeln!(out, "position: {}", read.position)?;
     }
     out.flush()?;
-    Ok(if read.unread.is_empty() { 0 } else { INTERNAL })
+    let unread = !read.unread.is_empty() || !read.unread_stores.is_empty();
+    Ok(if unread { INTERNAL } else { 0 })
 }
 
-/// A position as `sluice outcomes` gives it and `--after` takes it: a JSON
-/// list of `{"branch", "number"}`, each branch once, each number a whole
-/// number; or why it is none.
-fn read_position(text: &str) -> std::result::Result<BTreeMap<String, u64>, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|e| format!("`{text}` is not JSON ({e})"))?;
-    let items = value
-        .as_array()
-        .ok_or_else(|| format!("`{text}` is not a list of branches"))?;
-    let mut position = BTreeMap::new();
-    for item in items {
-        let fields = item
-            .as_object()
-            .filter(|o| o.len() == 2)
-            .ok_or_else(|| format!("`{item}` is not a branch with a number"))?;
-        let branch = fields
-            .get("branch")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("`{item}` names no branch"))?;
-        let number = fields
-            .get("number")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| format!("`{item}` gives {branch} no whole number"))?;
-        if position.insert(branch.to_string(), number).is_some() {
-            return Err(format!("{branch} is named twice"));
-        }
-    }
-    Ok(position)
+/// The `unread` of a document: each branch whose records could not be
+/// read, with its words, then each store that could not be read, with its
+/// own.
+fn unread_json(
+    branches: &[sluice_core::Unread],
+    stores: &[sluice_core::UnreadStore],
+) -> Vec<serde_json::Value> {
+    branches
+        .iter()
+        .map(|u| serde_json::json!({ "branch": u.branch, "error": u.error }))
+        .chain(
+            stores
+                .iter()
+                .map(|u| serde_json::json!({ "store": u.store, "error": u.error })),
+        )
+        .collect()
 }
 
 /// `sluice confirm <key>...`: confirm each key for the readers `worktree`
@@ -5965,12 +5971,15 @@ fn confirm(
         }
     };
     let got = s.confirm(keys, &who)?;
-    let unread = !got.unread.is_empty();
+    let unread = !got.unread.is_empty() || !got.unread_stores.is_empty();
     for u in &got.unread {
         telemetry::error(&format!(
             "sluice: could not read {}'s records: {}",
             u.branch, u.error
         ));
+    }
+    for u in &got.unread_stores {
+        telemetry::error(&format!("sluice: could not read {}: {}", u.store, u.error));
     }
     let mut code = 0;
     let mut worst: Option<(Kind, String, Vec<String>)> = None;
@@ -6001,25 +6010,26 @@ fn confirm(
                 reader,
                 at,
                 position,
+                position_branch,
                 number,
                 ..
             } => {
                 confirmed.push(serde_json::json!({
                     "key": key, "branch": branch, "reader": reader, "at": at, "first": false,
-                    "position": { "key": position, "number": number },
+                    "position": { "key": position, "branch": position_branch, "number": number },
                 }));
                 if !json {
                     writeln!(
                         out,
-                        "{key} adds nothing: {reader}'s position on {branch} stands at \
-                         {position}, number {number}, since {at}"
+                        "{key} adds nothing: {reader}'s position stands at {position} on \
+                         {position_branch}, number {number}, since {at}"
                     )?;
                 }
             }
             C::NotFound { key } if unread => {
                 code = code.max(INTERNAL);
                 let text = format!(
-                    "no branch read holds an outcome under {key}, and a branch could not be read"
+                    "no store read holds an outcome under {key}, and a store could not be read"
                 );
                 worst = Some((Kind::Internal, text, vec![format!("sluice confirm {key}")]));
             }

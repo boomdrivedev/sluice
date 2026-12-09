@@ -4,10 +4,9 @@
 
 use anyhow::{bail, Result};
 use sluice_conformance::{policy, Harness, Rig, BRANCH};
-use sluice_core::line::Line;
 use sluice_core::records::{Event, State};
 use sluice_core::{Collect, Sluice, SubmitHead, SubmitRequest};
-use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter, Written};
+use sluice_seams::{Delivery, Driver, Notification, Rev, Session, Submitter};
 
 /// Where a collect in place `worktree` says it reached: the session its
 /// driver names, else its worktree's path, else its branch.
@@ -41,27 +40,23 @@ fn collect(h: &Harness, worktree: &str) -> Vec<(String, u64)> {
     collect_as(h, worktree, Collect::All, false)
 }
 
-/// The `handed` lines of `branch`'s log for submission `id`, by key, way
-/// and where each reached.
+/// The hand-overs of `branch`'s submission `id` that the host's log says,
+/// by key, way and where each reached; the branch's log holds none.
 fn handed_lines(h: &Harness, branch: &str, id: u64) -> Vec<(String, String, String)> {
-    let s = h.sluice();
-    let snap = s.seams().state.read(branch).unwrap();
-    Line::read_log(&snap)
-        .unwrap()
-        .into_iter()
-        .filter_map(|l| match l.event {
-            Event::Handed {
-                id: handed,
-                key,
-                by,
-                to,
-            } if handed == id => Some((key, by, to)),
-            _ => None,
+    assert!(!h.events().iter().any(|e| matches!(e, Event::Handed { .. })));
+    let marker = format!(": {branch} #{id} ");
+    h.said()
+        .iter()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once(&marker)?;
+            let (key, rest) = rest.split_once(": handed over by ")?;
+            let (by, to) = rest.split_once(", reaching ")?;
+            Some((key.to_string(), by.to_string(), to.to_string()))
         })
         .collect()
 }
 
-/// The keys of `branch`'s `handed` lines for submission `id`.
+/// The keys of `branch`'s hand-overs of submission `id`.
 fn handed_keys(h: &Harness, branch: &str, id: u64) -> Vec<String> {
     handed_lines(h, branch, id)
         .into_iter()
@@ -69,25 +64,14 @@ fn handed_keys(h: &Harness, branch: &str, id: u64) -> Vec<String> {
         .collect()
 }
 
-/// `reader` confirms the outcome under `key` on `BRANCH`, as `sluice
-/// confirm` does, over the branch's whole feed.
-fn confirm(h: &Harness, key: &str, reader: &str) {
-    let s = h.sluice();
-    let state = s.seams().state;
-    let _lock = state.lock(BRANCH).unwrap().expect("the lock");
-    let finished = state
-        .read_finished(BRANCH, sluice_core::records::FINISHED_DELIVERIES)
-        .unwrap();
-    let mut line = Line::load(BRANCH, state.read(BRANCH).unwrap())
-        .and_then(|l| l.with_finished(finished.as_deref()))
-        .unwrap();
-    if let weir_delivery::Confirmed::Add(add) =
-        weir_delivery::confirm(line.deliveries(), key, reader, "2026-10-11T10:00:00Z").unwrap()
-    {
-        line.add_deliveries(&add);
-    }
-    let written = state.write(BRANCH, line.version, line.changes()).unwrap();
-    assert!(matches!(written, Written::Written(_)));
+/// The reader in place `worktree` confirms the outcome under `key` on
+/// `BRANCH`, as `sluice confirm` does there.
+fn confirm(h: &Harness, key: &str, worktree: &str) {
+    let answers = h.confirm_in(worktree, key);
+    assert!(
+        matches!(&answers[..], [sluice_core::Confirmation::Confirmed { .. }]),
+        "{answers:?}"
+    );
 }
 
 /// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
@@ -162,11 +146,10 @@ fn confirm_confirms_what_the_collect_hands_over() {
     );
     assert_eq!(h.handed(&key), ["inbox"]);
     assert_eq!(h.confirmed(&key), ["unit/a"]);
-    assert!(h.events().iter().any(|e| matches!(
-        e,
-        Event::Confirmed { id, reader, by, .. }
-            if *id == blamed && reader == "unit/a" && by == "inbox"
-    )));
+    assert_eq!(
+        h.confirmed_said(blamed),
+        [(key.clone(), "unit/a".to_string(), "inbox".to_string())]
+    );
     assert!(collect(&h, "unit/a").is_empty());
 }
 
@@ -615,14 +598,9 @@ mod by_name {
     }
 }
 
-/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
-/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`:
-/// a submission from the place `unit/x` on host a lands on a branch whose
-/// records are on origin; on host b, the place on `unit/x` collects its
-/// landing, owed to `unit/x` under its key, since its delivery is among the
-/// branch's records on origin, and has it handed over by `inbox` there.
-#[test]
-fn an_outcome_on_the_remote_is_collected_on_another_host() {
+/// The bolt's policy with its records on origin, signed by `box`, and a
+/// rig whose sluice signs as `box`.
+fn on_origin() -> Harness {
     let p = policy(false, "fail", 4).replace(
         "trust = [\"open\", \"sandbox\", \"container\"]\n",
         "trust = [\"box\"]\nremote = \"origin\"\n",
@@ -632,10 +610,25 @@ fn an_outcome_on_the_remote_is_collected_on_another_host() {
         ..sluice_core::Peer::default()
     });
     h.w().signs_as("box");
+    h
+}
+
+/// satisfies: `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `an-entrys-state-is-readable-from-every-host-that-submits-to-its-branch`,
+/// `sluices-outcomes-are-events-of-its-store`: a submission from the place
+/// `unit/x` on host a, naming the drive `d1` whose store hosts a and b
+/// share, lands on a branch whose records are on origin; on host b, the
+/// place on `unit/x` collects its landing, owed to `unit/x` under its key,
+/// since its delivery is in that drive's store, and has it handed over by
+/// `inbox` there.
+#[test]
+fn an_outcome_on_the_remote_is_collected_on_another_host() {
+    let h = on_origin();
+    h.w().sync_store("d1");
     h.w().be_host("a");
     h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
     h.w().not_delivering("agent-x");
-    let id = h.submit("unit/x");
+    let id = h.submit_to_drive("unit/x", "d1");
     h.settle();
     assert_eq!(h.sub(id).state, State::Landed);
 
@@ -651,5 +644,91 @@ fn an_outcome_on_the_remote_is_collected_on_another_host() {
     assert_eq!(got, [(id, format!("{id}:landed"), "unit/x".to_string())]);
     owed.hand("inbox", &reached(&me), false).unwrap();
     let key = format!("{id}:landed");
-    assert_eq!(h.handed(&key).last().map(String::as_str), Some("inbox"));
+    let handed: Vec<String> = h
+        .deliveries_of("d1")
+        .into_iter()
+        .filter_map(|n| match n.event {
+            weir_delivery::Event::Handover(o) if o.key.as_str().ends_with(&format!(":{key}")) => {
+                Some(o.by.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(handed.last().map(String::as_str), Some("inbox"));
+}
+
+/// satisfies: `sluices-outcomes-are-events-of-its-store`: the store of a
+/// drive local to the host that decided its outcome is that host's alone,
+/// so a host that shares the branch's records reads nothing of it.
+#[test]
+fn an_outcome_of_a_drive_local_to_another_host_is_not_collected() {
+    let h = on_origin();
+    h.w().be_host("a");
+    h.work("unit/x", "agent-x", &[("a/lib", Some("a2"))]);
+    h.w().not_delivering("agent-x");
+    let id = h.submit("unit/x");
+    h.settle();
+    assert_eq!(h.sub(id).state, State::Landed);
+    assert_eq!(
+        collect(&h, "unit/x"),
+        [(BRANCH.to_string(), id)],
+        "host a's own"
+    );
+
+    h.w().be_host("b");
+    assert!(collect(&h, "unit/x").is_empty(), "nothing on host b");
+}
+
+/// satisfies: `sluices-outcomes-are-events-of-its-store`: one collect hands
+/// over what each store the host keeps owes the worktree: a landing
+/// submitted naming the drive `d1`, and a blame submitted naming none.
+#[test]
+fn one_collect_finds_the_outcomes_of_two_drives() {
+    let h = Harness::bolt();
+    h.fails_with("b:test", "b/lib", "broken");
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().not_delivering("agent-a");
+    let landed = h.submit_to_drive("unit/a", "d1");
+    h.settle();
+    h.work_on("unit/a", &h.tip(), &[("b/lib", Some("broken"))]);
+    let blamed = h.submit("unit/a");
+    h.settle();
+    assert_eq!(h.sub(landed).state, State::Landed);
+    assert_eq!(h.sub(blamed).state, State::Failed);
+    let mut got = collect(&h, "unit/a");
+    got.sort();
+    assert_eq!(
+        got,
+        [(BRANCH.to_string(), landed), (BRANCH.to_string(), blamed)]
+    );
+}
+
+/// satisfies: `sluices-outcomes-are-events-of-its-store`,
+/// `a-branch-that-cannot-be-read-is-refused-alone`: a store that cannot be
+/// read is named with its words, and every other store is collected still.
+#[test]
+fn a_store_that_cannot_be_read_stops_no_other() {
+    let h = Harness::bolt();
+    h.work("unit/a", "agent-a", &[("a/lib", Some("a2"))]);
+    h.w().not_delivering("agent-a");
+    let landed = h.submit("unit/a");
+    h.settle();
+    h.w().keep_store("d1");
+    h.w()
+        .fail_store_reads("d1", Some("its event log is locked"));
+    let s = h.sluice();
+    let me = s.seams().driver.session("unit/a").unwrap().from;
+    let owed = s.owed(&me, Collect::All).unwrap();
+    assert_eq!(
+        owed.outcomes
+            .iter()
+            .map(|o| o.submission.id)
+            .collect::<Vec<_>>(),
+        [landed]
+    );
+    assert_eq!(owed.unread_stores.len(), 1, "{:?}", owed.unread_stores);
+    assert_eq!(owed.unread_stores[0].store, "sluice_d1");
+    assert!(owed.unread_stores[0]
+        .error
+        .contains("its event log is locked"));
 }

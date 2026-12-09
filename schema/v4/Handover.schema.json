@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A hand-over",
+  "description": "A delivery handed over to one of its readers, by a way and when, in weir's form weir-handover/1. It moves no reader's position.",
+  "x-permission": "sluice.deliver",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "key", "reader", "by", "at"],
+  "properties": {
+    "format": {
+      "description": "The form of the event, weir-handover/1.",
+      "type": "string",
+      "const": "weir-handover/1"
+    },
+    "key": {
+      "description": "The key of the delivery handed over.",
+      "$ref": "shared.schema.json#/$defs/key"
+    },
+    "reader": {
+      "description": "The reader it was handed over to.",
+      "$ref": "shared.schema.json#/$defs/reader"
+    },
+    "by": {
+      "description": "The way it was handed over.",
+      "$ref": "shared.schema.json#/$defs/way"
+    },
+    "at": {
+      "description": "When it was handed over.",
+      "$ref": "shared.schema.json#/$defs/time"
+    }
+  },
+  "examples": [
+    {
+      "format": "weir-handover/1",
+      "key": "o/r:main:12:landed",
+      "reader": "o/r:unit-a",
+      "by": "notice",
+      "at": "2026-12-08T10:00:02Z"
+    },
+    {
+      "format": "weir-handover/1",
+      "key": "shop:bolt/checkout:20:failed",
+      "reader": "shop:pull/41",
+      "by": "pull-request",
+      "at": "2026-12-08T10:02:45+01:00"
+    }
+  ]
+}
