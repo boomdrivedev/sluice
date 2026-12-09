@@ -1167,6 +1167,43 @@ fn a_landing_is_a_delivery_in_its_drives_store() {
     });
 }
 
+/// `sluices-outcomes-are-events-of-its-store@585ed9de9fae`, through the
+/// real `sluice host`: a landing submitted naming the drive `d1`, which no
+/// account's `host.toml` names, is read from that drive's store once the
+/// host process stops and starts again, before anything commits to it:
+/// `sluice inbox --json` in its worktree hands it over.
+#[test]
+fn a_drives_deliveries_are_read_after_the_host_starts_again() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-restart", POLICY);
+        let dir = d.session("a");
+        let id = submitted(sluice_in(
+            &d,
+            &dir,
+            &["submit", "main", "--no-wait", "--json", "--drive", "d1"],
+        ));
+        lands(&d, d.repo.dir(), id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let out = sluice_in(&d, &dir, &["inbox", "--json"]);
+        assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let ids: Vec<u64> = doc["outcomes"]
+            .as_array()
+            .expect("outcomes")
+            .iter()
+            .filter_map(|o| o["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [id], "{doc}");
+        assert_eq!(
+            doc["outcomes"][0]["delivery"]["key"],
+            format!("{id}:landed").as_str()
+        );
+        host.stop();
+    });
+}
+
 /// The main path of `sluice status`, through the real `sluice host`: with no
 /// host process running and `main` on origin holding a submission another host
 /// queued, which this host has never fetched, `sluice status <id> --json`
