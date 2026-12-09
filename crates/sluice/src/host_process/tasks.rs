@@ -2020,6 +2020,7 @@ pub fn repository_bind(
     stores: Arc<Stores>,
     programs: crate::programs::Programs,
     asks: Option<Arc<super::asks::Asks>>,
+    claims: Option<super::claims::Claims>,
 ) -> Bind {
     Arc::new(move |common: &Path| -> Result<Box<dyn Worker>, String> {
         RepositoryWorker::open(
@@ -2032,6 +2033,7 @@ pub fn repository_bind(
             stores.clone(),
             programs.clone(),
             asks.clone(),
+            claims.clone(),
         )
         .map(|w| Box::new(w) as Box<dyn Worker>)
     })
@@ -2066,6 +2068,9 @@ struct RepositoryWorker {
     /// The cloud's asks of the host's previews, read from each served
     /// drive's store; none in a host that serves none.
     asks: Option<Arc<super::asks::Asks>>,
+    /// The host's claims of worktrees, whose worktree's removal its release
+    /// drops; none in a test's binding.
+    claims: Option<super::claims::Claims>,
     settings: Arc<Settings>,
     /// The changes of the settings taken up when this binding was made.
     taken: u64,
@@ -2094,6 +2099,7 @@ impl RepositoryWorker {
         stores: Arc<Stores>,
         programs: crate::programs::Programs,
         asks: Option<Arc<super::asks::Asks>>,
+        claims: Option<super::claims::Claims>,
     ) -> Result<RepositoryWorker, String> {
         let (taken, instance) = settings.current();
         let bound =
@@ -2105,7 +2111,7 @@ impl RepositoryWorker {
             })?;
         let bound = Arc::new(bound);
         let worker = RepositoryWorker {
-            apart: Arc::new(Apart::new(common, bound.clone())),
+            apart: Arc::new(Apart::new(common, bound.clone(), claims.clone())),
             common: common.to_path_buf(),
             room,
             named,
@@ -2113,6 +2119,7 @@ impl RepositoryWorker {
             stores,
             programs,
             asks,
+            claims,
             settings,
             taken,
             asked_only,
@@ -2220,7 +2227,7 @@ impl Worker for RepositoryWorker {
         let released = match self.asked_only {
             true => {
                 let _one = locked(&self.apart.one_release);
-                pass::release(&s, None)
+                pass::release(&s, None, self.claims.as_ref())
             }
             false => self.apart.told(),
         };
@@ -2324,10 +2331,13 @@ struct Apart {
     one_release: Mutex<()>,
     /// What the releases freed since a pass last told it.
     released: Mutex<Released>,
+    /// The host's claims of worktrees, whose worktree's removal the release
+    /// drops.
+    claims: Option<super::claims::Claims>,
 }
 
 impl Apart {
-    fn new(common: &Path, bound: Arc<Bound>) -> Apart {
+    fn new(common: &Path, bound: Arc<Bound>, claims: Option<super::claims::Claims>) -> Apart {
         let every = Apart::half(&bound);
         Apart {
             repository: common.to_string_lossy().into_owned(),
@@ -2338,6 +2348,7 @@ impl Apart {
             releasing: AtomicBool::new(false),
             one_release: Mutex::new(()),
             released: Mutex::default(),
+            claims,
         }
     }
 
@@ -2419,7 +2430,11 @@ impl Beside for Apart {
         let _one = locked(&self.one_release);
         let bound = locked(&self.bound).clone();
         let (policies, clock) = (sluice_core::Policies::default(), TokioClock::new());
-        let released = pass::release(&sluice_of(&bound, &policies, &clock), None);
+        let released = pass::release(
+            &sluice_of(&bound, &policies, &clock),
+            None,
+            self.claims.as_ref(),
+        );
         locked(&self.released).and(released);
     }
 }

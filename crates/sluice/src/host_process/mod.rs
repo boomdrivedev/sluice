@@ -1312,6 +1312,10 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
         let looked_storing = stores.clone();
         let looked_running = programs.clone();
         let looked_asking = asks.clone();
+        // Each worktree's claim by its submitter, in the store of the drive
+        // `local`, which every binding's release drops once its worktree is
+        // gone.
+        let claims = claims::Claims::new(stores.clone());
         let tasks = tasks::Tasks::new(
             tasks::repository_bind(
                 room.clone(),
@@ -1322,6 +1326,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
                 stores.clone(),
                 programs.clone(),
                 Some(asks.clone()),
+                Some(claims.clone()),
             ),
             Arc::new(move |r: &Path, asks: bool| {
                 index::in_play(
@@ -1369,7 +1374,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             folder,
             settings,
             tokens,
-            claims: claims::Claims::new(stores.clone()),
+            claims,
             stores,
             asks: asks.clone(),
             accounts,
@@ -2544,7 +2549,7 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     }
     // `sluice host` makes each change.
     if changes::is_change(&request) {
-        let answer = changes::answer(hosting, request).await;
+        let answer = changes::answer(hosting, request, &kernel).await;
         return send(&mut writer, &answer).await;
     }
     match request {

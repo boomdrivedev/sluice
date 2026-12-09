@@ -371,6 +371,12 @@ impl Claims {
         }
     }
 
+    /// The claims that stand now. It blocks the calling thread, one of the
+    /// pool for blocking work.
+    pub fn standing_now(&self) -> Result<Vec<Claim>> {
+        standing(&self.stores)
+    }
+
     /// The claims that stand now, read on `core`'s pool for blocking work.
     pub async fn standing(&self, core: &Resident) -> Result<Vec<Claim>> {
         let stores = self.stores.clone();
@@ -448,6 +454,34 @@ impl Claims {
             .await;
         drop(held);
         decided.map_err(refused)
+    }
+
+    /// Drops each standing claim whose worktree no longer exists, its top
+    /// holding no `.git`, committing `v5.WorktreeReleased` naming `removed`
+    /// for each: the claims it dropped. It blocks the calling thread, one
+    /// of the pool for blocking work.
+    pub fn drop_gone(&self) -> Result<Vec<Claim>> {
+        let _one = self.deciding.lock().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<Claim> = standing(&self.stores)?
+            .into_iter()
+            .filter(|c| std::fs::symlink_metadata(c.worktree.join(".git")).is_err())
+            .collect();
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        let events = gone
+            .iter()
+            .map(|c| {
+                Event::WorktreeReleased(v5::WorktreeReleased {
+                    worktree: v5::Path(c.worktree.to_string_lossy().into_owned()),
+                    socket: v5::Path(c.socket.to_string_lossy().into_owned()),
+                    why: v5::WorktreeReleasedWhy::Removed,
+                    released_at: self.stores.now(),
+                })
+            })
+            .collect();
+        self.stores.commit(&Drive::local(), events)?;
+        Ok(gone)
     }
 
     /// Ends the claim of `worktree` for `socket`, sent by `kernel`'s
