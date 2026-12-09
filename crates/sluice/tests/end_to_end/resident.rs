@@ -1121,6 +1121,52 @@ fn the_drives_store_beside_the_host_process() {
     });
 }
 
+/// Submission `id`'s delivery number, as its status in `dir` gives it.
+fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
+    let out = sluice_in(d, dir, &["status", &id.to_string(), "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    doc["delivery"]["number"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("#{id} gives no delivery number: {doc}"))
+}
+
+/// `sluices-outcomes-are-events-of-its-store@585ed9de9fae`, through the
+/// real `sluice host`: a landing from a worktree that names no drive is one
+/// `v4.Delivery` in `sluice_local`, under `<repository>:main:<id>:landed`;
+/// `sluice status <id> --json` gives its number, the same once the host
+/// process stops and starts again.
+#[test]
+fn a_landing_is_a_delivery_in_its_drives_store() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-store", POLICY);
+        let dir = d.session("a");
+        let id = queued_live(&d, &dir);
+        lands(&d, d.repo.dir(), id);
+        let before = delivery_number(&d, &dir, id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let again = delivery_number(&d, &dir, id);
+        assert_eq!(again, before, "the number stands across a restart");
+        host.stop();
+        ends(&d);
+        let events = drive_store_events(&d, "local");
+        let repository = events
+            .iter()
+            .find(|(name, _)| name == "v1.Submitted")
+            .and_then(|(_, args)| args["repository"].as_str())
+            .expect("the submission's event names its repository")
+            .to_owned();
+        let key = format!("{repository}:main:{id}:landed");
+        let deliveries: Vec<_> = events
+            .iter()
+            .filter(|(name, args)| name == "v4.Delivery" && args["key"] == key.as_str())
+            .collect();
+        assert_eq!(deliveries.len(), 1, "one delivery under {key}: {events:?}");
+    });
+}
+
 /// The main path of `sluice status`, through the real `sluice host`: with no
 /// host process running and `main` on origin holding a submission another host
 /// queued, which this host has never fetched, `sluice status <id> --json`
