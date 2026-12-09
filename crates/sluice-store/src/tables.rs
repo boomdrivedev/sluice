@@ -152,6 +152,18 @@ pub fn schema() -> Arc<Schema> {
     .build()
 }
 
+/// The schema of a store that sluice made before version 5: the tables of
+/// a branch's records, of previews and of asks, their materializers, and
+/// the four events of version 4.
+#[cfg(test)]
+pub(crate) fn schema_of_version_4() -> Arc<Schema> {
+    deliveries(asks(previews(
+        records(Schema::builder()),
+        Some(&PREVIEW_ASKS),
+    )))
+    .build()
+}
+
 /// The schema of a store that sluice made before version 4: the tables of
 /// a branch's records, of previews and of asks, and their materializers.
 #[cfg(test)]
