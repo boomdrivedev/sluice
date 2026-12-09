@@ -43,6 +43,8 @@ git -C "$repo" add -A
 git -C "$repo" commit -qm policy
 git -C "$repo" branch feature/y
 git -C "$repo" worktree add -q -b unit/x "$scratch/unit-x" main
+git -C "$repo" worktree add -q -b change/x "$scratch/change-x" main
+claimed=$scratch/change-x
 
 plain=$scratch/plain
 git init -q -b main "$plain"
@@ -137,6 +139,7 @@ cat >"$notes/current/sluice" <<EOF
 #!/bin/sh
 case \$PWD in
 "$plain"*) echo '{"protected":[],"pull_requests":[]}' ;;
+"$claimed"*) echo '{"protected":["feature/*","main"],"pull_requests":["main"],"submitter":{"branch":"change/x","socket":"/tmp/flume-501/host-0a1b2c3d4e.sock"}}' ;;
 *) echo '{"protected":["feature/*","main"],"pull_requests":["main"]}' ;;
 esac
 EOF
@@ -163,6 +166,16 @@ if printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/nu
   echo "ok    the session note names the protected branches, has sluice inbox run first and each outcome confirmed once acted on, has a submission watched from the background, under worktrunk submitted and waited on with wt submit, which removes the landed worktree, and says who submits an agent's work"
 else
   echo "FAIL  session note: ${out:-nothing}"
+  failures=$((failures + 1))
+fi
+out=$(run_note current "$claimed")
+context=$(printf '%s' "$out" | jq -er '.hookSpecificOutput.additionalContext' 2>/dev/null)
+# shellcheck disable=SC2016 # backticks are the text
+if printf '%s' "$context" | grep -q '`feature/\*`, `main` only move through it.*Before anything else, run `sluice inbox` once in your worktree.*Only the submitter at `/tmp/flume-501/host-0a1b2c3d4e.sock` submits `change/x`, this worktree'"'"'s branch: commit your work, and never submit it, by any command or script.*`sluice exec main -- <command>`.*`sluice exec main` once your work is committed' &&
+  ! printf '%s' "$context" | grep -q 'sluice submit\|wt submit\|sluice wait'; then
+  echo "ok    in a claimed worktree the note names its submitter, keeps the protected branches, sluice inbox and sluice exec, and names no submit or wait"
+else
+  echo "FAIL  the note in a claimed worktree: ${out:-nothing}"
   failures=$((failures + 1))
 fi
 out=$(run_note current "$plain")
