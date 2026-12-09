@@ -1027,7 +1027,15 @@ fn the_drives_store_beside_the_host_process() {
         lands(&d, d.repo.dir(), unnamed);
         stopped(&d);
         for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-            let events = drive_store_events(&d, drive);
+            let all = drive_store_events(&d, drive);
+            assert!(
+                all.iter().any(|(name, _)| name == "v4.Delivery"),
+                "{drive}: its outcome's delivery: {all:?}"
+            );
+            let events: Vec<_> = all
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("v1."))
+                .collect();
             let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(
                 names,
@@ -1046,6 +1054,89 @@ fn the_drives_store_beside_the_host_process() {
                 "{drive}"
             );
         }
+    });
+}
+
+/// Submission `id`'s delivery number, as its status in `dir` gives it.
+fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
+    let out = sluice_in(d, dir, &["status", &id.to_string(), "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    doc["delivery"]["number"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("#{id} gives no delivery number: {doc}"))
+}
+
+/// `sluices-outcomes-are-events-of-its-store`, through the real `sluice
+/// host`: a landing from a worktree that names no drive is one
+/// `v4.Delivery` in `sluice_local`, under `<repository>:main:<id>:landed`;
+/// `sluice status <id> --json` gives its number, the same once the host
+/// process stops and starts again.
+#[test]
+fn a_landing_is_a_delivery_in_its_drives_store() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-store", POLICY);
+        let dir = d.session("a");
+        let id = queued_live(&d, &dir);
+        lands(&d, d.repo.dir(), id);
+        let before = delivery_number(&d, &dir, id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let again = delivery_number(&d, &dir, id);
+        assert_eq!(again, before, "the number stands across a restart");
+        host.stop();
+        ends(&d);
+        let events = drive_store_events(&d, "local");
+        let repository = events
+            .iter()
+            .find(|(name, _)| name == "v1.Submitted")
+            .and_then(|(_, args)| args["repository"].as_str())
+            .expect("the submission's event names its repository")
+            .to_owned();
+        let key = format!("{repository}:main:{id}:landed");
+        let deliveries: Vec<_> = events
+            .iter()
+            .filter(|(name, args)| name == "v4.Delivery" && args["key"] == key.as_str())
+            .collect();
+        assert_eq!(deliveries.len(), 1, "one delivery under {key}: {events:?}");
+    });
+}
+
+/// `sluices-outcomes-are-events-of-its-store`, through the real `sluice
+/// host`: a landing submitted naming the drive `d1`, which no account's
+/// `host.toml` names, is read from that drive's store once the host process
+/// stops and starts again, before anything commits to it: `sluice inbox
+/// --json` in its worktree hands it over.
+#[test]
+fn a_drives_deliveries_are_read_after_the_host_starts_again() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-restart", POLICY);
+        let dir = d.session("a");
+        let id = submitted(sluice_in(
+            &d,
+            &dir,
+            &["submit", "main", "--no-wait", "--json", "--drive", "d1"],
+        ));
+        lands(&d, d.repo.dir(), id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let out = sluice_in(&d, &dir, &["inbox", "--json"]);
+        assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let ids: Vec<u64> = doc["outcomes"]
+            .as_array()
+            .expect("outcomes")
+            .iter()
+            .filter_map(|o| o["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [id], "{doc}");
+        assert_eq!(
+            doc["outcomes"][0]["delivery"]["key"],
+            format!("{id}:landed").as_str()
+        );
+        host.stop();
     });
 }
 
