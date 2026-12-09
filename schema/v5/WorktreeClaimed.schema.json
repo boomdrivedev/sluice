@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A worktree claimed",
+  "description": "A submitter claimed a worktree for its socket: from then on, sluice host takes a submission of the worktree only from the process serving that socket.",
+  "x-permission": "sluice.claim",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["worktree", "branch", "socket", "claimed_at"],
+  "properties": {
+    "worktree": {
+      "description": "The top of the worktree claimed, resolved through every link.",
+      "$ref": "shared.schema.json#/$defs/path"
+    },
+    "branch": {
+      "description": "The branch the claim gives, the worktree's branch.",
+      "$ref": "shared.schema.json#/$defs/branch"
+    },
+    "socket": {
+      "description": "The socket of the submitter that claims the worktree, its folder resolved through every link.",
+      "$ref": "shared.schema.json#/$defs/path"
+    },
+    "claimed_at": {
+      "description": "When sluice host took the claim.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "worktree": "/w/change--x",
+      "branch": "change/x",
+      "socket": "/tmp/flume-501/host-0a1b2c3d4e.sock",
+      "claimed_at": "2026-12-08T10:00:00Z"
+    },
+    {
+      "worktree": "/home/ada/places/shop/fix--checkout",
+      "branch": "change/checkout-totals",
+      "socket": "/tmp/flume-1000/host-9f8e7d6c5b.sock",
+      "claimed_at": "2026-12-08T10:02:41+01:00"
+    }
+  ]
+}

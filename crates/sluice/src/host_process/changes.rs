@@ -140,8 +140,17 @@ fn answered(submit: bool, output: Output) -> Answer {
     }
 }
 
-/// Make the change `request`. A panic of the change answers its words.
-pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
+/// Make the change `request`, sent by `kernel`'s sender. A submit that no
+/// `--status` reads is checked against the claims of worktrees first: one
+/// that names a claimed worktree or branch and does not come from its
+/// submitter runs nothing and is answered with the refusal, with no wait
+/// (`a-worktree-names-its-one-submitter`). A panic of the change answers
+/// its words.
+pub(crate) async fn answer(
+    hosting: &Arc<Hosting>,
+    request: Request,
+    kernel: &impl super::claims::Kernel,
+) -> Answer {
     let (folder, _, json) = parts(&request);
     let submit = matches!(request, Request::Submit { .. });
     let reads = is_read(&request);
@@ -149,6 +158,18 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
         Ok(r) => r,
         Err(words) => return answered(submit, failed(&words, json)),
     };
+    if let Request::Submit { submit: asked, .. } = &request {
+        if !asked.status {
+            if let Some(refused) = claimed(hosting, kernel, &folder, asked).await {
+                super::log(&format!(
+                    "sluice host: {}: refused {}",
+                    repository.display(),
+                    serde_json::to_string(&request).unwrap_or_default()
+                ));
+                return answered(true, refused);
+            }
+        }
+    }
     // One line for each change, which names what it made.
     super::log(&format!(
         "sluice host: {}: change {}",
@@ -191,6 +212,38 @@ pub(crate) async fn answer(hosting: &Arc<Hosting>, request: Request) -> Answer {
         task.wake();
     }
     made
+}
+
+/// The refusal of the submit `asked` from `folder`, sent by `kernel`'s
+/// sender, where it names a claim whose submitter did not send it, as
+/// [`super::claims::refusal`] gives it; none where it names no claim or
+/// its submitter sent it. The claims are read on the pool for blocking
+/// work; where they cannot be read, the submit is refused with the cause,
+/// since none can be checked.
+async fn claimed(
+    hosting: &Arc<Hosting>,
+    kernel: &impl super::claims::Kernel,
+    folder: &Path,
+    asked: &super::protocol::SubmitAsk,
+) -> Option<Output> {
+    let (claims, at, named) = (hosting.claims.clone(), folder.to_path_buf(), asked.clone());
+    let gathered = hosting
+        .connected
+        .core(move || {
+            claims
+                .standing_now()
+                .map(|standing| super::claims::gathered(&standing, &at, &named))
+        })
+        .await;
+    match gathered {
+        Ok(gathered) => {
+            super::claims::refusal(kernel, &gathered, asked.worktree.len() > 1, asked.json).await
+        }
+        Err(e) => Some(failed(
+            &format!("reading the claims of worktrees failed, so nothing was submitted: {e:#}"),
+            asked.json,
+        )),
+    }
 }
 
 /// What a change's call made.

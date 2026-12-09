@@ -1,11 +1,12 @@
-// Written by `weir schema gen` from versions 1, 2, 3 and 4 of the store's schema. Do not edit it by hand.
+// Written by `weir schema gen` from versions 1, 2, 3, 4 and 5 of the store's schema. Do not edit it by hand.
 #![allow(dead_code, missing_docs, clippy::all, clippy::pedantic, clippy::nursery)]
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 /// The number of each version of the schema, in order.
-pub const VERSIONS: &[u32] = &[1, 2, 3, 4];
+pub const VERSIONS: &[u32] = &[1, 2, 3, 4, 5];
 /// The name `v<N>.<Name>` of each event or body, by version and
 /// then by name.
 pub const NAMES: &[&str] = &[
@@ -24,6 +25,8 @@ pub const NAMES: &[&str] = &[
     "v4.Delivery",
     "v4.Handover",
     "v4.Known",
+    "v5.WorktreeClaimed",
+    "v5.WorktreeReleased",
 ];
 /// The text of each version's files.
 const SCHEMA: &[::weir_instance::Version<'static>] = &[
@@ -31,6 +34,7 @@ const SCHEMA: &[::weir_instance::Version<'static>] = &[
     v2::SCHEMA,
     v3::SCHEMA,
     v4::SCHEMA,
+    v5::SCHEMA,
 ];
 /// Holds `args` to the file of `name`, `v<N>.<Name>`, as weir's one
 /// check does: every limit and format of the file, with the
@@ -60,6 +64,8 @@ pub enum Event {
     Delivery(v4::Delivery),
     Handover(v4::Handover),
     Known(v4::Known),
+    WorktreeClaimed(v5::WorktreeClaimed),
+    WorktreeReleased(v5::WorktreeReleased),
 }
 impl ::std::convert::From<v1::Blamed> for Event {
     fn from(event: v1::Blamed) -> Self {
@@ -136,6 +142,16 @@ impl ::std::convert::From<v4::Known> for Event {
         Event::Known(event)
     }
 }
+impl ::std::convert::From<v5::WorktreeClaimed> for Event {
+    fn from(event: v5::WorktreeClaimed) -> Self {
+        Event::WorktreeClaimed(event)
+    }
+}
+impl ::std::convert::From<v5::WorktreeReleased> for Event {
+    fn from(event: v5::WorktreeReleased) -> Self {
+        Event::WorktreeReleased(event)
+    }
+}
 impl Event {
     /// The name `v<N>.<Name>` of each event, by version and then by
     /// name.
@@ -158,6 +174,8 @@ impl Event {
             Event::Delivery(_) => "v4.Delivery",
             Event::Handover(_) => "v4.Handover",
             Event::Known(_) => "v4.Known",
+            Event::WorktreeClaimed(_) => "v5.WorktreeClaimed",
+            Event::WorktreeReleased(_) => "v5.WorktreeReleased",
         }
     }
     /// The number of the event's version.
@@ -178,6 +196,8 @@ impl Event {
             Event::Delivery(_) => 4,
             Event::Handover(_) => 4,
             Event::Known(_) => 4,
+            Event::WorktreeClaimed(_) => 5,
+            Event::WorktreeReleased(_) => 5,
         }
     }
     /// The event's arguments, the JSON its type writes: null where
@@ -199,6 +219,8 @@ impl Event {
             Event::Delivery(event) => ::serde_json::to_value(event),
             Event::Handover(event) => ::serde_json::to_value(event),
             Event::Known(event) => ::serde_json::to_value(event),
+            Event::WorktreeClaimed(event) => ::serde_json::to_value(event),
+            Event::WorktreeReleased(event) => ::serde_json::to_value(event),
         };
         written.unwrap_or(::serde_json::Value::Null)
     }
@@ -279,6 +301,16 @@ impl Event {
             "v4.Known" => {
                 ::serde_json::from_value(args).map(Event::Known).map_err(|_| unread())
             }
+            "v5.WorktreeClaimed" => {
+                ::serde_json::from_value(args)
+                    .map(Event::WorktreeClaimed)
+                    .map_err(|_| unread())
+            }
+            "v5.WorktreeReleased" => {
+                ::serde_json::from_value(args)
+                    .map(Event::WorktreeReleased)
+                    .map_err(|_| unread())
+            }
             _ => {
                 Err(::weir_instance::Refused::Unknown {
                     name: name.to_string(),
@@ -339,6 +371,12 @@ impl Event {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
                 Event::Known(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::WorktreeClaimed(event) => {
+                    ::livestore_schema::EventInput::from(event.clone())
+                }
+                Event::WorktreeReleased(event) => {
                     ::livestore_schema::EventInput::from(event.clone())
                 }
             },

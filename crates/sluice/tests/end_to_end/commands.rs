@@ -1004,7 +1004,11 @@ mod previews {
     /// Commits `events` to `d`'s store of `d1`, which no host process
     /// holds.
     fn commit(d: &OnDisk, events: Vec<Event>) {
-        let stores = Stores::new(&d.state.join("sluice/host"), d.kit().tasks());
+        let stores = Stores::new(
+            &d.state.join("sluice/host"),
+            d.kit().tasks(),
+            sluice_store::drive::SPOKEN,
+        );
         stores.commit(&Drive::named("d1"), events).unwrap();
         tokio::runtime::Handle::current().block_on(stores.shut());
     }

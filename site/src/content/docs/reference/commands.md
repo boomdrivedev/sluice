@@ -174,6 +174,64 @@ runner can't be asked, its toolchain failing for one, the submission is
 taken with a warning saying why, and `--json --no-wait` carries it as
 `warnings`.
 
+## A worktree's submitter
+
+A submitter is a program that serves its own socket and submits a
+worktree's work for the agents in it, as `flume host` does for each of
+its worktrees. It claims the worktree with one line on `sluice host`'s
+socket, after its hello:
+
+```json
+{"ask":"claim","worktree":"/w/change--x","branch":"change/x","socket":"/tmp/flume-501/host-0a1b2c3d4e.sock"}
+```
+
+`sluice host` opens a connection to that socket and closes it having
+written nothing. It takes the claim only when the operating system
+reports that the process serving the socket is the process that sent the
+claim, and answers `"ok"`. Otherwise it answers `{"error": …}` with
+words that say what failed. The folder is no worktree's top, a claim for
+another socket holds the worktree, no process serves the socket, or the
+sender doesn't serve it. A claim from the socket that already holds the
+worktree gives it its new branch. A submitter listens on its own socket:
+where a service manager listens on it, the operating system reports the
+service manager, and no claim from the submitter is taken.
+
+The submitter ends its claim with:
+
+```json
+{"ask":"release-claim","worktree":"/w/change--x","socket":"/tmp/flume-501/host-0a1b2c3d4e.sock"}
+```
+
+`sluice host` takes it from the process serving that socket alone. It
+drops by itself the claim of a worktree that's been removed. A claim is
+kept in `sluice host`'s state for this host
+([the drive's store](/sluice/reference/state/#the-drives-store)), and no
+file in the worktree and no setting of git holds it.
+
+While a claim stands, `sluice host` takes a submission from the claimed
+worktree only from the process serving the claim's socket. So it takes
+one that names the worktree with `--worktree`, from any folder, or names
+its branch with `--head`. Any other submits nothing, however it's run,
+by `sluice submit`, `wt submit` or a script, and exits `7`:
+
+```console
+$ sluice submit main
+refused: only the submitter at /tmp/flume-501/host-0a1b2c3d4e.sock submits change/x, from /w/change--x; nothing was submitted
+```
+
+Where no process serves the socket, the refusal adds `, and no process
+serves /tmp/flume-501/host-0a1b2c3d4e.sock now`. It names no command to
+run. Of several worktrees submitted as one act, none is queued, and a
+line names each claim refused. Under `--json`, the error document is of
+kind `claimed`, with an empty `next` and a `submitter` naming the
+socket, the worktree and the branch. `sluice submit --check` and
+`sluice submit --status` are reads, and stay open to every caller. A
+worktree that no claim names submits as before.
+
+`sluice host` records a claim only where its state speaks version 5 of
+its schema. A sluice that doesn't refuses each claim with words naming
+version 5, and records nothing.
+
 ## Submitting several worktrees as one act
 
 `--worktree` given more than once submits each worktree's head to the
@@ -1928,6 +1986,7 @@ not start afresh within seventy seconds.
 | `4` | withdrawn, and none of its work landed |
 | `5` | `sluice wait --timeout` ran out; the submission stays queued |
 | `6` | the forge refused its landing: held, with the forge's words, and pushed again at each round until the forge takes it or one of its submissions is withdrawn ([above](#a-landing-the-forge-refused)). Under `--json`, the submission's record carries `refused`, the forge's `words` and `at` |
+| `7` | refused: the worktree or the branch is claimed, and only its submitter submits it; nothing was submitted ([above](#a-worktrees-submitter)). Under `--json`, the error is of kind `claimed` |
 | `130` | stopped with Ctrl-C; the submission stays queued |
 
 A submission has landed once its branch holds its work, and nothing that

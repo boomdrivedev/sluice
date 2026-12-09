@@ -30,6 +30,12 @@ everything queued ahead of it and lands it only if that combination passes.
   in CI in your worktree, or drop it from the branch's policy in the same
   submission, and submit again; if neither is your change to make, tell the
   user.
+- In a worktree a submitter claimed, the session's note names the
+  submitter's socket and the worktree's branch. There you commit your work,
+  and the submitter submits it: never submit it yourself, by any command or
+  script. sluice refuses any other submission from that worktree, or one
+  that names it or its branch from elsewhere, and exits `7`: nothing was
+  submitted.
 
 Which branches sluice manages: `sluice overview` lists the branches with a
 queue; the policy's `[branches."<pattern>"]` tables are the whole list.
@@ -78,6 +84,7 @@ submission was blamed), `2` a conflict or a refusal, `3` sluice itself
 failed and the submission has not landed, or it could not read the forge
 for five minutes and whether it landed is not known (the cause is on
 stderr), `4` withdrawn, `5` still waiting (`sluice wait --timeout` ran out),
+`7` refused in a claimed worktree (only its submitter submits it),
 `130` stopped with Ctrl-C (the submission stays queued).
 
 A waiting submit or `sluice wait` reads again through a forge's 5xx

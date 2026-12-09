@@ -1044,7 +1044,11 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
         folder.display(),
         host_logs(d)
     );
-    let stores = sluice_store::drive::Stores::new(&d.state.join("sluice/host"), d.kit().tasks());
+    let stores = sluice_store::drive::Stores::new(
+        &d.state.join("sluice/host"),
+        d.kit().tasks(),
+        sluice_store::drive::SPOKEN,
+    );
     let events = stores
         .events(&sluice_store::drive::Drive::named(drive))
         .expect("the drive's store opens and its events read");
@@ -1769,6 +1773,80 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
         assert!(
             took < sluice::host_process::watch::DEBOUNCE + Duration::from_secs(2),
             "{took:?}"
+        );
+    });
+}
+
+/// A submitter's claim through the real `sluice host`, whose store does not
+/// speak version 5 while the cloud's pin does not mark it
+/// (`a-worktree-names-its-one-submitter`; design.md of
+/// `a-worktree-refuses-a-submission-from-any-but-its-named-submitter`,
+/// decision 2): the test serves a socket `S` and claims the worktree `W` on
+/// `change/x` for it; `sluice host` answers with the store's refusal naming
+/// `v5.WorktreeClaimed` and version 5, and records nothing; nothing under
+/// `W` and no setting of its git names `S`; and a submit in `W` is queued
+/// as before. Each step that needs a claim recorded runs through the
+/// binary in sluice's change `every-host-records-each-worktrees-claim`.
+#[test]
+fn a_claim_the_store_does_not_speak_records_nothing() {
+    use sluice::host_process::protocol::{Answer, Request};
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "claims", POLICY);
+        let w = kit.state().join("change--x");
+        let at = w.to_str().unwrap();
+        d.repo
+            .git(&["worktree", "add", "-q", "-b", "change/x", at, "main"]);
+        std::fs::write(w.join("x.txt"), "x").unwrap();
+        d.repo.git(&["-C", at, "add", "-A"]);
+        d.repo.git(&["-C", at, "commit", "-q", "-m", "x"]);
+        queued_live(&d, &d.session("a"));
+
+        let sockets = kit.state().join("sockets");
+        std::fs::create_dir_all(&sockets).unwrap();
+        let s = std::fs::canonicalize(&sockets).unwrap().join("s.sock");
+        let _served = std::os::unix::net::UnixListener::bind(&s).unwrap();
+        let mut host = d
+            .client(d.repo.dir())
+            .answering()
+            .unwrap()
+            .expect("the host process the submit started");
+        let answer = host
+            .ask(&Request::Claim {
+                worktree: std::fs::canonicalize(&w).unwrap(),
+                branch: "change/x".into(),
+                socket: s.clone(),
+            })
+            .unwrap();
+        let Answer::Error(words) = answer else {
+            panic!("a claim the store does not speak is refused: {answer:?}");
+        };
+        assert!(
+            words.contains("v5.WorktreeClaimed") && words.contains("version 5"),
+            "{words}"
+        );
+
+        let named = s.to_string_lossy().into_owned();
+        let mut folders = vec![w.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                    assert!(!text.contains(&named), "{} names {named}", path.display());
+                }
+            }
+        }
+        let config = d.repo.git(&["-C", at, "config", "--list"]);
+        assert!(!config.contains(&named), "{config}");
+
+        queued_live(&d, &w);
+        stopped(&d);
+        let events = drive_store_events(&d, "local");
+        assert!(
+            events.iter().all(|(name, _)| !name.starts_with("v5.")),
+            "{events:?}"
         );
     });
 }
