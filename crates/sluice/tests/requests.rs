@@ -4447,6 +4447,33 @@ impl OnGitHub {
         serde_json::from_str::<Value>(&out).unwrap()["delivery"].clone()
     }
 
+    /// The hand-overs and confirmations of the outcome on `main` under
+    /// `key`, as `sluice_local` holds them: each event's name, its way where
+    /// it has one, and its reader as sluice prints it.
+    fn store_acts(&self, key: &str) -> Vec<(String, String, String)> {
+        self.f
+            .world
+            .store_events("local")
+            .into_iter()
+            .filter(|n| {
+                n.event.args["key"].as_str().is_some_and(|k| {
+                    sluice_core::deliveries::StoreKey::read(k)
+                        .is_some_and(|k| k.branch == "main" && k.printed() == key)
+                })
+            })
+            .filter(|n| n.event.name != "Delivery")
+            .map(|n| {
+                let reader = n.event.args["reader"].as_str().unwrap_or_default();
+                (
+                    n.event.name.clone(),
+                    n.event.args["by"].as_str().unwrap_or_default().to_string(),
+                    sluice_core::deliveries::StoreReader::read(reader)
+                        .map_or_else(|| reader.to_string(), |r| r.work),
+                )
+            })
+            .collect()
+    }
+
     /// The log's lines of `event` naming submission `id`.
     fn logged(&self, event: &str, id: &Value) -> Vec<Value> {
         self.log()
@@ -4555,12 +4582,14 @@ fn landed_and_merged_by_landing() {
 
 /// A request's landing is posted, and a post that fails: the driver's post
 /// of a request's outcome is a hand-over by `pull-request` to `pull/<n>`
-/// that confirms on receipt, so a landing posted is done, with its
-/// hand-over and its confirmation logged, and no inbox in a worktree on the
-/// request's head branch gives it; a blame whose post GitHub refuses stays
-/// owed to the request with no hand-over
+/// that confirms on receipt, committed with the request's confirmation to
+/// the store in one add, so a landing posted is done, the host's log
+/// saying where it reached and who confirmed it, and no inbox in a worktree
+/// on the request's head branch gives it; a blame whose post GitHub
+/// refuses stays owed to the request with no hand-over
 /// (`a-hand-over-confirms-nothing-by-itself`,
-/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`).
+/// `an-outcome-is-owed-to-the-entrys-work-until-its-reader-confirms`,
+/// `sluices-outcomes-are-events-of-its-store`).
 #[test]
 fn a_requests_post_confirms_its_outcome_on_receipt() {
     support::in_kit(|kit| {
@@ -4572,18 +4601,34 @@ fn a_requests_post_confirms_its_outcome_on_receipt() {
         let id = g.of(n)[0]["id"].clone();
         let key = format!("{id}:landed");
         let reader = format!("pull/{n}");
-        g.step_until("posted", |g| !g.logged("handed", &id).is_empty());
+        g.step_until("posted", |g| !g.store_acts(&key).is_empty());
         let delivery = g.delivery(&id);
         assert_eq!(delivery["key"], key.as_str(), "{delivery}");
         assert_eq!(delivery["state"], "done", "{delivery}");
-        let handed = g.logged("handed", &id);
-        assert_eq!(handed.len(), 1, "{handed:?}");
-        assert_eq!(handed[0]["by"], "pull-request");
-        assert_eq!(handed[0]["to"], reader.as_str());
-        let confirmed = g.logged("confirmed", &id);
-        assert_eq!(confirmed.len(), 1, "{confirmed:?}");
-        assert_eq!(confirmed[0]["reader"], reader.as_str());
-        assert_eq!(confirmed[0]["by"], "pull-request");
+        let acts = g.store_acts(&key);
+        let names: Vec<&str> = acts.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(names, ["Handover", "Confirmation"], "{acts:?}");
+        assert_eq!(
+            (acts[0].1.as_str(), acts[0].2.as_str()),
+            ("pull-request", reader.as_str())
+        );
+        assert_eq!(acts[1].2, reader);
+        let said = g.f.world.said().join("\n");
+        assert!(
+            said.contains(&format!(
+                "{key}: handed over by pull-request, reaching {reader}"
+            )),
+            "{said}"
+        );
+        assert!(
+            said.contains(&format!("{key}: confirmed for {reader} by pull-request")),
+            "{said}"
+        );
+        assert!(
+            g.logged("handed", &id).is_empty(),
+            "the branch's log holds none"
+        );
+        assert!(g.logged("confirmed", &id).is_empty());
         g.f.world.session("unit/delivered", "unit/delivered", &head);
         let (code, out) = g.sluice(&["inbox", "--worktree", "unit/delivered", "--json"]);
         assert_eq!(code, 0, "{out}");
@@ -4616,7 +4661,8 @@ fn a_requests_post_confirms_its_outcome_on_receipt() {
         );
         assert_eq!(delivery["state"], "owed", "{delivery}");
         assert_eq!(delivery["handed"], serde_json::json!([]), "{delivery}");
-        assert!(g.logged("handed", &id).is_empty());
+        let key = format!("{id}:failed");
+        assert!(g.store_acts(&key).is_empty(), "{:?}", g.store_acts(&key));
     });
 }
 
