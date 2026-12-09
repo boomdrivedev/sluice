@@ -33,11 +33,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
+use serde_json::json;
 use sluice_store::drive::{Drive, Stores};
 use sluice_store::events::v5;
 use sluice_store::written::Event;
 use tokio::net::UnixStream;
 use weir_resident::tasks::Tasks as Resident;
+
+use super::protocol::{Output, SubmitAsk};
+use crate::told::{self, Kind};
 
 /// How long `sluice host` waits for a connection to a claimed socket.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(2);
@@ -218,6 +222,135 @@ pub fn folder_resolved(path: &Path) -> PathBuf {
             .unwrap_or_else(|_| path.to_path_buf()),
         _ => path.to_path_buf(),
     }
+}
+
+/// The top of the worktree that holds `folder`, resolved through every
+/// link: the nearest folder from it up that holds `.git`.
+fn worktree_top(folder: &Path) -> Option<PathBuf> {
+    resolved(folder)
+        .ancestors()
+        .find(|at| std::fs::symlink_metadata(at.join(".git")).is_ok())
+        .map(Path::to_path_buf)
+}
+
+/// The common git directory of the repository that holds `folder`, as gix
+/// finds it, resolved through every link.
+fn common_dir(folder: &Path) -> Option<PathBuf> {
+    let repo = gix::discover(folder).ok()?;
+    std::fs::canonicalize(repo.common_dir()).ok()
+}
+
+/// The standing claims that a submit from `folder` names, among
+/// `standing` (design.md, decision 4): the claim of the worktree that holds
+/// `folder`, whatever the submit names; the claim of each worktree it
+/// names with `--worktree`, resolved from `folder` as the submit resolves
+/// it; and with `--head`, each claim of that branch whose worktree is one
+/// of the repository's that holds `folder`, read with gix, so a branch of
+/// the same name in another repository is not taken for it. Each path is
+/// compared resolved through every link. A `--status`, a read, names none.
+pub fn gathered(standing: &[Claim], folder: &Path, submit: &SubmitAsk) -> Vec<Claim> {
+    if submit.status || standing.is_empty() {
+        return Vec::new();
+    }
+    let mut tops: Vec<PathBuf> = worktree_top(folder).into_iter().collect();
+    for named in &submit.worktree {
+        let named = Path::new(named);
+        let at = match named.is_absolute() {
+            true => named.to_path_buf(),
+            false => folder.join(named),
+        };
+        tops.extend(worktree_top(&at));
+    }
+    let mut gathered: Vec<Claim> = Vec::new();
+    let mut take = |claim: &Claim| {
+        if !gathered.contains(claim) {
+            gathered.push(claim.clone());
+        }
+    };
+    for top in &tops {
+        standing
+            .iter()
+            .filter(|c| &c.worktree == top)
+            .for_each(&mut take);
+    }
+    if let Some(head) = &submit.head {
+        let ours = common_dir(folder);
+        standing
+            .iter()
+            .filter(|c| &c.branch == head)
+            .filter(|c| ours.is_some() && common_dir(&c.worktree) == ours)
+            .for_each(&mut take);
+    }
+    gathered
+}
+
+/// The refusal of a submit that names the claims `gathered`, sent by
+/// `kernel`'s sender, as `sluice submit` prints it, with `json` its error
+/// document; or none where the sender serves the socket of every claim
+/// gathered, which takes the submit as any other. Each claim's socket is
+/// compared with the sender while every connection opened to them is open.
+/// The refusal names each claim refused, a line for each, and exits
+/// [`crate::CLAIMED`]; its document is of kind `claimed`, with no next
+/// step, `submitter` naming the first claim refused, and under several
+/// worktrees `worktrees`, as a group's refusal names them.
+pub async fn refusal(
+    kernel: &impl Kernel,
+    gathered: &[Claim],
+    several: bool,
+    json: bool,
+) -> Option<Output> {
+    let mut held = Vec::new();
+    let mut refused: Vec<(&Claim, Sent)> = Vec::new();
+    for claim in gathered {
+        match sent(kernel, &claim.socket).await {
+            Sent::Serves(open) => held.push(open),
+            other => refused.push((claim, other)),
+        }
+    }
+    drop(held);
+    let (first, _) = refused.first()?;
+    let lines: Vec<String> = refused
+        .iter()
+        .map(|(claim, sent)| {
+            let socket = claim.socket.display();
+            let unserved = match sent {
+                Sent::Unserved => format!(", and no process serves {socket} now"),
+                _ => String::new(),
+            };
+            format!(
+                "refused: only the submitter at {socket} submits {}, from {}; nothing was submitted{unserved}",
+                claim.branch,
+                claim.worktree.display()
+            )
+        })
+        .collect();
+    let stdout = match json {
+        true => {
+            let message: Vec<&str> = lines
+                .iter()
+                .map(|line| line.strip_prefix("refused: ").unwrap_or(line))
+                .collect();
+            let mut doc = told::document(Kind::Claimed, &message.join("\n"), &[]);
+            doc["error"]["submitter"] = json!({
+                "socket": first.socket,
+                "worktree": first.worktree,
+                "branch": first.branch,
+            });
+            if several {
+                let worktrees: Vec<&Path> =
+                    refused.iter().map(|(c, _)| c.worktree.as_path()).collect();
+                doc["error"]["worktrees"] = json!(worktrees);
+            }
+            format!("{}\n", crate::json::line(&doc))
+        }
+        false => lines.iter().map(|line| format!("{line}\n")).collect(),
+    };
+    Some(Output {
+        stdout,
+        stderr: Vec::new(),
+        code: crate::CLAIMED,
+        pass: None,
+    })
 }
 
 /// The claims of the host process: each decided over the kernel's reports
@@ -460,6 +593,242 @@ pub(crate) mod tests {
     /// The claims that stand in `claims`' store.
     pub(crate) async fn held(kit: &Kit, claims: &Claims) -> Vec<Claim> {
         claims.standing(kit.tasks()).await.unwrap()
+    }
+
+    /// A submit of `branch` from its folder, naming `worktree` and `head`
+    /// as given.
+    fn submit(worktree: &[&str], head: Option<&str>) -> SubmitAsk {
+        SubmitAsk {
+            branch: "main".into(),
+            after: Vec::new(),
+            priority: 0,
+            no_wait: true,
+            subject: Vec::new(),
+            drive: None,
+            head: head.map(str::to_owned),
+            status: false,
+            worktree: worktree.iter().map(|w| w.to_string()).collect(),
+            json: false,
+            confirm: false,
+            confirm_landing: false,
+        }
+    }
+
+    /// The claim of `worktree` on `branch` for `socket`.
+    fn claim_of(worktree: &Path, branch: &str, socket: &Path) -> Claim {
+        Claim {
+            worktree: worktree.to_path_buf(),
+            branch: branch.into(),
+            socket: socket.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn a_submit_from_a_claimed_worktree_gathers_its_claim_whatever_it_names() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, a) = (worktree(&kit, "change--x"), worktree(&kit, "unit--a"));
+            let inside = w.join("src");
+            std::fs::create_dir_all(&inside).unwrap();
+            let claimed = claim_of(&w, "change/x", &socket(&kit, "s.sock"));
+            let standing = [claimed.clone()];
+            let a = a.to_string_lossy().into_owned();
+            for names in [
+                submit(&[], None),
+                submit(&[a.as_str()], None),
+                submit(&[], Some("unit/a")),
+            ] {
+                assert_eq!(
+                    gathered(&standing, &inside, &names),
+                    std::slice::from_ref(&claimed)
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_submit_naming_a_claimed_worktree_gathers_its_claim() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, a) = (worktree(&kit, "change--x"), worktree(&kit, "unit--a"));
+            let claimed = claim_of(&w, "change/x", &socket(&kit, "s.sock"));
+            let standing = [claimed.clone()];
+            assert_eq!(
+                gathered(&standing, &a, &submit(&["../change--x"], None)),
+                std::slice::from_ref(&claimed)
+            );
+            let both = submit(&[".", w.to_str().unwrap()], None);
+            assert_eq!(gathered(&standing, &a, &both), [claimed]);
+        });
+    }
+
+    #[test]
+    fn a_submit_of_a_head_gathers_the_claim_of_that_branch_in_its_repository_alone() {
+        kit::run(Setup::default(), |kit| async move {
+            let ours = crate::scratch_repo::ScratchRepo::new(kit.state(), "ours");
+            let theirs = crate::scratch_repo::ScratchRepo::new(kit.state(), "theirs");
+            // A worktree of ours on change/x, linked as git links one.
+            let admin = ours.git_dir().join("worktrees").join("x");
+            let linked = kit.state().join("ours--x");
+            std::fs::create_dir_all(&admin).unwrap();
+            std::fs::create_dir_all(&linked).unwrap();
+            std::fs::write(admin.join("HEAD"), "ref: refs/heads/change/x\n").unwrap();
+            std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+            std::fs::write(
+                admin.join("gitdir"),
+                format!("{}\n", linked.join(".git").display()),
+            )
+            .unwrap();
+            std::fs::write(
+                linked.join(".git"),
+                format!("gitdir: {}\n", admin.display()),
+            )
+            .unwrap();
+            let s = socket(&kit, "s.sock");
+            let in_ours = claim_of(&std::fs::canonicalize(&linked).unwrap(), "change/x", &s);
+            let in_theirs = claim_of(
+                &std::fs::canonicalize(theirs.path()).unwrap(),
+                "change/x",
+                &s,
+            );
+            let standing = [in_ours.clone(), in_theirs];
+            assert_eq!(
+                gathered(&standing, ours.path(), &submit(&[], Some("change/x"))),
+                [in_ours]
+            );
+            assert_eq!(
+                gathered(&standing, ours.path(), &submit(&[], Some("change/y"))),
+                []
+            );
+        });
+    }
+
+    #[test]
+    fn a_submit_from_an_unclaimed_worktree_gathers_nothing() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, a) = (worktree(&kit, "change--x"), worktree(&kit, "unit--a"));
+            let standing = [claim_of(&w, "change/x", &socket(&kit, "s.sock"))];
+            assert_eq!(gathered(&standing, &a, &submit(&[], None)), []);
+            // A `--status` is a read, and names no claim.
+            let status = SubmitAsk {
+                status: true,
+                ..submit(&[], None)
+            };
+            assert_eq!(gathered(&standing, &w, &status), []);
+        });
+    }
+
+    #[test]
+    fn a_submit_by_the_submitter_is_taken() {
+        kit::run(Setup::default(), |kit| async move {
+            let s = socket(&kit, "s.sock");
+            let claimed = [claim_of(&worktree(&kit, "change--x"), "change/x", &s)];
+            let kernel = Fake::sent_by(7, &[(&s, 7)]);
+            assert_eq!(refusal(&kernel, &claimed, false, false).await, None);
+            assert_eq!(refusal(&kernel, &[], false, false).await, None);
+        });
+    }
+
+    #[test]
+    fn a_submit_refused_names_the_worktree_branch_and_socket() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, s) = (worktree(&kit, "change--x"), socket(&kit, "s.sock"));
+            let claimed = [claim_of(&w, "change/x", &s)];
+            let kernel = Fake::sent_by(8, &[(&s, 7)]);
+            let refused = refusal(&kernel, &claimed, false, false).await.unwrap();
+            assert_eq!(
+                refused.stdout,
+                format!(
+                    "refused: only the submitter at {} submits change/x, from {}; nothing was submitted\n",
+                    s.display(),
+                    w.display()
+                )
+            );
+            assert_eq!(refused.code, crate::CLAIMED);
+            assert_eq!(refused.code, 7);
+        });
+    }
+
+    #[test]
+    fn a_submit_refused_where_no_process_serves_says_so() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, s) = (worktree(&kit, "change--x"), socket(&kit, "s.sock"));
+            let claimed = [claim_of(&w, "change/x", &s)];
+            let refused = refusal(&Fake::sent_by(8, &[]), &claimed, false, false)
+                .await
+                .unwrap();
+            assert!(
+                refused.stdout.ends_with(&format!(
+                    "; nothing was submitted, and no process serves {} now\n",
+                    s.display()
+                )),
+                "{}",
+                refused.stdout
+            );
+        });
+    }
+
+    #[test]
+    fn a_submit_of_several_worktrees_refused_names_each_claim() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, v) = (worktree(&kit, "change--x"), worktree(&kit, "change--y"));
+            let (s, t) = (socket(&kit, "s.sock"), socket(&kit, "t.sock"));
+            let claimed = [claim_of(&w, "change/x", &s), claim_of(&v, "change/y", &t)];
+            let refused = refusal(
+                &Fake::sent_by(8, &[(&s, 7), (&t, 9)]),
+                &claimed,
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+            let lines: Vec<&str> = refused.stdout.lines().collect();
+            assert_eq!(lines.len(), 2, "{}", refused.stdout);
+            assert!(lines[0].contains(&format!(
+                "{} submits change/x, from {}",
+                s.display(),
+                w.display()
+            )));
+            assert!(lines[1].contains(&format!(
+                "{} submits change/y, from {}",
+                t.display(),
+                v.display()
+            )));
+            // One claim the sender serves and one it does not: the act is
+            // refused, naming the one.
+            let one = refusal(
+                &Fake::sent_by(7, &[(&s, 7), (&t, 9)]),
+                &claimed,
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+            assert_eq!(one.stdout.lines().count(), 1);
+            assert!(one.stdout.contains("change/y"));
+        });
+    }
+
+    #[test]
+    fn a_submit_refused_under_json_is_of_kind_claimed() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, v) = (worktree(&kit, "change--x"), worktree(&kit, "change--y"));
+            let s = socket(&kit, "s.sock");
+            let claimed = [claim_of(&w, "change/x", &s), claim_of(&v, "change/y", &s)];
+            let kernel = Fake::sent_by(8, &[(&s, 7)]);
+            let one = refusal(&kernel, &claimed[..1], false, true).await.unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&one.stdout).unwrap();
+            assert_eq!(doc["error"]["kind"], "claimed");
+            assert_eq!(doc["error"]["next"], json!([]));
+            assert_eq!(
+                doc["error"]["submitter"],
+                json!({"socket": s, "worktree": w, "branch": "change/x"})
+            );
+            assert!(doc["error"].get("worktrees").is_none());
+            assert_eq!(one.code, 7);
+            let several = refusal(&kernel, &claimed, true, true).await.unwrap();
+            let doc: serde_json::Value = serde_json::from_str(&several.stdout).unwrap();
+            assert_eq!(doc["error"]["worktrees"], json!([w, v]));
+            assert_eq!(doc["error"]["submitter"]["branch"], "change/x");
+        });
     }
 
     #[test]

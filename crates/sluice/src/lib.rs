@@ -74,6 +74,10 @@ pub const WAITING: i32 = 5;
 /// as a failure ([`FAILED`])
 /// (`a-landing-the-forge-refused-is-held-with-its-words-for-its-submitters`).
 pub const REFUSED: i32 = 6;
+/// A submission of a claimed worktree or branch that did not come from its
+/// submitter: nothing was submitted, and only the submitter at the claim's
+/// socket submits that branch (`a-worktree-names-its-one-submitter`).
+pub const CLAIMED: i32 = 7;
 /// How long a waiting submit or `sluice wait` gives each call to a remote,
 /// tried again under the retry policy through a forge's 5xx answers and
 /// whatever else the remote never judged, before it says it could not read
