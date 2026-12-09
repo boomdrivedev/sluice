@@ -70,9 +70,9 @@ status SHALL read it there.
   `sluice confirm 12:landed` run in `unit-a`'s worktree; and `sluice
   outcomes --json` runs again
 - **THEN** each `sluice outcomes --json` gives 12's landing with its
-  `delivery`'s key `12:landed`, and a `position` at its delivery's
-  `number`; `sluice outcomes --after <position> --json` gives no
-  outcome; the inbox hands 12's landing over; the confirm exits 0;
+  `delivery`'s key `12:landed`, the first with a `position` at its
+  delivery's `number`; `sluice outcomes --after <position> --json`
+  gives no outcome; the inbox hands 12's landing over; the confirm exits 0;
   `sluice inbox --json` there then gives no outcome; `sluice status 12
   --json` gives its `delivery` with `state` `done`; and `sluice_local`
   holds, under `<repository>:main:12:landed`, one `v4.Delivery`, a
