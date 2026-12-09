@@ -381,6 +381,10 @@ in
   # no nix daemon, so every host evaluates the flake against the inputs
   # the lock pins.
   env.SLUICE_FLAKE_INPUTS = builtins.toJSON (import ./nix/inputs.nix { }).paths;
+  # And each git source of Cargo.lock at the revision it names
+  # (nix/git-trees.nix), by its tree's store path, so nix:typecheck holds
+  # each git crate's hash in nix/git-crates.nix to its tree in the same way.
+  env.SLUICE_GIT_TREES = builtins.toJSON (import ./nix/git-trees.nix { });
 
   env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers-chromium}";
 
