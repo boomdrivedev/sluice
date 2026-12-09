@@ -512,22 +512,26 @@ impl Sluice<'_> {
                     continue;
                 }
             };
+            // Each delivery under a key given, confirmed in the store's
+            // order, so a later one confirmed passes no earlier one before
+            // that one's own confirmation.
             let held = weir_delivery::read_after(&events, 0, None)
                 .map_err(|refused| anyhow!("reading {}: {refused}", store_name(drive)))?
                 .deliveries;
-            for key in keys {
-                let under: Vec<(StoreKey, &Numbered<weir_delivery::Delivery>)> = held
-                    .iter()
-                    .filter_map(|d| Some((StoreKey::read(d.event.key().as_str())?, d)))
-                    .filter(|(k, _)| k.repository == repository && k.printed() == *key)
-                    .collect();
-                for (k, d) in under {
-                    let answer = self.confirm_one(&store, &k, &d.event, who, &now)?;
-                    match answered.get(key.as_str()) {
-                        Some(was) if was.rank() >= answer.rank() => {}
-                        _ => {
-                            answered.insert(key, answer);
-                        }
+            let under: Vec<(&String, StoreKey, &Numbered<weir_delivery::Delivery>)> = held
+                .iter()
+                .filter_map(|d| {
+                    let k = StoreKey::read(d.event.key().as_str())?;
+                    let key = keys.iter().find(|key| k.printed() == **key)?;
+                    (k.repository == repository).then_some((key, k, d))
+                })
+                .collect();
+            for (key, k, d) in under {
+                let answer = self.confirm_one(&store, &k, &d.event, who, &now)?;
+                match answered.get(key.as_str()) {
+                    Some(was) if was.rank() >= answer.rank() => {}
+                    _ => {
+                        answered.insert(key, answer);
                     }
                 }
             }

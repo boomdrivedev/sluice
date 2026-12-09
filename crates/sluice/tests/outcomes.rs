@@ -513,9 +513,9 @@ fn inbox_keys(f: &Fakes, worktree: &str) -> Vec<String> {
 
 /// Confirming a later delivery confirms the earlier, since a later
 /// confirmation passes an earlier delivery: `sluice confirm` moves its
-/// reader's position on the key's branch to that delivery, so it passes the
-/// reader's earlier deliveries there
-/// (a-reader-keeps-its-own-position@d51065348f25).
+/// reader's position in the store to that delivery, so it passes the
+/// reader's earlier deliveries there, whatever their branch
+/// (`a-reader-keeps-its-own-position`).
 #[test]
 fn confirming_a_later_delivery_confirms_the_earlier() {
     let f = setup();
@@ -544,8 +544,8 @@ fn confirming_a_later_delivery_confirms_the_earlier() {
 
 /// Confirmed twice, or a delivery a later confirmation passed: a `sluice
 /// confirm` at or before its reader's position writes nothing, says
-/// where the position stands, the key and number of its delivery, and
-/// exits 0 (a-reader-keeps-its-own-position@d51065348f25).
+/// where the position stands, the key, branch and number of its delivery,
+/// and exits 0 (`a-reader-keeps-its-own-position`).
 #[test]
 fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
     use sluice_seams::State as _;
@@ -572,7 +572,7 @@ fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
         assert_eq!(
             out.trim_end(),
             format!(
-                "{key} adds nothing: unit/a's position on {BRANCH} stands at {two}, \
+                "{key} adds nothing: unit/a's position stands at {two} on {BRANCH}, \
                  number {number}, since {at}"
             )
         );
@@ -581,6 +581,7 @@ fn a_confirmation_at_or_before_the_position_says_where_it_stands() {
         let v = json(&out);
         assert_eq!(v["confirmed"][0]["first"], false, "{v}");
         assert_eq!(v["confirmed"][0]["position"]["key"], two.as_str(), "{v}");
+        assert_eq!(v["confirmed"][0]["position"]["branch"], BRANCH, "{v}");
         assert_eq!(v["confirmed"][0]["position"]["number"], number, "{v}");
     }
     assert_eq!(
@@ -628,7 +629,7 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     let (_, out) = confirm(&f, &a, &[&key]);
     assert_eq!(
         out.trim_end(),
-        format!("{key} adds nothing: unit/a's position on {BRANCH} stands at {key}, number 1, since {at}")
+        format!("{key} adds nothing: unit/a's position stands at {key} on {BRANCH}, number {}, since {at}", record["delivery"]["number"])
     );
 
     // Another worktree's blame.
@@ -663,13 +664,13 @@ fn confirm_confirms_a_landing_by_its_key_and_says_when_again() {
     assert!(out.contains("sluice inbox"), "{out}");
 }
 
-/// A confirmation's document, and a key no branch holds is not found: under
+/// A confirmation's document, and a key no store holds is not found: under
 /// `--json`, a first confirmation gives its key, branch, reader, time and
-/// `first` true; a key no branch holds is the error document, `not_found`,
+/// `first` true; a key no store holds is the error document, `not_found`,
 /// naming `sluice inbox`, exit 1; several keys exit by the worst of them, a
-/// refusal's 2 over a key not found; and while a branch's records do not
-/// read, a key no branch read holds exits 3, over a refusal, since whether
-/// the key is there is not known.
+/// refusal's 2 over a key not found; and while a store the host keeps does
+/// not read, a key no store read holds exits 3, over a refusal, since
+/// whether the key is there is not known.
 #[test]
 fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
     let f = setup();
@@ -716,19 +717,16 @@ fn confirm_json_gives_a_first_confirmation_and_the_worst_of_its_exits() {
         assert_eq!(json(&out)["error"]["kind"], "refused", "{out}");
     }
 
-    // A branch whose records do not read.
-    f.world.set_branch("bolt/y", &f.world.tip(BRANCH));
-    sluice(&f, &["step", "bolt/y"]);
+    // A store the host keeps that does not read.
+    f.world.keep_store("d1");
     f.world
-        .fail_state_reads("bolt/y", Some("deliveries.jsonl does not read"));
+        .fail_store_reads("d1", Some("its event log is locked"));
     let (code, out) = confirm(&f, &a, &["99:landed"]);
-    // Which branch could not be read is said on stderr, as
-    // cli's the_refusal_names_a_branch_that_could_not_be_read proves.
     assert_eq!(code, INTERNAL, "{out}");
     let (code, out) = confirm(&f, &a, &["99:landed", &blame, "--json"]);
     assert_eq!(code, INTERNAL, "{out}");
     assert_eq!(json(&out)["error"]["kind"], "internal", "{out}");
-    f.world.fail_state_reads("bolt/y", None);
+    f.world.fail_store_reads("d1", None);
     assert_eq!(status(&f, m)["delivery"]["state"], "owed");
 }
 
