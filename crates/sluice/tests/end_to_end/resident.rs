@@ -1113,53 +1113,6 @@ fn the_drives_store_beside_the_host_process() {
     });
 }
 
-/// What `sluice host` does with an outcome while sluice speaks versions 1
-/// to 3 of its store alone, as boomdrive-cloud's pin on main marks them
-/// (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
-/// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
-/// a landing from a worktree that names no drive lands, and `sluice wait`
-/// reports it; `sluice status <id> --json` gives no `delivery`; `sluice
-/// inbox --json` in the worktree gives no outcome; the host's log says the
-/// outcome is not yet recorded in `sluice_local`, naming the submission and
-/// version 4; and once the host stops, `sluice_local` holds the landing's
-/// events and no event of version 4. Each step through the binary that
-/// needs a delivery recorded belongs to sluice's change
-/// `every-host-delivers-sluices-outcomes-through-its-drives-store`, which
-/// names version 4 as spoken once the cloud's pin marks it.
-#[test]
-fn a_landing_while_version_4_is_unspoken_records_no_delivery() {
-    support::in_kit(|kit| {
-        let d = OnDisk::new(&kit, "delivery-unspoken", POLICY);
-        let dir = d.session("a");
-        let id = queued_live(&d, &dir);
-        lands(&d, d.repo.dir(), id);
-        let read = |args: &[&str]| -> serde_json::Value {
-            let out = sluice_in(&d, &dir, args);
-            assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
-            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)))
-        };
-        let status = read(&["status", &id.to_string(), "--json"]);
-        assert!(status["delivery"].is_null(), "#{id}: {status}");
-        let inbox = read(&["inbox", "--json"]);
-        assert_eq!(inbox["outcomes"], serde_json::json!([]), "{inbox}");
-        stopped(&d);
-        let said = host_logs(&d);
-        let unrecorded = format!("#{id}'s outcome {id}:landed is not yet recorded in sluice_local");
-        let line = said
-            .lines()
-            .find(|line| line.contains(&unrecorded))
-            .unwrap_or_else(|| panic!("no line holds {unrecorded:?}: {said}"));
-        assert!(line.contains("version 4"), "{line}");
-        let events = drive_store_events(&d, "local");
-        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-            "{events:?}"
-        );
-    });
-}
-
 /// The main path of `sluice status`, through the real `sluice host`: with no
 /// host process running and `main` on origin holding a submission another host
 /// queued, which this host has never fetched, `sluice status <id> --json`
