@@ -54,6 +54,7 @@
 pub mod ask;
 pub mod asks;
 pub mod changes;
+pub mod claims;
 pub mod client;
 pub mod clock;
 pub mod commands;
@@ -423,6 +424,9 @@ pub(crate) struct Hosting {
     /// which it shuts after every task's last round, before it ends or
     /// hands over.
     pub stores: Arc<crate::profiles::Stores>,
+    /// Each worktree's claim by its submitter, kept in the store of the
+    /// drive `local` ([`claims`]).
+    pub claims: claims::Claims,
     /// The cloud's asks of its previews, read from the store of each drive
     /// a `host.toml` names, which it serves from its start ([`asks`]).
     pub asks: Arc<asks::Asks>,
@@ -1365,6 +1369,7 @@ fn run_holding(runtime: &tokio::runtime::Runtime, holder: Holder) -> Result<i32>
             folder,
             settings,
             tokens,
+            claims: claims::Claims::new(stores.clone()),
             stores,
             asks: asks.clone(),
             accounts,
@@ -2428,6 +2433,9 @@ async fn closed(lines: &mut Lines) {
 /// counts it unanswered until its answer is sent, or until it becomes a
 /// subscription or a session's command.
 async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> Result<()> {
+    // The process that sent the request, as the kernel reports it, read
+    // before the stream is split.
+    let kernel = claims::Connection::of(&stream);
     let (reader, mut writer) = stream.into_split();
     let mut lines = FramedRead::new(reader, LinesCodec::new_with_max_length(LINE_MAX));
     let Some(line) = next_line(&mut lines).await? else {
@@ -2443,6 +2451,49 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         Ok(r) => r,
         Err(words) => return send(&mut writer, &Answer::Error(words)).await,
     };
+    // A submitter's claim and its release are answered before any read or
+    // change: they note no repository, put back no hook and wake no pass.
+    match &request {
+        Request::Claim {
+            worktree,
+            branch,
+            socket,
+        } => {
+            let claimed = hosting
+                .claims
+                .claim(&kernel, &hosting.connected, worktree, branch, socket)
+                .await;
+            return send(
+                &mut writer,
+                &claimed_answer(claimed, || {
+                    format!(
+                        "sluice host: {}: claimed for {} on {branch}",
+                        worktree.display(),
+                        socket.display()
+                    )
+                }),
+            )
+            .await;
+        }
+        Request::ReleaseClaim { worktree, socket } => {
+            let released = hosting
+                .claims
+                .release(&kernel, &hosting.connected, worktree, socket)
+                .await;
+            return send(
+                &mut writer,
+                &claimed_answer(released, || {
+                    format!(
+                        "sluice host: {}: the claim for {} released",
+                        worktree.display(),
+                        socket.display()
+                    )
+                }),
+            )
+            .await;
+        }
+        _ => {}
+    }
     // The hook's transaction is judged before any read or change, from the
     // state the host keeps, with no wait for a round or a reading.
     if let Request::ReferenceTransaction {
@@ -2521,7 +2572,9 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
         | Request::ForgeCheck { .. }
         | Request::Init { .. }
         | Request::PoolCheck { .. }
-        | Request::ReferenceTransaction { .. } => Ok(()),
+        | Request::ReferenceTransaction { .. }
+        | Request::Claim { .. }
+        | Request::ReleaseClaim { .. } => Ok(()),
         Request::Wait {
             folder,
             caller,
@@ -2614,6 +2667,25 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
                 ends,
             });
             send(&mut writer, &Answer::Ok).await
+        }
+    }
+}
+
+/// The answer to a claim or its release, `ok` where it was taken, said on
+/// the host's log as `taken` gives it, or its refusal's words, said there
+/// too.
+fn claimed_answer(
+    decided: std::result::Result<(), String>,
+    taken: impl FnOnce() -> String,
+) -> Answer {
+    match decided {
+        Ok(()) => {
+            log(&taken());
+            Answer::Ok
+        }
+        Err(words) => {
+            log(&format!("sluice host: {words}"));
+            Answer::Error(words)
         }
     }
 }

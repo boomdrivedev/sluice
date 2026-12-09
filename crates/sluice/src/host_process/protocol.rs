@@ -663,6 +663,18 @@ pub enum Request {
     },
     /// The repository has work: hold it, and pass it at once.
     Serve { repository: PathBuf },
+    /// A submitter's claim of the worktree whose top is `worktree`, on
+    /// `branch`, for the submitter serving `socket`: taken only where the
+    /// sender serves `socket`, and answered `ok` or with the words of its
+    /// refusal (`a-worktree-names-its-one-submitter`).
+    Claim {
+        worktree: PathBuf,
+        branch: String,
+        socket: PathBuf,
+    },
+    /// The end of the claim of `worktree` for `socket`, taken only from the
+    /// process serving `socket`.
+    ReleaseClaim { worktree: PathBuf, socket: PathBuf },
     /// One round of `branch` of the repository that holds `folder`,
     /// answered with the step's document.
     Step { folder: PathBuf, branch: String },
@@ -1333,6 +1345,33 @@ mod tests {
             assert_eq!(serde_json::to_string(&answer).unwrap(), line);
             assert_eq!(serde_json::from_str::<Answer>(line).unwrap(), answer);
         }
+    }
+
+    /// A claim reads as its line, `claim` with the worktree, the branch and
+    /// the socket in that order, and writes back as the same line.
+    #[test]
+    fn a_claim_reads_as_its_line() {
+        let line = r#"{"ask":"claim","worktree":"/w/change--x","branch":"change/x","socket":"/tmp/flume-501/host-0a1b2c3d4e.sock"}"#;
+        let claim = Request::Claim {
+            worktree: "/w/change--x".into(),
+            branch: "change/x".into(),
+            socket: "/tmp/flume-501/host-0a1b2c3d4e.sock".into(),
+        };
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), claim);
+        assert_eq!(serde_json::to_string(&claim).unwrap(), line);
+    }
+
+    /// A release of a claim reads as its line, `release-claim` with the
+    /// worktree and the socket, and writes back as the same line.
+    #[test]
+    fn a_release_of_a_claim_reads_as_its_line() {
+        let line = r#"{"ask":"release-claim","worktree":"/w/change--x","socket":"/tmp/flume-501/host-0a1b2c3d4e.sock"}"#;
+        let release = Request::ReleaseClaim {
+            worktree: "/w/change--x".into(),
+            socket: "/tmp/flume-501/host-0a1b2c3d4e.sock".into(),
+        };
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), release);
+        assert_eq!(serde_json::to_string(&release).unwrap(), line);
     }
 
     /// `hold` is no request of this release.

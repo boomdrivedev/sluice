@@ -502,8 +502,9 @@ impl Stores {
         }
     }
 
-    /// The stores' clock now, as a store's time.
-    fn now(&self) -> String {
+    /// The stores' clock now, as a store's time: what each event committed
+    /// to them names as its time.
+    pub fn now(&self) -> String {
         (self.clock)().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     }
 
