@@ -1060,7 +1060,7 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
 /// `sluice host` on the same state folder ends at once, and the first
 /// holds the store. Once the host stops, `host/stores/sluice_d1/` holds
 /// the first's events and `host/stores/sluice_local/` the second's, each
-/// none of the other's.
+/// with its outcome's delivery and none of the other's.
 #[test]
 fn the_drives_store_beside_the_host_process() {
     support::in_kit(|kit| {
@@ -1091,7 +1091,15 @@ fn the_drives_store_beside_the_host_process() {
         lands(&d, d.repo.dir(), unnamed);
         stopped(&d);
         for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-            let events = drive_store_events(&d, drive);
+            let all = drive_store_events(&d, drive);
+            assert!(
+                all.iter().any(|(name, _)| name == "v4.Delivery"),
+                "{drive}: its outcome's delivery: {all:?}"
+            );
+            let events: Vec<_> = all
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("v1."))
+                .collect();
             let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(
                 names,
@@ -1113,50 +1121,195 @@ fn the_drives_store_beside_the_host_process() {
     });
 }
 
-/// What `sluice host` does with an outcome while sluice speaks versions 1
-/// to 3 of its store alone, as boomdrive-cloud's pin on main marks them
-/// (`each-tool-offers-only-schema-versions-the-cloud-speaks`,
-/// `a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`):
-/// a landing from a worktree that names no drive lands, and `sluice wait`
-/// reports it; `sluice status <id> --json` gives no `delivery`; `sluice
-/// inbox --json` in the worktree gives no outcome; the host's log says the
-/// outcome is not yet recorded in `sluice_local`, naming the submission and
-/// version 4; and once the host stops, `sluice_local` holds the landing's
-/// events and no event of version 4. Each step through the binary that
-/// needs a delivery recorded belongs to sluice's change
-/// `every-host-delivers-sluices-outcomes-through-its-drives-store`, which
-/// names version 4 as spoken once the cloud's pin marks it.
+/// Submission `id`'s delivery number, as its status in `dir` gives it.
+fn delivery_number(d: &OnDisk, dir: &Path, id: u64) -> u64 {
+    let out = sluice_in(d, dir, &["status", &id.to_string(), "--json"]);
+    assert!(out.status.success(), "{}", text(&out));
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+    doc["delivery"]["number"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("#{id} gives no delivery number: {doc}"))
+}
+
+/// `sluices-outcomes-are-events-of-its-store@585ed9de9fae`, through the
+/// real `sluice host`: a landing from a worktree that names no drive is one
+/// `v4.Delivery` in `sluice_local`, under `<repository>:main:<id>:landed`;
+/// `sluice status <id> --json` gives its number, the same once the host
+/// process stops and starts again.
 #[test]
-fn a_landing_while_version_4_is_unspoken_records_no_delivery() {
+fn a_landing_is_a_delivery_in_its_drives_store() {
     support::in_kit(|kit| {
-        let d = OnDisk::new(&kit, "delivery-unspoken", POLICY);
+        let d = OnDisk::new(&kit, "delivery-store", POLICY);
         let dir = d.session("a");
         let id = queued_live(&d, &dir);
         lands(&d, d.repo.dir(), id);
-        let read = |args: &[&str]| -> serde_json::Value {
-            let out = sluice_in(&d, &dir, args);
+        let before = delivery_number(&d, &dir, id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let again = delivery_number(&d, &dir, id);
+        assert_eq!(again, before, "the number stands across a restart");
+        host.stop();
+        ends(&d);
+        let events = drive_store_events(&d, "local");
+        let repository = events
+            .iter()
+            .find(|(name, _)| name == "v1.Submitted")
+            .and_then(|(_, args)| args["repository"].as_str())
+            .expect("the submission's event names its repository")
+            .to_owned();
+        let key = format!("{repository}:main:{id}:landed");
+        let deliveries: Vec<_> = events
+            .iter()
+            .filter(|(name, args)| name == "v4.Delivery" && args["key"] == key.as_str())
+            .collect();
+        assert_eq!(deliveries.len(), 1, "one delivery under {key}: {events:?}");
+    });
+}
+
+/// `sluices-outcomes-are-events-of-its-store@585ed9de9fae`, through the
+/// real `sluice host`: a landing submitted naming the drive `d1`, which no
+/// account's `host.toml` names, is read from that drive's store once the
+/// host process stops and starts again, before anything commits to it:
+/// `sluice inbox --json` in its worktree hands it over.
+#[test]
+fn a_drives_deliveries_are_read_after_the_host_starts_again() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-restart", POLICY);
+        let dir = d.session("a");
+        let id = submitted(sluice_in(
+            &d,
+            &dir,
+            &["submit", "main", "--no-wait", "--json", "--drive", "d1"],
+        ));
+        lands(&d, d.repo.dir(), id);
+        stopped(&d);
+        let mut host = Resident::start(&d, d.repo.dir(), "host");
+        let out = sluice_in(&d, &dir, &["inbox", "--json"]);
+        assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
+        let doc: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let ids: Vec<u64> = doc["outcomes"]
+            .as_array()
+            .expect("outcomes")
+            .iter()
+            .filter_map(|o| o["id"].as_u64())
+            .collect();
+        assert_eq!(ids, [id], "{doc}");
+        assert_eq!(
+            doc["outcomes"][0]["delivery"]["key"],
+            format!("{id}:landed").as_str()
+        );
+        host.stop();
+    });
+}
+
+/// `sluice-outcomes-reads-every-delivery-after-a-position@835d1815bb15`,
+/// through the real `sluice host`
+/// (`logic-is-tested-as-units-and-few-tests-run-the-binary@0846785784c9`):
+/// a landing from a worktree that names no drive is given by `sluice
+/// outcomes --json` in the repository, with its delivery's key and a
+/// position at the number a status gives, and a read past that position
+/// gives no outcome and the same position. `sluice inbox --json` in the
+/// worktree hands it over and `sluice confirm <id>:landed` there confirms
+/// it; the inbox then gives no outcome, a status gives the delivery done,
+/// and `sluice outcomes --json` still gives the landing, since the read
+/// holds no position for its reader. Once the host stops, `sluice_local`
+/// holds, under the landing's key, one `v4.Delivery`, a `v4.Handover` by
+/// `inbox` and one `v4.Confirmation` by the worktree's reader: the real
+/// store takes each event those commands commit.
+#[test]
+fn a_landing_is_read_handed_over_and_confirmed_through_the_host() {
+    support::in_kit(|kit| {
+        let d = OnDisk::new(&kit, "delivery-read", POLICY);
+        let dir = d.session("a");
+        let id = queued_live(&d, &dir);
+        lands(&d, d.repo.dir(), id);
+        let key = format!("{id}:landed");
+        let read = |at: &Path, args: &[&str]| -> serde_json::Value {
+            let out = sluice_in(&d, at, args);
             assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
             serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)))
         };
-        let status = read(&["status", &id.to_string(), "--json"]);
-        assert!(status["delivery"].is_null(), "#{id}: {status}");
-        let inbox = read(&["inbox", "--json"]);
-        assert_eq!(inbox["outcomes"], serde_json::json!([]), "{inbox}");
-        stopped(&d);
-        let said = host_logs(&d);
-        let unrecorded = format!("#{id}'s outcome {id}:landed is not yet recorded in sluice_local");
-        let line = said
-            .lines()
-            .find(|line| line.contains(&unrecorded))
-            .unwrap_or_else(|| panic!("no line holds {unrecorded:?}: {said}"));
-        assert!(line.contains("version 4"), "{line}");
-        let events = drive_store_events(&d, "local");
-        let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+        let ids = |doc: &serde_json::Value| -> Vec<u64> {
+            doc["outcomes"]
+                .as_array()
+                .unwrap_or_else(|| panic!("outcomes: {doc}"))
+                .iter()
+                .filter_map(|o| o["id"].as_u64())
+                .collect()
+        };
+
+        let number = delivery_number(&d, &dir, id);
+        let first = read(d.repo.dir(), &["outcomes", "--json"]);
+        assert_eq!(ids(&first), [id], "{first}");
         assert_eq!(
-            names,
-            ["v1.Submitted", "v1.Combined", "v1.Judged", "v1.Landed"],
-            "{events:?}"
+            first["outcomes"][0]["delivery"]["key"],
+            key.as_str(),
+            "{first}"
         );
+        assert_eq!(first["position"], number, "{first}");
+        let position = number.to_string();
+        let past = read(d.repo.dir(), &["outcomes", "--after", &position, "--json"]);
+        assert_eq!(past["outcomes"], serde_json::json!([]), "{past}");
+        assert_eq!(past["position"], number, "{past}");
+
+        let inbox = read(&dir, &["inbox", "--json"]);
+        assert_eq!(ids(&inbox), [id], "{inbox}");
+        assert_eq!(
+            inbox["outcomes"][0]["delivery"]["key"],
+            key.as_str(),
+            "{inbox}"
+        );
+        let out = sluice_in(&d, &dir, &["confirm", &key]);
+        assert!(out.status.success(), "{}\n{}", text(&out), host_logs(&d));
+        let said = text(&out);
+        for word in [key.as_str(), &format!("#{id}"), "main", "landed"] {
+            assert!(said.contains(word), "{word} not in {said}");
+        }
+        let after = read(&dir, &["inbox", "--json"]);
+        assert_eq!(after["outcomes"], serde_json::json!([]), "{after}");
+        let status = read(&dir, &["status", &id.to_string(), "--json"]);
+        assert_eq!(status["delivery"]["state"], "done", "{status}");
+        let again = read(d.repo.dir(), &["outcomes", "--json"]);
+        assert_eq!(ids(&again), [id], "{again}");
+        assert_eq!(
+            again["outcomes"][0]["delivery"]["key"],
+            key.as_str(),
+            "{again}"
+        );
+
+        stopped(&d);
+        let events = drive_store_events(&d, "local");
+        let repository = events
+            .iter()
+            .find(|(name, _)| name == "v1.Submitted")
+            .and_then(|(_, args)| args["repository"].as_str())
+            .expect("the submission's event names its repository")
+            .to_owned();
+        let full = format!("{repository}:main:{key}");
+        let reader = format!("{repository}:unit/a");
+        let under: Vec<_> = events
+            .iter()
+            .filter(|(_, args)| args["key"] == full.as_str())
+            .collect();
+        let named = |name: &str| -> Vec<&serde_json::Value> {
+            under
+                .iter()
+                .filter(|(n, _)| n == name)
+                .map(|(_, args)| args)
+                .collect()
+        };
+        assert_eq!(named("v4.Delivery").len(), 1, "{under:?}");
+        assert!(
+            named("v4.Handover")
+                .iter()
+                .any(|args| args["by"] == "inbox"),
+            "a hand-over by inbox under {full}: {under:?}"
+        );
+        let confirmations = named("v4.Confirmation");
+        assert_eq!(confirmations.len(), 1, "{under:?}");
+        assert_eq!(confirmations[0]["reader"], reader.as_str(), "{under:?}");
     });
 }
 
