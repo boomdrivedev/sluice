@@ -6,6 +6,7 @@
 //! session's place (`a-branchs-gate-is-read-from-its-current-revision`).
 
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use sluice_seams::{
     GoneRelease, Guard, LastResult, Limits, Outcome, Part, Place, ReleasePolicy, Rev, RunHandle,
     RunOutcome, RunReport, RunRequest, Session, SessionPlace, SessionRunKind, Source, TaskProgress,
@@ -27,7 +28,7 @@ pub struct SessionPlan {
 }
 
 /// What a session run runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionWork {
     /// The branch's required checks the worktree's own changes affect,
     /// with what depends on them: those since `since`, where its head left
@@ -101,7 +102,7 @@ pub struct SessionStart {
 }
 
 /// What a finished session run left in the records.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Recorded {
     /// This many results, under their keys.
     Written(usize),
@@ -124,7 +125,7 @@ pub enum Recorded {
 /// and why its result could not be kept on its place, when it could not.
 /// Keeping it decides nothing, so a failure to keep it changes nothing
 /// else of the run (`a-sessions-place-keeps-its-last-runs-result`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finished {
     pub recorded: Recorded,
     /// The run's report, its checks left with no outcome where what the
@@ -169,6 +170,18 @@ impl Sluice<'_> {
         let Some(base) = self.seams.branch.read(branch)? else {
             return Ok(Err(SessionRefusal::NoBranch));
         };
+        self.session_plan_at(branch, base)
+    }
+
+    /// [`Sluice::session_plan`] as it read the branch at `base`: the
+    /// policy and gate read from that revision, whatever the branch holds
+    /// now, so a run taken over from another host process is held to the
+    /// plan it started under.
+    pub fn session_plan_at(
+        &self,
+        branch: &str,
+        base: Rev,
+    ) -> Result<Result<SessionPlan, SessionRefusal>> {
         let Some(policy) = self.policy_at(&base)? else {
             return Ok(Err(SessionRefusal::NotManaged));
         };

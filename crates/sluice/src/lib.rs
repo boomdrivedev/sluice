@@ -655,6 +655,10 @@ pub enum Command {
         /// Release the worktree once the run ends.
         #[arg(long)]
         release: bool,
+        /// The run a host process that handed over passed on, which this
+        /// command follows on from where it was; never on a command line.
+        #[arg(skip)]
+        carried: Option<Box<exec::Carried>>,
     },
     /// Equip this worktree for a branch's runner, as sluice equips every
     /// checkout before it runs anything there; it holds nothing.
@@ -1685,6 +1689,13 @@ pub enum JobCommand {
 pub trait Pause {
     /// Wait for the next round; `false` when the wait was stopped.
     fn pause(&self) -> bool;
+
+    /// Whether the host process that runs the command hands over: a
+    /// `sluice exec` then passes its run on at its next pause
+    /// ([`exec::HandedOver`]). Never, for a command run in its own process.
+    fn handing_over(&self) -> bool {
+        false
+    }
 }
 
 /// Set by Ctrl-C once [`stop_on_interrupt`] is in force.
@@ -2800,6 +2811,7 @@ fn dispatch(
             worktree,
             json,
             release,
+            carried,
         } => exec::Exec {
             branch,
             worktree,
@@ -2811,7 +2823,7 @@ fn dispatch(
             clock,
             pause,
         }
-        .run(&s, out),
+        .run(&s, carried.map(|c| *c), out),
         Command::Equip { branch, at, json } => equip::Equip {
             branch,
             at,

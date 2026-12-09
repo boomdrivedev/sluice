@@ -4036,8 +4036,10 @@ fn exec_takes_a_branch_and_a_command() {
             worktree,
             json,
             release,
+            carried,
         }) => {
             assert!(!release);
+            assert!(carried.is_none(), "no command line carries a run");
             assert_eq!(branch, BRANCH);
             assert_eq!(command, ["moon", "run", ":test"]);
             assert_eq!(worktree, ".");

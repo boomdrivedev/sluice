@@ -184,10 +184,19 @@ mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
+    use weir_resident::check::Spoken;
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
     use crate::events::v1;
+
+    /// A store that speaks versions 1 to 4, each a test here commits,
+    /// whatever [`crate::drive::SPOKEN`] names.
+    const SPEAKS_1_TO_4: Spoken = Spoken {
+        versions: &[1, 2, 3, 4],
+        check: crate::events::check,
+        makers: &[],
+    };
 
     fn host(kit: &Kit) -> PathBuf {
         let host = kit.state().join("host");
@@ -245,7 +254,7 @@ mod tests {
     #[test]
     fn a_drives_deliveries_read_back_with_the_stores_numbers() {
         kit::run(Setup::default(), |kit| async move {
-            let stores = Arc::new(Stores::new(&host(&kit), kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host(&kit), kit.tasks(), SPEAKS_1_TO_4));
             let d = StoreDeliveries::new(stores.clone());
             let read = kit
                 .tasks()
@@ -274,7 +283,7 @@ mod tests {
     fn the_numbers_stand_after_the_store_opens_again() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let d = StoreDeliveries::new(stores.clone());
             let first = kit
                 .tasks()
@@ -288,7 +297,7 @@ mod tests {
             stores.shut().await;
             drop(stores);
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let d = StoreDeliveries::new(stores.clone());
             let again = kit.tasks().core(move || d.read("local")).await.unwrap();
             assert_eq!(
@@ -306,7 +315,7 @@ mod tests {
     fn each_kept_store_is_read_after_the_stores_open_again() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let d = StoreDeliveries::new(stores.clone());
             kit.tasks()
                 .core(move || {
@@ -318,7 +327,7 @@ mod tests {
             stores.shut().await;
             drop(stores);
 
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let d = StoreDeliveries::new(stores.clone());
             let (kept, d1) = kit
                 .tasks()
@@ -338,7 +347,7 @@ mod tests {
     fn an_add_to_a_store_that_cannot_be_written_adds_nothing() {
         kit::run(Setup::default(), |kit| async move {
             let host = host(&kit);
-            let stores = Arc::new(Stores::new(&host, kit.tasks(), crate::drive::SPOKEN));
+            let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_1_TO_4));
             let folder = stores.folder(&Drive::named("d1"));
             std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
             std::fs::write(&folder, "no folder").unwrap();
@@ -355,6 +364,37 @@ mod tests {
                 .unwrap();
             assert!(refused.contains("sluice_d1"), "{refused}");
             assert!(read.is_empty());
+            stores.shut().await;
+        });
+    }
+
+    /// An add to a store that speaks versions 1 to 3 alone is refused
+    /// naming the store and version 4, and adds none of its events: what
+    /// each store does while the cloud's pin marks no version 4
+    /// (`a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`).
+    #[test]
+    fn an_add_to_a_store_that_does_not_speak_version_4_adds_nothing() {
+        const SPEAKS_1_TO_3: Spoken = Spoken {
+            versions: &[1, 2, 3],
+            check: crate::events::check,
+            makers: &[],
+        };
+        kit::run(Setup::default(), |kit| async move {
+            let stores = Arc::new(Stores::new(&host(&kit), kit.tasks(), SPEAKS_1_TO_3));
+            let d = StoreDeliveries::new(stores.clone());
+            let (refused, read) = kit
+                .tasks()
+                .core(move || {
+                    d.stores.commit(&Drive::local(), vec![landed()])?;
+                    let key = "o/r:main:12:landed";
+                    let refused = d.add("local", &[delivery(key), handover(key)]).unwrap_err();
+                    Ok::<_, anyhow::Error>((format!("{refused:#}"), d.read("local")?))
+                })
+                .await
+                .unwrap();
+            assert!(refused.contains("sluice_local"), "{refused}");
+            assert!(refused.contains("version 4"), "{refused}");
+            assert!(read.is_empty(), "{read:?}");
             stores.shut().await;
         });
     }
@@ -377,7 +417,7 @@ mod tests {
                             case += 1;
                             let host = state.join(format!("case-{case}"));
                             std::fs::create_dir_all(&host).unwrap();
-                            let stores = Arc::new(Stores::new(&host, &tasks, crate::drive::SPOKEN));
+                            let stores = Arc::new(Stores::new(&host, &tasks, SPEAKS_1_TO_4));
                             sluice_core::deliveries::DriveStore::new(
                                 StoreDeliveries::new(stores),
                                 "local",

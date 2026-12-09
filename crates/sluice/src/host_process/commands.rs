@@ -23,17 +23,29 @@
 //! its stop is sent while the client still reads. A host process that
 //! stops ends the call the same way, and sends no `output`: its client
 //! reads the closed connection, and says so.
+//!
+//! A host process that hands over passes each `sluice exec` on
+//! (`sluices-runs-end-with-its-host-process@8c04415934c9`): at its next
+//! pause the call stops where it had got, its run going on, and what it
+//! wrote is sent to its client. Its client's connection, kept open across
+//! the start afresh, and where it had got go to the image started afresh,
+//! which follows the run on from there on the same connection
+//! ([`take_up`]). Its client reads on as though nothing happened. A start
+//! afresh that fails follows each on in place.
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Result};
+use serde::{Deserialize, Serialize};
 use sluice_seams::RunKind;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
+use tokio_util::codec::{FramedRead, LinesCodec};
 use tokio_util::sync::CancellationToken;
 
 use super::ask::{Here, Holding, Holds, HostProcess};
@@ -48,6 +60,100 @@ use crate::{Cli, Command};
 /// soon a run's output reaches its client. Any other command pauses as it
 /// paused in its own process, its tick ([`crate::tick`]).
 const STREAM: Duration = Duration::from_millis(200);
+
+/// The `sluice exec`s the host process runs, which a hand-over passes on:
+/// whether it hands over, the execs that have not yet stopped where they
+/// had got or ended, and those that have, each with its client's
+/// connection.
+pub(crate) struct Execs {
+    /// Whether the host process hands over: each exec stops where it had
+    /// got at its next pause.
+    handing: watch::Sender<bool>,
+    /// The execs that run and have not yet stopped where they had got.
+    running: watch::Sender<usize>,
+    /// The execs that stopped where they had got, for the image started
+    /// afresh.
+    passed: Mutex<Vec<Passed>>,
+}
+
+/// A `sluice exec` that stopped where it had got, as a hand-over passes it
+/// on: its client's connection, held open apart from its task, and the
+/// document of its request and where it had got.
+pub(crate) struct Passed {
+    pub connection: OwnedFd,
+    pub doc: PassedDoc,
+}
+
+/// What the image started afresh reads of a `sluice exec` passed on, beside
+/// its connection's descriptor: its request as its client sent it, and
+/// where it had got.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PassedDoc {
+    pub request: Request,
+    pub carried: crate::exec::Carried,
+}
+
+/// An exec counted running until it ends or stops where it had got.
+pub(crate) struct RunningExec(Arc<Execs>);
+
+impl Drop for RunningExec {
+    fn drop(&mut self) {
+        self.0.running.send_modify(|n| *n -= 1);
+    }
+}
+
+impl Execs {
+    pub fn new() -> Self {
+        Execs {
+            handing: watch::Sender::new(false),
+            running: watch::Sender::new(0),
+            passed: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// One more exec, counted running until the guard drops.
+    fn hold(self: &Arc<Self>) -> RunningExec {
+        self.running.send_modify(|n| *n += 1);
+        RunningExec(self.clone())
+    }
+
+    /// The host process hands over: each exec stops where it had got at
+    /// its next pause.
+    pub fn hand_over(&self) {
+        self.handing.send_replace(true);
+    }
+
+    /// Once no exec runs that has not stopped where it had got.
+    pub async fn settled(&self) {
+        let mut seen = self.running.subscribe();
+        // The sender is `self`, so the wait ends only on a count of 0.
+        let _ = seen.wait_for(|n| *n == 0).await;
+    }
+
+    /// The execs that stopped where they had got, each taken.
+    pub fn passed(&self) -> Vec<Passed> {
+        std::mem::take(&mut *self.passed.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The hand-over did not happen: each exec runs on, and those that
+    /// stopped where they had got, taken, follow on in place.
+    pub fn held(&self) -> Vec<Passed> {
+        let mut passed = self.passed.lock().unwrap_or_else(|e| e.into_inner());
+        self.handing.send_replace(false);
+        std::mem::take(&mut *passed)
+    }
+
+    /// `passed` kept for the image started afresh; given back where the
+    /// host process no longer hands over, to follow on in place.
+    fn pass(&self, passed: Passed) -> Option<Passed> {
+        let mut kept = self.passed.lock().unwrap_or_else(|e| e.into_inner());
+        if !*self.handing.borrow() {
+            return Some(passed);
+        }
+        kept.push(passed);
+        None
+    }
+}
 
 /// Whether `request` is a session's command that `sluice host` runs.
 pub fn is_command(request: &Request) -> bool {
@@ -105,6 +211,7 @@ fn call_of(request: Request) -> Option<Call> {
                 worktree: path(worktree),
                 json,
                 release,
+                carried: None,
             },
         ),
         Request::Preview {
@@ -198,17 +305,95 @@ fn call_of(request: Request) -> Option<Call> {
 /// Answer the session's command `request` on its connection: the lines it
 /// writes as they come, then its `output`; nothing more where the client
 /// closed the connection or the host process stops. A panic of the command
-/// answers its words.
+/// answers its words. A `sluice exec` is counted running from before its
+/// connection is no longer counted `asking`, so a hand-over waits for it.
 pub(crate) async fn answer(
     hosting: &Arc<Hosting>,
     request: Request,
-    lines: &mut super::Lines,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    asking: super::Asking,
+    lines: super::Lines,
+    writer: tokio::net::unix::OwnedWriteHalf,
+) -> Result<()> {
+    let running = matches!(request, Request::Exec { .. }).then(|| hosting.execs.hold());
+    drop(asking);
+    called(hosting, request, None, running, lines, writer).await
+}
+
+/// Take up a `sluice exec` that a host process before this image passed
+/// on: its client's connection, and `doc`, its request and where it had
+/// got, which it follows on from there on a task of its own, its
+/// connection counted open. Where `doc` cannot be read, its client is told
+/// so and its connection closed.
+pub(crate) fn take_up(
+    hosting: &Arc<Hosting>,
+    connection: OwnedFd,
+    doc: std::result::Result<PassedDoc, String>,
+) {
+    let open = hosting.connections.open();
+    let running = hosting.execs.hold();
+    let held = hosting.clone();
+    hosting.connected.spawn(move |_| async move {
+        let _open = open;
+        if let Err(e) = taken_up(&held, connection, doc, running).await {
+            super::log(&format!("sluice host: an exec passed on: {e:#}"));
+        }
+    });
+}
+
+async fn taken_up(
+    hosting: &Arc<Hosting>,
+    connection: OwnedFd,
+    doc: std::result::Result<PassedDoc, String>,
+    running: RunningExec,
+) -> Result<()> {
+    let stream = std::os::unix::net::UnixStream::from(connection);
+    stream.set_nonblocking(true)?;
+    let (reader, mut writer) = tokio::net::UnixStream::from_std(stream)?.into_split();
+    let lines = FramedRead::new(reader, LinesCodec::new_with_max_length(super::LINE_MAX));
+    let doc = match doc {
+        Ok(doc) => doc,
+        Err(why) => {
+            let words = format!(
+                "sluice's host process, sluice {} (pid {}), could not take up the run that the \
+                 host process before it passed on: {why}",
+                hosting.named.version, hosting.named.pid
+            );
+            super::log(&format!("sluice host: {words}"));
+            return super::send(&mut writer, &Answer::Output(failed(&words, false))).await;
+        }
+    };
+    called(
+        hosting,
+        doc.request,
+        Some(doc.carried),
+        Some(running),
+        lines,
+        writer,
+    )
+    .await
+}
+
+/// [`answer`], or where `carried` names where a `sluice exec` passed on had
+/// got, its run followed on from there. A `sluice exec` that stops where
+/// it had got, as the host process hands over, is passed on with its
+/// client's connection, whole and not shut down: no `output` is sent.
+async fn called(
+    hosting: &Arc<Hosting>,
+    request: Request,
+    carried: Option<crate::exec::Carried>,
+    running: Option<RunningExec>,
+    mut lines: super::Lines,
+    mut writer: tokio::net::unix::OwnedWriteHalf,
 ) -> Result<()> {
     let said = serde_json::to_string(&request).unwrap_or_default();
-    let Some(call) = call_of(request) else {
+    let asked = request.clone();
+    let Some(mut call) = call_of(request) else {
         return Ok(());
     };
+    let taken_up = carried.is_some();
+    if let Some(Command::Exec { carried: slot, .. }) = &mut call.cli.command {
+        *slot = carried.map(Box::new);
+    }
     let json = call.json;
     // `sluice equip` equips the worktree that holds its folder, from any
     // folder of it: its binding is opened from the worktree's top.
@@ -227,38 +412,94 @@ pub(crate) async fn answer(
     };
     let repository = match super::reads::resolved(hosting, &dir).await {
         Ok(r) => r,
-        Err(words) => return super::send(writer, &Answer::Output(failed(&words, json))).await,
+        Err(words) => return super::send(&mut writer, &Answer::Output(failed(&words, json))).await,
     };
     super::note(hosting, &repository);
     super::log(&format!(
-        "sluice host: {}: runs {said}",
-        repository.display()
+        "sluice host: {}: {} {said}",
+        repository.display(),
+        if taken_up {
+            "takes up, where it had got,"
+        } else {
+            "runs"
+        }
     ));
     // The command's stop token, a child of its connection's: the client's
     // close cancels it, and the host's stop cancels the connection's.
     let stopped = hosting.connected.token().child_token();
     let (sender, sent) = mpsc::unbounded_channel::<Answer>();
-    let running = {
+    // Only a `sluice exec` stops where it had got as the host process
+    // hands over.
+    let handing = running.is_some().then(|| hosting.execs.handing.subscribe());
+    let call_running = {
         let (held, stopped) = (hosting.clone(), stopped.clone());
         let runtime = tokio::runtime::Handle::current();
         let tasks = hosting.connected.clone();
         hosting.connected.spawn(move |_| async move {
             tasks
-                .core_caught(move || run(&held, &repository, &dir, call, sender, stopped, runtime))
+                .core_caught(move || {
+                    run(
+                        &held,
+                        &repository,
+                        &dir,
+                        call,
+                        sender,
+                        stopped,
+                        handing,
+                        runtime,
+                    )
+                })
                 .await
-                .unwrap_or_else(|panicked| failed(&format!("the command ended: {panicked}"), json))
+                .unwrap_or_else(|panicked| {
+                    Ran::Output(failed(&format!("the command ended: {panicked}"), json))
+                })
         })
     };
-    relay(
-        writer,
+    let relayed = relay(
+        &mut writer,
         sent,
-        running,
-        super::closed(lines),
+        call_running,
+        super::closed(&mut lines),
         hosting.connected.token(),
         &stopped,
         json,
     )
-    .await
+    .await?;
+    let Relayed::HandedOver(carried) = relayed else {
+        return Ok(());
+    };
+    // Its client's connection, whole: a write half dropped would shut the
+    // connection's writing down, which its client reads as its end.
+    let connection = OwnedFd::from(lines.into_inner().reunite(writer)?.into_std()?);
+    let passed = Passed {
+        connection,
+        doc: PassedDoc {
+            request: asked,
+            carried: *carried,
+        },
+    };
+    if let Some(passed) = hosting.execs.pass(passed) {
+        // The host process no longer hands over: it follows on in place.
+        take_up(hosting, passed.connection, Ok(passed.doc));
+    }
+    drop(running);
+    Ok(())
+}
+
+/// How a command's call ended: with its `output`, or, a `sluice exec`
+/// whose host process hands over, where it had got.
+enum Ran {
+    Output(Output),
+    HandedOver(Box<crate::exec::Carried>),
+}
+
+/// What the relay of a command's answers came to: its client answered or
+/// gone, or, a `sluice exec` whose host process hands over, where it had
+/// got, everything it wrote sent and no `output`.
+#[derive(Debug)]
+enum Relayed {
+    Done,
+    HandedOver(Box<crate::exec::Carried>),
 }
 
 /// Send the command's answers to its client as they come, then its
@@ -266,16 +507,18 @@ pub(crate) async fn answer(
 /// command's token `stopped` is cancelled, and what it says of its stop
 /// still reaches the client with its `output`. Where the client is gone, or
 /// the host process stops (`stop`, the parent of `stopped`), the command is
-/// stopped and no `output` is sent.
+/// stopped and no `output` is sent. Where the command stopped where it had
+/// got as the host process hands over, what it wrote is sent, and no
+/// `output`.
 async fn relay(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     mut sent: mpsc::UnboundedReceiver<Answer>,
-    mut running: tokio::task::JoinHandle<Output>,
+    mut running: tokio::task::JoinHandle<Ran>,
     closed: impl std::future::Future<Output = ()>,
     stop: &CancellationToken,
     stopped: &CancellationToken,
     json: bool,
-) -> Result<()> {
+) -> Result<Relayed> {
     tokio::pin!(closed);
     // Whether the client closed its side, whether it reads no more, and
     // whether the host process stops.
@@ -302,19 +545,27 @@ async fn relay(
         }
     };
     if gone || stopping {
-        return Ok(());
+        return Ok(Relayed::Done);
     }
     while let Ok(answer) = sent.try_recv() {
         super::send(writer, &answer).await?;
     }
-    let output = ran.unwrap_or_else(|e| failed(&format!("the command ended: {e}"), json));
-    super::send(writer, &Answer::Output(output)).await
+    let output = match ran {
+        Ok(Ran::HandedOver(carried)) => return Ok(Relayed::HandedOver(carried)),
+        Ok(Ran::Output(output)) => output,
+        Err(e) => failed(&format!("the command ended: {e}"), json),
+    };
+    super::send(writer, &Answer::Output(output)).await?;
+    Ok(Relayed::Done)
 }
 
 /// The command's one call: bind the folder as the host holds the
 /// repository, and run the command's code with the caller's folder, session
 /// and run variables standing for the host process's own, each line it
-/// writes sent as it comes. The binding is dropped before it returns.
+/// writes sent as it comes. The binding is dropped before it returns. A
+/// `sluice exec`, given `handing`, stops where it had got as the host
+/// process hands over.
+#[allow(clippy::too_many_arguments)]
 fn run(
     hosting: &Arc<Hosting>,
     repository: &Path,
@@ -322,8 +573,9 @@ fn run(
     call: Call,
     sender: mpsc::UnboundedSender<Answer>,
     stopped: CancellationToken,
+    handing: Option<watch::Receiver<bool>>,
     runtime: tokio::runtime::Handle,
-) -> Output {
+) -> Ran {
     let Call {
         folder,
         caller,
@@ -358,10 +610,10 @@ fn run(
         Some(settings) => crate::telemetry::scoped(settings, f),
         None => f(),
     };
-    let mut call = Some((caller, run_env, cli, runtime, stopped));
+    let mut call = Some((caller, run_env, cli, runtime, stopped, handing));
     let ran = crate::telemetry::streaming(say, || {
         traced(&mut || {
-            let (caller, run_env, cli, runtime, stopped) =
+            let (caller, run_env, cli, runtime, stopped, handing) =
                 call.take().expect("the command runs once");
             crate::caller::in_folder(caller, Some(folder.clone()), || {
                 crate::profiles::checks::with_run_env(run_env, || -> Result<i32> {
@@ -374,6 +626,7 @@ fn run(
                         stopped,
                         every,
                         runtime,
+                        handing,
                     };
                     crate::run(
                         cli,
@@ -391,13 +644,16 @@ fn run(
     });
     let _ = out.flush();
     match ran {
-        Ok(code) => Output {
+        Ok(code) => Ran::Output(Output {
             stdout: String::new(),
             stderr: Vec::new(),
             code,
             pass: None,
+        }),
+        Err(e) => match e.downcast::<crate::exec::HandedOver>() {
+            Ok(handed) => Ran::HandedOver(handed.0),
+            Err(e) => Ran::Output(failed(&format!("{e:#}"), json)),
         },
-        Err(e) => failed(&format!("{e:#}"), json),
     }
 }
 
@@ -580,26 +836,43 @@ impl Write for Streamed {
 
 /// A command's pause of `every`, ended at once where its client closed the
 /// connection or the host process stops, as Ctrl-C ended the command's own:
-/// the command's stop token, and the runtime its pause waits through.
+/// the command's stop token, and the runtime its pause waits through. A
+/// `sluice exec`'s ends too as the host process hands over, which it is
+/// told of through `handing`.
 struct Stopping {
     stopped: CancellationToken,
     every: Duration,
     runtime: tokio::runtime::Handle,
+    handing: Option<watch::Receiver<bool>>,
 }
 
 impl crate::Pause for Stopping {
     /// Waits, through the runtime, for the first of tokio's sleep of
-    /// `every` and the stop token's cancel: true where the pause ran its
-    /// course, false where the command stops.
+    /// `every`, the stop token's cancel and a hand-over: true where the
+    /// pause ran its course or the host process hands over, false where the
+    /// command stops.
     fn pause(&self) -> bool {
-        let (stopped, every) = (self.stopped.clone(), self.every);
+        let (stopped, every, handing) = (self.stopped.clone(), self.every, self.handing.clone());
         self.runtime.block_on(async move {
+            let handed = async move {
+                match handing {
+                    Some(mut handing) => {
+                        let _ = handing.wait_for(|h| *h).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 biased;
                 () = stopped.cancelled() => false,
+                () = handed => !stopped.is_cancelled(),
                 () = tokio::time::sleep(every) => !stopped.is_cancelled(),
             }
         })
+    }
+
+    fn handing_over(&self) -> bool {
+        self.handing.as_ref().is_some_and(|h| *h.borrow())
     }
 }
 
@@ -787,7 +1060,7 @@ impl Drop for Waiting {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
 
@@ -807,19 +1080,19 @@ mod tests {
     fn command(
         sender: mpsc::UnboundedSender<Answer>,
         stopped: CancellationToken,
-    ) -> tokio::task::JoinHandle<Output> {
+    ) -> tokio::task::JoinHandle<Ran> {
         tokio::spawn(async move {
             let _ = sender.send(Answer::Stdout("checking\n".into()));
             stopped.cancelled().await;
             let _ = sender.send(Answer::Stderr(
                 "stopped: the run was ended; nothing recorded".into(),
             ));
-            Output {
+            Ran::Output(Output {
                 stdout: String::new(),
                 stderr: Vec::new(),
                 code: crate::STOPPED,
                 pass: None,
-            }
+            })
         })
     }
 
@@ -908,6 +1181,144 @@ mod tests {
         );
     }
 
+    /// Where a `sluice exec` of `unit/a` had got: following its run, part
+    /// of its output sent.
+    pub(crate) fn carried() -> crate::exec::Carried {
+        use sluice_seams::{Place, Rev, RunHandle, Session};
+        crate::exec::Carried {
+            worktree: "/w/a".into(),
+            base: Rev("b".repeat(40)),
+            session: Session {
+                head: Rev("a".repeat(40)),
+                from: serde_json::from_value(serde_json::json!({
+                    "agent": "a",
+                    "worktree": "unit/a",
+                }))
+                .unwrap(),
+                dirty: vec!["?? new.txt".into()],
+                detached: false,
+            },
+            work: sluice_core::session::SessionWork::Command("sh run.sh".into()),
+            since: None,
+            forecast: Some(serde_json::json!({"forms": true})),
+            first: None,
+            at: crate::exec::At::Running(crate::exec::Following {
+                place: Place {
+                    name: "s-a".into(),
+                    path: "/w/a".into(),
+                    tmp: "/t/s-a".into(),
+                    env: BTreeMap::from([("SLUICE_PORT_WEB".into(), "4100".into())]),
+                },
+                run: RunHandle("/r/.runs/s-a".into()),
+                shown: 7,
+                held: "half a li".into(),
+                tasks: Vec::new(),
+            }),
+        }
+    }
+
+    /// A `sluice exec`'s request from `/w/a`.
+    pub(crate) fn exec_request() -> Request {
+        Request::Exec {
+            folder: "/w/a".into(),
+            caller: BTreeMap::new(),
+            run_env: BTreeMap::new(),
+            otel: Default::default(),
+            branch: "main".into(),
+            command: vec!["sh".into(), "run.sh".into()],
+            worktree: "/w/a".into(),
+            json: false,
+            release: false,
+        }
+    }
+
+    /// Where an exec had got, and its request, read back as the image that
+    /// passed it on wrote them.
+    #[test]
+    fn where_an_exec_had_got_reads_back_as_written() {
+        let doc = PassedDoc {
+            request: exec_request(),
+            carried: carried(),
+        };
+        let read: PassedDoc = serde_json::from_value(serde_json::to_value(&doc).unwrap()).unwrap();
+        assert_eq!(read.carried, doc.carried);
+        assert_eq!(
+            serde_json::to_value(&read.request).unwrap(),
+            serde_json::to_value(&doc.request).unwrap()
+        );
+    }
+
+    /// A command that stopped where it had got as its host process hands
+    /// over has what it wrote sent and no `output`, and the relay gives
+    /// where it had got.
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_command_handed_over_has_what_it_wrote_sent_and_no_output() {
+        let (client, mut host) = tokio::io::duplex(1 << 16);
+        let (sender, sent) = mpsc::unbounded_channel();
+        let stop = CancellationToken::new();
+        let stopped = stop.child_token();
+        let running = tokio::spawn(async move {
+            let _ = sender.send(Answer::Stdout("before\n".into()));
+            Ran::HandedOver(Box::new(carried()))
+        });
+        let relayed = relay(
+            &mut host,
+            sent,
+            running,
+            std::future::pending(),
+            &stop,
+            &stopped,
+            false,
+        )
+        .await
+        .expect("relayed");
+        assert!(
+            matches!(&relayed, Relayed::HandedOver(c) if **c == carried()),
+            "{relayed:?}"
+        );
+        assert!(!stopped.is_cancelled(), "the command was not stopped");
+        drop(host);
+        let got = read_all(client).await;
+        assert_eq!(got, [Answer::Stdout("before\n".into())]);
+    }
+
+    /// The execs a hand-over passes on: a hand-over waits until each exec
+    /// that runs has stopped where it had got or ended; each that stopped
+    /// is kept for the image started afresh while the host process hands
+    /// over, and given back to follow on in place once it no longer does,
+    /// as are those kept, once its start fails.
+    #[test]
+    fn a_hand_over_waits_for_each_exec_and_keeps_where_it_had_got() {
+        weir_resident::kit::run(crate::kit_setup(), |_kit| async move {
+            let execs = Arc::new(Execs::new());
+            let within = |d| tokio::time::timeout(Duration::from_secs(d), execs.settled());
+            within(1).await.expect("none runs");
+            let passed = || {
+                let (one, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+                Passed {
+                    connection: OwnedFd::from(one),
+                    doc: PassedDoc {
+                        request: exec_request(),
+                        carried: carried(),
+                    },
+                }
+            };
+            let first = execs.hold();
+            let second = execs.hold();
+            assert!(execs.pass(passed()).is_some(), "no hand-over keeps nothing");
+            execs.hand_over();
+            assert!(execs.pass(passed()).is_none(), "kept for the next image");
+            drop(first);
+            within(1).await.expect_err("one exec runs");
+            drop(second);
+            within(1).await.expect("each stopped or ended");
+            assert!(execs.pass(passed()).is_none());
+            assert_eq!(execs.held().len(), 2, "given back to follow on in place");
+            assert!(execs.pass(passed()).is_some(), "it no longer hands over");
+            assert!(execs.passed().is_empty());
+        });
+    }
+
     /// A session's wait for a slot whose client stopped it lets its wait go
     /// at its next look, so it is counted nowhere.
     #[test]
@@ -953,6 +1364,7 @@ mod tests {
                 stopped: stopped.clone(),
                 every: Duration::from_secs(60 * 60),
                 runtime: tokio::runtime::Handle::current(),
+                handing: None,
             };
             let (paused, ()) = tokio::join!(kit.tasks().core(move || pause.pause()), async {
                 stopped.cancel()

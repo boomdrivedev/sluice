@@ -298,7 +298,7 @@ impl fmt::Display for Rev {
 
 /// A place sluice made for a candidate. Its name is chosen by the core before
 /// the place exists, so a place can be released by name after a crash.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub name: String,
     pub path: PathBuf,
@@ -1688,7 +1688,7 @@ impl Submitter {
 }
 
 /// A session's place as its driver sees it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
     pub head: Rev,
     pub from: Submitter,

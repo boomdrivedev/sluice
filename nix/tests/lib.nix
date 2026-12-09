@@ -1,8 +1,9 @@
 # What every case reads: flake.nix imported as an attribute set, and its
 # outputs called with the lock's inputs and `self` as this tree, as
-# flake-compat calls them. agentplot/boomdrive's nix/tests/lib.nix at
-# 3f428cf, for sluice's flake.
-{ paths }:
+# flake-compat calls them; and the trees of Cargo.lock's git sources, by
+# source, where the devenv shell fetched them. agentplot/boomdrive's
+# nix/tests/lib.nix at 3f428cf, for sluice's flake.
+{ paths, trees }:
 let
   inherit ((import ../inputs.nix { inherit paths; })) inputs;
   flake = import ../../flake.nix;
@@ -20,8 +21,13 @@ in
     inputs
     outputs
     self
+    trees
     ;
   inherit (inputs.nixpkgs) lib;
+
+  # Cargo.lock, and the git crates the package fetches by their hashes.
+  cargoLock = builtins.fromTOML (builtins.readFile ../../Cargo.lock);
+  gitCrates = import ../git-crates.nix;
 
   # The systems the flake gives: nixpkgs refuses x86_64-darwin since
   # 26.11.
