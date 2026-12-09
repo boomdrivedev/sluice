@@ -353,6 +353,27 @@ pub async fn refusal(
     })
 }
 
+/// The claim among `standing` of the worktree that holds `folder`, its
+/// paths resolved through every link.
+pub fn of_folder(standing: &[Claim], folder: &Path) -> Option<Claim> {
+    let top = worktree_top(folder)?;
+    standing.iter().find(|c| c.worktree == top).cloned()
+}
+
+/// `doc`, the document of `sluice protect --list --json`, with the claim of
+/// its folder's worktree as `submitter`, its socket and its branch, where
+/// one stands: what the session note reads to name the submitter
+/// (design.md, decision 6). Where none stands, `doc` is as it was.
+pub fn protected_document(mut doc: serde_json::Value, claim: Option<&Claim>) -> serde_json::Value {
+    if let (Some(claim), Some(fields)) = (claim, doc.as_object_mut()) {
+        fields.insert(
+            "submitter".into(),
+            json!({ "socket": claim.socket, "branch": claim.branch }),
+        );
+    }
+    doc
+}
+
 /// The claims of the host process: each decided over the kernel's reports
 /// and the store of the drive `local`, one at a time, so two claims of one
 /// worktree are never both taken.
@@ -862,6 +883,41 @@ pub(crate) mod tests {
             let doc: serde_json::Value = serde_json::from_str(&several.stdout).unwrap();
             assert_eq!(doc["error"]["worktrees"], json!([w, v]));
             assert_eq!(doc["error"]["submitter"]["branch"], "change/x");
+        });
+    }
+
+    #[test]
+    fn the_protected_document_names_its_submitter() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, s) = (worktree(&kit, "change--x"), socket(&kit, "s.sock"));
+            let inside = w.join("src");
+            std::fs::create_dir_all(&inside).unwrap();
+            let standing = [claim_of(&w, "change/x", &s)];
+            let claim = of_folder(&standing, &inside);
+            let doc = protected_document(
+                json!({"protected": ["bolt/*", "main"], "pull_requests": ["main"]}),
+                claim.as_ref(),
+            );
+            assert_eq!(
+                doc,
+                json!({
+                    "protected": ["bolt/*", "main"],
+                    "pull_requests": ["main"],
+                    "submitter": {"socket": s, "branch": "change/x"},
+                })
+            );
+        });
+    }
+
+    #[test]
+    fn an_unclaimed_worktrees_protected_document_has_no_submitter() {
+        kit::run(Setup::default(), |kit| async move {
+            let (w, a) = (worktree(&kit, "change--x"), worktree(&kit, "unit--a"));
+            let standing = [claim_of(&w, "change/x", &socket(&kit, "s.sock"))];
+            let claim = of_folder(&standing, &a);
+            assert_eq!(claim, None);
+            let listed = json!({"protected": ["main"], "pull_requests": []});
+            assert_eq!(protected_document(listed.clone(), claim.as_ref()), listed);
         });
     }
 

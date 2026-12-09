@@ -2517,9 +2517,29 @@ async fn answer(hosting: &Arc<Hosting>, stream: UnixStream, asking: Asking) -> R
     if let Request::Guard { .. } | Request::Protected { .. } = &request {
         let state = hosting.paths.state.clone();
         let asked = request.clone();
+        // The claim of the folder's worktree, which the session note names,
+        // read on the connection's task before the core thread answers.
+        let claim = match &request {
+            Request::Protected { folder, json: true } => {
+                let at = folder.clone();
+                let claims = hosting.claims.clone();
+                hosting
+                    .connected
+                    .core_caught(move || {
+                        claims
+                            .standing_now()
+                            .ok()
+                            .and_then(|standing| claims::of_folder(&standing, &at))
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
         let output = hosting
             .connected
-            .core_caught(move || guarded(&state, asked))
+            .core_caught(move || guarded(&state, asked, claim))
             .await
             .unwrap_or_else(|panicked| protocol::Output {
                 stdout: String::new(),
@@ -2698,8 +2718,9 @@ fn claimed_answer(
 /// The answer to `request`, a `guard` or a `protected` request, of a host
 /// whose state folder is `state`: the guard's refusal, or nothing; or the
 /// policy's patterns, one a line or as one document, which the session
-/// start note takes from `sluice protect --list --json`.
-fn guarded(state: &Path, request: Request) -> protocol::Output {
+/// start note takes from `sluice protect --list --json`, the document
+/// naming `claim`, the claim of the folder's worktree, as its `submitter`.
+fn guarded(state: &Path, request: Request, claim: Option<claims::Claim>) -> protocol::Output {
     let output = |stdout: String| protocol::Output {
         stdout,
         stderr: Vec::new(),
@@ -2722,7 +2743,9 @@ fn guarded(state: &Path, request: Request) -> protocol::Output {
             match json {
                 true => output(format!(
                     "{}\n",
-                    serde_json::to_string(&patterns).unwrap_or_default()
+                    serde_json::to_value(&patterns)
+                        .map(|doc| claims::protected_document(doc, claim.as_ref()))
+                        .unwrap_or_default()
                 )),
                 false => output(
                     patterns
