@@ -1537,7 +1537,9 @@ fn status_lists_the_queue() {
         "{out}"
     );
     // After the queue, what is owed, since nobody confirmed #1's landing or
-    // #2's blame.
+    // #2's blame. The round records each delivery as it runs its outbox, just
+    // before it pushes the notice, so each is owed from the tick before its
+    // hand-over.
     assert_eq!(
         lines[3..],
         [
@@ -1545,12 +1547,12 @@ fn status_lists_the_queue() {
             format!("2 no longer in the queue: sluice status {BRANCH} --all"),
             "OWED".to_string(),
             "  unit/batch-review · never confirmed".to_string(),
-            "    2:failed #2  owed until 2026-10-18T09:00:10Z · handed over by notice at \
-             2026-10-11T09:00:19Z"
+            "    2:failed #2  owed until 2026-10-18T09:00:15Z · handed over by notice at \
+             2026-10-11T09:00:16Z"
                 .to_string(),
             "  unit/touches · never confirmed".to_string(),
-            "    1:landed #1  owed until 2026-10-18T09:00:14Z · handed over by notice at \
-             2026-10-11T09:00:20Z"
+            "    1:landed #1  owed until 2026-10-18T09:00:17Z · handed over by notice at \
+             2026-10-11T09:00:18Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
@@ -7122,7 +7124,7 @@ fn status_and_overview_show_a_hold_while_it_lasts() {
             "OWED".to_string(),
             "  unit/a · never confirmed".to_string(),
             "    1:landed #1  owed until 2026-10-18T09:00:18Z · handed over by notice at \
-             2026-10-11T09:00:22Z, wait at 2026-10-11T09:00:26Z"
+             2026-10-11T09:00:19Z, wait at 2026-10-11T09:00:23Z"
                 .to_string(),
             "confirm one with: sluice confirm <key>, in its worktree, or sluice confirm <key> \
              --as operator"
