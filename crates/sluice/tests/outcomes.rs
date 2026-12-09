@@ -1122,9 +1122,36 @@ fn collected_one(f: &Fakes, worktree: &str, args: &[&str]) -> Value {
     e
 }
 
+/// Every field of a collected outcome's `delivery` that the contract
+/// names, its key `<id>:<outcome>` and its reader the work alone, as sluice
+/// prints them, whatever the store holds.
+fn holds_the_delivery_fields(e: &Value, key: &str, reader: &str) {
+    let d = &e["delivery"];
+    assert_eq!(d["key"], key, "{e}");
+    assert_eq!(d["reader"], reader, "{e}");
+    assert!(d["number"].as_u64().is_some_and(|n| n > 0), "{e}");
+    assert_eq!(d["state"], "owed", "{e}");
+    assert!(
+        d["recorded_at"].is_string() && d["expires_at"].is_string(),
+        "{e}"
+    );
+    assert_eq!(
+        d["handed"]
+            .as_array()
+            .and_then(|h| h.last())
+            .map(|h| &h["by"]),
+        Some(&Value::from("inbox")),
+        "{e}"
+    );
+    assert!(d["confirmed"].is_null() && d["known"].is_boolean(), "{e}");
+}
+
 /// The JSON document is a contract: a landing, a blame and a conflict, each
-/// collected as its record with `notice`, and by its state `landed_as`;
-/// `result` and `failed[].task`; `conflict.paths` and `conflict.with[].id`.
+/// collected as its record with `notice`, its `delivery` with every field
+/// the contract names, and by its state `landed_as`; `result` and
+/// `failed[].task`; `conflict.paths` and `conflict.with[].id`. Where the
+/// folder names no pane and no path, as one with no files checked out, the
+/// host's log says the hand-over reached the agent.
 #[test]
 fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     let f = setup();
@@ -1150,6 +1177,14 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     );
     assert_eq!(e["landed_as"], status(&f, na)["landed_as"], "{e}");
     assert!(e["notice"].as_str().unwrap().contains("landed"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{na}:landed"), &a);
+    let said = f.world.said().join("\n");
+    assert!(
+        said.contains(&format!(
+            "#{na} {na}:landed: handed over by inbox, reaching {a}"
+        )),
+        "{said}"
+    );
 
     let e = collected_one(&f, &b, &["--json"]);
     assert_eq!(
@@ -1159,6 +1194,7 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     assert_eq!(e["result"], "failed", "{e}");
     assert_eq!(e["failed"][0]["task"], "src:test", "{e}");
     assert!(e["notice"].as_str().unwrap().contains("failed"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{nb}:failed"), &b);
 
     let e = collected_one(&f, &c, &["--json"]);
     assert_eq!(
@@ -1172,6 +1208,7 @@ fn inbox_json_holds_the_contracts_fields_for_each_outcome() {
     );
     assert_eq!(e["conflict"]["with"][0]["id"], nd, "{e}");
     assert!(e["notice"].as_str().unwrap().contains("conflicts"), "{e}");
+    holds_the_delivery_fields(&e, &format!("{nc}:conflict"), &c);
 }
 
 /// The round does not push what the command delivered: a session
