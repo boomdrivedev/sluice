@@ -6,7 +6,9 @@
 //! holds (`sluices-store-records-a-preview-by-its-start-its-up-and-its-end`),
 //! so no write gives one; nor does a write give a delivery's event, which
 //! `sluice host` commits from the round's outbox and its commands
-//! (`sluices-outcomes-are-events-of-its-store`).
+//! (`sluices-outcomes-are-events-of-its-store`), nor a worktree's claim or
+//! its release, which `sluice host` commits as a submitter's request or a
+//! worktree's removal comes (`a-worktree-names-its-one-submitter`).
 
 use anyhow::{anyhow, bail, Context, Result};
 use livestore_schema::EventInput;
@@ -16,14 +18,16 @@ use sluice_core::records::{
 };
 use sluice_seams::{Changes, Rev};
 
-use crate::events::{v1, v2, v3, v4};
+use crate::events::{v1, v2, v3, v4, v5};
 
 /// One event of the store: the five of a branch's records, of version 1
 /// of its schema; the three of a preview, of version 2; the ask of a
 /// preview, its stop and its decline, of version 3, of which sluice commits
 /// the decline, and the cloud the ask and the stop, which sluice only
-/// reads; and a delivery's four events, of version 4, in weir-delivery's
-/// fields, which `sluice host` commits.
+/// reads; a delivery's four events, of version 4, in weir-delivery's
+/// fields, which `sluice host` commits; and a worktree's claim and its
+/// release, of version 5, which `sluice host` commits to the store of the
+/// drive `local` alone, whatever drive the claimant's work belongs to.
 #[derive(Clone, Debug)]
 pub enum Event {
     Submitted(v1::Submitted),
@@ -41,6 +45,8 @@ pub enum Event {
     Handover(v4::Handover),
     Confirmation(v4::Confirmation),
     Known(v4::Known),
+    WorktreeClaimed(v5::WorktreeClaimed),
+    WorktreeReleased(v5::WorktreeReleased),
 }
 
 impl Event {
@@ -63,6 +69,8 @@ impl Event {
             Event::Handover(_) => v4::Handover::NAME,
             Event::Confirmation(_) => v4::Confirmation::NAME,
             Event::Known(_) => v4::Known::NAME,
+            Event::WorktreeClaimed(_) => v5::WorktreeClaimed::NAME,
+            Event::WorktreeReleased(_) => v5::WorktreeReleased::NAME,
         }
     }
 }
@@ -85,6 +93,8 @@ impl From<Event> for EventInput {
             Event::Handover(e) => e.into(),
             Event::Confirmation(e) => e.into(),
             Event::Known(e) => e.into(),
+            Event::WorktreeClaimed(e) => e.into(),
+            Event::WorktreeReleased(e) => e.into(),
         }
     }
 }
@@ -512,6 +522,43 @@ mod tests {
                 Event::Known(serde_json::from_value(known.clone()).unwrap()),
                 "v4.Known",
                 known,
+            ),
+        ] {
+            assert_eq!(event.name(), name);
+            let (input, args) = EventInput::from(event).into_parts();
+            assert_eq!(input, name);
+            assert_eq!(args, fields, "{name}");
+        }
+    }
+
+    /// Each event of version 5, a worktree's claim and its release, has its
+    /// name, and its input's arguments are its fields.
+    #[test]
+    fn each_claim_event_has_its_name_and_input() {
+        const WORKTREE: &str = "/w/change--x";
+        const SOCKET: &str = "/tmp/flume-501/host-0a1b2c3d4e.sock";
+        let claimed = json!({
+            "worktree": WORKTREE,
+            "branch": "change/x",
+            "socket": SOCKET,
+            "claimed_at": AT,
+        });
+        let released = json!({
+            "worktree": WORKTREE,
+            "socket": SOCKET,
+            "why": "released",
+            "released_at": AT,
+        });
+        for (event, name, fields) in [
+            (
+                Event::WorktreeClaimed(serde_json::from_value(claimed.clone()).unwrap()),
+                "v5.WorktreeClaimed",
+                claimed,
+            ),
+            (
+                Event::WorktreeReleased(serde_json::from_value(released.clone()).unwrap()),
+                "v5.WorktreeReleased",
+                released,
             ),
         ] {
             assert_eq!(event.name(), name);
