@@ -1060,7 +1060,7 @@ pub(crate) fn drive_store_events(d: &OnDisk, drive: &str) -> Vec<(String, serde_
 /// `sluice host` on the same state folder ends at once, and the first
 /// holds the store. Once the host stops, `host/stores/sluice_d1/` holds
 /// the first's events and `host/stores/sluice_local/` the second's, each
-/// none of the other's.
+/// with its outcome's delivery and none of the other's.
 #[test]
 fn the_drives_store_beside_the_host_process() {
     support::in_kit(|kit| {
@@ -1091,7 +1091,15 @@ fn the_drives_store_beside_the_host_process() {
         lands(&d, d.repo.dir(), unnamed);
         stopped(&d);
         for (drive, id) in [("d1", named_id), ("local", unnamed)] {
-            let events = drive_store_events(&d, drive);
+            let all = drive_store_events(&d, drive);
+            assert!(
+                all.iter().any(|(name, _)| name == "v4.Delivery"),
+                "{drive}: its outcome's delivery: {all:?}"
+            );
+            let events: Vec<_> = all
+                .into_iter()
+                .filter(|(name, _)| name.starts_with("v1."))
+                .collect();
             let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
             assert_eq!(
                 names,
