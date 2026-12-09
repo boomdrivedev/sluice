@@ -462,10 +462,13 @@ struct Inner {
     /// What another process does on the host once an id is allocated.
     after_allocating: Option<Arc<dyn Fn(&World, u64) + Send + Sync>>,
     // the deliveries of each drive's store
-    /// Each drive's store that this host keeps, by the drive's id: its
-    /// delivery events in the order added. Two worlds may share one, as two
-    /// hosts attached to one drive whose store syncs.
-    stores: BTreeMap<String, FakeStore>,
+    /// Each drive's store, by the host that keeps it and the drive's id: its
+    /// delivery events in the order added. A drive whose store syncs is
+    /// kept under no host, one store for every host of the world, and two
+    /// worlds may share it, as two hosts attached to one drive.
+    stores: BTreeMap<(String, String), FakeStore>,
+    /// The drives whose stores sync between the hosts that keep them.
+    synced: BTreeSet<String>,
     /// The drives whose store's reads fail from now, each with its words.
     store_read_fails: BTreeMap<String, String>,
     /// The drives whose store's adds fail from now, each with its words.
@@ -481,6 +484,17 @@ struct Inner {
 
 /// One drive's store of delivery events, in the order added.
 type FakeStore = Arc<Mutex<Vec<StoreEvent>>>;
+
+impl Inner {
+    /// Where `drive`'s store is kept for the host this world is now: under
+    /// no host where it syncs, else under the host's own name.
+    fn store_key(&self, drive: &str) -> (String, String) {
+        match self.synced.contains(drive) {
+            true => (String::new(), drive.into()),
+            false => (self.host.clone(), drive.into()),
+        }
+    }
+}
 
 /// Everything a host holds, shared by the five fakes.
 #[derive(Clone)]
@@ -2186,21 +2200,34 @@ impl World {
     /// `drive`'s store, kept by this host from now, with no event where it
     /// held none.
     pub fn keep_store(&self, drive: &str) {
-        self.0.locked().stores.entry(drive.into()).or_default();
+        let mut inner = self.0.locked();
+        let key = inner.store_key(drive);
+        inner.stores.entry(key).or_default();
     }
 
-    /// `drive`'s store, shared from now with `other`, another host attached
+    /// `drive`'s store syncs from now between every host of this world, as
+    /// a drive that an account's `host.toml` names does: one store, the one
+    /// this host kept for it where it kept one.
+    pub fn sync_store(&self, drive: &str) {
+        let mut inner = self.0.locked();
+        let own = inner.store_key(drive);
+        let store = inner.stores.remove(&own).unwrap_or_default();
+        inner.synced.insert(drive.into());
+        inner
+            .stores
+            .entry((String::new(), drive.into()))
+            .or_insert(store);
+    }
+
+    /// `drive`'s store, synced from now with `other`, another host attached
     /// to the drive: an event either adds the other reads, numbered in one
     /// order. The store this host keeps for it is the one shared.
     pub fn share_store(&self, drive: &str, other: &World) {
-        let store = self
-            .0
-            .locked()
-            .stores
-            .entry(drive.into())
-            .or_default()
-            .clone();
-        other.0.locked().stores.insert(drive.into(), store);
+        self.sync_store(drive);
+        let store = self.0.locked().stores[&(String::new(), drive.to_string())].clone();
+        let mut theirs = other.0.locked();
+        theirs.synced.insert(drive.into());
+        theirs.stores.insert((String::new(), drive.into()), store);
     }
 
     /// Each read of `drive`'s store fails from now with `words`, or, with
@@ -2226,7 +2253,9 @@ impl World {
     /// The delivery events of `drive`'s store, each with its number, read
     /// whatever reads are made to fail; none where this host keeps none.
     pub fn store_events(&self, drive: &str) -> Vec<NumberedEvent> {
-        let store = self.0.locked().stores.get(drive).cloned();
+        let inner = self.0.locked();
+        let store = inner.stores.get(&inner.store_key(drive)).cloned();
+        drop(inner);
         store.map_or_else(Vec::new, |store| numbered(&store.locked()))
     }
 
@@ -2558,7 +2587,14 @@ impl Drop for FakeHold {
 
 impl Deliveries for FakeDeliveries {
     fn kept(&self) -> Result<Vec<String>> {
-        Ok(self.0 .0.locked().stores.keys().cloned().collect())
+        let inner = self.0 .0.locked();
+        let kept: BTreeSet<String> = inner
+            .stores
+            .keys()
+            .filter(|(host, _)| host.is_empty() || *host == inner.host)
+            .map(|(_, drive)| drive.clone())
+            .collect();
+        Ok(kept.into_iter().collect())
     }
 
     fn read(&self, drive: &str) -> Result<Vec<NumberedEvent>> {
@@ -2566,7 +2602,7 @@ impl Deliveries for FakeDeliveries {
         if let Some(words) = inner.store_read_fails.get(drive) {
             bail!("sluice_{drive} could not be read: {words}");
         }
-        let store = inner.stores.get(drive).cloned();
+        let store = inner.stores.get(&inner.store_key(drive)).cloned();
         drop(inner);
         Ok(store.map_or_else(Vec::new, |store| numbered(&store.locked())))
     }
@@ -2576,7 +2612,8 @@ impl Deliveries for FakeDeliveries {
         if let Some(words) = inner.store_add_fails.get(drive) {
             bail!("sluice_{drive} could not be written: {words}");
         }
-        let store = inner.stores.entry(drive.into()).or_default().clone();
+        let key = inner.store_key(drive);
+        let store = inner.stores.entry(key).or_default().clone();
         drop(inner);
         store.locked().extend(events.iter().cloned());
         Ok(())
