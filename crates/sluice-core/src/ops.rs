@@ -2472,24 +2472,30 @@ mod tests {
         store.commit(&added).unwrap();
     }
 
+    /// The delivery of `repository`'s outcome under `key` on `branch`, owed
+    /// to `reader`, in `drive`'s store, as a round records it.
+    fn owe_in(h: &Host, drive: &str, repository: &str, branch: &str, key: &str, reader: &str) {
+        let store = crate::deliveries::DriveStore::new(&h.stores.deliveries, drive);
+        let held = store.events().unwrap();
+        let recorded = weir_delivery::record(
+            &held,
+            &format!("{repository}:{branch}:{key}"),
+            "[sluice] an outcome.",
+            &[&format!("{repository}:{reader}")],
+            "2026-10-23T11:00:00Z",
+            168 * 3600,
+        )
+        .unwrap();
+        match recorded {
+            weir_delivery::Recorded::Add(d) => store.commit(&[d.into()]).unwrap(),
+            weir_delivery::Recorded::Held { .. } => panic!("{key} recorded twice"),
+        }
+    }
+
     /// The delivery of the outcome under `key` on `branch`, owed to
     /// `reader`, in `local`'s store, as a round records it.
     fn owe_on(h: &Host, branch: &str, key: &str, reader: &str) {
-        add_to(h, |held| {
-            match weir_delivery::record(
-                held,
-                &format!("{REPO}:{branch}:{key}"),
-                "[sluice] an outcome.",
-                &[&format!("{REPO}:{reader}")],
-                "2026-10-23T11:00:00Z",
-                168 * 3600,
-            )
-            .unwrap()
-            {
-                weir_delivery::Recorded::Add(d) => vec![d.into()],
-                weir_delivery::Recorded::Held { .. } => panic!("{key} recorded twice"),
-            }
-        });
+        owe_in(h, crate::deliveries::LOCAL, REPO, branch, key, reader);
     }
 
     /// The delivery of the outcome under `key` on `main`, owed to `reader`.
@@ -2978,6 +2984,76 @@ mod tests {
             owed.positions
         );
         assert_eq!(s.state(4).unwrap().unwrap().state, State::Withdrawn);
+    }
+
+    /// A store the host keeps that cannot be read is named with its own
+    /// words, and every other store is read still.
+    #[test]
+    fn an_unreadable_store_is_named_and_the_others_read() {
+        let h = Host::new();
+        keep_owed(&h, &decided(2, "unit-a", State::Landed));
+        h.stores.world.keep_store("d1");
+        h.stores
+            .world
+            .fail_store_reads("d1", Some("its event log is locked"));
+        let s = h.sluice();
+        let owed = s.owed(&me("unit-a"), crate::owed::Collect::All).unwrap();
+        assert_eq!(
+            owed.outcomes
+                .iter()
+                .map(|o| o.submission.id)
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        assert_eq!(owed.unread_stores.len(), 1, "{:?}", owed.unread_stores);
+        assert_eq!(owed.unread_stores[0].store, "sluice_d1");
+        assert!(
+            owed.unread_stores[0]
+                .error
+                .contains("its event log is locked"),
+            "{:?}",
+            owed.unread_stores
+        );
+        assert!(owed.unread.is_empty());
+    }
+
+    /// `a-reader-keeps-its-own-position`: a reader's confirmation of a
+    /// delivery on `main` passes its earlier delivery of `bolt/x` in the
+    /// same store.
+    #[test]
+    fn a_confirmation_passes_an_earlier_delivery_of_another_branch() {
+        let h = Host::new();
+        keep(&h, &decided(13, "unit-a", State::Failed));
+        owe_on(&h, "bolt/x", "13:failed", "unit-a");
+        keep_owed(&h, &decided(12, "unit-a", State::Landed));
+        assert_eq!(found(&h, "unit-a"), [13, 12]);
+        position_at(&h, "12:landed", "unit-a");
+        assert!(found(&h, "unit-a").is_empty());
+    }
+
+    /// `a-reader-keeps-its-own-position`: a reader's position is one in
+    /// each store, so a confirmation in `local`'s passes nothing of the
+    /// drive `d1`'s.
+    #[test]
+    fn positions_are_held_apart_in_each_store() {
+        let h = Host::new();
+        keep(&h, &decided(12, "unit-a", State::Landed));
+        owe_in(&h, "d1", REPO, BRANCH, "12:landed", "unit-a");
+        keep_owed(&h, &decided(13, "unit-a", State::Failed));
+        assert_eq!(found(&h, "unit-a"), [12, 13]);
+        position_at(&h, "13:failed", "unit-a");
+        assert_eq!(found(&h, "unit-a"), [12], "d1's stays owed");
+    }
+
+    /// A delivery of another repository's submission on the same branch,
+    /// in the same store, is owed to that repository's reader alone.
+    #[test]
+    fn another_repositorys_outcome_on_the_same_branch_is_not_found() {
+        let h = Host::new();
+        keep(&h, &decided(12, "unit-a", State::Landed));
+        owe_in(&h, "local", "o/s", BRANCH, "12:landed", "unit-a");
+        assert!(found(&h, "unit-a").is_empty());
+        assert!(found_one(&h, 12, "unit-a").is_empty());
     }
 
     /// A dirty second place refuses the act whole: nothing is written, no
