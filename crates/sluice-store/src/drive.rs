@@ -231,8 +231,9 @@ pub struct Stores {
     scope: Mutex<Tasks>,
     open: Mutex<BTreeMap<Drive, Arc<OpenStore>>>,
     /// The versions every store opens speaking, against which weir checks
-    /// each event before it commits it: [`SPOKEN`] unless
-    /// [`Stores::speaking`] gives others.
+    /// each event before it commits it: [`SPOKEN`] in every build of
+    /// sluice, and others only where one of this crate's unit tests gives
+    /// them (`a-tool-has-no-mode-that-only-its-tests-use`).
     spoken: Spoken,
     say: Box<dyn Fn(&str) + Send + Sync>,
     /// The time a decline or an ask's end names when it is committed.
@@ -279,8 +280,11 @@ impl Stores {
 
     /// The same stores, each opened speaking `spoken`, one list for every
     /// store, in place of [`SPOKEN`]: a store opened before this keeps
-    /// what it speaks until it opens again.
-    pub fn speaking(mut self, spoken: Spoken) -> Stores {
+    /// what it speaks until it opens again. Only this crate's unit tests
+    /// reach it, to commit events of a version [`SPOKEN`] does not name
+    /// yet; no build of sluice has it.
+    #[cfg(test)]
+    pub(crate) fn speaking(mut self, spoken: Spoken) -> Stores {
         self.spoken = spoken;
         self
     }
