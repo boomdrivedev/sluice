@@ -1,0 +1,23 @@
+{
+  "schema": "sluice/branch@1",
+  "branch": "bolt/sluice-delivers-each-outcome-through-the-drives-store",
+  "log": "sluice/log@1",
+  "base": "fe0b5cf0180187f8a4208c4edbe4c3b4c57d7726",
+  "verified": true,
+  "covered_by": {
+    "at": "fe0b5cf0180187f8a4208c4edbe4c3b4c57d7726",
+    "result": "passed",
+    "ran": 0,
+    "replayed": 3
+  },
+  "window": 4,
+  "next_place": 4,
+  "next_candidate": 3,
+  "candidates": [],
+  "landing": null,
+  "release": [],
+  "outbox": [],
+  "lead": "deneb",
+  "landed": "fe0b5cf0180187f8a4208c4edbe4c3b4c57d7726",
+  "kept": "2026-12-09T19:42:35Z"
+}

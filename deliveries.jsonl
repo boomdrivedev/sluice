@@ -1,0 +1,2 @@
+{"format": "weir-known/1", "reader": "change/every-host-delivers-sluices-outcomes-through-its-drives-store", "known_at": "2026-12-09T19:26:54Z"}
+{"format": "weir-delivery/1", "key": "23:landed", "readers": ["fix/sluice-delivers-each-outcome-through-the-drives-store-1"], "message": "[sluice] #23 landed on bolt/sluice-delivers-each-outcome-through-the-drives-store as fe0b5cf.", "recorded_at": "2026-12-09T19:42:33Z", "expires_at": "2026-12-16T19:42:33Z"}
