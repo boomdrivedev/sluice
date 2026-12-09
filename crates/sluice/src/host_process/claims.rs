@@ -562,19 +562,9 @@ impl Claims {
 pub(crate) mod tests {
     use std::collections::BTreeMap;
 
-    use weir_resident::check::Spoken;
     use weir_resident::kit::{self, Kit, Setup};
 
     use super::*;
-
-    /// A store that speaks version 5, as the cloud's pin gives it once it
-    /// marks 5: the value the claims' tests give the stores' list of
-    /// spoken versions.
-    pub(crate) const SPEAKS_5: Spoken = Spoken {
-        versions: &[5],
-        check: sluice_store::events::check,
-        makers: &[],
-    };
 
     /// A kernel that reports `sender` for the connection, and for each
     /// socket the process `serving` names; a socket it names none for is
@@ -620,11 +610,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// The kit's host folder's claims, its stores speaking version 5.
+    /// The kit's host folder's claims, its stores speaking what the host
+    /// process's stores speak.
     pub(crate) fn claims(kit: &Kit) -> (Claims, Arc<Stores>) {
         let host = kit.state().join("host");
         std::fs::create_dir_all(&host).unwrap();
-        let stores = Arc::new(Stores::new(&host, kit.tasks(), SPEAKS_5));
+        let stores = Arc::new(Stores::new(&host, kit.tasks(), sluice_store::drive::SPOKEN));
         (Claims::new(stores.clone()), stores)
     }
 

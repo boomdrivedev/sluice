@@ -1777,19 +1777,26 @@ fn a_records_write_reaches_a_watch_by_its_file_event_at_speed() {
     });
 }
 
-/// A submitter's claim through the real `sluice host`, whose store does not
-/// speak version 5 while the cloud's pin does not mark it
-/// (`a-worktree-names-its-one-submitter`; design.md of
-/// `a-worktree-refuses-a-submission-from-any-but-its-named-submitter`,
-/// decision 2): the test serves a socket `S` and claims the worktree `W` on
-/// `change/x` for it; `sluice host` answers with the store's refusal naming
-/// `v5.WorktreeClaimed` and version 5, and records nothing; nothing under
-/// `W` and no setting of its git names `S`; and a submit in `W` is queued
-/// as before. Each step that needs a claim recorded runs through the
-/// binary in sluice's change `every-host-records-each-worktrees-claim`.
+/// A submitter's claim through the real `sluice host`
+/// (`a-worktree-names-its-one-submitter@e3f949d727a0`), one test for what
+/// only the binary shows
+/// (`logic-is-tested-as-units-and-few-tests-run-the-binary@0846785784c9`):
+/// the real store takes each claim event, the real host reads the claim
+/// back on each check, across a restart, and the real kernel's reports pass
+/// the submitter and refuse a command. The test serves a socket `S` and
+/// claims the worktree `W` on `change/x` for it, and the claim is taken;
+/// nothing under `W` and no setting of its git names `S`. A submit in `W`
+/// exits `7`, naming `W`, `change/x` and `S`; a `--check` there is answered
+/// with no conflict; and `sluice protect --list --json` there names the
+/// submitter. Once the host stops and a command starts it again, a submit
+/// in `W` exits `7` again. The test's own submit of `W`, as the process
+/// serving `S`, is queued, and `main` holds the session's submission and
+/// that one alone. Its release is taken, and once the host stops,
+/// `sluice_local` holds one `v5.WorktreeClaimed` and one
+/// `v5.WorktreeReleased` naming `released`.
 #[test]
-fn a_claim_the_store_does_not_speak_records_nothing() {
-    use sluice::host_process::protocol::{Answer, Request};
+fn a_claimed_worktree_takes_only_its_submitters_submission() {
+    use sluice::host_process::protocol::{Answer, Request, SubmitAsk};
     support::in_kit(|kit| {
         let d = OnDisk::new(&kit, "claims", POLICY);
         let w = kit.state().join("change--x");
@@ -1799,31 +1806,27 @@ fn a_claim_the_store_does_not_speak_records_nothing() {
         std::fs::write(w.join("x.txt"), "x").unwrap();
         d.repo.git(&["-C", at, "add", "-A"]);
         d.repo.git(&["-C", at, "commit", "-q", "-m", "x"]);
-        queued_live(&d, &d.session("a"));
+        let w = std::fs::canonicalize(&w).unwrap();
+        let session = queued_live(&d, &d.session("a"));
 
         let sockets = kit.state().join("sockets");
         std::fs::create_dir_all(&sockets).unwrap();
         let s = std::fs::canonicalize(&sockets).unwrap().join("s.sock");
         let _served = std::os::unix::net::UnixListener::bind(&s).unwrap();
-        let mut host = d
-            .client(d.repo.dir())
-            .answering()
-            .unwrap()
-            .expect("the host process the submit started");
-        let answer = host
+        let connected = || {
+            d.client(d.repo.dir())
+                .answering()
+                .unwrap()
+                .expect("the host process")
+        };
+        let answer = connected()
             .ask(&Request::Claim {
-                worktree: std::fs::canonicalize(&w).unwrap(),
+                worktree: w.clone(),
                 branch: "change/x".into(),
                 socket: s.clone(),
             })
             .unwrap();
-        let Answer::Error(words) = answer else {
-            panic!("a claim the store does not speak is refused: {answer:?}");
-        };
-        assert!(
-            words.contains("v5.WorktreeClaimed") && words.contains("version 5"),
-            "{words}"
-        );
+        assert_eq!(answer, Answer::Ok, "the claim is taken");
 
         let named = s.to_string_lossy().into_owned();
         let mut folders = vec![w.clone()];
@@ -1841,12 +1844,93 @@ fn a_claim_the_store_does_not_speak_records_nothing() {
         let config = d.repo.git(&["-C", at, "config", "--list"]);
         assert!(!config.contains(&named), "{config}");
 
-        queued_live(&d, &w);
-        stopped(&d);
-        let events = drive_store_events(&d, "local");
-        assert!(
-            events.iter().all(|(name, _)| !name.starts_with("v5.")),
-            "{events:?}"
+        let refused = |out: std::process::Output| {
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(7), "{said}");
+            for words in [
+                w.to_str().unwrap(),
+                "change/x",
+                &named,
+                "nothing was submitted",
+            ] {
+                assert!(said.contains(words), "names {words}: {said}");
+            }
+        };
+        refused(sluice_in(&d, &w, &["submit", "main", "--no-wait"]));
+
+        let out = sluice_in(&d, &w, &["submit", "main", "--check", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        let forecast: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert!(forecast["conflict"].is_null(), "{forecast}");
+
+        let out = sluice_in(&d, &w, &["protect", "--list", "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let protected: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        assert_eq!(
+            protected["submitter"],
+            serde_json::json!({"socket": named, "branch": "change/x"}),
+            "{protected}"
         );
+
+        stopped(&d);
+        refused(sluice_in(&d, &w, &["submit", "main", "--no-wait"]));
+
+        let own = connected()
+            .submitted(&Request::Submit {
+                folder: w.clone(),
+                caller: Default::default(),
+                submit: SubmitAsk {
+                    branch: "main".into(),
+                    no_wait: true,
+                    json: true,
+                    ..SubmitAsk::default()
+                },
+            })
+            .unwrap();
+        assert_eq!(own.output.code, 0, "{:?}", own.output);
+        let doc: serde_json::Value =
+            serde_json::from_str(&own.output.stdout).unwrap_or_else(|_| panic!("{:?}", own.output));
+        let submitters = doc["id"].as_u64().expect("the submitter's is queued");
+
+        let out = sluice_in(&d, d.repo.dir(), &["status", "main", "--all", "--json"]);
+        assert!(out.status.success(), "{}", text(&out));
+        let status: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", text(&out)));
+        let ids: BTreeSet<u64> = status["submissions"]
+            .as_array()
+            .expect("submissions")
+            .iter()
+            .filter_map(|sub| sub["id"].as_u64())
+            .collect();
+        assert_eq!(ids, BTreeSet::from([session, submitters]), "{status}");
+
+        let answer = connected()
+            .ask(&Request::ReleaseClaim {
+                worktree: w.clone(),
+                socket: s.clone(),
+            })
+            .unwrap();
+        assert_eq!(answer, Answer::Ok, "the release is taken");
+
+        stopped(&d);
+        let claims: Vec<_> = drive_store_events(&d, "local")
+            .into_iter()
+            .filter(|(name, _)| name.starts_with("v5."))
+            .collect();
+        let names: Vec<&str> = claims.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["v5.WorktreeClaimed", "v5.WorktreeReleased"],
+            "{claims:?}"
+        );
+        let (claimed, released) = (&claims[0].1, &claims[1].1);
+        assert_eq!(claimed["worktree"], w.to_str().unwrap(), "{claimed}");
+        assert_eq!(claimed["socket"], named.as_str(), "{claimed}");
+        assert_eq!(claimed["branch"], "change/x", "{claimed}");
+        assert_eq!(released["worktree"], w.to_str().unwrap(), "{released}");
+        assert_eq!(released["socket"], named.as_str(), "{released}");
+        assert_eq!(released["why"], "released", "{released}");
     });
 }

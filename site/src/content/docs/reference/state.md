@@ -311,8 +311,7 @@ ended, `released` by its submitter or `removed` with its worktree, and
 when. The store keeps a table of claims, `claims`, one row for each
 worktree by its top: its branch, its socket and its claim's time, and
 once the claim ends, when and why. A claim stands while its row holds no
-end, and a later claim of the worktree replaces the row. The host
-process records a claim only where its store speaks version 5.
+end, and a later claim of the worktree replaces the row.
 
 The store holds nothing else: no path on the host but a claim's, no
 session, no task's output and no file of the repository.
