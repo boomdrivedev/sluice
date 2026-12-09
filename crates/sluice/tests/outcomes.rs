@@ -1612,6 +1612,49 @@ fn two_branches(f: &Fakes) -> (u64, u64) {
     (landed, blamed)
 }
 
+/// `a-reader-keeps-its-own-position`: a reader's position is one number
+/// of the store, so a later confirmation of `unit/a`'s landing on `bolt/y`
+/// passes its earlier blame on `bolt/x`, and `bolt/x`'s status shows
+/// nothing owed.
+#[test]
+fn status_owes_nothing_a_later_confirmation_on_another_branch_passed() {
+    let f = setup();
+    f.world.set_branch("bolt/y", &f.world.tip(BRANCH));
+    let a = session(&f, "a", "broken");
+    let blamed = submit(&f, &a);
+    assert_eq!(decide(&f, blamed)["state"], "failed");
+    let (_, out) = sluice(&f, &["status", BRANCH]);
+    assert!(out.contains("OWED"), "{out}");
+    again(&f, &a, "a2");
+    let landed = submit_on(&f, "bolt/y", &a);
+    assert_eq!(decide_on(&f, "bolt/y", landed)["state"], "landed");
+    assert!(
+        status(&f, landed)["delivery"]["number"].as_u64()
+            > status(&f, blamed)["delivery"]["number"].as_u64()
+    );
+
+    let (code, out) = confirm(&f, &a, &[&format!("{landed}:landed")]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = sluice(&f, &["status", BRANCH]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("OWED"), "{out}");
+    let (_, out) = sluice(&f, &["status", BRANCH, "--json"]);
+    assert_eq!(json(&out)["owed"], serde_json::json!([]), "{out}");
+    assert_eq!(status(&f, blamed)["delivery"]["state"], "done");
+}
+
+/// `sluices-outcomes-are-events-of-its-store`: a landing on `bolt/x` and,
+/// after it, a blame on `bolt/y`, both naming no drive, are numbered in the
+/// order of the one store that holds them.
+#[test]
+fn two_outcomes_of_two_branches_are_numbered_in_their_stores_order() {
+    let f = setup();
+    let (landed, blamed) = two_branches(&f);
+    let number = |id: u64| status(&f, id)["delivery"]["number"].as_u64();
+    assert!(number(landed).is_some(), "{}", status(&f, landed));
+    assert!(number(blamed) > number(landed), "{}", status(&f, blamed));
+}
+
 /// Each element of `sluice outcomes --json`'s `outcomes`, by its
 /// submission's number and branch.
 fn read_ids(doc: &Value) -> Vec<(u64, String)> {
