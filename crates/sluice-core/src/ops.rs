@@ -2884,15 +2884,16 @@ mod tests {
             .unwrap()
             .hand("wait", "/w/unit-a", false)
             .unwrap();
-        let owed = s.owed(&me("unit-a"), crate::owed::Collect::New).unwrap();
-        assert_eq!(
-            owed.outcomes
-                .iter()
-                .map(|o| o.submission.id)
-                .collect::<Vec<_>>(),
-            [1],
-            "only the other has no hand-over"
-        );
+        // The collect's `Owed` holds the store's hold until it drops, so it
+        // drops before the next read takes that hold.
+        let new = s
+            .owed(&me("unit-a"), crate::owed::Collect::New)
+            .unwrap()
+            .outcomes
+            .iter()
+            .map(|o| o.submission.id)
+            .collect::<Vec<_>>();
+        assert_eq!(new, [1], "only the other has no hand-over");
         assert_eq!(found(&h, "unit-a"), [1, 2]);
     }
 
