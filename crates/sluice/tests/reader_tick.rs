@@ -79,7 +79,7 @@ fn a_held_landing_is_pushed_once_a_minute() {
         let mut kept =
             sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
         let mut pass = || {
-            let released = sluice::host_process::pass::release(&s, None);
+            let released = sluice::host_process::pass::release(&s, None, None);
             sluice::host_process::pass::pass(&s, &host, &(), &clock, false, &mut kept, &released)
                 .unwrap()
         };
@@ -146,7 +146,7 @@ fn an_idle_pass_reads_no_branchs_view() {
     .unwrap();
     let mut kept = sluice::host_process::pass::Kept::handed(Default::default(), Default::default());
     let mut pass = || {
-        let released = sluice::host_process::pass::release(&s, None);
+        let released = sluice::host_process::pass::release(&s, None, None);
         sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
             .unwrap()
     };
@@ -235,7 +235,7 @@ fn a_branch_whose_records_cannot_be_read_is_refused_alone() {
     let mut logged: Vec<String> = Vec::new();
     let mut words = None;
     for _ in 0..20 {
-        let released = sluice::host_process::pass::release(&s, None);
+        let released = sluice::host_process::pass::release(&s, None, None);
         let report =
             sluice::host_process::pass::pass(&s, &host, &(), &f.clock, false, &mut kept, &released)
                 .unwrap();

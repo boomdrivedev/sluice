@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use livestore_schema::Event;
 use serde_json::Value;
-use sluice_store::events::{v1, v2, v3, v4};
+use sluice_store::events::{v1, v2, v3, v4, v5};
 use weir_schema::{check, Difference, Form, How, Outputs};
 
 fn root() -> PathBuf {
@@ -337,5 +337,52 @@ fn a_delivery_events_fields() {
             ["format", "reader", "known_at"].map(String::from).to_vec(),
             deliver()
         )
+    );
+}
+
+/// Each claim event's examples, in version 5, read as its schema gives
+/// them, and write back the same.
+#[test]
+fn each_claim_events_examples_read_back() {
+    reads_and_writes_back_of::<v5::WorktreeClaimed>(5, "WorktreeClaimed");
+    reads_and_writes_back_of::<v5::WorktreeReleased>(5, "WorktreeReleased");
+}
+
+/// The fields each event of version 5 requires, the values of a
+/// release's `why`, and the permission each names, one no member holds.
+#[test]
+fn a_claims_fields() {
+    let fields = |event: &str| -> (Vec<String>, String) {
+        let file = file_of(5, event);
+        let required = file["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|field| field.as_str().unwrap().to_owned())
+            .collect();
+        (required, file["x-permission"].as_str().unwrap().to_owned())
+    };
+    let claim = || "sluice.claim".to_owned();
+    assert_eq!(
+        fields("WorktreeClaimed"),
+        (
+            ["worktree", "branch", "socket", "claimed_at"]
+                .map(String::from)
+                .to_vec(),
+            claim()
+        )
+    );
+    assert_eq!(
+        fields("WorktreeReleased"),
+        (
+            ["worktree", "socket", "why", "released_at"]
+                .map(String::from)
+                .to_vec(),
+            claim()
+        )
+    );
+    assert_eq!(
+        file_of(5, "WorktreeReleased")["properties"]["why"]["enum"],
+        serde_json::json!(["released", "removed"])
     );
 }

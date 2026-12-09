@@ -717,3 +717,39 @@ mod kit_end {
         assert!(!alive(theirs), "the second's host {theirs} runs");
     }
 }
+
+/// The kernel's report of the process serving a socket, the real side of
+/// the claims' seam (`src/host_process/claims.rs`): the test's own process
+/// for a socket it serves, the kit's `sluice host` for the host's own
+/// socket, as its hello names its pid, and no process for a path that
+/// nobody serves.
+#[cfg(feature = "tools")]
+#[test]
+fn the_kernel_names_the_process_serving_a_socket() {
+    use sluice::host_process::claims::{serving, Serving};
+    support::in_kit(|kit| {
+        let reported =
+            |socket: PathBuf| match tokio::runtime::Handle::current().block_on(serving(socket)) {
+                Serving::By { pid, .. } => Some(pid),
+                Serving::None | Serving::Silent => None,
+            };
+        let folder = kit.state().join("sockets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let own = folder.join("own.sock");
+        let _served = std::os::unix::net::UnixListener::bind(&own).unwrap();
+        assert_eq!(reported(own), Some(std::process::id() as i32));
+
+        let d = support::OnDisk::new(
+            &kit,
+            "kernel",
+            "[tests]\nrunner = \"command\"\ncommand = \"true\"\n\n[branches.main]\ntimeout = \"1m\"\n",
+        );
+        let dir = d.session("unit-a");
+        crate::resident::queued_live(&d, &dir);
+        let host = crate::resident::answering(&d).expect("the host process the submit started");
+        let socket = d.client(d.repo.dir()).paths().socket.clone();
+        assert_eq!(reported(socket), Some(host as i32));
+
+        assert_eq!(reported(folder.join("nobody.sock")), None);
+    });
+}

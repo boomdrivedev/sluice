@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A worktree released",
+  "description": "A worktree's claim for a socket ended: its submitter released it, or sluice host found the worktree removed.",
+  "x-permission": "sluice.claim",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["worktree", "socket", "why", "released_at"],
+  "properties": {
+    "worktree": {
+      "description": "The top of the worktree whose claim ended, resolved through every link.",
+      "$ref": "shared.schema.json#/$defs/path"
+    },
+    "socket": {
+      "description": "The socket whose claim ended; a claim for another socket stands.",
+      "$ref": "shared.schema.json#/$defs/path"
+    },
+    "why": {
+      "description": "Why the claim ended: released, by its submitter, or removed, its worktree gone.",
+      "type": "string",
+      "enum": ["released", "removed"]
+    },
+    "released_at": {
+      "description": "When the claim ended.",
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "examples": [
+    {
+      "worktree": "/w/change--x",
+      "socket": "/tmp/flume-501/host-0a1b2c3d4e.sock",
+      "why": "released",
+      "released_at": "2026-12-08T11:00:00Z"
+    },
+    {
+      "worktree": "/home/ada/places/shop/fix--checkout",
+      "socket": "/tmp/flume-1000/host-9f8e7d6c5b.sock",
+      "why": "removed",
+      "released_at": "2026-12-08T11:15:09+01:00"
+    }
+  ]
+}

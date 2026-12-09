@@ -300,8 +300,22 @@ prints keeps the key `12:landed` and the work alone
 ([outcomes owed](#outcomes-owed)). `host/log` says where each hand-over
 reached and who confirmed each outcome; the store holds neither.
 
-The store holds nothing else: no path on the host, no session, no task's
-output and no file of the repository.
+A submitter's claim of a worktree
+([a worktree's submitter](/sluice/reference/commands/#a-worktrees-submitter))
+is an event of `sluice_local` alone, whatever drive the worktree's work
+belongs to, since it names paths of this host. The schema's version 5
+holds two events. `v5.WorktreeClaimed` names the worktree's top, the
+branch the claim gives, the submitter's socket and when.
+`v5.WorktreeReleased` names the worktree, the socket, why the claim
+ended, `released` by its submitter or `removed` with its worktree, and
+when. The store keeps a table of claims, `claims`, one row for each
+worktree by its top: its branch, its socket and its claim's time, and
+once the claim ends, when and why. A claim stands while its row holds no
+end, and a later claim of the worktree replaces the row. The host
+process records a claim only where its store speaks version 5.
+
+The store holds nothing else: no path on the host but a claim's, no
+session, no task's output and no file of the repository.
 
 The host process alone opens each store, and keeps it open for as long
 as it runs. It shuts each store before it ends and before it hands over

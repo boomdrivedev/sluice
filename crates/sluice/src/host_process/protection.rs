@@ -42,7 +42,8 @@ enum Put {
 /// that names a folder puts it back. A read, a status, an overview, the
 /// home view, a forecast, an inbox, `sluice submit --status` and a watch's
 /// folder, has nothing done (`a-read-of-sluice-changes-nothing`). `sluice
-/// protect` does its own, the hook's own request puts back nothing, a
+/// protect` does its own, the hook's own request puts back nothing, nor
+/// does a submitter's claim or its release, a
 /// worktree's release writes nothing, and a pass, which only a follower
 /// whose subscription installed the hook asks, waits on nothing for it.
 fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
@@ -82,6 +83,8 @@ fn asked(request: &Request) -> Vec<(PathBuf, Put)> {
         | Request::ReleaseWorktree { .. }
         | Request::Serve { .. }
         | Request::Results { .. }
+        | Request::Claim { .. }
+        | Request::ReleaseClaim { .. }
         | Request::HandOver { .. } => Vec::new(),
     }
 }
