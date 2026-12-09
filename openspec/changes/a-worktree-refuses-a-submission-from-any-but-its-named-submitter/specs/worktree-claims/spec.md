@@ -35,8 +35,10 @@ the claim, naming the socket and why, and record nothing.
 ### Requirement: A claim is kept in sluice's store and nowhere in the worktree
 
 `sluice host` SHALL keep each claim as an event of sluice's store for the
-drive `local`, and no file in the worktree and no setting of git SHALL
-hold it. A claim SHALL stand while `sluice host` stops and starts again.
+drive `local`, committed as each event of the store is, so that a claim
+is recorded only where the versions that sluice gives as spoken name 5.
+No file in the worktree and no setting of git SHALL hold it. A claim
+SHALL stand while `sluice host` stops and starts again.
 
 #### Scenario: The host starts again
 
@@ -47,6 +49,11 @@ hold it. A claim SHALL stand while `sluice host` stops and starts again.
 
 - **WHEN** `W` is claimed for `S`
 - **THEN** no file under `W` and no setting that `git config --list` reads in `W` names `S` or the claim
+
+#### Scenario: A store that does not speak version 5
+
+- **WHEN** the process serving `S` claims `W` for `S`, and the versions that sluice gives as spoken do not name 5
+- **THEN** `sluice host` refuses the claim with the store's refusal naming version 5, records nothing, and `W` submits as before
 
 ### Requirement: A claimed worktree takes a submission only from its submitter
 

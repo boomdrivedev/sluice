@@ -124,6 +124,29 @@ drive. A file in `sluice host`'s folder, which breaks
 `every-tools-records-for-a-drive-are-its-livestore-store`. The permission
 `sluice.submit`, which a member holds.
 
+A claim reaches the store through weir-resident's commit, as each event
+does, so weir checks it against the one list of versions that sluice
+gives as spoken for every store it opens
+(`weir-residents-commit-checks-each-event-as-the-cloud-speaks-its-store`),
+and a claim is recorded only where the store speaks version 5. Version 5
+is spoken only once boomdrive-cloud's pin on main marks it
+(`a-tools-store-schema-is-spoken-once-the-clouds-pin-on-main-marks-it`),
+as version 4 is, so `SPOKEN` in `sluice-store` does not name 5 in this
+change. Until it does, the commit refuses each claim naming the version,
+`sluice host` answers the claim with that refusal and records nothing,
+and with no claim recorded every worktree submits as before. `Stores`
+takes the list it opens each store with as a value, `SPOKEN` unless one
+is given, and the units that record a claim give one that names 5. The
+cloud's change `the-cloud-speaks-version-5-of-sluices-store` marks 5, and
+sluice's change `every-host-records-each-worktrees-claim` then lists it
+as spoken and proves through the binary each step that needs a claim
+recorded.
+
+Not taken: a list for the drive `local` alone that names 5. A version the
+pin does not mark can change or go, and `local`'s log keeps every event
+committed to it, so a claim committed before the mark could keep a shape
+that later changes.
+
 The version is 5 because `sluices-outcomes-are-events-of-its-store`
 holds 4. That change lands first and the bolt takes it in; where the base
 holds no `schema/v4/` when task 1.1 is built, the builder stops short
@@ -258,6 +281,7 @@ submits.
   before task 1.1. A store with versions 1 to 4 opens with the new
   table empty, as a test proves.
 - Nothing is claimed until flume's own change makes `flume host` claim,
-  so every worktree submits as before when this change lands.
+  and until sluice lists version 5 as spoken, so every worktree submits
+  as before when this change lands.
 - Rollback: an earlier sluice refuses the two requests as unknown, and
   flume's claim fails with those words.
