@@ -50,4 +50,4 @@ the cloud marks it.
 
 ## 6. Boom
 
-- [ ] 6.1 The decisions of design.md, decision 2 (a claim is an event of the store of the drive `local`, under the permission `sluice.claim`), decision 3 (a worktree claimed for one socket refuses another's claim), and decision 4 (a refused submission of a claimed worktree exits `7`, of kind `claimed`) stand proposed to Boom as sluice's, each with the cause `a-worktree-names-its-one-submitter` and its origin this change's `design.md`. Proved by `boom show <name>` for each, naming a version that waits or stands accepted.
+- [x] 6.1 The decisions of design.md, decision 2 (a claim is an event of the store of the drive `local`, under the permission `sluice.claim`), decision 3 (a worktree claimed for one socket refuses another's claim), and decision 4 (a refused submission of a claimed worktree exits `7`, of kind `claimed`) stand proposed to Boom as sluice's, each with the cause `a-worktree-names-its-one-submitter` and its origin this change's `design.md`. Proved by `boom show <name>` for each, naming a version that waits or stands accepted.
