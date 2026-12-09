@@ -4,7 +4,10 @@
 # whose store directory is none of the host's. So it computes every path
 # and writes none, reads the flake's inputs where the devenv shell fetched
 # them (SLUICE_FLAKE_INPUTS) as plain files, and needs neither the network
-# nor the nix daemon, which the gate's sandbox denies. Its configuration,
+# nor the nix daemon, which the gate's sandbox denies. It reads the trees
+# of Cargo.lock's git sources where the shell fetched them too
+# (SLUICE_GIT_TREES), whose hashes the type check holds to the git crates'
+# (nix/tests/git-crates.nix). Its configuration,
 # caches and state are a scratch folder's, never the host's or the home's.
 # The test also runs the activation's cases, nix/tests/activate.sh, by sh
 # in scratch folders. Each failure is one line, nix: <case>: <what>.
@@ -22,6 +25,10 @@ esac
 
 if [ -z "${SLUICE_FLAKE_INPUTS:-}" ]; then
   echo "nix: $check: SLUICE_FLAKE_INPUTS is not set: the devenv shell sets it" >&2
+  exit 1
+fi
+if [ -z "${SLUICE_GIT_TREES:-}" ]; then
+  echo "nix: $check: SLUICE_GIT_TREES is not set: the devenv shell sets it" >&2
   exit 1
 fi
 
